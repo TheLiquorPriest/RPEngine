@@ -1,7 +1,7 @@
 // §5.revisions. Only an authenticated submission can hold read templates.
 // Harness authenticates the task ids. They do not decide what the task may do.
 import type { Database } from "bun:sqlite";
-import type { Ref, RunAs, TrustedRunScope } from "rp-harness/contract";
+import type { AuthorityLimits, Ref, RunAs, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import { isTalk } from "../../assistant/kit";
 import { nonblank } from "../evidence/journal";
@@ -26,10 +26,11 @@ export type OriginalTalk = Omit<Enrollment, "authorization"> & {
 export type ReadBinding = {
   template: string; checkpoint: string; authorization: string; op: string; invocation: string;
 };
-export interface RetainedTalk extends Pick<RunnerHold, "provenance" | "visible" | "external" | "delivery" | "release"> {
+export interface RetainedTalk extends Pick<RunnerHold, "liveActor" | "provenance" | "visible" | "external" | "delivery" | "release" | "issue" | "dispatchTalk" | "finishTalk"> {
   // The original is immutable. Only its writer can attach a unique task
   // to a template. On resume it must return the already retained bindings.
   current(db: Database): { original: OriginalTalk; bindings: readonly ReadBinding[] } | undefined;
+  ready?(dispatch: boolean): boolean;
   bind(binding: ReadBinding, signal: AbortSignal, live: () => boolean): Promise<boolean>;
 }
 export interface EnrollmentOwner extends Omit<RetentionAuthority, "lead" | "enroll"> {
@@ -56,7 +57,7 @@ function approvedRead(template: ReadTemplate, scope: TrustedRunScope, invocation
 
 // Use the live public registry and the effective Talk declaration. A host
 // preview can be found by name, but must also be the exact read-only kit tool.
-async function registration(turns: Turns, original: OriginalTalk) {
+export async function registration(turns: Turns, original: Pick<OriginalTalk, "request" | "reads">, limits: AuthorityLimits) {
   const { request: { scope, agent }, reads } = original;
   const { user, chat, session } = scope;
   if (await turns.talks.agent({ user, chat, session }) !== agent.definition) return;
@@ -64,30 +65,42 @@ async function registration(turns: Turns, original: OriginalTalk) {
   const at = { user, chat, session };
   const definitions = turns.harness.definitions;
   const run: RunAs = { ways: ["talk"] };
-  const list = (await definitions.list(at, run)).filter(d => d.name === agent.definition);
+  const available = await definitions.list(at, run);
+  if (available.length > limits.nodes || reads.length > limits.scan) return;
+  const list = available.filter(d => d.name === agent.definition);
   if (list.length !== 1 || list[0].off) return;
   const tools = await definitions.tools(at);
   const declared = (await definitions.declared(at, agent.definition, run)).tools;
   const hosts = reads.some(r => r.correction) ? await turns.env.tools?.all(at) : [];
+  if (tools.length > limits.nodes || declared.length > limits.nodes || (hosts?.length ?? 0) > limits.nodes
+    || list[0].tools.length > limits.nodes || list[0].outOfReach.length > limits.nodes) return;
   const pins = [];
   for (const { call, family, correction } of reads) {
     const found = tools.filter(t => t.name === call.name);
     if (found.length !== 1 || found[0].from !== call.from || found[0].family !== family) return;
+    const offered = declared.filter(t => t.name === call.name);
+    if (offered.length !== 1) return;
     if (correction) {
       const selected = hosts?.filter(t => t.name === call.name);
-      if (selected?.length !== 1) return;
+      if (selected?.length !== 1 || list[0].outOfReach.includes(family)) return;
       const [tool] = selected;
       if (tool.family !== family || tool.tier !== "read" || tool.reading !== true || tool.replay !== "safe"
         || tool.right !== undefined || tool.rightStates !== undefined || tool.lane !== undefined
         || tool.lanes !== undefined || tool.switchable !== undefined || tool.admission !== undefined) return;
-      pins.push([found[0], tool.parameters]);
+      pins.push([found[0], offered[0], tool.parameters]);
     } else {
-      const offered = declared.filter(t => t.name === call.name);
-      if (offered.length !== 1) return;
+      if (call.name === "tool_search" && call.args && typeof call.args === "object" && Object.hasOwn(call.args, "guide")) {
+        const args = call.args;
+        if (Array.isArray(args)) return;
+        const target = declared.filter(item => item.name === args.guide);
+        if (target.length !== 1) return;
+        pins.push(target[0]);
+      }
       pins.push([found[0], offered[0]]);
     }
   }
-  return digest([agent, list[0].tools, pins]);
+  const selected = [agent, list[0].tools, list[0].outOfReach, pins];
+  if (Buffer.byteLength(encode(selected)) <= limits.documentBytes) return digest(selected);
 }
 
 function valid(original: OriginalTalk, request: RunnerRequest, input: EnrollmentOwner) {
@@ -143,7 +156,7 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
         const { original, bindings } = structuredClone(saved);
         if (!valid(original, request, input)) return;
         const { policy, reads, basis, checkpoint, origin, record, submission } = original;
-        const registrationStamp = await registration(lane, original);
+        const registrationStamp = await registration(lane, original, input.limits());
         if (!registrationStamp) return;
         const authorization = digest([original, registrationStamp]);
         const enrollment: Enrollment = { request, basis, checkpoint, origin, submission, authorization,
@@ -181,15 +194,19 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
           return reads.find(r => same(r.call, effective) && approvedRead(r, scope, invocation));
         };
         const registered = async () => {
-          if (await registration(lane, original) === registrationStamp) return true;
+          if (await registration(lane, original, input.limits()) === registrationStamp) return true;
           stale = true;
           return false;
         };
         const runner: RunnerHold = {
+          liveActor: held.liveActor,
+          ...(held.issue && { issue: held.issue.bind(held) }),
+          ...(held.dispatchTalk && { dispatchTalk: held.dispatchTalk.bind(held) }),
+          ...(held.finishTalk && { finishTalk: held.finishTalk.bind(held) }),
           current: db => current(db) ? structuredClone(enrollment) : undefined,
           async prepareRead(call, stamp, dispatch, live) {
             const template = select(call);
-            if (!template || !nonblank(stamp) || !live() || !current(app.db)) return false;
+            if (!template || !nonblank(stamp) || !live() || !current(app.db) || held.ready && !held.ready(dispatch)) return false;
             const memo = { template: template.id, checkpoint: stamp, authorization, op: call.op, invocation: call.invocation };
             if ((dispatch || bound.has(template.id)) && !same(bound.get(template.id), memo)) return false;
             if (!await registered() || !live() || !current(app.db)) return false;

@@ -22,11 +22,12 @@
 // secret again, as `cast_update` holds one. Knowledge struck apart from the perception stays struck, and
 // a secret nothing standing gives stays let go: the answer says so. Every write of a page is the
 // owner's own change, of no turn and placed after the newest reply, so it lands while a run goes on
-// and in a branch with no turn of its own, and the Author is told of it in the next briefing as his
+// and in a branch with no turn of its own, and, except for private wording, the Author is told of it in the next briefing as his
 // own edit; what the record keeps outside turns (a base document, a source, which person it is) is
 // noted in the story lane by an `edit` entry. Each write tells the chat's pages to read again. The
 // words of every refusal are lines of `.prompts/cast-answers.md`, as the chat has them.
 
+import { createHash } from "node:crypto";
 import type { JsonObject } from "rp-harness/contract";
 import { type FormProblem, route, RouteError, shape } from "../app";
 import { gameSide } from "./game";
@@ -62,6 +63,7 @@ import {
   characterTarget,
   chatLine,
   findCharacter,
+  nameKey,
   pinCasting,
   type RowPart,
   setPerson,
@@ -77,6 +79,9 @@ import { castFields } from "../shared/cast-projection";
 import { mindsShown } from "./views";
 import {
   type CastCharacter,
+  type CastRewordAsk,
+  rewordBody,
+  rewordReply,
   type CastCounts,
   type CastEdited,
   type CastCarriedKnowledgeShown,
@@ -117,10 +122,11 @@ import { freshnessOf, type SourceNow, type SourceReader, sourcesNow } from "./so
 import { perceptionTokens, takeInBatches } from "./take-in";
 import { CAST_LANE, type Unread } from "./update";
 import { type JobsAt, jobsAt, type JobsOf, playedByIn, recordWaits, turnsSince, waitsUnasked } from "./waiting";
-import { playerOf } from "./ensemble";
+import { playerOf, sessionOf } from "./ensemble";
 
 export const CAST_PATH = "/api/v1/chats/:chat/cast";
 export const CHARACTER_PATH = "/api/v1/chats/:chat/cast/:character";
+export const CHARACTER_REWORD_PATH = "/api/v1/chats/:chat/cast/:character/reword";
 export const CHARACTER_STRIKE_PATH = "/api/v1/chats/:chat/cast/:character/strike";
 export const CHARACTER_CASTING_PATH = "/api/v1/chats/:chat/cast/:character/casting";
 export const CHARACTER_BASE_PATH = "/api/v1/chats/:chat/cast/:character/base";
@@ -132,7 +138,11 @@ export const CHARACTER_PERCEPTIONS_PATH = "/api/v1/chats/:chat/cast/:character/p
 /** Who a change from the page is by, and where it came from: the player, as the store's sources name them and the play panels record their taps. */
 export const PLAYER = "player";
 
+type EditOrigin = { surface: "cast" } | { surface: "assistant"; session: string; callId: string };
+
 export interface CastRoutesDeps {
+  /** Attach a receipt to the actual change inside the write. No request fields select this operation. */
+  onReword?(db: Edit["db"], change: { user: string; chat: string; character: string; item: string; part: "mind" | "memory"; rev: string; change: number; origin: EditOrigin }): void;
   /** RPE's store: its database holds the cast. */
   store: Store;
   /** The application's write queue: every write goes through it. */
@@ -422,6 +432,7 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, jo
       name: c.name,
       chat: c.chat,
       person: c.person,
+      ...(casting === null && r.record.items.get(castingItemId(c.id))?.fields.parked === true ? { obsoleteParked: true } : {}),
       casting: casting === null ? null : { as: casting.as, pinned: casting.pinned, line: casting.line, ...(casting.group !== null ? { group: casting.group } : {}), ...(casting.parked ? { parked: true } : {}) },
       from: from.get(c.id) ?? { carried: false, played: false },
       counts: counts.get(c.id) ?? emptyCounts(),
@@ -445,8 +456,18 @@ function writeShown(r: Reading, row: CastRow): CastWriteShown {
   return { turn: row.turn === "" ? null : row.turn, message: r.record.at.replyOf(row.turn), imported: r.imported(row.turn), by: row.by, wrote: castFields(row.part, row.value) };
 }
 
+function wordingRev(r: Reading, item: CastItem): string | undefined {
+  if (r.record.at.turn !== null || item.dropped || typeof item.fields.text !== "string") return;
+  if (item.part !== "memory" && (item.part !== "mind" || item.fields.kind === IMPORTED_KIND)) return;
+  // The item's own sequence detects a later return to the same words. A sibling write has no bearing on it.
+  const history = item.rows.map(({ s, change, ...row }) => row);
+  return createHash("sha256").update(JSON.stringify([r.user, r.record.at.chat, item.character, item.part, item.id, item.fields, history])).digest("hex");
+}
+
 export function entryShown(r: Reading, item: CastItem): CastEntryShown {
+  const rev = wordingRev(r, item);
   return {
+    ...(rev === undefined ? {} : { rev }),
     id: item.id,
     part: item.part as CastEntryShown["part"],
     fields: castFields(item.part, item.fields),
@@ -648,6 +669,29 @@ export function castOps(deps: CastRoutesDeps) {
         const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
         return { chat, turn, ...(await characterShown(deps, r, character, settings, { part: ask.part ?? null, skip: ask.skip ?? 0, size: settings.queryItems })) };
       }),
+    reword: (user: string, chat: string, who: string, body: CastRewordAsk, origin: EditOrigin = { surface: "cast" }) =>
+      inWords(deps, user, chat, async () => {
+        chatHeld(deps.store, user, chat);
+        const changed = await deps.writes.run((db) => {
+          const r = readingAt(deps.store, user, chat, null);
+          const character = editTarget(r, who);
+          const item = r.record.items.get(body.id);
+          const fields = { who: character.name, id: body.id };
+          if (character.id !== who || !item || item.character !== who || (item.part !== "mind" && item.part !== "memory")) throw new Refused(404, "page_no_entry", fields);
+          const rev = wordingRev(r, item);
+          if (rev === undefined) throw new Refused(404, "page_no_entry", fields);
+          if (!body.text.trim() || !body.rev.trim()) throw new Refused(400, "page_reword_invalid", fields);
+          if (rev !== body.rev) throw new Refused(409, "page_stale_entry", fields);
+          if (item.fields.text === body.text) return false;
+          const writer: CastWriter = { user, turn: null, chat, by: PLAYER, agent: null, job: null, at: r.clock?.now ?? null, now: (deps.now ?? Date.now)(), source: PLAYER };
+          // Keep the private correction out of the owner-edit briefing.
+          const [row] = writeCast(deps.store, writer, [{ character: who, part: item.part, item: item.id, value: { text: body.text }, stamp: { cite: { tell: false } } }]);
+          if (row?.change !== undefined) deps.onReword?.(db, { user, chat, character: who, item: item.id, part: item.part, rev, change: row.change, origin });
+          return true;
+        }, "cast.reword");
+        if (changed) deps.changed(chat);
+        return { changed };
+      }),
     /** Strikes an entry of a character's record, or takes its strike back, as the player's own change on the chat's newest turn. */
     strike: (user: string, chat: string, who: string, body: CastStrike) =>
       inWords(deps, user, chat, async (): Promise<CastStruck> => {
@@ -692,16 +736,20 @@ export function castOps(deps: CastRoutesDeps) {
         const turns = stretch.map((t): StageTurnShown => {
           const read = stage.get(t);
           const carried = !played.has(t);
-          const people = (read?.who ?? []).map((name): StagePersonShown => {
+          const seen = new Set<string>();
+          const people = (read?.participants ?? read?.who ?? []).flatMap((name): StagePersonShown[] => {
             const character = findCharacter(deps.store.db, user, r.chats, name);
-            return {
-              name,
+            const key = character?.id ?? `name:${nameKey(name)}`;
+            if (seen.has(key)) return [];
+            seen.add(key);
+            return [{
+              name: character?.name ?? name,
               character: character?.id ?? null,
               casting: character === null ? null : (castingInForce(r.record, character)?.as ?? null),
               perceptions: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []),
               untaken: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []).filter((id) => !takenBy(character.id).has(id)),
               files: character === null || !carried ? [] : importedFiles(r.record, character.id).map((f) => ({ name: fileName(f), filed: isFiled(f) })),
-            };
+            }];
           });
           return { turn: t, message: r.record.at.replyOf(t), carried, read: read?.how ?? "none", people };
         });
@@ -757,9 +805,15 @@ export function castOps(deps: CastRoutesDeps) {
           const pin = (casting: Casting | null): void => pinCasting(e.db, user, id, casting, { chat, now: e.now });
           // The group and the parked mark he gives that differ from what stands; a blank group, as null, takes it out of its group.
           const group = body.group === undefined ? undefined : body.group === null || body.group.trim() === "" ? null : body.group.trim();
+          const prior = e.r.record.items.get(castingItemId(id))?.fields;
+          const oldGroup = typeof prior?.group === "string" ? prior.group.trim() || null : null;
+          const parked = prior?.parked === true;
+          const as = body.as ?? e.r.record.castingOf(id)?.as ?? null;
+          const effective = as === null ? null : { as, group: group === undefined ? oldGroup : group };
+          if ((body.parked ?? parked) && sessionOf(e.character, effective)?.definition !== "character") throw new Refused(400, "page_cannot_park", { who: e.character.name });
           const side: JsonObject = {};
-          if (group !== undefined && group !== (was?.group ?? null)) side.group = group;
-          if (body.parked !== undefined && body.parked !== (was?.parked ?? false)) side.parked = body.parked;
+          if (group !== undefined && group !== oldGroup) side.group = group;
+          if (body.parked !== undefined && body.parked !== parked) side.parked = body.parked;
           const sided = Object.keys(side).length > 0;
           if (body.as === null) {
             if (body.pin) throw new Refused(400, "page_pin_needs_casting", { who: e.character.name });
@@ -963,6 +1017,17 @@ export function castRoutes(deps: CastRoutesDeps) {
       reply: castEditedReply,
       refusal,
       handle: ({ user, params, body }) => ops.person(user, params.chat, params.character, body),
+    }),
+    route({
+      method: "POST",
+      path: CHARACTER_REWORD_PATH,
+      access: "page",
+      group: "cast",
+      does: "Revises only the words of one current mind entry or memory at the revision the owner read.",
+      body: rewordBody,
+      reply: rewordReply,
+      refusal,
+      handle: ({ user, params, body }) => ops.reword(user, params.chat, params.character, body),
     }),
   ] as const;
 }

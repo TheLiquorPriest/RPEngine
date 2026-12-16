@@ -2,9 +2,11 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, DeliveryPacket, EvidencePort, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
-  JsonValue, ReplySink, RunScope, StockTraceRecord, ToolAdmission, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+  AgentRef, ApprovalTarget, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, DeliveryPacket, EvidencePort, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, RunScope, StockTraceRecord, ToolAdmission, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
+import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
+import type { SteerPress } from "../../shared/steer";
 import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
 import type { EffectService } from "../effects";
@@ -25,9 +27,19 @@ export type Producer = {
   phase?: "admit" | "deliver" | "settle";
 };
 export type Recovery = { store: string; op: string; index: number };
+// A page can request one specific read with its send. It never supplies a
+// plan, work assignment, template, grant or invocation.
+export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; source: Ref };
+export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
+export type TalkOrigin = Catalog & {
+  catalog?: Catalog;
+  writer: string;
+  live(): boolean;
+  seal(value: unknown): string;
+};
 export type Lookup =
-  | { kind: "page"; user: string; target: ReadTarget | Press; op?: string }
-  | { kind: "post"; user: string; session: string; run: string; message: string }
+  | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
+  | { kind: "post"; user: string; session: string; run: string; message: string; read?: TalkRead }
   | { kind: "producer"; user: string; producer: Producer }
   | { kind: "recover"; user: string; key: Recovery };
 
@@ -103,15 +115,19 @@ export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
 export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: () => void) => void;
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+  liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
   child?(db: Database, invocation: string, slot: number, ids: Pick<AssignmentChild, "parent" | "task" | "conversation">): ChildHold | undefined;
+  dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
+  finishTalk?(live: () => boolean): Promise<void>;
   prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
   delivery?(db: Database): boolean;
 }
 export interface RunnerHold extends Destinations, Pick<EvidenceHost, "visible" | "external"> {
+  issue?(checkpoint: string, authorization: string): Promise<void>;
   current(db: Database): Enrollment | undefined;
   destination?(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
@@ -123,6 +139,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   incarnation?: string;
   catalog?: Catalog;
   commandDigest?: string;
+  live?: LiveRecord;
   producer?: Producer;
   assignment?: AssignmentProof;
   // Independently held take-up and the original producer, even on replay.
@@ -145,12 +162,68 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // the writer. A recovery hold can attest only the original journal identity.
 export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
   current(db: Database): Admission | undefined;
+  head?(): LiveObservation | undefined;
   destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
 }
 
 type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
-export type Original = { target: Press; control: Control; variant: OwnerCommand };
+export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
+export type Original = {
+  target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
+  close?: { scope: TrustedRunScope; store: string; writer: string; opened: number; catalog?: Catalog & { writer: string } };
+};
+export type CloseIntent = (call: SteerCall, op: string, close?: CloseSelection) => Promise<Original | undefined>;
+// Writer-owned, supplied only at the existing bindAuthority installation.
+export interface LiveRecord {
+  scope: TrustedRunScope;
+  writer: string;
+  store: string;
+  action: SteerAction;
+  head: LiveObservation;
+  confirmTurn?: string;
+  adapterGeneration?: string;
+  mandate?: Ref;
+  // These projections are required only for the corresponding actions.
+  view?: RunView;
+  recipient?: { address: string; to: string };
+  lead?: { key: string; standing: boolean };
+  jobStamp?: string;
+  custody?: Pick<AuthorityLease, "actor" | "checkpoint" | "basis"> & { origin: WorkRef };
+}
+export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "external">> {
+  current(): Original | undefined;
+  // Independently observed current selection. A retained receipt needs
+  // only current(), including its original immutable selection.
+  head?(): LiveObservation | undefined;
+  release(): void;
+}
+export interface ActorProof {
+  approval?(target: ApprovalTarget): boolean;
+  member(): LiveSelection | undefined;
+  observe(read: () => Promise<string | undefined>, custody: NonNullable<LiveRecord["custody"]>): () => void;
+  // Exact persisted approval, still visible and usable by this enrollment.
+  retained(op: string): { original: Original; on?: Required<RunOnChange> } | undefined;
+}
+export type TalkActor = { member: LiveSelection; custody: NonNullable<LiveRecord["custody"]> };
+export type ObserveTalk = (scope: TrustedRunScope, run: string) => TalkActor | undefined;
+export interface ThreadWriter {
+  active: ObserveTalk;
+  current(session: string): NonNullable<Original["close"]> | undefined;
+  seal(value: unknown): string;
+}
+export interface ThreadOwner {
+  connect(writer: ThreadWriter): void;
+  open(auth: CallAuth, chat: string | null, signal: AbortSignal): Promise<{ session: string; store: string; attempt: string }>;
+  withdraw(call: SteerCall, op: string): Promise<boolean>;
+}
+export interface LiveInputs {
+  actor?(request: RunnerRequest): ActorProof | undefined;
+  activation: LiveAuthority["activation"];
+  mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
+}
+export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
+
 export interface AuthorityMount {
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
@@ -166,9 +239,12 @@ export interface AuthorityMount {
   work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; current(): boolean } | undefined,
     connect: (publish: EvidencePort["publish"], current: (evidence: EvidenceService) => boolean) => void): WorkPort;
   // The destination retains the independently observed press and revision.
-  original?(call: { user: string; auth: CallAuth; signal: AbortSignal }, op: string): Promise<{
-    current(): Original | undefined; release(): void;
-  } | undefined>;
+  threads?: ThreadOwner;
+  original?(call: PressRequest, op: string): Promise<PressHold | "ambiguous" | undefined>;
+  live?: LiveInputs;
+  submit?(origin: TalkOrigin, request: RunnerRequest, read: TalkRead | undefined,
+    enroll: () => Promise<RunnerHold | undefined>): Promise<RunnerHold | undefined>;
+  receipt?(origin: TalkOrigin, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   enroll?(request: RunnerRequest, signal: AbortSignal): Promise<RunnerHold | undefined>;
   lead?(scope: TrustedRunScope, definition: string): AgentRef | undefined;
   open(): void;
@@ -176,7 +252,14 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  observeTalk?(read: ObserveTalk): void;
+  openThread?: ThreadOwner["open"];
+  withdrawThread?: ThreadOwner["withdraw"];
   readonly cursorKey: Uint8Array;
+  receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
+  steering?: SteerSource;
+  closeIntent?: CloseIntent;
+  activation?: LiveAuthority["activation"];
   // Resolve through the same open writer inventory as seat(), including the
   // original root on recovery. No store allocation or guessed thread for reads.
   store(owner: SeatOwner): string | undefined;
@@ -192,17 +275,24 @@ export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | 
   inventory(user: string): { scope: HostUserScope; barred: boolean; state: InventoryState };
 }
 
+export type CancelAdapter = (current: () => boolean) => Promise<boolean>;
+
 export interface LaneCalls {
   read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>): Promise<T>;
   command<T>(auth: CallAuth, target: Press, control: Control, variant: OwnerCommand, signal: AbortSignal,
-    call: (scope: TrustedRunScope & OwnerScope) => Promise<T>): Promise<T>;
+    call: (scope: TrustedRunScope & OwnerScope, bindStop: (cancel: CancelAdapter) => void) => Promise<T>, witness?: string): Promise<T>;
 }
 
 export interface LaneAuthority extends LaneCalls {
+  openThread?: ThreadOwner["open"];
+  withdrawThread?: ThreadOwner["withdraw"];
+  steering?: SteerSource;
+  closeIntent?: CloseIntent;
   activate(): Promise<void>;
   current(): HostUserScope | undefined;
   post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,
-    stored?: () => void): Promise<void>;
+    stored?: () => void, read?: TalkRead): Promise<void>;
+  receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   produce<T>(producer: Producer, signal: AbortSignal, call: (scope: TrustedRunScope,
     services: { evidence: EvidenceService; effects: EffectService }) => Promise<T>): Promise<T>;
   correction?(admission: ToolAdmission): (CorrectionGrant & { call: ProducerCall; checkpoint: string }) | undefined;

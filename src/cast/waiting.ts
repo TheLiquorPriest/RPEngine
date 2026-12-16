@@ -91,7 +91,7 @@ export function inHandOf(jobs: readonly JobRead[], at: CastAt, began: number, pl
     );
 }
 
-/** Whether a job is for a character: its own session's, playing it, or its group's, for the members its brief names. */
+/** Whether a job is for a character: its own session's, playing it, or its group's, for the members selected at admission. */
 export function isFor(job: JobRead, character: Character, playedBy: (plays: string) => string | null): boolean {
   return job.plays !== null ? playedBy(job.plays) === character.id : (job.members?.includes(character.id) ?? false);
 }

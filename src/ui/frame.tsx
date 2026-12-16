@@ -4,7 +4,7 @@
 // went wrong, and what an update left waiting for the user's own files (`Frame`). A page is offered by
 // both shells by its own entry, with no edit here. Whatever a page or a notice throws is held where it was
 // thrown (`Caught`), so the bars and the frame always draw: a page says in its place that it could not be
-// shown, and why where RPE on the server is older than it (`PageFailed`).
+// shown, and where to compare the builds (`PageFailed`).
 
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -17,6 +17,8 @@ import { type ClientState, NoSuchRoute, type RpeClient } from "./client";
 import type { PageEntry } from "./page-entry";
 import { PAGES } from "./page-list";
 import { movedWaiting, UPDATES_VIEW, updatesWatch } from "./updates";
+import { Identity, pageHeader, pagesDiffer, serverHeader } from "./pages/runtime/identity";
+import { buildWords } from "./pages/runtime/build-words";
 import { errorWords, num } from "./words";
 
 /** Where a page's navigation entry goes, for the chat the page is on: a page that is about a chat, or can show one's own levels, takes it. */
@@ -429,19 +431,20 @@ export class Caught extends Component<{ at: string; shown(error: unknown, again:
 
 /**
  * In the page's place, where it threw: that it could not be shown. Where RPE on the server has no route the page asked for, or runs another
- * build than these pages, that RPE is older than this page needs, with both builds and the way to Runtime, where its Update is. The error's
+ * build than these pages, with both builds and the way to Runtime, where its Update is. The error's
  * own words are folded beneath, for whoever looks for the fault. It reads nothing it could throw on: the builds route answers alike in every
  * build from 3.2.1.3.06 on, and a read that fails leaves the build unnamed.
  */
 export function PageFailed(props: { error: unknown; route: Route; onAgain(): void }) {
   const app = useApp();
-  const [running, setRunning] = useState<string | null>(null);
+  const pages = pageHeader(app.build);
+  const [running, setRunning] = useState<ReturnType<typeof pageHeader> | null>(null);
   useEffect(() => {
-    if (app.build === undefined) return undefined;
+    if (pages.id === null) return undefined;
     let alive = true;
     app.client.call("GET /api/v1/status/builds", {}).then(
       (reply) => {
-        if (alive && typeof reply.builds.running === "string") setRunning(reply.builds.running);
+        if (alive && typeof reply?.builds?.running === "string") setRunning(serverHeader(reply.builds));
       },
       () => undefined,
     );
@@ -449,11 +452,11 @@ export function PageFailed(props: { error: unknown; route: Route; onAgain(): voi
       alive = false;
     };
   }, []);
-  // Where RPE's build is known, it alone says whether RPE is older: a route that even these pages' own build has not is a fault of the page.
-  const older = running !== null && app.build !== undefined ? running !== app.build : props.error instanceof NoSuchRoute;
-  const toRuntime = older && props.route.page !== "runtime";
+  const skew = running && pagesDiffer(pages, running);
+  const needsBuilds = skew || props.error instanceof NoSuchRoute;
+  const toRuntime = needsBuilds && props.route.page !== "runtime";
   return (
-    <div class="lre-stack rpe-page" data-page-failed={older ? "older" : "fault"}>
+    <div class="lre-stack rpe-page" data-page-failed={needsBuilds ? "builds" : "fault"}>
       <Banner
         tone="warn"
         icon="alert"
@@ -465,13 +468,16 @@ export function PageFailed(props: { error: unknown; route: Route; onAgain(): voi
           </>
         }
       >
-        <span>
-          {!older
+        {skew && pages.state === "verified" && running.state === "verified" ? (
+          <div class="lre-stack">
+            <Identity title={buildWords.server} header={running} />
+            <Identity title={buildWords.pages} header={pages} />
+          </div>
+        ) : <span>
+          {!needsBuilds
             ? "Something in it went wrong while it was drawn. The other pages still work."
-            : running === null || app.build === undefined
-              ? "RPE on the server is older than this page needs. Update RPE on the Runtime page; this page opens once RPE runs the new build."
-              : `RPE on the server runs build ${running}, which is older than this page needs: these pages are build ${app.build}. Update RPE on the Runtime page; this page opens once RPE runs build ${app.build}.`}
-        </span>
+            : skew && running.id && pages.id ? buildWords.mismatch(running.id, pages.id) : buildWords.missingRoute}
+        </span>}
       </Banner>
       <Disclosure summary="What failed" defaultOpen>
         <code class="lre-id">{errorWords(props.error)}</code>

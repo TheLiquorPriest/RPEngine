@@ -38,11 +38,12 @@ import { writeSetting } from "../app/settings-routes";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
-import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UNDERSTUDY, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, objectionsOf, playerMindOf, type SourceReader, understudyOf } from "../cast";
-import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
-import { groupKey } from "../shared/cast-group";
+import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UNDERSTUDY, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, objectionsOf, playerMindOf, type SourceReader, understudyOf } from "../cast";
+import { groupAt, type JobMembers, nearAt, obsoletePersonal, playedAt, playsGroup } from "../cast/ensemble";
 import { mountAuthority, type AuthoritySource, type LaneAuthority } from "./authority";
-import { groupJobReader } from "./group-jobs";
+import { castJobReads, groupJobMembers } from "./group-jobs";
+import { RecentTalks } from "./talk-recent";
+import type { TalkReadBinding } from "./talk-reads";
 import { PLAY_CARRY_TOOLS, playCarryTools } from "./play-carry";
 import { castAt } from "../cast/path";
 import { charactersOf, sheetSettings } from "../cast/record";
@@ -81,6 +82,7 @@ import type { LoreTurns } from "../lore/sources";
 import { TurnMarks } from "./marks";
 import { FOLDER_KIND } from "./live-routes";
 import { Requests, REQUESTS_KIND } from "./requests";
+import { retainedDurable } from "./retention";
 import { CARRIED_SESSION, Runs } from "./runs";
 import { stateSearcher, storySearcher } from "./searchers";
 import { createNearLook } from "./near";
@@ -349,6 +351,7 @@ export function openAppStore(app: Pick<App, "db" | "log" | "live" | "paths" | "w
 
 export interface TurnsOptions {
   authority?: AuthoritySource;
+  talkCheckpoint?: TalkReadBinding["checkpoint"];
   store: Store;
   /**
    * The adapter's reads of Lumiverse, its chat port, and Lumiverse's Stop of one generation of the
@@ -388,6 +391,7 @@ export interface TurnsOptions {
 /** Everything the turn lane made, for the composition and the routes. */
 export interface Turns {
   authority?: LaneAuthority;
+  talkRead?: TalkReadBinding;
   lane: TurnLane;
   store: Store;
   harness: PlacingHarness;
@@ -533,7 +537,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         },
         // The character an agent plays, as the cast finds it by name along the chat's line: its own folder of the workspace is named by its id (item 10).
         async castCharacter(scope, plays) {
-          return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
+          return store.afar(() => playedAt(store, scope, plays, "character")?.id ?? null);
         },
         // The ensemble group an agent (or its helper/reader) plays, resolved from the cast along the chat's line.
         async castGroup(scope, plays) {
@@ -850,24 +854,17 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       if (states[0] === "done" && since === Number.POSITIVE_INFINITY) continue;
       let cursor: string | undefined;
       do {
-        const page = await harness.jobs.list({ user, chat, states, ...(cursor !== undefined ? { cursor } : {}) });
+        const page = await harness.jobs.list({ user, chat, states, limit: 100, ...(cursor !== undefined ? { cursor } : {}) });
         out.push(...page.jobs.filter((j) => states[0] !== "done" || (j.ended ?? 0) >= since));
         cursor = page.next;
       } while (cursor !== undefined);
     }
-    // An ensemble's job plays a group, never the person its key would name: it is no character's job, and is its group's, for the
-    // members its brief names (`groupJobMembers`), among the group's members as the cast stands at the chat's head.
-    const any = out.some((j) => playsGroup({ definition: j.agent }));
-    const groups = any ? castHere(store, user, chat, null) : null;
-    const byKey = groups === null ? new Map<string, Group>() : groupsOn(groups.record, groups.characters);
-    const membersOf = any ? await groupJobReader(files, { user, chat, session: NO_SESSION }) : null;
-    return out.map((j): JobRead => {
-      const plays: string | null = j.plays ?? null;
-      if (!playsGroup({ definition: j.agent })) return { id: j.id, plays, ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
-      const group = plays === null ? undefined : byKey.get(groupKey(plays));
-      const members = group === undefined || membersOf === null ? [] : membersOf(group, j);
-      return { id: j.id, plays: null, ...(plays !== null ? { group: plays } : {}), ...(members.length > 0 ? { members: members.map((m) => m.character.id) } : {}), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
-    });
+    return castJobReads(store, files, { user, chat, session: NO_SESSION }, out);
+  };
+  const jobMembers: JobMembers = async (scope, id, group) => {
+    const job = await harness.jobs.get(scope.user, id);
+    if (!job || job.id !== id || job.scope.user !== scope.user || job.scope.chat !== scope.chat || !playsGroup({ definition: job.agent }) || job.plays !== group.key) return [];
+    return groupJobMembers(store, files, scope, group, job);
   };
   // Who was on stage at each turn the cast counts, and how that was read (R-56, `countedOn`): the open scene's own list of who is in it; with none recorded, who the state places where the owner's character stands; with neither, nobody. With the place and the story's time there.
   // The scene each turn was played in, and those closed at the reading, from the story record. Whether his own character has a mind is his setting for the chat (`cast.playerMind`), read at each use; the cast's settings are the chat's.
@@ -888,6 +885,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       closedIn: ({ user, chat }, turn) => store.afar(() => scenesClosedIn(store, user, chat, turn)),
       priorPieceInScene: ({ user, turns, agent }) => ledger.hasPriorPieceInTurns(user, turns, agent),
       jobs: castJobs,
+      jobMembers,
       playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND])),
       settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
       tokens: async (scope) => tokenCount((await turnSettings(files, scope, app.log)).charsPerToken),
@@ -1017,6 +1015,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           settings: settings.cast,
           start: settings.castStart,
           jobs: castJobs,
+          jobMembers,
           near: settings.engine,
           mapSettings: settings.map,
           tokens,
@@ -1101,10 +1100,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     lore,
     loreIndex,
     async (scope, reader, signal) => {
-      if (!playsGroup(reader)) return null;
+      if (!playsGroup(reader)) {
+        if (await store.afar(() => obsoletePersonal(store, scope, reader))) return [];
+        return null;
+      }
       const group = reader.plays === undefined ? null : await store.afar(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays!, reader.job ?? null));
+      const members = !group ? [] : reader.job === undefined ? group.members : await jobMembers(scope, reader.job, group);
       signal?.throwIfAborted();
-      return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+      return members.map((m) => ({ id: m.character.id, name: m.character.name }));
     },
     async (scope, reader, signal) => {
       const at = { user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) };
@@ -1161,7 +1164,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return result;
   };
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
-  const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
+  const talks: Talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log,
+    now: () => clock.now(), harness: () => harness, place, authority: () => authority?.lane,
+    recent: !options.authority && options.seat !== false ? new RecentTalks(app) : undefined });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
@@ -1190,10 +1195,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     now: () => clock.now(),
     jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn),
     jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }),
-    job: async (user, id) => {
-      const job = await harness.jobs.get(user, id);
-      return job === undefined ? null : { brief: job.brief, ...(job.for !== undefined ? { for: job.for } : {}) };
-    },
+    jobMembers,
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
     noteTellingWriter: (user, turn, agent) => ledger.noteTellingWriter(user, turn, agent),
@@ -1603,7 +1605,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     clock,
     // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).
-    ...(options.seat === false ? {} : { durable: sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
+    ...(options.seat === false ? {} : { durable: retainedDurable(app.db) ?? sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),
@@ -1616,6 +1618,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const codemodeWorker = assetPath(process.env.RPH_CODEMODE_WORKER);
   const authority = options.authority && mountAuthority(app, store, clock, env, options.authority,
     () => harness, scope => talks.agent(scope));
+  const talkRead = authority && { limits: app.config.live, checkpoint: options.talkCheckpoint };
   const harness = placingJobs(
     createHarness(env, {
       appName: "RPE",
@@ -1627,6 +1630,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   );
   const close = harness.close.bind(harness);
   if (authority) {
+    if (harness.talk) harness.talk = talks.observeStorage(harness.talk);
     let closing: Promise<void> | undefined;
     harness.close = () => {
       authority.drain();
@@ -1791,6 +1795,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { authority: authority?.lane, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

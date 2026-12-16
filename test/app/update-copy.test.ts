@@ -14,17 +14,25 @@ import { target, pulseFile } from "../../src/app/recovery/runtime";
 import { install, type Driver, reserveStarts, planSwap, repairInstallation, type PlannedSwap } from "../../src/app/recovery/unit-install";
 import { loadConfig, dataPaths } from "../../src/app/config";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { lstat, chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog } from "../../src/app";
+import { appRoutes, BUILDS_PATH, CHANGELOG_PATH, STATUS_PATH } from "../../src/app/app";
+import { Answers } from "../../src/app/answers";
+import { RouteTable } from "../../src/app/routes";
+import { callRoute } from "./call";
 import { appCopyPlaces, copyUpdate, copyBuild, installCopy, LEGACY_START } from "../../src/app/app-copy";
 import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
+import * as statements from "../../src/app/build-statement";
 import { effective, replaceUnit, managedSwap, micros, verifyRuntime, commandMatches } from "../../src/app/recovery/unit";
 import { unitWord, removeRpeService, rpeUnitText, type Systemctl } from "../../src/app/up";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { type AppFile, Builds, type UpdateSettings } from "../../src/app/update";
 import { bearer, cliIo, makeBed, makeKey, OWNER, writeConfig } from "./helpers";
+import { stageIdentity } from "../../scripts/build-identity";
+import { readBuild } from "../../src/app/build-identity";
+import { decodeBuild, historyPage, sameIdentity, upgradeHistory, type BuildRead, type ChangeEntry, type MatchedBuild } from "../../src/shared/build-identity";
 
 const SETTINGS: UpdateSettings = { restart: true, versionWaitMs: 1000, lookEveryMs: 1, startTries: 2, startWindowMs: 60_000, checkWaitMs: 1000, keepCopies: 1 };
 
@@ -57,6 +65,275 @@ describe("RPE's own copy takes a new build", () => {
 
   const current = (): Promise<string> => readFile(join(appCopyPlaces(data).current, "rpe.js"), "utf8");
 
+  function release(id: string, patch: string, previous: ChangeEntry[] = []): MatchedBuild {
+    const version = "2.3.4.5." + patch;
+    const names = { series: "Beryl", release: "Plain", build: "Elm" };
+    const identity = {
+      ...names, version, commit: id.padEnd(40, "0"), type: "alpha",
+      harness: { ...names, version: "1.2.3.4.00", type: "stable", commit: "b".repeat(40), tag: "v1.2.3.4.00" },
+    } satisfies MatchedBuild["identity"];
+    const entry: ChangeEntry = { version, type: "alpha", date: "1 Jan 2027", build: "Elm", sections: [{ kind: "added", text: "Entry " + patch }] };
+    return { state: "verified", id, identity, engine: [entry, ...previous], harness: [{ ...entry, type: "stable", version: identity.harness.version }] };
+  }
+
+  async function restate(id: string) {
+    const text = statementText(await statementOf(dist, id));
+    await writeFile(join(dist, STATEMENT_FILE), text);
+    return statedHash(text);
+  }
+
+  async function runtimeRoutes(stamp: BuildRead, startError: string | null = null) {
+    const version = stamp.id!;
+    const file: AppFile = {
+      path: join(appCopyPlaces(data).current, "rpe.js"),
+      copy: copyUpdate(data, join(dist, "rpe.js"), async () => startError),
+      settings: async () => ({ ...SETTINGS, restart: false }),
+      service: async () => true, sleep: async () => {},
+      buildOf: async () => { throw Error("unexpected version check"); },
+      startsOn: async () => { throw Error("unexpected start"); },
+      restart: () => { throw Error("unexpected restart"); },
+    };
+    const builds = new Builds({ data, version, running: stamp, file, log: lineLog(() => {}) });
+    await builds.start();
+    const routes = appRoutes(version, 1, null, builds, new Answers(60_000));
+    new RouteTable().add("app", routes);
+    const status = routes.find(r => r.path === STATUS_PATH)!;
+    const read = routes.find(r => r.path === BUILDS_PATH)!;
+    const history = routes.find(r => r.path === CHANGELOG_PATH)!;
+    expect(read.access).toBe("page");
+    expect(history.access).toBe("page");
+    expect(history.paged?.filtered).toBeTrue();
+    expect(await callRoute(status, { user: OWNER })).toEqual({ name: "rpe", version, lumiverse: null });
+    return {
+      builds,
+      status: async () => (await callRoute(read, { user: OWNER })).builds,
+      page: (build: string, cursor?: string, project = "engine") =>
+        callRoute(history, { user: OWNER, query: { build, project, ...(cursor && { cursor }) } }),
+    };
+  }
+
+  async function stage(value: MatchedBuild) {
+    await build(value.id);
+    stageIdentity(dist, value);
+    return restate(value.id);
+  }
+
+  test("Runtime routes bind active slots to independently stated copies and reject stale pages across replacement", async () => {
+    const old = release("abcd0010", "08");
+    const next = release("abcd0011", "10", [...release("abcd0012", "09").engine, ...old.engine]);
+    const original = await stage(old);
+    await installCopy(data, join(dist, "rpe.js"), 1);
+    const { builds, status, page } = await runtimeRoutes(old);
+    builds.registered(old.id);
+    const initial = (await status()).identities!;
+    expect(initial.disk.state).toBe("unverified");
+    expect(initial.extension.state).toBe("unverified");
+    if (initial.running.state !== "verified") throw Error("running");
+    const runningKey = initial.running.key;
+    expect((await page(runningKey)).items).toEqual([...old.engine]);
+    await expect(page(old.id)).rejects.toThrow();
+    await expect(page("../next")).rejects.toThrow();
+    expect((await builds.arrived(original)).taken).toBeFalse();
+    expect((await status()).identities).toMatchObject({ disk: { identity: old.identity }, extension: { identity: old.identity } });
+    const hash = await stage(next);
+    builds.registered(next.id);
+    expect((await status()).identities!.extension.state).toBe("unverified");
+    expect((await builds.arrived(hash)).taken).toBeTrue();
+    const ready = await status();
+    expect(ready).toMatchObject({ running: old.id, extension: next.id, disk: next.id, restart: "off", broken: null });
+    const { waiting, extension, disk } = ready.identities!;
+    if (waiting.state !== "verified" || extension.state !== "verified" || disk.state !== "verified") throw Error("slots");
+    expect(waiting.identity).toEqual(next.identity);
+    expect(disk.identity).toEqual(next.identity);
+    expect(extension.identity).toEqual(next.identity);
+    const first = await page(waiting.key);
+    expect(first.items).toEqual(next.engine.slice(0, 1));
+    const second = await page(waiting.key, first.next!);
+    expect(second.items).toEqual(next.engine.slice(1, 2));
+    expect(await page(waiting.key, second.next!)).toEqual({ items: next.engine.slice(2), next: null });
+    expect((await page(waiting.key, undefined, "harness")).items).toEqual([...next.harness]);
+    await expect(page(waiting.key, first.next!, "harness")).rejects.toThrow();
+    await expect(page(disk.key, first.next!)).rejects.toThrow();
+    await expect(page(extension.key, first.next!)).rejects.toThrow();
+    builds.registered(old.id);
+    expect((await status()).identities!.extension.state).toBe("unverified");
+    builds.registered(next.id);
+    await expect(page(extension.key)).rejects.toThrow();
+
+    // The program changes after its bytes were hashed, before publication.
+    const p = appCopyPlaces(data);
+    const originalVerify = statements.verifyBuild;
+    const replace = spyOn(statements, "verifyBuild").mockImplementation(async (...args) => {
+      const verified = await originalVerify(...args);
+      if (args[0] === p.next) await writeFile(join(p.next, "rpe.js"), "throw Error();");
+      return verified;
+    });
+    try {
+      await expect(page(waiting.key, first.next!)).rejects.toThrow();
+    } finally {
+      replace.mockRestore();
+    }
+    expect((await status()).identities).toMatchObject({ waiting: { state: "unverified" }, disk: { state: "unverified" }, extension: { state: "verified" } });
+    expect((await page(runningKey)).items).toEqual([...old.engine]);
+    expect((await builds.arrived(hash)).taken).toBeTrue();
+    await expect(page(waiting.key, first.next!)).rejects.toThrow();
+    const refreshed = (await status()).identities!.waiting;
+    if (refreshed.state !== "verified") throw Error("refreshed");
+    expect((await builds.receive(null)).taken).toBeFalse();
+    await expect(page(refreshed.key)).rejects.toThrow();
+    expect((await status()).identities!.waiting.state).toBe("unverified");
+    expect((await builds.arrived("a".repeat(64))).taken).toBeFalse();
+    expect((await status()).identities).toMatchObject({ waiting: { state: "unknown" }, extension: { state: "unverified" }, disk: { identity: old.identity } });
+    builds.close();
+  });
+
+  test("Runtime routes keep a downgrade distinct, clear a refused start and withhold malformed or legacy history", async () => {
+    const running = release("abcd0020", "20");
+    const older = release("abcd0021", "02");
+    const hash = await stage(older);
+    const refused = await runtimeRoutes(running, "failed");
+    refused.builds.registered(older.id);
+    expect((await refused.builds.arrived(hash)).taken).toBeFalse();
+    expect((await refused.status()).identities).toMatchObject({ waiting: { state: "unknown" }, extension: { state: "unverified" } });
+    refused.builds.close();
+    const { builds, status } = await runtimeRoutes(running);
+    expect((await builds.arrived(hash)).taken).toBeTrue();
+    const waiting = (await status()).identities!.waiting;
+    if (waiting.state !== "verified") throw Error("downgrade");
+    expect(waiting.identity.version).toBe(older.identity.version);
+    expect(upgradeHistory(running, older)).toEqual({ change: "rollback", entries: [] });
+    await writeFile(join(dist, "ui/_runtime/identity.json"), "{");
+    expect((await builds.arrived(await restate(older.id))).taken).toBeTrue();
+    expect((await status()).identities!.waiting.state).toBe("unverified");
+    expect((await builds.arrived(await build("legacy"))).taken).toBeTrue();
+    expect((await status()).identities!.waiting).toEqual({ state: "unknown", id: "legacy" });
+    builds.close();
+  });
+
+  test("Runtime only restores waiting history after replay verifies the retained arrival", async () => {
+    const running = release("abcd0030", "04");
+    const candidate = release("abcd0031", "05", [...running.engine]);
+    const hash = await stage(candidate);
+    const first = await runtimeRoutes(running);
+    first.builds.registered(candidate.id);
+    expect((await first.builds.receive(hash)).taken).toBeTrue();
+    await first.builds.drained();
+    const waiting = (await first.status()).identities!.waiting;
+    if (waiting.state !== "verified") throw Error("waiting");
+    const cursor = (await first.page(waiting.key)).next!;
+    first.builds.close();
+
+    const resumed = await runtimeRoutes(running);
+    resumed.builds.registered(candidate.id);
+    expect((await resumed.status()).identities!.waiting.state).toBe("unknown");
+    await resumed.builds.resumeArrival();
+    await resumed.builds.drained();
+    expect((await resumed.status()).identities!.waiting).toMatchObject({ identity: candidate.identity });
+    await expect(resumed.page(waiting.key, cursor)).rejects.toThrow();
+    resumed.builds.close();
+
+    // A replacement with the same id and a newly calculated adjacent statement cannot supply the receipt.
+    await writeFile(join(dist, "ui/_runtime/engine.json"), JSON.stringify(running.engine));
+    await restate(candidate.id);
+    const changed = await runtimeRoutes(running);
+    changed.builds.registered(candidate.id);
+    await changed.builds.resumeArrival();
+    await changed.builds.drained();
+    expect((await changed.status()).identities).toMatchObject({ waiting: { state: "unknown" }, extension: { state: "unverified" } });
+    expect(changed.builds.stagedHash).toBeNull();
+    changed.builds.close();
+  });
+
+  test("Runtime matches verified assets before a swap and keeps running history through replacement and rollback", async () => {
+    const old = release("abcd0001", "09");
+    const next = release("abcd0002", "11", [...release("abcd0003", "10").engine, ...old.engine]);
+    const places = appCopyPlaces(data);
+    await build(old.id);
+    stageIdentity(dist, old);
+    const original = await restate(old.id);
+    await installCopy(data, join(dist, "rpe.js"), 1);
+    const running = decodeBuild(JSON.parse(JSON.stringify(old)), old.id);
+    expect(Object.isFrozen(historyPage(running, "engine")?.entry.sections)).toBe(true);
+
+    const runtime = await runtimeRoutes(running);
+    await runtime.builds.arrived(original);
+    const { hash: stated, swap, prestart } = await managed(old.id, next);
+    expect((await runtime.builds.arrived(stated)).taken).toBeTrue();
+    runtime.builds.close();
+    const candidate = await readBuild(places.next, next.id, stated);
+    expect(candidate).toEqual(next);
+    expect(await readBuild(places.next, old.id, stated)).toEqual({ state: "unverified", id: old.id });
+    expect(upgradeHistory(running, candidate)).toEqual({ change: "upgrade", entries: next.engine.slice(0, 2) });
+    const cursor = historyPage(candidate, "engine")?.next;
+    expect(historyPage(candidate, "engine", cursor ?? "")?.entry).toEqual(next.engine[1]);
+    expect(historyPage(candidate, "harness", cursor ?? "")).toBeNull();
+    expect(historyPage(running, "engine", cursor ?? "")).toBeNull();
+    expect(historyPage(candidate, "engine", "../")).toBeNull();
+    await exclusive(data, "update", () => swap());
+    expect(await readBuild(places.current, old.id, original)).toEqual({ state: "unverified", id: old.id });
+    expect(await readBuild(places.current, next.id, stated)).toEqual(candidate);
+    expect(running).toEqual(old);
+    const restarted = await runtimeRoutes(candidate);
+    expect((await restarted.status()).identities).toMatchObject({ running: { identity: next.identity }, disk: { identity: next.identity } });
+    restarted.builds.close();
+    for (let attempt = 0; attempt <= 5; attempt++) await prestart();
+    expect(transition(data)).toBeNull();
+    const restored = await readBuild(places.current, old.id, original);
+    expect(restored).toEqual(old);
+    const rollback = await runtimeRoutes(running);
+    rollback.builds.registered(next.id);
+    expect((await rollback.status()).identities).toMatchObject({
+      running: { identity: old.identity }, disk: { identity: old.identity }, extension: { state: "unverified" }, waiting: { state: "unknown" },
+    });
+    rollback.builds.close();
+    expect(upgradeHistory(candidate, restored)).toEqual({ change: "rollback", entries: [] });
+    expect(upgradeHistory(running, restored).change).toBe("same");
+    const harness = { ...old.identity.harness, commit: "e".repeat(40) };
+    const skew = { ...old, identity: { ...old.identity, harness } };
+    expect(sameIdentity(running, skew)).toBe(false);
+    expect(upgradeHistory(running, skew).change).toBe("unknown");
+    expect(upgradeHistory(running, release("abcd0004", "09")).change).toBe("unknown");
+  });
+
+  test("Runtime refuses missing proof, malformed history, mismatched identity and a replaced program without executing it", async () => {
+    const value = release("abcd0005", "00");
+    const id = value.id;
+    const legacy = await readBuild(dist, id, await build(id));
+    expect(legacy).toEqual({ state: "unknown", id });
+    expect(sameIdentity(legacy, value)).toBeNull();
+    expect(upgradeHistory(legacy, value)).toEqual({ change: "unknown", entries: [] });
+    stageIdentity(dist, value);
+    const stated = await restate(id);
+    const refused: BuildRead = { state: "unverified", id };
+    expect(await readBuild(dist, id, null)).toEqual(refused);
+    const app = join(dist, "rpe.js");
+    await writeFile(app, "throw new Error();");
+    expect(await readBuild(dist, id, stated)).toEqual(refused);
+    await rm(app);
+    expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    await mkdir(app);
+    await writeFile(join(app, "nested"), "fixture");
+    expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    await rm(app, { recursive: true });
+    await writeFile(app, "// build " + id + "\n");
+    const page = join(dist, "ui/_runtime/engine.json");
+    await writeFile(page, "[]");
+    expect(await readBuild(dist, id, stated)).toEqual(refused);
+    for (const body of ["[", "[]", JSON.stringify(value.harness), JSON.stringify([...value.engine, ...value.engine])]) {
+      await writeFile(page, body);
+      expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    }
+    await rm(page);
+    expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    stageIdentity(dist, value);
+    await writeFile(join(dist, "ui/_runtime/identity.json"), JSON.stringify({ ...value, id: "abcd0006" }));
+    expect(await readBuild(dist, id, await restate(id))).toEqual(refused);
+    stageIdentity(dist, value);
+    await rename(page, join(root, "outside.json"));
+    await symlink(join(root, "outside.json"), page);
+    expect(await readBuild(dist, id, stated)).toEqual(refused);
+  });
+
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "rpe-update-copy-"));
     data = join(root, "data");
@@ -70,7 +347,7 @@ describe("RPE's own copy takes a new build", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function managed() {
+  async function managed(from = "old1", candidate?: MatchedBuild) {
     const bun = process.execPath;
     const p = appCopyPlaces(data);
     await mkdir(join(root, "systemd", "user"), { recursive: true });
@@ -84,16 +361,21 @@ describe("RPE's own copy takes a new build", () => {
     await build("earlier");
     await copyBuild(source, p.knownGood);
     await writeFile(p.fellBack, "earlier record");
-    const hash = await build("new2");
+    const to = candidate?.id ?? "new2";
+    let hash = await build(to);
+    if (candidate) {
+      stageIdentity(dist, candidate);
+      hash = await restate(to);
+    }
     const copy = copyUpdate(data, source, async () => null);
-    expect(await copy.fetch(hash)).toEqual({ build: "new2" });
+    expect(await copy.fetch(hash)).toEqual({ build: to });
     const facts = { name: service.name, bun, data, startLimit: { tries: 5, windowMs: 60_000 }, restartWait: 2 };
     const old = rpeUnitText({ ...facts, memory: "768M" });
     const text = rpeUnitText({ ...facts, memory: "infinity", timeout: 45 });
     await writeFile(service.file, old);
     const invocation = "a".repeat(32);
-    await mkdir(join(data, ".service"));
-    await writeFile(pulseFile(data), JSON.stringify({ invocation, pid: process.pid, boot: "b".repeat(32), target: target(config), sequence: 3, build: "old1" }));
+    await mkdir(join(data, ".service"), { recursive: true });
+    await writeFile(pulseFile(data), JSON.stringify({ invocation, pid: process.pid, boot: "b".repeat(32), target: target(config), sequence: 3, build: from }));
     const exec = (argv: string) => "{ path=" + bun + " ; argv[]=" + bun + " " + argv + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }";
     const fields = {
       Id: "rpe-reader.service", FragmentPath: service.file, LoadState: "loaded", Type: "simple", UnitFileState: "enabled",
@@ -114,7 +396,7 @@ describe("RPE's own copy takes a new build", () => {
     };
     const processOf: Driver["process"] = async get => ({ pid: Number(get("MainPID")), invocation: get("InvocationID") });
     const swap = (after?: () => Promise<void>, elapsed = 60_001) => managedSwap(ctl, service, text, data, bun, async () => {
-      await copy.swapIn("old1", "new2", 1, hash);
+      await copy.swapIn(from, to, 1, hash);
       await after?.();
     }, undefined, processOf, elapsed);
     // Run the installed script unchanged. No real manager or service calls.

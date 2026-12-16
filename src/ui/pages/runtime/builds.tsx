@@ -14,6 +14,11 @@ import { Badge, Banner, Button, Row, Section, type Tone } from "../../../fronten
 import type { RpeClient } from "../../client";
 import type { Timers } from "../../roads";
 import { errorWords, when } from "../../words";
+import { sameIdentity, compareVersions } from "../../../shared/build-identity";
+import { buildWords as words } from "./build-words";
+import { History, type HistoryReader } from "./history";
+import { Identity, pageHeader, pagesDiffer, serverHeader, slots, Waiting } from "./identity";
+import { recoveryWords } from "../../recovery-words";
 import { SettingName } from "../settings/names";
 
 export interface BuildsShown {
@@ -28,7 +33,8 @@ export interface BuildsShown {
 
 export const NO_BUILDS: BuildsShown = { reply: null, loading: true, problem: null, updating: false, updated: null, updateProblem: null };
 
-export interface BuildsReader {
+export interface BuildsReader extends HistoryReader {
+  refresh(): void;
   update(): void;
   stop(): void;
 }
@@ -51,6 +57,10 @@ export function updating(builds: BuildsStatus): boolean {
 export function readBuilds(client: Pick<RpeClient, "call"> & Partial<Pick<RpeClient, "onReset">>, onChange: (shown: BuildsShown) => void, poll?: BuildsPoll): BuildsReader {
   let shown = NO_BUILDS;
   let revision = 0;
+  let generation = 0;
+  let refreshed = false;
+  let following: BuildsStatus | undefined;
+  let request: AbortController | undefined;
   let alive = true;
   let timer: unknown = null;
   const show = (next: Partial<BuildsShown>): void => {
@@ -67,41 +77,81 @@ export function readBuilds(client: Pick<RpeClient, "call"> & Partial<Pick<RpeCli
   };
   const read = (): void => {
     if (!alive) return;
+    if (timer !== null) {
+      poll?.timers.clearTimeout(timer);
+      timer = null;
+    }
     const at = ++revision;
-    client.call("GET /api/v1/status/builds", {}).then(
+    request?.abort();
+    request = new AbortController();
+    client.call("GET /api/v1/status/builds", {}, { signal: request.signal }).then(
       (reply) => {
         if (at !== revision) return;
-        show({ reply, loading: false, problem: null, updated: shown.updated && updating(reply.builds) ? reply.builds : null });
-        again(reply.builds);
+        const answer = shown.updated;
+        const latest = reply.builds;
+        const unchanged = answer && answer.running === latest.running && answer.disk === latest.disk &&
+          answer.broken === latest.broken && answer.restart === latest.restart && answer.words === latest.words;
+        show({ reply, loading: false, problem: null, updated: answer && (unchanged || updating(latest)) ? latest : null });
+        following = latest;
+        again(latest);
       },
       (error: unknown) => {
         if (at !== revision) return;
         show({ loading: false, problem: errorWords(error) });
-        again(shown.reply?.builds);
+        again(following);
       },
     );
   };
-  const forget = client.onReset?.(read);
+  // Discard old notes immediately, even if the next read fails. Keep following
+  // an active restart until we reach the replacement process.
+  const refresh = (): void => {
+    refreshed = false;
+    show({ reply: null, loading: true, updated: null, problem: null });
+    read();
+  };
+  // Never repeat a command when the client asks for a fresh snapshot.
+  const forget = client.onReset?.(() => {
+    generation++;
+    if (shown.updating) show({ updating: false, updateProblem: words.interrupted });
+    refresh();
+  });
   read();
   return {
+    client,
+    refresh,
+    stale() {
+      if (!alive || refreshed) return;
+      refresh();
+      refreshed = true;
+    },
     update() {
       if (!alive || shown.updating) return;
+      const sent = generation;
       revision++;
+      request?.abort();
       show({ updating: true, updateProblem: null, updated: null });
-      client.call("POST /api/v1/update", {}).then(
+      client.call("POST /api/v1/update", {}, { singleAttempt: true }).then(
         (builds) => {
+          if (!alive || generation !== sent) return;
+          const reread = !shown.reply || shown.reply.builds.identities !== undefined;
           revision++;
-          show({ updating: false, updated: builds, reply: shown.reply === null ? null : { ...shown.reply, builds } });
+          request?.abort();
+          show({ updating: false, loading: reread, updated: builds, reply: shown.reply === null ? null : { ...shown.reply, builds } });
+          following = builds;
           again(builds);
+          if (reread) read();
         },
         (error: unknown) => {
+          if (!alive || generation !== sent) return;
           show({ updating: false, updateProblem: errorWords(error) });
-          if (alive) read();
+          read();
         },
       );
     },
     stop() {
       alive = false;
+      revision++;
+      request?.abort();
       forget?.();
       if (timer !== null) poll?.timers.clearTimeout(timer);
     },
@@ -171,55 +221,62 @@ export function UpdateStages(props: { builds: BuildsStatus }) {
   );
 }
 
-/**
- * At the top of Runtime, where RPE on the server runs another build than these pages (the drawer, between Lumiverse's update of the
- * extension and RPE's restart onto the build it brought): both builds, that they differ, that Update takes RPE to the build waiting, and
- * RPE's own words on where that stands (why it has not taken it by itself: it waits for a turn or a job, it was started by hand, its check
- * refused it), as its builds line gives them. Nothing where they agree, or the page knows no build of its own (the web shell's, which RPE serves).
- */
-export function SkewLine(props: { shown: BuildsShown; build: string | undefined; onUpdate(): void }) {
-  const { shown, build } = props;
-  const builds = shown.updated ?? shown.reply?.builds ?? null;
-  if (builds === null || build === undefined || builds.running === build) return null;
+export function SkewLine(props: { shown: BuildsShown; build: string | undefined }) {
+  const builds = props.shown.reply?.builds;
+  const pages = pageHeader(props.build);
+  if (!builds || !pagesDiffer(pages, serverHeader(builds))) return null;
   return (
-    <Banner
-      tone="warn"
-      icon="alert"
-      title="RPE on the server runs an older build than these pages"
-      actions={
-        <Button busy={shown.updating} onClick={props.onUpdate}>
-          Update now
-        </Button>
-      }
-    >
-      <span data-skew={`${builds.running} ${build}`}>
-        RPE on the server runs build <code>{builds.running}</code>; the extension, and these pages, are build <code>{build}</code>. Until RPE runs that build, a page that needs it says so in its place. Update now takes RPE to the build waiting. RPE says: {builds.words}
-      </span>
+    <Banner tone="warn" icon="alert" title={words.skew}>
+      <div data-skew={`${builds.running} ${pages.id}`}>
+        <Identity title={words.pages} header={pages} />
+        <p class="rpe-line">{words.skewHint}</p>
+      </div>
     </Banner>
   );
 }
 
-export function BuildsView(props: { shown: BuildsShown; onUpdate(): void }) {
-  const { shown } = props;
+function Releases(props: { builds: BuildsStatus; reader?: HistoryReader; build?: string }) {
+  const { builds, reader } = props;
+  const { running, disk, extension, waiting } = slots(builds);
+  const pages = pageHeader(props.build);
+  const matches = (header: typeof disk) => sameIdentity(header, running) ? words.same :
+    sameIdentity(header, waiting) ? words.ready : undefined;
+  return (
+    <>
+      {builds.identities !== undefined && <Identity title={words.server} header={running} />}
+      {!pagesDiffer(pages, running) && <Identity title={words.pages} header={pages} matches={sameIdentity(pages, running) ? words.same : undefined} />}
+      {builds.identities === undefined ? <p class="rpe-meta">{words.legacy}</p> : (
+        <div class="rpe-build-copies">
+          <Identity title={words.disk} header={disk} matches={matches(disk)} />
+          <Identity title={words.extension} header={extension} matches={matches(extension)} />
+        </div>
+      )}
+      {reader && running.state === "verified" ? <History key={running.key} {...reader} slot={running} /> :
+        builds.identities !== undefined && <p class="rpe-meta">{words.unavailable}</p>}
+      <UpdateStages builds={builds} />
+      <Waiting running={running} waiting={waiting} />
+      {reader && waiting.state === "verified" && running.state === "verified" && compareVersions(waiting.identity, running.identity) === 1 &&
+        <History key={running.key + waiting.key} {...reader} slot={waiting} after={running.identity} />}
+    </>
+  );
+}
+
+export function BuildsView(props: { shown: BuildsShown; onUpdate(): void; reader?: BuildsReader | null; build?: string }) {
+  const { shown, reader } = props;
   const builds = shown.reply?.builds ?? null;
   return (
-    <Section
-      id="builds"
-      title="Builds"
-      aside={
-        <Button size="sm" busy={shown.updating} onClick={props.onUpdate}>
-          Update now
-        </Button>
-      }
-    >
+    <Section id="builds" title="Builds" aside={reader && <Button icon="refresh" onClick={reader.refresh} busy={shown.loading}>{words.refresh}</Button>}>
       {shown.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The builds could not be read">
           <span>{shown.problem}</span>
+          {shown.reply && <p class="rpe-line">{words.stale}</p>}
+          <p class="rpe-line">{recoveryWords.web}</p>
         </Banner>
       )}
       {shown.updateProblem === null ? null : (
         <Banner tone="neg" icon="alert" title="Update unconfirmed">
           <span>{shown.updateProblem}</span>
+          {reader && <p class="rpe-line">{recoveryWords.web}</p>}
         </Banner>
       )}
       {shown.updated === null ? null : (
@@ -235,11 +292,16 @@ export function BuildsView(props: { shown: BuildsShown; onUpdate(): void }) {
         <>
           {shown.updated === null ? <p class="rpe-line">{builds.words}</p> : null}
           <Row k="RPE runs" v={<code>{builds.running}</code>} sub={`since ${when(shown.reply.started)}`} />
-          <Row k="Its app file on disk" v={builds.disk === null ? (builds.broken ?? "gives no build") : <code>{builds.disk}</code>} />
-          <Row k="The extension in Lumiverse" v={builds.extension === null ? "has not said yet" : <code>{builds.extension}</code>} />
-          <UpdateStages builds={builds} />
+          {(shown.problem || !builds.identities || builds.disk === null) &&
+            <Row k="Its app file on disk" v={builds.disk === null ? (builds.broken ?? "gives no build") : <code>{builds.disk}</code>} />}
+          {(shown.problem || !builds.identities || builds.extension === null) &&
+            <Row k="The extension in Lumiverse" v={builds.extension === null ? "has not said yet" : <code>{builds.extension}</code>} />}
+          {shown.problem || shown.loading ? <UpdateStages builds={builds} /> :
+            <Releases key={shown.reply.started} builds={builds} reader={reader ?? undefined} build={props.build} />}
         </>
       )}
+      <p class="rpe-line">{words.impact}</p>
+      <Button variant="primary" busy={shown.updating} onClick={props.onUpdate}>Update now</Button>
     </Section>
   );
 }

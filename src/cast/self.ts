@@ -40,7 +40,7 @@ export function ownCastTarget(call: CastCall, cast: CastReading, asked: string, 
   const target = characterTarget(characters, asked);
   if (target === "ambiguous_character") return { line: target, fields: { who: asked } };
   if (playsGroup(call.agent)) {
-    const members = groupsOn(cast.record, characters).get(groupKey(plays))?.members ?? [];
+    const members = call.agent.job !== undefined ? cast.jobMembers ?? [] : groupsOn(cast.record, characters).get(groupKey(plays))?.members ?? [];
     if (target !== null && target !== "no_character" && members.some((m) => m.character.id === target.id)) return target;
     return { line: "who_member", fields: { tool: call.tool, ...(asked !== "" ? { asked } : {}), ...(members.length > 0 ? { members: textOf(members.map((m) => m.character.name)) } : {}) } };
   }

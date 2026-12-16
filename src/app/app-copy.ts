@@ -88,11 +88,13 @@ export const BEFORE_START = preStart(statedHash(LEGACY_START));
 
 // Validate names before verifyBuild reads anything named by the statement.
 // Links, special files and writable inputs cannot become service programs.
-export async function checkedTree(root: string, hash?: string, source = false) {
+export async function checkedTree(root: string, hash?: string, source = false,
+  runtime?: { assets: Map<string, string>; observe(path: string): void }) {
   const check = (path: string) => {
     const s = lstatSync(path);
     if (s.uid !== 0 && s.uid !== process.getuid?.() || s.mode & 0o022 ||
         !(s.isDirectory() || (s.isFile() && s.nlink === 1))) throw new Error("Unsafe build entry.");
+    runtime?.observe(path);
   };
   check(root);
   if (realpathSync(root) !== root) throw new Error("Unsafe build path.");
@@ -115,8 +117,9 @@ export async function checkedTree(root: string, hash?: string, source = false) {
   }
   const why = buildRefusal(join(root, APP_FILE));
   if (why) throw new Error(why);
-  const result = await verifyBuild(root, hash ?? statedHash(raw));
+  const result = await verifyBuild(root, hash ?? statedHash(raw), runtime?.assets);
   if ("refused" in result) throw new Error(result.refused);
+  if (runtime && !result.statement.files[APP_FILE]) throw new Error("Invalid build statement.");
   return { hash: result.hash, build: result.statement.build };
 }
 

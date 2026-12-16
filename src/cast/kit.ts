@@ -19,9 +19,11 @@ import { nearestOf } from "../iface/reading";
 import { type GuidanceFiles, Lines } from "../iface/texts";
 import { clockRecorded, JoinedTurnError, type Store, StoreInputError, type UserStore } from "../store";
 import { castAt } from "./path";
+import { groupsOn, type JobMembers, obsoletePersonal, playsGroup } from "./ensemble";
+import { groupKey } from "../shared/cast-group";
 import { IMPORTED_KIND } from "./carried";
 import { importedText } from "./imported";
-import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine, findCharacter, type RowPart } from "./record";
+import { type BaseVersion, type CastItem, CastRecord, type Character, charactersOf, chatLine, findCharacter, type Member, type RowPart } from "./record";
 import { castFields } from "../shared/cast-projection";
 import type { FactId } from "../shared/minds";
 import type { MapConfig } from "../shared/map-config";
@@ -320,6 +322,7 @@ export interface CastDeps {
   start?: Partial<CastStart>;
   /** The chat's jobs, as the Cast page reads them (`JobsOf`): what `cast_query` counts in hand and when a record was last put in order; absent: none. */
   jobs?: JobsOf;
+  jobMembers?: JobMembers;
   /** A text's tokens at the chat's characters to a token (RPH's `tokens.charsPerToken`): what an answer counts the size of what it names by (plan 3.2 §7.1). Absent: no size is said. */
   tokens?: (text: string) => number;
   /**
@@ -456,6 +459,7 @@ export interface CastReading {
   /** The call's chat, then each chat it was branched from. */
   chats: string[];
   record: CastRecord;
+  jobMembers?: Member[];
   clock: CastClock | null;
 }
 
@@ -500,7 +504,17 @@ export async function readingOrOffThread(call: CastCall, reply: Reply): Promise<
     record: CastRecord.read(call.deps.store, call.scope.user, castAt(user, call.scope.chat, turn), call.agent.job ?? null),
     clock: castClock(call.deps.store, call.scope.user, call.scope.chat, turn),
   }));
-  return { store: call.deps.store, user, chats, record, clock };
+  const reading: CastReading = { store: call.deps.store, user, chats, record, clock };
+  const { agent, scope, deps } = call;
+  if (await deps.store.afar(() => obsoletePersonal(deps.store, scope, agent))) {
+    reply.line("plays_none", { tool: call.tool }).fail();
+    return null;
+  }
+  if (agent.job !== undefined && playsGroup(agent)) {
+    const group = agent.plays === undefined ? undefined : groupsOn(record, charactersOf(deps.store.db, scope.user, chats)).get(groupKey(agent.plays));
+    reading.jobMembers = group && deps.jobMembers ? await deps.jobMembers(scope, agent.job, group) : [];
+  }
+  return reading;
 }
 
 /** The nearest of `ids` to what was said, no more than an answer about a name that is not there lists (`near`, the chat's `engine.nearMatches`): offered where an id is none of the character's. */
