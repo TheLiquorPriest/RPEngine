@@ -419,8 +419,14 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           try {
             await run({ kind: "recover", user: owner, key: structuredClone(key) }, stop.signal, async op => {
               if (id !== undefined) await op.effects.settleOriginal(op.facts, id);
-              else requireEvidence(await resolver.recover(structuredClone(op.scope), structuredClone(key)) === "settled",
-                "unresolved");
+              else requireEvidence(await resolver.recover(structuredClone(op.scope), structuredClone(key),
+                async intent => {
+                  await op.effects.settleOriginal(op.facts, intent);
+                  // A local settled bit cannot clear a key still observed on Pi.
+                  const own = await op.effects.decision(op.scope, key.op, key.index);
+                  requireEvidence(own && own.state !== "unresolved" && peer && op.current() &&
+                    same(own, await peer.decision(op.scope, key.op, key.index)) && op.current(), "unresolved");
+                }) === "settled", "unresolved");
             });
           } catch { unresolved = true; }
         };

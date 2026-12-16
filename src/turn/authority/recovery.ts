@@ -3,7 +3,8 @@
 import type { App } from "../../app";
 import { requireEvidence, same } from "../evidence/scope";
 import { nonblank, type Entry } from "../evidence/journal";
-import type { Recovery, SeatOwner, TaskKey, Writer } from "./types";
+import type { OriginalLookup } from "../retention-original";
+import type { Admission, AuthorityMount, Held, Recovery, SeatOwner, TaskKey, Writer } from "./types";
 
 export function unsettled(app: App, user: string) {
   return !!app.db.query("SELECT 1 FROM effect_fence INDEXED BY effect_open WHERE user=? AND settled=0 LIMIT 1").get(user);
@@ -31,6 +32,57 @@ export async function discover(app: App, user: string, visit: (key: Recovery, id
       await new Promise<void>(resolve => setImmediate(resolve));
     }
   }
+}
+
+// Only the original writer can supply the sealed policy and source closure.
+// A recovery operation has no read audience or authority to issue a call.
+export function originalRecovery(app: App, lookup: OriginalLookup,
+  policy: Pick<AuthorityMount, "limits" | "registry">): Pick<AuthorityMount, "hold" | "recover"> {
+  function original({ store, op, index }: Recovery) {
+    const row = lookup(store, op, index);
+    if (row?.recovery && app.auth.owner === row.approval.scope.user &&
+      app.config.lumiverse.user === app.auth.owner) return { ...row, recovery: row.recovery };
+  }
+  return {
+    async hold(locator, signal): Promise<Held | undefined> {
+      if (locator.kind !== "recover" || signal.aborted) return;
+      const saved = original(locator.key);
+      if (!saved || locator.user !== saved.approval.scope.user) return;
+      const { approval, actor, recipient, recovery, request, bindingRev, resources, release, pinned } = saved;
+      const { store, scope, work: origin, intent } = approval;
+      const { run, checkpoint, checks, empty, policy: pin, closure } = recovery;
+      const { op, index } = intent;
+      const facts: Admission = {
+        ...actor, actor: actor.agent?.id ?? scope.principal, scope, store, recipient, origin, run, checkpoint,
+        basis: intent.basis, use: { kind: "recover", op, index }, limits: policy.limits(), registry: policy.registry(),
+        binding: { request, policy: pin, empty, approval: { bindingRev, resources, release, pinned, checks } },
+      };
+      let released = false;
+      return {
+        current: db => !released && !signal.aborted && db === app.db ? facts : undefined,
+        provenance(db, who, origin) {
+          if (released || signal.aborted || db !== app.db || !db.inTransaction || !same(who, scope) ||
+            origin.table !== "effect_receipt" || !same(origin.value, request)) return;
+          // Canonical JSON omits the undefined chat on chatless locations.
+          return { complete: true, sources: closure.sources.map(s => ({ ...s, chat: s.chat })),
+            peers: closure.peers.map(p => ({ ...p, chat: p.chat })) };
+        },
+        visible: () => false, external: () => "unknown",
+        destination(db, proposed) {
+          if (!released && !signal.aborted && db === app.db && same(proposed, intent) &&
+            saved.destination && same(original(locator.key), saved)) return structuredClone(saved.destination);
+        },
+        attest: () => false, observed: () => false, intake() { throw Error("forbidden"); },
+        release() { released = true; },
+      };
+    },
+    async recover(scope, key, settle) {
+      const saved = original(key);
+      if (!saved || !same(saved.approval.scope, scope)) return "unresolved";
+      await settle(saved.id);
+      return same(original(key), saved) ? "settled" : "unresolved";
+    },
+  };
 }
 
 // The writer is bound for one open, independent of the request that opened

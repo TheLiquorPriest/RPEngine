@@ -18,7 +18,7 @@ import { placed, provision } from "./retention-create";
 import { piRetention, type CheckInstallation, type Installation, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
 import { retainedDurable } from "./retention";
 import { locations, type RetentionOwner } from "./retention-issuer";
-import { approvals } from "./retention-original";
+import { approvals, type OriginalLookup } from "./retention-original";
 import type { FileEnrollment } from "./retention-physical";
 import { exclusive, stamp } from "./retention-placement";
 
@@ -381,19 +381,19 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
 // Explicit installation for the signed page producer. The host still
 // supplies its own registry, activity, policy and recovery ports.
 type AssistantInputs = Omit<Parameters<typeof originalAuthority>[1], "owner" | "thread">;
-export function assistantRetention(inputs: (app: App, owner: RetentionOwner) => AssistantInputs): RetentionConnect {
+export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup) => AssistantInputs): RetentionConnect {
   return async (app, stop, installation) => {
     if (!app.db.query("SELECT 1 FROM retention_owner LIMIT 1").get()) {
       requireEvidence(installation, "unavailable");
       await firstOwner(app, stop, installation.check);
     }
-    const connect = createdRetention((at, owner, thread) =>
-      originalAuthority(at, { ...inputs(at, owner), owner, thread }), undefined, initializeWriter, installation?.chat);
+    const connect = createdRetention((at, owner, thread, lookup) =>
+      originalAuthority(at, { ...inputs(at, owner, lookup), owner, thread }), undefined, initializeWriter, installation?.chat);
     return connect(app, stop);
   };
 }
 
-export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"]) => RetentionAuthority,
+export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"], lookup: OriginalLookup) => RetentionAuthority,
   installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"]): RetentionConnect {
   return piRetention(async (app, signal) => {
     const source = await creator(app, signal);
@@ -419,7 +419,7 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         record,
         authority(owner) {
           physical = owner;
-          const inputs = authority(app, owner, thread);
+          const inputs = authority(app, owner, thread, lookup);
           return {
             ...inputs,
             async hold(locator, stop) {

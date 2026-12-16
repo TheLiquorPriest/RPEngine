@@ -9,7 +9,8 @@ import { retentionIssuer, type RetentionOwner } from "./retention-issuer";
 
 export type RetentionAuthority = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close">;
 export type RetentionControl = Pick<Awaited<ReturnType<typeof mountRetention>>, "refresh" | "provenance">;
-type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2]) => void;
+type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2],
+  proof: NonNullable<ReturnType<EvidenceHost["provenance"]>>, destination?: Held["destination"]) => void;
 // Only the account adapter sees the saved sign-in. A successful check
 // covers initial empty ownership, never a thread, operation or receipt.
 export type CheckInstallation = () => Promise<{ current(): boolean; unchanged(): Promise<boolean> }>;
@@ -59,7 +60,7 @@ export async function installRetention(app: App, connect: RetentionConnect) {
       // A runner has its own enrollment. Neither its selector nor a stored
       // receipt can replace the facts held by the original issuer.
       function guard<T extends Admission | Enrollment>(
-        held: Pick<Held, "provenance" | "release"> & { current(db: App["db"]): T | undefined },
+        held: Pick<Held, "provenance" | "release"> & Partial<Pick<Held, "destination">> & { current(db: App["db"]): T | undefined },
         stop: AbortSignal, request?: RunnerRequest,
       ) {
         let released = false;
@@ -72,6 +73,7 @@ export async function installRetention(app: App, connect: RetentionConnect) {
           requireEvidence(!stop.aborted && !signal.aborted, "forbidden");
           const read = held.current;
           const prove = held.provenance;
+          const destination = held.destination;
           const original = structuredClone<Admission | Enrollment | undefined>(read.call(held, app.db));
           requireEvidence(original && typeof prove === "function", "unavailable");
           const { scope, store, root } = "request" in original ? original.request : original;
@@ -81,7 +83,8 @@ export async function installRetention(app: App, connect: RetentionConnect) {
             "request" in original && same(request, original.request) && writer.writer === request.writer &&
             writer.generation === scope.generation && writer.attempt === scope.path.attempt), "forbidden");
           let withdrawn = false;
-          const active = () => !withdrawn && !released && !stop.aborted && !signal.aborted && held.current === read && held.provenance === prove;
+          const active = () => !withdrawn && !released && !stop.aborted && !signal.aborted &&
+            held.current === read && held.provenance === prove && held.destination === destination;
           function current(db: App["db"]) {
             if (db !== app.db || !active()) return;
             const now = read.call(held, db);
@@ -89,14 +92,15 @@ export async function installRetention(app: App, connect: RetentionConnect) {
             withdrawn = true;
           }
           requireEvidence(current(app.db), "forbidden");
-          const retained = provenance((db, who, origin) => {
-            if (!same(who, scope) || !current(db)) return;
-            return prove.call(held, db, who, origin);
-          });
           const checked: EvidenceHost["provenance"] = (db, who, origin) => {
-            const proof = retained(db, who, origin);
+            if (!same(who, scope) || !current(db)) return;
+            const closure = structuredClone(prove.call(held, db, who, origin));
+            if (!closure || !current(db)) return;
+            // Keep the producer's closure separate from the session pins
+            // added by the mounted inventory. Reopen checks both again.
+            const proof = provenance(() => closure)(db, who, origin);
             if (proof && current(db)) {
-              input.record?.(original, origin);
+              input.record?.(original, origin, closure, destination?.bind(held));
               if (current(db)) return proof;
             }
           };
