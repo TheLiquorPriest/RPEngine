@@ -147,12 +147,12 @@ export class BoardReader {
       return { id, since, rev, ended, agent, reason };
     });
     return {
-      ...key, what, path: scope.path, source: live ? "live" : legacy ? "legacy" : "history",
-      rev: head?.rev ?? legacy?.revision, liveRev: live?.rev, turn: c.turn ?? key.scope.turn, kind: c.kind,
+      ...key, what, activity: live ? info.activity : undefined, path: scope.path, source: live ? "live" : legacy ? "legacy" : "history",
+      rev: head?.rev ?? legacy?.revision, liveRev: live?.rev, turn: c.turn ?? key.scope.turn, kind: info.kind ?? c.kind,
       started: live?.started ?? info.started, ended: info.ended,
       state: head?.state ?? (live ? "active" : info.ended !== undefined ? "ended" : "unknown"),
       previousRun, usage, reply, progress, sessions: live?.sessions ?? info.sessions, held: live?.held,
-      agents: live?.agents, holds: live?.holds, waiting: live?.waiting, asking, waits,
+      agents: live?.agents, holds: live?.holds, waiting: live?.waiting, asking, waits: info.waits ?? waits,
     };
   }
 
@@ -168,6 +168,12 @@ export class BoardReader {
     const { asOf, oldest, high, through, epoch } = part;
     if (prior && !part.unavailable) requireEvidence(asOf === prior.asOf && (through === null || through > prior.through)
       && part.items.every(r => r.seq > prior.through), "stale");
+    if (part.unavailable && page.runs[0]?.source === "live") {
+      // The head and the live intake cannot authorize a refused child.
+      page.runs.length = page.streamHeads.length = 0;
+      page.gaps = [{ reason: part.unavailable }];
+      return;
+    }
     page.watermarks.push({ ...key, asOf, oldest, high, through, epoch });
     if (part.unavailable) page.gaps.push({ ...key, reason: part.unavailable });
     for (const { from, to, reason } of part.gaps) {
