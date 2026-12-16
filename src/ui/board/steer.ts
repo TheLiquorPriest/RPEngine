@@ -10,12 +10,13 @@ import { siteStorage, useUiSetting } from "../ui-settings";
 import type { Timers } from "../roads";
 import { address, identity, menuOf, safeStop, type ModelTarget, type StopTarget, type Target } from "./command-menu";
 import type { CommandSource, Focus, SteerCall } from "./command-types";
+import { commandSource, type ControlSource } from "./command-source";
 import { steerCall } from "./command-client";
 import { destination, dispatch, replyFor, type Intent, type Pending } from "./command-wire";
 import { ALL_EFFORTS } from "../model-picker";
 
 export { steerCall };
-export type { CommandSource, Focus, SteerCall, Choice, Decision, Impact } from "./command-types";
+export type { CommandGrant, CommandSource, Focus, SteerCall, Choice, Decision, Impact } from "./command-types";
 type Panel = { kind: "stop"; target: StopTarget; draft?: string } | { kind: "model"; target: ModelTarget };
 type Entry = { pin: Pending; complete?: () => void; result?: SteerReply; controller?: AbortController; problem?: string };
 type Draft = { text: string; pin?: string };
@@ -50,8 +51,20 @@ export class Steering {
   private last = false;
   get updates() { return this.changes; }
   get signal() { return this.stopReads.signal; }
-  get stale() { return this.closed || this.source.stale || !!this.source.gaps?.length || !this.source.access; }
-  constructor(public source: CommandSource, public call: SteerCall, readonly timers: Timers,
+  private disconnected?: ControlSource["page"];
+  get stale() {
+    return this.closed || !!this.disconnected && this.disconnected === this.source.page || !this.source.current(this.timers.now());
+  }
+  reset() {
+    if (this.closed || !this.entries.size || this.disconnected === this.source.page) return;
+    this.disconnected = this.source.page;
+    this.last = true;
+    this.cancel();
+    this.redraw();
+    this.source.refresh();
+  }
+  get board() { return this.source.board; }
+  constructor(public source: ControlSource, public call: SteerCall, readonly timers: Timers,
     public limit: number, public timeout: number) {
     try { this.urgent = siteStorage(() => window.localStorage)?.getItem(timingKey) !== "after"; }
     catch { /* Site storage may be unavailable. */ }
@@ -77,6 +90,7 @@ export class Steering {
       this.issue(words.changed);
     }
     if (!this.stale && this.last) {
+      this.disconnected = undefined;
       this.stopReads = new AbortController();
       this.reconnect();
     }
@@ -91,6 +105,7 @@ export class Steering {
     this.closed = true;
     this.cancel();
     this.lastResult = undefined;
+    this.disconnected = undefined;
     this.entries.clear();
     this.drafts.clear();
     this.history.clear();
@@ -211,7 +226,7 @@ export class Steering {
       if (entry.controller !== ctrl) return;
       this.timers.clearTimeout(timeout);
       entry.controller = undefined;
-      if (this.closed) return;
+      if (this.stale) return;
       entry.problem = problem;
       if (result) {
         entry.result = result;
@@ -259,27 +274,45 @@ export class Steering {
   }
 }
 
-export function useSteering(source: CommandSource, transport?: SteerCall): Steering {
+export function useSteering(input: CommandSource, transport?: SteerCall): Steering {
   const { timers, client } = useApp();
+  const { watch, selection, grant, attachment } = input;
+  const source = useMemo(() => commandSource(input),
+    [watch.model.board, watch.stale, watch.loading, watch.problem, watch.refresh, selection, grant, attachment]);
   const call = useMemo(() => transport ?? steerCall(client), [client, transport]);
   const limit = useUiSetting("boardRows");
   const timeout = useUiSetting("startMs");
-  const steer = useMemo(() => new Steering(source, call, timers, limit, timeout), [source.access, source.chat, client]);
+  const steer = useMemo(() => new Steering(source, call, timers, limit, timeout), [source.id, source.signal, client]);
   useSelect(steer.updates, n => n);
   steer.call = call;
   steer.source = source;
   steer.timeout = timeout;
   steer.limit = limit;
-  steer.menu = menuOf(steer.stale ? { ...source, stale: true } : source, timers.now());
+  steer.menu = menuOf(source, timers.now(), steer.stale);
   useLayoutEffect(() => {
-    const off = client.onReset(() => steer.reconnect());
+    // Wait for the watcher's authenticated replacement page before
+    // checking pending operations on a reconnected road.
+    const off = client.onReset(() => steer.reset());
     const revoke = () => {
-      if (client.state.get().phase === "signed-out") steer.revoke();
+      if (client.state.get().phase === "signed-out" || source.signal?.aborted) steer.revoke();
     };
     const watch = client.state.subscribe(revoke);
+    source.signal?.addEventListener("abort", revoke, { once: true });
     revoke();
-    return () => { off(); watch(); steer.close(); };
+    return () => { source.signal?.removeEventListener("abort", revoke); off(); watch(); steer.close(); };
   }, [steer]);
+  useLayoutEffect(() => {
+    if (grant?.expires === undefined) return;
+    const expires = grant.expires;
+    let timer: unknown;
+    const check = () => {
+      const left = expires - timers.now();
+      if (left <= 0 || !Number.isSafeInteger(expires)) return steer.revoke();
+      timer = timers.setTimeout(check, Math.min(2 ** 31 - 1, left));
+    };
+    check();
+    return () => timers.clearTimeout(timer);
+  }, [steer, grant?.expires]);
   useLayoutEffect(() => { steer.sync(); });
   const expiry = [...steer.menu.choices, ...steer.menu.decisions].reduce(
     (next, item) => Math.min(next, item.expires ?? Infinity), Infinity);
