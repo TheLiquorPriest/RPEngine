@@ -10,6 +10,9 @@ import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { CommandReceipt, Control, LiveCommand, OwnerScope, RunScope, TalkEntrySummary, TalkHead, TraceSummary, TrustedRunScope } from "rp-harness/contract";
 import { digest, EvidenceError } from "../../src/turn/evidence/scope";
 import type { LaneCalls, LaneAuthority } from "../../src/turn/authority";
+import type { RouteReply } from "../../src/app";
+import type { talkRoutes } from "../../src/turn/talk-routes";
+import { talkPages } from "../../src/turn/talk-recent";
 import type { Turns } from "../../src/turn/lane";
 import { steerPlan } from "../../src/turn/steer";
 import type { SteerIntent } from "../../src/turn/steer-binding";
@@ -30,7 +33,7 @@ afterEach(async () => {
 
 type Talk = ApiRoutes["POST /api/v1/talks"]["reply"];
 type Read = ApiRoutes["GET /api/v1/talks/:talk"]["reply"];
-type Listed = ApiRoutes["GET /api/v1/talks"]["reply"];
+type Listed = RouteReply<ReturnType<typeof talkRoutes>[0]>;
 
 /** A bed whose threads talk with the shipped Assistant (`guidance/.agents/assistant.md`), the agent the setting `assistant.agent` names as shipped. */
 async function bed(global = ""): Promise<TurnBed> {
@@ -173,6 +176,48 @@ describe("the Assistant's threads", () => {
     await b.app.writes.run(db => db.run("UPDATE talk SET opened=opened+1 WHERE user=? AND id=?", [USER, id]));
     expect((await b.page("GET", path)).status).toBe(503);
     expect((await b.page("GET", "/api/v1/talks?chat=" + CHAT)).status).toBe(503);
+  });
+
+  test("cold openings seek within one owner and chat while resident siblings stay live", async () => {
+    const b = await bed();
+    b.model.add({ pieces: [{ text: "B" }] });
+    const { talk } = (await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "A" })).body;
+    await answered(b, talk.id, "B");
+    await b.app.writes.run(db => {
+      for (const scope of [null, CHAT]) {
+        for (const [id, opened] of [["b", 4], ["a", 4], ["c", 2]] as const)
+          db.run("INSERT INTO talk VALUES(?,?,?,?)", [USER, (scope ?? "none") + id, scope, opened]);
+        db.run("INSERT INTO talk VALUES(?,?,?,?)", ["other", "other" + scope, scope, 5]);
+      }
+    });
+    for (const scope of [null, CHAT]) {
+      for (const [query, args] of [
+        [talkPages.first, [USER, scope, 2]],
+        [talkPages.ties, [USER, scope, 4, "a", 2]],
+        [talkPages.older, [USER, scope, 4, 2]],
+      ] as const) {
+        const plan = b.app.db.query<{ detail: string }, (string | number | null)[]>(
+          "EXPLAIN QUERY PLAN " + query).all(...args).map(row => row.detail);
+        expect(plan).toHaveLength(1);
+        expect(plan[0]).toContain("SEARCH talk USING COVERING INDEX talk_by_opening (user=? AND chat=?");
+        if (query === talkPages.ties) expect(plan[0]).toContain("opened=? AND id>?");
+        if (query === talkPages.older) expect(plan[0]).toContain("opened<?");
+      }
+    }
+    const path = "/api/v1/talks?chat=";
+    const first = await b.page<Listed>("GET", path + "none&limit=1");
+    expect(first.body.items).toEqual([{ kind: "earlier", id: "nonea", chat: null, opened: 4, selection: null }]);
+    const cursor = "&cursor=" + first.body.next;
+    expect((await b.page("GET", path + CHAT + cursor)).status).toBe(400);
+    const second = await b.page<Listed>("GET", path + "none" + cursor);
+    expect(second.body.items.map(t => t.id)).toEqual(["noneb", "nonec"]);
+    expect(second.body.next).toBeNull();
+    const mixed = await b.page<Listed>("GET", path + CHAT);
+    expect(mixed.body.items.map(t => t.id)).toEqual([talk.id, CHAT + "a", CHAT + "b", CHAT + "c"]);
+    expect(mixed.body.items[0]).toMatchObject({ first: "A" });
+    await b.app.writes.run(db => db.run("UPDATE talk SET opened=3 WHERE user=? AND id=?", [USER, "nonea"]));
+    expect((await b.page("GET", path + "none" + cursor)).status).toBe(409);
+    expect(b.model.requests).toHaveLength(1);
   });
 
   test("concurrent identical messages each get their own receipt, in admission order, without blocking another thread", async () => {

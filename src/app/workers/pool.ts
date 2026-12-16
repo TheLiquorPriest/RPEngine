@@ -77,6 +77,8 @@ interface Job {
   timeoutMs?: number;
   timer?: Timer;
   release?: () => void;
+  dispatched?: (stopped: Promise<void>) => void;
+  answered?: () => void;
   thread: Thread | null;
   resolve: (output: unknown) => void;
   reject: (error: unknown) => void;
@@ -167,7 +169,7 @@ export class Workers {
    * `timeoutMs`, the deadline starts at enqueue: a task still queued past `timeoutMs` is cancelled from the queue without disturbing
    * running threads, and one already running on a thread is stopped by ending its thread; either fails as `TaskTimedOut`.
    */
-  run<N extends TaskName>(task: N, input: TaskInput<N>, transfer: readonly Transferable[] = [], options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<TaskOutput<N>> {
+  run<N extends TaskName>(task: N, input: TaskInput<N>, transfer: readonly Transferable[] = [], options: { timeoutMs?: number; signal?: AbortSignal; dispatched?: (stopped: Promise<void>) => void } = {}): Promise<TaskOutput<N>> {
     if (this.#closed) return Promise.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} ran no ${task}.`));
     const signal = options.signal;
     if (signal?.aborted) return Promise.reject(signal.reason);
@@ -182,6 +184,7 @@ export class Workers {
       transfer,
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       thread: null,
+      ...(task === "earlierTalk" && options.dispatched && { dispatched: options.dispatched }),
       resolve: done.resolve as (output: unknown) => void,
       reject: done.reject,
     };
@@ -302,8 +305,22 @@ export class Workers {
       job.thread = thread;
       thread.worker.ref();
       try {
+        // Cancellation and worker errors can reject before SQLite is closed.
+        // A queued job has no reader. Once dispatched only a completed reply
+        // or actual exit ends the file hold, independently of the caller.
+        if (job.dispatched) {
+          const stopped = Promise.withResolvers<void>();
+          const end = () => stopped.resolve();
+          thread.worker.once("exit", end);
+          job.answered = () => {
+            thread.worker.off("exit", end);
+            end();
+          };
+          job.dispatched(stopped.promise);
+        }
         thread.worker.postMessage({ task: job.task, input: job.input }, [...job.transfer]);
       } catch (error) {
+        job.answered?.();
         // An input that cannot be sent to a thread fails its task alone.
         this.#release(job);
         thread.job = null;
@@ -330,12 +347,13 @@ export class Workers {
       if (job !== null) {
         this.#release(job);
         job.thread = null;
+        job.answered?.();
         if (answer.ok) job.resolve(answer.output);
         else this.#failed(job, new TaskFailed(job.task, answer.name, answer.message));
       }
       this.#next();
     });
-    const lost = (why: string): void => {
+    const lost = (why: string, exited = false): void => {
       if (!this.#all.delete(thread)) return;
       clearTimeout(thread.idle);
       const at = this.#idle.indexOf(thread);
@@ -345,17 +363,18 @@ export class Workers {
       if (job !== null) {
         this.#release(job);
         job.thread = null;
+        if (job.dispatched && !exited) this.#retire(thread);
         this.#failed(job, new Error(`${this.#name} lost the thread running ${job.task}: ${why}`));
       } else this.#log.warn("a worker thread ended", { workers: this.#name, why });
       this.#next();
     };
     worker.on("error", (error: unknown) => lost(error instanceof Error ? error.message : String(error)));
-    worker.on("exit", (code: number) => lost(`it ended with code ${code}`));
+    worker.on("exit", (code: number) => lost(`it ended with code ${code}`, true));
     return thread;
   }
 
   #failed(job: Job, error: unknown): void {
-    const privateRead = job.task === "bookPage" || job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
+    const privateRead = job.task === "earlierTalk" || job.task === "bookPage" || job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
     this.#log.warn("a task failed on a worker thread", { workers: this.#name, task: job.task, error: privateRead ? "unavailable" : error instanceof Error ? error.message : String(error) });
     job.reject(error);
   }

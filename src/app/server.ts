@@ -30,7 +30,7 @@ import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { Auth } from "./auth";
 import { AuthRefused, bearerOf } from "./auth";
-import { Presses } from "./presses";
+import { inspectOnce, Presses } from "./presses";
 import type { Answers } from "./answers";
 import type { AppConfig } from "./config";
 import { OWNER_ONLY_FILE } from "./disk";
@@ -344,6 +344,8 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     const problem = bodyProblem(declared, body);
     if (problem !== null) return await refused(problem, `${at} does not take this body: ${problemsOf(declared, body, "body").slice(0, 3).join(" ")}`);
   }
+  const inspection = route.access === "page" && route.method === "POST" && route.path === "/api/v1/talks/:talk/earlier";
+  let view: { current(): boolean; release(): void } | undefined;
   const run = async (signal: AbortSignal): Promise<Response> => {
     const active = asked.deadline === undefined ? signal : AbortSignal.any([signal, asked.deadline]);
     await asked.before(active);
@@ -351,6 +353,8 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     if ((route.reply as AnyShape).kind === "nothing") return new Response(null, { status: 204 });
     // A page's `next` is the place of its last item; the page is handed it sealed, as its cursor.
     const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, scope, asked.params, reply.next) } : reply;
+    if (inspection && (active.aborted || !view?.current()))
+      return Response.json({ kind: "unavailable" }, { headers: { "cache-control": "no-store" } });
     return Response.json(answered, { status: route.accepted === true ? 202 : 200, headers: { "cache-control": "no-store" } });
   };
   // A GET, which only reads, has a fold too long for RPE's thread made on a worker thread and is asked again (`awayAgain`).
@@ -359,6 +363,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
       signal.throwIfAborted();
       asked.admit();
       const call = { params: asked.params, query, body, user: asked.user, auth: asked.auth, signal };
+      if (inspection) inspectOnce(call, hold => { view = hold; });
       if (route.method === "POST" && route.path === "/api/v1/talks" && route.access === "page" &&
           asked.auth.listener === "tcp" && asked.auth.credential)
         return await asked.presses.dispatch(asked.request, call, () => route.handle(call));
@@ -369,6 +374,9 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
   // A long route's work outlives the request it was asked by: it is never aborted with it.
   asked.signal.throwIfAborted();
   asked.admit();
+  if (inspection) {
+    try { return await run(asked.signal); } finally { view?.release(); }
+  }
   if (route.long === true && asked.later !== null) return asked.later(run);
   if (asked.late === null) return await run(asked.signal);
   // A page's request still running after `server.answerLateSeconds` is answered with an id and goes on: the relay's proxy would cut it at

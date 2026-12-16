@@ -3,6 +3,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { ApiRoutes } from "../../src/shared/api";
+import { createClient, webConnector } from "../../src/ui/client";
+import { browserDeps } from "../../src/ui/roads";
 import { initializeWriter } from "rp-harness";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
@@ -1208,11 +1212,12 @@ async function installation(bed: Bed) {
   const { lumiverse } = await loadConfig(bed.paths, {});
   expect(lumiverse.user).toBe(OWNER);
   const host = {
-    checks: 0, owner: OWNER,
+    checks: 0, owner: OWNER, onCheck: async () => {},
     async fetch(url: string, init: RequestInit) {
       if (new Headers(init.headers).get("authorization") !== "Bearer " + token) throw Error("offline");
       if (url === LUMIVERSE + "/api/auth/get-session") {
         host.checks++;
+        await host.onCheck?.();
         return Response.json({ user: { ...user, id: host.owner } });
       }
       if (url === LUMIVERSE + "/api/v1/chats/another?messages=false")
@@ -1224,7 +1229,7 @@ async function installation(bed: Bed) {
   };
   const local = { fetch: host.fetch, open: () => ({ send() {}, close() {} }) };
   async function page(app: Awaited<ReturnType<Bed["open"]>>) {
-    const server = await app.start();
+    const server = app.listening() ?? await app.start();
     const reply = await fetch(server.loopback + "/api/v1/signin/lumiverse", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: token }),
     });
@@ -1247,18 +1252,26 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
     const first = compose({ ...local,
       harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
     const app = await bed.open({ areas: first.areas, config });
-    const { call } = await page(app);
+    const { call, headers: before } = await page(app);
     const turns = first.turns()!;
     const posted = spyOn(turns.harness, "talk");
-    const ids = [];
+    const ids: string[] = [];
+    const displayed: ApiRoutes["POST /api/v1/talks/:talk/earlier"]["reply"][] = [];
     for (const selected of [chat, null]) {
       const opened = await call("POST", "", "", {}, { chat: selected, message: "bay" });
       ids.push(opened.talk.id);
       await posted.mock.results.at(-1)?.value;
       const read = await call("GET", "/:talk", opened.talk.id);
       expect(read.entries.map(entry => entry.kind)).toEqual(["user", "agent"]);
+      const [question, answer] = read.entries;
+      if (question?.kind !== "user" || answer?.kind !== "agent") throw Error("missing");
+      displayed.push({ kind: "unverified", exchanges: [{ question: question.text, answer: answer.text }] });
       expect(read.unavailable).toBe("unknown");
     }
+    expect(displayed).toEqual([
+      { kind: "unverified", exchanges: [{ question: "bay", answer: "B" }] },
+      { kind: "unverified", exchanges: [{ question: "bay", answer: "C" }] },
+    ]);
     expect(model.requests).toHaveLength(2);
     expect(retainedBackup(app.db, OWNER)).toBeFalse();
     await app.close();
@@ -1266,11 +1279,87 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
     const guarded = compose({ ...local, retention: assistantRetention(() => { throw Error("unexpected"); }) });
     await expect(bed.open({ areas: guarded.areas, config })).rejects.toThrow("unavailable");
     expect(host.checks).toBe(checks);
-    const next = await bed.open({ areas: compose(local).areas, config, version: "1.0.1" });
+    const returned = compose(local);
+    const next = await bed.open({ areas: returned.areas, config, version: "1.0.1" });
     const fresh = await page(next);
     expect(await next.secrets.read("turn.authority")).toBeNull();
     expect(next.db.query("SELECT 1 FROM retention_owner").get()).toBeNull();
-    for (const id of ids) {
+    const lane = returned.turns()!;
+    lane.harness.talks = { ...lane.harness.talks! };
+    const liveRead = spyOn(lane.harness.talks, "read");
+    const restarted = spyOn(lane.harness, "talk");
+    const renewed = await fetch(fresh.server.loopback + "/api/v1/signin/session", {
+      method: "POST", headers: { ...fresh.headers, "content-type": "application/json" }, body: "{}",
+    });
+    const token: unknown = await renewed.json();
+    if (!isRecord(token) || typeof token.session !== "string") throw Error("missing");
+    const localSession = await next.auth.mintSession("web shell");
+    for (const headers of [before, bearer(token.session), bearer(localSession.token)]) {
+      const response = await fetch(fresh.server.loopback + "/api/v1/talks?chat=none", { headers });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ items: [{ kind: "earlier", selection: null }] });
+    }
+    const observations = [];
+    for (const [index, id] of ids.entries()) {
+      const selected = index === 0 ? chat : null;
+      const listed = await fresh.call("GET", "", "", { chat: selected ?? "none" });
+      const earlier = listed.items[0];
+      if (!earlier || !("kind" in earlier) || !earlier.selection) throw Error("missing");
+      expect(earlier).toEqual({ kind: "earlier", id, opened: expect.any(Number), chat: selected, selection: expect.any(String) });
+      const file = await lane.env.durable!.file(selected ? { user: OWNER, chat: selected } : { user: OWNER, session: id });
+      const sample = async () => {
+        const { dev, ino, size, ctimeNs } = await lstat(file, { bigint: true });
+        return { dev, ino, size, ctimeNs };
+      };
+      const stored = await sample();
+      const choice = { chat: selected, selection: earlier.selection, custody: true };
+      const view = () => fresh.call("POST", "/:talk/earlier", id, {}, choice);
+      const client = createClient(webConnector(fresh.server.loopback, {
+        get: () => fresh.headers.authorization.slice(7), set: () => {},
+      }, browserDeps()));
+      try {
+        client.connect();
+        const page = await client.call("GET /api/v1/talks", {}, { query: { chat: selected ?? "none" } });
+        expect(page).toEqual(listed);
+        const target = page.items[0];
+        if (!target || !("kind" in target) || !target.selection) throw Error("missing");
+        const result = await client.call("POST /api/v1/talks/:talk/earlier", { talk: target.id },
+          { body: { chat: target.chat, selection: target.selection, custody: true } });
+        observations.push(result);
+        expect(replyProblems(next, "POST /api/v1/talks/:talk/earlier", result)).toEqual([]);
+        await expect(client.call("GET /api/v1/talks/:talk", { talk: id }, { singleAttempt: true })).rejects.toMatchObject({ status: 503 });
+      } finally { client.close(); }
+      expect(await sample()).toEqual(stored);
+      const carried = await fetch(fresh.server.loopback + "/api/v1/talks/" + id + "/earlier", {
+        method: "POST", headers: { ...before, "content-type": "application/json" }, body: JSON.stringify(choice),
+      });
+      expect(carried.status).toBe(200);
+      expect(await carried.json()).toEqual({ kind: "unavailable" });
+      expect(await fresh.call("POST", "/:talk/earlier", ids[1 - index]!, {}, choice)).toEqual({ kind: "unavailable" });
+      host.owner = "other";
+      expect(await view()).toEqual({ kind: "unavailable" });
+      host.owner = OWNER;
+      await next.writes.run(db => db.run("UPDATE call SET cut_short=1 WHERE user=? AND chat IS ?", [OWNER, selected]));
+      expect(await view()).toEqual({ kind: "unavailable" });
+      await next.writes.run(db => db.run("UPDATE call SET cut_short=0 WHERE user=? AND chat IS ?", [OWNER, selected]));
+      await next.writes.run(db => db.run("UPDATE talk SET opened=opened+1 WHERE user=? AND id=?", [OWNER, id]));
+      expect(await view()).toEqual({ kind: "unavailable" });
+      await next.writes.run(db => db.run("UPDATE talk SET opened=opened-1 WHERE user=? AND id=?", [OWNER, id]));
+      expect(await sample()).toEqual(stored);
+      expect(liveRead).not.toHaveBeenCalled();
+      expect(restarted).not.toHaveBeenCalled();
+      let moved = false;
+      host.onCheck = async () => {
+        host.onCheck = async () => {};
+        await rename(file, file + ".moved");
+        moved = true;
+      };
+      try {
+        expect(await view()).toEqual({ kind: "unavailable" });
+        expect(moved).toBeTrue();
+      } finally {
+        if (moved) await rename(file + ".moved", file);
+      }
       expect(next.db.query("SELECT 1 FROM talk WHERE user=? AND id=?").get(OWNER, id)).toBeTruthy();
       const response = await fetch(fresh.server.loopback + "/api/v1/talks/" + id, { headers: fresh.headers });
       expect(response.status).toBe(503);
@@ -1279,8 +1368,85 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
       expect(closed.talk.state).toBe("closed");
       expect(closed.receipt).toBeUndefined();
     }
+    liveRead.mockRestore();
+    await next.auth.endSession(fresh.auth.credential!.hash);
+    const retired = await fetch(fresh.server.loopback + "/api/v1/talks?chat=none", { headers: fresh.headers });
+    expect(retired.ok).toBeFalse();
+    await retired.arrayBuffer();
     expect((await next.hooks.assistant.backups!().make()).path).toBeTruthy();
     await next.close();
+
+    // An independent, ordinary open must be excluded even after cancellation
+    // has answered the page, until the worker has actually exited.
+    const again = compose(local);
+    const last = await bed.open({ areas: again.areas, config, version: "1.0.1" });
+    const guest = await page(last);
+    const item = (await guest.call("GET", "", "", { chat: "none" })).items[0];
+    if (!item || !("kind" in item) || !item.selection) throw Error("missing");
+    const open = () => again.turns()!.harness.talks!.read({ user: OWNER, session: item.id });
+    const view = () => guest.call("POST", "/:talk/earlier", item.id, {}, {
+      selection: item.selection, chat: null, custody: true,
+    });
+    let held = false;
+    host.onCheck = async () => {
+      host.onCheck = async () => {};
+      await expect(open()).rejects.toMatchObject({ code: "seat_held" });
+      held = true;
+    };
+    const overlap = await view();
+    expect(held).toBeTrue();
+    const revoked = await page(last);
+    const choice = (await revoked.call("GET", "", "", { chat: "none" })).items[0];
+    if (!choice || !("kind" in choice) || !choice.selection) throw Error("missing");
+    expect(choice.selection).not.toBe(item.selection);
+    let checksBeforeLogout = 0;
+    host.onCheck = async () => {
+      if (++checksBeforeLogout === 2) await last.auth.endSession(revoked.auth.credential!.hash);
+    };
+    expect(await revoked.call("POST", "/:talk/earlier", item.id, {}, {
+      selection: choice.selection, chat: null, custody: true,
+    })).toEqual({ kind: "unavailable" });
+    expect(last.auth.holdOf(revoked.auth.credential!.hash)).toBeFalse();
+    let checksBeforeDelivery = 0;
+    host.onCheck = async () => {
+      if (++checksBeforeDelivery === 2)
+        await last.writes.run(db => db.run("UPDATE call SET output=output+1 WHERE user=? AND chat IS NULL", [OWNER]));
+    };
+    expect(await view()).toEqual({ kind: "unavailable" });
+    host.onCheck = async () => {};
+    if (checksBeforeDelivery === 2)
+      await last.writes.run(db => db.run("UPDATE call SET output=output-1 WHERE user=? AND chat IS NULL", [OWNER]));
+    const finish = gate();
+    const post = Worker.prototype.postMessage;
+    const terminate = Worker.prototype.terminate;
+    let reading: Worker | undefined, closing: Promise<void> | undefined;
+    const dispatch = spyOn(Worker.prototype, "postMessage").mockImplementation(function(this: Worker, value, transfer) {
+      post.call(this, value, transfer);
+      if (isRecord(value) && value.task === "earlierTalk") {
+        reading = this;
+        queueMicrotask(() => { closing = last.workers.close(); });
+      }
+    });
+    const ending = spyOn(Worker.prototype, "terminate").mockImplementation(async function(this: Worker) {
+      if (this === reading) await finish.opened;
+      return terminate.call(this);
+    });
+    try {
+      expect(await view()).toEqual({ kind: "unavailable" });
+      expect(closing).toBeDefined();
+      await expect(open()).rejects.toMatchObject({ code: "seat_held" });
+    } finally {
+      finish.open();
+      await closing;
+      ending.mockRestore();
+      dispatch.mockRestore();
+    }
+    expect((await open()).entries).toHaveLength(2);
+    await last.close();
+    expect(observations).toEqual(displayed);
+    expect(overlap).toEqual(observations[1]);
+    expect(checksBeforeLogout).toBe(2);
+    expect(checksBeforeDelivery).toBe(2);
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
@@ -1682,6 +1848,8 @@ for (const root of [chat, null]) test("the installed history pass restores a pre
     await expect(pageRoutes({ app, auth })("GET", "/:talk", id)).rejects.toThrow("unknown");
     expect(batch).not.toHaveBeenCalled();
     const fresh = await page(app);
+    expect(await fresh.call("POST", "/:talk/earlier", id, {}, { chat: root, selection: "other", custody: true }))
+      .toEqual({ kind: "unavailable" });
     expect(prepare).toHaveBeenCalledTimes(1);
     await prepare.mock.results[0]!.value;
     const batches = batch.mock.calls.length;

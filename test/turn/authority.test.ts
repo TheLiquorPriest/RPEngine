@@ -4308,7 +4308,7 @@ test("the registered Stop and Close target one " + phase + (chat ? " chat" : " c
       const pending = await receipt(call);
       expect(pending.receipt.state).toBe("pending");
       expect((await head()).result.view.state).toBe("closed");
-      expect((await call("GET", "", "", { chat: "none" })).items[0]?.state).toBe("open");
+      expect((await call("GET", "", "", { chat: "none" })).items[0]).toMatchObject({ state: "open" });
       await owner.app.close();
       owner = await open();
       issuer.saved.set(close.control.op, close);
@@ -4429,7 +4429,8 @@ test("the registered Stop and Close target one " + phase + (chat ? " chat" : " c
     const listed = await reopened("GET", "", "", { chat: chat ?? "none" });
     const listedHead = listed.items.find(row => row.id === session);
     expect(listedHead).toMatchObject({ state: "closed", run: null, rev: (await head()).result.rev });
-    expect(listedHead?.stoppable).toBeUndefined();
+    if (!listedHead || "kind" in listedHead) throw Error("missing");
+    expect(listedHead.stoppable).toBeUndefined();
     expect(await readDecision(owner, item)).toMatchObject({ receipt: { state: "effective", target: session } });
     expect(await stopRun(owner, item, "talk")).toEqual(sent);
     const history = await owner.authority.read(owner.auth, { kind: "run", id: run, chat, session, run, generation,
