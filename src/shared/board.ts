@@ -132,6 +132,8 @@ export type BoardDecision = { press: BoardPress; id: string; at: number; expires
 );
 
 export interface BoardRead {
+  /** First chat page only. Historical gaps and continuations do not imply missing active work. */
+  activeComplete?: boolean;
   /** Opaque reader identity for clearing drafts and merging pages, never a credential. */
   access?: string;
   choices?: BoardChoice[];

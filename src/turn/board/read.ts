@@ -147,7 +147,8 @@ export class BoardReader {
       return { id, since, rev, ended, agent, reason };
     });
     return {
-      ...key, what, activity: live ? info.activity : undefined, path: scope.path, source: live ? "live" : legacy ? "legacy" : "history",
+      ...key, what, activity: live ? info.activity : undefined, path: info.attempt ? { ...scope.path, attempt: info.attempt } : scope.path,
+      source: live ? "live" : legacy ? "legacy" : "history",
       rev: head?.rev ?? legacy?.revision, liveRev: live?.rev, turn: c.turn ?? key.scope.turn, kind: info.kind ?? c.kind,
       started: live?.started ?? info.started, ended: info.ended,
       state: head?.state ?? (live ? "active" : info.ended !== undefined ? "ended" : "unknown"),

@@ -38,6 +38,8 @@ export interface BoardSelection {
 }
 
 export interface BoardProjection {
+  /** Local adapter attempt for a verified running turn. */
+  attempt?: string;
   choices?: BoardChoice[];
   decisions?: BoardDecision[];
   activity?: BoardActivity;
@@ -64,7 +66,9 @@ export interface BoardSnapshot {
   asOf: string;
   waitingRev: string | null;
   access?: string;
-  idle?: BoardChoice[];
+  startIdle?(rows: number, bytes: number): AbortController | undefined;
+  idle?(rows: number, bytes: number): BoardChoice[] | undefined | Promise<BoardChoice[] | undefined>;
+  settled?(): boolean;
   /** The local live API can report an execution before its trace has an index. */
   liveOnly?: boolean;
   /** Selected or latest visible turn, never a replacement for an explicit selection. */

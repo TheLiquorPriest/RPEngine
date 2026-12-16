@@ -4,38 +4,16 @@ import { createHmac } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { RunView, LiveSelector, TrustedRunScope } from "rp-harness/contract";
 import type { App, CallAuth } from "../../app";
-import { JoinedTurnError } from "../../store";
 import type { AuthoritySource, SeatOwner } from "../authority";
-import { authenticated, idlePress, livePress, ownerApproval, ownerPage, ownerScope } from "../authority/owner";
+import { authenticated, idlePress, livePress, ownerApproval, ownerPage, ownerScope, turnAttempt } from "../authority/owner";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
-import { NO_SESSION } from "../turns";
 import { adapterActivity } from "./activity";
 import { boardLifecycle } from "./active";
 import type { BoardBinding, BoardProjection, BoardSelection, PageReader } from "./binding";
 import { controls, idleChoices } from "./choices";
 import { exact } from "./inventory";
-
-function selection(db: Database, user: string, q: BoardSelection, inherited = false) {
-  if (q.chat === null) return { turn: undefined, head: null };
-  const chat = db.query<{ head: string | null; turn: string | null }, [string, string]>(`
-    SELECT c.head, n.turn FROM chat c LEFT JOIN path_node n ON n.user=c.user AND n.key=c.head
-    WHERE c.user=? AND c.id=? AND c.deleted IS NULL`).get(user, q.chat);
-  requireEvidence(chat && (!chat.head || chat.turn), "forbidden");
-  // An exact job or talk lookup without a turn is not a request for the head.
-  const turn = q.turn ?? (q.run ? undefined : chat.turn ?? undefined);
-  if (turn) {
-    const row = db.query<{ chat: string; joined: string | null }, [string, string]>(
-      "SELECT chat, joined FROM turn WHERE user=? AND id=?").get(user, turn);
-    if (inherited && !q.turn && row && row.chat !== q.chat) return { turn: undefined, head: chat.head };
-    requireEvidence(row && row.chat === q.chat, "forbidden");
-    if (!q.run && row.joined) throw new JoinedTurnError(turn, row.joined);
-  }
-  const latest = turn && !q.run ? db.query<{ received: number; tie: number; run: string | null }, [string, string]>(`
-    SELECT received,rowid AS tie,trace_run AS run FROM turn_run INDEXED BY turn_run_turn
-    WHERE user=? AND turn=? ORDER BY received DESC,rowid DESC LIMIT 1`).get(user, turn) : null;
-  return { turn, head: chat.head, latest };
-}
+import { ownerCut, ownerSelection, selection } from "./selection";
 
 // Turn and job metadata are indexed by run but predate Stock generations.
 // Use them to verify ownership, never to attribute the latest payload or
@@ -216,10 +194,13 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
       const enrolled = board && !q.run ? source.activeTalks?.(account.scope) : undefined;
       const waitingRev = board?.waitingRev?.trim() ? digest([access, board.rev, board.waitingRev]) : null;
       const cut = digest([owner, account, held, selected, active?.revision ?? null, enrolled ?? null, job, board?.rev ?? null]);
-      const idle = !q.run && board && activated(account.scope)
-        ? idleChoices(board, account.scope, limits, fresh)?.filter(c => c.kind === "session" && c.press.chat
+      const idle = board && ((rows: number, bytes: number) => {
+        if (!board.idle?.length || board.idle.length > limits.boardReadRows || !activated(account.scope)) return;
+        const budget = { ...limits, boardReadRows: rows, boardReadBytes: bytes };
+        return idleChoices(board, account.scope, budget, fresh)?.filter(c => c.kind === "session" && c.press.chat
           && c.press.sessionIncarnation && activated(account.scope, { kind: "session", chat: c.press.chat,
-            id: c.key, incarnation: c.press.sessionIncarnation })) : undefined;
+            id: c.key, incarnation: c.press.sessionIncarnation }));
+      });
       const seats = new Map<string, { seat: SeatOwner; stamp: string }>();
       const stamp = (scope: SeatOwner) => {
         const seat = { user, chat: scope.chat, session: scope.session };
@@ -344,17 +325,15 @@ function ownerBoard(app: App, turns: Pick<Turns, "harness" | "runs"> & Partial<P
   function pin(auth: CallAuth, q: BoardSelection, signal: AbortSignal) {
     const { user } = auth;
     ownerPage(app, auth, user, signal);
-    const selected = selection(db, user, q, true);
-    const session = q.session ?? (selected.turn && db.query<{ session: string }, [string, string]>(`
-      SELECT session FROM turn_run WHERE user=? AND turn=? ORDER BY received DESC,rowid DESC LIMIT 1`)
-      .get(user, selected.turn)?.session) ?? NO_SESSION;
-    const { path } = ownerScope({ user, chat: q.chat ?? undefined, session, turn: selected.turn });
-    const access = digest([auth.credential?.hash, user, path.space, path.epoch]);
+    const point = ownerSelection(db, auth, q);
+    const cut = () => ownerCut(turns, user, q, point);
+    const snapshot = cut();
     const current = () => {
       ownerPage(app, auth, user, signal);
-      return same(selected, selection(db, user, q, true));
+      return same(point, ownerSelection(db, auth, q));
     };
-    return { path, access, selected, current };
+    const settled = () => snapshot.asOf === cut().asOf;
+    return { ...snapshot, access: point.access, selected: point.selected, current, settled };
   }
   function identify(scope: TrustedRunScope, run: string, views: RunView[]) {
     const { user, chat, session, turn } = scope;
@@ -381,51 +360,79 @@ function ownerBoard(app: App, turns: Pick<Turns, "harness" | "runs"> & Partial<P
       },
     },
     async reader(auth, q, signal) {
-      const { path, access, current } = pin(auth, q, signal);
+      const { path, access, current, settled, views } = pin(auth, q, signal);
       const { chat, run, session, generation, turn } = q;
       const user = auth.user;
       const value: PageReader = { user, chat, scope: path, access, expires: auth.credential?.until ?? undefined };
       if (run) {
         requireEvidence(session && generation, "forbidden");
-        const id = identify(ownerScope({ user, session, chat: chat ?? undefined, turn }), run, running(user, chat));
+        const id = identify(ownerScope({ user, session, chat: chat ?? undefined, turn }), run, views);
         requireEvidence(id?.live && livePress(id.live).generation === generation, "forbidden");
         value.target = { session, generation, run };
       }
-      return { value, current };
+      return { value, current: () => current() && settled() };
     },
     async snapshot(auth, q, signal) {
       const { user } = auth;
       ownerPage(app, auth, user, signal);
       if (q.chat && !q.run && !q.turn && !db.query("SELECT 1 FROM chat WHERE user=? AND id=?").get(user, q.chat))
         await turns.take?.(user, q.chat);
-      const { path, access, current, selected } = pin(auth, q, signal);
-      const standing = q.chat && !q.run ? await turns.harness.sessions.standing(user, q.chat) : [];
-      const views = running(user, q.chat);
+      const { path, access, current, settled, selected, views, busyKeys, missing, asOf } = pin(auth, q, signal);
       const liveOnly = !turns.harness.watches.runHeads || !turns.harness.watches.tracePage;
-      const idle = standing.filter(s => s.key !== "player" && (s.state === "idle" || s.state === "paused")
-        && !views.some(v => v.sessions.some(active => active.key === s.key))).slice(0, limits.boardReadRows)
-        .map(s => ({ kind: "session" as const, key: s.key, idle: true, held: s.state === "paused", press: idlePress(user, q.chat!, s) }));
-      const asOf = digest([access, selected, idle, views.map(livePress)]);
+      const chat = q.chat;
+      const summaries = async (limit: number, bytes: number, stop: AbortSignal) => {
+        if (!chat || missing || limit < 1 || bytes < 1 || q.turn && q.turn !== selection(db, user, { chat }, true).turn) return;
+        let page;
+        try { page = await turns.harness.sessions.standingPage(user, chat, { limit, bytes, signal: stop }); }
+        catch { return; }
+        if (stop.aborted || page.unavailable || page.items.length > limit) return;
+        return page.items;
+      };
+      let ready: Awaited<ReturnType<typeof summaries>>;
       return {
-        path, access, current, asOf, liveOnly, idle, turn: selected.turn, waitingRev: asOf,
+        path, access, current, asOf, liveOnly, turn: selected.turn, waitingRev: asOf,
+        settled,
+        // A saved hold can wait on its writer. Overlap this one slice with
+        // discovery and only use results ready before the active page ships.
+        startIdle: views.length ? (rows, bytes) => {
+          const stop = new AbortController();
+          const first = views[0];
+          const left = rows - 1 - first.agents.length - first.sessions.length * (first.what === "stretch" ? 2 : 1)
+            - (first.asking?.length ?? 0);
+          void summaries(left, bytes - Buffer.byteLength(JSON.stringify(first)), AbortSignal.any([signal, stop.signal]))
+            .then(items => { ready = items; }, () => {});
+          return stop;
+        } : undefined,
+        async idle(rows, bytes) {
+          const items = views.length ? ready : await summaries(rows, bytes, signal);
+          if (!chat || !items?.length) return;
+          const busy = busyKeys();
+          return items.filter(s => s.key !== "player" && !busy.has(s.key) && (s.state === "idle" || s.state === "paused"))
+            .slice(0, rows).map(s => ({ kind: "session" as const, key: s.key, idle: true, held: s.state === "paused",
+              press: idlePress(user, chat, s, asOf) }));
+        },
         callerGeneration: async scope => ownerScope(scope).generation,
         async active(after) {
           const index = Number(after ?? 0);
           const view = views[index];
-          return view ? { view: { ...view, generation: livePress(view).generation }, key: String(index + 1) } : null;
+          if (!view) return missing ? { reason: "unknown" } : null;
+          return { view: { ...view, generation: livePress(view).generation }, key: String(index + 1) };
         },
         async project(scope, run, target, head) {
           const id = identify(scope, run, views);
           if (!id) return null;
           const { what, live } = id;
           if (!live || !liveOnly && head?.state !== "active" || target !== livePress(live).generation) return { what };
-          const press = livePress(live);
           const { turn, chat } = scope;
-          const active = turn && turns.runs.running(user, turn);
-          const lead = active && active.traceRun === run ? active.lead : undefined;
+          const active = turnAttempt(turns.runs, live);
+          const press = livePress(live, active);
+          const lead = active?.lead;
           const impact = { affected: live.agents.map(a => a.id), survivors: [], lead: lead && turn ? { run, turn } : null };
           const choices: NonNullable<BoardProjection["choices"]> = [];
-          if ((what === "turn" || what === "stretch") && lead) choices.push({ kind: "turn", press, stop: impact });
+          if (lead) {
+            const sessionIncarnation = live.sessions.find(s => s.key === lead)?.stretch;
+            choices.push({ kind: "turn", press: { ...press, sessionIncarnation }, stop: impact });
+          }
           if (what === "job") choices.push({ kind: "job", job: run, press, stop: impact });
           if (what === "talk") choices.push({ kind: "talk", press, stop: impact });
           for (const agent of live.agents) {
@@ -444,7 +451,7 @@ function ownerBoard(app: App, turns: Pick<Turns, "harness" | "runs"> & Partial<P
               text, attach, at, press: { ...press, rev } })) ?? [];
           for (const wait of live.waits ?? []) {
             if (wait.reason.on !== "approval" || wait.ended !== undefined) continue;
-            const approval = ownerApproval(app, live, wait.reason.id);
+            const approval = ownerApproval(app, live, wait.reason.id, active);
             if (approval) decisions.push(approval);
           }
           if (what === "job") {
@@ -456,7 +463,7 @@ function ownerBoard(app: App, turns: Pick<Turns, "harness" | "runs"> & Partial<P
                 text: job.agent, at: job.started, spent: ask.tokens, threshold: ask.at, press });
             }
           }
-          return { what, choices, decisions, live: { ...live, generation: target, rev: press.rev },
+          return { what, choices, decisions, attempt: active?.id, live: { ...live, generation: target, rev: press.rev },
             activity: lead ? { lead } : undefined };
         },
       };

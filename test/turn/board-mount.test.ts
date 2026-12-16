@@ -314,7 +314,7 @@ test("admitted chat and job cuts recheck the mounted grant, writer, generation a
   const m = await fixture(true);
   try {
     const queries = spyOn(m.app.db, "query");
-    expect(await m.read("chat")).toMatchObject({ scope: { branch: chat }, runs: [], gaps: [{ reason: "unknown" }] });
+    expect(await m.read("chat")).toMatchObject({ activeComplete: false, scope: { branch: chat }, runs: [], gaps: [{ reason: "unknown" }] });
     expect(await m.read("jobs")).toMatchObject({ scope: { space: "bay" }, runs: [], gaps: [{ reason: "unknown" }] });
     await expect(m.read("reader", undefined, m.auth, "", { chat })).rejects.toMatchObject({ status: 403 });
     await expect(m.read("chat", undefined, { ...m.auth, credential: null })).rejects.toMatchObject({ status: 403 });
@@ -603,6 +603,7 @@ for (const loss of ["point", "page", "turn"] as const) test("the board reader re
 test("an ordinary mount serves the owner's board and denies a non-page reader", async () => {
   const m = await fixture(false);
   try {
+    expect(await m.read("chat")).toMatchObject({ activeComplete: true, runs: [], gaps: [] });
     expect(await m.read("jobs")).toMatchObject({ runs: [], rows: [] });
     expect(await m.read("reader")).toMatchObject({ user: OWNER, chat: null });
     for (const key of ["jobs", "reader"] as const)
@@ -1637,8 +1638,8 @@ test("the writer's complete membership proves the lead, descendants, survivors a
           work: { key: "chief", agent: "a", agentLane: "red", stretch: "one", state: "paused", since: 10 } }],
         lanes: [{ lane: "red", rev: "r", held: false, stop: true }, { lane: "blue", rev: "b", held: true, stop: true }],
       };
-      const project = (input: RunObservation, adapter: boolean) => controls(m.app, limits, input, {
-        what: "turn", live: { scope: root, run, generation, what: "turn" },
+      const project = (input: RunObservation, adapter: boolean, what: "turn" | "stretch" = "turn") => controls(m.app, limits, input, {
+        what, live: { scope: root, run, generation, what },
       }, undefined, () => true, () => {}, () => true, adapter).choices;
       const choices = project(facts, true);
       const stop = { affected: ["lead", "wing", "child"], survivors: ["other"], lead: { run, turn } };
@@ -1650,6 +1651,8 @@ test("the writer's complete membership proves the lead, descendants, survivors a
       ]);
       const observed = choices![1].press;
       const choice = { user: OWNER, session, observed, lead: { key: "chief", standing: true }, leads: [stop.lead] };
+      expect(project(facts, true, "stretch")?.[0]).toMatchObject({ kind: "turn", stop, press: observed });
+      expect(project(facts, false, "stretch")?.some(c => c.kind === "turn")).toBeFalse();
       const act = { kind: "stopSession" as const, chat, key: "chief" };
       expect(() => steerPlan(act, choice, { ...observed, op: "stop" })).toThrow("turn_confirmation");
       expect(steerPlan(act, choice, { ...observed, op: "stop", confirmTurn: turn })).toMatchObject({

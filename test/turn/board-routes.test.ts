@@ -180,7 +180,8 @@ test("mounted boards seek tied runs and jobs, keeping active and historic genera
     expect(plans.some(p => /SCAN |TEMP B-TREE/.test(p))).toBeFalse();
     // The producer names the second generation. Discovery must pass the
     // first head without publishing its identity as current.
-    expect(chat[0]).toMatchObject({ runs: [], rows: [], gaps: [], more: true });
+    expect(chat[0]).toMatchObject({ activeComplete: false, runs: [], rows: [], gaps: [], more: true });
+    expect([...chat.slice(1), ...jobs].every(p => p.activeComplete === undefined)).toBeTrue();
     expect(chat[1]?.runs[0]).toMatchObject({ source: "live", held: true, holds: ["lane", "turn"], asking: [{ preview: "a", size: 3 }] });
     expect(chat[1]?.streamHeads[0]).toMatchObject({ attempt: 2, textAt: 9, thinkingAt: 3 });
     expect(chat[0]?.waitingRev).toBe("w3");
