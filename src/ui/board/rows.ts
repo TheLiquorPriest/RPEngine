@@ -54,10 +54,28 @@ export function sections(text: string, lines: number) {
 }
 
 export function tail(text: string, lines: number) {
-  let start = Math.max(0, text.length - measure * lines);
-  if (/[\uDC00-\uDFFF]/.test(text[start] ?? "")) start++;
-  const slice = text.slice(start).split("\n");
-  return (start || slice.length > lines ? "…" : "") + slice.slice(-lines).join("\n");
+  const { start } = livePage(text, lines);
+  return (start ? "…" : "") + text.slice(start);
+}
+
+// Read at most one display window on a stream tick. A user paging back
+// pins a boundary in the retained text, never a copy of a rolling buffer.
+export function livePage(text: string, lines: number, edge?: { before: number } | { after: number }) {
+  const boundary = (n: number) => n - Number(/[\uDC00-\uDFFF]/.test(text[n] ?? ""));
+  if (edge && "after" in edge && edge.after < text.length) {
+    const start = boundary(edge.after);
+    const slice = text.slice(start, boundary(start + lines * measure));
+    return { start, end: start + (sections(slice, lines)[1] ?? slice.length) };
+  }
+  const end = edge && "before" in edge ? boundary(Math.min(edge.before, text.length)) : text.length;
+  let start = end;
+  for (let i = 0; i < lines && start; i++) {
+    const lo = Math.max(0, start - measure);
+    const newline = text.slice(lo, start - 1).lastIndexOf("\n");
+    start = newline < 0 ? lo : lo + newline + 1;
+    if (/[\uDC00-\uDFFF]/.test(text[start] ?? "")) start++;
+  }
+  return { start, end };
 }
 
 function entries(value: unknown) {

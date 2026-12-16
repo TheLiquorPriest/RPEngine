@@ -1,6 +1,6 @@
 // Live §5.4. One native disclosure per event. The watch owns the stream,
 // the expanded row alone owns its current field request and parsed page.
-import { useContext, useMemo, useState } from "preact/hooks";
+import { useContext, useMemo, useRef, useState } from "preact/hooks";
 import { AppContext } from "../app";
 import { Icon, type IconName } from "../icons";
 import { Written } from "../markdown";
@@ -8,7 +8,7 @@ import { useStreamed } from "../streams";
 import { useWhole } from "../whole";
 import { duration, usageCostWords } from "../words";
 import type { BoardItem, BoardProps } from "./model";
-import { detailText, fields, type Field, noteLine, related, sections, tail } from "./rows";
+import { detailText, fields, type Field, livePage, noteLine, related, sections, tail } from "./rows";
 import { words } from "./feed-words";
 
 interface RowProps {
@@ -22,17 +22,32 @@ interface RowProps {
   focus(): void;
 }
 
-function Paragraphs({ text, lines, rich, live }: { text: string; lines: number; rich?: boolean; live?: boolean }) {
-  const [index, move] = useState<number | null>(null);
+function LiveText({ text, lines }: { text: string; lines: number }) {
+  const [edge, move] = useState<{ before: number } | { after: number }>();
+  const { start, end } = livePage(text, lines, edge);
+  return <>
+    {(start > 0 || end < text.length) && <div class="rf-actions">
+      <button type="button" disabled={!start} onClick={() => move({ before: start })}>{words.previous}</button>
+      <button type="button" disabled={end >= text.length} onClick={() => {
+        const next = { after: end };
+        move(livePage(text, lines, next).end === text.length ? undefined : next);
+      }}>{words.next}</button>
+    </div>}
+    <div class="rf-plain">{text.slice(start, end)}</div>
+  </>;
+}
+
+function Paragraphs({ text, lines, rich }: { text: string; lines: number; rich?: boolean }) {
+  const [index, move] = useState(0);
   const starts = useMemo(() => sections(text, lines), [text, lines]);
   const last = starts.length - 1;
-  const at = Math.min(index ?? (live ? last : 0), last);
+  const at = Math.min(index, last);
   const page = text.slice(starts[at], starts[at + 1]);
   return <>
     {last > 0 && <div class="rf-actions">
       <button type="button" disabled={!at} onClick={() => move(at - 1)}>{words.previous}</button>
       <span>{at + 1} / {last + 1}</span>
-      <button type="button" disabled={at === last} onClick={() => move(at + 1 === last && live ? null : at + 1)}>{words.next}</button>
+      <button type="button" disabled={at === last} onClick={() => move(at + 1)}>{words.next}</button>
     </div>}
     {!page ? words.none : rich ? <Written text={page}/> : <div class="rf-plain">{page}</div>}
   </>;
@@ -66,7 +81,8 @@ function Detail(props: RowProps) {
     : field === "event" || item.kind === "call_ended" && (field === "text" || field === "thinking")
       || item.kind === "tool_started" && field === "arguments" || item.kind === "tool_ended" && field === "result");
   const [choice, choose] = useState<Field>();
-  const field = choice && options.includes(choice) ? choice : options[0];
+  const field = choice && options.includes(choice) ? choice
+    : item.kind === "call_ended" && options.includes("text") ? "text" : options[0];
   const links = related(item, data.board.rows);
   const [offset, page] = useState(0);
   const start = Math.min(offset, Math.max(0, links.length - 1));
@@ -108,6 +124,10 @@ export function Row(props: RowProps) {
   const time = Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
   const name = item.agent?.key || item.agent?.plays || item.agent?.definition || item.head.what;
   const icon = glyph(item);
+  // Refresh can replace Whole without replacing the reader or the row.
+  // Retire paragraph cursors and parsed text with the old range request.
+  const cache = useRef({ owner: data.whole, version: 0 });
+  if (cache.current.owner !== data.whole) cache.current = { owner: data.whole, version: cache.current.version + 1 };
   const stream = useStreamed(data.streams, item.stream);
   const writing = stream?.text;
   const thinking = stream?.thinking;
@@ -128,11 +148,12 @@ export function Row(props: RowProps) {
         {summary ? <span class="rf-dim">{words.thinking} · {tail(thinking, lines)}</span>
           : writing ? tail(writing, lines) : words.pending}
       </span>}
-      {stream?.missing && <span class="rf-error">{words.missing}</span>}
+      {item.stream && (!stream || stream.missing) && <span class="rf-error">{words.missing}</span>}
+      {item.kind === "call_started" && !item.stream && <span class="rf-dim">{words.noStream}</span>}
     </button>
-    {open && <div data-board-detail={item.id}>
-      {summary && <div class="rf-dim">{words.thinking}<Paragraphs text={thinking} lines={lines} live/></div>}
-      {writing && <Paragraphs text={writing} lines={lines} live/>}
+    {open && <div key={cache.current.version} data-board-detail={item.id}>
+      {summary && <div class="rf-dim">{words.thinking}<LiveText text={thinking} lines={lines}/></div>}
+      {writing && <LiveText text={writing} lines={lines}/>}
       <Detail key={JSON.stringify([item.seq, item.detail?.rev])} {...props}/>
     </div>}
   </>;

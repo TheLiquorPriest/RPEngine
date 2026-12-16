@@ -58,8 +58,8 @@ export function Feed(props: ColumnProps) {
       <div ref={view.body} role="list">
         <div aria-hidden="true" style={{ height: view.above }}/>
         {visible.map((item, i) => <div role="listitem" key={item.id} aria-setsize={count} aria-posinset={start + i + 1}>
-          <Row item={item} data={data} lines={lines} current={view.cursor === item.id} inspect={inspect}
-            open={item.id === view.open} toggle={() => view.toggle(item.id)} focus={() => view.focus(item.id)}/>
+          <Row item={item} data={data} lines={lines} current={view.cursor === item} inspect={inspect}
+            open={view.open(item)} toggle={() => view.toggle(item)} focus={() => view.focus(item)}/>
         </div>)}
         <div aria-hidden="true" style={{ height: view.below }}/>
       </div>

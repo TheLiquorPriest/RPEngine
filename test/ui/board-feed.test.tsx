@@ -3,11 +3,14 @@
 import { expect, test } from "bun:test";
 import { render } from "preact";
 import { act } from "preact/test-utils";
+import type { LiveEvent, LiveMissed } from "../../src/shared/api";
+import { PAGE_DEFAULTS } from "../../src/shared/page-settings";
 import type { BoardRange, BoardRead, BoardRow } from "../../src/shared/board";
 import { AppContext, type Route, type UiApp } from "../../src/ui/app";
 import { Column, type ColumnProps } from "../../src/ui/board/column";
 import { boardOf, type BoardProps } from "../../src/ui/board/model";
-import { createClient, RpeError } from "../../src/ui/client";
+import { useReaderBoard } from "../../src/ui/board/reader";
+import { createClient, RpeError, type ClientState, type LiveListener, type RpeClient } from "../../src/ui/client";
 import { applyBoard, EMPTY_LIVE } from "../../src/ui/live-model";
 import { createStore } from "../../src/ui/store";
 import { Streams } from "../../src/ui/streams";
@@ -16,17 +19,18 @@ import { Whole } from "../../src/ui/whole";
 import { askingClient, settle } from "./asking";
 import { handTimers } from "./kept/bed";
 import { openPage, PageEvent } from "./kept/dom";
-import { AUTHOR, CHAT, RUN, SESSION, T0, USER } from "./recorded";
+import { AUTHOR, CHAT, RUN, SESSION, T0, TOTAL, USER } from "./recorded";
 
 const key = { run: RUN, generation: "g1", scope: { user: USER, chat: CHAT, session: SESSION, turn: "opening" } };
 const path = { space: "harbor", branch: "north", epoch: "dawn" };
 const detail = { space: path.space, kind: "trace", rev: "r1", id: "entry", digest: "r1" };
 const stream = { ...key, agent: AUTHOR.id, call: 7, attempt: 1 };
+const access = "a".repeat(64);
 function row(seq: number, extra: Partial<BoardRow> = {}): BoardRow {
   return { ...key, agent: AUTHOR, at: T0 + seq * 1000, seq, kind: "intent", gist: "Entry " + seq, ...extra };
 }
 function snapshot(rows: BoardRow[], live = false): BoardRead {
-  return { scope: path, epoch: path.epoch, asOf: "cut", waitingRev: null, more: false,
+  return { access, scope: path, epoch: path.epoch, asOf: "cut", waitingRev: null, more: false,
     watermarks: [{ ...key, asOf: "a", epoch: path.epoch, oldest: 1, high: 5000, through: 5000 }],
     runs: [{ ...key, path, what: "turn", started: T0, state: live ? "active" : "ended", source: live ? "live" : "history" }],
     streamHeads: live && rows.some(r => r.kind === "call_started") ? [stream] : [], gaps: [], rows };
@@ -81,7 +85,7 @@ function fixture() {
     if (!button) throw new Error("Missing " + label);
     button.click();
   });
-  return { page, root, props, streams, whole, draw, find, press, failures, selected, inspected, timers,
+  return { page, root, props, streams, whole, draw, find, press, failures, selected, inspected, timers, app,
     asked: requests.asked, pages: () => pages, visits,
     async close() {
       try {
@@ -142,13 +146,18 @@ test("an open call survives delayed writing and finalization, collapses without 
     expect(f.asked).toHaveLength(1);
     expect(f.timers.waiting()).toBe(1);
     const writing = "a".repeat(30000) + "🌊 last words";
-    f.streams.piece(stream, { ...stream, thinking: "Summary", thinkingAt: 0, at: T0 });
-    f.streams.piece(stream, { ...stream, text: writing, textAt: 0, at: T0 });
+    f.streams.piece(stream, { ...stream, path, thinking: "Summary", thinkingAt: 0, at: T0 });
+    f.streams.piece(stream, { ...stream, path, text: writing, textAt: 0, at: T0 });
     expect(f.root.textContent).not.toContain("last words");
     await f.draw({ ...p });
     expect(f.root.textContent).toContain("last words");
     expect(f.root.textContent).toContain("Summary");
     expect(f.root.textContent!.length).toBeLessThan(650);
+    expect(f.root.textContent).toContain("Partial stream");
+    await f.press("Previous section");
+    expect(f.root.textContent).not.toContain("last words");
+    await f.press("Next section");
+    expect(f.root.textContent).toContain("last words");
     expect(f.find("[data-board-row]")).toBe(button);
     const text = "**Complete** <img src=x>\n" + "🌊".repeat(40000);
     const final = row(2, { kind: "call_ended", call: 7, attempt: 1, detail, truncated: [{ field: "text", size: text.length, ref: detail }] });
@@ -344,5 +353,299 @@ test("a chatless job links only to its observed job and displays only public res
     expect(f.root.textContent).not.toContain("Open run session");
     await f.press("Open job");
     expect(f.visits).toEqual([{ page: "jobs", chat: null, at: ["job-1"] }]);
+  } finally { await f.close(); }
+});
+
+// Exercise the page path with one real reader and two independently moving
+// lists. The existing held replies let us deliver ranges out of order.
+function joined() {
+  const f = fixture();
+  const state = createStore<ClientState>({ phase: "relay", why: "fixture" });
+  const signals: (AbortSignal | undefined)[] = [];
+  const listeners = new Set<LiveListener>();
+  let follows = 0;
+  const client: RpeClient = {
+    ...f.app.client, state,
+    call(key, params, options) {
+      signals.push(options?.signal);
+      return f.app.client.call(key, params, options);
+    },
+    follow(chat, listener) {
+      expect(chat).toBe(CHAT);
+      follows++;
+      listeners.add(listener);
+      listener.attached?.();
+      return () => listeners.delete(listener);
+    },
+  };
+  const app = { ...f.app, client };
+  let data: ReturnType<typeof useReaderBoard>;
+  let renders = 0;
+  function Page() {
+    data = useReaderBoard({ chat: CHAT });
+    renders++;
+    const session = data.board.sessions[0];
+    const shared = { data, reader: data.steer.source, active: data.board.heads.some(h => h.active),
+      lines: 3, limit: 3, pick: (id: string) => f.selected.push(id), inspect() {} };
+    return <>
+      <Column {...shared} id="all" title="All" rows={data.board.rows}/>
+      {session && <Column {...shared} id={session.id} title="Session" rows={session.rows}/>}
+    </>;
+  }
+  const tick = () => act(async () => {
+    await settle();
+    f.timers.advance(PAGE_DEFAULTS.redrawMs);
+    await settle();
+  });
+  const request = (end: string) => {
+    const index = f.asked.findLastIndex(a => a.key.endsWith(end));
+    const value = f.asked[index];
+    if (!value) throw new Error("Missing " + end);
+    return { ...value, signal: signals[index] };
+  };
+  async function start(read: BoardRead) {
+    await act(() => render(<AppContext.Provider value={app}><Page/></AppContext.Provider>, f.root));
+    expect(f.asked).toHaveLength(2);
+    request("/board-reader").answer({ user: USER, chat: CHAT, access, scope: path });
+    request("/board").answer(read);
+    await tick();
+    expect(data.steer.source.signal?.aborted).toBe(false);
+    expect(listeners.size).toBe(1);
+  }
+  function send(events: LiveEvent[], missed: LiveMissed | null = null) {
+    for (const listener of listeners) listener.events(events, missed);
+  }
+  async function close() {
+    await f.close();
+    expect(listeners.size).toBe(0);
+    expect(follows).toBe(1);
+  }
+  return { ...f, start, close, send, tick, request, state, data: () => data, renders: () => renders,
+    all: () => f.find('[data-board-list="all"]'), session: () => f.find('[aria-label="Session"]') };
+}
+
+const started = row(1, { kind: "call_started", call: 7, attempt: 1, gist: undefined });
+function activePage(rows: BoardRow[]) {
+  const page = snapshot(rows, true);
+  const high = Math.max(...rows.map(r => r.seq));
+  page.watermarks[0] = { ...page.watermarks[0], high, through: high };
+  return page;
+}
+
+test("one reader keeps a late prefix visibly partial through missing spans and delayed positioned deltas", async () => {
+  const f = joined();
+  try {
+    const cut = activePage([started]);
+    cut.streamHeads = [{ ...stream, textAt: 4, thinkingAt: 1 }];
+    await f.start(cut);
+    const first = f.request("/stream");
+    expect(first.query).toMatchObject({ from: 0, to: 4, generation: "g1", agent: AUTHOR.id, call: 7, attempt: 1, field: "text" });
+    const button = f.find("[data-board-row]");
+    expect(button.textContent).toContain("Partial stream");
+    const piece = (textAt: number, text: string, attempt = 1): LiveEvent => ({
+      kind: "delta", chat: CHAT, at: T0, seq: 2,
+      data: { ...stream, attempt, path, at: T0, fromSeq: 2, toSeq: 2, textAt, text },
+    });
+    const part: BoardRange = { ...stream, scope: path, epoch: path.epoch, field: "text",
+      revision: "bytes", from: 0, to: 2, total: 4, missing: [] };
+    f.send([piece(4, "tail"), piece(0, "foreign", 2)]);
+    first.answer({ ...part, text: "ab", next: 2, cursor: "continue" });
+    await f.tick();
+    const second = f.request("/stream");
+    expect(second.query).toMatchObject({ from: 2, to: 4, cursor: "continue" });
+    expect(button.textContent).toContain("ab");
+    expect(button.textContent).not.toContain("tail");
+    expect(button.textContent).toContain("Partial stream");
+    second.answer({ ...part, from: 2, to: 4, missing: [{ from: 2, to: 4 }] });
+    await f.tick();
+    const thought = f.request("/stream");
+    expect(thought.query).toMatchObject({ from: 0, to: 1, field: "thinking" });
+    thought.answer({ ...part, field: "thinking", to: 1, total: 1, text: "Q" });
+    await f.tick();
+    await act(() => button.click());
+    const opening = f.request("/whole");
+    expect(f.all().textContent).toContain("Q");
+    expect(f.all().textContent).toContain("Partial stream");
+    const before = f.renders();
+    f.send([piece(2, "🌊"), piece(2, "🌊")]);
+    expect(f.renders()).toBe(before);
+    await f.tick();
+    expect(f.renders()).toBe(before + 1);
+    expect(f.all().textContent).toContain("ab🌊tail");
+    expect(f.session().textContent).toContain("ab🌊tail");
+    expect(f.root.textContent).not.toContain("Partial stream");
+    expect(f.root.textContent).not.toContain("foreign");
+    const end: LiveEvent = { kind: "trace", chat: CHAT, at: T0 + 2, seq: 3, data: {
+      ...key, agent: AUTHOR, at: T0 + 2, seq: 2, attempt: 1, path,
+      event: { kind: "call_ended", call: 7, model: "fixture", text: "omitted", usage: TOTAL, ms: 7, stop: "end", toolCalls: [] },
+    } };
+    f.send([end, end, piece(8, "late")]);
+    await f.tick();
+    expect(opening.signal?.aborted).toBe(true);
+    expect(f.find("[data-board-row]")).toBe(button);
+    expect(f.all().textContent).not.toContain("ab🌊tail");
+    expect(f.all().textContent).not.toContain("omitted");
+    const completed = row(2, { kind: "call_ended", call: 7, attempt: 1, detail,
+      truncated: [{ field: "text", size: 5, ref: detail }] });
+    const whole = f.request("/whole");
+    expect(whole.query).toMatchObject({ seqs: "2", generation: "g1" });
+    opening.answer(cut);
+    whole.answer(activePage([completed]));
+    await f.tick();
+    const reading = f.request("/range");
+    expect(reading.query).toMatchObject({ seq: 2, field: "text", from: 0, to: 5, rev: detail.rev });
+    reading.answer({ ...range(2, "Final", "text"), total: 5 });
+    await f.tick();
+    expect(f.all().textContent).toContain("Final");
+    expect(f.session().textContent).not.toContain("Final");
+    expect(f.all().textContent).not.toContain("1 new");
+  } finally { await f.close(); }
+});
+
+test("replacement caches reread only the same reader's anchored disclosure across refresh, repair and displacement", async () => {
+  const f = joined();
+  try {
+    const text = JSON.stringify({ kind: "intent", text: "first detail" });
+    const first = row(1, { detail, truncated: [{ field: "event", size: text.length, ref: detail }] });
+    const rows = [first, row(2), row(3), row(4), row(5)];
+    await f.start(activePage(rows));
+    const signal = f.data().steer.source.signal;
+    const original = f.data().whole;
+    await act(() => f.all().querySelector("[data-board-first]")!.click());
+    const button = f.find("[data-board-row]");
+    await act(() => button.click());
+    const id = button.getAttribute("data-board-row");
+    const initial = f.request("/range");
+    initial.answer(range(1, text));
+    await f.tick();
+    expect(f.all().textContent).toContain("first detail");
+    f.data().refresh();
+    await f.tick();
+    expect(f.root.textContent).not.toContain("first detail");
+    expect(f.root.querySelector("[data-board-detail]")).toBeNull();
+    const current = [...rows, row(6, { at: first.at })];
+    f.request("/board").answer(activePage(current));
+    await f.tick();
+    expect(f.data().whole).not.toBe(original);
+    expect(f.data().steer.source.signal).toBe(signal);
+    expect(f.find("[data-board-detail]").getAttribute("data-board-detail")).toBe(id);
+    expect(f.all().textContent).toContain("1 new");
+    expect(f.session().textContent).not.toContain("1 new");
+    const pending = f.request("/range");
+    expect(pending.signal).not.toBe(initial.signal);
+    const changed = f.data().whole;
+    const anchor = f.find("[data-board-row]");
+    const missed: LiveMissed = { from: 7, to: 7, run: RUN, generation: key.generation };
+    f.send([], missed);
+    const repair = f.request("/board");
+    expect(repair.query).toMatchObject({ from: 7, generation: key.generation });
+    repair.answer({ ...activePage([row(7)]), asOf: "repair" });
+    // A different inventory cut forces a full catalog refresh. Resolve it
+    // before the watch's next publication so the anchor can stay mounted.
+    await settle();
+    const refresh = f.request("/board");
+    expect(refresh.key).toBe("GET /api/v1/chats/:chat/board");
+    refresh.answer({ ...activePage([...current, row(7)]), asOf: "repair" });
+    await f.tick();
+    expect(f.data().whole).not.toBe(changed);
+    expect(pending.signal?.aborted).toBe(true);
+    expect(f.find("[data-board-row]")).toBe(anchor);
+    expect(f.all().textContent).toContain("2 new");
+    expect(f.session().textContent).not.toContain("2 new");
+    const repaired = f.request("/range");
+    expect(repaired.signal).not.toBe(pending.signal);
+    pending.answer(range(1, text));
+    await f.tick();
+    expect(f.root.textContent).not.toContain("first detail");
+    f.data().refresh();
+    expect(repaired.signal?.aborted).toBe(true);
+    const displaced = { ...activePage(current.slice(1)), more: true, next: "here" };
+    f.request("/board").answer(displaced);
+    await f.tick();
+    expect(f.root.querySelector("[data-board-detail]")).toBeNull();
+    await f.press("Load more events");
+    expect(f.request("/board").query).toMatchObject({ cursor: "here" });
+    f.request("/board").answer(activePage([first]));
+    await f.tick();
+    expect(f.find("[data-board-detail]").getAttribute("data-board-detail")).toBe(id);
+    expect(f.all().textContent).toContain("2 new");
+    const last = f.request("/range");
+    f.data().refresh();
+    f.request("/board").answer({ ...activePage(rows), access: "b".repeat(64) });
+    await f.tick();
+    expect(signal?.aborted).toBe(true);
+    expect(last.signal?.aborted).toBe(true);
+    f.request("/board-reader").answer({ user: USER, chat: CHAT, access: "b".repeat(64), scope: path });
+    repaired.answer(range(1, text));
+    last.answer(range(1, text));
+    await f.tick();
+    expect(f.data().steer.source.signal).not.toBe(signal);
+    expect(f.root.textContent).not.toContain("first detail");
+    expect(f.root.querySelector("[data-board-detail]")).toBeNull();
+    expect(f.all().textContent).not.toContain("2 new");
+    expect(f.request("/range").signal).toBe(last.signal);
+    await act(() => f.state.set({ phase: "signed-out", error: null }));
+    expect(f.root.querySelector("[data-board-row]")).toBeNull();
+  } finally { await f.close(); }
+});
+
+test("tied executions and repeated call numbers keep attempts, links and selection apart", async () => {
+  const f = joined();
+  try {
+    const rows = [started, row(2, { kind: "call_failed", call: 7, attempt: 1, at: started.at }),
+      row(3, { kind: "call_started", call: 7, attempt: 2, at: started.at })];
+    const cut = activePage(rows);
+    cut.streamHeads = [{ ...stream, attempt: 2, textAt: 5 }];
+    await f.start(cut);
+    const buttons = () => f.all().querySelectorAll("[data-board-row]");
+    expect(buttons()).toHaveLength(2);
+    const open = buttons()[1];
+    await act(() => open.click());
+    expect(f.all().textContent).not.toContain("Related event");
+    const old = f.request("/stream");
+    expect(old.query).toMatchObject({ attempt: 2, from: 0, to: 5 });
+    const historical = { ...cut.runs[0], state: "ended", source: "history" } satisfies BoardRead["runs"][number];
+    const newer = { ...key, generation: "g2" };
+    const tied = activePage(rows);
+    tied.runs = [historical, { ...cut.runs[0], ...newer }];
+    tied.rows.push({ ...rows[2], ...newer });
+    tied.watermarks.push({ ...tied.watermarks[0], ...newer });
+    tied.streamHeads = [{ ...stream, ...newer, attempt: 2, textAt: 3 }];
+    f.data().refresh();
+    f.request("/board").answer(tied);
+    await f.tick();
+    expect(old.signal?.aborted).toBe(true);
+    expect(buttons()).toHaveLength(3);
+    expect(buttons()[1]).toBe(open);
+    expect(buttons()[2].getAttribute("aria-expanded")).toBe("false");
+    expect(buttons()[2].textContent).toContain("Partial stream");
+    expect(f.all().textContent).toContain("1 new");
+    const current = f.request("/stream");
+    expect(current.query).toMatchObject({ generation: "g2", attempt: 2, to: 3 });
+    const part: BoardRange = { ...stream, attempt: 2, field: "text", scope: path, epoch: path.epoch,
+      revision: "one", from: 0, to: 5, missing: [], text: "stale" };
+    old.answer(part);
+    current.answer({ ...part, generation: "g2", to: 0, revision: "", text: undefined, unavailable: "absent" });
+    await f.tick();
+    expect(f.root.textContent).not.toContain("stale");
+    expect(buttons()[2].textContent).toContain("Partial stream");
+    const selected = open.getAttribute("data-board-row");
+    f.data().refresh();
+    f.request("/board").answer({ ...tied, rows: tied.rows.slice(-1) });
+    await f.tick();
+    expect(f.root.querySelector("[data-board-detail]")).toBeNull();
+    const finished = { ...rows[2], seq: 4, kind: "call_ended" } satisfies BoardRow;
+    const final = { ...tied, rows: [rows[1], finished, ...tied.rows.slice(-1)],
+      watermarks: [{ ...tied.watermarks[0], through: 4, high: 4 }, tied.watermarks[1]] };
+    f.data().refresh();
+    f.request("/board").answer(final);
+    await f.tick();
+    expect(f.find("[data-board-detail]").getAttribute("data-board-detail")).toBe(selected);
+    expect(f.all().textContent).toContain("1 new");
+    f.data().refresh();
+    f.request("/board").answer({ ...final, runs: final.runs.map(r => ({ ...r, path: { ...path, take: "other" } })) });
+    await f.tick();
+    expect(f.root.querySelector("[data-board-detail]")).toBeNull();
+    expect(f.all().textContent).not.toContain("2 new");
   } finally { await f.close(); }
 });
