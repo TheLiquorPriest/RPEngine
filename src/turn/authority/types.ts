@@ -101,6 +101,8 @@ export interface LeadAccess {
   // the cut, exact content hash and corresponding release unit separately.
   output?: {
     form: "message" | "tags"; op: string; sources: Ref[];
+    choose?: true;
+    window?: string;
     // The workflow file can prove absence only after ContractsApi.resolve.
     binding: { op: string; workflow: Ref; comparison: Ref; empty: Ref };
   };
@@ -109,6 +111,7 @@ export interface LeadAccess {
   permissions: { call: ProducerCall; phases: ContractPermission[] }[];
 }
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+  outline?: import("./lead-outline").LeadOutline;
   // Independently inspected public head of the original enrolled draft.
   inspectDraft?(): Promise<void>;
   placeLead?(current: () => boolean, ...part: Parameters<NonNullable<ReplySink["accepted"]>>):

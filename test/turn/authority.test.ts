@@ -2,7 +2,7 @@
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
-  ProducerLeadSession, ReplySink, ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
+  JsonObject, ProducerLeadSession, ReplySink, ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
@@ -85,12 +85,13 @@ async function mounted(
   } = {},
   tool = false,
   held?: Gate,
-  job?: { answers: Answer[]; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
+  job?: { answers: Answer[]; loads?: boolean; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
 ) {
   const model = scriptedModel(job?.answers ?? (tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [...(held ? [{ hold: held }] : []), { text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }]),
-    { contextWindow: 128_000, maxTokens: 4000 });
+    { contextWindow: 128_000, maxTokens: 4000, speaks: job?.loads ? { api: "openai-completions",
+      compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true } } : undefined });
   const route: { prepare?: () => Promise<void> } = {};
   const state: WriterState & { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; closed: number; writer: string } = { barred: true, revoked: false, batches: 0,
@@ -4486,13 +4487,17 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
   }
 });
 
-for (const mode of ["line", "scene", "production", "stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
+for (const mode of ["line", "standing", "standing stop", "standing scene", "scene", "production", "stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
   const b = await bed();
   using cleanup = new DisposableStack();
   const source = new StandInDb();
   cleanup.defer(() => source.close());
   const chat = "ship";
+  const playing = mode === "standing scene";
+  const person = { id: "char-a", name: "A", user_id: OWNER };
+  const place = { title: "Bay" };
   source.insert("user", { id: OWNER, name: "A", username: "bay", email: "a@example.invalid" });
+  if (playing) source.insert("characters", person);
   source.insert("chats", { id: chat, name: "Ship", user_id: OWNER });
   source.insert("messages", { id: "previous", chat_id: chat, index_in_chat: 0, name: "A", content: "A", send_date: 1 });
   const seed = await mounted(b);
@@ -4500,7 +4505,7 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
     const store = seed.store.user(OWNER);
     const turn = store.beginTurn({ chat, kind: "new" }).id;
     store.record({ kind: "turn", turn }, [{ lane: "story", op: "story.write", by: "keeper",
-      value: { part: "scene", item: "sc-bay", value: { title: "Bay" } } }]);
+      value: { part: "scene", item: "sc-bay", value: place } }]);
     const opened = store.openSession({ chat, scene: "sc-bay", turn });
     store.tieTurn(turn, { message: "previous", hash: textHash("A"), date: 1 });
     return opened;
@@ -4520,15 +4525,19 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
   }
   await seed.app.close();
   const form = mode === "message" ? "message" : "tags";
-  const pending = mode === "scene" || mode === "production";
-  const selected = pending || mode === "line";
-  const workflow = selected ? mode : "request";
-  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\nturn: { lead: co-gm }\n" +
+  const standing = mode.startsWith("standing");
+  const pending = playing || mode === "scene" || mode === "production";
+  const selected = standing || pending || mode === "line";
+  const workflow = playing ? "scene" : standing ? "line" : selected ? mode : "request";
+  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\n" + (standing ? "" : "turn: { lead: co-gm }\n") +
     (form === "message" ? "reply: { form: two-step }\n" : ""));
   const { dev, ino } = await lstat(path, { bigint: true });
   const session = scene.id;
   const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
   const generation = crypto.randomUUID();
+  const tools = structuredClone(registration);
+  if (playing) Object.assign(tools.rights, { artifact_create: "windows.outline", artifact_bind: "windows.outline",
+    artifact_lock: "windows.outline", contract_check: "windows.outline" });
   const registry = { rev: "active", roles: selected ? ["author"] : [], predicates: selected ? ["beatCount"] : [],
     actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release",
       ...(selected ? ["phase.play", "table.seat", "beat.dispatch", "beat.resolve", "draft.accept", "draft.edit"] : [])] };
@@ -4542,10 +4551,19 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
   };
   let installed!: ReturnType<typeof issueLeads>;
   const plan: FirstAssignment = { scope: { user: OWNER, chat, session }, principal: account.principal, assignment: "voyage",
-    lead: "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
+    lead: standing ? "author" : "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
     store: "dock", generation: account.generation, attempt: "one", workflow, rights: ["read", "create", "release"],
-    policy: { rev: "approved", registry: digest(registry), registration: digest(registration) },
+    policy: { rev: "approved", registry: digest(registry), registration: digest(tools) },
     output: { form, approval: "release" } };
+  const inventory = [
+    { kind: "place", id: "sc-bay", bytes: JSON.stringify(place) },
+    { kind: "session", id: plan.lead, bytes: JSON.stringify([session, plan.lead]) },
+    { kind: "person", id: "@character:" + person.id, bytes: JSON.stringify(person) },
+  ];
+  if (playing) plan.outline = { window: "outline", artifact: "bay", use: "anchor", role: "author", phases: ["plan", "tell"],
+    rights: ["read", "create", "lock", "pin", "release"],
+    sources: inventory.map(({ kind, id, bytes }) =>
+      ({ kind, id, rev: "1", digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") })) };
   let assignment: LeadApproval | undefined;
   let credential: Mounted["auth"];
   let decision: string | undefined;
@@ -4561,6 +4579,24 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
   let request!: applicationAuthority.RunnerRequest;
   let member!: LiveSelection;
   function start() {
+    const steps: Answer[] = [];
+    function step(call: string, id: string, args: () => JsonObject) {
+      steps.push(() => {
+        first.continuation.add(session);
+        expect(offered).toBe(0);
+        expect(approvals).toBe(0);
+        return { pieces: [{ call, args: args(), id }] };
+      });
+    }
+    if (standing) step("workflow", "choice", () => {
+      const args: JsonObject = { name: workflow };
+      if (playing) args.phase = "plan";
+      return args;
+    });
+    if (playing) {
+      step("tool_search", "search", () => ({ words: "contract_check" }));
+      step("contract_check", "stale", () => ({ mode: "check", action: "reply.release", bindingRev: "earlier" }));
+    }
     return mounted(b, (input, app, turns) => {
       issued = liveInputs(input);
       input.registry = () => registry;
@@ -4569,11 +4605,11 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
         request = actual;
         const scope = assignment.scope;
         member = { kind: "lead", scope, tag: scope.turn, id: actual.agent.id, generation: actual.scope.generation,
-          agent: actual.agent, run: actual.run, incarnation: lead.incarnation };
+          agent: actual.agent, run: actual.run, incarnation: (lead.standing ?? lead).incarnation };
         return { member: () => member, observe() { first.placed.set(session, null); return () => {}; },
           retained(op) { const original = issued.saved.get(op); if (original) return { original }; } };
       };
-      installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => registration,
+      installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => tools,
         first(db, user, id, adapter) {
           if (db === app.db && user === OWNER && id === chat && generation === adapter)
             return { idle: true, assignment: mode === "replaced" && decision ? { ...plan, workflow: "other" } : plan,
@@ -4587,6 +4623,12 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
             assignment = { ...plan, scope, run: offer.run, inputDigest: offer.inputDigest };
           }
           if (assignment && same(assignment.scope, scope)) return { auth: credential, approval: assignment, signal };
+        },
+        reference(db, where, recipient, source) {
+          if (db === app.db && recipient === member.id && same(where, member.scope)
+            && plan.outline?.sources.some(r => same({ ...r, space: request.scope.path.space }, source))) {
+            return inventory.find(item => item.kind === source.kind && item.id === source.id)?.bytes;
+          }
         },
         approve(db, proposal) {
           approvals++;
@@ -4608,7 +4650,7 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
         },
       });
       Object.assign(input, installed.authority);
-    }, { retained, database: source.path }, false, undefined, { answers: [() => {
+    }, { retained, database: source.path }, false, undefined, { loads: playing, answers: [...steps, () => {
       if (!assignment || !request) throw Error("missing");
       output = crypto.randomUUID() + "Ω";
       const reply = form === "message" ? { pieces: [{ text: output }] } : replying(output, "A");
@@ -4620,9 +4662,10 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
   const first = await start();
   credential = first.auth;
   if (selected) {
-    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow }, facts().limits, () => !first.app.builds.barred);
+    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow, session: standing ? plan.lead : undefined }, facts().limits, () => !first.app.builds.barred);
     expect(choice.contracts).toBeTrue();
     plan.policy.workflow = choice.source.digest;
+    if (standing) { plan.standing = { key: plan.lead, version: choice.version }; plan.workflowTool = true; }
   }
   const meta = { id: generation, model: "A", created: 1 };
   const blocked = mode === "prior" || mode === "parked" || mode === "ledger";
@@ -4667,7 +4710,7 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
     expect(run.reply).toBe("");
     expect(approvals).toBe(0);
     expect(offered).toBe(0);
-    if (mode === "stop") {
+    if (mode.endsWith("stop")) {
       const item = leadStop(request, member, scope, generation, false);
       issued.saved.set(item.control.op, item);
       expect(await stopRun(first, item, "turn")).toMatchObject({ receipt: { state: "effective" } });
@@ -4677,7 +4720,12 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
     waiting.open();
     const text = await bytes;
     await run.over;
-    expect(first.model.requests).toHaveLength(1);
+    if (standing) expect(first.model.requests[1]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "workflow", isError: false });
+    if (playing) {
+      expect(first.model.requests[2]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "tool_search", isError: false });
+      expect(first.model.requests[3]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "contract_check", isError: true });
+    }
+    expect(first.model.requests).toHaveLength(playing ? 4 : standing ? 2 : 1);
     if (pending) {
       expect(approvals).toBe(0);
       expect(offered).toBe(0);
@@ -4687,15 +4735,15 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
       expect(installed.status(scope)).toBe("unresolved");
       return;
     }
-    expect(approvals).toBe(mode === "stop" ? 0 : 1);
-    const accepted = mode === "stream" || mode === "whole" || mode === "message" || mode === "line";
+    expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
+    const accepted = mode === "standing" || mode === "stream" || mode === "whole" || mode === "message" || mode === "line";
     expect(text.split(output)).toHaveLength(accepted || mode === "lost" ? 2 : 1);
     expect(offered).toBe(accepted || mode === "lost" || mode === "closed" || mode === "dropped" ? 1 : 0);
     expect(run.error?.text).toBeUndefined();
     expect(run.reply).toBe(accepted ? output : "");
     expect(run.firstWord !== null).toBe(accepted);
     expect(run.released !== null).toBe(accepted);
-    if (mode === "denied" || mode === "changed" || mode === "replaced" || mode === "stop") {
+    if (mode === "denied" || mode === "changed" || mode === "replaced" || mode.endsWith("stop")) {
       expect(installed.status(scope)).toBe("unresolved");
       return;
     }
@@ -4704,7 +4752,7 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
     const reopened = await start();
     try {
       credential = reopened.auth;
-      const state = mode === "line" || mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
+      const state = mode === "standing" || mode === "line" || mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
         mode === "lost" || mode === "closed" || mode === "dropped" ? "uncertain" : "unresolved";
       expect(installed.status(scope)).toBe(mode === "withdraw" ? undefined : state);
       if (mode === "line" || mode === "stream" || mode === "lost") {
@@ -4715,7 +4763,7 @@ for (const mode of ["line", "scene", "production", "stream", "whole", "message",
       }
       expect(reopened.turns.runs.record(OWNER, scope.turn)?.reply).toBe(accepted ? output : "");
       expect(reopened.model.requests).toHaveLength(0);
-      expect(approvals).toBe(mode === "stop" ? 0 : 1);
+      expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
       if (accepted) {
         const prior = decision;
         decision = digest("other");

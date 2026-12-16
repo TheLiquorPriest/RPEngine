@@ -50,16 +50,20 @@ export function freshTurn(local: AsyncLocalStorage<Operation>, enter: Enter, bin
         requireEvidence(!consumed && local.getStore() === parent && current() && lead.key === session
           && nonblank(lead.incarnation) && nonblank(lead.turnId)
           && [lead.conversation, lead.firstEntry].every(n => Number.isSafeInteger(n) && n > 0), "forbidden");
+        const actor = lead.standing ?? lead;
+        if (lead.standing) requireEvidence(actor.key === agent.key && nonblank(lead.standing.session)
+          && nonblank(actor.incarnation) && Number.isSafeInteger(actor.conversation)
+          && actor.conversation > 0 && actor.conversation !== lead.conversation, "forbidden");
         consumed = true;
         const producer = await ticket.enroll(structuredClone(lead), signal);
         requireEvidence(current() && producer?.run === run, "forbidden");
         await enter(structuredClone(producer), signal, current, async op => {
           const a = op.facts;
           const record = a.enrollment?.record;
-          requireEvidence(current() && op.current() && a.leadAccess?.member.incarnation === lead.incarnation
+          requireEvidence(current() && op.current() && a.leadAccess?.member.incarnation === actor.incarnation
             && a.root === root && a.store === store && a.run === run && same(a.agent, agent)
             && same(a.scope, { ...scope, grant: a.scope.grant }) && same(a.basis, basis) && same(a.limits, limits)
-            && same(a.origin, { ...origin, run, conversation: String(lead.conversation) })
+            && same(a.origin, { ...origin, run, conversation: String(actor.conversation) })
             && same(a.use, { ...use, target: { ...use.target, rev: run } })
             && record && same(record.lead, lead) && !record.withdrawn.includes(origin.assignment)
             && !record.withdrawn.includes(producer.submission), "forbidden");

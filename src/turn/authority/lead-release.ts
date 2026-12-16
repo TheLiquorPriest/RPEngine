@@ -6,7 +6,7 @@ import { digest, same } from "../evidence/scope";
 import type { Admission, Unit } from "./types";
 
 export function automatic(a: Admission, request: ReplyRequest, candidate?: ReplyReleaseCandidate): candidate is ReplyReleaseCandidate {
-  const lead = a.enrollment?.record.lead;
+  const lead = a.enrollment?.record.lead?.standing ?? a.enrollment?.record.lead;
   const form = a.leadAccess?.output?.form;
   return !!candidate && !!lead && (form === "tags" || form === "message") && request.action === "release" && request.order === 0
     && typeof candidate.sha256 === "string" && /^[a-f0-9]{64}$/.test(candidate.sha256) && !("file" in candidate) && !("writer" in candidate)
@@ -18,7 +18,7 @@ export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: str
   if (!automatic(a, request, candidate)) return;
   const hash = candidate.sha256;
   const { agent, run, origin, scope, basis, leadAccess, enrollment } = a;
-  const lead = enrollment?.record.lead;
+  const lead = enrollment?.record.lead?.standing ?? enrollment?.record.lead;
   const output = leadAccess?.output;
   const head = request.expected;
   if (!lead || !output || !leadAccess || !agent || !run || "root" in origin || !head
@@ -27,7 +27,7 @@ export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: str
       digest: digest([output.form, true, [], hash, lead.conversation, null, null]) })) return;
   const { key, incarnation, conversation } = lead;
   const permit = { op: output.op, sources: output.sources, release: {
-    bindingRev, windows: ["reply"], lead: key, sessions: [{ key, incarnation, conversation }],
+    bindingRev, windows: a.beats && leadAccess.output?.window ? ["reply", leadAccess.output.window] : ["reply"], lead: key, sessions: [{ key, incarnation, conversation }],
   } };
   const part: Ref = { space: head.space, kind: "reply-part", id: digest([scope.path, scope.generation, head.id, 0]),
     rev: digest([request, permit]), digest: hash };

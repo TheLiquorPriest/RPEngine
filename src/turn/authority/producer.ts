@@ -6,6 +6,7 @@ import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { contractTools } from "./contracts";
+import { checkedCut } from "./lead-outline";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
@@ -29,7 +30,11 @@ export function enrolled(a: Admission, writer: string) {
     && (origin.conversation === undefined || /^[1-9][0-9]*$/.test(origin.conversation))
     && (use.target.kind === "talk" ? origin.talk === scope.session && record.role === "lead"
       : !!origin.conversation && !origin.talk && checkpoint === a.checkpoint)
-    && record.session === scope.session && nonblank(record.role)
+    && (record.lead?.standing ? !!a.leadAccess && record.lead.key === scope.session
+      && record.role === "stretch" && record.session === record.lead.standing.session
+      && nonblank(record.session) && agent.key === record.lead.standing.key
+      && origin.conversation === String(record.lead.standing.conversation)
+      : record.session === scope.session && nonblank(record.role))
     && record.parts.length <= a.limits.scan && record.withdrawn.length <= a.limits.scan
     && record.withdrawn.every(nonblank) && (record.proofs?.length ?? 0) <= a.limits.scan, "forbidden");
   const ids = new Set<string>();
@@ -106,7 +111,8 @@ export function correction(op: Operation | undefined, admission: ToolAdmission) 
 }
 
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
-  connection: () => ContractFences | undefined, issuer?: LeadIssuer, turn?: ProducerPort["turn"]): ProducerPort {
+  connection: () => ContractFences | undefined, issuer?: LeadIssuer, turn?: ProducerPort["turn"],
+  choose?: (op: Operation) => Promise<void>): ProducerPort {
   function source() {
     const op = local.getStore();
     if (op?.facts.enrollment && op.facts.use.kind === "evidence" && op.facts.use.action === "record" && op.current()) return op;
@@ -147,7 +153,8 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       && (use.kind === "recover" || approved()
         && (placing ? parent.valid(placing) : parent.current()))
       && same(binding ?? null, original() ?? null) && parent.open && parent.retained();
-    const child = new Operation(app, clock, next, held, peer, check, parent.retained);
+    const child = new Operation(app, clock, checkedCut(next, placement && parent.held.outline ? binding?.beats : undefined),
+      held, peer, check, parent.retained);
     try {
       requireEvidence(child.current(), "unresolved");
       const result = await local.run(child, run);
@@ -162,8 +169,10 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       const approved = op.dispatched(admission.op);
       return !!approved && matches(op.facts, approved, admission)
         && same(approved, op.held.approved?.(app.db, structuredClone(approved.call)))
-        && !!op.facts.leadAccess?.permissions.some(p => same(p.call, approved.call) && p.phases.includes(phase));
-    }),
+        && (op.facts.leadAccess?.output?.choose && approved.call.name === "workflow" && !!approved.read
+          || !!op.held.outline?.calls.has(admission.op)
+          || !!op.facts.leadAccess?.permissions.some(p => same(p.call, approved.call) && p.phases.includes(phase)));
+    }, choose),
     capture() {
       const parent = source();
       if (!parent) return;
@@ -206,6 +215,10 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!approved || !same(approved.call, call) || !op.current()) return;
       op.evidence.bounded(approved);
       const { plan, read } = approved;
+      if (call.parent && op.held.outline) {
+        const carrier = Array.from(op.held.outline.calls.values()).find(p => p.call.invocation === call.parent);
+        if (!carrier || !op.dispatched(carrier.call.op)) return;
+      }
       if (op.leadBinding && call.from === "rph" && read) {
         // These tools run in the read tier, but their corresponding draft
         // and release operations still belong to the selected workflow.
@@ -219,7 +232,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (op.leadBinding && call.name === "workflow") {
         const args = call.args;
         if (!read || !args || typeof args !== "object" || Array.isArray(args)
-          || args.name !== op.facts.leadAccess?.output?.binding.workflow.id) return;
+          || args.name !== undefined && args.name !== op.facts.leadAccess?.output?.binding.workflow.id) return;
         if (args.phase !== undefined) {
           if (typeof args.phase !== "string" || !nonblank(args.phase) || args.phase !== args.phase.trim()) return;
           const check = await op.leadBinding.before("phase." + args.phase);

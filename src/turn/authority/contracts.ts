@@ -1,11 +1,12 @@
 // §5.contracts. A turn starts with a single independently provisioned reply
 // window. The producer owns the directory and policy, Harness owns its cuts.
 import type { AsyncLocalStorage } from "node:async_hooks";
-import type { AuthorityUse, Clock, ContractFacet, ContractFences, ContractGrant, ContractPermission, ContractRegistration, Harness,
+import type { Clock, ContractFacet, ContractFences, ContractGrant, ContractPermission, ContractRegistration, Harness,
   Ref, ReplyPermit, ReplyReleaseCandidate, ReplyRequest, ToolAdmission } from "rp-harness/contract";
 import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same, sources } from "../evidence/scope";
+import { artifactCall, checkedCut } from "./lead-outline";
 import { automatic } from "./lead-release";
 import { Operation } from "./operation";
 import { validate } from "./proof";
@@ -19,7 +20,7 @@ function covered(a: Admission, ref: Ref) {
 export function leadCurrent(a: Admission, issuer: LeadIssuer, registration: ContractRegistration) {
   const { leadAccess: access, enrollment, scope, origin, agent, producer, run, use, limits } = a;
   if (!access || !enrollment || !producer || !agent || !scope.turn || !scope.chat || !agent.key || agent.job
-    || agent.definition !== agent.key || enrollment.record.role !== "lead" || "root" in origin
+    || agent.definition !== agent.key || enrollment.record.role !== (enrollment.record.lead?.standing ? "stretch" : "lead") || "root" in origin
     || !origin.conversation || !Number.isSafeInteger(Number(origin.conversation)) || origin.talk || origin.job
     || !same(registration, access.registration) || !same(registration, issuer.registration())
     || !Object.values(registration.policy).every(rule => rule.actions.every(action => a.registry.actions.includes(action)))
@@ -57,19 +58,22 @@ export function leadCurrent(a: Admission, issuer: LeadIssuer, registration: Cont
 // Resolve the owner's exact effective file. A use starts pending even
 // when conditional. Only the Harness can verify a bound predicate.
 export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage<Operation>, parent: Operation,
-  connection: () => ContractFences | undefined, harness: Harness) {
+  connection: () => ContractFences | undefined, harness: Harness, chosen: boolean) {
   const { leadAccess, origin, basis, scope } = parent.facts;
   if (!leadAccess?.output) return;
+  const outline = parent.held.outline;
+  if (leadAccess.output.choose && !chosen && !outline) return;
   const peer = connection();
   const api = harness.contracts;
   requireEvidence(api && peer && !("root" in origin), "forbidden");
   async function call<T>(action: "resolve" | "rebind" | "bindings" | "check", args: unknown[], run: () => Promise<T>) {
     requireEvidence(peer && parent.open && parent.current(), "forbidden");
-    const use: AuthorityUse = { kind: "artifact", action, target: { space: scope.path.space, kind: "artifact-call",
-      id: action, rev: scope.generation, digest: digest([action, ...args]), part: leadAccess?.role?.name } };
-    const next = { ...parent.facts, use };
-    requireEvidence(next.producer, "forbidden");
-    validate(next, { kind: "producer", user: scope.user, producer: next.producer });
+    const use = artifactCall(parent.facts, action, args);
+    const original = { ...parent.facts, use };
+    requireEvidence(original.producer, "forbidden");
+    validate(original, { kind: "producer", user: scope.user, producer: original.producer });
+    const next = checkedCut(original, action === "check" && outline?.content?.chosen.bindingRev
+      ? outline.content : undefined);
     const child = new Operation(app, clock, next, parent.held,
       peer, () => connection() === peer && parent.open && parent.current(), parent.retained);
     try {
@@ -82,6 +86,8 @@ export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage
   const { workflow, op, comparison, empty } = leadAccess.output.binding;
   const result = await call("resolve", [workflow], () => api.resolve(scope, workflow));
   requireEvidence(result.status === "resolved" && same(result.source, workflow) && nonblank(result.digest), "unresolved");
+  outline?.resolve(result);
+  if (leadAccess.output.choose && !chosen) return;
   const base = { work: origin, workflow, basis, contractDigest: result.digest, comparison };
   const uses = result.effective.uses;
   requireEvidence(uses.length <= parent.facts.limits.scan, "unavailable");
@@ -93,6 +99,7 @@ export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage
   const bound = await call("rebind", [op, null, selection], () => api.rebind(scope, op, null, selection));
   requireEvidence(bound.ok && nonblank(bound.bindingRev) && parent.current(), "unresolved");
   const revision = bound.bindingRev;
+  if (outline) outline.revision = revision;
   // Read the current book, without "at" (which could recover an old
   // selection). Compare every row, including the affirmative empty row.
   const query = { limit: uses.length || 1 };
@@ -117,18 +124,20 @@ export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage
     revision, declared: !!first,
     async before(action) {
       if (action !== "reply.release" && !result.effective.uses.some(u => u.before.includes(action))) return;
+      const revision = this.revision;
       const check = await call("check", [origin, action, revision], () => api.check(scope, origin, action, revision));
       requireEvidence(same(check.work, origin) && check.action === action && check.bindingRev === revision, "stale");
       if (check.status === "satisfied") requireEvidence(same(check.source, workflow) && !check.missing.length, "unresolved");
       return check;
     },
   };
-  if (first) parent.leadBinding.release = await parent.leadBinding.before("reply.release");
+  if (first && !outline) parent.leadBinding.release = await parent.leadBinding.before("reply.release");
 }
 
 export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
   connection: () => ContractFences | undefined, issuer: LeadIssuer,
-  permits: (op: Operation, admission: ToolAdmission, phase: ContractPermission) => boolean): ContractFacet {
+  permits: (op: Operation, admission: ToolAdmission, phase: ContractPermission) => boolean,
+  choose?: (op: Operation) => Promise<void>): ContractFacet {
   const registration = structuredClone(issuer.registration());
   const installed = structuredClone(registration);
 
@@ -138,7 +147,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     const bindingRev = op.leadBinding?.revision;
     const check = op.leadBinding?.release;
     if (op.leadBinding?.declared && check?.status !== "satisfied") return;
-    const lead = enrollment?.record.lead;
+    const lead = enrollment?.record.lead?.standing ?? enrollment?.record.lead;
     const head = request.expected;
     if (!automatic(op.facts, request, candidate) || !bindingRev || !lead || !output || !leadAccess || !head || !same(op.verifiedDraft(), head)
       || head.id !== leadAccess.draft.target.id || head.kind !== "window"
@@ -146,7 +155,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
       || !same(request, { by: agent, run, action: "release", order: 0, expected: head, digest: request.digest })) return;
     const { key, incarnation, conversation } = lead;
     const permit = { op: output.op, sources: output.sources, release: { bindingRev,
-      sessions: [{ key, incarnation, conversation }], lead: key, windows: ["reply"] } };
+      sessions: [{ key, incarnation, conversation }], lead: key, windows: op.held.outline ? ["reply", op.held.outline.grant.window] : ["reply"] } };
     const unit = structuredClone(op.held.releaseUnit?.(app.db, structuredClone(request), bindingRev, structuredClone(candidate), structuredClone(check)));
     const hash = unit?.approval.release?.part.digest;
     if (!unit || !hash || hash !== candidate.sha256 || !/^[a-f0-9]{64}$/.test(hash)
@@ -173,15 +182,17 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     if (!op || !a || !access || !op.current()) return;
     const { scope, store, root, actor, agent, run, origin, basis, use, limits, checkpoint } = a;
     const { draft, make } = access;
+    const outline = op.held.outline;
+    const entry = outline?.entry;
     const record = use.kind === "evidence" && use.action === "record";
     const placing = use.kind === "effect" && use.local && use.action === "reply.release" && a.binding?.approval.release;
-    const selecting = access.output && use.kind === "artifact" && (use.action === "resolve" || use.action === "rebind" || use.action === "bindings" || use.action === "check");
+    const selecting = access.output && use.kind === "artifact" && (!!entry || use.action === "resolve" || use.action === "rebind" || use.action === "bindings" || use.action === "check");
     if (!record && !placing && !selecting && !access.reads.some(read => same(read, use))) return;
     const snapshot = { scope, store, root, actor, agent, run, origin, basis, use, limits, checkpoint,
-      entries: [draft], role: access.role?.name };
+      entries: entry ? [draft, entry] : [draft], role: access.role?.name };
     const grant = structuredClone(snapshot);
-    const valid = () => op.open && op.current() && same(grant, snapshot) && same(installed, registration)
-      && same(installed, issuer.registration());
+    const valid = () => op.open && op.current() && Bun.deepEquals(grant, snapshot, true)
+      && Bun.deepEquals(installed, registration, true) && Bun.deepEquals(installed, issuer.registration(), true);
     const bound = () => local.getStore() === op && valid();
     const viewing = () => {
       const child = local.getStore();
@@ -191,9 +202,15 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     return {
       ...grant, current: valid,
       visible: r => viewing() && (same(r, scope.grant) || covered(a, r) || !!placing && same(r, placing.part)) && op.held.visible(app.db, scope, a.recipient, r) && valid(),
-      writable: (t, right) => bound() && same(draft.target, t) && draft.rights.includes(right)
-        && (record && right === "create" || !!placing && right === "release"),
+      writable: (t, right) => bound() && (entry && same(entry.target, t)
+        ? use.kind === "artifact" && entry.rights.includes(right) && (use.action === right || use.action === "amend" && right === "lock")
+        : same(draft.target, t) && draft.rights.includes(right)
+          && (record && right === "create" || !!placing && right === "release")),
+      witness: (t, proof) => entry && same(t, entry.target) && bound() ? outline?.witness(proof) : undefined,
+      pin: (t, ref, fence) => !!placing && bound() && same(t, entry?.target) && same(ref, a.beats?.window?.head)
+        && use.kind === "effect" && fence === digest([scope, use.intent, use.action, use.bindingRev]),
       field(t, row) {
+        if (entry && same(t, entry.target)) return bound() && outline?.field(row) === true;
         if (!viewing() || !same(t, draft.target) || !draft.rights.includes("read")) return false;
         if ("section" in row) return row.section === "members" && draft.members.some(m => same({ section: "members", ...m }, row));
         // The local window writer verifies membership and the committed cut.
@@ -206,7 +223,25 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
         }
         return true;
       },
-      permits: (call, phase) => record && bound() && permits(op, call, phase) && valid(),
+      permits(call, phase) {
+        const child = local.getStore();
+        const edit = child?.facts.use.kind === "artifact" && outline ? outline.writes.get(digest(child.facts.use)) : undefined;
+        const writing = phase === "effect" && child && child.held === op.held && edit?.call.op === call.op
+          && edit.call.invocation === call.invocation && child.current();
+        if (!record || !(writing || bound()) || !permits(op, call, phase) || !valid()) return false;
+        const dispatched = op.dispatched(call.op)?.call;
+        if (outline && dispatched?.name === "workflow") {
+          const args = dispatched.args;
+          if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+          const [plan, tell] = outline.grant.phases;
+          if (args.phase !== undefined) {
+            if (args.phase === plan ? outline.phase === tell : args.phase !== tell || outline.phase !== plan
+              || outline.check?.status !== "satisfied" || !same(outline.check, op.leadBinding?.release)) return false;
+            if (phase === "disclosure") outline.phase = args.phase === plan ? plan : tell;
+          }
+        }
+        return true;
+      },
       reply(request, candidate) {
         if (!record || !valid()) return;
         if (candidate === undefined && bound() && same(request, make.request)) return structuredClone(make.permit);
@@ -216,22 +251,59 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
   }
   return {
     registration, current,
+    async choose(admission, workflow) {
+      const parent = local.getStore();
+      const binding = parent?.facts.leadAccess?.output;
+      const call = parent?.dispatched(admission.op)?.call;
+      const args = call?.args;
+      requireEvidence(parent && choose && binding?.choose && same(workflow, binding.binding.workflow)
+        && call?.name === "workflow" && args && typeof args === "object" && !Array.isArray(args) && args.name === workflow.id
+        && current()?.permits(admission, "effect"), "forbidden");
+      if (!parent.leadBinding) await choose(parent);
+      requireEvidence(parent.leadBinding && current()?.permits(admission, "effect"), "stale");
+    },
     async enter(use, run) {
       const parent = local.getStore();
       const grant = current();
       const peer = connection();
       const access = parent?.facts.leadAccess;
       requireEvidence(parent && access && peer && grant && grant.current()
-        && grant.use.kind === "evidence" && grant.use.action === "record" && use.kind === "detail" && use.field === "head"
+        && grant.use.kind === "evidence" && grant.use.action === "record", "forbidden");
+      const { scope, origin, registry } = parent.facts;
+      const workflow = access.output?.binding.workflow;
+      const revision = parent.leadBinding?.revision;
+      const action = use.kind === "artifact" ? use.action : undefined;
+      const outline = parent.held.outline;
+      const edit = outline?.writes.get(digest(use));
+      const calls = action === "bindings" ? [[origin, { limit: 1 }]]
+        : action === "resolve" && revision ? [[workflow]]
+        : action === "check" && revision ? registry.actions.map(id => [origin, id, revision]) : [];
+      requireEvidence(edit && same(parent.dispatched(edit.call.op)?.call, edit.call)
+        || use.kind === "artifact" && workflow && calls.some(args => same(use.target, {
+        space: scope.path.space, kind: "artifact-call", id: action, rev: scope.generation,
+        digest: digest([action, ...args]), part: access.role?.name,
+      })) || use.kind === "detail" && use.field === "head"
         && same(use.target, { space: parent.scope.path.space, kind: "window-call", id: access.draft.target.name,
           rev: parent.scope.generation, digest: digest(["head", access.draft.target.name, {}]) })
         && access.reads.some(read => same(read, use)), "forbidden");
-      const child = new Operation(app, clock, { ...parent.facts, use: structuredClone(use) }, parent.held,
+      const child = new Operation(app, clock, checkedCut({ ...parent.facts, use: structuredClone(use) },
+        action === "check" && outline?.content?.chosen.bindingRev ? outline.content : undefined), parent.held,
         peer, () => peer === connection() && grant.current(), parent.retained);
       try {
         requireEvidence(child.current(), "forbidden");
         const answer = await local.run(child, run);
         requireEvidence(child.current() && grant.current(), "stale");
+        if (outline && edit) {
+          outline.committed(edit, answer);
+          const selected = parent.leadBinding;
+          requireEvidence(selected && outline.revision, "stale");
+          selected.release = undefined;
+          selected.revision = outline.revision;
+          if (edit.action === "bind") {
+            selected.release = outline.check = await selected.before("reply.release");
+            requireEvidence(parent.current(), "stale");
+          }
+        }
         return answer;
       } finally { child.close(); }
     },

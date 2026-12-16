@@ -91,11 +91,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   }
 
   const issuer = source.leadIssuer;
-  type TurnStamp = { original: string; pending?: string };
+  type TurnStamp = { original: string; pending?: string; writer: string };
   const stamps = new WeakMap<Operation, TurnStamp>();
+  const bind = (op: Operation, chosen = false) => bindReply(app, clock, local, op, () => peer, harness(), chosen);
   const handoff = issuer?.fresh && freshTurn(local, (producer, signal, check, play, pending) =>
     run({ kind: "producer", user: user(), producer }, signal, play, undefined, undefined, { check, pending }),
-    op => bindReply(app, clock, local, op, () => peer, harness()));
+    bind);
   // TurnEvents keeps the lead's intent before placement. Pin only that
   // exact change for the pending assignment and its entered producer.
   if (handoff) {
@@ -116,7 +117,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     };
   }
   const port = {
-    producer: producerPort(app, clock, local, () => peer, issuer, handoff),
+    producer: producerPort(app, clock, local, () => peer, issuer, handoff, op => bind(op, true)),
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey);
@@ -266,18 +267,30 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         enrolled(facts, owner);
         const registration = env.authority?.producer?.contractTools?.registration;
         const stamp = digest(facts);
+        const lead = facts.leadAccess && structuredClone(facts);
+        if (lead) requireEvidence(registration && issuer && leadCurrent(lead, issuer, registration), "forbidden");
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const stampOfTurn: TurnStamp | undefined = prior ? stamps.get(prior.pending) :
-          locator.kind === "turn" && original ? { original } : undefined;
-        if (prior) requireEvidence(stampOfTurn && stampOfTurn.original === original, "stale");
+          locator.kind === "turn" && original ? { original, writer: owner } : undefined;
+        if (prior) {
+          const pending = prior.pending.facts;
+          requireEvidence(lead && stampOfTurn?.original === original && stampOfTurn?.writer === owner
+            && facts.root === pending.root && facts.store === pending.store && !facts.catalog
+            && sameScope(facts.scope, { ...pending.scope, grant: facts.scope.grant }), "stale");
+        }
         const check = (placing?: string) => {
-          if (!allowed(placing) || prior && !prior.check(placing)) return false;
+          if (!allowed(placing)) return false;
           if (locator.kind === "turn" && (!issuer?.fresh || source.leadIssuer !== issuer || !registration
-            || !same(registration, issuer.registration()))) return false;
+            || !Bun.deepEquals(registration, issuer.registration(), true))) return false;
           const now = held.current(app.db);
-          if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
-            || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
-          if (now.leadAccess && (!registration || !issuer || issuer !== source.leadIssuer || !leadCurrent(now, issuer, registration)
+          if (!now || !sameScope(facts.scope, now.scope) || (lead ? !Bun.deepEquals(now, lead, true)
+            || !Bun.deepEquals(facts, lead, true) : digest(now) !== stamp)
+            || !prior && (!address(resolver, now) || writer(now) !== owner)
+            || now.catalog && writer(now.catalog) !== aggregate) return false;
+          if (now.leadAccess && (!registration || !issuer || issuer !== source.leadIssuer || !lead
+            || !Bun.deepEquals(now.leadAccess.registration, registration, true)
+            || !Bun.deepEquals(registration, issuer.registration(), true)
+            || !same(issuer.original(now.leadAccess.member.scope), now.producer)
             || !same(held.liveActor?.member(), now.leadAccess.member))) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
@@ -291,6 +304,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           if (c && (!Object.hasOwn(c, "chat") || !held.visible(app.db, c, now.recipient, c.grant)
             || held.external(app.db, c.grant) !== "current")) return false;
           if (recovery) return true;
+          // Both holds address the same registered writer and chat. Check
+          // the pending operation last on every call, including placement.
+          // It resolves that writer and chat stamp again on this stack.
+          if (prior) return prior.check(placing);
           const nowStamp = chatStamp(store, facts.scope);
           return stampOfTurn ? nowStamp === stampOfTurn.original || nowStamp === stampOfTurn.pending : nowStamp === original;
         };
