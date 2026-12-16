@@ -302,7 +302,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const attached = live?.observeTalk?.(read, stop, jobs && jobBoard);
         if (attached) activeTalks = scope => {
           const held = count(scope);
-          if (!stop.aborted && !input.leadIssuer && held === attached(scope)) return held;
+          if (!stop.aborted && (!input.leadIssuer || input.leadIssuer.play?.idle()) && held === attached(scope)) return held;
         };
       },
       openThread: async (auth: CallAuth, chat: string | null, signal: AbortSignal) => {

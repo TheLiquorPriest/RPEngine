@@ -11,6 +11,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, encode, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import type { RetentionAuthority } from "../retention-install";
+import { turnSettings } from "../settings";
 import type { Run } from "../runs";
 import { placementStatus, registered, reservation } from "./lead-receipt";
 import { LeadOutline, type OutlineGrant } from "./lead-outline";
@@ -36,7 +37,7 @@ export interface LeadApproval {
   attempt: string;
   inputDigest: string;
   lead: string;
-  policy: { rev: string; registry: string; registration: string; workflow?: string };
+  policy: { rev: string; registry: string; registration: string; workflow?: string; settings?: string };
   // A standing assignment pins the session definition, independently
   // of the transient turn ID, producer and conversation opened by Pi.
   standing?: { key: string; version: string };
@@ -64,6 +65,7 @@ export type FirstAssignment = Omit<LeadApproval, "run" | "inputDigest" | "scope"
 export interface LeadOwner {
   turns(): Turns | undefined;
   registration(): ContractRegistration;
+  registry?(): Admission["registry"];
   // An independently held first-turn assignment. No preceding, parked
   // or owed work may exist in this chat for the lifetime of this claim.
   first?(db: Database, user: string, chat: string, generation: string): {
@@ -77,6 +79,7 @@ export interface LeadOwner {
     request: RunnerRequest; lead: ProducerLeadSession; handles: OutlineGrant["sources"];
   } | undefined;
   approve?(db: Database, release: LeadRelease): string | undefined;
+  retain?(db: Database, id: string): void;
   decision?(db: Database, id: string): ReleaseDecision | undefined;
   current(db: Database, scope: Scope, offer?: { run: string; inputDigest: string }): { auth: CallAuth; approval: LeadApproval; signal: AbortSignal } | undefined;
 }
@@ -115,15 +118,33 @@ export async function leadChoice(lane: Turns, scope: Omit<Scope, "turn"> & { tur
     digest: digest({ path: entry.path, level: entry.level, hash: file.hash }) },
     release: actor.sources?.some(s => s.key === "reply.release" && s.value === "yes"),
     writable: actor.sources?.filter(s => s.key.startsWith("windows.") && s.value === "write").map(s => s.key.slice(8)),
+    connection: actor.runsOn.connection && { id: actor.runsOn.connection.id, name: actor.runsOn.connection.name },
+    shipped: entry.level === "shipped" && actor.level === "shipped" && !!entry.when
+      && ["reply.release", "windows.reply"].every(key => {
+        const rows = actor.sources?.filter(source => source.key === key && !source.heldBy);
+        return rows?.length === 1 && rows[0].level === "shipped" && rows[0].value === (key === "reply.release" ? "yes" : "write");
+      }),
+    empty: same(entry.header.contracts, { version: 1, definitions: {}, uses: [] }),
     contracts: Object.hasOwn(entry.header, "contracts"), version: digest(actor),
     phases: entry.phases.map(p => p.name), workflowTool: actor.tools.includes("workflow"),
     actor: { definition: actor.name, key: session ?? actor.name,
       agentLane: actor.lane === "none" ? undefined : actor.lane, tier: actor.tier === "none" ? undefined : actor.tier } };
 }
 
+export async function directSettings(lane: Turns, scope: Omit<Scope, "turn">, lead: string,
+  choice: Awaited<ReturnType<typeof leadChoice>>, valid: () => boolean) {
+  const { connection } = choice;
+  const settings = await turnSettings(lane.files, scope, lane.env.log);
+  const form = (connection ? settings.replyForms[connection.id] ?? settings.replyForms[connection.name] : undefined) ?? settings.replyForm;
+  requireEvidence(valid() && lead === settings.lead && form === "tags" && choice.shipped && choice.empty
+    && choice.workflowTool && choice.release && choice.writable?.includes("reply"), "forbidden");
+  return digest([lead, connection ?? null, form, choice]);
+}
+
 async function declaration(lane: Turns, job: Active, space: string, limits: Admission["limits"], valid: () => boolean) {
   const { scope, lead, workflow, standing, workflowTool, policy } = job.approval;
   const { source, ...choice } = await leadChoice(lane, scope, { lead, workflow, session: standing?.key, purpose: job.purpose }, limits, valid);
+  if (policy.settings) requireEvidence(policy.settings === await directSettings(lane, scope, lead, { source, ...choice }, valid), "stale");
   requireEvidence(valid() && (!standing || standing.version === choice.version)
     && (!workflowTool || workflowTool === true && choice.workflowTool), "forbidden");
   requireEvidence(policy.workflow === source.digest || !standing && !workflowTool && !choice.contracts && policy.workflow === undefined, "stale");
@@ -151,6 +172,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
   const actor = authority.live.actor;
   const live = authority.live;
   const rights = digest(registration);
+  const registryForLead = () => owner.registry ? owner.registry() : authority.registry();
   let sign: Seal | undefined;
   let resolve: ((scope: Scope) => Catalog | undefined) | undefined;
 
@@ -232,7 +254,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
 
   const upstream = authority.hold.bind(authority);
   const issuer: LeadIssuer = {
-    fresh: true, launch,
+    fresh: true, launch, registry: registryForLead,
     first(user, chat, generation) {
       // This installation cannot enumerate other actors via legacy Live
       // filters. Only an exclusive first assignment can prove no prior work.
@@ -291,7 +313,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     const { assignment, scope: where, attempt, inputDigest, output } = approval;
     const { user, session, chat, turn } = where;
     const limits = structuredClone(authority.limits());
-    const registry = structuredClone(authority.registry());
+    const registry = structuredClone(registryForLead());
     const seal = sign;
     const lane = owner.turns();
     requireEvidence(seal && lane && job.valid() && !stop.aborted && !job.pending && same(lookup.scope, where)
@@ -549,6 +571,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
             if (!live() || !same(declared, latest)) return "refused";
             await app.writes.run(db => {
               requireEvidence(live() && !saved.placement && !job.run.reply, "stale");
+              if (decision) owner.retain?.(db, decision.id);
               saved.reserve(db, receipt, part.part.digest, decision && { id: decision.id, digest: decision.digest });
             });
             if (!live() || job.run.reply) return "uncertain";
@@ -593,7 +616,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     try {
       const current = authorized(where);
       const at = current && resolve?.(where);
-      if (!at || !sign || !current || current.approval.policy.registry !== digest(authority.registry())) return;
+      if (!at || !sign || !current || current.approval.policy.registry !== digest(registryForLead())) return;
       const { approval, auth } = structuredClone({ approval: current.approval, auth: current.auth });
       const result = placementStatus(app, approval, at, sign, authority.limits().bytes, owner);
       const now = authorized(where);

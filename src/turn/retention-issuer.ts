@@ -15,7 +15,7 @@ type Page<T> = { items: readonly T[]; done: boolean };
 export type Membership =
   | { kind: "catalog" }
   | { kind: "talk"; opened: number }
-  | { kind: "session"; scene: string; openedBy: string }
+  | { kind: "session"; scene: string; openedBy: string; first?: true }
   | { kind: "job-seat"; job: string }
   | { kind: "job"; job: string; started: number; turn?: string };
 type Member = { session: string; origin: Membership };
@@ -137,7 +137,10 @@ export function placedMember(app: App, user: string, chat: string | undefined, {
   if (origin.kind === "talk") return !scene && Number.isSafeInteger(origin.opened) &&
     !!db.query("SELECT 1 FROM talk WHERE user=? AND id=? AND chat IS ? AND opened=?")
       .get(user, session, chat ?? null, origin.opened);
-  if (origin.kind === "session") return !talk && chat !== undefined && !!origin.scene && !!origin.openedBy &&
+  if (origin.kind === "session") return !talk && chat !== undefined && !!origin.openedBy &&
+    (!!origin.scene || origin.first === true && origin.scene === "" &&
+      !!db.query("SELECT 1 FROM turn WHERE user=? AND chat=? AND id=? AND kind='new' AND parent IS NULL")
+        .get(user, chat, origin.openedBy)) &&
     !!db.query("SELECT 1 FROM session WHERE user=? AND id=? AND chat=? AND scene=? AND opened_by=?")
       .get(user, session, chat, origin.scene, origin.openedBy);
   if (origin.kind === "job-seat") {

@@ -401,7 +401,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             const issued = now.assignment?.member ? now.assignment.issuer : now.deliveryProof?.launch?.issuer;
-            if (!matches(now.registry, source.registry()) || !matches(now.limits, source.limits())
+            if (!matches(now.registry, (turn || lead) && issuer?.registry ? issuer.registry() : source.registry()) || !matches(now.limits, source.limits())
               || account.host !== env.id || account.user !== now.scope.user
               || (issued ? !same(issued, account) : account.principal !== now.scope.principal)
               || account.generation !== now.scope.generation) return false;

@@ -146,8 +146,28 @@ export interface LeadTicket {
 }
 export type LeadLaunch = (run: Run, request: TurnRequest, sink: Omit<ReplySink, "accepted" | "content">,
   emit: (text: string, current: () => boolean) => "enqueued" | "buffered" | undefined) => ReturnType<import("rp-harness/contract").Harness["answer"]>;
+export interface FirstLead {
+  prepare?(scope: Omit<TurnRequest["scope"], "turn">): Promise<void>;
+  check(): void;
+  workflow(name: string): void;
+  launch: LeadLaunch;
+  open?(turn: string, scene: string, create: () => { id: string },
+    reserve: <T>(publish: () => Promise<T>) => Promise<T>): Promise<{ id: string }>;
+  capture?(run: Run, request: TurnRequest): void;
+  close?(): void;
+}
+export interface InstalledPlay {
+  status(scope: TurnRequest["scope"]): ReturnType<typeof import("./lead-receipt").placementStatus>;
+  idle(): boolean;
+  hold(auth: CallAuth, chat: string, signal: AbortSignal,
+    take: () => Promise<{ request: import("../requests").RequestRecord }>): Promise<{ request: import("../requests").RequestRecord }>;
+  changed(change?: import("../../adapter/lumiverse/events").ChatChange): void;
+  begin(tagged: import("../../adapter/lumiverse/provider").TaggedTurn, stop: AbortSignal): FirstLead;
+}
 export interface LeadIssuer {
-  first?(user: string, chat: string, generation: string): { check(): void; workflow(name: string): void; launch: LeadLaunch };
+  play?: InstalledPlay;
+  registry?(): Admission["registry"];
+  first?(user: string, chat: string, generation: string): FirstLead;
   launch?: LeadLaunch;
   connect?(seal: (value: unknown) => string, address: (s: TurnRequest["scope"]) => Catalog | undefined): void;
   fresh?: true;

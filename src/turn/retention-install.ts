@@ -16,7 +16,7 @@ type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHos
 export type CheckInstallation = () => Promise<{ current(): boolean; unchanged(): Promise<boolean> }>;
 export type Installation = {
   check: CheckInstallation;
-  chat(id: string, signal: AbortSignal): Promise<{ current(): boolean; place(): Promise<void> }>;
+  chat(id: string, signal: AbortSignal): Promise<{ current(): boolean; attached?(): boolean; place(): Promise<void> }>;
 };
 export type RetentionConnect = (app: App, signal: AbortSignal, installation?: Installation) => Promise<{
   owner: RetentionOwner;
