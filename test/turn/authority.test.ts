@@ -4675,6 +4675,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   cleanup.defer(() => source.close());
   const chat = "ship";
   const playing = mode === "standing scene";
+  const history = mode === "stream" || mode === "standing";
   const person = { id: "char-a", name: "A", user_id: OWNER };
   const place = { title: "Bay" };
   source.insert("user", { id: OWNER, name: "A", username: "bay", email: "a@example.invalid" });
@@ -4684,7 +4685,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   const seed = await mounted(b);
   const scene = await seed.app.writes.run(() => {
     const store = seed.store.user(OWNER);
-    if (mode === "stream") seed.app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [OWNER, "talk-bay", chat, 30]);
+    if (history) seed.app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [OWNER, "talk-bay", chat, 30]);
     const turn = store.beginTurn({ chat, kind: "new" }).id;
     store.record({ kind: "turn", turn }, [{ lane: "story", op: "story.write", by: "keeper",
       value: { part: "scene", item: "sc-bay", value: place } }]);
@@ -4716,7 +4717,6 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   const { dev, ino } = await lstat(path, { bigint: true });
   const session = scene.id;
   const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
-  const history = mode === "stream";
   if (history) {
     const dir = join(b.paths.files, ".agents", "assistant");
     await mkdir(dir, { recursive: true });
@@ -4761,6 +4761,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   let assignment: LeadApproval | undefined;
   let disclose = true;
   const selectedCorrection = { ref: "", rev: "" };
+  let enrolled!: ProducerLeadSession;
   const played: PlayedOwner | undefined = history ? {
     status: scope => installed.status(scope),
     assistant: (_, hash) => disclose && assignment && hash === digest(assignment)
@@ -4783,7 +4784,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
     const steps: Answer[] = [];
     function step(call: string, id: string, args: () => JsonObject) {
       steps.push(() => {
-        first.continuation.add(session);
+        first.continuation.add(history ? "fleet" : session);
         expect(offered).toBe(0);
         expect(approvals).toBe(0);
         return { pieces: [{ call, args: args(), id }] };
@@ -4811,6 +4812,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
         }
         if (!assignment || !lead || lead.key !== session || actual.scope.turn !== assignment.scope.turn || actual.agent.definition !== assignment.lead) return;
         request = actual;
+        enrolled = lead;
         const scope = assignment.scope;
         member = { kind: "lead", scope, tag: scope.turn, id: actual.agent.id, generation: actual.scope.generation,
           agent: actual.agent, run: actual.run, incarnation: (lead.standing ?? lead).incarnation };
@@ -4840,6 +4842,10 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
         },
         approve(db, proposal) {
           approvals++;
+          if (history) {
+            expect(proposal.session).toEqual(enrolled);
+            expect(proposal.candidate.lead).toBe((enrolled.standing ?? enrolled).conversation);
+          }
           if (proposal.candidate.form !== form || db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
             || proposal.workflow.id !== workflow || selected && proposal.workflow.digest !== plan.policy.workflow
             || proposal.writer !== request.writer || proposal.command.run !== request.run
@@ -4967,12 +4973,14 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
         query: { rev: selectedCorrection.rev }, body: undefined, signal });
       expect(replyProblems(b.app, "GET " + address, reply)).toEqual([]);
       if (!isRecord(reply) || !Array.isArray(reply.items)) throw Error();
+      if (!impact) expect(reply.message).toBe("reply");
       return reply.items;
     }
     if (history) {
       await expect(page(first)).rejects.toMatchObject({ status: 404 });
-      source.insert("messages", { id: "reply", chat_id: chat, index_in_chat: 1, name: "A", content: "quay",
-        send_date: 2, swipes: '["quay"]', swipe_dates: "[2]" });
+      const saved = standing ? output : "quay";
+      source.insert("messages", { id: "reply", chat_id: chat, index_in_chat: 1, name: "A", content: saved,
+        send_date: 2, swipes: JSON.stringify([saved]), swipe_dates: "[2]" });
       const end = { kind: "generation-ended" as const, chat, generation, message: "reply" };
       first.lane.changed(end);
       await first.lane.settled();
@@ -4986,7 +4994,8 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
       const [impact] = await page(first, true);
       expect(impact.coverageUnknown).toBeTrue();
       expect(impact.edges).toMatchObject([
-        { related: { type: "saved" }, relation: "replacement", category: "unknown" },
+        standing ? { related: { type: "saved" }, relation: "use", category: "dependent" }
+          : { related: { type: "saved" }, relation: "replacement", category: "unknown" },
         { related: { type: "input" }, relation: "use", category: "dependent" },
       ]);
       expect(JSON.stringify(impact)).not.toContain(output);
@@ -5010,7 +5019,24 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
       expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
       if (accepted) {
         if (history) {
-          expect((await page(reopened))[1]).toEqual({ type: "release", id: selectedCorrection.ref, rev: selectedCorrection.rev });
+          const choices = await page(reopened);
+          expect(choices[1]).toEqual({ type: "release", id: selectedCorrection.ref, rev: selectedCorrection.rev });
+          expect(enrolled.key).toBe(session);
+          if (standing) {
+            expect(enrolled.standing?.key).toBe("author");
+            expect(enrolled.standing?.conversation).not.toBe(enrolled.conversation);
+          } else expect(enrolled.standing).toBeUndefined();
+          const trace = reopened.turns.runs.record(OWNER, scope.turn)?.traceRun;
+          expect(trace).toBe(request.run);
+          const revision = reopened.app.db.query<{ body: string }, string[]>(
+            "SELECT body FROM evidence_revision WHERE user=? AND origin=? AND rev=?");
+          for (const { id, rev, type } of choices) {
+            const row = JSON.parse(revision.get(OWNER, id, rev)!.body);
+            expect(row.producer).toEqual({ assignment: plan.assignment, session, attempt: plan.attempt, run: trace,
+              conversation: String((enrolled.standing ?? enrolled).conversation) });
+            expect(row.basis.scope).toEqual(request.scope.path);
+            if (type === "release") expect(row.author).toBe(request.agent.id);
+          }
           const send = () => reopened.authority.post(reopened.auth, "talk-bay", "bay", {
             progress() {}, content() {}, finish() {}, error(e) { throw Error(e.code); },
           }, signal, () => { reopened.placed.set("fleet", null); reopened.continuation.add("fleet"); },
@@ -5024,6 +5050,16 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
           expect(answer).toMatchObject({ isError: false });
           expect(JSON.stringify(answer)).toContain(selectedCorrection.rev);
           expect(JSON.stringify(answer)).not.toContain(output);
+          expect(JSON.stringify(answer)).not.toContain(request.run);
+          if (standing) {
+            await reopened.app.writes.run(db => {
+              db.run("UPDATE turn_run SET trace_run=? WHERE user=? AND id=?", [crypto.randomUUID(), OWNER, run.id]);
+            });
+            await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });
+            await reopened.app.writes.run(db => {
+              db.run("UPDATE turn_run SET trace_run=? WHERE user=? AND id=?", [request.run, OWNER, run.id]);
+            });
+          }
         }
         const prior = decision;
         decision = digest("other");
@@ -5031,9 +5067,9 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
         if (history) await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });
         decision = prior;
         expect(installed.status(scope)).toBe(state);
-        if (mode === "stream") {
+        if (history) {
           reopened.lane.changed({ kind: "message-edited", chat, message: "reply", hidden: true,
-            shown: { date: 2, hash: textHash("quay") } });
+            shown: { date: 2, hash: textHash(standing ? output : "quay") } });
           await reopened.lane.settled();
           await expect(page(reopened)).rejects.toMatchObject({ status: 404 });
           await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });

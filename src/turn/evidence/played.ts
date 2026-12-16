@@ -1,6 +1,6 @@
 // Only the request commitment, the accepted part and the adapter's own save.
 // None of these establishes which prompt detail reached a particular witness.
-import type { AgentRef, EvidenceEdge, Ref, TrustedRunScope, WorkRef } from "rp-harness/contract";
+import type { AgentRef, EvidenceEdge, ProducerLeadSession, Ref, TrustedRunScope, WorkRef } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EvidenceService, type RevisionRecord } from "../evidence";
 import { digest, encode, EvidenceError, requireEvidence, same, slot } from "./scope";
@@ -10,7 +10,7 @@ export type Played = {
 };
 type Claim = {
   approval: string; writer: string; policy: string; input: string; submission: string;
-  bound: { agent: string; run: string; session: { conversation: number } };
+  bound: { agent: string; run: string; session: ProducerLeadSession };
   placement?: { receipt: string; state: string; sha256?: string; size?: number };
 };
 export type Observation = { message: string; date: number | null; hash: string; size: number; generation: string };
@@ -19,9 +19,15 @@ export function records(at: Played, claim: Claim, saved?: Observation) {
   const { scope: { path, principal, session }, assignment, assistant } = at;
   const { approval, writer, policy, input, submission, bound, placement } = claim;
   const audience = assistant ? [principal, assistant.id] : [principal];
-  requireEvidence(path.attempt && path.turn && path.turn === at.scope.turn, "unavailable");
+  // A standing stretch produced the reply on its own conversation. The
+  // enclosing turn still owns the assignment and its retained session.
+  const lead = bound.session;
+  const actor = lead.standing ?? lead;
+  requireEvidence(path.attempt && path.turn && path.turn === at.scope.turn && lead.key === session
+    && bound.run && Number.isSafeInteger(actor.conversation) && actor.conversation > 0
+    && (!lead.standing || actor.conversation !== lead.conversation), "unavailable");
   const producer: WorkRef = { assignment, session, attempt: path.attempt, run: bound.run,
-    conversation: String(bound.session.conversation) };
+    conversation: String(actor.conversation) };
   const root = digest([at, approval, writer, policy, input, submission, bound]);
   const rows: RevisionRecord[] = [];
   function add(type: "input" | "release" | "saved", author: string, hash: string, size: number, cut: unknown) {
