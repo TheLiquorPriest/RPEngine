@@ -716,6 +716,142 @@ describe("bounded Assistant observations", () => {
   });
 });
 
+describe("the first signed Assistant work read", () => {
+  const create = "POST /api/v1/talks";
+  const active = { talk: talk({ run: "run-1" }), entries: [], ...cut };
+  const idle = { talk: talk({ indexState: "ready" }), entries: [], ...cut };
+  const work = (t: TestDesk) => t.asked.filter(a => a.key === WORK);
+  function boundary(ended = false) {
+    const e = record(ended ? 4 : 1, ended ? { kind: "run_ended" } : { kind: "run_started", run: "talk" });
+    return { ...e, data: { ...e.data, path: { space: "s", branch: "b", epoch: pin.epoch } } };
+  }
+  async function opening(...early: Trace[]) {
+    const t = desk();
+    t.d.start("shore", true, id => t.d.address(id));
+    if (early.length) t.d.heard(early, false);
+    t.ask(create).answer({ talk: talk() });
+    await settle();
+    expect(work(t)).toHaveLength(0);
+    return t;
+  }
+
+  test("a start during detail requires a later matching read, without delaying Stop", async () => {
+    const t = await opening();
+    const earlier = t.ask(detail);
+    t.d.heard([boundary()], false);
+    earlier.answer(active);
+    await settle();
+    expect(t.ask(detail)).not.toBe(earlier);
+    expect(work(t)).toHaveLength(0);
+    expect(view(t.now()).text).toContain("Stop");
+    t.ask(detail).answer(active);
+    await settle();
+    expect(work(t)).toHaveLength(1);
+    t.d.heard([record(3, { kind: "call_started", model: "kite" })], false);
+    expect(t.now().thread!.stale).toBeFalse();
+    t.ask(WORK).answer({ ...emptyWork("run-1"), seq: 2 });
+    await settle();
+    expect(t.now().thread!.work.seq).toBe(3);
+    expect(t.asked.filter(a => a.key === create)).toHaveLength(1);
+    t.d.dispose();
+  });
+
+  test("only an aligned parent start can release the read, even before the opening returns", async () => {
+    const e = boundary();
+    const change = (fields: Partial<Trace["data"]>): Trace => ({ ...e, data: { ...e.data, ...fields } });
+    const t = await opening(change({ scope: { ...e.data.scope, session: "talk-2" } }),
+      change({ generation: "other" }), change({ path: { ...e.data.path, epoch: "other" } }),
+      change({ parent: { agent: "chief", run: "run-1", call: "child" } }),
+      change({ scope: { ...e.data.scope, chat: CHAT, turn: "turn" } }), change({ run: "old" }),
+      change({ event: { kind: "run_started", run: "job", lead: "assistant" } }), change({ path: undefined }));
+    t.ask(detail).answer(active);
+    await settle();
+    expect(work(t)).toHaveLength(0);
+    t.d.heard([e], false);
+    t.ask(detail).answer({ ...active, gaps: [{ from: "one", to: "two", reason: "missing" }] });
+    await settle();
+    expect(work(t)).toHaveLength(0);
+    expect(t.now().thread!.problem).toBeTruthy();
+    t.d.dispose();
+
+    const early = await opening(e);
+    early.ask(detail).answer(idle);
+    await settle();
+    expect(work(early)).toHaveLength(0);
+    early.d.heard([record(3, { kind: "call_started", model: "kite" })], false);
+    early.ask(detail).answer(active);
+    await settle();
+    expect(work(early)).toHaveLength(1);
+    early.ask(WORK).answer({ ...emptyWork("run-1"), unavailable: true, reason: "unknown" });
+    await settle();
+    expect(early.now().thread!.workProblem).toBe("unknown");
+    early.d.dispose();
+  });
+
+  test("Stop can settle before the start arrives and its later history is still visible", async () => {
+    const t = await opening();
+    t.ask(detail).answer(active);
+    await settle();
+    expect(work(t)).toHaveLength(0);
+    t.d.stop();
+    const stop = t.ask("POST /api/v1/talks/:talk/stop");
+    const op = operation(stop.query);
+    const receipt = { op, requested: "stopTalk", observed: pin.rev, generation: pin.generation, state: "effective",
+      argsDigest: "digest", target: active.talk.id, survivors: [], affected: ["run-1"] };
+    stop.answer({ op, stopped: true, state: "effective", talk: idle.talk, receipt });
+    await settle();
+    t.ask(detail).answer(idle);
+    await settle();
+    const history = { ...writing("run-1"), ended: true };
+    t.ask(WORK).answer(history);
+    await settle();
+    expect(t.now().thread!.work).toEqual(history);
+    t.d.dispose();
+  });
+
+  test("a terminal before active restores history and leaving cancels an outstanding refresh", async () => {
+    const t = await opening(boundary(true));
+    t.ask(detail).answer(idle);
+    await settle();
+    const history = { ...writing("run-1"), ended: true };
+    t.ask(WORK).answer(history);
+    await settle();
+    expect(t.now().thread!.work).toEqual(history);
+    t.d.dispose();
+
+    const late = await opening(boundary());
+    late.d.address(null);
+    late.ask(detail).answer(active);
+    await settle();
+    expect(work(late)).toHaveLength(0);
+    expect(late.now().open).toBeNull();
+    late.d.address("talk-1");
+    expect(work(late)).toHaveLength(1);
+    late.d.dispose();
+  });
+
+  test("a missed start leaves Refresh available and a reconnect reads normally", async () => {
+    const t = await opening();
+    t.ask(detail).answer(idle);
+    await settle();
+    expect(work(t)).toHaveLength(0);
+    expect(view(t.now()).text).toContain("Work · Activity unknown.");
+    expect(view(t.now(), { wide: true }).text).toContain("Refresh");
+    t.d.refresh();
+    t.ask(WORK).fail(new Error("missing projection"));
+    await settle();
+    expect(t.now().thread!.workProblem).toContain("missing projection");
+    t.d.dispose();
+
+    const reset = await opening();
+    reset.reset();
+    reset.ask("GET /api/v1/talks").answer({ items: [talk()], next: null });
+    await settle();
+    expect(work(reset)).toHaveLength(1);
+    reset.d.dispose();
+  });
+});
+
 describe("the Assistant page", () => {
   test("slow detail and work drain one trailing refresh across a burst, without growing the page", async () => {
     const t = await opened(true, writing("run-1"));

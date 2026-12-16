@@ -742,7 +742,9 @@ function ThreadView(props: OpenProps) {
           {thread.displaced && <Button onClick={props.onLatest}>{labels.latest}</Button>}
         </div>
         {thread.recent ? null : props.wide ? <Activity {...props} saved={saved} clock={clock} /> :
-          <Disclosure summary={[labels.work, thread.talk.indexState ?? labels.unknown, thread.work.agents.length].join(" · ")}>
+          <Disclosure summary={thread.talk.generation && thread.work.generation !== thread.talk.generation
+            ? [labels.work, labels.noActivity].join(" · ")
+            : [labels.work, thread.talk.indexState ?? labels.unknown, thread.work.agents.length].join(" · ")}>
             <Activity {...props} saved={saved} clock={clock} />
           </Disclosure>}
       </div>

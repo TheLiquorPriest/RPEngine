@@ -1747,6 +1747,11 @@ test("the signed Assistant page stops its first silent request and shows the rec
     const posts: URL[] = [];
     const catalog = Promise.withResolvers<void>();
     const active = Promise.withResolvers<Record<string, unknown>>();
+    const firstWork = Promise.withResolvers<void>();
+    const afterStop = Promise.withResolvers<void>();
+    const history = Promise.withResolvers<void>();
+    const work: { before: unknown; status: number; body: unknown; back: boolean }[] = [];
+    let detail: unknown;
     const stopped = Promise.withResolvers<void>();
     const effective = Promise.withResolvers<void>();
     const returned = Promise.withResolvers<void>();
@@ -1757,6 +1762,7 @@ test("the signed Assistant page stops its first silent request and shows the rec
         const request = new URL(url);
         const { pathname } = request;
         const back = returning;
+        const before = detail;
         if (init.method === "POST") posts.push(request);
         const reply = await fetch(url, { ...init, cache: "no-store" });
         if (pathname === "/api/v1/talks") {
@@ -1767,12 +1773,19 @@ test("the signed Assistant page stops its first silent request and shows the rec
           if (init.method === "POST" && !reply.ok) active.reject(Error("opening " + reply.status));
         } else if (/^\/api\/v1\/talks\/[^/]+$/.test(pathname)) {
           const page: unknown = await reply.clone().json();
+          if (reply.ok && isRecord(page)) detail = page.talk;
           if (back && !reply.ok) returned.reject(Error("return " + reply.status));
           else if (back) returned.resolve();
           else if (isRecord(page) && isRecord(page.talk)) {
             if (isRecord(page.talk.stoppable)) active.resolve(page.talk.stoppable);
             else if (posts.length === 2 && page.talk.run === null) stopped.resolve();
           }
+        } else if (pathname.endsWith("/work")) {
+          const body: unknown = await reply.clone().json();
+          work.push({ before, status: reply.status, body, back });
+          if (back) history.resolve();
+          else if (posts.length === 1) firstWork.resolve();
+          else if (isRecord(body) && body.ended) afterStop.resolve();
         } else if (pathname.endsWith("/stop") || pathname.includes("/live/receipts/")) {
           if (reply.ok) {
             const value: unknown = await reply.clone().json();
@@ -1821,16 +1834,29 @@ test("the signed Assistant page stops its first silent request and shows the rec
       box.value = "shore";
       await act(() => { box.dispatchEvent(new PageEvent("input")); });
       await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
-      const [target] = await Promise.all([active.promise, arrived.promise]);
+      const [target] = await Promise.all([active.promise, arrived.promise, firstWork.promise]);
       await act(settle);
       const id = route.get().at?.[0]!;
       expect(route.get()).toMatchObject({ page: "assistant", chat: null });
       expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
+      const run = { run: target.run, generation: target.generation };
+      expect(work[0]).toMatchObject({
+        before: { ...run, epoch: target.epoch, id }, status: 200, body: { ...run, ended: false, gaps: [] },
+      });
+      expect(work[0]!.body).not.toHaveProperty("unavailable");
+      const showWork = async () => {
+        if (!root.querySelector("[data-work-pane]"))
+          await act(() => root.querySelectorAll("summary").find(s => s.textContent.startsWith("Work ·"))!.click());
+      };
+      const progress = "Latest activity · " + target.run + " · " + target.generation;
+      await showWork();
+      expect(root.querySelector("[data-work-pane]")!.textContent).toContain(progress);
+      expect(root.textContent).not.toContain("Current activity unknown:");
       expect(model.requests[0]!.pushed).toEqual([]);
       expect(held.isOpen).toBeFalse();
       await act(() => button(root, "Stop").click());
       await effective.promise;
-      await stopped.promise;
+      await Promise.all([stopped.promise, afterStop.promise]);
       held.open();
       await act(settle);
       const op = posts[1]!.searchParams.get("op");
@@ -1845,9 +1871,17 @@ test("the signed Assistant page stops its first silent request and shows the rec
       expect(receipt()).toBeUndefined();
       returning = true;
       await act(() => root.querySelector(`[data-talk="${id}"] button`)!.click());
-      await returned.promise;
+      await Promise.all([returned.promise, history.promise]);
+      expect(work.every(item => item.status === 200 && item.before !== undefined)).toBeTrue();
+      for (const back of [false, true]) {
+        const saved = work.find(item => item.back === back && isRecord(item.body) && item.body.ended);
+        expect(saved?.body).toMatchObject({ ...run, ended: true, gaps: [] });
+        expect(saved?.body).not.toHaveProperty("unavailable");
+      }
       await act(settle);
       expect(receipt()).toBe(outcome);
+      await showWork();
+      expect(root.querySelector("[data-work-pane]")!.textContent).toContain(progress);
       expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
       expect(root.textContent).not.toContain("late coast");
       expect(root.querySelectorAll("button").some(b => b.textContent === "Stop")).toBeFalse();
