@@ -5,11 +5,19 @@
 // question and answered; the harness that keeps no threads (503) said in words; and the page's place in both shells.
 
 import { describe, expect, test } from "bun:test";
-import { h } from "preact";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
+import { PageFor } from "../../src/ui/frame";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
+import { hashOf, routeOfHash } from "../../src/ui/web";
+import { handTimers } from "./kept/bed";
+import { openPage, PageEvent } from "./kept/dom";
 import type { LiveEvent } from "../../src/shared/api";
 import type { Saved as TalkEntryShown, Page as TalkRead, Head as TalkShown, Work as TalkWork } from "../../src/ui/pages/assistant/wire";
 import { advanceWork, emptyWork as blankWork } from "../../src/shared/talk-work";
-import { type LiveListener, RpeError } from "../../src/ui/client";
+import { createClient, type LiveListener, RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, type Desk, openDesk } from "../../src/ui/pages/assistant/desk";
 import { answerParts, changeRows, type Tool, NO_TAIL } from "../../src/ui/pages/assistant/model";
@@ -159,6 +167,231 @@ function changed(n: number, over: Partial<Tool> = {}): Tool {
   return { revision: "entry", kind: "tool", id: "e3", at: 1200, agent: AGENT, call: "c1", tool: "world_create", arguments: {}, answer: "Done.",
     changes: [n], worded: [{ change: n, op: "set", words: null, unitSize: 1, with: [n] }], undone: [], ...over };
 }
+
+describe("the Assistant page and earlier local exchanges", () => {
+  const locator = (chat: string | null) => ({
+    kind: "earlier", id: chat ? "earlier-here" : "earlier-none", opened: 1200, chat, selection: chat ? "choice-here" : "choice-none",
+  });
+  const delivered: TalkRead = { source: "recent", unavailable: "unknown", before: null,
+    talk: { id: "talk-1", chat: CHAT, agent: "assistant", opened: 1000, last: 5000, state: "open", run: "not-authority", first: "More recent" },
+    entries: [{ kind: "user", id: "one", text: "A new question", at: 1100, unanswered: true },
+      { kind: "agent", id: "two", text: "A new answer", agent: AGENT, at: 1200, error: true }] };
+
+  test("only an explicit recent response admits ordinary delivered words and never downgrades a signed page", async () => {
+    const t = desk();
+    t.d.address("talk-1");
+    expect(t.asked.some(r => r.key === detail)).toBe(false);
+    t.asked[0]!.answer({ items: [delivered.talk, locator(CHAT)], next: null });
+    await settle();
+    t.ask(detail).answer({ ...delivered, before: "one" });
+    await settle();
+    const v = view(t.now());
+    expect(v.text).toContain("Recent messages only. Some history may be missing.");
+    expect(v.text).toContain("Not answered");
+    expect(v.text).toContain("This answer failed");
+    expect(v.text).not.toContain("Stop");
+    expect(v.text).not.toContain("at work");
+    expect(t.now().thread?.entries).toEqual(delivered.entries);
+    t.d.earlier();
+    expect(t.ask(detail).query).toEqual({ after: "one", limit: 100 });
+    t.ask(detail).answer({ ...delivered, entries: [{ ...delivered.entries[0], id: "zero", text: "Oldest" }] });
+    await settle();
+    expect(t.now().thread?.entries.map(e => e.id)).toEqual(["zero", "one", "two"]);
+    t.d.stop();
+    t.d.answer("q", true);
+    t.d.heard([piece("content", "No replay")], false);
+    expect(view(t.now()).text).not.toContain("No replay");
+    expect(t.asked.some(r => r.key === WORK || r.key.startsWith("POST"))).toBe(false);
+    t.d.say("New text", () => {});
+    expect(t.ask("POST /api/v1/talks/:talk/messages").body).toEqual({ message: "New text" });
+    t.d.dispose();
+
+    for (const reply of [delivered, { ...delivered, source: undefined }, { ...delivered, unavailable: "stale" }]) {
+      const signed = await opened(true);
+      signed.d.refresh();
+      signed.ask(detail).answer(reply);
+      await settle();
+      expect(signed.now().thread?.stale).toBe(true);
+      expect(view(signed.now()).text).not.toContain("A new answer");
+      signed.d.dispose();
+    }
+    const unavailable = desk();
+    for (const r of unavailable.asked) r.fail(new RpeError(409, "unavailable"));
+    await settle();
+    expect(view(unavailable.now()).text).not.toContain("Your Assistant");
+    unavailable.d.dispose();
+  });
+
+  const shells: UiApp["shell"][] = ["web", "drawer"];
+  for (const shell of shells) test(`registered ${shell} page keeps local openings out of conversation and restores focus`, async () => {
+    const page = openPage();
+    const route = createStore<Route>({ page: "assistant", chat: CHAT, at: ["earlier-here"] });
+    const settings = createUiSettings(null);
+    const timers = handTimers();
+    const session = createStore<{ ends: number } | null>({ ends: 60000 });
+    const reads: string[] = [];
+    const posts: { path: string; body: unknown }[] = [];
+    const cold = locator(CHAT);
+    const none = locator(null);
+    const addresses: string[] = [];
+    const deferred = Promise.withResolvers<void>();
+    let response = "read";
+    let sessionEligible = true;
+    const client = createClient({
+      timers, settings, canSwitch: false, missing: createStore(null), close() {},
+      connect: async () => ({
+        credential: { token: () => "", renew: async () => false },
+        state: { phase: "direct", address: "local" },
+        road: {
+          kind: "direct", close() {}, onLive() { return () => {}; }, async follow() {}, async unfollow() {},
+          async request(method, path, value) {
+            const reply = (body: unknown, status = 200) => ({ status, text: JSON.stringify(body) });
+            const url = new URL(path, "http://fixture.invalid");
+            if (method === "POST") {
+              const body: unknown = JSON.parse(value ?? "{}");
+              posts.push({ path, body });
+              if (response === "late") await deferred.promise;
+              if (response === "refused") return reply({ kind: "unavailable" });
+              if (response === "lost") return reply({ error: "unknown" }, 503);
+              return reply({ kind: "unverified", exchanges: [
+                { question: "<a href='/no'>Old</a>", answer: "[do nothing](https://fixture.invalid) **as written**" },
+                { question: "Second question", answer: "Second answer" }] });
+            }
+            reads.push(path);
+            if (url.pathname === "/api/v1/talks") {
+              if (url.searchParams.get("chat") === "none") return reply({ items: [none], next: null });
+              if (url.searchParams.get("cursor") === "older") return reply({
+                items: [{ ...cold, selection: sessionEligible ? cold.selection : null }], next: null,
+              });
+              return reply({ items: [delivered.talk], next: "older" });
+            }
+            if (url.pathname === "/api/v1/talks/talk-1") return reply(delivered);
+            return reply({ values: {} });
+          },
+        },
+      }),
+    });
+    const app: UiApp = {
+      shell, webSession: shell === "web" ? session : undefined, client, timers, route,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { addresses.push(hashOf(next)); route.set(next); draw(); },
+    };
+    const root = document.body;
+    function draw() {
+      render(h(AppContext.Provider, { value: app, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: routeOfHash(hashOf(route.get())) }) }) }), root);
+    }
+    const find = (selector: string) => {
+      const row = page.document.querySelector(selector);
+      if (!row) throw Error("Missing " + selector);
+      return row;
+    };
+    const button = (label: string) => {
+      const b = page.document.querySelectorAll("button").find(e => e.textContent.trim() === label);
+      if (!b) throw Error("Missing " + label);
+      return b;
+    };
+    const click = async (label: string) => { await act(() => button(label).click()); await act(settle); };
+    const choose = async (id: string) => {
+      await act(() => find(`[data-opening="${id}"] button`).click());
+      expect(root.textContent).toContain("Unverified local history");
+      expect(page.document.querySelector("[data-talk-composer]")).toBeNull();
+    };
+    const consent = async () => {
+      const input = find("[data-local-history] input");
+      expect(input.checked).toBe(false);
+      expect(button("View exchange").disabled).toBe(true);
+      input.checked = true;
+      await act(() => { input.dispatchEvent(new PageEvent("change")); });
+      await click("View exchange");
+    };
+    try {
+      await act(draw);
+      await act(settle);
+      await act(() => timers.advance(100));
+      await act(settle);
+      expect(posts).toEqual([]);
+      expect(reads.some(r => r.includes("/talks/"))).toBe(false);
+      await click("More threads");
+      expect(find('[data-opening="earlier-here"]').textContent).toContain("#2");
+      await choose(cold.id);
+      expect(posts).toEqual([]);
+      if (shell === "drawer") {
+        expect(root.textContent).toContain("Sign in again with your Lumiverse account in the web app to view local history.");
+        expect(page.document.querySelector("input")).toBeNull();
+        return;
+      }
+      await consent();
+      expect(posts).toEqual([{ path: "/api/v1/talks/earlier-here/earlier", body: { chat: CHAT, selection: cold.selection, custody: true } }]);
+      expect(root.textContent).toContain("<a href='/no'>Old</a>");
+      expect(root.textContent).toContain("**as written**");
+      expect(page.document.querySelector("[data-local-history] a")).toBeNull();
+      await click("Next exchange");
+      expect(root.textContent).toContain("Second answer");
+      await click("Previous exchange");
+      await click("Back to threads");
+      expect(page.document.activeElement).toBe(find('[data-opening="earlier-here"] button'));
+      expect(root.textContent).not.toContain("**as written**");
+      await act(() => find('[data-talk="talk-1"] button').click());
+      await act(settle);
+      const box = find("[data-talk-composer] textarea");
+      box.value = "Draft for today";
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+      await act(() => app.go({ page: "assistant", chat: CHAT }));
+      await choose(none.id);
+      response = "refused";
+      await consent();
+      expect(posts[1]?.body).toEqual({ chat: null, selection: none.selection, custody: true });
+      expect(root.textContent).toContain("This exchange is unavailable.");
+      await click("Back to threads");
+      response = "lost";
+      await choose(none.id);
+      await consent();
+      expect(root.textContent).toContain("This exchange is unavailable.");
+      await click("Back to threads");
+      response = "late";
+      await choose(none.id);
+      await consent();
+      await click("Back to threads");
+      deferred.resolve();
+      await act(settle);
+      expect(root.textContent).not.toContain("**as written**");
+      response = "read";
+      await choose(none.id);
+      await consent();
+      expect(root.textContent).toContain("**as written**");
+      sessionEligible = false;
+      await act(() => session.set({ ends: 60000 }));
+      await act(settle);
+      expect(root.textContent).not.toContain("**as written**");
+      await click("More threads");
+      await choose(cold.id);
+      expect(root.textContent).toContain("Sign in again with your Lumiverse account");
+      await click("Back to threads");
+      await choose(none.id);
+      await consent();
+      await act(() => session.set(null));
+      expect(root.textContent).not.toContain("**as written**");
+      await act(() => session.set({ ends: timers.now() + 5 }));
+      await act(settle);
+      await choose(none.id);
+      await consent();
+      await act(() => timers.advance(5));
+      expect(root.textContent).not.toContain("**as written**");
+      await act(() => find('[data-talk="talk-1"] button').click());
+      await act(settle);
+      expect(find("[data-talk-composer] textarea").value).toBe("Draft for today");
+      expect(root.textContent).toContain("A new answer");
+      expect(posts).toHaveLength(7);
+      expect(reads.some(r => r.includes("/talks/earlier-") || r.includes("/work") || r.includes("/receipts/"))).toBe(false);
+      expect(addresses.join(" ")).not.toMatch(/earlier-|choice-|written/);
+    } finally {
+      await act(() => render(null, root));
+      client.close();
+      page.close();
+    }
+  });
+});
 
 describe("bounded Assistant observations", () => {
   const board = "GET /api/v1/runs/:run/board";
@@ -636,7 +869,13 @@ describe("the Assistant page", () => {
     t.d.stop();
     t.d.close();
     expect(writes()).toHaveLength(4);
+    expect(writes()[2]!.query).toEqual({ ...pin, op: operation(writes()[2]!.query) });
     writes()[2]!.fail(new Error("still open"));
+    await settle();
+    const close = t.ask("GET /api/v1/talks/:talk/close/:op");
+    expect(close.params).toEqual({ talk: "talk-1", op: operation(writes()[2]!.query) });
+    close.answer({ receipt: { op: close.params.op, requested: "closeTalk", state: "refused", observed: pin.rev,
+      generation: pin.generation, argsDigest: "close", target: "talk-1", affected: [], survivors: [] } });
     writes()[1]!.answer(approved(writes()[1]!, "stop"));
     await settle();
     expect(disabled("Close thread")).toEqual([false]);
@@ -644,7 +883,10 @@ describe("the Assistant page", () => {
     t.d.stop();
     t.d.undo(7, toolOf(t));
     expect(writes()).toHaveLength(4);
-    writes()[3]!.answer({ stopped: true, talk: talk(), state: "effective", op: operation(writes()[3]!.query) });
+    const op = operation(writes()[3]!.query);
+    writes()[3]!.answer({ stopped: true, talk: talk(), state: "effective", op, receipt: { op, requested: "stopTalk",
+      state: "effective", observed: pin.rev, generation: pin.generation, argsDigest: "stop",
+      target: "talk-1", affected: [], survivors: [] } });
     await settle();
     expect(disabled("Undo")).toEqual([true, false]);
     t.d.undo(7, toolOf(t));

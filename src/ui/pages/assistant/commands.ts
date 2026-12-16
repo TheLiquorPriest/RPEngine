@@ -5,9 +5,10 @@ import type { Receipt, StopTarget } from "./wire";
 import { labels } from "./words";
 
 export type Outcome = Pick<Receipt, "op" | "requested" | "target" | "state" | "reason"> &
-  { run: string; generation: string; survivors?: string[]; affected?: string[] };
+  { run?: string; generation: string; survivors?: string[]; affected?: string[] };
 
-type Press = StopTarget & { op: string; chat: string | null };
+type Observation = Omit<StopTarget, "run"> & { run?: string };
+type Press = Observation & { op: string; chat: string | null };
 type Command = {
   id: string;
   opened: number;
@@ -31,8 +32,8 @@ export function commands(client: DeskClient, thread: () => ThreadShown | null,
         (t.talk.run ?? t.talk.stoppable?.run) === c.press.run;
       const blocked = [...ledger.values()].filter(other => belongs(t, other) &&
         other.press.generation === t.talk.generation && other.press.epoch === t.talk.epoch &&
-        other.press.run === (t.talk.run ?? t.talk.stoppable?.run) && !settled(other.outcome)).map(other => other.key);
-      const independent = t.busy.filter(k => k !== "stop" && !(typeof k === "string" &&
+        (other.outcome.requested === "closeTalk" || other.press.run === (t.talk.run ?? t.talk.stoppable?.run)) && !settled(other.outcome)).map(other => other.key);
+      const independent = t.busy.filter(k => k !== "stop" && k !== "close" && !(typeof k === "string" &&
         (k.startsWith("approval:") || k.startsWith("answer:"))));
       const work = same && state === "effective" && requested === "approval" && c.go !== undefined ?
         { ...t.work, asks: t.work.asks.map(a => a.approval === target && a.rev === c.press.rev ? { ...a, answer: { go: c.go! } } : a) } : t.work;
@@ -58,7 +59,10 @@ export function commands(client: DeskClient, thread: () => ThreadShown | null,
       c.checking = undefined;
       apply(c, r);
     };
-    client.call("GET /api/v1/live/receipts/:op", { op }, { signal }).then(r => finish(r.receipt), () => finish());
+    const read = c.outcome.requested === "closeTalk" ?
+      client.call("GET /api/v1/talks/:talk/close/:op", { talk: c.id, op }, { signal }) :
+      client.call("GET /api/v1/live/receipts/:op", { op }, { signal });
+    read.then(r => finish(r.receipt), () => finish());
   }
   return {
     check,
@@ -71,8 +75,8 @@ export function commands(client: DeskClient, thread: () => ThreadShown | null,
         if (c.checking?.aborted) check(c.press.op, signal);
       }
     },
-    issue(t: ThreadShown, key: string, requested: Receipt["requested"], target: string, observed: StopTarget,
-      signal: AbortSignal, send: (press: Press) => Promise<Receipt | "effective" | "refused" | undefined>, go?: boolean) {
+    issue(t: ThreadShown, key: string, requested: Receipt["requested"], target: string, observed: Observation,
+      signal: AbortSignal, send: (press: Press) => Promise<Receipt | undefined>, go?: boolean) {
       if (signal.aborted || t.busy.includes(key) || [...ledger.values()].some(c => belongs(t, c) && c.key === key &&
           c.press.generation === observed.generation && c.press.epoch === observed.epoch && c.press.run === observed.run &&
           (!settled(c.outcome) || c.press.rev === observed.rev))) return;
@@ -87,17 +91,11 @@ export function commands(client: DeskClient, thread: () => ThreadShown | null,
         outcome: { op, requested, target, run: press.run, generation: press.generation, state: "requested" } };
       ledger.set(op, c);
       display(c);
-      const finish = (result?: Receipt | "effective" | "refused") => {
+      const finish = (result?: Receipt) => {
         if (signal.aborted) return;
         c.checking = undefined;
-        if (typeof result === "string") {
-          c.outcome = { ...c.outcome, state: result };
-          display(c);
-          refresh();
-        } else {
-          apply(c, result);
-          if (!settled(c.outcome)) check(op, signal);
-        }
+        apply(c, result);
+        if (!settled(c.outcome)) check(op, signal);
       };
       send(press).then(finish, () => finish());
     },

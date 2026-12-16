@@ -1,5 +1,15 @@
 // Page labels and status lines for the bounded Assistant reads.
 export const labels = {
+  history: "Unverified local history",
+  limits: "The wording may have changed, and later messages may be missing. This view won’t be used in future conversations.",
+  custody: "I’ve kept control of this installation",
+  inspect: "View exchange",
+  verify: "Sign in again with your Lumiverse account in the web app to view local history.",
+  refused: "This exchange is unavailable.",
+  recent: "Recent messages only. Some history may be missing.",
+  earlier: "Earlier exchange", back: "Back to threads", opened: "Opened",
+  nextExchange: "Next exchange", previousExchange: "Previous exchange",
+  here: "Of this chat", none: "Of no chat",
   refresh: "Refresh", latest: "Latest messages", work: "Work", saved: "Saved work",
   other: "Other work", unknown: "Unknown", unavailable: "Activity unavailable.",
   gap: "Some entries are missing. Refresh the thread.",

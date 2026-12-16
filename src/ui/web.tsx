@@ -262,6 +262,7 @@ export function startWeb(root: HTMLElement, options: WebOptions): () => void {
   window.addEventListener("hashchange", onHash);
   const app: UiApp = {
     shell: "web",
+    webSession: sessions.lifetime,
     client,
     route,
     timers: deps.timers,

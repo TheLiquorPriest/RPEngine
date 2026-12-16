@@ -17,10 +17,23 @@ export function samePage(t: ThreadShown, read: Page) {
 }
 
 export function usable(read: Page, limit: number) {
-  return !read.unavailable && read.entries.length <= limit &&
+  return !read.source && !read.unavailable && read.entries.length <= limit &&
     new Set(read.entries.map(e => e.id)).size === read.entries.length &&
     read.entries.every(e => e.id && e.revision) && !!read.pageGeneration && !!read.talk.epoch &&
     !!read.asOf && !!read.talk.generation && !!read.talk.rev;
+}
+
+/** Only an explicit ordinary response can supply these freshly delivered
+ * words. A signed opening stays signed, including when its next read fails. */
+export function recent(t: ThreadShown, page: Page, limit: number) {
+  const { talk, entries } = page;
+  return page.source === "recent" && page.unavailable === "unknown" && !page.pageGeneration &&
+    !page.asOf && !page.next && !page.gaps?.length && !t.pageGeneration && !t.talk.generation &&
+    !t.talk.epoch && !t.talk.rev && !t.talk.stoppable &&
+    !talk.generation && !talk.epoch && !talk.rev && !talk.stoppable && entries.length <= limit &&
+    entries.every(e => !!e.id && (e.kind === "user" || e.kind === "agent" &&
+      e.agent.id === talk.agent && e.agent.definition === talk.agent)) &&
+    new Set(entries.map(e => e.id)).size === entries.length;
 }
 
 export function complete(part: Part, query: Pick<Part, "generation" | "epoch" | "revision" | "field" | "from" | "to">) {

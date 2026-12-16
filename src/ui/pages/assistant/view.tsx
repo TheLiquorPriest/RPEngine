@@ -14,7 +14,7 @@ import { words as liveWords } from "../../board/desktop-words";
 import { Icon } from "../../icons";
 import { markdown } from "../../markdown";
 import { bytesWords, counted, duration, json, when } from "../../words";
-import type { AssistantShown, ListName, ListShown, ThreadShown } from "./desk";
+import type { AssistantShown, Earlier, History, ListName, ListShown, ThreadShown } from "./desk";
 import { type EnterMode, ENTER_MODES, enterAction, enterChoiceWords, enterSends, enterWords } from "./composer";
 import { answerParts, atWork, changeRows, type ChangeRow, type Tool, joinedWords, type Tail, taskTree, threadRows, tooLargeWords, toolTitle, UNANSWERED_WORDS } from "./model";
 
@@ -38,6 +38,11 @@ export interface AssistantViewProps {
   onDraft(text: string): void;
   onInChat(inChat: boolean): void;
   onOpen(id: string | null): void;
+  onChoose?(row: Earlier): void;
+  onCustody?(row: Earlier, kept: boolean): void;
+  onInspect?(row: Earlier): void;
+  onPosition?(row: Earlier, at: number): void;
+  onLeave?(): void;
   onLive?(session: string, run: string, generation: string): void;
   onStart(): void;
   onSend(): void;
@@ -84,7 +89,7 @@ function ThreadLine(props: { talk: TalkShown; open: boolean; onOpen(): void }) {
             <span class="lre-listrow-sub">{`last ${when(talk.last)}${talk.agent === "" || talk.agent === "assistant" ? "" : ` · with ${talk.agent}`}`}</span>
           </span>
           <span class="lre-inline">
-            {atWork(talk) ? <Badge tone="accent">at work</Badge> : null}
+            {talk.generation && atWork(talk) ? <Badge tone="accent">at work</Badge> : null}
             {talk.state === "closed" ? <Badge>closed</Badge> : null}
           </span>
         </span>
@@ -93,7 +98,46 @@ function ThreadLine(props: { talk: TalkShown; open: boolean; onOpen(): void }) {
   );
 }
 
-function ThreadList(props: { id: ListName; title: string; list: ListShown; open: string | null; onOpen(id: string): void; onMore(): void; onNewest?(): void }) {
+function opening(row: Earlier, list: ListShown) {
+  return `${labels.opened} ${when(row.opened)} · #${(list.offset ?? 0) + list.items.indexOf(row) + 1}`;
+}
+
+function EarlierView(props: AssistantViewProps & { history: History }) {
+  const { row, custody, loading, position, result } = props.history;
+  const list = props.shown.lists[row.chat === null ? "none" : "chat"];
+  const pairs = result?.kind === "unverified" ? result.exchanges : [];
+  const pair = pairs[position];
+  return <section class="lre-stack" data-local-history aria-label={labels.history} tabIndex={-1}
+    onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); props.onLeave?.(); } }}>
+    <div class="lre-spread">
+      <strong>{labels.history}</strong>
+      <Button size="sm" onClick={props.onLeave}>{labels.back}</Button>
+    </div>
+    <span class="rpe-meta">{row.chat === null ? labels.none : labels.here} · {opening(row, list)}</span>
+    <p class="rpe-line">{labels.limits}</p>
+    {!row.eligible ? <p class="rpe-line">{labels.verify}</p> :
+      result?.kind === "unavailable" ? <p class="lre-neg rpe-line" role="status">{labels.refused}</p> :
+      pair ? <>
+        <div class="lre-inline">
+          <Button size="sm" disabled={!position} onClick={() => props.onPosition?.(row, position - 1)}>{labels.previousExchange}</Button>
+          <span role="status">{position + 1} / {pairs.length}</span>
+          <Button size="sm" disabled={position + 1 >= pairs.length} onClick={() => props.onPosition?.(row, position + 1)}>{labels.nextExchange}</Button>
+        </div>
+        <article key={position} class="lre-stack" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+          <strong>{labels.question}</strong><p dir="auto">{pair.question}</p>
+          <strong>{labels.answer}</strong><p dir="auto">{pair.answer}</p>
+        </article>
+      </> : <>
+        <label class="lre-inline">
+          <input type="checkbox" checked={custody} autoComplete="off" onChange={e => props.onCustody?.(row, e.currentTarget.checked)} />
+          {labels.custody}
+        </label>
+        <Button variant="primary" disabled={!custody} busy={loading} onClick={() => props.onInspect?.(row)}>{labels.inspect}</Button>
+      </>}
+  </section>;
+}
+
+function ThreadList(props: { id: ListName; title: string; list: ListShown; open: string | null; onOpen(id: string): void; onMore(): void; onNewest?(): void; onChoose?(row: Earlier): void; selected?: Earlier }) {
   const { list } = props;
   if (list.items.length === 0 && !list.loading && list.problem === null) return null;
   return (
@@ -101,7 +145,17 @@ function ThreadList(props: { id: ListName; title: string; list: ListShown; open:
       {list.problem === null ? null : <p class="lre-neg rpe-line">{list.problem}</p>}
       {list.items.length === 0 && list.loading ? <p class="lre-muted rpe-line">Reading the threads…</p> : null}
       <ul class="lre-list rpe-plain" data-talks={props.id}>
-        {list.items.map((t) => (
+        {list.items.map(t => "kind" in t ? (
+          <li key={t.id} class="lre-listrow" data-opening={t.id}>
+            <button type="button" class="lre-listrow-hit" disabled={list.loading || !!list.problem}
+              aria-current={props.selected === t ? "page" : undefined} onClick={() => props.onChoose?.(t)}>
+              <span class="lre-listrow-content"><span class="lre-listrow-text">
+                <span class="lre-listrow-title">{labels.earlier}</span>
+                <span class="lre-listrow-sub">{opening(t, list)}</span>
+              </span></span>
+            </button>
+          </li>
+        ) : (
           <ThreadLine key={t.id} talk={t} open={t.id === props.open} onOpen={() => props.onOpen(t.id)} />
         ))}
       </ul>
@@ -554,10 +608,9 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
 // Only a completed detail read can offer this location. Socket updates
 // and list items alone cannot establish the current thread generation.
 function liveLink(props: AssistantViewProps, thread: ThreadShown) {
-  const talk: TalkShown & { generation?: string; epoch?: string; rev?: string;
-    stoppable?: { run: string; generation: string; epoch: string; rev: string } } = thread.talk;
+  const talk = thread.talk;
   const { id, run, generation, stoppable } = talk;
-  if (!props.onLive || props.offline || props.shown.open !== id || thread.stale !== false || thread.loading || thread.problem
+  if (thread.recent || !props.onLive || props.offline || props.shown.open !== id || thread.stale !== false || thread.loading || thread.problem
     || talk.chat !== null || talk.state !== "open" || !run || !generation || !talk.rev || !talk.epoch
     || stoppable?.run !== run || stoppable.generation !== generation || stoppable.rev !== talk.rev
     || stoppable.epoch !== talk.epoch || thread.work.run === run && thread.work.ended) return null;
@@ -620,8 +673,8 @@ function Decisions(props: OpenProps & { clock: number }) {
 
 function Activity(props: OpenProps & { saved: TalkEntryShown[]; clock: number }) {
   const { thread, shown } = props;
-  const others = [...shown.lists.chat.items, ...shown.lists.none.items].filter(t =>
-    t.run && (t.chat !== thread.talk.chat || t.id !== thread.talk.id));
+  const others = [...shown.lists.chat.items, ...shown.lists.none.items].filter((t): t is TalkShown =>
+    !("kind" in t) && !!t.generation && !!t.run && (t.chat !== thread.talk.chat || t.id !== thread.talk.id));
   const memory = thread.memory;
   return <aside class="lre-stack" aria-label={labels.work} data-work-pane
       style={props.wide ? { position: "sticky", top: 0, maxHeight: "calc(var(--rpe-room, 80vh) - 10rem)", overflowY: "auto" } : undefined}>
@@ -661,7 +714,7 @@ function Activity(props: OpenProps & { saved: TalkEntryShown[]; clock: number })
 
 function ThreadView(props: OpenProps) {
   const { thread } = props;
-  const working = atWork(thread.talk);
+  const working = !thread.recent && !!thread.talk.generation && atWork(thread.talk);
   const clock = (props.now ?? Date.now()) + thread.clockOffset;
   const main: TalkEntryShown[] = [], saved: TalkEntryShown[] = [];
   for (const entry of thread.entries) {
@@ -672,9 +725,13 @@ function ThreadView(props: OpenProps) {
   return (
     <div class="lre-stack" data-talk-open={thread.talk.id} data-layout={props.wide ? "wide" : "small"}>
       {liveLink(props, thread)}
+      {thread.recent && <div class="lre-spread">
+        <span class="rpe-meta">{labels.recent}</span>
+        <Button size="sm" onClick={props.onRefresh}>{labels.refresh}</Button>
+      </div>}
       {thread.problem && <div class="lre-spread"><p class="lre-neg rpe-line">{thread.problem}</p>
         {!props.wide && <Button size="sm" onClick={props.onRefresh}>{labels.refresh}</Button>}</div>}
-      <div class="lre-stack" style={props.wide ? { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 40%)", alignItems: "start" } : undefined}>
+      <div class="lre-stack" style={props.wide && !thread.recent ? { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 40%)", alignItems: "start" } : undefined}>
         <div class="lre-stack">
           {thread.before && <Button size="sm" disabled={thread.stale} onClick={props.onEarlier}>Earlier messages</Button>}
           {thread.loading && !thread.entries.length && <p class="lre-muted rpe-line">Reading the thread…</p>}
@@ -684,12 +741,12 @@ function ThreadView(props: OpenProps) {
           </ol>
           {thread.displaced && <Button onClick={props.onLatest}>{labels.latest}</Button>}
         </div>
-        {props.wide ? <Activity {...props} saved={saved} clock={clock} /> :
+        {thread.recent ? null : props.wide ? <Activity {...props} saved={saved} clock={clock} /> :
           <Disclosure summary={[labels.work, thread.talk.indexState ?? labels.unknown, thread.work.agents.length].join(" · ")}>
             <Activity {...props} saved={saved} clock={clock} />
           </Disclosure>}
       </div>
-      <Decisions {...props} clock={clock} />
+      {!thread.recent && <Decisions {...props} clock={clock} />}
       {thread.said && <p class="rpe-line" data-talk-said>{thread.said}</p>}
       <Composer {...props} working={working} label={threadLabel(thread)} />
     </div>
@@ -703,9 +760,9 @@ function threadLabel(thread: ThreadShown): string {
 
 export function AssistantView(props: AssistantViewProps) {
   const { shown } = props;
-  const opened = shown.thread !== null || props.starting;
-  const empty = !shown.lists.chat.loading && !shown.lists.none.loading && shown.lists.chat.items.length === 0 && shown.lists.none.items.length === 0;
-  if (props.drafting && opened) {
+  const opened = !!shown.history || shown.thread !== null || props.starting;
+  const empty = !shown.lists.chat.problem && !shown.lists.none.problem && !shown.lists.chat.loading && !shown.lists.none.loading && shown.lists.chat.items.length === 0 && shown.lists.none.items.length === 0;
+  if (!shown.history && props.drafting && opened) {
     // The box opened to take the page: the message alone, with Send and the way back.
     return (
       <div class="lre-stack rpe-page rpe-talk-drafting" data-page="assistant">
@@ -715,7 +772,7 @@ export function AssistantView(props: AssistantViewProps) {
   }
   return (
     <div class="lre-stack rpe-page" data-page="assistant">
-      {opened ? (
+      {shown.history ? null : opened ? (
         // In a thread its title, the way back and its menu (Close thread) stay in reach at the top of the view, and
         // nothing else stands above the conversation.
         <div class="rpe-talk-head">
@@ -745,13 +802,13 @@ export function AssistantView(props: AssistantViewProps) {
           <Button variant="primary" icon="plus" onClick={props.onStart}>
             New thread
           </Button>
-          <ThreadList id="chat" title={`This chat's threads${shown.lists.chat.items.length === 0 ? "" : ` (${counted(shown.lists.chat.items.length, "thread")})`}`} list={shown.lists.chat} open={shown.open} onOpen={(id) => props.onOpen(id)} onNewest={() => props.onNewest?.("chat")} onMore={() => props.onMore("chat")} />
-          <ThreadList id="none" title="Threads of no chat" list={shown.lists.none} open={shown.open} onOpen={(id) => props.onOpen(id)} onNewest={() => props.onNewest?.("none")} onMore={() => props.onMore("none")} />
+          <ThreadList id="chat" title={`This chat's threads${shown.lists.chat.items.length === 0 ? "" : ` (${counted(shown.lists.chat.items.length, "thread")})`}`} list={shown.lists.chat} onChoose={props.onChoose} selected={shown.history?.row} open={shown.open} onOpen={(id) => props.onOpen(id)} onNewest={() => props.onNewest?.("chat")} onMore={() => props.onMore("chat")} />
+          <ThreadList id="none" title="Threads of no chat" list={shown.lists.none} onChoose={props.onChoose} selected={shown.history?.row} open={shown.open} onOpen={(id) => props.onOpen(id)} onNewest={() => props.onNewest?.("none")} onMore={() => props.onMore("none")} />
           {empty && shown.unavailable === null && !opened ? <Welcome onAsk={(ask) => { props.onDraft(ask); props.onStart(); }} /> : null}
         </div>
         {opened ? (
           <div class="lre-stack rpe-open-session">
-            {shown.thread !== null ? (
+            {shown.history ? <EarlierView {...props} history={shown.history} /> : shown.thread !== null ? (
               <ThreadView {...props} thread={shown.thread} />
             ) : (
               <div class="lre-stack" data-talk-new>

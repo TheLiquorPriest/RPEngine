@@ -7,11 +7,11 @@
 // so a thread opened before a restart is shown at work again once its run shows live. Nothing polls.
 
 import { LIVE_JOBS, type LiveEvent, type ServiceMemory, type TraceRecord } from "../../../shared/api";
-import type { Saved as TalkEntryShown, Head as TalkShown, Work as TalkWork, Page, Field, Part, Question, Ask, StopTarget, Receipt } from "./wire";
+import type { Saved as TalkEntryShown, Head as TalkShown, Work as TalkWork, Page, Field, Part, Question, Ask, StopTarget, Receipt, Locator, Inspection } from "./wire";
 import { commands, type Outcome } from "./commands";
-import { postStop } from "./wire";
+import type { UiApp } from "../../app";
 import { PAGE_DEFAULTS } from "../../../shared/page-settings";
-import { approvalOf, canAnswer, complete, currentWork, samePage, sameThread, stopTarget, usable, waiting, type Waiting } from "./proof";
+import { approvalOf, canAnswer, complete, currentWork, recent, samePage, sameThread, stopTarget, usable, waiting, type Waiting } from "./proof";
 import { labels } from "./words";
 import { advanceWork, emptyWork } from "../../../shared/talk-work";
 import { type RpeClient, RpeError, replyOf } from "../../client";
@@ -22,9 +22,13 @@ import { applyPiece, LIVE_CHARS, atWork, CHANGE_ROWS, changeRows, movesEntries, 
 /** One list of threads: of the chat (`chat`) or of no chat (`none`). */
 export type ListName = "chat" | "none";
 
+export type Earlier = Omit<Locator, "selection"> & { eligible: boolean };
+export type History = { row: Earlier; position: number; custody: boolean; loading: boolean; result?: Inspection };
+
 export interface ListShown {
+  offset?: number;
   displaced?: boolean;
-  items: readonly TalkShown[];
+  items: readonly (TalkShown | Earlier)[];
   next: string | null;
   loading: boolean;
   problem: string | null;
@@ -37,6 +41,7 @@ const NO_LIST: ListShown = { items: [], next: null, loading: true, problem: null
 
 export interface ThreadShown {
   talk: TalkShown;
+  recent?: boolean;
   pageGeneration?: string;
   asOf?: string;
   displaced?: boolean;
@@ -67,6 +72,7 @@ export interface ThreadShown {
 }
 
 export interface AssistantShown {
+  history?: History;
   chat: string | null;
   lists: Readonly<Record<ListName, ListShown>>;
   /** The thread open, by its id; null where none is. */
@@ -83,6 +89,13 @@ export interface AssistantShown {
 export type DeskClient = Pick<RpeClient, "call"> & Partial<Pick<RpeClient, "follow">>;
 
 export interface Desk {
+  /** A URL is only a request to find a current catalog item. */
+  address(id: string | null): void;
+  choose(row: Earlier): void;
+  custody(row: Earlier, kept: boolean): void;
+  inspect(row: Earlier): void;
+  position(row: Earlier, at: number): void;
+  leave(): void;
   /** Opens a thread by its id (null: none, the lists alone). */
   open(id: string | null): void;
   /** Reads the thread's earlier entries. */
@@ -121,6 +134,7 @@ export function openDesk(
   onChange: (shown: AssistantShown) => void,
   cadence?: { timers: Timers; redrawMs(): number; rows?(): number },
   page: Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> = globalThis.document,
+  shell?: Pick<UiApp, "webSession" | "shell" | "route" | "client" | "timers">,
 ): Desk {
   const rows = () => Math.max(1, cadence?.rows?.() ?? PAGE_DEFAULTS.boardRows);
   const limit = () => Math.min(REPLAY_ROWS, rows());
@@ -142,8 +156,33 @@ export function openDesk(
     if (shown.thread === null || shown.thread.talk.id !== id) return;
     publish({ ...shown, thread: change(shown.thread) });
   };
+  // The seal lives only alongside the exact visible catalog row. It cannot be
+  // copied into a thread, URL, reply, draft or retry queue.
+  let seals = new WeakMap<Earlier, string>();
+  let inspection: AbortController | undefined;
+  let address: string | null = null;
+  const eligible = () => shell?.shell === "web" && shell.client.state.get().phase === "direct" &&
+    (shell.webSession?.get()?.ends ?? 0) > now() && !hidden && alive;
+  const leave = () => {
+    inspection?.abort();
+    inspection = undefined;
+    if (shown.history) publish({ ...shown, history: undefined });
+  };
+  const located = (row: Earlier) => {
+    const list = shown.lists[row.chat === null ? "none" : "chat"];
+    return alive && !hidden && !list.problem && !list.loading && list.items.includes(row);
+  };
+  const disabledList = (list: ListShown): ListShown => ({
+    ...list, items: list.items.map(row => "kind" in row ? { ...row, eligible: false } : row),
+  });
+  const invalidate = () => {
+    leave();
+    seals = new WeakMap();
+    publish({ ...shown, lists: { chat: disabledList(shown.lists.chat), none: disabledList(shown.lists.none) } });
+  };
   const denied = (error: unknown) => error instanceof RpeError && [401, 403, 404].includes(error.status);
   function revoke(channel: string) {
+    leave();
     const name = channel === LIVE_JOBS ? "none" : "chat";
     listing.get(name)?.abort();
     listing.delete(name);
@@ -242,9 +281,22 @@ export function openDesk(
           revoke(of === "none" ? LIVE_JOBS : of);
           return;
         }
-        const items = after === null ? page.items : [...shown.lists[list].items, ...page.items.filter((t) => !shown.lists[list].items.some((s) => s.id === t.id))];
-        publish({ ...shown, unavailable: null, lists: { ...shown.lists, [list]: { displaced: items.length > rows() || (after !== null && shown.lists[list].displaced), items: items.slice(-rows()), next: page.next, loading: false, problem: null } } });
+        const selected = shown.history?.row;
+        if (after === null && selected && selected.chat === (list === "chat" ? chat : null)) leave();
+        const incoming = page.items.map(item => {
+          if (!("kind" in item)) return item;
+          const { selection, ...opening } = item;
+          const row: Earlier = { ...opening, eligible: !!selection && eligible() };
+          if (selection && row.eligible) seals.set(row, selection);
+          return row;
+        });
+        const previous = shown.lists[list];
+        const items = after === null ? incoming : [...previous.items, ...incoming.filter(t => !previous.items.some(s => s.id === t.id))];
+        const offset = (after === null ? 0 : previous.offset ?? 0) + Math.max(0, items.length - rows());
+        if (incoming.some(t => "kind" in t && t.id === shown.open)) desk.open(null);
+        publish({ ...shown, unavailable: null, lists: { ...shown.lists, [list]: { offset, displaced: items.length > rows() || (after !== null && shown.lists[list].displaced), items: items.slice(-rows()), next: page.next, loading: false, problem: null } } });
         finished();
+        if (address && !shown.open && incoming.some(t => t.id === address && !("kind" in t))) desk.open(address);
       },
       (error: unknown) => {
         if (mine.signal.aborted) return;
@@ -343,7 +395,22 @@ export function openDesk(
           revoke(thread.talk.chat ?? LIVE_JOBS);
           return;
         }
-        if (!usable(read, size)) {
+        if (recent(thread, read, size)) {
+          cancelChanges();
+          cancelPart();
+          cancelBoard();
+          gap = null;
+          pending = [];
+          savedAfter = null;
+          const talk = { ...read.talk, run: null };
+          setThread(id, t => ({ ...t, talk, recent: true, limit: size, loading: false, stale: false, problem: null,
+            entries: read.entries, before: read.before, displaced: false, tail: NO_TAIL,
+            work: emptyWork(null), workProblem: null, board: undefined, part: undefined, drill: undefined }));
+          standing(talk);
+          if (readAgain) readThread();
+          return;
+        }
+        if (thread.recent || !usable(read, size)) {
           if (deferred) { deferred = undefined; during = null; }
           separate(thread, null);
           setThread(id, t => ({ ...t, loading: false, problem: read.unavailable ?? labels.gap }));
@@ -405,7 +472,10 @@ export function openDesk(
         const heldWork = deferred;
         deferred = undefined;
         heldWork?.();
-        if (!heldWork && during === null && thread.pageGeneration &&
+        if (address && !thread.talk.generation) {
+          readWork();
+          readHealth();
+        } else if (!heldWork && during === null && thread.pageGeneration &&
             (thread.talk.generation !== read.talk.generation || thread.talk.epoch !== read.talk.epoch || thread.pageGeneration !== read.pageGeneration)) readWork();
         if (shown.thread) {
           controls.restore(shown.thread, writes.signal);
@@ -460,7 +530,7 @@ export function openDesk(
   };
   let health: AbortController | undefined;
   const readHealth = () => {
-    if (health || !shown.open || hidden) return;
+    if (shown.thread?.recent || health || !shown.open || hidden) return;
     const id = shown.open;
     const mine = health = new AbortController();
     client.call("GET /api/v1/service", {}, { signal: mine.signal }).then(service => {
@@ -474,6 +544,7 @@ export function openDesk(
   let during: TraceRecord[] | null = null;
   let workAgain = false;
   const readWork = (): void => {
+    if (shown.thread?.recent || (address && !shown.thread?.talk.generation)) return;
     const id = shown.open;
     if (id === null || hidden || !alive) return;
     workDue = false;
@@ -585,6 +656,15 @@ export function openDesk(
   };
   const heard = (events: readonly LiveEvent[], missed: boolean, channel?: string): void => {
     if (!alive || hidden) return;
+    if (missed && shell) {
+      invalidate();
+      listsDue.add("chat");
+      listsDue.add("none");
+    }
+    if (missed || events.some(e => e.kind === "talk" || e.kind === "trace" && turnsRun(e.data))) leave();
+    if (address && missed && shown.thread && (!channel || channel === (shown.thread.talk.chat ?? LIVE_JOBS))) {
+      desk.open(null);
+    }
     folding = true;
     const scope = shown.thread?.talk;
     const matches = (source: string) => !scope?.agent || source === (scope.chat ?? LIVE_JOBS);
@@ -612,6 +692,11 @@ export function openDesk(
       }
       const open = matches(event.chat) ? shown.thread : null;
       const piece = open === null ? null : talkPiece(event, open.talk.id);
+      if (open?.recent || (address && open?.loading && !open.talk.generation)) {
+        if (piece?.say === "finish" || piece?.say === "error") entries = true;
+        if (event.kind === "trace" && turnsRun(event.data)) lists = true;
+        continue;
+      }
       if (open !== null && piece !== null) {
         if ((piece.agent && piece.agent !== open.talk.agent) || (piece.generation && piece.generation !== open.talk.generation) ||
             (piece.epoch && piece.epoch !== open.talk.epoch) || (piece.run && piece.run !== open.talk.run)) continue;
@@ -790,7 +875,7 @@ export function openDesk(
           const relevant = !talk?.agent || channel === (talk.chat ?? LIVE_JOBS);
           if (talk && relevant) {
             cancelReads();
-            readHealth();
+            if (!address) readHealth();
           }
           if (startingOn === null ? relevant : startingOn === channel) interruptWrites();
           const name = channel === LIVE_JOBS ? "none" : "chat";
@@ -818,11 +903,12 @@ export function openDesk(
     if (hidden === page.hidden) return;
     hidden = page.hidden;
     if (hidden) {
+      invalidate();
       pause();
       interruptWrites();
     } else {
       follow();
-      readHealth();
+      if (!address) readHealth();
       heard([], true);
     }
   };
@@ -857,12 +943,68 @@ export function openDesk(
     else return false;
     return true;
   };
-  page?.addEventListener("visibilitychange", visibility);
-  if (!hidden) {
-    follow();
-    readLists();
-  }
-  return {
+  let expiry: unknown;
+  const changedSession = () => {
+    if (!shell) return;
+    cancelLists();
+    invalidate();
+    shell.timers.clearTimeout(expiry);
+    const session = shell.webSession?.get();
+    if (!session || session.ends <= now()) return;
+    expiry = shell.timers.setTimeout(changedSession, Math.min(2147483647, session.ends - now()));
+    if (eligible()) readLists();
+  };
+  const clearOnLoss = () => {
+    cancelLists();
+    invalidate();
+    if (shown.open) desk.open(null);
+  };
+  const cleanup: (() => void)[] = [];
+  const desk: Desk = {
+    leave,
+    address(id) {
+      leave();
+      address = id;
+      const listed = [...shown.lists.chat.items, ...shown.lists.none.items].find(t => t.id === id);
+      desk.open(listed && !("kind" in listed) ? id : null);
+    },
+    choose(row) {
+      if (!located(row)) return;
+      address = null;
+      desk.open(null);
+      leave();
+      publish({ ...shown, history: { row, position: 0, custody: false, loading: false } });
+    },
+    custody(row, kept) {
+      const history = shown.history;
+      if (history?.row !== row || !located(row) || !eligible() || !seals.has(row)) return;
+      if (!kept && (history.loading || history.result)) return leave();
+      publish({ ...shown, history: { ...history, custody: kept } });
+    },
+    position(row, at) {
+      const h = shown.history;
+      if (h?.row === row && h.result?.kind === "unverified" && eligible() && h.result.exchanges[at])
+        publish({ ...shown, history: { ...h, position: at } });
+    },
+    inspect(row) {
+      const history = shown.history;
+      const selection = seals.get(row);
+      if (!history?.custody || history.row !== row || history.result || inspection ||
+          !selection || !eligible() || !located(row)) return;
+      const mine = inspection = new AbortController();
+      publish({ ...shown, history: { ...history, loading: true } });
+      const finish = (result: Inspection) => {
+        if (inspection !== mine || mine.signal.aborted) return;
+        inspection = undefined;
+        if (shown.history?.row !== row || !eligible() || !located(row)) return leave();
+        publish({ ...shown, history: { row, position: 0, custody: true, result, loading: false } });
+      };
+      client.call("POST /api/v1/talks/:talk/earlier", { talk: row.id }, {
+        body: { chat: row.chat, selection, custody: true }, singleAttempt: true, signal: mine.signal,
+      }).then(result => finish(result?.kind === "unverified" && Array.isArray(result.exchanges) && result.exchanges.length &&
+        result.exchanges.every(pair => pair && typeof pair.question === "string" && typeof pair.answer === "string")
+        ? result : { kind: "unavailable" }), () => finish({ kind: "unavailable" }));
+    },
     refresh() {
       if (!alive || hidden) return;
       readThread();
@@ -873,7 +1015,7 @@ export function openDesk(
     check(op) {
       if (alive && !hidden) controls.check(op, writes.signal);
     },
-    newest(list) { readList(list, null); },
+    newest(list) { leave(); readList(list, null); },
     dismiss() {
       cancelPart();
       if (shown.open) setThread(shown.open, t => ({ ...t, part: undefined }));
@@ -911,6 +1053,7 @@ export function openDesk(
       );
     },
     open(id) {
+      leave();
       // Both the new-thread form and the list have no id. Leaving that form
       // dismisses its outstanding callback without discarding the draft.
       if (!alive || (id === shown.open && startingOn === null)) return;
@@ -926,12 +1069,16 @@ export function openDesk(
         return;
       }
       const known = [...shown.lists.chat.items, ...shown.lists.none.items].find((t) => t.id === id);
+      if (known && "kind" in known) {
+        publish({ ...shown, open: null, thread: null, sending: false, sendProblem: null });
+        return;
+      }
       const talk: TalkShown = known ?? { id, chat: null, agent: "", opened: 0, last: 0, state: "open", run: null, first: "" };
       // Until a live parent call starts, a first fragment may be missing its prefix.
       publish({ ...shown, sending: false, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: { ...NO_TAIL, incomplete: true }, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: [], said: null } });
       readThread();
       readWork();
-      readHealth();
+      if (!address || talk.generation) readHealth();
     },
     earlier() {
       const thread = shown.thread;
@@ -950,6 +1097,15 @@ export function openDesk(
         (read: Page) => {
           if (!current()) return;
           if (read.unavailable === "forbidden") return revoke(thread.talk.chat ?? LIVE_JOBS);
+          if (thread.recent && recent(thread, read, query.limit) && sameThread(thread.talk, read.talk) &&
+              read.before !== before && shown.thread?.recent) {
+            setThread(id, t => {
+              const known = new Set(t.entries.map(e => e.id));
+              const entries = [...read.entries.filter(e => !known.has(e.id)), ...t.entries];
+              return { ...t, entries: entries.slice(0, rows()), displaced: t.displaced || entries.length > rows(), before: read.before };
+            });
+            return;
+          }
           if (!samePage(thread, read) || !usable(read, query.limit) || read.next === before ||
               !shown.thread || !samePage(shown.thread, read)) return expire(thread, labels.expired);
           cancelChanges();
@@ -967,11 +1123,12 @@ export function openDesk(
       );
     },
     more(list) {
+      leave();
       const next = shown.lists[list].next;
       if (next !== null) readList(list, next);
     },
     start(message, inChat, opened) {
-      if (!alive || hidden || shown.sending) return;
+      if (shown.history || !alive || hidden || shown.sending) return;
       startingOn = inChat && chat !== null ? chat : LIVE_JOBS;
       publish({ ...shown, sending: true, sendProblem: null });
       finish(client.call("POST /api/v1/talks", {}, { signal: writes.signal, singleAttempt: true, body: { chat: inChat ? chat : null, message } }),
@@ -992,14 +1149,14 @@ export function openDesk(
       const thread = shown.thread;
       if (!alive || hidden || shown.sending || thread === null || thread.problem || thread.stale || thread.loading) return;
       const id = thread.talk.id;
-      const working = atWork(thread.talk);
+      const working = !thread.recent && atWork(thread.talk);
       publish({ ...shown, sending: true, sendProblem: null });
       finish(client.call("POST /api/v1/talks/:talk/messages", { talk: id }, { signal: writes.signal, singleAttempt: true, body: { message } }),
         (reply) => {
           publish({ ...shown, sending: false });
           sent();
           setThread(id, (t) => ({ ...t, said: working ? "Sent while it works: it joins the work going on, as the setting talk.whileBusy says." : null }));
-          if (shown.thread?.talk === thread.talk && sameThread(thread.talk, reply.talk)) standing(reply.talk);
+          if (!thread.recent && shown.thread?.talk === thread.talk && sameThread(thread.talk, reply.talk)) standing(reply.talk);
           readThread();
         },
         (error: unknown) => {
@@ -1015,18 +1172,29 @@ export function openDesk(
       const { signal } = writes;
       controls.issue(t, "stop", "stopTalk", t.talk.id, target, signal, async ({ op }) => {
         const { run, generation, rev, epoch } = target;
-        const r = await postStop(client, t.talk.id, { run, generation, rev, epoch, op }, signal);
+        const r = await client.call("POST /api/v1/talks/:talk/stop", { talk: t.talk.id },
+          { query: { run, generation, rev, epoch, op }, signal, singleAttempt: true });
         const head: TalkShown = r.talk;
         if (r.op !== op || !sameThread(t.talk, head) || head.generation !== target.generation ||
             head.epoch !== target.epoch || head.rev !== target.rev) return;
-        if (r.state === "effective" && r.stopped) return "effective";
-        if (r.state === "refused" && !r.stopped) return "refused";
+        if (r.receipt?.state === r.state && (r.state === "effective") === r.stopped) return r.receipt;
       });
     },
     close() {
       const thread = shown.thread;
       if (!alive || hidden || thread === null || thread.problem || thread.stale || thread.loading || thread.busy.includes("close")) return;
       const id = thread.talk.id;
+      if (!thread.recent) {
+        const { generation, epoch, rev } = thread.talk;
+        if (!generation || !epoch || !rev || !thread.pageGeneration) return;
+        const { signal } = writes;
+        controls.issue(thread, "close", "closeTalk", id, { generation, epoch, rev }, signal, async ({ op }) => {
+          const result = await client.call("POST /api/v1/talks/:talk/close", { talk: id },
+            { signal, singleAttempt: true, query: { generation, epoch, rev, op } });
+          if (sameThread(thread.talk, result.talk)) return result.receipt;
+        });
+        return;
+      }
       const done = begin(id, "close");
       finish(client.call("POST /api/v1/talks/:talk/close", { talk: id }, { signal: writes.signal, singleAttempt: true }),
         (reply) => {
@@ -1144,9 +1312,30 @@ export function openDesk(
     heard,
     dispose() {
       alive = false;
+      inspection?.abort();
+      seals = new WeakMap();
+      for (const off of cleanup) off();
       writes.abort();
       page?.removeEventListener("visibilitychange", visibility);
       pause();
     },
   };
+  page?.addEventListener("visibilitychange", visibility);
+  if (shell) {
+    cleanup.push(shell.route.subscribe(leave), shell.client.state.subscribe(s => {
+      if (s.phase !== "direct" && s.phase !== "relay") clearOnLoss();
+      else if (!hidden) readLists();
+    }));
+    if (shell.webSession) {
+      cleanup.push(shell.webSession.subscribe(changedSession), () => shell.timers.clearTimeout(expiry));
+      const session = shell.webSession.get();
+      if (session && session.ends > now())
+        expiry = shell.timers.setTimeout(changedSession, Math.min(2147483647, session.ends - now()));
+    }
+  }
+  if (!hidden) {
+    follow();
+    readLists();
+  }
+  return desk;
 }

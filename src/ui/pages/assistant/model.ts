@@ -132,7 +132,7 @@ export function atWork(talk: TalkShown): boolean {
 }
 
 /** The threads of a list with one thread as it now stands put in its place (a new one first). */
-export function withTalk(items: readonly TalkShown[], talk: TalkShown): TalkShown[] {
+export function withTalk<T extends { id: string }>(items: readonly T[], talk: TalkShown): (T | TalkShown)[] {
   return items.some((t) => t.id === talk.id) ? items.map((t) => (t.id === talk.id ? talk : t)) : [talk, ...items];
 }
 

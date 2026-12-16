@@ -53,11 +53,11 @@ function toLatest(scroller: HTMLElement): void {
  * split of the list and the thread to the bottom of the view with the page at its top (`--rpe-split`), so each scrolls on its own.
  */
 function measure(holder: HTMLElement, scroller: HTMLElement): void {
-  const boxOf = (el: HTMLElement): { top: number; bottom: number } => (el === document.scrollingElement || el === document.documentElement ? { top: 0, bottom: innerHeight } : el.getBoundingClientRect());
+  const boxOf = (el: HTMLElement): { top: number; bottom: number } => (el === document.scrollingElement || el === document.documentElement ? { top: 0, bottom: window.innerHeight } : el.getBoundingClientRect());
   const page = scrollerOf(holder);
   const pageBox = boxOf(page);
   const view = globalThis.visualViewport;
-  let bottom = Math.min(pageBox.bottom, view ? view.offsetTop + view.height : innerHeight);
+  let bottom = Math.min(pageBox.bottom, view ? view.offsetTop + view.height : window.innerHeight);
   let covered = pageBox.top;
   for (const bar of document.querySelectorAll(".rpe-web-bottom")) {
     const r = bar.getBoundingClientRect();
@@ -134,7 +134,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       if (!following.current && next.thread?.entries !== entries.current) capture();
       entries.current = next.thread?.entries;
       setShown(next);
-    }, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs, rows: () => settings.values.get().boardRows });
+    }, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs, rows: () => settings.values.get().boardRows }, document, app);
     desk.current = made;
     setInChat(chat !== null);
     return () => {
@@ -145,8 +145,24 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   useLayoutEffect(() => {
     anchor.current = null;
     landed.current = null;
-    desk.current?.open(open);
+    desk.current?.address(open);
   }, [open, chat, starting]);
+  const priorOpening = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const panel = holder.current?.querySelector<HTMLElement>("[data-local-history]");
+    if (shown.history && panel) {
+      if (priorOpening.current !== shown.history.row.id || shown.history.result) {
+        panel.focus();
+        panel.scrollIntoView({ block: "nearest" });
+      }
+      priorOpening.current = shown.history.row.id;
+    } else if (priorOpening.current) {
+      const rows = holder.current?.querySelectorAll<HTMLElement>("[data-opening]") ?? [];
+      const row = Array.from(rows).find(el => el.getAttribute("data-opening") === priorOpening.current);
+      priorOpening.current = null;
+      row?.querySelector("button")?.focus();
+    }
+  }, [shown.history?.row, shown.history?.result]);
   // The drawer and the web layout can have different room at the same viewport width.
   useLayoutEffect(() => {
     const pane = holder.current?.querySelector<HTMLElement>(".rpe-open-session");
@@ -165,10 +181,13 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   }, [shown.lists]);
   // What waits to be written to storage is written when the page goes or the browser leaves it.
   useEffect(() => {
-    const flush = (): void => DRAFTS.flush();
-    addEventListener("pagehide", flush);
+    const flush = (): void => {
+      desk.current?.leave();
+      DRAFTS.flush();
+    };
+    window.addEventListener("pagehide", flush);
     return () => {
-      removeEventListener("pagehide", flush);
+      window.removeEventListener("pagehide", flush);
       flush();
     };
   }, []);
@@ -224,17 +243,17 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   useEffect(() => {
     const onResize = (): void => {
       const s = track();
-      if (s !== null && following.current) toLatest(s);
+      if (s !== null && following.current && !holder.current?.querySelector("[data-local-history]")) toLatest(s);
     };
     track();
-    addEventListener("resize", onResize);
+    window.addEventListener("resize", onResize);
     globalThis.visualViewport?.addEventListener("resize", onResize);
     globalThis.visualViewport?.addEventListener("scroll", onResize);
     return () => {
       unfollow.current?.();
       unfollow.current = null;
       scroller.current = null;
-      removeEventListener("resize", onResize);
+      window.removeEventListener("resize", onResize);
       globalThis.visualViewport?.removeEventListener("resize", onResize);
       globalThis.visualViewport?.removeEventListener("scroll", onResize);
     };
@@ -287,7 +306,11 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   }, [drafting]);
   useEffect(() => setDrafting(false), [open, starting]);
 
-  const go = (to: string | null): void => app.go({ page: "assistant", chat, at: to === null ? [] : [to] });
+  const go = (to: string | null): void => {
+    desk.current?.leave();
+    if (to === at) desk.current?.address(open);
+    app.go({ page: "assistant", chat, at: to === null ? [] : [to] });
+  };
   const write = (text: string): void => {
     setDraft(text);
     // A thread's draft is kept with the list it is in, once the thread is read, so it goes when the thread is no longer listed.
@@ -343,6 +366,14 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
         onDraft={write}
         onInChat={setInChat}
         onOpen={go}
+        onChoose={row => desk.current?.choose(row)}
+        onCustody={(row, kept) => desk.current?.custody(row, kept)}
+        onInspect={row => desk.current?.inspect(row)}
+        onPosition={(row, at) => desk.current?.position(row, at)}
+        onLeave={() => {
+          desk.current?.leave();
+          if (at) go(null);
+        }}
         onLive={(session, run, generation) => {
           if (open === session) app.go({ page: "live", chat: null, at: ["talk", session, run, generation] });
         }}
