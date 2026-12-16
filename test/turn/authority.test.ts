@@ -30,7 +30,8 @@ import { createClient } from "../../src/ui/client";
 import { browserDeps, type Road } from "../../src/ui/roads";
 import { createStore } from "../../src/ui/store";
 import { createUiSettings } from "../../src/ui/ui-settings";
-import { readRecord } from "../../src/ui/job-watch";
+import { readRecord, watchJob, type JobWatched } from "../../src/ui/job-watch";
+import { jobStands } from "../../src/ui/pages/jobs/follow";
 import { readJobs, type JobsShown } from "../../src/ui/pages/jobs/inventory";
 import { replyProblems } from "../app/call";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
@@ -3226,6 +3227,10 @@ test("unpaired job record keeps each legacy aggregate trace mode separate", asyn
   const records = spyOn(turns.trace, "records");
   try {
     expect(await readJob({ app, auth }, id)).toEqual({ job, observation: null, lastCallError: null });
+    const { client } = await registeredJobsClient(app);
+    try {
+      expect(await readRecord(client, id, signal, scope)).toEqual({ job, observation: undefined, error: null });
+    } finally { client.close(); }
     expect(await readJob({ app, auth }, id, { trace: "none" })).toMatchObject({ job, trace: [] });
     expect(kept).not.toHaveBeenCalled();
     expect(records).not.toHaveBeenCalled();
@@ -3408,6 +3413,39 @@ test("installed job record recovers a failed job without inferring its last erro
     expect(await read()).toEqual(unknown);
     await store.set(done.scope, key, spent);
 
+    // Follow the retained execution through a new reader after SQLite
+    // reopen. Losing its proof removes the error without losing spend.
+    watches.tracePage = trace;
+    const { client, records } = await registeredJobsClient(second.app);
+    const loaded = Promise.withResolvers<JobWatched>();
+    const seen: JobWatched[] = [];
+    const follow = watchJob(client, { id: done.id, chat: "ship" }, view => {
+      seen.push(view);
+      if (view.problem) loaded.reject(Error(view.problem));
+      if (view.job && view.current()) loaded.resolve(view);
+    });
+    try {
+      const selected = await loaded.promise;
+      expect(selected).toMatchObject({ job: done, spent: done.usage, error: "invalid", observation: undefined });
+      expect(jobStands(selected)).toContain("invalid");
+      await store.delete(done.scope, key);
+      await follow.refresh();
+      expect(records.at(-1)).toEqual({ session: current.scope.session, generation: account.generation, chat: "ship" });
+      expect(seen.at(-1)).toMatchObject({ job: done, spent: done.usage, error: null });
+      expect(jobStands(seen.at(-1) ?? null)).not.toContain("invalid");
+      await store.set(done.scope, key, spent);
+      await follow.refresh();
+      expect(seen.at(-1)?.error).toBe("invalid");
+      second.state.barred = true;
+      await follow.refresh();
+      expect(seen.at(-1)).toMatchObject({ job: null, spent: null, error: null });
+      expect(selected.lifetime.aborted).toBeTrue();
+    } finally {
+      second.state.barred = false;
+      follow();
+      client.close();
+    }
+
     const stop = new AbortController();
     watches.tracePage = async (target, request) => {
       const page = await trace(target, request);
@@ -3525,13 +3563,10 @@ async function reopened(b: Bed, item: Original) {
   return owner;
 }
 
-test("the registered Jobs reader recovers a lost enrolled cancellation by its original receipt", async () => {
-  const x = await enrolledJob("queued");
-  const { first, current } = x;
-  const { app } = first;
+async function registeredJobsClient(app: App, cancel?: (op: string, query: Record<string, unknown>) => void) {
   const routes = app.routes.fix();
   const token = await app.auth.mintSession("web shell");
-  const writes: string[] = [];
+  const records: Record<string, unknown>[] = [];
   const reads: string[] = [];
   const road: Road = {
     kind: "direct", async follow() {}, async unfollow() {}, close() {},
@@ -3550,13 +3585,9 @@ test("the registered Jobs reader recovers a lost enrolled cancellation by its or
       if (!query.ok) throw Error(query.why);
       const params: Record<string, string> = receipt ? { op: field } : id ? { job: id } : {};
       if (method === "POST") {
-        const { op } = query.value;
-        if (field !== "cancel" || !current.target || typeof op !== "string") throw Error("unexpected");
-        writes.push(op);
-        // Bind the operation at the enrolled writer using its own target.
-        const original = x.issue(op, current, { kind: "cancelJob", target: current.target });
-        expect(query.value).toEqual(pressOf(original));
-      }
+        if (!cancel || field !== "cancel" || typeof query.value.op !== "string") throw Error("unexpected");
+        cancel(query.value.op, query.value);
+      } else if (field === "record") records.push(query.value);
       if (receipt) reads.push(field);
       try {
         const reply = await route.handle({ auth, user: auth.user, signal, params, query: query.value, body: undefined });
@@ -3577,6 +3608,21 @@ test("the registered Jobs reader recovers a lost enrolled cancellation by its or
       return { state: { phase: "direct", address: "fixture" }, credential: { token: () => token.token,
         async renew() { return false; } }, road };
     },
+  });
+  return { client, records, reads };
+}
+
+test("the registered Jobs reader recovers a lost enrolled cancellation by its original receipt", async () => {
+  const x = await enrolledJob("queued");
+  const { first, current } = x;
+  const { app } = first;
+  const writes: string[] = [];
+  const { client, reads } = await registeredJobsClient(app, (op, query) => {
+    if (!current.target) throw Error("missing target");
+    writes.push(op);
+    // Bind the operation at the enrolled writer using its own target.
+    const original = x.issue(op, current, { kind: "cancelJob", target: current.target });
+    expect(query).toEqual(pressOf(original));
   });
   const loaded = Promise.withResolvers<JobsShown>();
   const lost = Promise.withResolvers<JobsShown>();

@@ -1,6 +1,6 @@
 // Jobs §5.7. The job projection owns spend. Trace events invalidate it at
 // call boundaries, without fetching traffic or guessing a current generation.
-import { type JobRow, type JobState, type JobView, LIVE_JOBS, type LiveEvent, type Usage } from "../shared/api";
+import { type CallFailureKind, type JobRow, type JobState, type JobView, LIVE_JOBS, type LiveEvent, type Usage } from "../shared/api";
 import type { JobTarget } from "rp-harness/contract";
 import { isRecord } from "../shared/json";
 import { PAGE_DEFAULTS } from "../shared/page-settings";
@@ -47,11 +47,10 @@ export function matches(job: Pick<JobRow, "scope">, scope: JobRow["scope"]) {
     && job.scope.session === scope.session && job.scope.turn === scope.turn;
 }
 
-function bounded(text: string) {
-  if (text.length * 3 <= PAGE_DEFAULTS.filePieceBytes) return text;
-  const buffer = new Uint8Array(PAGE_DEFAULTS.filePieceBytes);
-  return text.slice(0, new TextEncoder().encodeInto(text, buffer).read);
-}
+// The record wire is nullable text. Only the writer's terminal failure
+// codes are public. Provider text and unpositioned events are not evidence.
+const failures: readonly CallFailureKind[] = ["connection", "timeout", "overloaded", "server", "other", "credit",
+  "key", "invalid", "too-long", "unmade", "refused", "restarted"];
 
 /** The record carries the public job target when the producer pinned it.
  * Inventory rows, reports and timestamps never supply execution identity. */
@@ -92,8 +91,8 @@ export async function readRecord(client: Pick<RpeClient, "call">, id: string, si
   if (!job?.scope || !job.usage || job.id !== id || scope && !matches(job, scope) || generation && target?.generation !== generation)
     throw new RpeError(409, "stale");
   const observation = observationOf(job, "observation" in reply ? reply.observation : undefined);
-  const error = "lastCallError" in reply && typeof reply.lastCallError === "string" && job.state === "failed"
-    && target?.run === id ? bounded(reply.lastCallError) : null;
+  const error = "lastCallError" in reply && job.state === "failed" && job.ended !== undefined && target?.run === id
+    ? failures.find(code => code === reply.lastCallError) ?? null : null;
   return { job, observation, error };
 }
 
@@ -123,7 +122,6 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
   let link = new AbortController();
   let connection = 0;
   let scope = job?.scope;
-  let last: { seq: number; generation: string; scope: JobRow["scope"]; at: number; error: string | null } | undefined;
   let problem: string | null = null;
   let alive = true;
   let denied = false;
@@ -135,14 +133,10 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
 
   function tell() {
     if (!alive) return;
-    const target = jobTarget(job);
-    const liveError = job?.state === "failed" && last && matches(job, last.scope)
-      && target?.run === job.id && target.generation === last.generation
-      && job.started <= last.at && job.ended !== undefined && last.at <= job.ended ? last.error : null;
     const selected = job;
     const at = version;
     const current = () => alive && !denied && !revoked && !reading && !again && !problem && job === selected && version === at;
-    onChange({ job, spent: job?.usage ?? null, error: error ?? liveError, problem,
+    onChange({ job, spent: job?.usage ?? null, error: current() ? error : null, problem,
       current, lifetime: lifetime.signal, request: link.signal, connection, observation: current() ? observation : undefined });
   }
   function reset(words: string | null) {
@@ -156,7 +150,6 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
     reading = undefined;
     again = false;
     job = null;
-    last = undefined;
     problem = words;
     tell();
   }
@@ -189,7 +182,6 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
         reader ??= press;
         observation = got.observation;
         error = got.error;
-        if (last && (target?.generation !== last.generation || !matches(next, last.scope))) last = undefined;
         scope = next.scope;
         job = next;
         problem = null;
@@ -215,33 +207,17 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
   function events(batch: readonly LiveEvent[], missed: unknown) {
     if (!alive || denied) return;
     if (!jobHeard(batch, missed, ref.id)) return;
+    // Any in-flight read predates this invalidation. Even a matching
+    // generation, run and clock can span more than one execution.
+    version++;
     observation = undefined;
-    if (missed !== null) {
-      version++;
-      last = undefined;
+    error = null;
+    if (batch.some(event => event.kind === "trace" && event.data.run === ref.id
+      && (event.data.event.kind === "run_started" || event.data.event.kind === "resumed" && "run" in event.data.event))) {
+      job = null;
     }
-    for (const event of batch) {
-      if (event.kind === "job" && event.data.job.id === ref.id) version++;
-      if (event.kind !== "trace" || event.data.run !== ref.id) continue;
-      const { event: record, scope: atScope, at, generation, seq } = event.data;
-      if (ref.chat !== undefined && (atScope.chat ?? null) !== ref.chat || scope && !matches({ scope: atScope }, scope)) continue;
-      const target = jobTarget(job);
-      if (target && generation && generation !== target.generation) continue;
-      if (record.kind === "run_started" || record.kind === "resumed" && "run" in record) {
-        version++;
-        last = undefined;
-      }
-      if (record.kind !== "call_ended") continue;
-      if (!generation) {
-        last = undefined;
-        continue;
-      }
-      if (!last || last.generation !== generation || last.seq < seq) {
-        last = { generation, scope: atScope, at, seq, error: record.error ? bounded(record.error) : null };
-      }
-    }
-    tell();
     void read();
+    tell();
   }
   const listener = {
     events,

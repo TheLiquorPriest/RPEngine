@@ -1498,21 +1498,25 @@ test("the mounted job read omits trace and the job report cannot stand in for a 
     expect(record.job).toMatchObject({ state: "failed", report: "partial" });
     expect(record.job).not.toHaveProperty("error");
     expect(record.job).toHaveProperty("target", job.target);
-    const done = Promise.withResolvers<JobWatched>();
-    const failed = Promise.withResolvers<JobWatched>();
+    let next = Promise.withResolvers<JobWatched>();
+    const errors: string[] = [];
     stop = watchJob(p.client, { id: job.id, chat: null }, watch => {
-      if (watch.problem) done.reject(Error(watch.problem));
-      if (watch.job) done.resolve(watch);
-      if (watch.error) failed.resolve(watch);
+      if (watch.problem) next.reject(Error(watch.problem));
+      if (watch.error) errors.push(watch.error);
+      if (watch.job && watch.current()) next.resolve(watch);
     });
-    expect(await done.promise).toMatchObject({ spent: job.usage, error: null, job: { state: "failed" } });
+    expect(await next.promise).toMatchObject({ spent: job.usage, error: null, job: { state: "failed" } });
+    next = Promise.withResolvers<JobWatched>();
+    const initial = p.calls.length;
     await m.produce(job.id, true, async (_, send) => {
       send(1, { kind: "run_started", run: "job", lead: "assistant" }, { at: job.started });
       send(2, { kind: "call_started", call: 1, model: "one", connection: "one", messages: 1, tools: 0 },
         { at: job.started + 1 });
       send(3, { kind: "call_ended", call: 1, model: "one", usage: job.usage, text: "", stop: "error",
         ms: 1, toolCalls: [], error: "lost link" }, { at: job.started + 2 });
-      expect((await failed.promise).error).toBe("lost link");
+      expect(await next.promise).toMatchObject({ spent: job.usage, error: null, job: { state: "failed" } });
+      expect(p.calls.length).toBeGreaterThan(initial);
+      expect(errors).toEqual([]);
     });
     expect(p.calls.every(url => url.pathname.endsWith("/record"))).toBeTrue();
   } finally { stop?.(); p.client.close(); await m.close(); }

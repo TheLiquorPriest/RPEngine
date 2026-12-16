@@ -760,27 +760,47 @@ describe("board recovery boundaries", () => {
     stop();
   });
 
-  test("only the observed failure in the selected job lifetime survives the record refresh", async () => {
+  test("only the selected terminal record can report failure across nearby calls and a same-generation retry", async () => {
     const client = heldClient();
     const seen: (string | null)[] = [];
     const stop = watchJob(client, { id: RUN_FIRST, chat: CHAT }, w => seen.push(w.error));
-    const job = { id: RUN_FIRST, scope: key.scope, target: { job: RUN_FIRST, rev: "end", run: RUN_FIRST, generation: key.generation }, state: "failed", started: T0, ended: T0 + 5, usage: TOTAL };
+    const target = { job: RUN_FIRST, rev: "end", run: RUN_FIRST, generation: key.generation };
+    const job = { id: RUN_FIRST, scope: key.scope, target, state: "failed", started: T0, ended: T0 + 5, usage: TOTAL };
     const call = (seq: number, error: string) => trace(seq, { kind: "call_ended", call: 1, model: "one",
       usage: TOTAL, text: "", stop: "error", ms: 1, toolCalls: [], error });
-    const prefix = "a".repeat(PAGE_DEFAULTS.filePieceBytes - 1);
-    client.listener().events([call(3, prefix + "🌊")], null);
-    client.asked[0]!.answer({ job });
+    client.asked[0].answer({ job, lastCallError: "invalid" });
     await flush();
-    expect(seen.at(-1)).toBe(prefix);
+    expect(seen.at(-1)).toBe("invalid");
     const wrong = call(4, "other");
     wrong.data.scope = { ...key.scope, session: "other" };
-    client.listener().events([wrong, call(2, "older")], null);
-    client.asked[1]!.answer({ job });
-    await flush();
-    expect(seen.at(-1)).toBe(prefix);
-    client.listener().refused("forbidden");
+    const older = call(2, "key");
+    older.data.attempt = 1;
+    client.listener().events([wrong, older, call(3, "unverified")], null);
     expect(seen.at(-1)).toBeNull();
-    expect(client.asked.at(-1)?.signal?.aborted).toBeTrue();
+    client.asked[1].answer({ job, lastCallError: null });
+    await flush();
+    expect(seen.at(-1)).toBeNull();
+
+    client.listener().events([older], null);
+    client.listener().events([trace(5, { kind: "run_started", run: "job", lead: "helper" })], null);
+    client.asked[2].answer({ job, lastCallError: "credit" });
+    await flush();
+    expect(seen).not.toContain("credit");
+    const retry = { ...job, target: { ...target, rev: "retry" } };
+    client.asked[3].answer({ job: retry, lastCallError: null });
+    await flush();
+    expect(seen.at(-1)).toBeNull();
+    client.listener().events([older], null);
+    client.asked[4].answer({ job: retry });
+    await flush();
+    expect(seen.filter(Boolean)).toEqual(["invalid"]);
+    client.listener().events([call(5, "timeout")], null);
+    client.listener().refused("forbidden");
+    expect(client.asked[5].signal?.aborted).toBeTrue();
+    client.asked[5].answer({ job: retry, lastCallError: "timeout" });
+    await flush();
+    expect(seen.at(-1)).toBeNull();
+    expect(client.asked.every(a => a.key.endsWith("/record"))).toBeTrue();
     stop();
   });
 
@@ -800,9 +820,9 @@ describe("board recovery boundaries", () => {
     await flush();
     expect(seen.at(-1)).toBeNull();
     client.listener().events([fail], null);
-    client.asked[2].answer({ job: { ...job, target } });
+    client.asked[2].answer({ job: { ...job, target }, lastCallError: "key" });
     await flush();
-    expect(seen.at(-1)).toBe("interrupted");
+    expect(seen.at(-1)).toBe("key");
     client.listener().events([], { from: 5, to: 7 });
     expect(seen.at(-1)).toBeNull();
     client.asked[3].answer({ job: { ...job, target: { ...target, generation: "another" } } });
@@ -976,6 +996,38 @@ test("complete fields are cached by immutable revision within a bounded selectio
   }
   expect(client.asked).toHaveLength(4);
   stop();
+});
+
+test("the open job shows the terminal code and removes it when the next record has no proof", async () => {
+  const dom = openPage();
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const client = heldClient();
+  const app: UiApp = { client, timers: manualTimers(), shell: "web", route: createStore({ page: "jobs" }),
+    go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+  const job = { id: key.run, scope: key.scope, started: T0, ended: T0 + 5, state: "failed", agent: "helper",
+    target: { job: key.run, run: key.run, rev: "job-rev", generation: key.generation },
+    brief: "waves", startedBy: "user", usage: TOTAL, report: "timeout" };
+  const show = async (stamp: number, lastCallError: string | null) => {
+    await act(() => render(h(AppContext.Provider, { value: app }, h(JobOpen, {
+      chat: CHAT, id: job.id, stamp, onAgent() {}, onTurn() {}, onChanged() {},
+    })), root));
+    const record = client.asked.findLast(a => a.key.endsWith("/record"));
+    if (!record) throw Error("missing record");
+    await act(async () => { record.answer({ job, observation: null, lastCallError }); await flush(); });
+  };
+  try {
+    await show(0, "invalid");
+    expect(root.querySelector("[data-problem]")?.textContent).toBe("invalid");
+    await show(1, null);
+    expect(root.querySelector("[data-job-open]")).toBeTruthy();
+    expect(root.querySelector("[data-problem]")).toBeNull();
+    expect(client.asked.filter(a => a.key.endsWith("/record"))).toHaveLength(2);
+    expect(client.asked.some(a => a.key === "GET /api/v1/jobs/:job")).toBeFalse();
+  } finally {
+    await act(() => render(null, root));
+    dom.close();
+  }
 });
 
 test("the open job pins work and a word to the observed execution, leaving a newer draft alone", async () => {
@@ -1211,8 +1263,13 @@ test("only a matching active job record may supply controls and only the failed 
   issuer.abort();
   expect(observedJob(selected.job, controls)).toBeUndefined();
   const prefix = "a".repeat(PAGE_DEFAULTS.filePieceBytes - 1);
-  const failed = await take({ job: { ...job, state: "failed", ended: T0 + 1 }, observation, lastCallError: prefix + "🌊" });
-  expect(failed.error).toBe(prefix);
+  const terminal = { ...job, state: "failed", ended: T0 + 1, report: "key" };
+  for (const lastCallError of [prefix + "🌊", "arbitrary text", null, ""]) {
+    expect((await take({ job: terminal, observation, lastCallError })).error).toBeNull();
+  }
+  expect((await take({ job: { ...job, state: "failed" }, lastCallError: "key" })).error).toBeNull();
+  const failed = await take({ job: terminal, observation, lastCallError: "key" });
+  expect(failed.error).toBe("key");
   expect(failed.observation).toBeUndefined();
   expect(client.asked.every(a => a.key.endsWith("/record"))).toBeTrue();
 });
