@@ -2,6 +2,7 @@
 // original, and only Harness can decide whether that command took effect.
 import type { Database } from "bun:sqlite";
 import type { App } from "../../app";
+import { observePageIssues } from "../../app/auth";
 import { removing, unplaced } from "../../app/retained";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
@@ -57,15 +58,12 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     && !app.builds.barred && user === auth.user && authenticated(app, auth) && app.auth.owner === user
     && other === input.original && live === input.live && thread === input.thread && !removing(app.db, user) && !unplaced(app.db, user);
 
-  // A token can outlive its issuing process. A new page session must
-  // postdate this mount, including when two clocks read the same tick.
-  const mounted = app.now();
-  const last = app.db.query<{ id: number }, []>("SELECT coalesce(max(rowid),0) AS id FROM page_token").get()!.id;
-  const issued = app.db.query("SELECT 1 FROM page_token WHERE hash=? AND user=? AND kind='page' AND rowid>? AND made BETWEEN ? AND ?");
   const physical = input.owner;
   const attest = physical.continuity;
-  function fresh({ credential, user }: SteerCall["auth"]) {
-    return credential?.kind === "page" && !!issued.get(credential.hash, user, last, mounted, app.now());
+  const issuer = app.auth, connection = app.db;
+  const issued = attest && observePageIssues(issuer, connection);
+  function fresh({ credential }: SteerCall["auth"]) {
+    return app.auth === issuer && app.db === connection && !!credential && issued?.(credential, app.now()) === true;
   }
   function continuity(place: Location) {
     requireEvidence(attest && input.owner === physical && attest === physical.continuity, "stale");

@@ -8,6 +8,7 @@ import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/ri
 import type { RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import { replyProblems } from "../app/call";
+import { insertPageToken } from "../../src/app/auth";
 import { storeStamp } from "../../src/app/retained-backup";
 import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -874,7 +875,7 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     const { setup, first, auth, config, local } = await initialOwner(bed);
     const model = scriptedModel([{ pieces: [{ text: "B" }] }], { contextWindow: 128_000, maxTokens: 4000 });
     let approved = true;
-    const open = async () => {
+    const open = async (cleanup?: (app: typeof setup) => Promise<void>) => {
       let turns: Turns | undefined;
       let physical: RetentionOwner | undefined;
       const retention = createdRetention((app, owner, thread) => {
@@ -883,9 +884,10 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
       });
       const composition = compose({ ...local, retention,
         harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
-      const app = await bed.open({ areas: composition.areas, config });
+      const app = await bed.open({ areas: composition.areas, config: { ...config, auth: { pageTokenMinutes: 1 } } });
       turns = composition.turns()!;
-      const token = await app.auth.mintSession("web shell");
+      await cleanup?.(app);
+      const token = root === "chat" ? await app.auth.mintSession("web shell") : await app.auth.mintPageToken(OWNER, "extension");
       const auth = app.auth.answer("page", token.token, "tcp")!;
       const owner = physical!;
       const disk = owner.durable!;
@@ -910,10 +912,25 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     };
     const shared = await createRetainedThread(setup, first, auth, chat);
     const alone = await createRetainedThread(setup, first, auth, null);
+    const row = (app: typeof setup, hash: string) => app.db.query<{ id: number; made: number }, [string]>(
+      "SELECT rowid AS id,made FROM page_token WHERE hash=?").get(hash);
+    const top = await setup.auth.mintSession("web shell");
+    const topHash = setup.auth.answer("page", top.token, "tcp")!.credential!.hash;
+    const old = row(setup, topHash)!;
     await setup.close();
 
-    const before = await open();
+    // Remove two rows after mount so the first signed command uses a
+    // lower row number. On the next mount remove just the last one.
+    const before = await open(async mounted => {
+      if (root === "chat") bed.clock.now = top.expires;
+      else {
+        await mounted.auth.endSession(topHash);
+        await mounted.auth.endSession(auth.credential!.hash);
+      }
+    });
     const { app, lane, turns } = before;
+    expect(row(app, before.auth.credential!.hash)!.id).toBeLessThan(old.id);
+    expect(row(app, topHash)).toBeNull();
     const call = pageRoutes(before);
     const post = lane.post.bind(lane);
     const queued: Promise<void>[] = [];
@@ -981,14 +998,33 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     await expect(call("GET", "/:talk/close/:op", id, {}, undefined, close.op)).rejects.toThrow();
     expect(await lane.closeIntent!({ user: OWNER, auth: current, signal }, close.op)).toEqual(signed);
     await expect(pageRoutes({ app, auth: current })("GET", "/:talk/close/:op", shared.session, {}, undefined, close.op)).rejects.toThrow();
+    const last = await app.auth.mintPageToken(OWNER, "extension");
+    const retired = app.auth.answer("page", last.token, "tcp")!;
+    const high = row(app, retired.credential!.hash)!;
     await app.close();
-    const after = await open();
+    const after = await open(async mounted => {
+      if (root === "chat") await mounted.auth.endSession(retired.credential!.hash);
+      else bed.clock.now = last.expires;
+    });
+    const issued = row(after.app, after.auth.credential!.hash)!;
+    expect(issued.id).toBe(high.id);
+    if (root === "chat") expect(issued.made).toBe(high.made);
+    expect(row(after.app, retired.credential!.hash)).toBeNull();
+    expect(after.app.auth.answer("page", last.token, "tcp")).toBeNull();
+    expect(after.app.auth.answer("page", next.token, "tcp")).toEqual(current);
     const cold = await after.cut();
     expect(cold.writer).not.toBe(prior.writer);
     expect(cold.account!.revision).not.toBe(prior.account!.revision);
     expect(after.lane.current()).toEqual(prior.account!.scope);
     const intent = (auth: typeof current) => after.lane.closeIntent!({ user: OWNER, auth, signal }, close.op);
     await expect(intent(current)).rejects.toThrow("stale");
+    await expect(intent(retired)).rejects.toThrow("forbidden");
+    // A valid login committed outside this mount's Auth cannot supply
+    // the issuance proof, even with a newer row and matching timestamp.
+    const outside = await after.app.writes.run(db => insertPageToken(db, OWNER, "extension", 60_000, after.app.now()));
+    const login = after.app.auth.answer("page", outside.token, "tcp")!;
+    expect(row(after.app, login.credential!.hash)!.id).toBeGreaterThan(issued.id);
+    await expect(intent(login)).rejects.toThrow("stale");
     await expect(intent({ ...after.auth, user: "other" })).rejects.toThrow("forbidden");
     approved = false;
     await expect(intent(after.auth)).rejects.toThrow("stale");
@@ -1071,6 +1107,7 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
       return result;
     })).rejects.toThrow("stale");
     expect(read).toBeTrue();
+    await expect(intent(after.auth)).rejects.toThrow("forbidden");
     await expect(again("GET", "/:talk", id, { limit: 1 })).rejects.toThrow();
     expect(seat.interrupted(run)).toBeFalse();
     expect(await after.cut()).toEqual(inspected);
