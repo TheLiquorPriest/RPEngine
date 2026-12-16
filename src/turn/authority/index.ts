@@ -117,8 +117,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       } finally { delete stamp.pending; }
     };
   }
+  const jobs = source.jobs?.port((...args) => lane.produce(...args));
   const port = {
-    producer: producerPort(app, clock, local, () => peer, issuer, handoff),
+    producer: { ...producerPort(app, clock, local, () => peer, issuer, handoff),
+      ...(jobs && { assignJob: jobs.assignJob, job: jobs.job }) },
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey);
@@ -437,6 +439,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         await op.held.finishTalk?.(readOp => op.checkpoint() && (readOp === undefined || !!op.dispatched(readOp)));
       }, undefined, structuredClone(auth));
     },
+    startJob: source.jobs?.start, resumeJob: jobs?.resume,
     async jobApproval(call, job) {
       const op = local.getStore();
       if (!op) return;

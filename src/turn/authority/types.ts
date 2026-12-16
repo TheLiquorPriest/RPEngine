@@ -6,6 +6,7 @@ import type {
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
+import type { jobOwner, ReserveJob } from "./job-owner";
 import type { ApprovalRow } from "../approvals";
 import type { BoardLookup, BoardObserver } from "../board/observations";
 import type { Run } from "../runs";
@@ -198,7 +199,7 @@ export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "exter
   release(): void;
 }
 export interface ActorProof {
-  approval?(target: ApprovalTarget): boolean;
+  approval?(target: ApprovalTarget, at?: number): boolean;
   member(): LiveSelection | undefined;
   observe(read: () => Promise<string | undefined>, custody: NonNullable<LiveRecord["custody"]>): () => void;
   // Exact persisted approval, still visible and usable by this enrollment.
@@ -225,6 +226,7 @@ export interface LiveInputs {
 export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
+  reserveJob?: ReserveJob;
   leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
@@ -252,6 +254,7 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  jobs?: ReturnType<typeof jobOwner>;
   observeTalk?(read: ObserveTalk): void;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];
@@ -285,6 +288,8 @@ export interface LaneCalls {
 }
 
 export interface LaneAuthority extends LaneCalls {
+  startJob?: ReturnType<typeof jobOwner>["start"];
+  resumeJob?: ReturnType<ReturnType<typeof jobOwner>["port"]>["resume"];
   jobApproval(call: SteerCall, job: string): Promise<{
     selection: { id: string; call: string; press: Omit<SteerPress, "op" | "confirmTurn"> & { run: string; attempt: string } };
     current(page: ApprovalRow[]): boolean;

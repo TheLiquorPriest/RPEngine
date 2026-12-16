@@ -8,6 +8,7 @@ import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { waitingApproval } from "../steer";
+import { jobOwner } from "./job-owner";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
 import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner } from "./types";
@@ -157,13 +158,21 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   }
 
   const live = input.live;
-  const issue = input.original;
+  const other = input.original;
+  const reserve = input.reserveJob;
   const threads = input.threads;
   const available = () => {
     const view = inventory(owner);
-    return threads === input.threads && live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
+    return threads === input.threads && live === input.live && other === input.original
+      && reserve === input.reserveJob && !app.builds.barred && !app.builds.stopping.aborted
       && !view.barred && view.state === "ready";
   };
+  const jobs = live && reserve && jobOwner(app, store, input, reserve, catalog, resolve, available, sign);
+  const issue: AuthorityMount["original"] = jobs ? async (call, op) => {
+    const action = call.selection?.action;
+    if (jobs.owns(op) || action?.kind === "approval" && "job" in action) return jobs.original(call, op);
+    return other?.call(input, call, op);
+  } : other;
   input.leadIssuer?.connect?.(value => sign(["lead", owner, value]), ({ user, chat, session, turn }) =>
     user === owner && available() ? resolve({ user, chat, session }, turn) : undefined);
   function currentThread(session: string) {
@@ -214,7 +223,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       const ticket = origin(auth, at, row.opened, writer, signal);
       return ticket.live() && await input.receipt(ticket, key, action, signal) && !app.builds.barred && ticket.live();
     },
-    steering: live && steering(app, input, available),
+    jobs, steering: live && steering(app, input, available, issue),
     async closeIntent(call, op, close) {
       const { user, auth, signal } = call;
       const valid = () => !signal.aborted && available() && user === auth.user && authenticated(app, auth);
@@ -263,13 +272,17 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
             && same(target, resolve(owner, turn))) return a;
         } };
       }
+      if (locator.kind === "producer" && jobs) {
+        const held = jobs.hold(locator.producer);
+        if (held) return held;
+      }
       if (locator.kind === "recover" || locator.kind === "producer") return input.hold(locator, signal);
       const { user } = locator;
       requireEvidence(auth && authenticated(app, auth) && auth.credential, "forbidden");
       const credential = sign(["credential", auth.credential.hash]);
       const op = locator.kind === "page" ? locator.op : undefined;
-      if (op) requireEvidence(issue === input.original, "forbidden");
-      const match = op ? await input.original?.({ user, auth: structuredClone(auth), signal }, op) : undefined;
+      if (op) requireEvidence(other === input.original, "forbidden");
+      const match = op ? await issue?.call(input, { user, auth: structuredClone(auth), signal }, op) : undefined;
       requireEvidence(match !== "ambiguous", "conflict");
       const press = match;
       const read = press?.current;
@@ -286,7 +299,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       let verified = false;
       function current(): Admission | undefined {
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
-        if (press && (issue !== input.original || press.current !== read)) return;
+        if (press && (other !== input.original || press.current !== read)) return;
         const original = press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         const closing = original?.variant.kind === "closeTalk";

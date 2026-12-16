@@ -1571,6 +1571,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       },
       // RPH's first word of a job comes as it is queued, before its run builds its tools: a job of his own is known from it (`OwnJobs.told`).
       job: async (scope, job) => {
+        options.authority?.jobs?.told(job);
         ownJobs.told(job);
         const at = joined(scope);
         ledger.onJob(at, job);

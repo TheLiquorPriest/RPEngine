@@ -3,7 +3,7 @@
 import { type CallAuth, type Infer, jobView, problemsOf, RouteError, runScope, shape } from "../app";
 import { SERVER_SETTING_DEFS } from "../app/config";
 import { isRecord } from "../shared/json";
-import { EvidenceError, requireEvidence, same } from "./evidence/scope";
+import { digest, EvidenceError, requireEvidence, same } from "./evidence/scope";
 import { jobFailure } from "./job-failure";
 import type { JobRoutesDeps } from "./job-routes";
 
@@ -67,7 +67,7 @@ export function jobPoint(store: JobRoutesDeps["turns"]["store"], user: string, i
   const { memberIds: _members, transcript: _transcript, carried: _carried, work: _work, ...job } = value;
   requireEvidence(publicJob(job) && job.id === id && job.scope.user === user, "unavailable");
   const size = Buffer.byteLength(row.value);
-  return { job, size, current() {
+  return { job, size, get stamp() { return digest(value); }, current() {
     const end = seek.get(size, user, id);
     return end?.matches === 1 && end.value === row.value;
   } };

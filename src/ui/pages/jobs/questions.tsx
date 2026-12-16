@@ -29,7 +29,8 @@ export function JobQuestions(props: { controls: JobControls; job: JobView; recor
   // list. Never reuse a selection from a previous record or request.
   const read = useJobRead(current && !recover ? async signal => {
     const reply = await app.client.call("GET /api/v1/jobs/:job/questions", { job: job.id }, { signal, singleAttempt: true });
-    return { job, nth, questions: reply.questions, approval: "approval" in reply ? reply.approval : undefined };
+    return { job, nth, questions: reply.questions, omitted: "historyOmitted" in reply && reply.historyOmitted === true,
+      approval: "approval" in reply ? reply.approval : undefined };
   } : null, [job, nth]);
   const page = current && read.value?.job === job && read.value.nth === nth ? read.value : undefined;
   const [checked, setChecked] = useState(false);
@@ -101,6 +102,7 @@ export function JobQuestions(props: { controls: JobControls; job: JobView; recor
   return (
     <Section id="questions" title={waiting.length === 0 ? "What it asked you" : `It waits for your word (${waiting.length})`}>
       {read.problem && <p class="rpe-line" data-problem>{read.problem}</p>}
+      {page?.omitted && <p class="rpe-line" role="status" data-history-omitted>What it asked you · {commandWords.unavailable}</p>}
       {checked && <p class="rpe-line" data-receipt>{commandWords.effective}</p>}
       {unresolved.current && <Button size="sm" busy={busy !== null} onClick={check}>{commandWords.receipt}</Button>}
       <ul class="rpe-plain lre-stack">

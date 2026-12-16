@@ -228,14 +228,17 @@ async function questionsFor(turns: Turns, shared: JobRoutesDeps["shared"] | unde
     signal.throwIfAborted();
     requireEvidence(current() && (!authority || same(owner, authority.current())), "stale");
     const history = jobQuestions(store.db, job.scope, id, rows, bytes);
-    const page = history ?? jobQuestions(store.db, job.scope, id, rows, bytes, true);
+    // A full waiting slice must fit. After settlement prefer the bounded
+    // answers over expired history, without losing the omission marker.
+    let page = history ?? jobQuestions(store.db, job.scope, id, rows, bytes, "waiting");
+    if (!history && page?.length === 0) page = jobQuestions(store.db, job.scope, id, rows, bytes, "answered");
     if (!page || !history && !page.length) throw new RouteError(413, "oversize");
     let selected;
     try { if (proof?.current(page)) selected = proof.selection; }
     catch { signal.throwIfAborted(); }
     const reply = { questions: page.map(questionOf), ...(selected && { approval: selected }) };
     if (history && Buffer.byteLength(JSON.stringify(reply)) <= bytes) return reply;
-    const questions = reply.questions.filter(q => q.state === "waiting");
+    const questions = history ? reply.questions.filter(q => q.state === "waiting") : reply.questions;
     const pending = { ...reply, questions, historyOmitted: true };
     if (!questions.length || Buffer.byteLength(JSON.stringify(pending)) > bytes) throw new RouteError(413, "oversize");
     return pending;

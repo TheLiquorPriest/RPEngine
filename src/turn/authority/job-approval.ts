@@ -7,7 +7,7 @@ import { digest, same } from "../evidence/scope";
 import type { SteerCall } from "../steer-binding";
 import type { presented } from "./live";
 import type { Operation } from "./operation";
-import { sameScope } from "./owner";
+import { authenticated, sameScope } from "./owner";
 import type { AuthoritySource, LaneAuthority } from "./types";
 
 // Retain the gate's identity only for the life of the actual enrollment.
@@ -83,7 +83,8 @@ export function jobApprovals(app: App, source: AuthoritySource) {
     const access = createHmac("sha256", source.cursorKey)
       .update(digest(["board", call.auth.credential?.hash, account, digest([account.store, writer]), root.lifetime])).digest("hex");
     const { signal } = call;
-    const cut = source.steering?.board?.(call, account.scope, { signal, access, rows, bytes });
+    const cut = source.jobs ? source.jobs.waiting(scope, run, bytes)
+      : source.steering?.board?.(call, account.scope, { signal, access, rows, bytes });
     if (!cut?.rev.trim() || !cut.waitingRev?.trim() || !cut.current()) return;
     const observed = await cut.read(scope, run, signal);
     if (!observed || !cut.current() || !op.current() || !observed.complete || observed.state !== "active"
@@ -109,7 +110,8 @@ export function jobApprovals(app: App, source: AuthoritySource) {
     if (waits?.length !== 1 || !same(waits[0].agent, member.agent)
       || decision?.kind !== "approval" || decision.id !== id || decision.call !== callId || decision.job !== run) return;
     const current = (page: ApprovalRow[]) => {
-      if (!enrolled() || !cut.current() || !same(account, source.catalog(user, chat)) || writer !== source.writer(account.scope)
+      if (signal.aborted || !authenticated(app, call.auth) || !enrolled() || !cut.current()
+        || !same(account, source.catalog(user, chat)) || writer !== source.writer(account.scope)
         || source.store(account.scope) !== account.store || !checks.every(check => check()) || app.now() >= expires) return false;
       const pending = page.filter(row => row.state === "waiting");
       const [row] = pending;
@@ -117,7 +119,7 @@ export function jobApprovals(app: App, source: AuthoritySource) {
         && same(row.agent, member.agent) && row.call === callId && row.asked === at && row.tool === target.tool
         && row.lane === target.lane && digest(row.args) === target.argsDigest;
     };
-    if (live) guards.set(op, () => current(jobQuestions(app.db, member.scope, run, rows, bytes, true) ?? []));
+    if (live) guards.set(op, () => current(jobQuestions(app.db, member.scope, run, rows, bytes, "waiting") ?? []));
     return { selection: { id, call: callId, press: { ...decision.press, run, attempt: path.attempt } }, current };
   }
 

@@ -100,7 +100,8 @@ async function mounted(
   } = {},
   tool = false,
   held?: Gate,
-  job?: { answers: Answer[]; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
+  job?: { answers: Answer[]; reservations?: Map<string, string>; calls?: ProducerCall[];
+    compete?: { reserved: Gate; release: Gate }; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
 ) {
   const model = scriptedModel(job?.answers ?? (tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
@@ -201,6 +202,33 @@ async function mounted(
         release() {},
       };
     },
+  };
+  const reservations = job?.reservations;
+  if (reservations) input.reserveJob = async (owner, run, stop, previous) => {
+    if (roots.has(owner.session) !== !!previous || reservations.has(run) || stop.aborted) return;
+    const { session, chat } = owner;
+    roots.set(session, chat);
+    reservations.set(run, session);
+    if (job?.compete && !job.compete.reserved.isOpen) {
+      job.compete.reserved.open();
+      await job.compete.release.opened;
+    }
+    let committed = false;
+    const current = () => !stop.aborted && !state.revoked && reservations.get(run) === session;
+    return {
+      current,
+      placed(input) {
+        if (!current() || committed || input.run !== run || input.scope.session !== session || input.scope.chat !== chat) return false;
+        if (previous && (previous.placement.task === input.task || previous.placement.conversation === input.conversation
+          || previous.target.job !== run || !same(previous.placement.scope, input.scope))) return false;
+        committed = true;
+        placed.set(session, null);
+        continuation.add(session);
+        return true;
+      },
+      approved(_, call) { job?.calls?.push(call); return undefined; },
+      release() { if (!committed && !previous) roots.delete(session); reservations.delete(run); },
+    };
   };
   const retained = options.retained;
   const connect: RetentionConnect = async (at, stop) => {
@@ -4311,10 +4339,94 @@ async function registeredJobsClient(app: App, cancel?: (op: string, query: Recor
   return { client, records, reads };
 }
 
+test("a chatless Jobs start places its own generated seat outside the account catalog", async () => {
+  const reservations = new Map<string, string>();
+  const first = await mounted(await bed(), input => {
+    input.live = { activation: () => ({ lifetime: "tide", signal }) };
+    delete input.original;
+  }, {}, false, undefined, { reservations, answers: [{ pieces: [{ text: "B" }] }] });
+  try {
+    const start = first.app.routes.fix().get("/api/v1/jobs")?.get("POST")?.route;
+    if (!start || !("handle" in start)) throw Error("start");
+    const ended = Promise.withResolvers<JobView>();
+    first.turns.onJob(job => { if (job.ended !== undefined) ended.resolve(job); });
+    const request = { auth: first.auth, user: OWNER, signal, params: {}, query: {}, body: { definition: "co-gm", brief: "A" } };
+    await expect(start.handle({ ...request, auth: { ...first.auth, credential: null } })).rejects.toThrow();
+    expect(reservations.size).toBe(0);
+    const started = await start.handle(request);
+    const job = await ended.promise;
+    expect(started).toMatchObject({ job: { id: job.id, scope: job.scope } });
+    expect(job.scope.chat).toBeUndefined();
+    expect(job.scope.session).not.toBe("catalog");
+    expect(job.state).toBe("done");
+    expect(first.model.requests).toHaveLength(1);
+    expect(await readJob(first, job.id)).toMatchObject({ job: { scope: job.scope, state: "done" } });
+  } finally {
+    await first.app.close();
+    expect(reservations.size).toBe(0);
+  }
+});
+
 for (const go of [true, false]) test("the Jobs entry answers the enrolled helper and retains go=" + go + " across visits", async () => {
-  const x = await enrolledJob("approval");
-  const { first, current, approval: target } = x;
-  if (!target) throw Error("missing helper");
+  const b = await bed();
+  await mkdir(b.paths.files, { recursive: true });
+  await writeFile(b.paths.globalConfig, "permissions:\n  engine: confirm\n");
+  const reservations = new Map<string, string>();
+  const compete = go ? { reserved: gate(), release: gate() } : undefined;
+  const calls: ProducerCall[] = [];
+  const first = await mounted(b, input => {
+    const lifetime = new AbortController();
+    input.live = { activation: () => ({ lifetime: "tide", signal: lifetime.signal }) };
+    delete input.original;
+  }, {}, false, undefined, { reservations, calls, compete, answers: [
+    ...go ? [{ pieces: [], end: { error: "400: scripted refusal" } }] : [],
+    { pieces: [{ call: "roll", args: { sum: "2+2" }, id: "write" }] }, { pieces: [{ text: "B" }] },
+  ] });
+  const start = first.app.routes.fix().get("/api/v1/chats/:chat/jobs")?.get("POST")?.route;
+  if (!start || !("handle" in start)) throw Error("start");
+  const queued = Promise.withResolvers<JobView>();
+  let ended = Promise.withResolvers<JobView>();
+  first.turns.onJob(view => {
+    queued.resolve(view);
+    if (view.ended !== undefined) ended.resolve(view);
+  });
+  const waitingFor = Promise.withResolvers<void>();
+  const updates = first.app.live.follow(LIVE_JOBS, { take() {
+    if (first.app.db.query("SELECT 1 FROM approval WHERE user=? AND state='waiting'").get(OWNER)) waitingFor.resolve();
+    return true;
+  } });
+  const launch = async (signal: AbortSignal) => start.handle({ auth: first.auth, user: OWNER, signal,
+    params: { chat: "ship" }, query: {}, body: { definition: "co-gm", brief: "A" } });
+  const cancel = new AbortController();
+  const other = compete && launch(cancel.signal);
+  if (compete) await compete.reserved.opened;
+  const started = await launch(signal);
+  const current = await queued.promise;
+  expect(started).toMatchObject({ job: { id: current.id } });
+  if (compete) {
+    expect([...reservations].some(([id, session]) => id !== current.id && session !== current.scope.session)).toBeTrue();
+    cancel.abort();
+    compete.release.open();
+    await expect(other).rejects.toThrow();
+    const failed = await ended.promise;
+    expect(failed.state).toBe("failed");
+    expect(first.model.requests).toHaveLength(1);
+    expect((await first.harness.jobs.get(OWNER, current.id))?.target).toEqual(failed.target);
+    const resume = first.app.routes.fix().get("/api/v1/jobs/:job/resume")?.get("POST")?.route;
+    if (!resume || !("handle" in resume)) throw Error("resume");
+    ended = Promise.withResolvers<JobView>();
+    expect(await resume.handle({ auth: first.auth, user: OWNER, signal, params: { job: current.id }, query: {}, body: {} }))
+      .toMatchObject({ job: { id: current.id, scope: current.scope } });
+  }
+  expect(reservations.get(current.id)).toBe(current.scope.session);
+  await Promise.race([waitingFor.promise, ended.promise.then(() => { throw Error("no wait"); })]);
+  updates.stop();
+  const [target] = first.turns.approvals.ofJob(OWNER, current.id);
+  expect(target.state).toBe("waiting");
+  await busyQuestions(first, "ship", current.id);
+  if (go) await first.app.writes.run(db => db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+    VALUES(?,'expired','ship',NULL,?,'{}','old','roll','engine',json_quote(printf('%.*c',?,'a')),1,'taken_down')`,
+    [OWNER, current.id, first.authority.jobReadLimits().bytes]));
   const writes: string[] = [];
   const answer: Extract<Decision, { kind: "approval" }>["answer"] = go ? { go: true } : { go: false, reason: "low tide" };
   const lost = Promise.withResolvers<void>();
@@ -4332,9 +4444,7 @@ for (const go of [true, false]) test("the Jobs entry answers the enrolled helper
       if (!isRecord(body) || !isRecord(body.press) || typeof body.press.op !== "string") throw Error("press");
       expect([job, id]).toEqual([current.id, target.id]);
       writes.push(body.press.op);
-      // The independent issuer retains its actual gate, not a target from the page.
-      const original = x.issue(body.press.op, current, { kind: "approval", target, answer });
-      expect(body).toEqual({ ...answer, press: pressOf(original) });
+      expect(body).toMatchObject({ ...answer, press: { run: current.id, generation: account.generation } });
     },
   });
   const off = client.state.subscribe(state => {
@@ -4359,8 +4469,9 @@ for (const go of [true, false]) test("the Jobs entry answers the enrolled helper
     expect(waiting.getAttribute("data-question")).toBe(target.id);
     expect(waiting.textContent).toContain(target.tool);
     expect(waiting.textContent).toContain("2+2");
+    expect(!!root.querySelector("[data-history-omitted]")).toBe(go);
     expect(count).toBe(1);
-    expect(x.issuer.saved.size).toBe(0);
+    expect(calls).toHaveLength(0);
     if (!go) {
       const input = waiting.querySelector("input");
       if (!input) throw Error("reason");
@@ -4372,11 +4483,11 @@ for (const go of [true, false]) test("the Jobs entry answers the enrolled helper
     await act(() => button.click());
     if (!go) {
       await lost.promise;
-      await x.ended;
+      await ended.promise;
       await act(() => client.reconnect());
     }
     await questions.promise;
-    expect((await x.ended).state).toBe("done");
+    expect((await ended.promise).state).toBe("done");
     expect(row()?.getAttribute("data-question-state")).toBe("answered");
     expect(row()?.querySelector("button")).toBeNull();
     if (!go) {
@@ -4391,16 +4502,19 @@ for (const go of [true, false]) test("the Jobs entry answers the enrolled helper
     expect(row()?.getAttribute("data-question-state")).toBe("answered");
     expect(row()?.querySelector("button")).toBeNull();
     if (!go) expect(row()?.textContent).toContain("low tide");
-    expect(first.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ id: target.id, state: "answered", answer }]);
+    expect(!!root.querySelector("[data-history-omitted]")).toBe(go);
+    expect(first.turns.approvals.ofJob(OWNER, current.id).filter(q => q.id === target.id))
+      .toMatchObject([{ id: target.id, state: "answered", answer }]);
     expect(writes).toHaveLength(1);
     expect(reads).toEqual(go ? [] : writes);
-    expect(x.calls).toHaveLength(go ? 1 : 0);
+    expect(calls).toHaveLength(go ? 1 : 0);
   } finally {
     await act(() => render(null, root));
     dom.close();
     off();
     client.close();
-    await x.close();
+    await first.app.close();
+    expect(reservations.size).toBe(0);
   }
 });
 

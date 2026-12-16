@@ -421,24 +421,23 @@ export function jobOps(deps: JobRoutesDeps) {
    * He starts a job, as his own and tied to no turn (R-27): of the chat the scope names, or of none, which the job's first word from
    * RPH claims (`OwnJobs`).
    */
-  const start = async (scope: Scope | UserScope, ask: Infer<typeof jobStartAsk>): Promise<{ job: JobView }> => {
+  const start = async (scope: Scope | UserScope, ask: Infer<typeof jobStartAsk>, call?: SteerCall): Promise<{ job: JobView }> => {
     // Claimed as his only once the chat is placed, as RPH starts it: no other job of the chat built meanwhile takes his start's place.
     let expected: Expected | undefined;
     try {
-      const view = await jobs.start(
-        scope,
-        {
-          agent: ask.definition,
-          brief: ask.brief,
-          ...(ask.given !== undefined ? { attach: ask.given } : {}),
-          ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
-          ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
-          ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
-        },
-        () => {
+      const request = {
+        agent: ask.definition,
+        brief: ask.brief,
+        ...(ask.given !== undefined ? { attach: ask.given } : {}),
+        ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
+        ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
+        ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
+      };
+      const view = call && turns.authority?.startJob
+        ? await turns.authority.startJob(call, scope, request, turns.ownJobs, () => jobs.start(scope, request))
+        : await jobs.start(scope, request, () => {
           expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition });
-        },
-      );
+        });
       return { job: viewOrThrow(view, "No job was started") };
     } finally {
       if (expected !== undefined) turns.ownJobs.forget(expected);
@@ -808,7 +807,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "He starts a job of no chat, as his own and tied to no turn, with any agent definition, its brief, what it is given and limits of its own.",
       body: jobStartAsk,
       reply: jobReply,
-      handle: ({ user, body }) => start({ user }, body),
+      handle: call => start({ user: call.user }, call.body, call),
     }),
     route({
       method: "POST",
@@ -818,7 +817,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "He starts a job of the chat, as his own and tied to no turn, with any agent definition, its brief, what it is given and limits of its own.",
       body: jobStartAsk,
       reply: jobReply,
-      handle: ({ user, params, body }) => start({ user, chat: params.chat, session: NO_SESSION }, body),
+      handle: call => start({ user: call.user, chat: call.params.chat, session: NO_SESSION }, call.body, call),
     }),
     route({
       method: "POST",
@@ -1038,7 +1037,11 @@ export function jobRoutes(deps: JobRoutesDeps) {
         more: opt(jobLimitsAsk, "More of its limits, added to what it had."),
       }),
       reply: jobReply,
-      handle: ({ user, params, body }) => ops.resume(user, params.job, body),
+      handle: call => {
+        const resume = () => ops.resume(call.user, call.params.job, call.body);
+        return turns.authority?.resumeJob
+          ? turns.authority.resumeJob(call, call.params.job, call.body, turns.ownJobs, resume) : resume();
+      },
     }),
     route({
       method: "POST",

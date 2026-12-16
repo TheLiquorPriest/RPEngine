@@ -127,13 +127,13 @@ export function observation(original: Original, scan: number, bytes: number) {
   return live;
 }
 
-export function steering(app: App, input: AuthorityMount, available: () => boolean): SteerSource & BoardObserver {
+export function steering(app: App, input: AuthorityMount, available: () => boolean, issue = input.original): SteerSource & BoardObserver {
   const board = input.live?.board;
   const valid = (call: PressRequest) => !call.signal.aborted && available() && call.user === call.auth.user
     && authenticated(app, call.auth);
   async function read(call: PressRequest, op: string) {
     requireEvidence(valid(call) && nonblank(op), "forbidden");
-    const hold = await input.original?.(call, op);
+    const hold = await issue?.call(input, call, op);
     if (!hold || hold === "ambiguous") {
       requireEvidence(valid(call), "forbidden");
       return hold;
@@ -221,7 +221,7 @@ export function presented(op: Operation | undefined, scope: RunScope, ask: Appro
     && m.generation === t.generation && m.agent.id === t.agent && t.id === ask.id
     && ask.tool === t.tool && ask.callId === t.callId && ask.lane === t.lane && nonblank(t.rev)
     && Buffer.byteLength(encode(ask)) <= op.facts.limits.documentBytes && digest(ask.args) === t.argsDigest
-    && actor.approval?.(structuredClone(t)) && op.current(), "forbidden");
+    && actor.approval?.(structuredClone(t), ask.at) && op.current(), "forbidden");
   return { actor, ...structuredClone({ member: m, target: t, at: ask.at }) };
 }
 
