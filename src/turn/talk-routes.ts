@@ -13,6 +13,7 @@ import { shown, talkReader } from "./talk-reads";
 import { undoAnswer, undoReply } from "./review";
 import { changeDescriptions } from "../play/gm-read";
 import { talkShown, type DisplayedCall } from "./talk";
+import { steerOps } from "./steer";
 import { receiptShape } from "./steer-routes";
 import { NO_SESSION } from "./turns";
 
@@ -85,8 +86,9 @@ export function talkRoutes(turns: Turns) {
   };
   const send = async (call: { user: string; auth: CallAuth; signal: AbortSignal }, message: string,
     target: { chat: string | null } | { id: string }) => {
-    const reader = turns.authority && talkReader(turns, call);
-    const page = { auth: call.auth, signal: call.signal, view: reader?.view };
+    const auth = structuredClone(call.auth);
+    const reader = turns.authority && talkReader(turns, { user: call.user, auth, signal: call.signal });
+    const page = { auth, signal: call.signal, view: reader?.view };
     const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message, page)
       : turns.talks.open(call.user, target.chat, message, page);
     return { talk: await (reader ? reader.authorized(posted) : posted) };
@@ -278,7 +280,28 @@ export function talkRoutes(turns: Turns) {
       does: "TalkStopped",
       query: { op: T, run: T, generation: T, rev: T, epoch: T },
       reply: stopped,
-      handle: async call => talkReader(turns, call).stop(call.params.talk, call.query),
+      handle: async call => {
+        const reader = talkReader(turns, call);
+        const { talk: session } = call.params;
+        const { run, op, rev, generation, epoch } = call.query;
+        const { authority } = turns;
+        if (authority?.openThread && authority.steering) {
+          // A lost successful Stop no longer has a stoppable head. Authenticate
+          // the immutable selection before looking up that receipt, without
+          // issuing another Stop against the replacement run.
+          const talk = await reader.view(session);
+          if (talk.rev !== rev || talk.stoppable?.run !== run) {
+            const saved = await reader.authorized(authority.steering.original(call, op));
+            if (saved?.variant.kind !== "stopTalk" || saved.variant.session !== session || saved.variant.run !== run
+              || saved.target.chat !== talk.chat || saved.control.epoch !== epoch || saved.control.expectedRev !== rev
+              || saved.target.generation !== generation || generation !== talk.generation || epoch !== talk.epoch)
+              throw new RouteError(409, "stale");
+            const { receipt } = await reader.authorized(steerOps(turns).receipt(call, op));
+            return { stopped: receipt.state === "effective", talk, op, state: receipt.state, receipt };
+          }
+        }
+        return reader.stop(session, call.query);
+      },
     }),
     route({
       method: "POST",

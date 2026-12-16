@@ -10,7 +10,7 @@ import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { waitingApproval } from "../steer";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
-import type { Admission, AuthorityMount, AuthoritySource, Catalog, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner } from "./types";
+import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner } from "./types";
 
 const installations = new WeakMap<App, AuthorityMount | null>();
 
@@ -138,13 +138,17 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     const { scope: { user, chat, session } } = at;
     requireEvidence(auth.credential, "forbidden");
     const credential = sign(["credential", auth.credential.hash]);
+    const aggregate = chat === undefined ? catalog(user, undefined) : undefined;
+    const catalogWriter = aggregate && address(aggregate.scope)?.writer;
+    requireEvidence(chat !== undefined || aggregate && catalogWriter && aggregate.store !== at.store, "forbidden");
     return {
-      ...structuredClone(at), writer,
+      ...structuredClone(at), writer, catalog: aggregate,
       live() {
         if (signal.aborted || app.builds.stopping.aborted || app.builds.barred || !authenticated(app, auth)) return false;
         const view = inventory(user);
         return view.state === "ready" && !view.barred && same(thread.get(user, session), { chat: chat ?? null, opened })
-          && same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer;
+          && same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer
+          && (!aggregate || same(aggregate, catalog(user, undefined)) && address(aggregate.scope)?.writer === catalogWriter);
       },
       seal: (value: unknown) => sign(["talk", credential, opened, writer, at, value]),
     };
@@ -152,14 +156,48 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
 
   const live = input.live;
   const issue = input.original;
+  const threads = input.threads;
   const available = () => {
     const view = inventory(owner);
-    return live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
+    return threads === input.threads && live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
       && !view.barred && view.state === "ready";
   };
+  function currentThread(session: string) {
+    const row = thread.get(owner, session);
+    if (!row || !available()) return;
+    const chat = row.chat ?? undefined;
+    const at = resolve({ user: owner, chat, session });
+    const writer = address(at.scope)?.writer;
+    if (!writer || !at.scope.path.attempt) return;
+    const proof = { scope: at.scope, store: at.store, writer, opened: row.opened };
+    if (chat !== undefined) return proof;
+    const root = catalog(owner, undefined);
+    const other = root && address(root.scope)?.writer;
+    if (root && other && root.store !== at.store && root.root !== session)
+      return { ...proof, catalog: { ...root, writer: other } };
+  }
+  let watching: ObserveTalk | undefined;
+  threads?.connect({ current: currentThread, seal: value => sign(["thread-command", owner, value]),
+    active: (scope, run) => watching?.(scope, run) });
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
   return {
+    ...(threads && {
+      observeTalk(read: ObserveTalk) {
+        requireEvidence(!watching, "conflict");
+        watching = read;
+      },
+      openThread: async (auth: CallAuth, chat: string | null, signal: AbortSignal) => {
+        const valid = () => available() && !signal.aborted && authenticated(app, auth);
+        requireEvidence(valid(), "forbidden");
+        const made = await threads.open(structuredClone(auth), chat, signal);
+        const now = currentThread(made.session);
+        requireEvidence(valid() && now && (now.scope.chat ?? null) === chat && now.store === made.store
+          && now.scope.path.attempt === made.attempt, "stale");
+        return made;
+      },
+      withdrawThread: threads.withdraw.bind(threads),
+    }),
     async receipt(auth, key, action, signal) {
       if (!input.receipt || !authenticated(app, auth)) return false;
       const { session } = key, { user } = auth;
@@ -202,7 +240,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     writer: owner => address(owner)?.writer, store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
     work: current => input.work(current), open: () => input.open(),
-    async close() { cursorKey.fill(0); key.fill(0); await input.close(); },
+    async close() { watching = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
     async hold(locator, signal, auth, definition) {
       if (locator.kind === "recover" || locator.kind === "producer") return input.hold(locator, signal);
       const { user } = locator;
