@@ -5,8 +5,6 @@ import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { ApiRoutes } from "../../src/shared/api";
-import { createClient, webConnector } from "../../src/ui/client";
-import { browserDeps } from "../../src/ui/roads";
 import { initializeWriter } from "rp-harness";
 import type { JobView, HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
@@ -1858,6 +1856,9 @@ for (const root of [chat, null]) test("the installed history pass restores a pre
     const login = await app.auth.mintSession("web shell");
     const auth = app.auth.answer("page", login.token, "tcp")!;
     await expect(pageRoutes({ app, auth })("GET", "/:talk", id)).rejects.toThrow("unknown");
+    // Before indexing, the separate chatless aggregate has no mirror yet.
+    await expect(pageRoutes({ app, auth })("GET", "", "", { chat: root ?? "none" }))
+      .rejects.toThrow(root ? "unknown" : "unavailable");
     expect(batch).not.toHaveBeenCalled();
     const fresh = await page(app);
     expect(await fresh.call("POST", "/:talk/earlier", id, {}, { chat: root, selection: "other", custody: true }))
@@ -1933,7 +1934,7 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
     let pending: BoardRow["kind"][] = [];
     let dropped = 0;
     function noTalk({ db }: App) {
-      expect(db.query("SELECT 1 FROM talk WHERE user=? AND chat=?").get(OWNER, selected)).toBeNull();
+      expect(db.query("SELECT 1 FROM talk WHERE user=? AND chat IS ?").get(OWNER, selected)).toBeNull();
       // The shared authorization table may contain only the job's own records.
       expect(db.query(`SELECT 1 FROM talk_authorization WHERE user=? AND
         substr(run,1,instr(run,':')) NOT IN ('job-seat:', 'job-placement:', 'job-press:', 'job-ended:')`).get(OWNER)).toBeNull();
@@ -2000,9 +2001,9 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
         generation = target.press.generation;
         observed = target.press.rev;
         expect(cut.rows.every(r => r.run === id && r.generation === generation)).toBeTrue();
-        // No Assistant head has been indexed. The service cannot certify an empty list.
-        await expect(client.call("GET /api/v1/talks", {}, { query: { chat: selected } }))
-          .rejects.toMatchObject({ status: 503, message: "unknown" });
+        // This installed catalog has one placed Job and no Assistant member.
+        expect(await client.call("GET /api/v1/talks", {}, { query: { chat: selected } }))
+          .toEqual({ items: [], next: null });
         noTalk(app);
         await expect(dispatch(steerCall(client), { kind: "approval", target, ...decision }, op, signal)).rejects.toThrow();
         expect(dropped).toBe(1);
@@ -2025,6 +2026,19 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
     const again = compose({ ...local, retention });
     const next = await bed.open({ areas: again.areas, config });
     const later = await page(next);
+    const catalog = selected ?? "none";
+    const listing = () => later.call("GET", "", "", { chat: catalog });
+    const turns = again.turns()!;
+    turns.harness.talks = { ...turns.harness.talks! };
+    const heads = spyOn(turns.harness.talks, "heads");
+    const backfill = spyOn(turns.harness.talks, "backfill");
+    expect(await listing()).toEqual({ items: [], next: null });
+    await expect(later.call("GET", "", "", { chat: selected ? "none" : chat })).rejects.toThrow();
+    await expect(pageRoutes({ app: next, auth: later.auth })("GET", "", "", { chat: catalog, after: "old" }))
+      .rejects.toThrow("stale");
+    expect(heads).not.toHaveBeenCalled();
+    expect(backfill).not.toHaveBeenCalled();
+    noTalk(next);
     if (selected) {
       const { client, cut, close } = await board(later, selected);
       try {
@@ -2044,7 +2058,17 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
     expect(await request(later, route + "/questions")).toMatchObject({
       questions: selected ? [{ id: question, state: "answered", answer: decision }] : [],
     });
-    await next.writes.run(db => db.run("UPDATE job SET value=json_set(value,'$.report','other') WHERE user=? AND id=?", [OWNER, id]));
+    // Change the signed terminal report between the two membership samples.
+    const limit = turns.talks.threadLimit.bind(turns.talks);
+    const changed = spyOn(turns.talks, "threadLimit").mockImplementationOnce(async scope => {
+      const result = await limit(scope);
+      await next.writes.run(db => db.run("UPDATE job SET value=json_set(value,'$.report','other') WHERE user=? AND id=?", [OWNER, id]));
+      return result;
+    });
+    await expect(listing()).rejects.toThrow("stale");
+    expect(changed).toHaveBeenCalledTimes(1);
+    await expect(listing()).rejects.toThrow("unavailable");
+    expect(heads).not.toHaveBeenCalled();
     await expect(request(later, route + "/record")).rejects.toThrow("forbidden");
     await next.close();
   } finally {

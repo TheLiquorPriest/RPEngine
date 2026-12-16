@@ -1,7 +1,7 @@
 // §5.1. Project the issuer's original observation at the page boundary.
 // Harness holds the physical runner and the Pi writer. The lane keeps the
 // independent producer and the authenticated owner separate throughout.
-import type { ApprovalAsk, LiveAuthority, RunScope, LiveSelection, OwnerCandidate, RunOnChange, TrustedRunScope } from "rp-harness/contract";
+import type { ApprovalAsk, LiveAuthority, RunScope, LiveSelection, OwnerCandidate, RunOnChange, TrustedRunScope, TrustedScope } from "rp-harness/contract";
 import type { BoardObserver } from "../board/observations";
 import type { App } from "../../app";
 import { steerPlan } from "../steer";
@@ -253,12 +253,91 @@ function selectedStop(live: LiveRecord, candidate: OwnerCandidate, selected: rea
 }
 
 export function liveAuthority(source: AuthoritySource, current: () => Operation | undefined, key: Uint8Array,
-  active: () => boolean, questions: Pick<ReturnType<typeof jobApprovals>, "allowed">): LiveAuthority {
-  return {
+  active: () => boolean, questions: Pick<ReturnType<typeof jobApprovals>, "allowed">) {
+  // Stock seats a kept runner after capture returns to the signed Talk.
+  // Only the original capture can supply the helper's separate record lease.
+  // Harness keeps one hold per run. Remember the actual signed run pin,
+  // independently of each runner's evidence grant and attachment lifetime.
+  type RunPin = NonNullable<ReturnType<LiveAuthority["activation"]>>;
+  const runs = new WeakMap<Operation, RunPin>();
+  const helpers = new Map<string, {
+    parent: Operation; child: Operation; runPin: RunPin; signal: AbortSignal; valid(): boolean; attached: boolean;
+  }>();
+  function helper(parent: Operation, run: string, agent: LiveSelection["agent"]): ReturnType<LiveAuthority["actor"]> {
+    const { enrollment, limits } = parent.facts;
+    const owner = parent.held.liveActor?.member();
+    const runPin = runs.get(parent);
+    if (!runPin || !source.tasks || !enrollment?.authorization || !owner || owner.kind !== "talk" || owner.run !== run
+      || owner.agent.id !== agent.parent || !memberScope(owner, parent.facts.scope)
+      || parent.children.size > limits.scan || helpers.size >= limits.scan) return;
+    const actor = agent.id;
+    const matches = () => [...parent.children].filter(([, child]) => child.facts.run === run && child.facts.actor === actor);
+    const found = matches();
+    if (found.length !== 1) return;
+    const [address, child] = found[0];
+    const { deliveryProof, use, scope } = child.facts;
+    const pin = deliveryProof?.child;
+    if (!pin || deliveryProof?.admission !== null || use.kind !== "evidence" || use.action !== "record" || use.target.kind !== "task"
+      || !same(pin.parent, enrollment) || !same(pin.enrollment, child.facts.enrollment)
+      || pin.enrollment.request.writer !== enrollment.request.writer || scope.generation !== owner.generation
+      || scope.principal !== agent.id || same(scope.grant, parent.scope.grant) || helpers.has(scope.grant.digest)
+      || !same(pin.launch.agent, agent) || pin.launch.run !== run || !pin.launch.kept || pin.launch.fork
+      || pin.launch.role !== "task" || address !== digest([pin.approval.call.invocation, pin.launch.slot])) return;
+
+    const lease = child.lease(key);
+    const stop = new AbortController();
+    const binding = { parent, child, runPin, signal: AbortSignal.any([runPin.signal, stop.signal]), valid, attached: false };
+    helpers.set(scope.grant.digest, binding);
+    function release() {
+      if (helpers.get(scope.grant.digest) === binding) helpers.delete(scope.grant.digest);
+      stop.abort();
+      lease.release();
+    }
+    function valid(): boolean {
+      // The captured lease checks the signed parent, writer, dispatch, child
+      // issuer and the child's own grant and sources on every current check.
+      try {
+        if (!binding.signal.aborted && active() && runs.get(parent) === binding.runPin
+          && parent.children.get(address) === child && matches().length === 1
+          && lease.current() && same(owner, parent.held.liveActor?.member())) return true;
+      } catch { /* Lost proof retires this attachment. */ }
+      release();
+      return false;
+    }
+    if (!valid()) return;
+    return {
+      member: { id: digest([owner.id, address, lease.checkpoint]), kind: "helper", ownedBy: owner.id,
+        run, agent: structuredClone(agent), generation: scope.generation, scope: structuredClone(pin.launch.scope) },
+      lease: { ...lease, current: valid, release },
+      observe() {
+        requireEvidence(!binding.attached && valid(), "stale");
+        binding.attached = true;
+        return release;
+      },
+      approved: () => false,
+    };
+  }
+
+  const live: LiveAuthority = {
     activation(scope, selector) {
       if (!active()) return;
+      const binding = helpers.get(scope.grant.digest);
+      if (binding) {
+        const { child, signal } = binding;
+        if (!sameScope(scope, child.scope) || selector && (selector.kind !== "run"
+          || selector.generation !== scope.generation || selector.id !== child.facts.run) || !binding.valid()) return;
+        return selector ? { ...binding.runPin } : { signal, lifetime: digest([scope.grant, child.facts.checkpoint]) };
+      }
       const pin = source.activation?.(scope, selector);
-      if (pin && !pin.signal.aborted && nonblank(pin.lifetime)) return pin;
+      if (!pin || pin.signal.aborted || !nonblank(pin.lifetime)) return;
+      const parent = current();
+      if (source.tasks && parent?.facts.enrollment?.authorization && selector?.kind === "run"
+        && parent.facts.run === selector.id && scope.generation === selector.generation && sameScope(scope, parent.scope)) {
+        const prior = runs.get(parent);
+        if (!prior) runs.set(parent, { ...pin });
+        else if (prior.signal !== pin.signal || prior.lifetime !== pin.lifetime) return;
+      }
+      return pin;
     },
     async cancelLead({ candidate, selected, lead, current: pinned }) {
       const op = current();
@@ -282,6 +361,7 @@ export function liveAuthority(source: AuthoritySource, current: () => Operation 
     },
     actor(run, agent) {
       const op = current();
+      if (op && agent.parent && !agent.job && op.facts.agent?.id === agent.parent) return helper(op, run, agent);
       const proof = op?.held.liveActor;
       if (!op || !proof || !op.facts.enrollment || op.facts.use.kind !== "evidence" || op.facts.use.action !== "record"
         || !op.current() || op.facts.run !== run || !same(op.facts.agent, agent)) return;
@@ -314,6 +394,14 @@ export function liveAuthority(source: AuthoritySource, current: () => Operation 
           } catch { return false; }
         },
       };
+    },
+  };
+  return {
+    live,
+    attaching(scope: TrustedScope) {
+      const binding = helpers.get(scope.grant.digest);
+      if (binding && !binding.attached && binding.parent === current() && sameScope(scope, binding.child.scope)
+        && binding.valid()) return binding.child;
     },
   };
 }
