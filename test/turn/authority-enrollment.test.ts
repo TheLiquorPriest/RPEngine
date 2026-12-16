@@ -87,7 +87,7 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
             if (!task || state.follow && key.task !== task) { task = key.task; state.follow = false; }
             return task === key.task ? "owned" : "unknown";
           },
-          interrupted: () => false,
+          interrupted: run => state.interrupted === run,
         },
         async aliases() {
           const items = page === "chat" && issued ? [{ session: created, origin: { kind: "talk" as const, opened: 1 } }] : [];
@@ -98,7 +98,7 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
     },
   };
   const state = { missing: false, revoked: false, follow: false, releases: 0, registered: true, policy: true,
-    conflict: false, change: (_original: OriginalTalk) => {}, afterBind: async () => {} };
+    conflict: false, interrupted: "", change: (_original: OriginalTalk) => {}, afterBind: async () => {} };
   let scope: TrustedRunScope, saved: OriginalTalk | undefined, issuer: RetentionAuthority;
   const first: { call: string; args: JsonObject } = production ? { call: "tool_search", args: { guide: "todo" } }
     : preview ? { call: tool.name, args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
@@ -747,5 +747,166 @@ for (const root of ["chat", "chatless"] as const) test("the retained page authen
   } finally {
     b.waiting.open();
     await Promise.allSettled(completions);
+  }
+});
+
+for (const root of ["chat", "chatless"] as const) test("normal shutdown checkpoints the queued original on " + root, async () => {
+  const b = await fixture(false, true, root);
+  const call = pageRoutes(b);
+  const { app, auth, lane, completions, receipts, model } = b;
+  const selected = root === "chat" ? chat : null;
+  try {
+    const { talk: { id } } = await call("POST", "", "", {}, { chat: selected, message: "bay" });
+    await completions[0];
+    await call("POST", "/:talk/messages", id, {}, { message: "coast" });
+    const post = completions[1];
+    await Promise.race([model.received(2), post.then(() => { throw Error("ended"); })]);
+    const head = { kind: "talk", operation: "talk-head", depth: "summary", session: id, chat: selected, id } as const;
+    const active = await lane.read(auth, head, signal, scope => b.harness.talks!.head!(scope));
+    if ("unavailable" in active || !active.stoppable) throw Error("missing run");
+    const run = active.stoppable.run;
+    expect(active.view.run).toBe(run);
+    const closing = app.close();
+    expect(app.builds.barred).toBeTrue();
+    expect(app.builds.writerBarred).toBeFalse();
+    const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
+    const [result, end, refused] = await Promise.allSettled([post, closing, late]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused.status).toBe("rejected");
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    expect(receipts).toEqual([id, id]);
+    if (result.status === "rejected") throw result.reason;
+    b.state.interrupted = run;
+    const next = await b.reopen();
+    const parked = await next.lane.read(next.auth, head, signal, scope => next.harness.talks!.head!(scope));
+    if ("unavailable" in parked) throw Error(parked.unavailable);
+    expect(parked.stoppable).toEqual(active.stoppable);
+    expect(parked.view.run).toBeUndefined();
+    const generation = active.generation;
+    const trace = await next.lane.read(next.auth, { kind: "run", id: run, session: id, chat: selected, run, generation,
+      depth: "summary", operation: "trace-page" }, signal, scope => next.harness.watches.tracePage!({ scope, run, generation }, {}));
+    expect(trace.items.length).toBeGreaterThan(0);
+    expect(trace.items.some(item => item.kind === "run_ended")).toBeFalse();
+    expect(next.app.db.query("SELECT state FROM talk_authorization WHERE user=? AND run=?").get(OWNER, run))
+      .toEqual({ state: "closed" });
+    expect(next.receipts).toHaveLength(0);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    b.waiting.open();
+    await Promise.allSettled([...completions, app.close()]);
+  }
+});
+
+test.each(["current", "policy", "credential", "forced"])("normal shutdown preserves only a verified original read (%s)", async mode => {
+  const held = gate();
+  const { app, auth, lane, state, send, port, model, reopen } = await fixture(false, true, undefined, held);
+  const authorize = port.authorize.bind(port);
+  let dispatched = 0;
+  const approved = Promise.withResolvers<void>();
+  spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+    const plan = await authorize(call, admission, proof);
+    if (admission && plan) {
+      dispatched++;
+      state.follow = true;
+    }
+    if (admission || !plan) approved.resolve();
+    return plan;
+  });
+  const post = send("bay", { kind: "guide", tool: "todo" });
+  try {
+    await Promise.race([approved.promise, post]);
+    expect(dispatched).toBe(1);
+    await Promise.race([model.received(2), post]);
+    expect(model.requests).toHaveLength(2);
+    const row = app.db.query<{ run: string; original: string; binding: string; state: string }, [string]>(
+      "SELECT run,original,binding,state FROM talk_authorization WHERE user=?").get(OWNER)!;
+    expect(row.state).toBe("dispatched");
+    const { run } = row;
+    const memo: ReadBinding = JSON.parse(row.binding);
+    const key = { run, session, chat, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint };
+    if (mode === "credential") await app.auth.endSession(auth.credential!.hash);
+    app.builds.stopping.addEventListener("abort", () => {
+      if (mode === "policy") state.policy = false;
+      if (mode === "forced") app.builds.close();
+    }, { once: true });
+    const closing = app.close();
+    const [result, end, late, newPost] = await Promise.allSettled([
+      post, closing, lane.receipt!(auth, key, "verify", signal), send(),
+    ]);
+    expect(end.status).toBe("fulfilled");
+    expect(late.status).toBe("rejected");
+    expect(newPost.status).toBe("rejected");
+    if (mode === "current" && result.status === "rejected") throw result.reason;
+    if (mode !== "current") expect(result.status).toBe("rejected");
+    state.policy = true;
+    const next = await reopen();
+    const persisted = next.app.db.query("SELECT run,original,binding,state FROM talk_authorization WHERE user=? AND run=?")
+      .get(OWNER, run);
+    expect(persisted).toEqual({ ...row, state: mode === "current" ? "closed" : "dispatched" });
+    const saved: { original: OriginalTalk } = JSON.parse(row.original);
+    expect(await next.issuer.enroll!(saved.original.request, signal)).toBeUndefined();
+    if (mode === "credential") await expect(next.lane.receipt!(auth, key, "verify", signal)).rejects.toThrow();
+    else expect(await next.lane.receipt!(auth, key, "verify", signal)).toBe(mode === "current");
+    expect(await next.lane.receipt!(next.auth, key, "verify", signal)).toBeFalse();
+    expect(dispatched).toBe(1);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
+});
+
+test.each(["bound", "dispatched"])("normal shutdown bars dispatch during the original read check (%s)", async phase => {
+  const held = gate();
+  const { app, auth, send, port, model, reopen, harness } = await fixture(false, true, undefined, held);
+  const authorize = port.authorize.bind(port);
+  const entering = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let refused = false;
+  const list = harness.definitions.list.bind(harness.definitions);
+  // Stop either before entering dispatch, or while its last registry
+  // recheck is outstanding after the writer has recorded the attempt.
+  let checking = false;
+  spyOn(harness.definitions, "list").mockImplementation(async (...args) => {
+    if (checking && phase === "dispatched" && app.db.query(
+      "SELECT 1 FROM talk_authorization WHERE user=? AND state='dispatched'").get(OWNER)) {
+      entering.resolve();
+      await resume.promise;
+    }
+    return list(...args);
+  });
+  spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+    if (!admission) return authorize(call, admission, proof);
+    checking = true;
+    if (phase === "bound") {
+      entering.resolve();
+      await resume.promise;
+    }
+    const plan = await authorize(call, admission, proof);
+    refused = !plan;
+    return plan;
+  });
+  const post = send("bay", { kind: "guide", tool: "todo" });
+  try {
+    await Promise.race([entering.promise, post]);
+    const row = app.db.query<{ run: string; binding: string; state: string }, [string]>(
+      "SELECT run,binding,state FROM talk_authorization WHERE user=?").get(OWNER)!;
+    expect(row.state).toBe(phase);
+    const closing = app.close();
+    resume.resolve();
+    const [result, end] = await Promise.allSettled([post, closing]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused).toBeTrue();
+    expect(result.status).toBe("rejected");
+    const next = await reopen();
+    expect(next.app.db.query("SELECT run,binding,state FROM talk_authorization WHERE user=?").get(OWNER)).toEqual(row);
+    const memo: ReadBinding = JSON.parse(row.binding);
+    const key = { session, chat, run: row.run, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint };
+    expect(await next.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+    expect(model.requests).toHaveLength(1);
+  } finally {
+    resume.resolve();
+    held.open();
+    await Promise.allSettled([post, app.close()]);
   }
 });

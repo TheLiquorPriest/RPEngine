@@ -75,7 +75,7 @@ export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
   dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
-  finishTalk?(live: () => boolean): Promise<void>;
+  finishTalk?(live: (readOp?: string) => boolean): Promise<void>;
   prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;

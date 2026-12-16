@@ -150,6 +150,9 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
     let released = false, stale = false, saved: Saved | undefined;
     const live = () => !released && !stale && !signal.aborted && turns() === lane && same(limits, input.limits())
       && current(page, original, registryDigest);
+    // A stored original remains evidence for its own checkpoint. It
+    // cannot open an actor, bind a task or authorize dispatch during drain.
+    const active = () => !app.builds.barred && live();
     const held = (db: Database) => {
       if (!saved || db !== app.db || !live()) return;
       const found = lookup(db, page, run, limits.bytes);
@@ -164,11 +167,14 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
     if (input.live && !actor) return;
     return {
       liveActor: actor && {
-        member: () => live() ? actor.member() : undefined,
-        observe: (read, custody) => actor.observe(read, custody),
-        approval: actor.approval?.bind(actor),
+        member: () => active() ? actor.member() : undefined,
+        observe(read, custody) {
+          requireEvidence(active(), "stale");
+          return actor.observe(read, custody);
+        },
+        approval: target => active() && actor.approval?.(target) === true,
         retained(op) {
-          if (!live()) return;
+          if (!active()) return;
           const command = commands.retained(user, op);
           if (command) return command.variant.kind === "stopTalk" && command.variant.run === run
             && command.variant.session === session ? { original: command } : undefined;
@@ -178,12 +184,12 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
         },
       },
       async issue(checkpoint, authorization) {
-        requireEvidence(!saved && authorization === digest([original, stamp]) && live(), "stale");
+        requireEvidence(!saved && authorization === digest([original, stamp]) && active(), "stale");
         const entry = { original, registryDigest, checkpoint, authorization };
         const body = encode(entry);
         requireEvidence(Buffer.byteLength(body) <= limits.bytes, "unavailable");
         await app.writes.run(db => {
-          requireEvidence(db.inTransaction && live() && !removing(db, user) && !unplaced(db, user), "forbidden");
+          requireEvidence(db.inTransaction && active() && !removing(db, user) && !unplaced(db, user), "forbidden");
           const result = db.run(`INSERT INTO talk_authorization(user,run,original,seal,state) VALUES(?,?,?,?,'issued')`,
             [user, run, body, signature(page, run, body, "issued", null)]);
           retain(db, page, run, result.lastInsertRowid);
@@ -198,37 +204,38 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
         const entry = held(db);
         if (entry) return { original, bindings: entry.memo ? [entry.memo] : [] };
       },
-      ready: dispatch => held(app.db)?.row.state === (dispatch ? "bound" : "issued"),
+      ready: dispatch => !app.builds.barred && held(app.db)?.row.state === (dispatch ? "bound" : "issued"),
       async bind(memo, stop, authorized) {
         if (!saved || !approved || memo.template !== approved.id || memo.authorization !== saved.authorization
-          || memo.checkpoint !== saved.checkpoint || stop.aborted || !authorized() || !live()) return false;
+          || memo.checkpoint !== saved.checkpoint || stop.aborted || !authorized() || !active()) return false;
         return app.writes.run(db => {
           const entry = held(db);
-          if (!entry || entry.row.state !== "issued" || entry.memo || !authorized() || stop.aborted) return false;
+          if (!entry || entry.row.state !== "issued" || entry.memo || !authorized() || app.builds.barred || stop.aborted) return false;
           advance(db, page, run, entry.row, "bound", memo);
           requireEvidence(authorized() && same(held(db)?.memo, memo), "stale");
           return true;
         }, undefined, stop);
       },
       async dispatchTalk(call, authorized) {
-        if (!authorized() || !live()) return false;
+        if (!authorized() || !active()) return false;
         const dispatched = await app.writes.run(db => {
           const entry = held(db);
-          if (!entry?.memo || entry.row.state !== "bound" || !authorized()
+          if (!entry?.memo || entry.row.state !== "bound" || !authorized() || app.builds.barred
             || entry.memo.op !== call.op || entry.memo.invocation !== call.invocation) return false;
           advance(db, page, run, entry.row, "dispatched", entry.memo);
           requireEvidence(authorized() && held(db)?.row.state === "dispatched", "stale");
           return true;
         }, undefined, signal);
-        return dispatched && await registered() && authorized() && held(app.db)?.row.state === "dispatched";
+        return dispatched && !app.builds.barred && await registered() && !app.builds.barred && authorized() && held(app.db)?.row.state === "dispatched";
       },
       async finishTalk(authorized) {
         requireEvidence(authorized() && await registered(), "stale");
         await app.writes.run(db => {
           const entry = held(db);
-          requireEvidence(entry && authorized() && (entry.row.state === "issued" || entry.row.state === "dispatched"), "forbidden");
+          requireEvidence(entry && (entry.row.state === "issued" && !entry.memo
+            || entry.row.state === "dispatched" && entry.memo) && authorized(entry.memo?.op), "forbidden");
           advance(db, page, run, entry.row, "closed", entry.memo);
-          requireEvidence(authorized() && held(db)?.row.state === "closed", "stale");
+          requireEvidence(authorized(entry.memo?.op) && held(db)?.row.state === "closed", "stale");
         }, undefined, signal);
       },
       visible: (db, who, to, ref) => db === app.db && live() && sameScope(who, scope) && to === request.agent.id

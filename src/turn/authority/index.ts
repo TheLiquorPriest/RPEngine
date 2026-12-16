@@ -51,6 +51,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const drained = Promise.withResolvers<void>();
 
   async function close() {
+    // Harness has drained its seats. A stored post may still be sealing
+    // the original after talk() returned. Its signal includes withdrawal
+    // and the caller's cancellation, even while we wait for that write.
+    if (draining && opening && app.builds.stopping.aborted && !app.builds.writerBarred) await drained.promise;
     stop.abort();
     ready = false;
     peer = undefined;
@@ -278,7 +282,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       }
     } finally {
       if (pending) app.builds.stopping.removeEventListener("abort", cancel);
-      if (--opening === 0 && stop.signal.aborted) drained.resolve();
+      if (--opening === 0 && (draining || stop.signal.aborted)) drained.resolve();
     }
   }
 
@@ -385,7 +389,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             stored?.();
           } });
         requireEvidence(placed, "unavailable");
-        await op.held.finishTalk?.(() => op.checkpoint());
+        // A dispatch attempt is durable before its last authorization
+        // check. Seal a read only after this operation pinned that grant.
+        await op.held.finishTalk?.(readOp => op.checkpoint() && (readOp === undefined || !!op.dispatched(readOp)));
       }, undefined, structuredClone(auth));
     },
     async read(auth, target, signal, call) {

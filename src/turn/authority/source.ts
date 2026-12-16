@@ -144,7 +144,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return {
       ...structuredClone(at), writer, catalog: aggregate,
       live() {
-        if (signal.aborted || app.builds.stopping.aborted || app.builds.barred || !authenticated(app, auth)) return false;
+        // Receipts and unstored posts lose their signal at the admission
+        // barrier. Only the stored post keeps its signal until withdrawal.
+        if (signal.aborted || app.builds.writerBarred || !authenticated(app, auth)) return false;
         const view = inventory(user);
         return view.state === "ready" && !view.barred && same(thread.get(user, session), { chat: chat ?? null, opened })
           && same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer
@@ -199,7 +201,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       withdrawThread: threads.withdraw.bind(threads),
     }),
     async receipt(auth, key, action, signal) {
-      if (!input.receipt || !authenticated(app, auth)) return false;
+      if (!input.receipt || app.builds.barred || !authenticated(app, auth)) return false;
       const { session } = key, { user } = auth;
       const row = thread.get(user, session);
       if (!row || row.chat !== key.chat) return false;
@@ -207,7 +209,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       const writer = address(at.scope)?.writer;
       if (!writer) return false;
       const ticket = origin(auth, at, row.opened, writer, signal);
-      return ticket.live() && await input.receipt(ticket, key, action, signal) && ticket.live();
+      return ticket.live() && await input.receipt(ticket, key, action, signal) && !app.builds.barred && ticket.live();
     },
     steering: live && steering(app, input, available),
     async closeIntent(call, op, close) {
