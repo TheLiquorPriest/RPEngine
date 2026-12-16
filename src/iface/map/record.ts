@@ -23,9 +23,9 @@ export function draftChange(world: WorldDoc, state: Readonly<WorldState>, edit: 
 }
 
 /** The `space.pos` event that puts `id` on a square of the grid of `scope` (null: off it), from where it stood. */
-export function positionEvent(grid: Pick<Drawn, "scope">, id: EntityId, at: Square | null, from: Square | null): JsonObject {
+export function positionEvent(grid: Pick<Drawn, "scope">, id: EntityId, at: Square | null, from: Square | null, path?: readonly Square[]): JsonObject {
   const spot = (s: Square | null): JsonObject | null => (s ? { scope: grid.scope, ...cellOf(s) } : null);
-  return { type: POS_EVENT, data: { entity: id, at: spot(at), from: spot(from) } };
+  return { type: POS_EVENT, data: { entity: id, at: spot(at), from: spot(from), ...(path && { path: path.map(s => [...s]) }) } };
 }
 
 /** That event as a change to record. */

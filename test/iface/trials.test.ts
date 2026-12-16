@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRef, HostTool, JsonObject, JsonValue, ToolCtx } from "rp-harness/contract";
+import type { TrialProducer, TrialTransition } from "../../src/iface/trials";
 import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
@@ -344,7 +345,9 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
   });
 
   test("(c) kept trial preserves exact draws and reports trial_kept_over when staged state moved without refusing", async () => {
-    const r = await rig({}, richSpanWorld());
+    const accepted: TrialTransition[] = [];
+    const producer: TrialProducer = { recordTrial: source => { accepted.push(source); } };
+    const r = await rig({ ...producer, files: shippedTexts() }, richSpanWorld());
     const gm: AgentRef = { id: "gm-1", definition: "gm", key: "gm" };
 
     // Open trial "lock-try", run `act test_lock` (rolls 1d20 and sets mood), and also set mood explicitly on a second call.
@@ -386,6 +389,11 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     const keptRow = r.s.trials.allOfTurn(r.turn.id).find((t) => t.name === "lock-try")!;
     expect(keptRow.status).toBe("kept");
     expect(keptRow.draws).toEqual(trialRowBeforeKeep.draws);
+    expect(accepted.map(a => a.action)).toEqual(["open", "rehearse", "keep"]);
+    expect(accepted.every(a => a.trial.id === keptRow.id)).toBe(true);
+    expect(accepted[1].rehearsal?.rows.map(row => row.value)).toEqual(trialRowBeforeKeep.changes.map(row => row.value));
+    expect(accepted[1].rehearsal?.rows.every(row => row.applied && row.id < 0)).toBe(true);
+    expect(accepted[2].changes).toEqual(r.s.changes(r.turn.id).slice(-trialRowBeforeKeep.changes.length).map(row => row.id));
   });
 
   test("(c) keep with until stages up to each hour/beat across events on either side of the cut and matches whole-span state, dates, and draws", async () => {

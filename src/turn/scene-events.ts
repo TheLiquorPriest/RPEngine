@@ -1,4 +1,7 @@
-// Attendance is a reading of one turn's accepted changes. Nothing here records another history.
+// §5.5. The stage reads attendance from the fold. The spectator feed indexes
+// only independently attested scene evidence and never feeds the stage.
+export { appendScene, type SceneAdmission, type SceneCut, type SceneMark } from "./scene-events/record";
+export type { SceneContext, SceneSource } from "./scene-events/sources";
 import { sliceOf as castSlice } from "../cast/fold";
 import { charactersOf, chatLine } from "../cast/record";
 import { personNamed } from "../cast/secrets";
