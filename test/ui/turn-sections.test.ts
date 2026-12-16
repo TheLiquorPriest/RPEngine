@@ -6,13 +6,14 @@ import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import { sectionListSource, sectionModules } from "../../scripts/ui/pages";
 import type { HaltedTurn, TurnReply } from "../../src/shared/api";
+import type { RpeClient } from "../../src/ui/client";
 import { HaltedOffer } from "../../src/ui/halted";
 import { applyRead, EMPTY_LIVE, type RunNode, runsOf } from "../../src/ui/live-model";
 import { parseNoticeLines } from "../../src/ui/notice-words";
-import { NO_FOLDER, TURN_SECTIONS, turnKindWords, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
+import { NO_FOLDER, readCarried, readTurns, TurnsView, type TurnsViewProps, TURN_SECTIONS, turnKindWords, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
 import { turnRunTitle } from "../../src/ui/pages/turns/parts";
 import { spansOf } from "../../src/ui/turn-model";
-import { AUTHOR, earlierTurn, T0, turnAt } from "./recorded";
+import { AUTHOR, CHAT, EARLIER, earlierTurn, T0, turnAt } from "./recorded";
 import { expand, textOf } from "./vnodes";
 
 function view(turn: TurnReply, over: Partial<TurnViewProps> = {}): string {
@@ -208,4 +209,48 @@ describe("a turn that stopped and was gone on with", () => {
     expect(turnKindWords({ kind: "new", runs: [{ kind: "new" }] })).toBe("New reply");
     expect(turnRunTitle({ kind: "resume" }, { started: { run: "turn", turn: "new", lead: "author" } as RunNode["started"] })).toBe("Gone on with, led by author");
   });
+});
+
+test("carried history reads one page on demand, keeps the first on failure and cancels on leaving", async () => {
+  type Page = NonNullable<TurnsViewProps["carriedPage"]>;
+  const seen: Page[] = [];
+  const asked: { signal: AbortSignal; query: { from: number; limit: number } }[] = [];
+  const stop = readCarried({
+    call: (async (_: string, _params: unknown, options: typeof asked[number]) => {
+      asked.push(options);
+      if (asked.length === 2) throw Error("Unavailable");
+      return { turns: [{ turn: `kept-${options.query.from}`, message: "msg", engine: "classic", departures: 0, texts: 2 }], total: 2, more: asked.length === 1 };
+    }) as RpeClient["call"],
+  }, CHAT, 1, page => seen.push(page));
+  await Promise.resolve();
+  const first = seen.at(-1)!;
+  expect(asked.map(a => a.query)).toEqual([{ from: 0, limit: 1 }]);
+  const props = { chat: CHAT, turns: [], more: false, loading: false, problem: null, onMore() {}, onOpen() {} };
+  expect(textOf(expand(h(TurnsView, { ...props, carriedPage: first })))).toContain("More carried turns");
+  await first.next();
+  expect(seen.at(-1)?.problem).toContain("Unavailable");
+  await seen.at(-1)!.next();
+  expect(asked.map(a => a.query.from)).toEqual([0, 1, 1]);
+  expect(seen.at(-1)?.rows.map(r => r.turn)).toEqual(["kept-0", "kept-1"]);
+  stop();
+  expect(asked.every(a => a.signal.aborted)).toBe(true);
+});
+
+test("a burst of changes during a Turns read schedules one catch-up and leaving cancels it", async () => {
+  const signals: AbortSignal[] = [];
+  const first = Promise.withResolvers<{ turns: typeof EARLIER; more: boolean }>();
+  const reader = readTurns({
+    call: ((_: string, _params: unknown, options: { signal: AbortSignal }) => {
+      signals.push(options.signal);
+      return first.promise;
+    }) as RpeClient["call"],
+  }, CHAT, 2, () => {});
+  reader.refresh();
+  reader.refresh();
+  expect(signals).toHaveLength(1);
+  first.resolve({ turns: EARLIER, more: true });
+  await Bun.sleep(0);
+  expect(signals).toHaveLength(2);
+  reader.stop();
+  expect(signals.every(signal => signal.aborted)).toBe(true);
 });

@@ -170,11 +170,20 @@ export interface Whose {
  * site (`together`), that is someone's `home`, and its residents.
  */
 function residentsAt(ctx: ThingContext, place: PlaceId): { home: PlaceId; residents: EntityId[] } | null {
+  const byHome = passMemo([ctx.state, ctx.state.entities, ctx.world], "things.residents", () => {
+    const homes = new Map<PlaceId, EntityId[]>();
+    for (const id of Object.keys(ctx.state.entities).sort()) {
+      const at = own(ctx.state.entities, id)?.fields.home;
+      if (typeof at !== "string" || !isPerson(ctx, id) || isGone(ctx.state, id)) continue;
+      const people = homes.get(at) ?? [];
+      people.push(id);
+      homes.set(at, people);
+    }
+    return homes;
+  });
   for (let at: PlaceId | undefined = place, guard = 0; at && guard < CHAIN_DEPTH && together(ctx.world, place, at); at = own(ctx.world.places, at)?.parent, guard++) {
     const home = at;
-    const residents = Object.keys(ctx.state.entities)
-      .filter((id) => own(ctx.state.entities, id)?.fields.home === home && isPerson(ctx, id) && !isGone(ctx.state, id))
-      .sort();
+    const residents = byHome.get(home) ?? [];
     if (residents.length > 0) return { home, residents };
   }
   return null;

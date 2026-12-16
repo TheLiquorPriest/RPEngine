@@ -11,9 +11,9 @@ import { hasOwn, isRecord } from "../shared/json";
 import { lorePinsOf } from "../shared/lore";
 import { DOMAINS, type KindId } from "../shared/ids";
 import type { GmEntity, GmField, GmRosterEntry, GmView } from "../shared/state-view";
-import { tiersInOrder } from "../shared/tiers";
+import { tierOf, tiersInOrder } from "../shared/tiers";
 import type { FieldDef, FieldType, WorldDoc } from "../shared/world";
-import { BUILTIN_RELATIONS, ENGINE_FIELDS, GM_OWNER, GM_OWNER_NAME, lifeStateOf, lifeStatesOf } from "../shared/world";
+import { BUILTIN_LIFE_STATES, BUILTIN_RELATIONS, ENGINE_FIELDS, GM_OWNER, GM_OWNER_NAME, lifeStateOf, lifeStatesOf } from "../shared/world";
 import { PARTY_KINDS } from "../shared/finance";
 import { fieldBounds } from "./effects";
 import { optionalQuery, own } from "./pack-kit";
@@ -183,7 +183,8 @@ const WORLD_PARTS: { [P in GmWorldPart]: (reg: Registry, ctx: ReadContext, pick:
   places: (_reg, ctx) => {
     // Who may enter each place and whose it is (the orgs pack's GM → Places control).
     const entry = optionalQuery(ctx, "orgs.place_entry");
-    return Object.values(ctx.world.places).map((p) => ({ id: p.id, name: p.name, visibility: p.visibility ?? "public", parent: p.parent ?? null, pins: own(lorePinsOf(ctx.world).places, p.id)?.length ?? 0, ...(entry ? { entry: entry(ctx, p.id) } : {}) }));
+    const pins = lorePinsOf(ctx.world).places;
+    return Object.values(ctx.world.places).map((p) => ({ id: p.id, name: p.name, visibility: p.visibility ?? "public", parent: p.parent ?? null, pins: own(pins, p.id)?.length ?? 0, ...(entry ? { entry: entry(ctx, p.id) } : {}) }));
   },
   tracks: (_reg, { world, state }) =>
     Object.values(world.tracks).map((t) => ({
@@ -238,8 +239,8 @@ export function buildGmRoster(reg: Registry, world: WorldDoc, state: Readonly<Wo
 /**
  * How many one world part of the GM view holds, for its outline (`GmOutline`): counted where the
  * part reads them, without building it (the entities, the kinds, tiers, life states and domains,
- * the facets, places, tracks and relation types); a part a pack builds (the money, the
- * organizations, the fight, the routine roles) built and counted.
+ * the facets, places, tracks, encounters and relation types). The Play area counts
+ * the remaining packs directly. The offline engine has only their view queries.
  */
 export function gmWorldPartCount(reg: Registry, world: WorldDoc, state: Readonly<WorldState>, part: GmWorldPart): number {
   const ctx = reg.context(world, state);
@@ -249,9 +250,9 @@ export function gmWorldPartCount(reg: Registry, world: WorldDoc, state: Readonly
     case "kinds":
       return new Set([...[...reg.kinds.values()].map((k) => k.id), ...Object.values(world.kinds).map((k) => k.id)]).size;
     case "tiers":
-      return tiersInOrder(world).length;
+      return Object.keys(world.tiers ?? {}).reduce((n, id) => n + Number(!!tierOf(world, id)), 0);
     case "lifeStates":
-      return lifeStatesOf(world).length;
+      return new Set([...Object.keys(BUILTIN_LIFE_STATES), ...Object.keys(isRecord(world.lifeStates) ? world.lifeStates : {})]).size;
     case "domains":
       return DOMAINS.length;
     case "places":
@@ -262,6 +263,8 @@ export function gmWorldPartCount(reg: Registry, world: WorldDoc, state: Readonly
       return Object.keys(ctx.world.classifications).length;
     case "relationTypes":
       return new Set([...[...reg.relations.values()].map((d) => d.id), ...Object.values(world.relations).map((d) => d.id), ...BUILTIN_RELATIONS]).size;
+    case "encounter":
+      return optionalQuery(ctx, "combat.gm") && optionalQuery(ctx, "combat.round_key")?.(ctx) != null ? 1 : 0;
     default: {
       const value: unknown = WORLD_PARTS[part](reg, ctx, {});
       return Array.isArray(value) ? value.length : value === null ? 0 : 1;

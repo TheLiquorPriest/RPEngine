@@ -246,6 +246,7 @@ export interface TurnsViewProps {
   carried?: number | null;
   /** The turns the migration carried into this chat, each as the carried route lists it. */
   carriedTurns?: readonly CarriedRow[];
+  carriedPage?: CarriedPage;
   /** The chat's revisions of past turns: each names its attempt's row, with what he asked and what came of it. */
   revisions?: readonly RevisionShown[];
   settle?: { shown: SettleShown; onSettle(): void };
@@ -306,6 +307,10 @@ export function TurnsView(props: TurnsViewProps) {
           Older turns
         </Button>
       ) : null}
+      {props.carriedPage?.problem && <Banner tone="neg" icon="alert" title="Carried turns could not be read">{props.carriedPage.problem}</Banner>}
+      {props.carriedPage?.more && (
+        <Button busy={props.carriedPage.loading} onClick={props.carriedPage.next}>More carried turns</Button>
+      )}
       {props.jobs === undefined ? null : <JobsView shown={props.jobs.shown} everyChat={false} onCancel={props.jobs.onCancel} />}
     </div>
   );
@@ -344,18 +349,32 @@ export function withNewest(held: TurnsRead, page: { turns: readonly TurnRow[]; m
 export function readTurns(client: Pick<RpeClient, "call">, chat: string, limit: number, onChange: (read: TurnsRead) => void): { more(): void; refresh(): void; stop(): void } {
   let read: TurnsRead = { turns: [], more: false, loading: true, problem: null };
   let alive = true;
+  let pending = false;
+  let changed = false;
+  const controller = new AbortController();
   const show = (next: Partial<TurnsRead>): void => {
     if (!alive) return;
     read = { ...read, ...next };
     onChange(read);
   };
-  const page = async (before: string | undefined) => replyOf(await client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit, ...(before === undefined ? {} : { before }) } }));
+  const page = async (before: string | undefined) => replyOf(await client.call("GET /api/v1/chats/:chat/turns", { chat }, { signal: controller.signal, query: { limit, ...(before === undefined ? {} : { before }) } }));
   /** `first`: the first read, the one `loading` waits for before any turn is held. */
   const newest = (first: boolean): void => {
+    if (pending) {
+      changed = true;
+      return;
+    }
+    pending = true;
     page(undefined).then(
       (list) => show({ ...withNewest(read, list), realities: list.realities ?? null, problem: null, ...(first ? { loading: false } : {}) }),
       (error: unknown) => show({ problem: errorWords(error), ...(first ? { loading: false } : {}) }),
-    );
+    ).finally(() => {
+      pending = false;
+      if (alive && changed) {
+        changed = false;
+        newest(false);
+      }
+    });
   };
   // A page moving to this chat shows it as unread at once, not the last chat's turns.
   onChange(read);
@@ -363,11 +382,12 @@ export function readTurns(client: Pick<RpeClient, "call">, chat: string, limit: 
   return {
     more() {
       const last = read.turns.at(-1);
-      if (read.loading || last === undefined) return;
+      if (read.loading || !read.more || last === undefined) return;
       show({ loading: true, problem: null });
       page(last.id).then(
         (list) => {
-          // A refresh may have come back meanwhile: the older turns go after whatever is held now.
+          // A refresh can replace a disconnected tail while this page is in flight.
+          if (read.turns.at(-1)?.id !== last.id) return show({ loading: false });
           const held = new Set(read.turns.map((t) => t.id));
           show({ turns: [...read.turns, ...list.turns.filter((t) => !held.has(t.id))], more: list.more, loading: false, problem: null });
         },
@@ -379,18 +399,37 @@ export function readTurns(client: Pick<RpeClient, "call">, chat: string, limit: 
     },
     stop() {
       alive = false;
+      controller.abort();
     },
   };
 }
 
-/** Every turn the migration carried into a chat, its pages read one after another to the end. */
-export async function readCarried(client: Pick<RpeClient, "call">, chat: string, limit: number): Promise<{ rows: CarriedRow[]; total: number }> {
-  const rows: CarriedRow[] = [];
-  for (;;) {
-    const page = await client.call("GET /api/v1/chats/:chat/carried", { chat }, { query: { from: rows.length, limit } });
-    rows.push(...page.turns);
-    if (!page.more || page.turns.length === 0) return { rows, total: page.total };
+interface CarriedPage {
+  rows: CarriedRow[];
+  total: number;
+  more: boolean;
+  loading: boolean;
+  problem: string | null;
+  next(): void;
+}
+
+/** Migration order differs from run order. Page it independently on request. */
+export function readCarried(client: Pick<RpeClient, "call">, chat: string, limit: number, show: (page: CarriedPage) => void) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let page: CarriedPage = { rows: [], total: 0, more: true, loading: false, problem: null, next };
+  async function next() {
+    if (signal.aborted || page.loading || !page.more) return;
+    show(page = { ...page, loading: true, problem: null });
+    try {
+      const read = await client.call("GET /api/v1/chats/:chat/carried", { chat }, { signal, query: { from: page.rows.length, limit } });
+      if (!signal.aborted) show(page = { ...page, loading: false, rows: [...page.rows, ...read.turns], total: read.total, more: read.more && read.turns.length > 0 });
+    } catch (error) {
+      if (!signal.aborted) show(page = { ...page, loading: false, problem: errorWords(error) });
+    }
   }
+  void next();
+  return () => controller.abort();
 }
 
 export function TurnsPage(props: { chat: string }) {
@@ -399,8 +438,8 @@ export function TurnsPage(props: { chat: string }) {
   const turnsAtATime = useUiSetting("turnsAtATime");
   const [read, setRead] = useState<TurnsRead>({ turns: [], more: false, loading: true, problem: null });
   const [settle, setSettle] = useState<SettleShown>(NO_SETTLE);
-  // The turns a migration carried into the chat, read to the end: each marks its row in the list, and the rest are listed after it. A chat none was carried into answers none.
-  const carriedRead = useRead(() => readCarried(app.client, chat, turnsAtATime), [chat]);
+  const [carried, setCarried] = useState<CarriedPage>();
+  useEffect(() => readCarried(app.client, chat, turnsAtATime, setCarried), [chat, turnsAtATime]);
   const reader = useRef<{ more(): void } | null>(null);
   // The chat's revisions of past turns, read with the list and again as it changes: each names its attempt's row.
   const [changes, setChanges] = useState(0);
@@ -410,29 +449,37 @@ export function TurnsPage(props: { chat: string }) {
   useEffect(() => {
     setSettle(NO_SETTLE);
     setJobs(NO_JOBS);
-    const reading = readTurns(app.client, chat, turnsAtATime, setRead);
-    reader.current = reading;
-    const jobsReading = readJobs(app.client, chat, setJobs);
-    jobsReader.current = jobsReading;
-    // A run that begins or ends changes the list, whether Settle now can be pressed, and how the chat's jobs stand: they are read again then.
-    const off = onChatChange(app.client, chat, () => {
+    let reading: ReturnType<typeof readTurns> | undefined;
+    let jobsReading: JobsReader | undefined;
+    // The first follow acknowledgement starts the list. Later resets or changes
+    // catch up. If following fails, the page can still be read.
+    const start = () => {
+      if (reading) return;
+      reader.current = reading = readTurns(app.client, chat, turnsAtATime, setRead);
+      jobsReader.current = jobsReading = readJobs(app.client, chat, setJobs);
+    };
+    setRead({ turns: [], more: false, loading: true, problem: null });
+    const off = onChatChange({ follow: (id, listener) => app.client.follow(id, { ...listener, refused: start }) }, chat, () => {
+      if (!reading) return start();
       reading.refresh();
-      jobsReading.refresh();
+      jobsReading?.refresh();
       setChanges((n) => n + 1);
     });
     return () => {
       off();
-      reading.stop();
-      jobsReading.stop();
+      reading?.stop();
+      jobsReading?.stop();
+      reader.current = jobsReader.current = null;
     };
   }, [chat, turnsAtATime]);
-  const total = carriedRead.value?.total ?? 0;
+  const total = carried?.total ?? 0;
   return (
     <TurnsView
       {...read}
       chat={chat}
       carried={total > 0 ? total : null}
-      carriedTurns={carriedRead.value?.rows ?? []}
+      carriedTurns={carried?.rows ?? []}
+      {...(carried ? { carriedPage: carried } : {})}
       revisions={revisionsRead.value ?? []}
       settle={{ shown: settle, onSettle: () => settleNow(app.client, chat, setSettle) }}
       jobs={{ shown: jobs, onCancel: (job) => jobsReader.current?.cancel(job) }}

@@ -9,8 +9,19 @@
 import { route, RouteError, shape } from "../app";
 import { buildGmRoster, buildGmWorldPart, type GmPick, type GmWorldPart, gmWorldPartCount } from "../engine/gm-view";
 import { authorLines, markerLines } from "../engine/player-events";
-import { historyLines } from "../iface/history-lines";
-import { readPass } from "../engine/read-pass";
+import type { Workers } from "../app/workers/pool";
+import type { StoreBrief } from "../store/away";
+import { TAP, UNDOES } from "../store/change-units";
+import { orgTypeOf } from "../engine/org";
+import { isGone, kindIs } from "../engine/scope";
+import { objOf, optionalQuery, sliceOf } from "../engine/pack-kit";
+import { ownersIn } from "../shared/finance";
+import { ledgerHolders } from "../packs/economy/core/model";
+import { isParty } from "../packs/economy/core/pay";
+import { partyIdOf } from "../packs/orgs/core/view";
+import { chatFollow } from "../packs/castlife/core/routines";
+import { historyTexts, type HistoryTexts, linesOf } from "../iface/history-lines";
+import { passMemo, readPass } from "../engine/read-pass";
 import type { ReadContext } from "../engine/registry";
 import { gmThingExtras, gmThingsList, keepPlaces, keepThings, madePlaceViews, madeThings, type PathEvent } from "../engine/thing-gm";
 import { tidyFindings, tidyRun } from "../engine/thing-tidy";
@@ -22,7 +33,7 @@ import type { LedgerEvent, MarkerBody } from "../shared/ledger";
 import { withLines } from "../shared/lines";
 import type { GmView } from "../shared/state-view";
 import type { WorldDoc } from "../shared/world";
-import type { Store, UserStore } from "../store";
+import type { Store, StoreState, UserStore } from "../store";
 import { eventOf } from "../store/fold";
 import { STORE_OPS } from "../store/types";
 import { pathEventsBefore } from "./path-events";
@@ -69,28 +80,72 @@ export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<s
  * undone one is left out: an Undo records the reversal of one change of each unit of the edit (the store takes the rest of the unit with
  * it), citing it, so one change of the edit cited by an Undo is the edit undone, by whichever road the Undo came.
  */
-function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] {
-  const undone = new Set<number>();
-  const edits = new Map<string, { message: string; events: LedgerEvent[]; markers: MarkerBody[]; ids: number[] }>();
-  const path = s.path(chat);
-  const last = path.at(-1)?.message ?? "";
-  for (const c of s.ownerChanges(chat)) {
-    if (isRecord(c.cite) && typeof c.cite.undoes === "number") undone.add(c.cite.undoes);
-    const tap = isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
-    if (tap === null) continue;
-    const edit = edits.get(tap) ?? { message: last, events: [], markers: [], ids: [] };
-    // A time control, a realism level, what an addition becomes and how checks are decided are markers the store applies itself.
-    if (c.op === STORE_OPS.marker && isRecord(c.value)) edit.markers.push(c.value as unknown as MarkerBody);
-    const event = eventOf(c.op, c.value);
-    if (event !== null) edit.events.push(event);
-    edit.ids.push(c.id);
-    edits.set(tap, edit);
+function editTaps(store: Store, user: string, chat: string) {
+  // Seek backwards by first occurrence, the insertion order of the old tap map.
+  // Only a tap with a marker/event and no reversed member reaches the limit.
+  const tap = TAP.replaceAll("cite", "c.cite");
+  return store.db.query<{ tap: string }, [string, string, string, number]>(`
+    SELECT ${tap} AS tap FROM change c INDEXED BY change_owner_ord
+    WHERE c.user=?1 AND c.chat=?2 AND json_type(c.cite,'$.tap')='text'
+      AND c.ord=(SELECT min(ord) FROM change INDEXED BY change_tap
+        WHERE user=?1 AND chat=?2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap})
+      AND EXISTS (SELECT 1 FROM change INDEXED BY change_tap
+        WHERE user=?1 AND chat=?2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap}
+        AND json_type(value)='object' AND (op=?3 OR (substr(op,1,6)<>'store.' AND json_extract(value,'$.type')=op)))
+      AND NOT EXISTS (SELECT 1 FROM change m INDEXED BY change_tap
+        WHERE m.user=?1 AND m.chat=?2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap}
+        AND EXISTS (SELECT 1 FROM change INDEXED BY change_undo
+          WHERE user=?1 AND chat=?2 AND ${UNDOES} IS NOT NULL AND ${UNDOES}=m.id AND json_type(cite,'$.undoes') IN ('integer','real')))
+    ORDER BY c.ord DESC LIMIT ?4`).all(user, chat, STORE_OPS.marker, GM_EDITS);
+}
+
+function editsOf(store: Store, user: string, chat: string, ctx: ReadContext, taps: { tap: string }[]): GmView["edits"] {
+  if (!taps.length) return [];
+  const messageId = store.db.query<{ last: string | null }, [string, string]>(
+    "SELECT json_extract(path,'$[#-1].message') AS last FROM chat WHERE user=? AND id=?").get(user, chat)?.last ?? "";
+  const members = store.db.query<{ op: string; value: string }, [string, string, string]>(
+    `SELECT op,value FROM change INDEXED BY change_tap WHERE user=? AND chat=? AND ${TAP} IS NOT NULL AND ${TAP}=? ORDER BY ord`);
+  return taps.map(({ tap }, seq) => {
+    const markers: MarkerBody[] = [];
+    const events: LedgerEvent[] = [];
+    for (const c of members.all(user, chat, tap)) {
+      const value = JSON.parse(c.value) as JsonValue;
+      if (c.op === STORE_OPS.marker && isRecord(value)) markers.push(value as unknown as MarkerBody);
+      const event = eventOf(c.op, value);
+      if (event !== null) events.push(event);
+    }
+    return { messageId, seq, lines: [...markerLines(ctx.state, markers), ...authorLines(ctx.registry, ctx.world, ctx.state, events, 12)], undo: tap };
+  });
+}
+
+/** Count the pack selectors without building finances, powers or routine pages.
+ * Match buildPeopleMoney's party-kind precedence and buildOrgsGm's implicit party. */
+function countWorld(ctx: ReadContext, part: GmWorldPart): number {
+  const { registry, world, state } = ctx;
+  if (part === "routineRoles") {
+    if (!optionalQuery(ctx, "castlife.chat_roles")) return 0;
+    let count = 0;
+    for (const id of Object.keys(objOf(sliceOf(state, "castlife").follow))) if (chatFollow(state, id)?.role != null) count++;
+    return count;
   }
-  return [...edits.entries()]
-    .filter(([, e]) => !e.ids.some((id) => undone.has(id)) && (e.events.length > 0 || e.markers.length > 0))
-    .reverse()
-    .slice(0, GM_EDITS)
-    .map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: [...markerLines(ctx.state, e.markers), ...authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12)], undo: tap }));
+  if (part === "orgs") {
+    if (!optionalQuery(ctx, "orgs.gm")) return 0;
+    let count = partyIdOf(ctx).exists ? 0 : 1;
+    for (const id of Object.keys(state.entities)) if (!isGone(state, id) && orgTypeOf(ctx, id) !== null) count++;
+    return count;
+  }
+  if (part === "money") {
+    if (!optionalQuery(ctx, "economy.people_money")) return 0;
+    const holders = ledgerHolders(ctx);
+    let count = Number(Object.hasOwn(state.entities, world.pov));
+    for (const [id, e] of Object.entries(state.entities)) {
+      if (id === world.pov || !isParty(ctx, id) || ctx.levelOf(id, "money") === 0) continue;
+      const kind = ["business", "trust", "household", "group"].find(k => kindIs(registry, world, e.kind, k));
+      if (!kind || kind === "household" || holders.has(id) || ownersIn(e.fields).length) count++;
+    }
+    return count;
+  }
+  return gmWorldPartCount(registry, world, state, part);
 }
 
 /**
@@ -132,33 +187,42 @@ function problemOf(ask: GmPartQuery, part: GmReadPart | typeof GM_OUTLINE | unde
 }
 
 /** The key of the chat's head as the GM view reads it: its path's node, its revision, his newest change, and the reality looked into. */
-function keyOf(s: UserStore, chat: string, reality: string | null): string {
-  const row = s.chat(chat);
-  return `${row?.head ?? "~"}\u0000${row?.revision ?? ""}\u0000${s.ownerChanges(chat).at(-1)?.id ?? 0}${reality === null ? "" : `\u0000${reality}`}`;
+function keyOf(store: Store, user: string, chat: string, reality: string | null): string {
+  const row = store.db.query<{ head: string | null; revision: string | null; last: number | null }, [string, string]>(
+    `SELECT head, revision, (SELECT id FROM change INDEXED BY change_owner_ord WHERE user=?1 AND chat=?2 ORDER BY ord DESC LIMIT 1) AS last
+      FROM chat WHERE user=?1 AND id=?2`).get(user, chat);
+  return `${row?.head ?? "~"}\u0000${row?.revision ?? ""}\u0000${row?.last ?? 0}${reality === null ? "" : `\u0000${reality}`}`;
+}
+
+function checkedPart(ask: GmPartQuery) {
+  const part = ask.part === GM_OUTLINE ? GM_OUTLINE : ask.part === GM_ROSTER ? GM_ROSTER : GM_PARTS.find((p) => p === ask.part);
+  const problem = problemOf(ask, part);
+  if (problem !== null || part === undefined) throw new RouteError(400, problem ?? "");
+  return part;
 }
 
 /**
  * One part of the GM view at the chat's head, as `lre.gm.part` answers it; `same` where `since` is the head's key still. With `reality`,
  * the world's parts as they are in that reality, which the page only looks at; his edits are the chat's, worded as the scene reads them.
  */
-export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null): (GmPartAnswer & { key: string }) | { part: string; id: string | null; key: string; same: true } {
-  const s = store.user(user);
-  const part = ask.part === GM_OUTLINE ? GM_OUTLINE : ask.part === GM_ROSTER ? GM_ROSTER : GM_PARTS.find((p) => p === ask.part);
-  const problem = problemOf(ask, part);
-  if (problem !== null || part === undefined) throw new RouteError(400, problem ?? "");
-  const key = keyOf(s, chat, reality);
+export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null, head?: () => StoreState): (GmPartAnswer & { key: string }) | { part: string; id: string | null; key: string; same: true } {
+  const part = checkedPart(ask);
+  // The worker gives one head reader to one user, chat and reality in this pass.
+  const cached = <T>(name: string, read: () => T) => head ? passMemo([head], name, read) : read();
+  const key = cached("key", () => keyOf(store, user, chat, reality));
   if (since === key) return { part: ask.part, id: ask.id ?? null, key, same: true };
-  const ctx = chatContext(store, user, chat, reality);
+  const ctx = cached("context", () => chatContext(store, user, chat, reality, head));
   const { registry, world, state } = ctx;
-  const chatParts: Partial<Record<GmReadPart, () => unknown>> = { edits: () => editsOf(s, chat, reality === null ? ctx : chatContext(store, user, chat)), refused: () => [], held: () => [] };
+  const active = () => cached("taps", () => editTaps(store, user, chat));
+  const chatParts: Partial<Record<GmReadPart, () => unknown>> = { edits: () => editsOf(store, user, chat, reality === null ? ctx : chatContext(store, user, chat, null, head), active()), refused: () => [], held: () => [] };
   const whole = (p: GmReadPart): unknown => chatParts[p]?.() ?? (p === GM_ROSTER ? buildGmRoster(registry, world, state) : buildGmWorldPart(registry, world, state, p as GmWorldPart));
   const answer = readPass((): GmPartAnswer => {
     if (part === GM_OUTLINE) {
       const outline: GmOutline = [GM_PARTS[0], GM_ROSTER, ...GM_PARTS.slice(1)]
         .filter((p) => !NOT_HERE.includes(p))
         .map((p) => {
-          const value = p === GM_ROSTER || p === "entities" || chatParts[p] !== undefined ? null : gmWorldPartCount(registry, world, state, p as GmWorldPart);
-          const count = value ?? (p === GM_ROSTER || p === "entities" ? Object.keys(state.entities).length : (whole(p) as unknown[]).length);
+          const count = p === "edits" ? active().length : p === "refused" || p === "held" ? 0
+            : countWorld(ctx, p === GM_ROSTER ? "entities" : p as GmWorldPart);
           return { part: p, count, ...(ask.bytes === true ? { bytes: Buffer.byteLength(JSON.stringify(whole(p)), "utf8") } : {}) };
         });
       return { part: GM_OUTLINE, id: null, value: outline };
@@ -191,7 +255,95 @@ export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuer
 }
 
 /** What the GM reads take from the play area: the store, the chat's settings and guidance files (the history lines his edits are worded in), and the writer of a chat's setting (Leave it). */
-export type GmReadDeps = Pick<PlayDeps, "store" | "settings" | "texts" | "writeChatSetting">;
+export type GmReadDeps = Pick<PlayDeps, "store" | "settings" | "texts" | "writeChatSetting"> & { workers?: Workers };
+
+type GmRequest = { ask: GmPartQuery; since: string | null };
+export interface GmBatch {
+  brief: StoreBrief;
+  user: string;
+  chat: string;
+  reality: string | null;
+  texts: HistoryTexts;
+  requests: GmRequest[];
+}
+
+export function projectParts(store: Store, head: () => StoreState, batch: GmBatch) {
+  const { user, chat, reality, requests } = batch;
+  const lines = linesOf(batch.texts);
+  const answers = new Map<string, ReturnType<typeof gmPart>>();
+  return withLines(lines, () => readPass(() => requests.map(({ ask, since }) => {
+    try {
+      const key = JSON.stringify([ask, since]);
+      let answer = answers.get(key);
+      if (!answer) {
+        answer = gmPart(store, user, chat, ask, since, reality, head);
+        answers.set(key, answer);
+      }
+      return { answer };
+    } catch (error) {
+      if (!(error instanceof RouteError)) throw error;
+      return { status: error.status, message: error.message };
+    }
+  })));
+}
+
+/** World opens several parts together. Share the guidance read, head and pass.
+ * A cancelled request releases just its own interest in that snapshot. */
+function partReader({ store, texts, workers }: GmReadDeps) {
+  type Pending = GmRequest & PromiseWithResolvers<ReturnType<typeof gmPart>> & { signal?: AbortSignal };
+  const batches = new Map<string, Pending[]>();
+  async function send(key: string, group: Pending[], user: string, chat: string, reality: string | null) {
+    const controller = new AbortController();
+    const release = () => {
+      for (const p of group) if (p.signal?.aborted) p.reject(p.signal.reason);
+      if (group.every(p => p.signal?.aborted)) controller.abort();
+    };
+    try {
+      const wording = await historyTexts(texts(user, chat));
+      batches.delete(key);
+      for (const p of group) p.signal?.addEventListener("abort", release, { once: true });
+      release();
+      const active = group.filter(p => !p.signal?.aborted);
+      if (!active.length) return;
+      const requests = active.map(({ ask, since }) => ({ ask, since }));
+      const results = await workers!.run("gmParts", {
+        brief: store.workerBrief(), user, chat, reality, requests, texts: wording,
+      }, [], { signal: controller.signal });
+      for (const [i, p] of active.entries()) {
+        const result = results[i]!;
+        if (p.signal?.aborted) p.reject(p.signal.reason);
+        else if (result.answer) p.resolve(result.answer);
+        else p.reject(new RouteError(result.status, result.message));
+      }
+    } catch (error) {
+      if (batches.get(key) === group) batches.delete(key);
+      for (const p of group) p.reject(error);
+    } finally {
+      for (const p of group) p.signal?.removeEventListener("abort", release);
+    }
+  }
+  return async (user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    if (since !== null) {
+      checkedPart(ask);
+      if (since === keyOf(store, user, chat, reality)) return { part: ask.part, id: ask.id ?? null, key: since, same: true as const };
+    }
+    if (!workers) {
+      const lines = linesOf(await historyTexts(texts(user, chat)));
+      return store.afar(() => withLines(lines, () => gmPart(store, user, chat, ask, since, reality)));
+    }
+    const key = JSON.stringify([user, chat, reality]);
+    const pending = { ...Promise.withResolvers<ReturnType<typeof gmPart>>(), ask, since, signal };
+    const group = batches.get(key);
+    if (group) group.push(pending);
+    else {
+      const first = [pending];
+      batches.set(key, first);
+      void send(key, first, user, chat, reality);
+    }
+    return pending.promise;
+  };
+}
 
 /** The leave list's key, as `things.tidyLeft` is written. */
 const TIDY_LEFT = "things.tidyLeft";
@@ -219,10 +371,7 @@ export function gmReads(deps: GmReadDeps) {
     read,
 
     /** One part of the GM view of the chat at its head (the outline, the roster, one of the view's parts, one entity, party or organization of them), his edits worded in the chat's own history lines; in the reality looked into, where one is named. */
-    async part(user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null) {
-      const lines = await historyLines(deps.texts(user, chat));
-      return await store.afar(() => withLines(lines, () => gmPart(store, user, chat, ask, since, reality)));
-    },
+    part: partReader(deps),
 
     /** A person's usual day at the chat's head: as far as the player character may know them (`player`), or the GM's, with why each block is there, at `day` where given; in the reality looked into, where one is named. */
     async day(user: string, chat: string, entity: string, view: "player" | "gm", day?: number, reality: string | null = null): Promise<JsonValue> {
@@ -270,9 +419,9 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
         reality: looked,
       },
       reply: answer,
-      handle: async ({ user, params, query }) => {
+      handle: async ({ user, params, query, signal }) => {
         const ask: GmPartQuery = { part: params.part, ...(query.id ? { id: query.id } : {}), ...(query.ids ? { ids: query.ids.split(",") } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(query.bytes === "true" ? { bytes: true } : {}) };
-        return (await desk.part(user, params.chat, ask, query.since || null, query.reality ?? null)) as unknown as JsonValue;
+        return (await desk.part(user, params.chat, ask, query.since || null, query.reality ?? null, signal)) as unknown as JsonValue;
       },
     }),
     route({

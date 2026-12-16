@@ -47,6 +47,18 @@ async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
 }
 
 export const TASKS = {
+  turnPage: async (input: import("../../turn/routes").TurnPage & { brief: StoreBrief }) => {
+    const [{ projectAway }, { STORE_AREAS }, { projectTurnPage }] = await Promise.all([
+      import("../../store/away-thread"), import("../../turn/store-areas"), import("../../turn/routes"),
+    ]);
+    return projectAway(input, STORE_AREAS, (store, head) => projectTurnPage(store, head, input));
+  },
+  gmParts: async (input: import("../../play/gm-read").GmBatch) => {
+    const [{ projectAway }, { STORE_AREAS }, { projectParts }] = await Promise.all([
+      import("../../store/away-thread"), import("../../turn/store-areas"), import("../../play/gm-read"),
+    ]);
+    return projectAway(input, STORE_AREAS, (store, head) => projectParts(store, head, input));
+  },
   earlierTalk: async (input: import("../../turn/earlier-observation").Observation) =>
     (await import("../../turn/earlier-observation")).observe(input),
   loreRead: async (packet: Packet<LoreReadInput>): Promise<ReadResult<LoreEntry[]>> =>
