@@ -24,6 +24,8 @@ export interface RunObservation {
   windows?: readonly (Revision & { name: string })[];
   turn?: Revision & { adapterGeneration: string; lead: { key: string; standing: boolean } };
   talk?: Revision;
+  /** Resolve the revision through the enrolled thread's own Stock head. */
+  signedTalk?: true;
   job?: { target: JobTarget; stamp: string; stop?: boolean; expires?: number };
   /** Only independently eligible actions. An exhausted standing stretch needs its own checkpoint. */
   agents?: readonly (Revision & { agent: string; attempt: string; retry?: "now" | "again"; change?: boolean;

@@ -9,6 +9,7 @@ import { assistantRetention } from "../retention-creator";
 import { globalConfig } from "../settings";
 import { TALK_ROLE } from "./enrollment";
 import { originalRecovery } from "./recovery";
+import { signedLive } from "./signed-live";
 import type { Admission, AuthorityMount } from "./types";
 
 export function serviceLimits(app: App): AuthorityLimits {
@@ -68,24 +69,6 @@ export function installedAssistant(turns: () => Turns | null, work: AuthorityMou
       return { rev: digest({ actions, roles, predicates }), actions, roles, predicates };
     }
     const policy = { limits: () => limits, registry };
-    return { ...policy, turns: lane, work, ...originalRecovery(app, lookup, policy),
-      live: {
-        activation(scope, selector) {
-          const account = owner.current();
-          if (!account || app.builds.barred || account.scope.user !== scope.user
-            || account.scope.generation !== scope.generation || account.scope.principal !== scope.principal) return;
-          return { signal: app.builds.withdrawing, lifetime: digest([account.revision, scope.grant, selector ?? null]) };
-        },
-        // Harness enrolls every running root when Live is present. The
-        // existing thread registration retains its own policy and commands.
-        actor({ scope, agent, run }) {
-          if (agent.job || scope.turn || agent.parent) return;
-          const { user, chat, session, generation } = scope;
-          return {
-            member: () => ({ kind: "talk", id: agent.id, agent, scope: { user, chat, session }, generation, run }),
-            observe: () => () => {}, retained: () => undefined,
-          };
-        },
-      } };
+    return { ...policy, turns: lane, work, live: signedLive(app, owner, lane, policy.limits), ...originalRecovery(app, lookup, policy) };
   }, true);
 }

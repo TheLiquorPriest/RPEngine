@@ -223,6 +223,8 @@ export interface ThreadOwner {
 }
 export interface LiveInputs {
   board?: BoardLookup;
+  /** Return the count of attached members at this catalog, independently of trace intake. */
+  observeTalk?(read: ObserveTalk, stop: AbortSignal): (scope: TrustedRunScope) => number;
   actor?(request: RunnerRequest, lead?: ProducerLeadSession): ActorProof | undefined;
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
@@ -260,7 +262,8 @@ export interface AuthorityMount {
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   jobs?: ReturnType<typeof jobOwner>;
-  observeTalk?(read: ObserveTalk): void;
+  observeTalk?(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number): void;
+  activeTalks?(scope: TrustedRunScope): number | undefined;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];
   readonly cursorKey: Uint8Array;

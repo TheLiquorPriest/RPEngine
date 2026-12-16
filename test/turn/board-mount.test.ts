@@ -10,12 +10,14 @@ import { createUiSettings } from "../../src/ui/ui-settings";
 import { watchChat, watchRun, watchTurn } from "../../src/ui/live-watch";
 import { watchJob, type JobWatched } from "../../src/ui/job-watch";
 import { commandSource } from "../../src/ui/board/command-source";
-import type { Steering } from "../../src/ui/board/steer";
+import { Steering } from "../../src/ui/board/steer";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { handTimers } from "../ui/kept/bed";
-import { openPage } from "../ui/kept/dom";
-import { AppContext, type UiApp } from "../../src/ui/app";
+import { openPage, PageElement } from "../ui/kept/dom";
+import { PageFor } from "../../src/ui/frame";
+import { commandWords } from "../../src/ui/board/command-words";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
 import { readBoardReader, useReaderBoard } from "../../src/ui/board/reader";
 import { menuOf } from "../../src/ui/board/command-menu";
 import { boardOf } from "../../src/ui/board/model";
@@ -23,6 +25,11 @@ import type { BoardWatch } from "../../src/ui/board/watch";
 import { isRecord } from "../../src/shared/json";
 import { boardLifecycle } from "../../src/turn/board/active";
 import type { App } from "../../src/app";
+import { takeFolderLock } from "../../src/app/data-folder";
+import { createRetainedThread } from "../../src/turn/retention-creator";
+import { words } from "../../src/ui/board/desktop-words";
+import { hashOf, routeOfHash } from "../../src/ui/web";
+import { LIVE_JOBS } from "../../src/shared/api";
 import { compose } from "../../src/app/compose";
 import { bindAuthority, type Admission, type AuthorityMount, type Original } from "../../src/turn/authority";
 import type { RunObservation } from "../../src/turn/board/observations";
@@ -43,6 +50,9 @@ const paths = {
   whole: "/api/v1/runs/:run/whole", range: "/api/v1/runs/:run/range", stream: "/api/v1/runs/:run/stream",
 };
 
+const boardLimits = () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30, documentBytes: 262144,
+  pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 });
+
 async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tiny = false, configure?: (input: AuthorityMount) => void) {
   const bed = existing ?? await makeBed();
   const hold = gate();
@@ -58,8 +68,7 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
   let currentFacts: () => Admission | undefined;
   let lookup: string | undefined;
   const input: AuthorityMount = {
-    limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30, documentBytes: 262144,
-      pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
+    limits: boardLimits,
     registry: () => ({ rev: "list", actions: [], roles: [], predicates: [] }),
     catalog: (_, id) => id === chat ? "fleet" : id === undefined ? "catalog" : undefined,
     store: o => o.user === OWNER && roots.has(o.session) && roots.get(o.session) === o.chat ? o.chat ? "dock" : "store-" + o.session : undefined,
@@ -230,11 +239,12 @@ async function selectedTurn(m: Mounted) {
 
 // In-process transport only. Use the page credential, declared query decoder,
 // mounted handlers, live hub and client parser without opening a listener.
-function pageClient(m: Mounted, credential = m.token.token) {
+function pageClient(m: Pick<Mounted, "app" | "token">, credential = m.token.token) {
   const routes = m.app.routes.fix();
   const calls: URL[] = [];
   const following = new Map<string, () => void>();
   let deliver: ((update: LiveUpdate) => void) | undefined;
+  let interrupted = false;
   let intercept: ((url: URL, result: unknown) => Promise<void>) | undefined;
   const road: Road = {
     kind: "direct",
@@ -245,19 +255,22 @@ function pageClient(m: Mounted, credential = m.token.token) {
       if (!account) return { status: 401, text: "" };
       const [, , , resource, id, field] = url.pathname.split("/");
       const receipt = resource === "live" && id === "receipts";
-      const key = receipt ? "op" : resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
-      const pattern = url.pathname === paths.reader ? paths.reader : receipt ? "/api/v1/live/receipts/:op" : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
-      if (method !== "GET" && !(method === "POST" && resource === "runs" && (field === "pause" || field === "resume")))
+      const key = receipt ? "op" : resource === "talks" ? "talk" : resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
+      const direct = ["/api/v1/talks", "/api/v1/settings/values", paths.reader, paths.jobs].includes(url.pathname);
+      const pattern = direct ? url.pathname : receipt ? "/api/v1/live/receipts/:op"
+        : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
+      if (method !== "GET" && !(method === "POST" && (resource === "runs" && (field === "pause" || field === "resume" || field === "stop")
+        || resource === "talks" && field === "messages")))
         throw Error("unexpected write");
       const route = routes.get(pattern)?.get(method)?.route;
       const param = receipt ? field : id;
-      if (!param || !route || "raw" in route || route.access !== "page") throw Error("missing route");
+      if (!param && !direct || !route || "raw" in route || route.access !== "page") throw Error("missing route");
       const body: unknown = raw === undefined ? undefined : JSON.parse(raw);
       if (route.body && bodyProblem(route.body, body)) throw Error("invalid body");
       const parsed = readQuery(route.query ?? {}, url.searchParams, pattern);
       if (!parsed.ok) throw Error(parsed.why);
       try {
-        const result = await route.handle({ auth: account, user: account.user, params: { [key]: decodeURIComponent(param) },
+        const result = await route.handle({ auth: account, user: account.user, params: !direct && param ? { [key]: decodeURIComponent(param) } : {},
           signal: new AbortController().signal, body, query: parsed.value });
         await intercept?.(url, result);
         return { status: 200, text: JSON.stringify(result) };
@@ -272,7 +285,7 @@ function pageClient(m: Mounted, credential = m.token.token) {
       const link = m.app.live.follow(chat, { take(_, message) {
         const batch = readBatch(JSON.parse(message));
         if (!batch) throw Error("invalid batch");
-        deliver?.({ type: "events", ...batch });
+        if (!interrupted) deliver?.({ type: "events", ...batch });
         return true;
       } });
       following.set(chat, () => link.stop());
@@ -289,6 +302,7 @@ function pageClient(m: Mounted, credential = m.token.token) {
     },
   });
   return { client, calls, timers, following, receive: (update: LiveUpdate) => deliver?.(update),
+    interrupt(value: boolean) { interrupted = value; },
     hold(next?: (url: URL, result: unknown) => Promise<void>) { intercept = next; } };
 }
 
@@ -446,6 +460,138 @@ test("the reader lifetime expires without a follow event and navigation cancels 
   } finally {
     release.resolve();
     await act(() => render(null, root));
+    road.client.close();
+    dom.close();
+    await m.close();
+  }
+});
+
+for (const loss of ["point", "page", "turn"] as const) test("the board reader recovers after loss of the " + loss, async () => {
+  const lifetime = new AbortController();
+  const m = await fixture(true, undefined, generation, false, input => {
+    input.live = { activation: () => ({ lifetime: "one", signal: lifetime.signal }) };
+  });
+  const road = pageClient(m);
+  const app: UiApp = { client: road.client, timers: { ...road.timers, now: m.app.now }, shell: "web",
+    route: createStore({ page: "live" }), go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+  const dom = openPage();
+  const root = document.createElement("div");
+  const release = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const points = () => road.calls.filter(u => u.pathname === paths.reader).length;
+  road.hold(async url => {
+    if (loss === "page" && url.pathname.endsWith("/board")) throw new RouteError(503, "unavailable");
+    if (url.pathname !== paths.reader || points() !== 1) return;
+    first.resolve();
+    if (loss === "page") return;
+    if (loss === "point") throw new RouteError(503, "unavailable");
+    await release.promise;
+  });
+  let initial = true;
+  const agreed = Promise.withResolvers<Steering>();
+  let shown = Promise.withResolvers<ReturnType<typeof useReaderBoard>>();
+  let latest!: ReturnType<typeof useReaderBoard>;
+  function Live({ turn }: { turn?: string }) {
+    latest = useReaderBoard({ chat, turn });
+    if (initial && latest.problem) shown.resolve(latest);
+    if (!latest.loading && !latest.stale && latest.steer.source.page) {
+      shown.resolve(latest);
+      if (points() >= 2 && latest.steer.source.signal) agreed.resolve(latest.steer);
+    }
+    return null;
+  }
+  const draw = (turn?: string) => act(() => render(h(AppContext.Provider, { value: app }, h(Live, { turn })), root));
+  const flush = () => act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  try {
+    await draw();
+    await first.promise;
+    const original = await shown.promise;
+    initial = false;
+    await flush();
+    expect(!!original.problem).toBe(loss === "page");
+    expect(latest.steer.source.signal).toBeUndefined();
+    expect(points()).toBe(1);
+    shown = Promise.withResolvers();
+    if (loss === "turn") {
+      await selectedTurn(m);
+      road.receive({ type: "reset", chat });
+      const changed = await shown.promise;
+      expect(changed.steer.source.page?.scope.turn).toBe(TURN);
+      expect(changed.steer.source.signal).toBeUndefined();
+      expect(points()).toBe(1);
+      release.resolve();
+    } else {
+      road.hold();
+      original.refresh();
+      await shown.promise;
+    }
+    const recovered = await agreed.promise;
+    expect(points()).toBe(2);
+    expect(recovered.source.signal?.aborted).toBeFalse();
+    await draw();
+    expect(latest.steer).toBe(recovered);
+    expect(points()).toBe(2);
+    if (loss !== "turn") await selectedTurn(m);
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    road.hold(async url => {
+      if (url.pathname === paths.reader && !url.searchParams.has("turn")) {
+        waiting.resolve();
+        await resume.promise;
+      }
+    });
+    try {
+      const oldRefresh = latest.refresh;
+      oldRefresh();
+      await waiting.promise;
+      shown = Promise.withResolvers();
+      await draw(TURN);
+      await shown.promise;
+      expect(recovered.source.signal?.aborted).toBeTrue();
+      const selected = latest.steer;
+      expect(selected.source.signal?.aborted).toBeFalse();
+      resume.resolve();
+      oldRefresh();
+      await flush();
+      expect(latest.steer).toBe(selected);
+      expect(points()).toBe(4);
+      expect(road.following.size).toBe(1);
+      selected.save("line", { text: "2" });
+      const retired = Promise.withResolvers<void>();
+      selected.source.signal?.addEventListener("abort", () => retired.resolve(), { once: true });
+      if (loss === "turn") {
+        // A different writer supplies the new page. Replace that writer
+        // again before the independent point can confirm its correlation.
+        const correction = Promise.withResolvers<void>();
+        m.state.writer = "second";
+        road.hold(async url => {
+          if (url.pathname.endsWith("/board")) m.state.writer = "third";
+          if (url.pathname === paths.reader) correction.resolve();
+        });
+        road.receive({ type: "reset", chat });
+        await correction.promise;
+      } else if (loss === "page") {
+        road.hold(async url => {
+          if (url.pathname.endsWith("/board")) throw new RouteError(403, "forbidden");
+        });
+        road.receive({ type: "reset", chat });
+      } else {
+        road.hold();
+        lifetime.abort();
+        latest.refresh();
+      }
+      await retired.promise;
+      await flush();
+      expect(selected.drafts.size).toBe(0);
+      expect(latest.steer.source.signal).toBeUndefined();
+      if (loss === "page") latest.refresh();
+      await draw(TURN);
+      expect(points()).toBe(loss === "page" ? 4 : 5);
+    } finally { resume.resolve(); }
+  } finally {
+    release.resolve();
+    await act(() => render(null, root));
+    expect(road.following.size).toBe(0);
     road.client.close();
     dom.close();
     await m.close();
@@ -1106,6 +1252,20 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
           { kind: "window" }, { kind: "agent", press: { attempt: actual } }]);
         expect(menu.decisions.map(d => d.id)).toEqual(["check", "q"]);
         expect(menu.choices).toHaveLength(4);
+        const pause = menu.run(null);
+        if (!pause) throw Error("hold");
+        for (const failed of [{ ...live, problem: "" }, { ...live, stale: true }]) {
+          let sent = 0;
+          const invalid = new Steering(sourceFor(failed), async () => { sent++; throw Error("unexpected"); },
+            { ...p.timers, now: first.app.now }, 1, 1000);
+          try {
+            expect(failed.current({ chat })).toBeTrue();
+            expect(invalid.stale).toBeTrue();
+            invalid.send({ kind: "pause", target: pause });
+            expect(invalid.entries.size).toBe(0);
+            expect(sent).toBe(0);
+          } finally { invalid.close(); }
+        }
         expect(data.page?.more).toBeTrue();
         ready = Promise.withResolvers<BoardWatch>();
         live.next();
@@ -1224,10 +1384,13 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
         go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
       let displayed = Promise.withResolvers<Steering>();
       const opened: string[] = [];
+      const failed = Promise.withResolvers<ReturnType<typeof useReaderBoard>>();
+      let latest!: ReturnType<typeof useReaderBoard>;
       let reading = true;
       function Live() {
         const data = useReaderBoard({ chat }, (_, ref) => opened.push(ref));
-        if (data.problem) displayed.reject(Error(data.problem));
+        latest = data;
+        if (data.problem) failed.resolve(data);
         if (!data.loading && !data.stale && data.board.heads.length && (reading || !data.steer.stale)) {
           expect(data.steer.board).toBe(data.board);
           displayed.resolve(data.steer);
@@ -1302,10 +1465,43 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
               expect(steer.lastResult).toBeUndefined();
               client.receive({ type: "reset", chat: "elsewhere" });
               expect(steer.stale).toBeFalse();
+              client.hold(async url => {
+                if (url.pathname.endsWith("/board")) throw new RouteError(503, "unavailable");
+              });
               client.client.reconnect();
               expect(steer.stale).toBeTrue();
               expect(steer.entries.size).toBe(1);
               release.resolve();
+              const lost = await failed.promise;
+              expect(lost.steer.stale).toBeTrue();
+              expect(lifetime?.aborted).toBeFalse();
+              expect(steer.entries.size).toBe(1);
+              const receipts = () => client.calls.filter(u => u.pathname.endsWith("/receipts/" + op));
+              reading = true;
+              client.hold(async url => {
+                if (url.pathname === paths.reader) throw new RouteError(503, "unavailable");
+              });
+              displayed = Promise.withResolvers<Steering>();
+              lost.refresh();
+              expect(await displayed.promise).toBe(steer);
+              expect(steer.stale).toBeTrue();
+              expect(steer.entries.get(entry.pin.key)).toBe(entry);
+              expect(steer.menu.choices).toEqual([]);
+              expect(receipts()).toHaveLength(0);
+              const confirm = Promise.withResolvers<void>();
+              client.hold(async url => {
+                if (url.pathname === paths.reader) await confirm.promise;
+              });
+              try {
+                displayed = Promise.withResolvers<Steering>();
+                latest.refresh();
+                expect(await displayed.promise).toBe(steer);
+                expect(steer.stale).toBeTrue();
+                steer.check(entry);
+                expect(receipts()).toHaveLength(0);
+                expect(steer.shortcut("p", null)).toBeFalse();
+                reading = false;
+              } finally { confirm.resolve(); }
             }
             await effective.promise;
             expect(steer.lastResult?.result.receipt).toMatchObject({ op, requested: kind, state: "effective" });
@@ -1316,7 +1512,7 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
           displayed = Promise.withResolvers<Steering>();
           expect(await displayed.promise).toBe(steer);
           expect(steer.source.signal).toBe(lifetime);
-          expect(client.calls.filter(u => u.pathname === paths.reader)).toHaveLength(2);
+          expect(client.calls.filter(u => u.pathname === paths.reader)).toHaveLength(4);
           expect(client.following.size).toBe(1);
           const updated = await first.read("chat");
           if (kind === "pause") expect(JSON.stringify(updated)).not.toContain('"retry":"now"');
@@ -1809,5 +2005,196 @@ test("a replaced enrolled attempt never borrows the first stream's committed pre
     port.record = record;
     port.stream = stream;
     await m.close();
+  }
+});
+
+test("signed Live recovers the Stop receipt for one of two enrolled Assistant threads", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const hold = gate();
+  const queued: Promise<void>[] = [];
+  try {
+    const config = { lumiverse: { url: null, user: OWNER } };
+    const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
+    const seed = compose(local);
+    const setup = await bed.open({ areas: seed.areas, config });
+    const first = seed.turns()!;
+    await first.chats.place(OWNER, chat, { character: null, chat: { name: chat } });
+    await setup.writes.run(() => first.store.user(OWNER).createChat({ id: chat }));
+    const auth = setup.auth.answer("page", (await setup.auth.mintSession("web shell")).token, "tcp")!;
+    const shared = await createRetainedThread(setup, first, auth, chat);
+    const alone = await createRetainedThread(setup, first, auth, null);
+    await setup.close();
+
+    const model = scriptedModel([{ pieces: [{ hold }, { text: "1" }] }, { pieces: [{ hold }, { text: "2" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const live = compose({ ...local, retention: {
+      work: current => ({
+        authorize: async () => ({ allowed: false, reason: "forbidden" }),
+        resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+        checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
+        record: (scope, event) => current()!.evidence.publish(scope, event),
+      }),
+    },
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: live.areas, config });
+    const turns = live.turns()!;
+    const lane = turns.authority!;
+    const post = lane.post.bind(lane);
+    spyOn(lane, "post").mockImplementation((...args) => {
+      const result = post(...args);
+      queued.push(result);
+      return result;
+    });
+    const token = await app.auth.mintSession("web shell");
+    const road = pageClient({ app, token });
+    const { client } = road;
+    const signal = new AbortController().signal;
+    try {
+      const send = async (talk: string, n: number) => {
+        await client.call("POST /api/v1/talks/:talk/messages", { talk }, { body: { message }, singleAttempt: true });
+        await Promise.race([model.received(n), queued[n - 1].then(() => { throw Error("ended"); })]);
+      };
+      await send(shared.session, 1);
+      await send(alone.session, 2);
+      // Compare the same peer's head before the press and after recovery.
+      const peer = async () => (await client.call("GET /api/v1/talks/:talk", { talk: shared.session },
+        { query: { limit: 1 } })).talk;
+      const other = await peer();
+      if (!other.run || other.id !== shared.session || other.chat !== chat) throw Error("missing peer");
+      expect(await client.call("GET /api/v1/jobs/board", {}, { query: {} })).toMatchObject({ runs: [], gaps: [] });
+
+      const dom = openPage();
+      const height = Object.getOwnPropertyDescriptor(globalThis, "innerHeight");
+      Object.defineProperty(globalThis, "innerHeight", { configurable: true, value: dom.window.innerHeight });
+      const rect = PageElement.prototype.getBoundingClientRect;
+      const root = document.createElement("div");
+      document.body.append(root);
+      PageElement.prototype.getBoundingClientRect = function () { return { ...rect.call(this), width: 1200 }; };
+      const timers = handTimers();
+      timers.advance(app.now());
+      const route = createStore<Route>({ page: "assistant", chat: null });
+      const router: UiApp = { timers, client, shell: "web", route,
+        go(next) { route.set(routeOfHash(hashOf(next))); }, keptHost() { throw Error(); }, kept() { throw Error(); } };
+      // One authenticated reader and one page on each side of the loss.
+      const initial = Promise.withResolvers<void>();
+      const renewed = Promise.withResolvers<void>();
+      let returning = false;
+      const opened = Promise.withResolvers<void>();
+      const visible = Promise.withResolvers<unknown>();
+      const settled = Promise.withResolvers<unknown>();
+      const stopped = Promise.withResolvers<unknown>();
+      const recovered = Promise.withResolvers<unknown>();
+      road.hold(async (url, result) => {
+        if (url.pathname === "/api/v1/talks/" + alone.session) opened.resolve();
+        if (url.pathname === paths.reader && url.searchParams.get("session") === alone.session && url.searchParams.get("run") === route.get().at?.[2])
+          (returning ? renewed : initial).resolve();
+        if (url.pathname.endsWith("/board")) (returning ? settled : visible).resolve(result);
+        if (url.pathname.endsWith("/stop")) {
+          stopped.resolve(result);
+          if (isRecord(result) && result.receipt) throw new RouteError(503, "unavailable");
+        }
+        if (url.pathname.includes("/receipts/")) recovered.resolve(result);
+      });
+      const flush = async () => {
+        await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+        await act(() => timers.advance(100));
+      };
+      const button = (text: string) => dom.document.querySelectorAll("button").find(b => b.textContent === text);
+      try {
+        await act(() => render(h(AppContext.Provider, { value: router }, h(PageFor, { route: router.route.get() })), root));
+        await flush();
+        router.go({ page: "assistant", chat: null, at: [alone.session] });
+        await act(() => render(h(AppContext.Provider, { value: router }, h(PageFor, { route: route.get() })), root));
+        await opened.promise;
+        await flush();
+        const link = button(words.live);
+        if (!link) throw Error("missing link");
+        await act(() => link.click());
+        const { at } = router.route.get();
+        expect(router.route.get()).toMatchObject({ page: "live", chat: null });
+        if (!at || at[0] !== "talk" || at[1] !== alone.session || !at[2] || !at[3]) throw Error("missing thread");
+        const talk = { session: alone.session, run: at[2], generation: at[3] };
+        await act(() => render(h(AppContext.Provider, { value: router }, h(PageFor, { route: router.route.get() })), root));
+        const [page] = await Promise.all([visible.promise, initial.promise]);
+        await flush();
+        expect(page).toMatchObject({ runs: [{ scope: { session: alone.session }, run: talk.run, generation: talk.generation, what: "talk", state: "active",
+          source: "live", agents: [{ definition: "assistant" }] }], choices: [{ kind: "talk" }], gaps: [] });
+        expect([...road.following.keys()]).toEqual([LIVE_JOBS]);
+        expect(road.calls.filter(u => u.pathname === paths.jobs)).toHaveLength(1);
+        const requests = () => road.calls.filter(u => u.pathname === "/api/v1/runs/" + talk.run + "/board");
+        expect(requests()).toHaveLength(1);
+        await expect(readBoardReader(client, { chat: null, talk: { ...talk, run: other.run } }, signal))
+          .rejects.toMatchObject({ status: 503 });
+        await expect(readBoardReader(client, { chat, target: { run: talk.run, generation: talk.generation,
+          scope: { user: OWNER, chat, session: shared.session } } }, signal)).rejects.toMatchObject({ status: 503 });
+        const stop = button(commandWords.stop);
+        if (!stop || stop.disabled) throw Error("missing");
+        await act(() => stop.click());
+        expect(dom.document.querySelector(".rpe-command-panel")?.textContent).toContain(alone.session);
+        // Lose the terminal events and reply on this one road. The
+        // returning reader can rediscover the result only by receipt.
+        road.interrupt(true);
+        await act(() => button(commandWords.confirmKey)!.click());
+        const result = await stopped.promise;
+        await flush();
+        expect(result).toMatchObject({ receipt: { state: "effective", requested: "stopTalk", target: alone.session } });
+        await queued[1];
+        expect(hold.isOpen).toBeFalse();
+        returning = true;
+        road.interrupt(false);
+        await act(() => client.reconnect());
+        const [terminal] = await Promise.all([settled.promise, renewed.promise]);
+        await flush();
+        await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+        if (!isRecord(result) || !isRecord(result.receipt) || typeof result.receipt.op !== "string") throw Error("missing");
+        expect(await recovered.promise).toMatchObject({ receipt: result.receipt });
+        expect(road.calls.filter(u => u.pathname.includes("/receipts/"))).toHaveLength(1);
+        expect(terminal).toMatchObject({ runs: [{ state: "ended", run: talk.run, generation: talk.generation }], gaps: [] });
+        await flush();
+        expect(root.textContent).toContain(commandWords.effective);
+        expect(road.calls.filter(u => u.pathname.endsWith("/stop"))).toHaveLength(1);
+        const call = { auth: app.auth.answer("page", token.token, "tcp")!, user: OWNER, signal };
+        const original = await lane.steering!.original(call, result.receipt.op);
+        if (original?.variant.kind !== "stopTalk") throw Error("missing");
+        const { run, generation, session, rev } = original.variant;
+        const { epoch, attempt } = original.control;
+        expect({ run, generation, session }).toEqual(talk);
+        if (!isRecord(terminal) || !Array.isArray(terminal.rows)) throw Error("missing rows");
+        expect(terminal.rows.filter(row => row.kind === "run_ended")).toMatchObject([{ lifecycle: { status: "stopped" } }]);
+        const op = crypto.randomUUID();
+        await expect(lane.steering!.choice(call, { kind: "stopTalk", run, session }, op,
+          { run, chat: null, generation, epoch, attempt, rev, op })).rejects.toThrow("stale");
+        expect(await lane.steering!.original(call, op)).toBeUndefined();
+        expect(button(commandWords.stop)?.disabled ?? true).toBeTrue();
+        expect(requests()).toHaveLength(2);
+        expect(road.calls.filter(u => u.pathname === paths.reader && u.searchParams.get("run") === talk.run
+          && u.searchParams.get("session") === talk.session)).toHaveLength(2);
+        expect((await peer()).run).toBe(other.run);
+        await act(() => button(commandWords.back)!.click());
+        expect(router.route.get()).toEqual({ page: "assistant", chat: null, at: [alone.session] });
+      } finally {
+        await act(() => render(null, root));
+        PageElement.prototype.getBoundingClientRect = rect;
+        if (height) Object.defineProperty(globalThis, "innerHeight", height);
+        else Reflect.deleteProperty(globalThis, "innerHeight");
+        dom.close();
+      }
+      expect(road.following.size).toBe(0);
+      const viewer = app.auth.answer("page", token.token, "tcp")!;
+      const activation = await lane.read(viewer, { kind: "talk", operation: "talk-head", depth: "summary",
+        session: shared.session, id: shared.session, chat }, signal, async at => turns?.env.owner?.live?.activation(at));
+      expect(activation?.signal.aborted).toBeFalse();
+      await app.auth.endSession(viewer.credential!.hash);
+      await expect(readBoardReader(client, { chat }, signal)).rejects.toMatchObject({ status: 401 });
+      const closing = app.close();
+      expect(activation?.signal.aborted).toBeTrue();
+      await closing;
+      expect(hold.isOpen).toBeFalse();
+    } finally { road.client.close(); await app.close(); }
+  } finally {
+    hold.open();
+    await Promise.allSettled(queued);
+    try { await bed.remove(); } finally { lock.release(); }
   }
 });

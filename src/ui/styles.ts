@@ -4,6 +4,10 @@
 // 1400 px, where the bar across the top cannot hold every page and still name the chat, it keeps the pages
 // used most and More; at 640 px and below it gives way to the bar at the bottom. The drawer always has its own.
 
+import { commandStyles } from "./board/command-styles";
+import { desktopStyles } from "./board/desktop-styles";
+import { feedStyles } from "./board/feed-styles";
+import { mobileStyles } from "./board/mobile/styles";
 import { COMPONENTS_CSS } from "./styles/components";
 import { TOKENS_CSS } from "./styles/tokens";
 import { SETTINGS_PAGE_CSS } from "./pages/settings/styles";
@@ -255,7 +259,10 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-more-list>button[aria-current=page]{background:var(--lre-accent-soft);color:var(--lre-accent-text);font-weight:600}
 
 /* The Live page: a run's agents by lane, each standing session a box holding its stretches, your words to it and its agents; the chat's standing sessions and shared windows as cards. All wrap to the column, the drawer's included. */
+.rpe-web-main[data-page=live]{max-width:none}
 .rpe-page[data-page=live]{max-width:100%;overflow-x:clip}
+.rpe-live-links{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1);overflow-wrap:anywhere}
+.rpe-live-links .lre-btn{max-width:100%;white-space:normal}
 .rpe-live-card{padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
 .rpe-live-steer{display:flex;align-items:flex-end;gap:var(--lre-s2);min-width:0}
 .rpe-live-steer>textarea.lre-input{flex:1 1 auto;min-width:0;min-height:38px;resize:vertical}
@@ -279,4 +286,4 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-effort-select{display:flex;flex-direction:column;gap:2px;min-width:0}
 `;
 
-export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS, RUNTIME_PAGE_CSS].join("\n");
+export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS, RUNTIME_PAGE_CSS, commandStyles, desktopStyles, mobileStyles, feedStyles].join("\n");

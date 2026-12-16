@@ -74,9 +74,10 @@ export async function discover(db: Database, user: string, q: BoardSelection, pi
         reason: entry.reason, next: entry.key ? { source: "active", after: entry.key } : following,
       };
       const { view, key } = entry;
-      if (!key || key === pos.after || view.scope.user !== user || (view.scope.chat ?? null) !== chat ||
-          (chat === null && view.what !== "job")) throw new EvidenceError("forbidden");
+      if (!key || key === pos.after || view.scope.user !== user || (view.scope.chat ?? null) !== chat) throw new EvidenceError("forbidden");
       const next: Position = { source: "active", after: key };
+      if (chat === null && view.what === "talk") return { next };
+      if (chat === null && view.what !== "job") throw new EvidenceError("forbidden");
       if (!view.run || !view.scope.session || !view.generation) return { next, reason: "unknown" };
       const { session, turn } = view.scope;
       const scope = chat === null ? { user, session } : { user, chat, session, turn };

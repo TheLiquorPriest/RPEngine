@@ -216,7 +216,7 @@ function WebShell(props: { sessions: Sessions }) {
           </Button>
         ) : null}
       </header>
-      <main class="rpe-web-main">
+      <main class="rpe-web-main" data-page={route.page}>
         {state.phase === "signed-out" ? (
           <SignIn
             error={state.error}

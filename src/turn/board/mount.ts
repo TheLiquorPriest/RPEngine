@@ -143,7 +143,7 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
           && scope.chat === seat.chat && scope.generation === generation && scope.path.space === path.space
           && scope.path.branch === path.branch && scope.path.epoch === path.epoch, "forbidden");
         const what = kind(db, scope, run, limits.boardReadBytes);
-        requireEvidence(what && (chat !== null || what === "job"), "forbidden");
+        requireEvidence(what && (chat !== null || what === "job" || what === "talk"), "forbidden");
         const address = source.activation?.(scope);
         requireEvidence(address && address.lifetime.trim() && !address.signal.aborted, "forbidden");
         const heads = await turns.harness.watches.runHeads?.(scope, run, {
@@ -153,8 +153,22 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
         const head = heads?.items[0];
         requireEvidence(heads && !heads.unavailable && !heads.gaps.length && heads.items.length === 1
           && same(heads.scope, scope.path) && heads.epoch === path.epoch && heads.generation === generation
-          && head?.run === run && head.generation === generation
-          && (head.state === "active" || head.state === "parked" && what === "talk"), "forbidden");
+          && head?.run === run && head.generation === generation, "forbidden");
+        if (chat === null && what === "talk") {
+          // The last completed thread can still read its lost receipt on
+          // reconnect. A successor must never inherit that selection.
+          const thread = await lane.read(auth, { kind: "talk", operation: "talk-head", depth: "summary",
+            session, chat, id: session, generation }, signal, async trusted => {
+            requireEvidence(same(trusted, scope), "stale");
+            return turns.harness.talks?.head?.(trusted, { signal, bytes: limits.boardReadBytes, scan: 1 });
+          });
+          signal.throwIfAborted();
+          requireEvidence(thread && !("unavailable" in thread) && thread.view.session === session
+            && thread.view.chat === undefined && thread.latestRun === run && thread.generation === generation
+            && (head.state === "active" ? thread.view.run === run && thread.stoppable?.run === run
+              && thread.stoppable.generation === generation
+              : head.state === "ended" && thread.view.run === undefined && !thread.stoppable), "forbidden");
+        } else requireEvidence(head.state === "active" || head.state === "parked" && what === "talk", "forbidden");
         return () => {
           const now = source.activation?.(scope);
           return held() && !address.signal.aborted && now?.signal === address.signal && now.lifetime === address.lifetime;
@@ -196,8 +210,9 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
         return true;
       }
       if (board) requireEvidence(board.rev.trim() && board.current(), "stale");
+      const enrolled = board && !q.run ? source.activeTalks?.(account.scope) : undefined;
       const waitingRev = board?.waitingRev?.trim() ? digest([access, board.rev, board.waitingRev]) : null;
-      const cut = digest([owner, account, held, selected, active?.revision ?? null, job, board?.rev ?? null]);
+      const cut = digest([owner, account, held, selected, active?.revision ?? null, enrolled ?? null, job, board?.rev ?? null]);
       const idle = !q.run && board && activated(account.scope)
         ? idleChoices(board, account.scope, limits, fresh)?.filter(c => c.kind === "session" && c.press.chat
           && c.press.sessionIncarnation && activated(account.scope, { kind: "session", chat: c.press.chat,
@@ -213,6 +228,7 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
       };
       const check = () => {
         if (!pin.current() || !same(job, latest()) || active && !active.current()) return false;
+        if (enrolled !== undefined && enrolled !== source.activeTalks?.(account.scope)) return false;
         if (app.now() >= expires || board && !board.current() || !checks.every(valid => valid())) return false;
         for (const { seat, stamp } of seats.values()) if (writer(seat) !== stamp) return false;
         return true;
@@ -221,7 +237,13 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
         path, access, idle, asOf: cut, turn: selected.turn, waitingRev, current: check,
         callerGeneration: async () => owner.generation,
         writerRev: scope => stamp({ user, chat: scope.chat, session: scope.session }),
-        active: async after => active?.next(after) ?? null,
+        async active(after) {
+          const entry = active?.next(after);
+          // The signed installation has completed its startup barrier. A
+          // missing start, index loss or unfinished admission stays a gap.
+          if (entry?.reason === "unknown" && enrolled !== undefined && enrolled === active?.count) return null;
+          return entry ?? null;
+        },
         async project(scope, run, generation, head) {
           requireEvidence(scope.host === owner.host && scope.principal === owner.principal && scope.generation === owner.generation
             && scope.user === user && scope.chat === root.chat && scope.path.branch === path.branch
@@ -244,14 +266,14 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
               && (chosen.phase?.length ?? 0) <= limits.traceShownChars ? chosen : undefined };
           }
           if (!board || !activated(scope) || !parked && !activated(scope, { kind: "run", id: run, generation })) return plain;
-          const observed = await board.read(scope, run, signal);
+          let observed = await board.read(scope, run, signal);
           signal.throwIfAborted();
           requireEvidence(check(), "stale");
           if (!observed) return plain;
           requireEvidence(observed.run === run && observed.state === head.state && same(scope, observed.scope)
             && observed.store === source.store(scope) && observed.writer === source.writer(scope), "stale");
           let talkRev: string | undefined;
-          if (what === "talk" && observed.talk && turns.harness.talks?.head) {
+          if (what === "talk" && (observed.talk || observed.signedTalk) && turns.harness.talks?.head) {
             const { session, chat } = scope;
             const talk = await lane.read(auth, { kind: "talk", session, chat: chat ?? null, id: session,
               operation: "talk-head", depth: "summary", generation }, signal, async trusted => {
@@ -262,7 +284,27 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
             requireEvidence(check(), "stale");
             if (!("unavailable" in talk) && talk.view.session === session && talk.generation === generation
               && talk.stoppable?.run === run && talk.stoppable.generation === generation
-              && talk.view.run === (parked ? undefined : run)) talkRev = talk.rev;
+              && talk.view.run === (parked ? undefined : run)) {
+              talkRev = talk.rev;
+              if (observed.signedTalk && talk.view.chat === chat && talk.latestRun === run
+                && talk.view.agent === observed.members[0]?.agent.definition)
+                observed = { ...observed, talk: { rev: talkRev } };
+            }
+            if (observed.signedTalk && board.waitingRev && turns.harness.live.waitRecords) {
+              const waits = await lane.read(auth, { kind: "talk", session, chat: chat ?? null, id: session,
+                operation: "waits", depth: "summary", generation }, signal, async trusted => {
+                requireEvidence(same(scope, trusted), "stale");
+                return turns.harness.live.waitRecords!(trusted, { signal, limit: limits.boardReadRows,
+                  scan: limits.boardReadRows, bytes: limits.boardReadBytes });
+              });
+              signal.throwIfAborted();
+              requireEvidence(check(), "stale");
+              if (!waits.unavailable && !waits.more && !waits.gaps.length && waits.generation === generation
+                && same(waits.scope, scope.path) && waits.epoch === scope.path.epoch && waits.items.length <= limits.boardReadRows) {
+                const records = waits.items.filter(item => item.run === run);
+                observed = { ...observed, waiting: { rev: board.waitingRev, records, player: [], approvals: [] } };
+              }
+            }
           }
           const { turn } = scope;
           const current = hint && turn && observed.turn && turns.runs.running(user, turn);
