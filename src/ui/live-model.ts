@@ -25,7 +25,8 @@
 // new objects only along its path (run, session, agent and the agents it works under, step), so a view
 // can tell what changed by identity.
 
-import type { BoardKey, BoardRead, BoardRow, BoardRun, BoardStream } from "../shared/board";
+import { PAGE_DEFAULTS } from "../shared/page-settings";
+import type { BoardChoice, BoardDecision, BoardKey, BoardRead, BoardRow, BoardRun, BoardStream } from "../shared/board";
 import { check, samePath, sourceId, streamId } from "./board/read";
 import type { AgentStatus, TodoItem } from "rp-harness/contract";
 import type { AgentRef, JobView, LiveEvent, Release, ReplyPiece, RunOutcome, RunScope, ToolResult, TraceDelta, TraceEvent, TraceRecord, TurnReply, TurnRunKind, Usage } from "../shared/api";
@@ -192,6 +193,7 @@ export interface LiveRow extends BoardRow {
 }
 
 interface LiveBoard extends BoardRead {
+  controlsStale?: boolean;
   rows: LiveRow[];
 }
 
@@ -741,15 +743,82 @@ export function windowsSeen(runs: readonly RunNode[], outside: readonly ToldRun[
   return out;
 }
 
+type Observation = BoardChoice | BoardDecision;
+function slot(item: Observation) {
+  const target = "id" in item ? item.id : "key" in item ? item.key : "agent" in item ? item.agent
+    : "name" in item ? item.name : "lane" in item ? item.lane : "job" in item ? item.job : null;
+  return JSON.stringify([item.press.run, item.press.generation, item.kind, target]);
+}
+
+// The recorded turn is part of a press even when the board was opened
+// by a different logical turn. A run name alone cannot resolve a session.
+function visiblePress(item: Observation, runs: BoardRun[], epoch: string, idleChat?: string) {
+  const p = item.press;
+  if (!p.rev.trim() || !p.generation.trim() || p.epoch !== epoch) return false;
+  if (item.kind === "session" && item.idle) {
+    return !!idleChat && p.chat === idleChat && p.run === undefined && p.turn === undefined
+      && p.attempt === undefined && !!p.sessionIncarnation?.trim();
+  }
+  const matches = runs.filter(r => r.run === p.run && r.generation === p.generation);
+  const h = matches[0];
+  return matches.length === 1 && h && h.source === "live" && h.state === "active" && h.ended === undefined
+    && (h.scope.chat ?? null) === p.chat && h.scope.turn === p.turn && h.path.turn === p.turn && h.path.epoch === p.epoch
+    && (item.kind === "agent" ? !!h.path.attempt && !!p.attempt && /^[0-9a-f]{64}$/.test(p.attempt) : p.attempt === h.path.attempt);
+}
+
+// A cursor can repeat the entire projection. Keep one exact copy, and
+// never choose between conflicting observations by their arrival order.
+function controls(board: LiveBoard, base: LiveBoard | undefined, page: BoardRead, repair: boolean,
+  limit: number, bytes: number, idleChat?: string) {
+  board.choices = undefined;
+  board.waiting = undefined;
+  if (!board.access?.trim()) return;
+  if (base && (base.controlsStale || repair && (base.asOf !== page.asOf
+    || !samePath(base.scope, page.scope) || base.waitingRev !== page.waitingRev))) {
+    board.controlsStale = true;
+    return;
+  }
+  const seen = new Map<string, string>();
+  const choices: BoardChoice[] = [];
+  const items: BoardDecision[] = [];
+  const encoder = new TextEncoder();
+  const replaced = (item: Observation) => repair && page.runs.some(r =>
+    r.run === item.press.run && r.generation === item.press.generation);
+  for (const cut of base ? [base, page] : [page]) {
+    for (const item of [...(cut.choices ?? []), ...(cut.waiting?.items ?? [])]) {
+      if (cut === base && replaced(item) || !visiblePress(item, cut.runs, cut.epoch, idleChat)
+        || !visiblePress(item, board.runs, board.epoch, idleChat)) continue;
+      const key = slot(item);
+      const value = JSON.stringify(item);
+      if (seen.has(key)) {
+        if (seen.get(key) === value) continue;
+        board.controlsStale = true;
+        return;
+      }
+      bytes -= encoder.encode(value).length + 1;
+      if (seen.size >= limit || bytes < 0) {
+        board.gaps = [...board.gaps, { reason: "oversize" } satisfies BoardRead["gaps"][number]].slice(-limit);
+        return;
+      }
+      seen.set(key, value);
+      if ("id" in item) items.push(item);
+      else choices.push(item);
+    }
+  }
+  if (choices.length) board.choices = choices;
+  if (board.waitingRev && page.waiting && (!base || base.waiting)) board.waiting = { rev: board.waitingRev, items };
+}
+
 // §5.3. Board rows carry summaries, never invented TraceEvents. A source
 // position is independent of the last visible row and the transport counter.
-export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mode: "snapshot" | "next" | "repair" = "snapshot"): LiveModel {
+export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mode: "snapshot" | "next" | "repair" = "snapshot",
+  bytes: number = PAGE_DEFAULTS.filePieceBytes, idleChat?: string): LiveModel {
   const prior = model.board;
   const base = mode === "snapshot" ? undefined : prior;
   check(page.asOf && page.scope.space && page.scope.branch && page.epoch && page.epoch === page.scope.epoch
-    && page.more === !!page.next);
+    && page.more === !!page.next && (!page.waiting || !!page.waiting.rev.trim() && page.waiting.rev === page.waitingRev));
   if (base) {
-    check(base.scope.space === page.scope.space && base.scope.branch === page.scope.branch && base.epoch === page.epoch);
+    check(base.access === page.access && base.scope.space === page.scope.space && base.scope.branch === page.scope.branch && base.epoch === page.epoch);
     if (mode === "next") check(samePath(base.scope, page.scope) && base.asOf === page.asOf
       && base.waitingRev === page.waitingRev && (!page.next || page.next !== base.next));
   }
@@ -765,13 +834,13 @@ export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mod
       && run.path.space === page.scope.space && run.path.branch === page.scope.branch && run.path.epoch === page.epoch);
     const old = runs.get(id) ?? prior?.runs.find(r => sourceId(r) === id && samePath(r.path, run.path));
     if (old) check(samePath(run.path, old.path));
+    if (mode === "next" && old?.state === "active" && run.state === "active") check(old.liveRev === run.liveRev);
+    check(!seen.has(id));
     seen.add(id);
     // A historical append after the terminal cannot undo it.
     runs.set(id, old?.state === "ended" && run.state !== "ended" ? { ...run, state: "ended", ended: old.ended } : run);
   }
-  if (mode === "repair") {
-    for (const [id, h] of streams) if (seen.has(sourceId(h))) streams.delete(id);
-  }
+  for (const [id, h] of streams) if (seen.has(sourceId(h))) streams.delete(id);
   for (const mark of page.watermarks) {
     const id = sourceId(mark);
     const old = marks.get(id);
@@ -790,17 +859,25 @@ export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mod
     if (run && row.kind === "run_ended") runs.set(id, { ...run, state: "ended", ended: run.ended ?? row.at });
   }
   for (const h of page.streamHeads) {
-    check(seen.has(sourceId(h)) && h.agent && [h.call, h.attempt, h.textAt ?? 0, h.thinkingAt ?? 0]
+    check(seen.has(sourceId(h)) && h.agent && h.call > 0 && h.attempt > 0 && [h.call, h.attempt, h.textAt ?? 0, h.thinkingAt ?? 0]
       .every(n => Number.isSafeInteger(n) && n >= 0));
     streams.set(streamId(h), h);
+  }
+  const active = new Set<string>();
+  for (const run of runs.values()) {
+    if (run.source !== "live" || run.state !== "active" || run.ended !== undefined) continue;
+    const id = JSON.stringify([run.scope.user, run.scope.chat, run.scope.session, run.scope.turn, run.run]);
+    // Never guess which of two live generations of the same execution won.
+    check(!active.has(id));
+    active.add(id);
   }
   const kept = [...runs.values()].slice(-limit);
   const visible = new Set(kept.map(sourceId));
   const gaps = [...(base?.gaps ?? []), ...page.gaps];
   if (runs.size > limit || rows.size > limit || streams.size > limit) gaps.push({ reason: "oversize" });
   const heldRows = [...rows.values()].filter(r => visible.has(sourceId(r))).slice(-limit);
-  // The mounted lifecycle index supplies no offsets. A scanned start can
-  // identify a live attempt, but only positioned pieces can prove its span.
+  // Historical rows can retire a head but never reopen one omitted by
+  // the authenticated lifecycle index.
   const attempts = new Map<string, number>();
   const callId = (h: BoardStream) => JSON.stringify([sourceId(h), h.agent, h.call]);
   const note = (h: BoardStream) => attempts.set(callId(h), Math.max(h.attempt, attempts.get(callId(h)) ?? 0));
@@ -810,17 +887,16 @@ export function applyBoard(model: LiveModel, page: BoardRead, limit: number, mod
     const h = streamOf(row);
     if (!h || !h.agent || !Number.isSafeInteger(h.attempt) || h.attempt < 1 || !Number.isSafeInteger(h.call) || h.call < 1) continue;
     note(h);
-    if (row.kind === "call_started" && runs.get(sourceId(row))?.source === "live"
-      && !streams.has(streamId(h))) streams.set(streamId(h), h);
   }
   const board: LiveBoard = {
     ...(mode === "repair" && base ? base : page), runs: kept,
     rows: heldRows,
     watermarks: [...marks.values()].filter(w => visible.has(sourceId(w))),
     gaps: gaps.slice(-limit),
-    streamHeads: [...streams.values()].filter(h => visible.has(sourceId(h)) && runs.get(sourceId(h))?.state === "active"
+    streamHeads: !page.access?.trim() ? [] : [...streams.values()].filter(h => visible.has(sourceId(h)) && runs.get(sourceId(h))?.state === "active"
       && h.attempt === attempts.get(callId(h)) && !heldRows.some(r => closes(r, h))).slice(-limit),
   };
+  controls(board, base, page, mode === "repair", limit, bytes, idleChat);
   return { ...model, board };
 }
 
@@ -870,13 +946,18 @@ export function applyBoardTrace(model: LiveModel, key: BoardKey, record: TraceRe
   if (event.kind === "run_ended") view = { ...run, state: "ended", ended: at, usage: event.outcome.usage, liveRev: undefined };
   if (event.kind === "call_ended" && event.usage && run.usage && run.state !== "ended") view = { ...run, usage: addUsage(run.usage, event.usage) };
   const heads = board.streamHeads.filter(h => !closes(row, h));
-  const start = event.kind === "call_started" && view.state === "active" ? streamOf(row) : undefined;
+  const start = board.access && event.kind === "call_started" && view.state === "active" && view.source === "live"
+    && view.ended === undefined && attempt && Number.isSafeInteger(attempt) && attempt > 0
+    && Number.isSafeInteger(event.call) && event.call > 0 ? streamOf(row) : undefined;
   if (start && !board.rows.some(r => closes(r, start))) {
     const previous = heads.findIndex(h => sourceId(h) === id && h.agent === start.agent && h.call === start.call);
     if (previous === -1) heads.push(start);
     else if (heads[previous]!.attempt < start.attempt) heads[previous] = start;
   }
+  const keep = ({ press }: Observation) => view.state !== "ended" || press.run !== key.run || press.generation !== key.generation;
   return { ...model, board: { ...board,
+    choices: board.choices?.filter(keep),
+    waiting: board.waiting && { ...board.waiting, items: board.waiting.items.filter(keep) },
     runs: board.runs.map(r => r === run ? view : r),
     watermarks: board.watermarks.map(w => w === mark ? { ...w, through: seq } : w),
     rows: [...board.rows, row].slice(-limit), streamHeads: heads.slice(-limit),

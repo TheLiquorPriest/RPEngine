@@ -1,7 +1,7 @@
 // Live §5.3. A selection owns its cut, reads and expansion cache. The client
 // multiplexes different selections of the same chat onto one follow.
 import { LIVE_JOBS, type LiveEvent, type LiveMissed } from "../../shared/api";
-import type { BoardKey, BoardRead, BoardRun } from "../../shared/board";
+import type { BoardKey, BoardPress, BoardRead, BoardRun } from "../../shared/board";
 import { PAGE_DEFAULTS } from "../../shared/page-settings";
 import { replyOf, RpeError, type RpeClient } from "../client";
 import { applyBoard, applyBoardTrace, EMPTY_LIVE, type LiveModel } from "../live-model";
@@ -14,6 +14,7 @@ import { check, deadline, samePath, sourceId, where } from "./read";
 
 export interface Selection { chat: string | null; turn?: string; target?: BoardKey }
 export interface BoardWatch extends Watched {
+  access?: string;
   streams: Streams | null;
   whole: Whole | null;
   stale: boolean;
@@ -27,8 +28,14 @@ function selected(page: BoardRead, turn: string): BoardRead {
   const runs = page.runs.filter(run => (run.turn ?? run.scope.turn) === turn);
   const ids = new Set(runs.map(sourceId));
   const keep = (key: BoardKey) => ids.has(sourceId(key));
+  const chosen = ({ press }: { press: BoardPress }) => {
+    const matches = page.runs.filter(r => r.run === press.run && r.generation === press.generation);
+    return matches.length === 1 && matches[0] && keep(matches[0]);
+  };
   return {
-    ...page, runs, rows: page.rows.filter(keep), watermarks: page.watermarks.filter(keep),
+    ...page, runs, choices: page.choices?.filter(chosen),
+    waiting: page.waiting && { ...page.waiting, items: page.waiting.items.filter(chosen) },
+    rows: page.rows.filter(keep), watermarks: page.watermarks.filter(keep),
     streamHeads: page.streamHeads.filter(keep),
     gaps: page.gaps.filter(g => !g.run && !g.scope || g.scope?.turn === turn ||
       g.scope && g.run && g.generation && keep({ run: g.run, scope: g.scope, generation: g.generation })),
@@ -81,6 +88,9 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
   const channel = chat ?? LIVE_JOBS;
   let alive = true;
   let attached = false;
+  let access: string | undefined;
+  let expiry: unknown = null;
+  const encoder = new TextEncoder();
   let quiet = false;
   let refused = false;
   let behind = 0;
@@ -103,8 +113,10 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     draw = null;
     if (!alive) return;
     lastDraw = timers.now();
-    change({ model, streams, whole, behind, failures, problem, loading: !!request,
-      stale: !attached || quiet || !!request || !!problem || again, next, refresh, letGo: [], detail: null });
+    const stale = !attached || quiet || !!request || !!problem || again || !!model.board?.controlsStale;
+    const view = stale && model.board ? { ...model, board: { ...model.board, choices: undefined, waiting: undefined } } : model;
+    change({ model: view, access, streams, whole, behind, failures, problem, loading: !!request,
+      stale, next, refresh, letGo: [], detail: null });
   }
   function soon() {
     if (draw !== null || !alive) return;
@@ -124,7 +136,26 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       soon();
     }, limits().silenceMs ?? PAGE_DEFAULTS.reconnectMaxMs);
   }
+  function expire() {
+    if (expiry !== null) timers.clearTimeout(expiry);
+    expiry = null;
+    const board = model.board;
+    if (!board) return;
+    const now = timers.now();
+    let until = Infinity;
+    const fresh = ({ expires }: { expires?: number }) => {
+      if (expires === undefined) return true;
+      if (!Number.isSafeInteger(expires) || expires <= now) return false;
+      until = Math.min(until, expires);
+      return true;
+    };
+    model = { ...model, board: { ...board, choices: board.choices?.filter(fresh),
+      waiting: board.waiting && { ...board.waiting, items: board.waiting.items.filter(fresh) } } };
+    if (until < Infinity) expiry = timers.setTimeout(() => { expire(); soon(); }, Math.min(until - now, 2147483647));
+  }
   function clear() {
+    if (expiry !== null) timers.clearTimeout(expiry);
+    expiry = null;
     request?.abort();
     request = undefined;
     streams?.clear();
@@ -136,7 +167,8 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     queue = [];
     queued = 0;
   }
-  function deny(words: string | null) {
+  function deny(words: string | null, reconnecting = false) {
+    if (!reconnecting) access = undefined;
     refused = true;
     attached = false;
     clear();
@@ -173,9 +205,16 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     }
   }
   function catchUp(run?: BoardRun) {
-    if (request) again = true;
-    else if (run) void read(undefined, run);
-    else refresh();
+    if (request) {
+      streams?.clear();
+      again = true;
+    } else if (run) {
+      // Suspend the affected openings before any outstanding prefix can
+      // publish across a missed lifecycle change.
+      streams?.suspend(run);
+      void read(undefined, run);
+      soon();
+    } else refresh();
   }
 
   async function read(cursor?: string, repair?: BoardRun) {
@@ -200,23 +239,33 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       const before = model.board;
       const first = page;
       let updated = model;
-      const { rows, parallel } = bound();
+      const { rows, parallel, chars } = bound();
+      if (access && access !== page.access) {
+        ended.clear();
+        failures = [];
+        queue = [];
+        queued = 0;
+      }
       for (let n = 1; ; n++) {
+        if (!page.access?.trim() || page.gaps.some(g => g.reason === "forbidden")) throw new RpeError(403, "forbidden");
         check(page.runs.every(r => (r.scope.chat ?? null) === chat && (!key || sourceId(r) === sourceId(key))
           && (chat !== null || r.what === "job")));
-        if (page.gaps.some(g => g.reason === "forbidden")) throw new RpeError(403, "forbidden");
         check(!page.gaps.some(g => g.reason === "expired" || g.reason === "stale"));
         if (repair) {
           check(page.runs.length && page.runs.every(r => samePath(r.path, repair.path))
             && page.asOf === first.asOf && page.waitingRev === first.waitingRev && samePath(page.scope, first.scope));
         }
-        if (turn && !repair) page = selected(page, turn);
+        if (turn && !repair) {
+          check(page.scope.turn === turn);
+          page = selected(page, turn);
+        }
         const runs = page.runs.map((view): BoardRun => {
           const run = repair?.turn ? { ...view, turn: repair.turn, kind: repair.kind } : view;
           const terminal = ended.get(sourceId(run));
           return terminal && samePath(run.path, terminal.path) ? { ...run, state: "ended", ended: terminal.ended } : run;
         });
-        updated = applyBoard(updated, { ...page, runs }, rows, repair ? "repair" : cursor ? "next" : "snapshot");
+        updated = applyBoard(updated, { ...page, runs }, rows, repair ? "repair" : cursor ? "next" : "snapshot",
+          chars, target || turn ? undefined : chat ?? undefined);
         if (!repair || !page.more) break;
         if (n >= parallel) {
           const board = updated.board!;
@@ -229,12 +278,18 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
         signal.throwIfAborted();
         check(token !== page.next && page.watermarks[0]?.asOf === first.watermarks[0]?.asOf);
       }
+      access = page.access;
       model = updated;
+      expire();
       rememberEnds();
-      if (repair && before?.waitingRev !== page.waitingRev) again = true;
+      if (repair && (before?.waitingRev !== page.waitingRev || model.board?.controlsStale)) again = true;
       if (repair && before?.asOf !== page.asOf) {
         whole?.close();
         whole = null;
+      }
+      if (again) {
+        refresh();
+        return;
       }
       streams ??= new Streams(client, bound, soon, failed);
       whole ??= new Whole(client, bound, failed);
@@ -243,10 +298,6 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       queue = [];
       queued = 0;
       request = undefined;
-      if (again) {
-        refresh();
-        return;
-      }
       // A later record can trigger repair before its predecessor arrives.
       // Fold buffered records by source sequence before their positioned deltas.
       const records = held.filter(e => e.kind === "trace").sort((a, b) => a.data.seq - b.data.seq);
@@ -270,7 +321,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
   function hold(event: LiveEvent) {
     if (again) return;
     const { rows, chars } = bound();
-    queued += JSON.stringify(event).length;
+    queued += encoder.encode(JSON.stringify(event)).length;
     if (queue.length >= rows || queued > chars) {
       queue = [];
       again = true;
@@ -283,15 +334,20 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       const data = event.data;
       if (target && data.run !== target.run) continue;
       if (turn && data.scope?.turn !== turn && !model.board?.runs.some(r => r.run === data.run && r.scope.turn === data.scope?.turn)) continue;
-      if (request) {
-        hold(event);
-        continue;
-      }
       if (!data.scope || !data.generation || !data.path) continue;
       if ((data.scope.chat ?? null) !== chat) throw new RpeError(409, "stale");
       const key = { scope: data.scope, generation: data.generation, run: data.run };
       const id = sourceId(key);
       const run = model.board?.runs.find(r => sourceId(r) === id);
+      if (request) {
+        if (run && event.kind === "trace") {
+          const { kind } = event.data.event;
+          if (kind === "run_ended" || kind === "agent_ended" || kind === "call_started"
+            || kind === "call_ended" || kind === "call_failed") streams?.suspend(run);
+        }
+        hold(event);
+        continue;
+      }
       if (!run) {
         if (target) {
           if (data.run === target.run && data.generation !== target.generation && model.board?.runs.some(r => r.state === "active")) catchUp();
@@ -327,7 +383,14 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       streams?.sync(model.board!);
       const e = record.event;
       if (e.kind === "run_ended") rememberEnds();
-      if (e.kind === "player_answered" || e.kind === "paused" || e.kind === "resumed" || e.kind === "waiting") catchUp(run);
+      else if (e.kind === "player_answered" || e.kind === "paused" || e.kind === "resumed" || e.kind === "waiting"
+        || e.kind === "approval_asked" || e.kind === "approval_answered" || e.kind === "tried_again" || e.kind === "runs_on"
+        || (e.kind === "session" || e.kind === "window_changed" || e.kind === "agent_started" || e.kind === "agent_ended")
+          && (model.board?.choices?.length || model.board?.waiting)
+        || (e.kind === "call_started" || e.kind === "call_ended" || e.kind === "call_failed")
+          && model.board?.choices?.some(c => c.kind === "agent" && c.press.run === run.run && c.press.generation === run.generation)) {
+        catchUp(run);
+      }
     }
   }
 
@@ -373,7 +436,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
   });
   const release = client.state.subscribe(state => {
     if (state.phase === "signed-out" || state.phase === "failed") deny(state.error);
-    else if (state.phase !== "direct" && state.phase !== "relay") deny(null);
+    else if (state.phase !== "direct" && state.phase !== "relay") deny(null, state.phase === "connecting");
   });
   if (!request && !refused) void read();
   return () => {

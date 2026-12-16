@@ -23,7 +23,7 @@ import { AppContext, type UiApp } from "../../src/ui/app";
 import { useBoard } from "../../src/ui/board/data";
 import type { BoardItem, BoardProps } from "../../src/ui/board/model";
 import { useWhole } from "../../src/ui/whole";
-import { useStreamed } from "../../src/ui/streams";
+import { Streams, useStreamed } from "../../src/ui/streams";
 import { describe, expect, test } from "bun:test";
 import { createStore } from "../../src/ui/store";
 import type { LiveEvent, MissingPermissionShown, TraceRecord, TurnReply, TurnsReply } from "../../src/shared/api";
@@ -318,7 +318,7 @@ const head: BoardStream = { ...key, agent: agent.id, call: 1, attempt: 2 };
 const first: BoardRow = { ...key, seq: 1, at: T0, agent, call: 1, attempt: 2, kind: "call_started" };
 function page(through = 1): BoardRead {
   return {
-    scope: path, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", more: false, gaps: [],
+    access: "reader", scope: path, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", more: false, gaps: [],
     runs: [{ ...key, path, what: "turn", source: "live", state: "active", liveRev: "live", agents: [agent, GM], holds: ["lane"],
       waits: [{ id: "before", rev: "2", since: T0, ended: T0, reason: { on: "held" } },
         { id: "now", rev: "3", since: T0, reason: { on: "player", question: "q", call: "c" }, agent }],
@@ -538,6 +538,140 @@ describe("the bounded board", () => {
 });
 
 describe("board recovery boundaries", () => {
+  test("expiry, a replaced page reader and a late continuation never reuse the previous controls", async () => {
+    const timers = manualTimers();
+    const client = heldClient();
+    const seen: BoardWatch[] = [];
+    const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+    const press = { chat: CHAT, generation: key.generation, epoch: path.epoch, rev: "one", sessionIncarnation: "one" };
+    const cut = page();
+    cut.choices = [{ kind: "session", key: "boxes", idle: true, expires: 25, press }];
+    cut.more = true;
+    cut.next = "next";
+    client.asked[0]!.answer(cut);
+    await flush();
+    client.listener().attached?.();
+    client.asked[1]!.answer(cut);
+    await flush();
+    timers.advance(10);
+    const first = seen.at(-1)!;
+    expect(first.model.board?.choices).toEqual(cut.choices);
+    timers.advance(15);
+    expect(seen.at(-1)?.model.board?.choices).toEqual([]);
+    first.next();
+    timers.advance(10);
+    expect(seen.at(-1)?.stale).toBeTrue();
+    const pending = client.asked[2]!;
+    client.listener().reset();
+    expect(pending.signal?.aborted).toBeTrue();
+    client.listener().events([delta(0, "old")], null);
+    client.asked[3]!.answer({ ...page(), access: "other" });
+    pending.answer({ ...page(), choices: [{ kind: "session", key: "old", idle: true, press }] });
+    await flush();
+    timers.advance(10);
+    const last = seen.at(-1)!;
+    expect(last.access).toBe("other");
+    expect(last.model.board?.choices).toBeUndefined();
+    expect(first.streams?.get(head)).toBeNull();
+    expect(last.streams?.get(head)?.text).toBe("");
+    client.listener().events([delta(0, "new")], null);
+    expect(last.streams?.get(head)?.text).toBe("new");
+    client.listener().refused("forbidden");
+    expect(last.streams?.get(head)).toBeNull();
+    expect(seen.at(-1)?.access).toBeUndefined();
+    stop();
+  });
+
+  test("an opening is bound to its complete path and reader even with the same call key", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const streams = new Streams(client, () => ({ timers, readMs: 1000, chars: 4, rows: 2 }), () => {}, e => { throw e; });
+    const a = page();
+    a.streamHeads = [{ ...head, thinkingAt: 1 }];
+    streams.sync(a);
+    const old = client.asked[0]!;
+    streams.piece(head, { ...head, path, at: T0, textAt: 0, text: "wave" });
+    expect(streams.get(head)?.text).toBe("wave");
+    const b = page();
+    const replacement = { ...path, take: "second" };
+    b.runs[0]!.path = replacement;
+    b.streamHeads = [{ ...head, textAt: 2 }];
+    streams.sync(b);
+    expect(old.signal?.aborted).toBeTrue();
+    expect(streams.get(head)).toMatchObject({ text: "", thinking: "", missing: true });
+    streams.piece(head, { ...head, path, at: T0, textAt: 0, text: "old" });
+    old.answer({ ...part, field: "thinking", from: 0, to: 1, text: "x" });
+    await flush();
+    expect(client.asked).toHaveLength(2);
+    expect(streams.get(head)).toMatchObject({ text: "", thinking: "", missing: true });
+    const pending = client.asked[1]!;
+    streams.sync({ ...b, access: "replacement" });
+    expect(pending.signal?.aborted).toBeTrue();
+    pending.answer({ ...part, scope: replacement, from: 0, to: 2, text: "xy" });
+    await flush();
+    expect(streams.get(head)?.text).toBe("");
+    client.asked[2]!.answer({ ...part, scope: replacement, from: 0, to: 2, text: "🌊" });
+    await flush();
+    expect(streams.get(head)).toMatchObject({ text: "🌊", missing: false });
+    streams.piece(head, { ...head, path: replacement, at: T0, textAt: 2, text: "1" });
+    expect(streams.get(head)).toMatchObject({ text: "1", missing: true });
+    streams.sync({ ...b, access: undefined });
+    expect(streams.get(head)).toBeNull();
+    streams.sync(b);
+    client.asked[3]!.answer({ ...part, scope: replacement, from: 0, to: 0, unavailable: "unknown" });
+    await flush();
+    streams.sync(b);
+    expect(streams.get(head)?.missing).toBeTrue();
+    expect(client.asked).toHaveLength(4);
+    streams.sync(structuredClone(b));
+    client.asked[4]!.answer({ ...part, scope: replacement, from: 0, to: 2, text: "ok" });
+    await flush();
+    expect(streams.get(head)).toMatchObject({ text: "ok", missing: false });
+    streams.clear();
+    expect(applyBoard(EMPTY_LIVE, { ...b, streamHeads: [] }, 5).board?.streamHeads).toEqual([]);
+  });
+
+  test("pages share only exact observations and discard ambiguous, oversized or retired controls", () => {
+    const press = { run: key.run, generation: key.generation, chat: CHAT, turn: RUN, rev: "ask", epoch: path.epoch, attempt: path.attempt };
+    const cut = page();
+    cut.choices = [{ kind: "window", name: "ship", press }];
+    cut.waiting = { rev: "wait", items: [{ kind: "player", agent: agent.id, call: "c", id: "q", press, at: T0, text: "water" }] };
+    const before = applyBoard(EMPTY_LIVE, { ...cut, more: true, next: "second" }, 4);
+    const next = page();
+    next.choices = [...cut.choices, { kind: "lane", lane: "deck", press }];
+    next.waiting = cut.waiting;
+    const after = applyBoard(before, next, 4, "next");
+    expect(after.board?.choices).toEqual(next.choices);
+    expect(after.board?.waiting?.items).toEqual(cut.waiting.items);
+    const changed = { ...press, rev: "other" };
+    const conflict = applyBoard(before, { ...next, choices: [{ kind: "window", name: "ship", press: changed }] }, 4, "next");
+    expect(conflict.board?.controlsStale).toBeTrue();
+    expect(conflict.board?.choices).toBeUndefined();
+    expect(conflict.board?.waiting).toBeUndefined();
+    for (const patch of [{ access: "new" }, { waitingRev: "other" }, { waiting: { rev: "other", items: [] } }]) {
+      expect(() => applyBoard(before, { ...next, ...patch }, 4, "next")).toThrow("stale");
+    }
+    for (const tooMuch of [applyBoard(before, next, 2, "next"), applyBoard(before, next, 4, "next", 50)]) {
+      expect(tooMuch.board?.gaps).toContainEqual({ reason: "oversize" });
+      expect(tooMuch.board?.choices).toBeUndefined();
+      expect(tooMuch.board?.waiting).toBeUndefined();
+    }
+    const other = page();
+    for (const list of [other.runs, other.watermarks, other.rows, other.streamHeads]) list[0]!.generation = "g2";
+    expect(() => applyBoard(before, other, 4, "next")).toThrow("stale");
+    const repaired = applyBoard(after, { ...page(), waiting: { rev: "wait", items: [] } }, 4, "repair");
+    expect(repaired.board?.choices).toBeUndefined();
+    expect(repaired.board?.waiting?.items).toEqual([]);
+    const ended = applyBoardTrace(after, key, trace(2, { kind: "run_ended",
+      outcome: { status: "released", released: true, usage: TOTAL } }).data, 4);
+    expect(ended.board?.choices).toEqual([]);
+    expect(ended.board?.waiting?.items).toEqual([]);
+    const late = applyBoard(ended, cut, 4, "next");
+    expect(late.board?.choices).toBeUndefined();
+    expect(late.board?.waiting?.items).toEqual([]);
+    expect(late.board?.streamHeads).toEqual([]);
+  });
+
   test("switches generation only on a fresh cut, aborts old ranges and expires a pinned continuation", async () => {
     const client = heldClient();
     const timers = manualTimers();
@@ -712,7 +846,7 @@ describe("scanned gaps and recovery budgets", () => {
     const timers = manualTimers();
     const seen: BoardWatch[] = [];
     const stop = watchRun(client, key, timers, w => seen.push(w), held(10));
-    client.asked[0]!.answer({ ...page(), streamHeads: [] });
+    client.asked[0]!.answer(page());
     await flush();
     client.listener().events([delta(1, "1")], null);
     client.asked[1]!.answer({ ...part, scope: { ...path, attempt: undefined }, from: 0, to: 0, unavailable: "unknown" });
