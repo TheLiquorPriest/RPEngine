@@ -8,6 +8,7 @@ import type { CallAuth } from "../../app/routes";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { playedService, publish, records, retained, type Played } from "../evidence/played";
 import type { RunRecord } from "../runs";
+import type { PreviewReader } from "./enrollment";
 import type { issueLeads, LeadApproval, LeadOwner } from "./lead-issuer";
 import type { Catalog } from "./types";
 
@@ -27,12 +28,13 @@ export interface PlayedOwner {
   status: ReturnType<typeof issueLeads>["status"];
   page?(auth: CallAuth): boolean;
   assistant?(db: Database, approval: string): AgentRef | undefined;
+  eligible?(at: Catalog): PreviewReader | undefined;
 }
 const owners = new WeakMap<App, PlayedOwner & { limits(): { rows: number; bytes: number } }>();
 
 export function bindPlayed(app: App, owner: PlayedOwner, limits: () => { rows: number; bytes: number; scan: number }) {
-  requireEvidence(!owners.has(app), "conflict");
-  owners.set(app, { status: owner.status, page: owner.page, assistant: owner.assistant, limits() {
+  requireEvidence(!owners.has(app) && !(owner.assistant && owner.eligible), "conflict");
+  owners.set(app, { status: owner.status, page: owner.page, assistant: owner.assistant, eligible: owner.eligible, limits() {
     const { rows, scan, bytes } = limits();
     return { rows: Math.min(rows, scan), bytes };
   } });
@@ -74,6 +76,7 @@ export function reservation(app: App, approval: LeadApproval, at: Catalog, seal:
   const { user } = scope;
   const id = key(scope);
   const owner = owners.get(app);
+  const eligible = owner?.eligible?.(at);
   // Losing a receipt cannot turn an earlier application run back into
   // an unused turn. Check again in the transaction that claims it.
   function fresh() {
@@ -101,7 +104,7 @@ export function reservation(app: App, approval: LeadApproval, at: Catalog, seal:
       const limits = owner.limits();
       const current = () => db === app.db && receipt(app, scope, limit) === value
         && registered(app, approval, next.bound.run, reply) && !app.builds.writerBarred
-        && same(played.assistant, owner.assistant?.(db, next.approval));
+        && (!owner.assistant || same(played.assistant, owner.assistant(db, next.approval)));
       publish(app, played, records(played, next), limits, current);
     }
   }
@@ -117,9 +120,12 @@ export function reservation(app: App, approval: LeadApproval, at: Catalog, seal:
       for (const row of rows) insert.run(...row);
       db.run("INSERT OR IGNORE INTO evidence_peer VALUES(?,?,?)", peer);
       const hash = digest(approval);
-      const assistant = owner?.assistant?.(db, hash);
+      // Freeze the conditional reader with this exact approval. A later
+      // policy change can deny a read, never cancel the owner's placement.
+      const assistant = eligible?.agent ?? owner?.assistant?.(db, hash);
       requireEvidence(!assistant || assistant.id && assistant.definition && assistant.id !== at.scope.principal, "forbidden");
-      const played = owner && { scope: at.scope, store: at.store, run, assignment: approval.assignment, assistant };
+      const played = owner && { scope: at.scope, store: at.store, run, assignment: approval.assignment, assistant,
+        reader: eligible?.version };
       save(db, { approval: hash, writer, grant: digest(at.scope), input: approval.inputDigest, submission, policy, bound, played });
     },
     get placement() { return entry?.placement; },
@@ -232,7 +238,7 @@ export function playedView(app: App, scope: TrustedRunScope, store: string, read
   if (!owner || !chat) return;
   if ("auth" in reader && owner.page && !owner.page(reader.auth)) return;
   const agent = "agent" in reader ? reader.agent : undefined;
-  if (agent && !owner.assistant) return;
+  if ("agent" in reader && (!agent || !owner.assistant && !owner.eligible)) return;
   const limits = owner.limits();
   const active = app.db.query<{ turn: string; node: string; shown: string | null; heard: string; heard_count: number }, (string | number)[]>(
     `SELECT n.turn,n.key AS node,c.heard,c.heard_count,
@@ -253,16 +259,17 @@ export function playedView(app: App, scope: TrustedRunScope, store: string, read
     || principal !== original.principal || original.chat !== chat || original.user !== user || original.turn !== where.turn
     || original.session !== where.session || path.space !== original.path.space || path.branch !== original.path.branch
     || path.reality !== original.path.reality || path.epoch !== original.path.epoch
-    || agent && (!same(agent, at.assistant) || !same(agent, owner.assistant?.(app.db, approval)))) return;
+    || agent && (!same(agent, at.assistant) || (owner.eligible ? !at.reader
+      : !same(agent, owner.assistant?.(app.db, approval))))) return;
   const recipient = agent?.id ?? principal;
   const current = () => !app.builds.writerBarred && receipt(app, where, limits.bytes) === value;
   const check = playedService(app, at, rows, limits, original, recipient, current);
   if (!retained(check, rows)) return;
   const version = digest([value, active.node, active.shown, active.heard_count, rows, recipient]);
-  return { message: item.message, rows, version, limits,
+  return { message: item.message, rows, version, limits, reader: at.reader,
     projection(id: string, rev: string) {
       const source = rows.find(r => r.material.source.id === id && r.material.source.rev === rev)?.material.source;
-      if (source) return { source, version, ...limits, played: original.path };
+      if (source) return { source, version, ...limits, played: original.path, reader: at.reader };
     },
     read(live: () => boolean) {
       return playedService(app, at, rows, limits, scope, recipient, () => current() && live());

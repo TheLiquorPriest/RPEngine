@@ -5,6 +5,7 @@ import type { AuthorityLease, Basis, Ref, TrustedRunScope } from "rp-harness/con
 import type { App } from "../app";
 import type { AuthoritySource, ProducerCall } from "./authority";
 import { authenticated, chatStamp, sameScope } from "./authority/owner";
+import { previewReader } from "./authority/enrollment";
 import { hasPlayed, playedView } from "./authority/lead-receipt";
 import { CorrectionPreview, correctionVersion, type CorrectionCaller, type CorrectionQuery, type CorrectionReader } from "./correction-preview";
 import { nonblank } from "./evidence/journal";
@@ -114,6 +115,11 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
         const select = () => playedView(app, scope, store, caller);
         const view = select();
         requireEvidence(view && writer, "forbidden");
+        if (caller.kind === "assistant" && view.reader) {
+          const current = await previewReader(turns, { user, chat, session: scope.session }, limits);
+          live();
+          requireEvidence(current && current.version === view.reader && same(current.agent, caller.agent), "forbidden");
+        }
         let open = true;
         held = {
           evidence: view.read(() => open && !stop.aborted),

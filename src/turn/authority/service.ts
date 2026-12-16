@@ -8,13 +8,14 @@ import type { Turns } from "../lane";
 import { assistantRetention } from "../retention-creator";
 import { installAssistantWork } from "../work/assistant";
 import { globalConfig } from "../settings";
-import { TALK_ROLE } from "./enrollment";
+import { NO_SESSION } from "../turns";
+import { previewReader, type PreviewReader, TALK_ROLE } from "./enrollment";
 import type { AssistantParent } from "./original";
 import { originalRecovery } from "./recovery";
 import { installPlay } from "./lead-installed";
 import { bindPlayed } from "./lead-receipt";
 import { signedLive } from "./signed-live";
-import type { Admission, AuthorityMount } from "./types";
+import type { Admission, AuthorityMount, Catalog } from "./types";
 
 export function serviceLimits(app: App): AuthorityLimits {
   const global = globalConfig(app.paths.files, app.log);
@@ -114,9 +115,11 @@ export function installedAssistant(turns: () => Turns | null, work: InstalledWor
     const threads = installed.threads, issued = threads?.issued;
     requireEvidence(issuer && play && threads && issued, "unavailable");
     const status = play.status;
+    const candidates = new WeakMap<Catalog, PreviewReader>();
     // The signed choice attests the original page. Require a current
     // page of this installation as well. No Assistant audience is implied.
     bindPlayed(app, {
+      eligible: at => candidates.get(at),
       page: auth => threads.issued === issued && issued.call(threads, auth),
       status(scope) {
         const lane = turns();
@@ -125,6 +128,18 @@ export function installedAssistant(turns: () => Turns | null, work: InstalledWor
           return status.call(play, scope);
       },
     }, installed.limits);
-    return installed;
+    // The thread need not exist at play time. Inspect the chat's effective
+    // Talk configuration only for this one reservation. A subsequent send
+    // must establish the same reader on its actual enrolled thread.
+    return { ...installed, async hold(lookup, signal) {
+      const lane = turns();
+      if (lookup.kind !== "turn" || !lane || !lookup.scope.chat) return installed.hold(lookup, signal);
+      const { address, scope: { user, chat } } = lookup;
+      const candidate = await previewReader(lane, { user, chat, session: NO_SESSION }, installed.limits()).catch(() => undefined);
+      if (candidate && candidate.agent.id !== address.scope.principal && !signal.aborted && turns() === lane)
+        candidates.set(address, candidate);
+      try { return await installed.hold(lookup, signal); }
+      finally { candidates.delete(address); }
+    } };
   });
 }

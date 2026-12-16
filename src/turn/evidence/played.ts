@@ -6,7 +6,7 @@ import { EvidenceService, type RevisionRecord } from "../evidence";
 import { digest, encode, EvidenceError, requireEvidence, same, slot } from "./scope";
 
 export type Played = {
-  scope: TrustedRunScope; store: string; run: string; assignment: string; assistant?: AgentRef;
+  scope: TrustedRunScope; store: string; run: string; assignment: string; assistant?: AgentRef; reader?: string;
 };
 type Claim = {
   approval: string; writer: string; policy: string; input: string; submission: string;

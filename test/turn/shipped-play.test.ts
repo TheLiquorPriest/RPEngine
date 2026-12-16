@@ -81,18 +81,35 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
   );
 }
 
-for (const mode of ["release", "replacement", "withdraw", "sign out", "missing"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
+for (const mode of ["release", "replacement", "withdraw", "sign out", "missing", "selected", "withdraw read"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
   let reply = "";
   let ended: number | undefined;
   const b = await bed({ installed: true, allRules: true, answers: [
     call("workflow", { name: "line" }, "choice"),
     async (req, info) => {
       if (mode === "sign out") ended = (await b.page("POST", "/api/v1/signin/end", {})).status;
+      if (mode === "withdraw read") await revoke();
       reply = crypto.randomUUID();
       const next = replying(reply);
       return typeof next === "function" ? next(req, info) : next;
     },
   ] });
+  // Configure the real Assistant through the Agents page. The shipped
+  // session read right stays independent of holding the named tool.
+  const key = "/api/v1/agents/assistant/key";
+  async function hold() {
+    expect((await b.page("PUT", key, {
+      level: "global", file: "tools", key: "tools.correction_preview", value: "held",
+    })).status).toBe(200);
+  }
+  async function revoke() {
+    expect((await b.page("PUT", key, {
+      level: "global", file: "permissions", key: "sessions.read", value: "no",
+    })).status).toBe(200);
+  }
+  const eligible = mode === "selected" || mode === "withdraw read";
+  if (eligible || mode === "replacement") await hold();
+  if (mode === "replacement") await revoke();
   const evidence = `/api/v1/chats/${CHAT}/evidence`;
   type Choices = { message: string; items: { id: string; rev: string; type: string }[] };
   const replacement = mode === "replacement" ? crypto.randomUUID() : undefined;
@@ -142,7 +159,7 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing"]
     return;
   }
   expect(result.error).toBeNull();
-  if (!replacement) expect(beforeSave).toBe(404);
+  if (mode === "release") expect(beforeSave).toBe(404);
   expect(result.reply?.content).toBe(reply);
   const turn = await settledTurn(b, result.generationId!);
   expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
@@ -192,11 +209,12 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing"]
     expect(row.producer).toMatchObject({ assignment: depth.body.request.id, session: scope.session,
       run: run.traceRun, conversation: String(receipt.actor) });
     expect(row.basis.scope.turn).toBe(scope.turn);
-    expect(row.audience).toHaveLength(1);
+    expect(row.audience).toHaveLength(eligible ? 2 : 1);
     expect(JSON.stringify(preview.body)).not.toContain(bytes);
   }
   if (!replacement) {
-    // A fresh Talk has no independently signed recipient for this reply.
+    // Holding it later cannot add an audience to an earlier assignment.
+    if (mode === "release") await hold();
     b.model.add(words("A"));
     const opened = await b.page<{ talk: { id: string } }>("POST", "/api/v1/talks", { chat: CHAT, message: "A" });
     expect(opened.status).toBe(200);
@@ -204,7 +222,7 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing"]
     await b.model.received(3);
     // The answer can be visible before the signed operation has closed.
     await b.until("the opening post to settle", async () => (await b.app.builds.busy()) === 0);
-    const authorizations = b.app.db.query("SELECT state FROM talk_authorization WHERE user=? LIMIT 2");
+    const authorizations = b.app.db.query("SELECT state FROM talk_authorization WHERE user=? LIMIT 3");
     expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
     const page = await b.page<{ talk: { run: string | null }; entries: { kind: string }[] }>("GET", thread);
     expect(page.status).toBe(200);
@@ -212,10 +230,43 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing"]
     expect(page.body.entries.some(e => e.kind === "agent")).toBeTrue();
     expect(b.model.requests).toHaveLength(3);
     const selection = { id: release.id, rev: release.rev };
-    const refused = await b.page("POST", thread + "/messages", { message: "B", correction: selection });
-    expect(refused.status).toBe(404);
-    expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
-    expect(b.model.requests).toHaveLength(3);
+    // The message can identify the detail to the reader. Only the
+    // separately selected pair can authorize the tool call.
+    const args = { ref: release.id, rev: release.rev };
+    const send = (correction = selection) => b.page("POST", thread + "/messages", { message: JSON.stringify(args), correction });
+    if (mode === "selected") {
+      expect((await send({ ...selection, rev: saved.rev })).status).toBe(404);
+      expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
+      expect(b.model.requests).toHaveLength(3);
+      b.model.add(call("correction_preview", args, "preview"), words("C"));
+      expect((await send()).status).toBe(202);
+      await b.until("the selected read to settle", async () => (await b.app.builds.busy()) === 0);
+      expect(b.model.requests).toHaveLength(5);
+      expect(reqText(b.model.requests[3])).toContain(release.id);
+      expect(reqText(b.model.requests[3])).toContain(release.rev);
+      const results = toolResultsOf(b.model.requests[4]);
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ tool: "correction_preview", error: false });
+      const { text } = results[0];
+      expect(text).toContain(release.rev);
+      expect(text).toContain(saved.rev);
+      expect(text).toContain('"coverageUnknown":true');
+      expect(text).not.toContain(reply);
+      expect(text).not.toContain(run.traceRun!);
+      expect(text).not.toContain(turn.id);
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(b.app.config.live.boardReadBytes);
+      const answered = await b.page<{ entries: { kind: string; tool?: string }[] }>("GET", thread);
+      expect(answered.status).toBe(200);
+      expect(answered.body.entries.some(e => e.kind === "tool" && e.tool === "correction_preview")).toBeTrue();
+      expect(answered.body.entries.at(-1)?.kind).toBe("agent");
+      await revoke();
+    }
+    const closed = authorizations.all(USER);
+    expect(closed).toEqual(mode === "selected" ? [{ state: "closed" }, { state: "closed" }] : [{ state: "closed" }]);
+    expect((await send()).status).toBe(404);
+    expect(authorizations.all(USER)).toEqual(closed);
+    expect(b.model.requests).toHaveLength(mode === "selected" ? 5 : 3);
+    expect(await b.page<Choices>("GET", evidence)).toEqual(list);
   }
 }));
 

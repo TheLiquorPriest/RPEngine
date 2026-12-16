@@ -18,7 +18,7 @@ import { bindPlayed, hasPlayed, playedView, type PlayedOwner } from "./lead-rece
 import { chatStamp, sameScope } from "./owner";
 import type { Catalog, Producer, ProducerCall, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
 
-type Projection = { source: Ref; version: string; rows: number; bytes: number; played?: TrustedRunScope["path"] };
+type Projection = { source: Ref; version: string; rows: number; bytes: number; played?: TrustedRunScope["path"]; reader?: string };
 // Observation of the signed parent only. The issuer must separately hold
 // the running call, chosen slot, material and executor before any dispatch.
 export interface AssistantParent {
@@ -240,7 +240,7 @@ export function originalAuthority(app: App, { correction, observeParent, played,
     const { source, version, firstInvocation } = grant;
     const view = projection(request, source);
     if (!view || !same(source, view.source) || view.version !== version
-      || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes
+      || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes || original.projection.reader !== view.reader
       || !readable(app.db, page, source, request.agent.id, view.bytes)) return false;
     const { firstRun } = original.projection;
     if (!firstRun) return firstInvocation === undefined && grant.firstWriter === undefined;
@@ -286,7 +286,8 @@ export function originalAuthority(app: App, { correction, observeParent, played,
     let declaration: string | undefined;
     const observe = !read && attest && policySet.actions.includes("post") && policySet.roles.includes(TALK_ROLE)
       ? observeParent : undefined;
-    const stamp = await registration(lane, { request, reads }, limits, observe ? value => { declaration = value; } : undefined);
+    const selected = view && { rows: view.rows, bytes: view.bytes, reader: view.reader, firstRun: continuation?.run };
+    const stamp = await registration(lane, { request, reads, projection: selected }, limits, observe ? value => { declaration = value; } : undefined);
     if (!stamp || !page.live() || signal.aborted || !same(account, owner.current()) || registryDigest !== digest(input.registry())
       || prior && digest([prior.saved.original, stamp]) !== prior.saved.authorization) return;
     if (prior && prior.writer !== request.writer && (!attest || attest !== owner.continuity
@@ -298,7 +299,7 @@ export function originalAuthority(app: App, { correction, observeParent, played,
     const continuity = view && !prior ? attest?.call(owner, request.writer, request.store) : undefined;
     if (view && !prior && attest && (!continuity || attest !== owner.continuity)) return;
     const original: OriginalTalk = { request, account, registry, policy, reads, submission,
-      ...(view && { projection: { rows: view.rows, bytes: view.bytes, firstRun: continuation?.run, continuity } }),
+      ...(selected && { projection: { ...selected, continuity } }),
       checkpoint: page.seal([submission, assignment, request.inputDigest, policy]),
       origin: { assignment, attempt: path.attempt, session, talk: session, run },
       basis: { scope: path, reads: [], sources: [], contracts: [] },

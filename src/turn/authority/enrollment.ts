@@ -1,7 +1,7 @@
 // §5.revisions. Only an authenticated submission can hold read templates.
 // Harness authenticates the task ids. They do not decide what the task may do.
 import type { Database } from "bun:sqlite";
-import type { AuthorityLimits, ListedDefinition, Ref, RunAs, TrustedRunScope } from "rp-harness/contract";
+import type { AgentRef, AuthorityLimits, ListedDefinition, Ref, RunAs, Scope, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import { isTalk } from "../../assistant/kit";
 import { nonblank } from "../evidence/journal";
@@ -24,7 +24,7 @@ export type ReadTemplate = {
 export type OriginalTalk = Omit<Enrollment, "authorization"> & {
   account: NonNullable<ReturnType<RetentionOwner["current"]>>;
   registry: string; policy: Ref; reads: readonly ReadTemplate[];
-  projection?: { rows: number; bytes: number; firstRun?: string; continuity?: string };
+  projection?: { rows: number; bytes: number; firstRun?: string; continuity?: string; reader?: string };
 };
 export type ReadBinding = {
   template: string; checkpoint: string; authorization: string; op: string; invocation: string;
@@ -45,8 +45,12 @@ export interface EnrollmentOwner extends Omit<RetentionAuthority, "lead" | "enro
   retain(request: RunnerRequest, signal: AbortSignal): Promise<RetainedTalk | undefined>;
 }
 
+function talkLead(definition: string) {
+  return { definition, id: definition + "-1" };
+}
+
 function leader(scope: TrustedRunScope, definition: string) {
-  if (isTalk(scope) && !scope.turn && nonblank(definition)) return { definition, id: definition + "-1" };
+  if (isTalk(scope) && !scope.turn && nonblank(definition)) return talkLead(definition);
 }
 
 function approvedRead(template: ReadTemplate, scope: TrustedRunScope, invocation?: string) {
@@ -74,26 +78,76 @@ function selfStart(definition: ListedDefinition) {
     rules.some(s => s.key === 'start."*"' || s.key === "start." + name);
 }
 
-// Use the live public registry and the effective Talk declaration. A host
-// preview can be found by name, but must also be the exact read-only kit tool.
-export async function registration(turns: Turns, original: Pick<OriginalTalk, "request" | "reads">, limits: AuthorityLimits,
-  task?: (stamp: string) => void) {
-  const { request: { scope, agent }, reads } = original;
-  const { user, chat, session } = scope;
-  if (await turns.talks.agent({ user, chat, session }) !== agent.definition) return;
-  if (chat === undefined) return reads.length ? undefined : digest([agent, scope.grant]);
-  const at = { user, chat, session };
+async function declaration(turns: Turns, at: Scope, name: string, limits: AuthorityLimits, correction: boolean) {
   const definitions = turns.harness.definitions;
   const run: RunAs = { ways: ["talk"] };
   const available = await definitions.list(at, run);
-  if (available.length > limits.nodes || reads.length > limits.scan) return;
-  const list = available.filter(d => d.name === agent.definition);
-  if (list.length !== 1 || list[0].off) return;
+  if (available.length > limits.nodes) return;
+  const list = available.filter(d => d.name === name);
+  if (list.length !== 1 || list[0].off || list[0].tools.length > limits.nodes || list[0].outOfReach.length > limits.nodes) return;
+  if (correction && !list[0].tools.includes("correction_preview")) return;
   const tools = await definitions.tools(at);
-  const declared = (await definitions.declared(at, agent.definition, run)).tools;
-  const hosts = reads.some(r => r.correction) ? await turns.env.tools?.all(at) : [];
-  if (tools.length > limits.nodes || declared.length > limits.nodes || (hosts?.length ?? 0) > limits.nodes
-    || list[0].tools.length > limits.nodes || list[0].outOfReach.length > limits.nodes) return;
+  const declared = (await definitions.declared(at, name, run)).tools;
+  const hosts = correction ? await turns.env.tools?.all(at) : [];
+  if (tools.length > limits.nodes || declared.length > limits.nodes || (hosts?.length ?? 0) > limits.nodes) return;
+  return { list, tools, declared, hosts };
+}
+
+type Declaration = NonNullable<Awaited<ReturnType<typeof declaration>>>;
+
+function previewTool({ list, tools, declared, hosts }: Declaration) {
+  const name = "correction_preview";
+  const found = tools.filter(t => t.name === name);
+  const offered = declared.filter(t => t.name === name);
+  const selected = hosts?.filter(t => t.name === name);
+  if (found.length !== 1 || found[0].from !== "host" || found[0].family !== "revisions"
+    || offered.length !== 1 || selected?.length !== 1 || list[0].outOfReach.includes("revisions")) return;
+  const [tool] = selected;
+  if (tool.family !== "revisions" || tool.tier !== "read" || tool.reading !== true || tool.replay !== "safe"
+    || tool.right !== undefined || tool.rightStates !== undefined || tool.lane !== undefined
+    || tool.lanes !== undefined || tool.switchable !== undefined || tool.admission !== undefined) return;
+  return [found[0], offered[0], tool.parameters];
+}
+
+// A chat inspection can pin eligibility, never an invocation. Require an
+// explicit effective session read right independent of the tool declaration.
+export type PreviewReader = { agent: AgentRef; version: string };
+export async function previewReader(turns: Turns, at: Scope, limits: AuthorityLimits): Promise<PreviewReader | undefined> {
+  const name = await turns.talks.agent(at);
+  if (!nonblank(name)) return;
+  const current = await declaration(turns, at, name, limits, true);
+  if (!current) return;
+  const actor = current.list[0];
+  const pin = previewTool(current);
+  if (!pin || actor.standing || !actor.sources || actor.sources.length > limits.nodes) return;
+  const rights = actor.sources.filter(s => !s.heldBy && s.path.endsWith("/permissions.yml")
+    && (s.key === "sessions.read" || s.key === "as.talk.sessions.read"));
+  if (rights.length !== 1 || rights[0].value !== "yes") return;
+  const policy = [at.user, at.chat, actor, pin];
+  if (Buffer.byteLength(encode(policy)) <= limits.documentBytes)
+    return { agent: talkLead(name), version: digest(policy) };
+}
+
+// Use the live public registry and the effective Talk declaration. A host
+// preview can be found by name, but must also be the exact read-only kit tool.
+export async function registration(turns: Turns, original: Pick<OriginalTalk, "request" | "reads" | "projection">, limits: AuthorityLimits,
+  task?: (stamp: string) => void) {
+  const { request: { scope, agent }, reads, projection } = original;
+  const { user, chat, session } = scope;
+  if (reads.length > limits.scan) return;
+  if (projection?.reader !== undefined) {
+    if (!chat || !isTalk(scope) || scope.turn || reads.length !== 1 || !reads[0].correction || !approvedRead(reads[0], scope)) return;
+    const current = await previewReader(turns, { user, chat, session }, limits);
+    if (current && current.version === projection.reader && same(agent, current.agent)) return current.version;
+    return;
+  }
+  if (await turns.talks.agent({ user, chat, session }) !== agent.definition) return;
+  if (chat === undefined) return reads.length ? undefined : digest([agent, scope.grant]);
+  const at = { user, chat, session };
+  const registry = await declaration(turns, at, agent.definition, limits, reads.some(r => r.correction));
+  if (!registry) return;
+  const { list, tools, declared } = registry;
+  const definitions = turns.harness.definitions;
   if (task && !reads.length) {
     // A declaration can disappear independently of a page grant. Pin the
     // effective sources without interpreting them as permission for a child.
@@ -115,19 +169,15 @@ export async function registration(turns: Turns, original: Pick<OriginalTalk, "r
   }
   const pins = [];
   for (const { call, family, correction } of reads) {
-    const found = tools.filter(t => t.name === call.name);
-    if (found.length !== 1 || found[0].from !== call.from || found[0].family !== family) return;
-    const offered = declared.filter(t => t.name === call.name);
-    if (offered.length !== 1) return;
     if (correction) {
-      const selected = hosts?.filter(t => t.name === call.name);
-      if (selected?.length !== 1 || list[0].outOfReach.includes(family)) return;
-      const [tool] = selected;
-      if (tool.family !== family || tool.tier !== "read" || tool.reading !== true || tool.replay !== "safe"
-        || tool.right !== undefined || tool.rightStates !== undefined || tool.lane !== undefined
-        || tool.lanes !== undefined || tool.switchable !== undefined || tool.admission !== undefined) return;
-      pins.push([found[0], offered[0], tool.parameters]);
+      const pin = previewTool(registry);
+      if (!pin || call.name !== "correction_preview" || call.from !== "host" || family !== "revisions") return;
+      pins.push(pin);
     } else {
+      const found = tools.filter(t => t.name === call.name);
+      if (found.length !== 1 || found[0].from !== call.from || found[0].family !== family) return;
+      const offered = declared.filter(t => t.name === call.name);
+      if (offered.length !== 1) return;
       if (call.name === "tool_search" && call.args && typeof call.args === "object" && Object.hasOwn(call.args, "guide")) {
         const args = call.args;
         if (Array.isArray(args)) return;
