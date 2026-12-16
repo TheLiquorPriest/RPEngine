@@ -260,7 +260,7 @@ async function mounted(
     const inventory = input.inventory;
     input.inventory = user => {
       const view = inventory(user);
-      return { ...view, barred: view.barred || at.builds.barred };
+      return { ...view, barred: view.barred || at.builds.writerBarred };
     };
     bindAuthority(at, input);
     await area.mount!(at);
@@ -308,7 +308,7 @@ function liveInputs(input: AuthorityMount) {
       release() {},
     };
   };
-  return { saved, policy, lifetime };
+  return { saved, policy, lifetime, input };
 }
 
 function pressOf({ target, control }: Original) {
@@ -1314,6 +1314,79 @@ async function retainedFiles(b: Bed) {
   }
   return files;
 }
+
+for (const session of ["thread", "alone"])
+test("normal shutdown drains the admitted physical Talk writer for " + session, async () => {
+  const b = await bed();
+  const retained = await retainedFiles(b);
+  const held = gate();
+  const entering = Promise.withResolvers<AbortSignal>();
+  const resume = Promise.withResolvers<void>();
+  const other = session === "thread" ? "alone" : "thread";
+  let released = 0;
+  const first = await mounted(b, input => {
+    const enroll = input.enroll!;
+    input.enroll = async (request, stop) => {
+      const runner = await enroll(request, stop);
+      if (!runner || request.scope.session !== other) return runner;
+      entering.resolve(stop);
+      await resume.promise;
+      return { ...runner, release() { released++; runner.release(); } };
+    };
+  }, { retained }, false, held);
+  const { app, auth, authority, placed } = first;
+  const sink = { progress() {}, content() {}, finish() {}, error() {} };
+  const post = authority.post(auth, session, "bay", sink, signal, () => placed.set(session, null));
+  const head = { ...target, chat: session === "thread" ? "ship" : null, session, id: session, operation: "talk-head" };
+  try {
+    await Promise.race([first.model.received(1), post.then(() => { throw Error("ended"); })]);
+    const task = placed.get(session);
+    if (!task) throw Error("missing placement");
+    const active = await authority.read(auth, head, signal, scope => first.harness.talks!.head!(scope));
+    if ("unavailable" in active || !active.stoppable) throw Error("missing run");
+    expect(active.view.run).toBe(active.stoppable.run);
+    const pending = authority.post(auth, other, "bay", sink, signal, () => placed.set(other, null));
+    const stop = await Promise.race([entering.promise, pending.then(() => { throw Error("ended"); })]);
+    expect(stop.aborted).toBeFalse();
+    const closing = app.close();
+    expect(stop.aborted).toBeTrue();
+    expect(authority.current()).toBeUndefined();
+    resume.resolve();
+    expect(app.close()).toBe(closing);
+    expect(app.builds.barred).toBeTrue();
+    expect(app.builds.withdrawing.aborted).toBeFalse();
+    const late = authority.post(auth, session, "bay", sink, signal);
+    const [result, end, refused, canceled] = await Promise.allSettled([post, closing, late, pending]);
+    expect(canceled.status).toBe("rejected");
+    expect(released).toBe(1);
+    expect(placed.has(other)).toBeFalse();
+    expect(end.status).toBe("fulfilled");
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    expect(refused.status).toBe("rejected");
+    expect(first.state.closed).toBe(1);
+    if (result.status === "rejected") throw result.reason;
+    expect(app.settled).toBeTrue();
+    const next = await mounted(b, input => {
+      const seat = input.seat;
+      input.seat = owner => {
+        const writer = seat(owner);
+        if (!writer || owner.session !== session) return writer;
+        return { ...writer, check: key => digest(key) === task ? "owned" : "unknown",
+          interrupted: run => run === active.stoppable?.run };
+      };
+    }, { retained });
+    const parked = await next.authority.read(next.auth, head, signal, scope => next.harness.talks!.head!(scope));
+    if ("unavailable" in parked) throw Error(parked.unavailable);
+    expect(parked.stoppable).toEqual(active.stoppable);
+    expect(parked.view.run).toBeUndefined();
+    expect(first.model.requests).toHaveLength(1);
+    expect(next.model.requests).toHaveLength(0);
+  } finally {
+    held.open();
+    resume.resolve();
+    await Promise.allSettled([post, app.close()]);
+  }
+});
 
 test("the installed writer guards independent runner holds on chat and chatless Talk through reopen", async () => {
   const b = await bed();
@@ -3868,8 +3941,9 @@ async function stopRun(owner: Mounted, item: Original, kind: "talk" | "turn") {
   return route.handle({ auth: owner.auth, user: OWNER, signal, params: { run: item.control.run! }, query: {}, body });
 }
 
-for (const chat of ["ship", null]) for (const parked of [false, true])
-test("the registered Stop and Close target one " + (parked ? "parked" : "active") + (chat ? " chat" : " chatless") + " Talk", async () => {
+for (const chat of ["ship", null]) for (const phase of ["active", "parked", "interrupted", "revoked"])
+test("the registered Stop and Close target one " + phase + (chat ? " chat" : " chatless") + " Talk", async () => {
+  const parked = phase === "parked" || phase === "interrupted";
   const b = await bed();
   const held = gate();
   const session = chat ? "thread" : "alone";
@@ -3921,9 +3995,13 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
   }, undefined, false, held);
   let owner = await open();
   const first = owner;
-  const post = first.authority.post(first.auth, session, "bay", {
+  const sending = first.authority.post(first.auth, session, "bay", {
     progress() {}, content() {}, finish() {}, error() {},
   }, signal, () => first.placed.set(session, null));
+  // Withdrawing the inventory first bars the shutdown checkpoint. The
+  // original task still has to be reconciled on the next open.
+  const post = phase === "interrupted" ? sending.then(() => { throw Error("accepted"); },
+    error => { expect(error).toMatchObject({ message: "forbidden" }); }) : sending;
   const head = () => owner.authority.read(owner.auth, { ...target, chat, session, id: session, operation: "talk-head" },
     signal, async scope => {
       const result = await owner.harness.talks!.head!(scope);
@@ -3935,9 +4013,8 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
     if (parked) {
       task = first.placed.get(session);
       expect(task).toBeString();
-      await first.harness.close();
-      await post;
-      await first.app.close();
+      if (phase === "interrupted") first.state.revoked = true;
+      await Promise.all([post, first.app.close()]);
       owner = await open();
     }
     const { scope, result } = await head();
@@ -4034,6 +4111,16 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
       const retried = await sendClose();
       expect(retried.receipt).toMatchObject({ state: "effective", event: pending.receipt.event });
     }
+    const installed = issuer.input.original!;
+    let redirected = false;
+    issuer.input.original = async (...args) => {
+      redirected = true;
+      return installed(...args);
+    };
+    await expect(receipt(call)).rejects.toThrow("forbidden");
+    await expect(sendClose()).rejects.toThrow("forbidden");
+    expect(redirected).toBeFalse();
+    issuer.input.original = installed;
     const recovered = await receipt(call);
     expect(recovered.receipt).toMatchObject({ state: "effective", requested: "closeTalk", target: session, observed: closeAt });
     expect((await sendClose()).receipt).toEqual(recovered.receipt);
@@ -4075,7 +4162,31 @@ test("the registered Stop and Close target one " + (parked ? "parked" : "active"
     issuer.policy.revoked = true;
     await expect(stopThread()).rejects.toThrow();
     issuer.policy.revoked = false;
-    if (!chat && !parked) {
+    if (phase === "interrupted") {
+      // A withdrawal before the checkpoint leaves an indexed hint, but
+      // cannot authorize a late Stop on a presumed parked task.
+      const denied = await stopThread();
+      expect(denied).toMatchObject({ stopped: false, receipt: { requested: "stopTalk", state: "refused", reason: "stale" } });
+      expect((await head()).result).toEqual(closed);
+      expect(await receipt(call)).toEqual(recovered);
+      expect(owner.model.requests).toHaveLength(0);
+      return;
+    }
+    if (phase === "revoked") {
+      let heads = 0;
+      owner.harness.talks = { ...api, async head(...args) {
+        const row = await api.head!(...args);
+        if (++heads === 2) issuer.policy.revoked = true;
+        return row;
+      } };
+      try {
+        await expect(stopThread()).rejects.toThrow("forbidden");
+        expect(heads).toBe(2);
+      } finally {
+        issuer.policy.revoked = false;
+        owner.harness.talks = api;
+      }
+    } else if (!chat && !parked) {
       const live = owner.harness.live;
       owner.harness.live = { ...live, async command(...args) {
         await live.command!(...args);

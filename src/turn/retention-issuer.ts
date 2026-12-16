@@ -145,7 +145,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
   let closed = false, lost = false;
   let account: HostUserScope | undefined;
   const current = () => {
-    if (closed || lost || app.builds.stopping.aborted || auth !== app.auth || db !== app.db) return;
+    if (closed || lost || app.builds.withdrawing.aborted || auth !== app.auth || db !== app.db) return;
     const now = owner.current();
     if (now && now.scope.user === auth.owner && now.scope.user === config.lumiverse.user &&
         now.revision.trim() && Number.isSafeInteger(now.stores) && now.stores >= 0 &&
