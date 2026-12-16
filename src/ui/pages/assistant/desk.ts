@@ -173,8 +173,8 @@ export function openDesk(
   let seals = new WeakMap<Earlier, string>();
   let inspection: AbortController | undefined;
   let address: string | null = null;
-  const eligible = () => shell?.shell === "web" && shell.client.state.get().phase === "direct" &&
-    (shell.webSession?.get()?.ends ?? 0) > now() && !hidden && alive;
+  const eligible = () => shell?.client.state.get().phase === "direct" && !hidden && alive &&
+    (shell.shell === "drawer" || (shell.webSession?.get()?.ends ?? 0) > now());
   const leave = () => {
     picker.invalidate();
     inspection?.abort();

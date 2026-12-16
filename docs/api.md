@@ -3775,7 +3775,7 @@ What each agent definition in force for a chat is given by name, each name's kin
 
 ### `GET /api/v1/talks`
 
-Lists Assistant threads for this chat or for no chat, newest opening first. An earlier thread shows its opening time without a preview or live status. After a fresh owner sign-in, select it separately to inspect unverified local history.
+Lists Assistant threads for this chat or for no chat, newest opening first. Stored conversations are indexed on demand. If only an opening is available, its owner can select it separately to inspect unverified local history.
 
 | | |
 |---|---|

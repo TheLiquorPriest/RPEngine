@@ -283,7 +283,9 @@ export class Auth {
   /** A page token for `user`, refused unless `user` is the one this RPE belongs to. */
   async mintPageToken(user: string, by: TokenMaker): Promise<PageToken> {
     if (user !== this.deps.owner) throw new AuthRefused(403, "Page tokens are made only for the Lumiverse user this RPE belongs to.");
-    return this.mint(by, this.deps.pageTokenMs, "a page token");
+    // The extension's authenticated start checks the owner before issuing
+    // a drawer page. Bind it to this mount just like a fresh web sign-in.
+    return this.mint(by, this.deps.pageTokenMs, "a page token", by === "extension" ? issues.get(this) : undefined);
   }
 
   /** A session for `client` (a page token of the user this RPE belongs to, held `sessionMs`), which the printed web token or a Lumiverse sign-in is traded for. It says who asked for it. */

@@ -301,6 +301,9 @@ export class Talks {
         accept();
       }, read).finally(detach);
     } else {
+      // Prepare an existing conversation inside its send queue, before
+      // admitting another message. A new opening has no history to read.
+      if (!opening && page?.view) await page.view(scope.session);
       const agent = await this.agent(scope, await this.#config(scope));
       page?.signal.throwIfAborted();
       delivery = this.recent?.delivery(scope, agent, message, this.#d.now);

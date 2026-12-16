@@ -2,6 +2,14 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.06 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- You can read and continue Assistant threads from before Build 5 in the Lumiverse drawer and the web app. This works for threads of a chat and threads of no chat, including ones you closed.
+
 ## 3.2.2.5.05 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.

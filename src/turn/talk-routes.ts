@@ -97,7 +97,8 @@ export function talkRoutes(turns: Turns) {
     target: { chat: string | null } | { id: string; correction?: Infer<typeof correction> }) => {
     const auth = structuredClone(call.auth);
     if (!turns.authority) ownerPage(turns.app, auth, call.user, call.signal);
-    const reader = turns.authority && talkReader(turns, { user: call.user, auth, signal: call.signal });
+    const local = "id" in target && turns.harness.talks?.head && turns.harness.talks.backfill;
+    const reader = turns.authority || local ? talkReader(turns, { user: call.user, auth, signal: call.signal }) : undefined;
     const page = { auth, signal: call.signal, view: reader?.view, async checkSelection() {
       if (turns.authority || !("id" in target) || !target.correction) return false;
       const { user } = call;
@@ -111,7 +112,7 @@ export function talkRoutes(turns: Turns) {
     const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message,
       { ...page, correction: structuredClone(target.correction) })
       : openingThread(call, () => turns.talks.open(call.user, target.chat, message, page));
-    return { talk: await (reader ? reader.authorized(posted) : posted) };
+    return { talk: await (turns.authority && reader ? reader.authorized(posted) : posted) };
   };
 
   return [
@@ -120,7 +121,7 @@ export function talkRoutes(turns: Turns) {
       path: "/api/v1/talks",
       access: "page",
       group: "talks",
-      does: "Lists Assistant threads for this chat or for no chat, newest opening first. An earlier thread shows its opening time without a preview or live status. After a fresh owner sign-in, select it separately to inspect unverified local history.",
+      does: "Lists Assistant threads for this chat or for no chat, newest opening first. Stored conversations are indexed on demand. If only an opening is available, its owner can select it separately to inspect unverified local history.",
       query: { chat: shape.field(T, "A chat's id, or `none` for the threads of no chat.") },
       reply: shape.page(shape.union(talkShape, shape.object({
         kind: shape.literal("earlier"), id: T, chat: nullable(T), opened: N, selection: nullable(T),

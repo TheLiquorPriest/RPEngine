@@ -5,7 +5,16 @@
 // name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
+import { PageFor } from "../../src/ui/frame";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
+import { browserDeps } from "../../src/ui/roads";
+import { createClient, webConnector } from "../../src/ui/client";
+import { openPage, PageEvent } from "../ui/kept/dom";
 import type { Answer, Reply } from "rp-harness/testing/rig";
 import type { CommandReceipt, Control, LiveCommand, OwnerScope, RunScope, TalkEntrySummary, TalkHead, TraceSummary, TrustedRunScope } from "rp-harness/contract";
 import { digest, EvidenceError } from "../../src/turn/evidence/scope";
@@ -55,24 +64,78 @@ async function answered(b: TurnBed, id: string, text: string): Promise<Read> {
 /** Everything the model was sent in its requests from the `from`th on, as one text. */
 const sent = (b: TurnBed, from: number): string => JSON.stringify(b.model.requests.slice(from).map((r) => r.messages));
 
+async function replyOnPage(b: TurnBed, id: string, shell: UiApp["shell"]) {
+  const session = shell === "drawer" ? await b.app.auth.mintPageToken(USER, "extension") : await b.app.auth.mintSession("web shell");
+  const browser = browserDeps(), settings = createUiSettings(null);
+  const client = createClient(webConnector(b.listening.loopback, { get: () => session.token, set() {} }, browser, settings));
+  const route = createStore<Route>({ page: "assistant", chat: CHAT });
+  const app: UiApp = {
+    shell, route, client, timers: browser.timers, webSession: shell === "web" ? createStore({ ends: session.expires }) : undefined,
+    keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+    go(next) { route.set(next); draw(); },
+  };
+  const dom = openPage(), root = dom.document.body;
+  function draw() {
+    render(h(AppContext.Provider, { value: app, children: h(UiSettingsContext.Provider, { value: settings,
+      children: h(PageFor, { route: route.get() }) }) }), document.body);
+  }
+  try {
+    client.connect();
+    await act(draw);
+    const row = await b.until("a normal thread", () => root.querySelector(`[data-talk="${id}"] button`));
+    await act(() => row.click());
+    const words = () => root.querySelector("[data-talk-entries]")?.textContent;
+    await b.until("the old answer", () => words()?.includes("At the dock."));
+    expect(words()).toContain("Where?");
+    expect(words()).toContain("Past the pier.");
+    expect(root.querySelector("[data-local-history]")).toBeNull();
+    const box = root.querySelector("[data-talk-composer] textarea")!;
+    box.value = "When?";
+    await act(() => { box.dispatchEvent(new PageEvent("input")); });
+    await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+    await b.until("the new answer", () => words()?.includes("At dawn."));
+    expect(words()).toContain("At the dock.");
+  } finally {
+    await act(() => render(null, document.body));
+    client.close();
+    dom.close();
+  }
+}
+
 describe("the Assistant's threads", () => {
-  test("default startup lists empty chats and reopens Assistant threads with and without a chat", async () => {
+  for (const mode of ["current", "pre-Build-5", "pre-Build-5 direct"]) test(
+    "default startup lists empty chats and reopens " + mode + " Assistant threads with and without a chat", async () => {
+    const earlier = mode !== "current";
     const b = await bed();
     expect(b.turns.authority).toBeUndefined();
     const base = "/api/v1/talks";
     for (const suffix of ["/missing", "/missing/work"]) expect((await b.page("GET", base + suffix)).status).toBe(404);
     const threads = [];
+    const answer = earlier ? "At the dock. " + "Look east. ".repeat(60) + "Past the pier." : "At the dock.";
     for (const chat of [null, CHAT]) {
       const list = base + "?chat=" + (chat ?? "none");
       expect(await b.page("GET", list)).toEqual({ status: 200, body: { items: [], next: null } });
-      b.model.add({ pieces: [{ text: "At the dock." }], end: "stop" });
+      b.model.add({ pieces: [{ text: answer }], end: "stop" });
       const opened = await b.page<Talk>("POST", base, { chat, message: "Where?" });
       expect(opened.status).toBe(200);
       const { id } = opened.body.talk;
       await answered(b, id, "At the dock.");
       await b.until("the run's final trace record", async () =>
         (await b.page<ApiRoutes["GET /api/v1/talks/:talk/work"]["reply"]>("GET", base + "/" + id + "/work")).body.ended);
-      threads.push({ id, chat, list });
+      if (earlier && chat) expect((await b.page("POST", base + "/" + id + "/close")).status).toBe(200);
+      const file = await b.turns.env.durable!.file(chat ? { user: USER, chat } : { user: USER, session: id });
+      threads.push({ id, chat, list, file });
+    }
+    if (earlier) {
+      // Leave each fixture's opening, host record and Pi conversation in
+      // place, with no read index at the keys introduced in Build 5.
+      await b.turns.harness.close();
+      for (const { file } of threads) {
+        const db = new Database(file);
+        try {
+          expect(db.run("UPDATE documents SET key_value='old-'||key_value WHERE kind='rph.read-index'").changes).toBeGreaterThan(0);
+        } finally { db.close(); }
+      }
     }
     await b.restart();
     expect(b.turns.authority).toBeUndefined();
@@ -80,12 +143,44 @@ describe("the Assistant's threads", () => {
     api.list = api.read = b.turns.trace.records = async (): Promise<never> => { throw Error("sweep"); };
     for (const { id, chat, list } of threads) {
       const path = base + "/" + id;
+      if (mode === "pre-Build-5 direct") {
+        if (chat) {
+          b.model.add({ pieces: [{ text: "At dawn." }] });
+          expect((await b.page("POST", path + "/messages", { message: "When?" })).status).toBe(202);
+          expect((await answered(b, id, "At dawn.")).entries).toMatchObject([
+            { text: "Where?" }, { text: answer }, { text: "When?" }, { text: "At dawn." },
+          ]);
+        } else {
+          const [read, work] = await Promise.all([b.page<Read>("GET", path), b.page("GET", path + "/work")]);
+          expect(read.body.entries).toMatchObject([{ text: "Where?" }, { text: answer }]);
+          expect(work.body).toMatchObject({ run: null });
+          expect(work.body).not.toHaveProperty("unavailable");
+        }
+        continue;
+      }
       const catalog = await b.page<Listed>("GET", list);
       const detail = await b.page<Read>("GET", path);
-      expect(detail).toMatchObject({ status: 200, body: { talk: { id, chat }, entries: [{ text: "Where?" }, { text: "At the dock." }] } });
+      expect(detail).toMatchObject({ status: 200, body: { talk: { id, chat }, entries: [{ text: "Where?" }, { text: answer }] } });
       expect(catalog).toEqual({ status: 200, body: { items: [detail.body.talk], next: null } });
-      expect(await b.page("GET", path + "/work")).toMatchObject({ status: 200, body: { run: expect.any(String), ended: true } });
       b.model.add({ pieces: [{ text: "At dawn." }], end: "stop" });
+      if (earlier) {
+        const { talk, entries } = detail.body;
+        expect(talk).toMatchObject({ indexState: "ready", state: chat ? "closed" : "open" });
+        const query = new URLSearchParams({ field: "text", from: "0", to: "6", revision: entries[0]!.revision!,
+          generation: talk.generation!, epoch: talk.epoch! });
+        expect(await b.page("GET", path + "/entries/" + entries[0]!.id + "/range?" + query))
+          .toMatchObject({ status: 200, body: { text: "Where?", missing: [] } });
+        const work = await b.page("GET", path + "/work");
+        expect(work).toMatchObject({ status: 200, body: { run: null, asks: [] } });
+        expect(work.body).not.toHaveProperty("unavailable");
+        const from = b.model.requests.length;
+        await replyOnPage(b, id, chat ? "drawer" : "web");
+        expect(sent(b, from)).toContain("At the dock.");
+        const next = await answered(b, id, "At dawn.");
+        expect(next.entries).toMatchObject([...entries, { text: "When?" }, { text: "At dawn." }]);
+        continue;
+      }
+      expect(await b.page("GET", path + "/work")).toMatchObject({ status: 200, body: { run: expect.any(String), ended: true } });
       expect((await b.page("POST", path + "/messages", { message: "When?" })).status).toBe(202);
       await answered(b, id, "At dawn.");
     }
@@ -245,7 +340,7 @@ describe("the Assistant's threads", () => {
     }
     const path = "/api/v1/talks?chat=";
     const first = await b.page<Listed>("GET", path + "none&limit=1");
-    expect(first.body.items).toEqual([{ kind: "earlier", id: "nonea", chat: null, opened: 4, selection: null }]);
+    expect(first.body.items).toEqual([{ kind: "earlier", id: "nonea", chat: null, opened: 4, selection: expect.any(String) }]);
     const cursor = "&cursor=" + first.body.next;
     expect((await b.page("GET", path + CHAT + cursor)).status).toBe(400);
     const second = await b.page<Listed>("GET", path + "none" + cursor);

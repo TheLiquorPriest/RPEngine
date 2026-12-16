@@ -81,6 +81,10 @@ export function ownerThreadView(user: string, view: TalkView) {
   return { ...talkShown(view), rev, generation, epoch, stoppable: run ? { run, rev, generation, epoch } : undefined };
 }
 
+// The drawer requests the thread and its work together. Stock admits one
+// batch per thread. Share only that write, never another page's read or grant.
+const batches = new WeakMap<Turns, Map<string, Promise<"ready" | Unavailable>>>();
+
 export function talkReader(turns: Turns, call: PageCall) {
   const { auth, user, signal } = call;
   signal.throwIfAborted();
@@ -136,8 +140,33 @@ export function talkReader(turns: Turns, call: PageCall) {
   }
   async function head(scope: TrustedRunScope) {
     if (!talks?.head) return refuse("unavailable");
-    const value = await talks.head(scope, budget);
+    let value = await talks.head(scope, budget);
     signal.throwIfAborted();
+    if (!authority && talks.backfill && ("unavailable" in value ? value.unavailable === "unknown"
+      : value.indexState === "indexing" && !value.view.run && !value.stoppable)) {
+      const pending = batches.get(turns) ?? new Map<string, Promise<"ready" | Unavailable>>();
+      batches.set(turns, pending);
+      const key = scope.grant.digest;
+      // A batch visits one member and one bounded slice of its conversation.
+      // Only Stock can say another slice is needed. Resume at its saved cut.
+      for (let left = scan; left > 0; left--) {
+        ownerPage(turns.app, auth, user, signal);
+        if (destination(scope.session).chat !== (scope.chat ?? null) ||
+            scope.chat && turns.store.user(user).chat(scope.chat)?.deleted !== null) refuse("removed");
+        let batch = pending.get(key);
+        if (!batch) {
+          batch = talks.backfill(scope, signal).finally(() => pending.delete(key));
+          pending.set(key, batch);
+        }
+        const result = await batch;
+        signal.throwIfAborted();
+        if (result === "ready" || result === "unknown" || result === "unavailable") break;
+        if (result !== "indexing" && result !== "cancelled") return { unavailable: result };
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      value = await talks.head(scope, budget);
+      signal.throwIfAborted();
+    }
     if ("unavailable" in value) return value;
     if (value.view.session !== scope.session || value.view.chat !== scope.chat || !value.generation || !value.rev) refuse("stale");
     return bounded(value);
@@ -149,6 +178,10 @@ export function talkReader(turns: Turns, call: PageCall) {
     if (!id || !rev || (cursor?.length ?? 0) > bytes || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from) refuse("stale");
     return read({ ...destination(session), operation: "talk-entry", entry: id, rev, generation, field, depth: "detail" }, async scope => {
       if (scope.generation !== generation || scope.path.epoch !== epoch || (parent && !sameReader(parent, scope))) refuse("stale");
+      if (!authority && !parent && talks.head) {
+        const value = await head(scope);
+        if ("unavailable" in value) return refuse(value.unavailable);
+      }
       const part = await talks.entryRange!(scope, id, field, rev, from, to, { ...room, cursor });
       signal.throwIfAborted();
       verify(scope, part);
@@ -215,7 +248,10 @@ export function talkReader(turns: Turns, call: PageCall) {
         items.push({ ...base, kind: e.role, agent: e.agent, call: e.call, tool: e.tool, arguments: args, answer: answer ?? "",
           error, partial: partial || (answer === undefined && (e.result !== null || e.state !== "pending")), invocation: e.invocation });
       } else {
-        const text = e.excerpt ?? "";
+        // Restore the full message when it fits the page. Oversized fields
+        // retain their preview and the same revision-bound range control.
+        const text = !authority && e.excerpt?.length !== e.truncated?.text
+          ? await field(e, "text") ?? e.excerpt ?? "" : e.excerpt ?? "";
         const partial = text.length !== e.truncated?.text;
         if (e.role === "user") items.push({ ...base, kind: e.role, text, partial,
           steer: e.placement === "steer" ? true as const : undefined,
@@ -465,6 +501,9 @@ export function talkReader(turns: Turns, call: PageCall) {
         const value = await head(scope);
         if ("unavailable" in value) return missing(null, value.unavailable);
         const run = value.latestRun;
+        // A projected conversation has entries but no recorded execution.
+        if (!authority && !run && !value.view.run && !after && value.indexState === "ready")
+          return { ...emptyWork(null), now: Date.now() };
         if (!run || (value.view.run && value.view.run !== run)) return missing(null, value.indexState === "preparing" ? "preparing" : "unknown");
         if (!watches.tracePage) return missing(run, "unavailable");
         const target = { run, generation: value.generation };

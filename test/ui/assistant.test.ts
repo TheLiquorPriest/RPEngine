@@ -357,11 +357,6 @@ describe("the Assistant page and earlier local exchanges", () => {
       expect(find('[data-opening="earlier-here"]').textContent).toContain("#2");
       await choose(cold.id);
       expect(posts).toEqual([]);
-      if (shell === "drawer") {
-        expect(root.textContent).toContain("Sign in again with your Lumiverse account in the web app to view local history.");
-        expect(page.document.querySelector("input")).toBeNull();
-        return;
-      }
       await consent();
       expect(posts).toEqual([{ path: "/api/v1/talks/earlier-here/earlier", body: { chat: CHAT, selection: cold.selection, custody: true } }]);
       expect(root.textContent).toContain("<a href='/no'>Old</a>");
@@ -401,6 +396,7 @@ describe("the Assistant page and earlier local exchanges", () => {
       await choose(none.id);
       await consent();
       expect(root.textContent).toContain("**as written**");
+      if (shell === "drawer") return;
       sessionEligible = false;
       await act(() => session.set({ ends: 60000 }));
       await act(settle);
