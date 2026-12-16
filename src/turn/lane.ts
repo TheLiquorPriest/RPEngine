@@ -1630,6 +1630,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   );
   const close = harness.close.bind(harness);
   if (authority) {
+    harness.answer = authority.enrolledAnswer(harness.answer.bind(harness));
     if (harness.talk) harness.talk = talks.observeStorage(harness.talk);
     let closing: Promise<void> | undefined;
     harness.close = () => {
@@ -1680,6 +1681,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     notify: (chat, waiting) => WHOLE_FILES_KIND.publish(app.live, chat, { waiting }),
   });
   const lane = new TurnLane({
+    leadAnswer: options.authority?.leadIssuer?.launch,
+    firstLead: options.authority?.leadIssuer?.first,
     store,
     writes: app.writes,
     files,

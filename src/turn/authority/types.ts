@@ -2,11 +2,13 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
+  TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyReleaseCandidate, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { ApprovalRow } from "../approvals";
 import type { BoardLookup, BoardObserver } from "../board/observations";
+import type { Run } from "../runs";
 import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
 import type { SteerPress } from "../../shared/steer";
 import type { CallAuth } from "../../app/routes";
@@ -38,6 +40,7 @@ export type TalkOrigin = Catalog & {
 export type Lookup =
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
   | { kind: "post"; user: string; session: string; run: string; message: string; read?: TalkRead }
+  | { kind: "turn"; user: string; scope: TurnRequest["scope"] }
   | { kind: "producer"; user: string; producer: Producer }
   | { kind: "recover"; user: string; key: Recovery };
 
@@ -72,7 +75,48 @@ export type CorrectionGrant = { source: Ref; version: string; firstInvocation: s
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
 export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
+// The application retains the original assignment and its policy. Neither
+// the requested window nor a Harness-supplied invocation establishes access.
+export interface LeadTicket {
+  current(): boolean;
+  enroll(session: ProducerLeadSession, signal: AbortSignal): Promise<Producer | undefined>;
+  release(): void;
+}
+export type LeadLaunch = (run: Run, request: TurnRequest, sink: Omit<ReplySink, "accepted" | "content">,
+  emit: (text: string, current: () => boolean) => "enqueued" | "buffered" | undefined) => ReturnType<import("rp-harness/contract").Harness["answer"]>;
+export interface LeadIssuer {
+  first?(user: string, chat: string, generation: string): { check(): void; launch: LeadLaunch };
+  launch?: LeadLaunch;
+  connect?(seal: (value: unknown) => string, address: (s: TurnRequest["scope"]) => Catalog | undefined): void;
+  fresh?: true;
+  registration(): ContractRegistration;
+  original(scope: RunScope): Producer | undefined;
+}
+export interface LeadAccess {
+  registration: ContractRegistration;
+  membership: Ref;
+  policy: Ref;
+  member: LiveSelection;
+  role?: { name: string; proof: Ref };
+  draft: WindowDirectoryEntry;
+  // One final, independently approved automatic reply. The writer retains
+  // the cut, exact content hash and corresponding release unit separately.
+  output?: {
+    form: "message" | "tags"; op: string; sources: Ref[];
+    binding: { op: string; workflow: Ref; comparison: Ref; empty: Ref };
+  };
+  make: { request: ReplyRequest; permit: ReplyPermit };
+  reads: Extract<AuthorityUse, { kind: "summary" | "detail" }>[];
+  permissions: { call: ProducerCall; phases: ContractPermission[] }[];
+}
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+  // Independently inspected public head of the original enrolled draft.
+  inspectDraft?(): Promise<void>;
+  placeLead?(current: () => boolean, ...part: Parameters<NonNullable<ReplySink["accepted"]>>):
+    ReturnType<NonNullable<ReplySink["accepted"]>>;
+  draftRevision?(db: Database): string | undefined;
+  releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string, candidate: ReplyReleaseCandidate): Unit | undefined;
+  admitLead?(input: ProducerTurn, signal: AbortSignal): Promise<LeadTicket | undefined>;
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
@@ -99,6 +143,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   receiptOnly?: boolean;
   live?: LiveRecord;
   producer?: Producer;
+  leadAccess?: LeadAccess;
   enrollment?: Enrollment;
   traceAttempt?: number;
   field?: string;
@@ -119,7 +164,7 @@ export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "exte
   release(): void;
 }
 
-type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
+type Background = Extract<Lookup, { kind: "producer" | "recover" }> | (Extract<Lookup, { kind: "turn" }> & { address: Catalog; writer: string });
 export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
 export type Original = {
   target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
@@ -173,13 +218,14 @@ export interface ThreadOwner {
 }
 export interface LiveInputs {
   board?: BoardLookup;
-  actor?(request: RunnerRequest): ActorProof | undefined;
+  actor?(request: RunnerRequest, lead?: ProducerLeadSession): ActorProof | undefined;
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
 }
 export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
+  leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
   // The authenticated inventory issuer owns the principal and grant even
@@ -205,7 +251,7 @@ export interface AuthorityMount {
   close(): Promise<void>;
 }
 
-export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   observeTalk?(read: ObserveTalk): void;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];

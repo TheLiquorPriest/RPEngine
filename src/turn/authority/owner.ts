@@ -18,14 +18,14 @@ export function authenticated(app: App, auth: CallAuth): boolean {
     ).get(user, hash, kind, madeBy, until);
 }
 
-export function chatStamp(store: Store, scope: TrustedScope): string {
+export function chatStamp(store: Store, scope: TrustedScope, intent?: string): string {
   requireEvidence(Object.hasOwn(scope, "chat"), "forbidden");
   if (scope.chat === undefined) return digest(null);
   const user = store.user(scope.user);
   const row = user.chat(scope.chat);
   const turn = scope.path.turn ? user.turn(scope.path.turn) : null;
   requireEvidence(row && row.deleted === null && (!scope.path.turn || turn?.chat === row.id), "forbidden");
-  return digest([row, turn]);
+  return digest([row, turn && intent !== undefined ? { ...turn, intent } : turn]);
 }
 
 export function sameScope(a: TrustedScope, b: TrustedScope): boolean {

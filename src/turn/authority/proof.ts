@@ -42,6 +42,14 @@ export function validate(a: Admission, locator: Lookup) {
       && c.generation === generation && c.session === catalog.root && catalog.root !== a.root && nonblank(catalog.store)
       && catalog.store !== a.store && !same(c.grant, scope.grant), "forbidden");
   }
+  if (locator.kind === "turn") {
+    requireEvidence(scope.chat && scope.turn && scope.session === a.root && !a.run && !agent && !producer
+      && !catalog && !a.binding && !a.leadAccess && !a.enrollment && !("root" in origin)
+      && !origin.run && !origin.job && !origin.talk && !origin.conversation && origin.session === scope.session
+      && actor === a.recipient && use.kind === "evidence" && use.action === "record" && use.target.kind === "turn"
+      && use.target.id === scope.turn && use.target.rev === generation && !use.target.part, "forbidden");
+    return;
+  }
   if (locator.kind === "page") {
     if (thread) requireEvidence(use.target.kind === "talk" && use.target.id === scope.session && a.root === scope.session
       && !!catalog === (scope.chat === undefined) && (use.action === "stopTalk" ? !!a.live?.custody : !a.live && !a.run && !scope.turn), "forbidden");
