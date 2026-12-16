@@ -1,5 +1,6 @@
 // §5.revisions. One environment per lane, a separate closed-over authority
 // per operation. The private participant never appears on the Harness.
+import { isDeepStrictEqual } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   AuthorityPort, Clock, ContractFences, Control, DeliveryOutbox, Environment, EvidencePort, Harness, HostUserScope, RunScope, OwnerCommand, TrustedScope,
@@ -12,7 +13,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
-import { correction, enrolled, producerPort, requestBasis, sponsorOf } from "./producer";
+import { correction, deliveryCurrent, enrolled, producerPort, requestBasis, sponsorOf } from "./producer";
 import { validate } from "./proof";
 import { discover, observer, unsettled } from "./recovery";
 import type { AuthoritySource, Catalog, LaneAuthority, Lookup, Press, ReadTarget, Recovery, SeatOwner } from "./types";
@@ -81,7 +82,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey, op.facts.deliveryProof && op.facts.use.kind === "evidence"
-        && op.facts.use.action !== "record" ? checkDelivery : undefined);
+        && op.facts.use.action !== "record" ? evidence => local.getStore() === op && checkDelivery?.(evidence) === true : undefined);
     },
     inventory(scope) {
       if (stop.signal.aborted) return "closed";
@@ -106,11 +107,24 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           if (store && identity && identity.store === store && identity.generation === installation?.generation
             && identity.writer === source.writer(frozen)) {
             const id = identity.writer;
-            return observer(frozen, writer, () => {
+            const watch = observer(frozen, writer, () => {
               const view = source.inventory(frozen.user);
               return (starting || ready && view.state === "ready") && user() === frozen.user
                 && same(installation, view.scope) && source.store(frozen) === store && source.writer(frozen) === id;
             });
+            // A coverage page can contain the initial request and the
+            // sponsored request. Never attest another placed generation
+            // just because this physical seat still owns it.
+            const operation = local.getStore();
+            const request = operation?.facts.deliveryProof;
+            if (!watch || !request?.launch) return watch;
+            const { member, task } = request.launch;
+            const later = request.admission?.locator.generationTask;
+            return { ...watch, check(key) {
+              if (local.getStore() === operation && key.kind === "generation" && key.conversation === member.conversation &&
+                key.task !== task && key.task !== later) return "unknown";
+              return watch.check(key);
+            } };
           }
         }
       } catch { /* No verified writer. */ }
@@ -208,19 +222,20 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const owner = writer(facts);
         const aggregate = facts.catalog && writer(facts.catalog);
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
-        enrolled(facts, owner, facts.deliveryProof?.admission?.member?.scope.session);
+        enrolled(facts, owner, facts.deliveryProof?.launch?.member.scope.session);
         requireEvidence(!facts.deliveryProof || publishDelivery && checkDelivery, "forbidden");
         const sponsor = sponsorOf(active, facts);
-        const stamp = digest(facts);
+        const stamp = facts.deliveryProof?.child || facts.assignment?.member ? structuredClone(facts) : digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const check = (placing?: string) => {
-          if (!allowed(placing) || sponsor && !(sponsor.child ?? sponsor.parent).current()) return false;
+          if (!allowed(placing) || !deliveryCurrent(app, facts, held) || sponsor && !(sponsor.child ?? sponsor.parent).current()) return false;
           const now = held.current(app.db);
-          if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
+          if (!now || (typeof stamp === "string" ? !sameScope(facts.scope, now.scope) || digest(now) !== stamp
+            : !isDeepStrictEqual(now, stamp)) || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
-            const principal = now.assignment?.member?.supervisor.principal ?? now.deliveryProof?.admission?.issuer.principal ?? now.scope.principal;
+            const principal = now.assignment?.member?.supervisor.principal ?? now.deliveryProof?.launch?.member.supervisor.principal ?? now.scope.principal;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
               || account.host !== env.id || account.user !== now.scope.user || account.principal !== principal
               || account.generation !== now.scope.generation) return false;
@@ -436,9 +451,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const packet = await outbox.pending(scope, signal);
       requireEvidence(op.current() && checkDelivery?.(op.evidence), "forbidden");
       if (packet) {
-        const { admission, lead } = request;
-        requireEvidence(packet.task === (lead?.task ?? admission?.locator.generationTask) &&
-          packet.input === (lead?.input ?? admission?.locator.input), "forbidden");
+        const { admission, lead, launch } = request;
+        requireEvidence(packet.task === (lead?.task ?? admission?.locator.generationTask ?? launch?.task) &&
+          (lead || admission ? packet.input === (lead?.input ?? admission?.locator.input) :
+            Number.isSafeInteger(packet.input) && packet.input > 0), "forbidden");
       }
       return packet;
     },

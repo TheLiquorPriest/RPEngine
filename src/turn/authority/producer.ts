@@ -1,5 +1,6 @@
 // §5.revisions. Pi owns the actual conversation, task and effective call.
 // The writer independently holds the submission, destination and approval.
+import { isDeepStrictEqual } from "node:util";
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { AuthorityUse, Basis, Clock, ContractFences, ToolAdmission } from "rp-harness/contract";
 import type { App } from "../../app";
@@ -8,10 +9,37 @@ import { digest, requireEvidence, same } from "../evidence/scope";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, ChildCapture, CorrectionGrant, Held, ProducerCall, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, AssignmentProof, ChildCapture, ChildPlacement, CorrectionGrant, Enrollment, Held, ProducerCall, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
+}
+
+// A placed request borrows neither the executor grant nor the executor's
+// entire basis. The original issuer supplies this exact input's extra refs.
+function placedEnrollment(original: Enrollment, admission: AssignmentProof, grant: ChildPlacement | undefined, scan: number) {
+  requireEvidence(grant && isDeepStrictEqual(grant.admission, admission) && grant.proofs.length <= scan, "forbidden");
+  // A proof for an earlier record cannot authorize this placement.
+  const { proofs } = grant;
+  requireEvidence(proofs.every(ref => ref.space === original.request.scope.path.space &&
+    [ref.id, ref.kind, ref.rev, ref.digest].every(nonblank)), "forbidden");
+  return { ...original, record: { ...original.record, proofs } };
+}
+
+export function deliveryCurrent(app: App, a: Admission, held: Held) {
+  const request = a.deliveryProof;
+  if (!request?.child) return true;
+  const { child, admission, launch } = request;
+  const { approval, launch: pin, enrollment } = child;
+  const { parent: conversation, task, slot } = pin;
+  const { invocation } = approval.call;
+  const issuer = held.child?.(app.db, invocation, slot, { parent: conversation, task, conversation: pin.conversation });
+  if (!issuer || !launch || !isDeepStrictEqual(issuer.current(app.db), child) || !isDeepStrictEqual(issuer.launch?.(app.db), launch) ||
+    !isDeepStrictEqual(held.approved?.(app.db, structuredClone(approval.call)), approval)) return false;
+  const current = admission ? placedEnrollment(enrollment, admission,
+    issuer.placement?.(app.db, admission.locator.checkpoint), a.limits.scan) : enrollment;
+  return isDeepStrictEqual(current, a.enrollment) && (!admission || current.record.proofs?.every(ref =>
+    issuer.visible(app.db, a.scope, a.actor, ref) === true) === true);
 }
 
 export function enrolled(a: Admission, writer: string, session = a.scope.session) {
@@ -23,22 +51,49 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
   const { request, record, basis, submission, checkpoint } = enrollment;
   requireEvidence(producer && agent && a.recipient === agent.id && use.kind === "evidence" && !("root" in origin), "forbidden");
   if (a.deliveryProof) {
-    const { admission, packet, lead } = a.deliveryProof;
+    const { admission, packet, lead, child, launch } = a.deliveryProof;
     const { target } = use;
     requireEvidence(!a.assignment && !a.binding && !a.catalog && !a.commandDigest && !producer.phase &&
       nonblank(request.inputDigest) && checkpoint === a.checkpoint, "forbidden");
     // The evidence origin stays on the parent session. Only the retained
     // admission can bind that producer to a different, placed executor.
-    if (admission) {
-      const { member, placement, locator, work, issuer, sponsor, reporter, original } = admission;
-      requireEvidence(!lead && member && placement && sponsor && agent.parent && agent.parent !== agent.id && agent.id === scope.principal &&
-        member.supervisor.principal === agent.parent && issuer.principal === agent.parent && member.agent && same(agent, member.agent) &&
+    if (child) {
+      const { launch: pin, approval, parent } = child;
+      const member = launch?.member;
+      const piece = taskPlan(a, approval)?.[pin.slot];
+      const { user, chat, session: rootSession, turn } = scope;
+      requireEvidence(!lead && member && launch && launch.issuer.principal === agent.parent && index(launch.task) && launch.task > 0 && launch.task !== pin.task &&
+        agent.parent && agent.parent !== agent.id && agent.id === scope.principal &&
+        pin.kept && !pin.fork && pin.role === record.role && pin.session === session && pin.run === run &&
+        pin.parent === member.parent && pin.conversation === member.conversation && same(pin.agent, agent) &&
+        same(pin.scope, { user, chat, session: rootSession, turn }) && pin.call === approval.task?.call &&
+        index(pin.slot) && index(pin.task) && pin.task > 0 && nonblank(approval.call.op) &&
+        approval.call.invocation === digest([member.supervisor, pin.parent, pin.task]) &&
+        piece && typeof piece === "object" && !Array.isArray(piece) &&
+        (piece.agent ?? parent.request.agent.definition) === agent.definition && digest(piece) === request.inputDigest && sameScope(parent.request.scope, member.supervisor) &&
+        parent.request.writer === writer && parent.request.store === a.store && parent.request.root === a.root &&
+        parent.request.agent.id === agent.parent && parent.request.run === run && parent.origin.run === run &&
+        parent.origin.session === rootSession && parent.origin.attempt === scope.path.attempt &&
+        parent.checkpoint !== checkpoint && parent.submission !== submission &&
+        member.supervisor.principal === agent.parent && member.agent && same(agent, member.agent) &&
         !member.peer && member.run === run && member.parent !== member.conversation &&
         nonblank(member.key) && nonblank(member.node) && Object.hasOwn(member.scope, "chat") && Object.hasOwn(member.supervisor, "chat") &&
         sameScope(scope, { ...member.supervisor, principal: agent.id, grant: scope.grant }) &&
         same(member.scope, { ...scope, session, grant: member.scope.grant }) && !same(member.scope.grant, scope.grant) &&
         !same(member.supervisor.grant, scope.grant) && !same(member.supervisor.grant, member.scope.grant) &&
-        record.role === "task" && session !== scope.session &&
+        record.role === "task" && session !== scope.session && origin.conversation === String(member.conversation) &&
+        [member.parent, member.conversation].every(n => index(n) && n > 0), "forbidden");
+    } else {
+      requireEvidence(lead && !admission && !launch && !agent.parent && scope.principal !== agent.id && record.role === "lead" &&
+        origin.talk === scope.session && (!origin.conversation || origin.conversation === String(lead.conversation)) &&
+        [lead.task, lead.input, lead.conversation].every(n => index(n) && n > 0), "forbidden");
+    }
+    if (admission) {
+      const { member, placement, locator, work, issuer, sponsor, reporter, original } = admission;
+      requireEvidence(child && launch && member && placement && sponsor && same(launch.member, member) &&
+        launch.task !== locator.generationTask && same(issuer, launch.issuer) &&
+        same(child.parent.origin, original) && sponsor.checkpoint === child.parent.checkpoint &&
+        sponsor.submission === child.parent.submission &&
         admission.writer === writer && original.session === scope.session && original.run === run &&
         original.attempt === scope.path.attempt && sponsor.attempt === original.attempt && sponsor.store === a.store &&
         sponsor.run === run && nonblank(sponsor.checkpoint) && sponsor.checkpoint !== checkpoint &&
@@ -54,21 +109,18 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
         locator.input === placement.input && locator.generationTask === placement.generationTask &&
         [locator.input, locator.generationTask, locator.task, reporter.conversation, member.parent, member.conversation]
           .every(n => n && index(n)), "forbidden");
-    } else {
-      requireEvidence(lead && !agent.parent && scope.principal !== agent.id && record.role === "lead" &&
-        origin.talk === scope.session && (!origin.conversation || origin.conversation === String(lead.conversation)) &&
-        [lead.task, lead.input, lead.conversation].every(n => index(n) && n > 0), "forbidden");
     }
     if (use.action === "coverage") {
       requireEvidence(!packet && !a.eventDigest && same(target, { space: scope.path.space, kind: "coverage", id: agent.id,
         rev: scope.generation, digest: digest(["coverage", agent.id, [origin, agent.id, null]]) }), "forbidden");
     } else {
-      requireEvidence(use.action === "publish" && packet && packet.task === (lead?.task ?? admission?.locator.generationTask) &&
-        packet.input === (lead?.input ?? admission?.locator.input) &&
+      requireEvidence(use.action === "publish" && packet && packet.task === (lead?.task ?? admission?.locator.generationTask ?? launch?.task) &&
+        (admission || lead ? packet.input === (lead?.input ?? admission?.locator.input) : index(packet.input) && packet.input > 0) &&
         packet.delivery.conversation === (lead ? String(lead.conversation) : origin.conversation) && packet.delivery.recipient === agent.id &&
         same(packet.event.audience, [agent.id]) && same(packet.event.work, origin) && packet.event.sourceStore === a.store &&
         packet.event.kind === "delivery" && packet.event.generation === scope.generation && same(packet.event.scope, scope.path) &&
-        basis.sources.some(source => same(source, packet.delivery.source)) && a.eventDigest === digest(packet.event) &&
+        (basis.sources.some(source => same(source, packet.delivery.source)) ||
+          admission && record.proofs?.some(source => same(source, packet.delivery.source))) && a.eventDigest === digest(packet.event) &&
         same(target, { space: scope.path.space, kind: "delivery", id: packet.event.id, rev: packet.event.rev,
           digest: a.eventDigest, part: digest(packet) }), "forbidden");
     }
@@ -98,14 +150,15 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
   }
 }
 
-// Harness expands the original basis with the dependencies of mapped
-// material. Never admit a different read set or a new source this way.
+// Harness may append mapped dependencies and this placement's explicitly
+// held sources. The original read set and source prefix stay unchanged.
 export function requestBasis(a: Admission, value: Basis) {
   if (same(a.basis, value)) return true;
   if (!a.enrollment || a.use.kind !== "evidence" || a.use.action !== "record"
     || !same({ ...value, sources: a.basis.sources }, a.basis)
     || !same(value.sources.slice(0, a.basis.sources.length), a.basis.sources)) return false;
   const allowed = new Set<string>();
+  if (a.deliveryProof?.admission) for (const ref of a.enrollment.record.proofs ?? []) allowed.add(digest(ref));
   for (const { material, position } of a.enrollment.record.parts) {
     for (const ref of [material.requiredBy, material.recoveryRef, position.alternative]) if (ref) allowed.add(digest(ref));
   }
@@ -303,12 +356,19 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     validate(next, { kind: "producer", user, producer });
     enrolled(next, request.writer, launch.session);
     const retained = () => connection() === peer && parent.open && parent.retained() && physical();
-    const check = () => retained() && parent.current() && same(proof, issuer.current(app.db)) &&
-      same(approval, held.approved?.(app.db, structuredClone(call))) &&
+    const check = () => retained() && parent.current() && isDeepStrictEqual(proof, issuer.current(app.db)) &&
+      isDeepStrictEqual(approval, held.approved?.(app.db, structuredClone(call))) &&
       (!approval.plan.approvals.length || parent.evidence.compare({ ...facts.basis, sources: approval.plan.approvals }).status === "current");
     requireEvidence(check(), "forbidden");
+    const supplement = placed && structuredClone(issuer.placement?.(app.db, placed.locator.checkpoint));
+    if (supplement) {
+      const allowed = new Set(active.facts.basis.sources.map(digest));
+      requireEvidence(supplement.proofs.length <= limits.scan && supplement.proofs.every(ref => allowed.delete(digest(ref))), "forbidden");
+    }
     const enter = (owner: Operation, valid: () => boolean) => {
-      const captured = owner === active && placed ? { ...next, deliveryProof: { admission: placed } } : next;
+      const admission = owner === active && placed ? placed : null;
+      const captured: Admission = { ...next, deliveryProof: { child: proof, admission },
+        enrollment: admission ? placedEnrollment(own, admission, supplement, limits.scan) : own };
       const prior = owner.children.get(key);
       if (prior) {
         requireEvidence(same(prior.facts, captured) && prior.current(), "forbidden");
@@ -332,7 +392,8 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     const original = enter(parent, check);
     const op = phase ? enter(active, () => {
       phase();
-      return active.open && original.current() && check();
+      return active.open && original.current() && check() && !!placed &&
+        isDeepStrictEqual(supplement, issuer.placement?.(app.db, placed.locator.checkpoint));
     }) : original;
     if (capture) local.run(op, capture);
     else issuer.saved?.(app.db);
@@ -356,7 +417,11 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       return nonblank(name) && use?.kind === "evidence" && use.action === "range"
         && op?.facts.field === name && op.current();
     },
-    record() { return structuredClone(source()?.facts.enrollment?.record); },
+    record() {
+      const op = local.getStore();
+      if (op?.facts.deliveryProof?.admission && op.current()) return structuredClone(op.facts.enrollment?.record);
+      return structuredClone(source()?.facts.enrollment?.record);
+    },
     async authorize(call, original) {
       const op = source();
       if (!op || !nonblank(call.name) || !nonblank(call.op) || !nonblank(call.invocation)) return;

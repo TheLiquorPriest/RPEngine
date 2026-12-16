@@ -91,9 +91,14 @@ export type ApprovalPlan = {
 export type ChildProof = {
   parent: Enrollment; approval: ApprovalPlan; launch: AssignmentChild; enrollment: Enrollment; replay?: ToolAdmission;
 };
+export type SavedLaunch = { issuer: HostUserScope; member: AssignmentMember; task: number };
+export type ChildPlacement = { admission: AssignmentProof; proofs: Ref[] };
 export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
   current(db: Database): ChildProof | undefined;
   saved?(db: Database): void;
+  // The saved generation and a later grant are independent writer records.
+  launch?(db: Database): SavedLaunch | undefined;
+  placement?(db: Database, checkpoint: string): ChildPlacement | undefined;
 }
 export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: () => void) => void;
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
@@ -123,7 +128,8 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   // Independently held take-up and the original producer, even on replay.
   deliveryProof?: {
     packet?: DeliveryPacket;
-  } & ({ admission: AssignmentProof; lead?: never } | { admission: null; lead: { conversation: number; task: number; input: number } });
+  } & ({ child: ChildProof; launch?: SavedLaunch; admission: AssignmentProof | null; lead?: never }
+    | { admission: null; lead: { conversation: number; task: number; input: number }; child?: never; launch?: never });
   enrollment?: Enrollment;
   traceAttempt?: number;
   field?: string;

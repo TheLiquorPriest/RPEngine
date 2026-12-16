@@ -1,5 +1,6 @@
 // §5.revisions, §5.recovery. The write queue may drain on another request's
 // stack. Each instance closes over one hold and rechecks it inside the write.
+import { isDeepStrictEqual } from "node:util";
 import type {
   AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, TrustedScope, WorkRef,
 } from "rp-harness/contract";
@@ -277,8 +278,8 @@ export class Operation {
     let live = true;
     const current = () => {
       try {
-        if (live && this.current() && (!registered || registered(this.evidence)) && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
-          && same(data, snapshot) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
+        if (live && this.current() && (!registered || registered(this.evidence)) && this.approvalsSince(start)
+          && (registered ? isDeepStrictEqual(data, snapshot) : sameScope(data.scope, snapshot.scope) && same(data, snapshot)) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }
       return live = false;

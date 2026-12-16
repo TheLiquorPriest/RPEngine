@@ -1,5 +1,6 @@
 // §5.delegation, §5.delivery. Re-enter the lane's operation for each public
 // call. A route can select a record but cannot supply any part of its proof.
+import { isDeepStrictEqual } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Database } from "bun:sqlite";
 import type {
@@ -102,7 +103,7 @@ export interface MountedWork {
 function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const { facts, evidence, effects } = op;
   const { scope, producer, use, limits, recipient, store, root, actor, assignment, deliveryProof: request } = facts;
-  const origin = assignment?.original ?? request?.admission?.original ?? facts.origin;
+  const origin = assignment?.original ?? request?.child?.parent.origin ?? facts.origin;
   requireWork(op.current() && producer && (use.kind === "work" || use.kind === "evidence" && (use.action === "record" || request))
     && evidence.db === app.db && evidence.host.writes === app.writes && effects.evidence === evidence
     && sameScope(evidence.scope, scope) && evidence.host.store === store && evidence.host.recipient === recipient
@@ -128,7 +129,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       origin.talk === (seat.kind === "talk" ? session : undefined) &&
       origin.job === (seat.kind === "job" ? seat.job : undefined) &&
       (!facts.agent || facts.agent.job === origin.job) &&
-      (!facts.agent?.parent || nonblank((assignment ?? request?.admission)?.work.piece ?? origin.piece)));
+      (!facts.agent?.parent || request?.launch && !request.admission || nonblank((assignment ?? request?.admission)?.work.piece ?? origin.piece)));
   } else requireWork(use.kind === "work" && use.action === "start" && !facts.agent?.parent);
   if (page) {
     requireWork(use.kind === "work" && !facts.agent && actor === scope.principal && recipient === actor &&
@@ -139,12 +140,12 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   }
   if (request) {
     binding.requestClock = true;
-    const { admission, packet, lead } = request;
+    const { admission, packet, lead, launch } = request;
     requireWork(!page && !permit && !original.grant && !original.phase && deliveryStore === store &&
       same(original.enrollment, facts.enrollment) &&
       (!admission || same(admission.issuer, source.inventory(scope.user).scope) && admission.writer === queue.writer) &&
-      same(queue.task, { kind: "generation", task: lead?.task ?? admission?.placement?.generationTask,
-        conversation: lead?.conversation ?? admission?.member?.conversation }) &&
+      same(queue.task, { kind: "generation", task: lead?.task ?? admission?.placement?.generationTask ?? launch?.task,
+        conversation: lead?.conversation ?? launch?.member.conversation }) &&
       use.kind === "evidence" && (packet ? use.action === "publish" &&
         same(publication, { event: packet.event, delivery: packet.delivery }) && fits(packet, limits.inputBytes)
         : use.action === "coverage" && !publication));
@@ -190,7 +191,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const lost = held.lost;
   const signal = AbortSignal.any([app.builds.stopping, lost, ...(page ? [page.signal] : [])]);
   const live = () => {
-    if (signal.aborted || app.builds.barred || !op.current() || !same(limits, source.limits()) ||
+    if (signal.aborted || app.builds.barred || !op.current() || !isDeepStrictEqual(limits, source.limits()) ||
         Buffer.compare(key, source.cursorKey) !== 0) return false;
     const inventory = source.inventory(scope.user);
     if (inventory.barred || inventory.state !== "ready" || !same(inventory.scope, account)) return false;
@@ -202,26 +203,39 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     const now = source.record(producer);
     const stamp = source.seat(owner)?.current();
     return !!now && now.lost === lost && fits(now.record, limits.documentBytes) &&
-      Object.hasOwn(now.record.binding.scope, "chat") && same(original, now.record) &&
+      Object.hasOwn(now.record.binding.scope, "chat") && isDeepStrictEqual(original, now.record) &&
       !!stamp && Object.hasOwn(stamp, "chat") && same(initial, stamp);
   };
-  const watch = observer(owner, writer, live);
+  // A delivery checks multiple task keys on one physical writer. Bracket the
+  // synchronous group with full record checks. Each key still compares the
+  // writer identity on both sides of its own observation.
+  const watch = observer(owner, writer, request ? () => !signal.aborted && !app.builds.barred : live);
   const placed = assignment?.placement;
-  const owned = (q: Queue) => q.writer === queue.writer && q.generation === queue.generation &&
+  const taskHeld = (q: Queue) => q.writer === queue.writer && q.generation === queue.generation &&
     watch?.check(q.task) === "owned" && (!phase?.input || !!placed?.generationTask &&
       watch.check({ kind: "generation", task: placed.generationTask, conversation: placed.conversation }) === "owned");
+  const owned = (q: Queue) => request ? live() && taskHeld(q) && live() : taskHeld(q);
   requireWork(owned(queue));
-  const verified = (ref: Ref) => fits(ref, limits.inputBytes) && ref.space === scope.path.space &&
-    [ref.kind, ref.id, ref.rev, ref.digest].every(nonblank) &&
-    evidence.compare({ ...facts.basis, sources: [ref] }).status === "current";
+  const verified = (...refs: Ref[]) => refs.every(ref => fits(ref, limits.inputBytes) && ref.space === scope.path.space &&
+    [ref.kind, ref.id, ref.rev, ref.digest].every(nonblank)) &&
+    evidence.compare({ ...facts.basis, sources: refs }).status === "current";
+  const findTarget = (assignment: string, piece?: string) => {
+    if (!fits([assignment, piece], limits.inputBytes)) return null;
+    const found = source.target(producer, assignment, piece);
+    if (!found || !fits(found, limits.inputBytes) || !taskHeld(found.queue)) return null;
+    const { target } = found;
+    return target.assignment === assignment && target.piece === piece && verified(target.custody) ? target : null;
+  };
   // Coverage belongs to the runner, even though the enclosing seat belongs
   // to the principal. A reader label alone cannot stand in for its grant.
+  // For a registered delivery, live() already validates this exact scope
+  // grant with the whole producer basis and supplemental record proofs.
   const coverageMember = () => {
     if (!facts.agent || actor !== recipient || facts.agent.id !== recipient) return false;
     const current = source.member(producer, recipient);
     return !!current && fits(current, limits.inputBytes) && current.recipient === recipient &&
       current.generation === scope.generation && same(current.agent, facts.agent) &&
-      same(current.grant, scope.grant) && verified(current.grant);
+      same(current.grant, scope.grant) && (!!request || verified(current.grant));
   };
   const observe = (event: WorkEvent) => {
     if (event.sourceStore !== deliveryStore || !same(event.work, request ? facts.origin : origin) || !coverageMember()) return;
@@ -236,33 +250,43 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     settings: source.limits.bind(source),
     executorSession: () => assignment?.member?.scope.session,
     current(db, action) {
-      if (db !== app.db || !owned(queue)) return null;
+      if (db !== app.db || !taskHeld(queue)) return null;
       if (request) {
         const { admission } = request;
-        if (action !== "record" || !coverageMember() || writer.interrupted(producer.run) !== false) return null;
-        if (request.packet && (!observe(request.packet.event) || !evidence.host.observed(db, request.packet.delivery))) return null;
-        if (!admission) return owned(queue) ? binding : null;
-        const { member, locator, work, placement } = admission;
+        if (action !== "record" || !live() || writer.interrupted(producer.run) !== false) return null;
+        if (request.packet ? !observe(request.packet.event) || !evidence.host.observed(db, request.packet.delivery)
+          : !coverageMember()) return null;
+        if (!request.launch) return request.lead && taskHeld(queue) && live() ? binding : null;
+        const { member } = request.launch;
         const route = source.enrollment(producer, actor);
+        if (!route || !fits(route, limits.inputBytes) || !Number.isSafeInteger(member.expires) ||
+          !same(member, route) || member.node !== original.caller.node || member.expires <= evidence.host.now() ||
+          !same(account, request.launch.issuer) || original.caller.tool !== request.child.launch.task ||
+          !verified(member.custody, member.scope.grant, member.supervisor.grant)) return null;
+        if (!admission) return taskHeld(queue) && live() ? binding : null;
+        const { locator, work, placement } = admission;
         const placed = source.scheduled(locator);
         const execution = placed && source.record(placed);
-        const target = host.target(db, work.assignment, work.piece);
-        if (!member || !placement || !route || !fits(route, limits.inputBytes) || !Number.isSafeInteger(member.expires) ||
-          !same(member, route) || member.node !== original.caller.node || member.expires <= evidence.host.now() ||
-          !placed || placed.phase !== "admit" || placed.checkpoint !== locator.checkpoint ||
+        const target = findTarget(work.assignment, work.piece);
+        if (!placement || !placed || placed.phase !== "admit" || placed.checkpoint !== locator.checkpoint ||
           placed.submission !== placement.submission || placed.run !== producer.run || placed.store !== store ||
           placed.attempt !== producer.attempt || !execution || execution.lost.aborted || !fits(execution.record, limits.documentBytes) ||
-          !same(execution.record.producer, placed) || !same(execution.record.assignment, admission) ||
+          !same(execution.record.producer, placed) || !isDeepStrictEqual(execution.record.assignment, admission) ||
           execution.record.use.kind !== "work" || execution.record.use.action !== "admit" ||
+          execution.record.use.target.id !== actor || execution.record.caller.node !== member.node ||
           execution.record.root !== root || !same(execution.record.binding.origin, admission.original) ||
-          !same(execution.record.queue.task, admission.reporter) || !owned(execution.record.queue) ||
+          !same(execution.record.queue.task, admission.reporter) || !taskHeld(execution.record.queue) ||
           !sameScope(execution.record.binding.scope, member.scope) || execution.record.binding.reader !== actor ||
           execution.record.actor !== actor || !same(execution.record.agent, facts.agent) ||
           !target || target.executor !== actor || target.current?.attempt !== work.attempt ||
           target.current?.submission !== placement.submission || target.current?.generation !== scope.generation ||
-          target.current?.piece !== work.piece || !verified(member.custody) || !verified(member.scope.grant) ||
-          !verified(member.supervisor.grant) || !owned(queue)) return null;
-        return binding;
+          target.current?.piece !== work.piece) return null;
+        const grant = execution.record.grant;
+        if (!grant || grant.assignment !== work.assignment || grant.edge.target !== actor ||
+          !same(grant.edge.submission, target.current) || grant.edge.basis.sources.length > limits.scan) return null;
+        const allowed = new Set(grant.edge.basis.sources.map(digest));
+        if (!facts.enrollment?.record.proofs?.every(ref => allowed.delete(digest(ref)))) return null;
+        return taskHeld(queue) && live() ? binding : null;
       }
       const executor = assignment?.member;
       if (executor) {
@@ -343,11 +367,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     },
     permit: (_, id) => permit?.op === id ? permit : null,
     target(db, assignment, piece) {
-      if (db !== app.db || !owned(queue) || !fits([assignment, piece], limits.inputBytes)) return null;
-      const found = source.target(producer, assignment, piece);
-      if (!found || !fits(found, limits.inputBytes) || !owned(found.queue)) return null;
-      const { target } = found;
-      return target.assignment === assignment && target.piece === piece && verified(target.custody) ? target : null;
+      return db === app.db && owned(queue) ? findTarget(assignment, piece) : null;
     },
     approved(db, p) {
       if (!permit || !same(permit, p) || !owned(queue) || writer.interrupted(producer.run) !== false) return false;
@@ -483,7 +503,7 @@ export function mountWork(app: App, source: WorkMount): MountedWork {
         requireWork(operation.current());
         return { ...ack, deliveryDigest: digest(packet) };
       }, evidence => {
-        const { host, binding, original, operation } = open();
+        const { host, binding, original, operation } = holds.get(evidence) ?? open();
         if (!original.deliveryProof || evidence !== operation.evidence) return false;
         current(host, binding, "record");
         return true;

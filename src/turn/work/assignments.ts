@@ -168,7 +168,7 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
       const request = operation?.facts.deliveryProof;
       if (operation && request) {
         const { actor, agent, use, producer, limits } = operation.facts;
-        const member = request.admission?.member;
+        const member = request.admission?.member ?? request.launch?.member;
         if (by || id !== actor || !agent || !producer || !member || use.kind !== "evidence" ||
           member.supervisor.principal !== agent.parent || !same(agent, member.agent)) return;
         if (use.action === "record") {
@@ -208,17 +208,28 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
       return structuredClone(item);
     },
     async material(recipient, input, bytes) {
-      const a = active();
-      const { evidence, facts } = a.operation;
-      const { limits } = facts;
-      if (recipient !== facts.recipient || !Number.isSafeInteger(bytes) || bytes < 1 ||
+      const operation = get();
+      const child = operation?.facts.deliveryProof?.child;
+      const a = child ? undefined : active();
+      if (!operation) return;
+      const { evidence, facts } = operation;
+      const { limits, producer } = facts;
+      if (!producer || recipient !== facts.recipient || !Number.isSafeInteger(bytes) || bytes < 1 ||
         !input.length || input.length > Math.min(limits.scan, limits.rows) || !fits(input, limits.inputBytes)) return;
       const refs = structuredClone(input);
+      if (child) {
+        if (facts.use.kind !== "evidence" || facts.use.action !== "record" || !facts.enrollment ||
+          facts.actor !== recipient || child.launch.agent.id !== recipient) return;
+        const allowed = new Set(facts.basis.sources.map(digest));
+        if (facts.deliveryProof?.admission) for (const ref of facts.enrollment.record.proofs ?? []) allowed.add(digest(ref));
+        if (!refs.every(ref => allowed.delete(digest(ref)))) return;
+      }
+      const live = () => a ? check(a) : requireWork(operation.current());
       const cap = Math.min(bytes, limits.inputBytes, limits.bytes);
       const access = await evidence.resolve(facts.scope, refs, recipient);
-      check(a);
+      live();
       if (access.status !== "resolved" || access.sources.length !== refs.length) return;
-      const rows = source.material(a.original.producer, recipient, refs, cap);
+      const rows = source.material(producer, recipient, refs, cap);
       if (!rows || rows.length !== refs.length || !fits(rows, cap)) return;
       const result = [];
       for (const [i, ref] of refs.entries()) {
@@ -229,7 +240,7 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
           createHash("sha256").update(text).digest("hex") !== ref.digest || !evidence.readable(ref, recipient)) return;
         result.push({ source, text, name });
       }
-      check(a);
+      live();
       if (fits(result, cap) && evidence.compare({ scope: facts.scope.path, sources: refs, reads: [], contracts: [] })
         .status === "current") return structuredClone(result);
     },
