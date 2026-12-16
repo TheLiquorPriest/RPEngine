@@ -544,6 +544,33 @@ describe("the bounded board", () => {
 });
 
 describe("board recovery boundaries", () => {
+  test("a partial inventory keeps the reader current without granting controls on a later page", async () => {
+    const timers = manualTimers();
+    const client = heldClient();
+    const seen: BoardWatch[] = [];
+    const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
+    const press = { chat: CHAT, generation: key.generation, epoch: path.epoch, rev: "one", sessionIncarnation: "one" };
+    const cut = page();
+    cut.choices = [{ kind: "session", key: "boxes", idle: true, press }];
+    client.asked[0]!.answer({ ...cut, more: true, next: "history", activeComplete: false });
+    await flush();
+    timers.advance(10);
+    const first = seen.at(-1)!;
+    expect(first.current({ chat: CHAT })).toBeTrue();
+    expect(first.model.board?.choices).toBeUndefined();
+    first.next();
+    client.asked[1]!.answer(cut);
+    await flush();
+    timers.advance(10);
+    const next = seen.at(-1)!;
+    expect(next.current({ chat: CHAT })).toBeTrue();
+    expect(next.model.board?.activeComplete).toBeFalse();
+    expect(next.model.board?.waiting).toBeUndefined();
+    expect(next.model.board?.choices).toBeUndefined();
+    stop();
+  });
+
   test("expiry, a replaced page reader and a late continuation never reuse the previous controls", async () => {
     const timers = manualTimers();
     const client = heldClient();
