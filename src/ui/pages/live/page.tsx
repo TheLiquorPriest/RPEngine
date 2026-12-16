@@ -1,0 +1,122 @@
+// Live §5.4. Only a chat or logical turn changes the reader. A shared
+// address offers a location on that reader's cut, never a command target.
+import { useLayoutEffect, useState } from "preact/hooks";
+import { Button } from "../../../frontend/components";
+import { useApp } from "../../app";
+import { Column } from "../../board/column";
+import { one } from "../../board/command-menu";
+import { commandWords } from "../../board/command-words";
+import { sessionFocus } from "../../board/desktop-focus";
+import { brief, words } from "../../board/desktop-words";
+import { words as events } from "../../board/feed-words";
+import { Layouts, observeSelection, type BoardSelection } from "../../board/layouts";
+import { MobileStatus } from "../../board/mobile/navigation";
+import type { BoardTarget } from "../../board/model";
+import { useReaderBoard } from "../../board/reader";
+import { noteLine } from "../../board/rows";
+import { settings } from "../../board/runs-on";
+import { when } from "../../words";
+import { FailureLines } from "./failures";
+
+type Data = ReturnType<typeof useReaderBoard>;
+
+function Agent({ data, target, cursor }: { data: Data; target?: BoardTarget; cursor: BoardSelection | null }) {
+  const app = useApp();
+  if (!target) return <p class="rpe-meta">{words.pick}</p>;
+  const row = data.board.rows.find(r => r.id === cursor?.id);
+  const session = "heads" in target ? target : undefined;
+  const head = "run" in target ? target : row?.head ?? one(session?.heads.filter(h => !cursor?.head || h.id === cursor.head) ?? []);
+  if (!head) return <p class="rpe-meta">{commandWords.missing}</p>;
+  const { chat, session: id } = head.scope;
+  const turn = head.turn ?? head.scope.turn;
+  const agent = session && one(head.agents?.filter(a => session.key ? a.key === session.key :
+    session.agents.some(member => member.id === a.id)) ?? []);
+  const job = head.what === "job" ? head.run : agent?.job;
+  const position = session && sessionFocus(data.steer, session, head, row);
+  const model = position && data.steer.menu.model(position.focus);
+  return <section class="lre-stack">
+    <strong>{brief(head.run)} · {brief(head.generation)}</strong>
+    {agent && <span>{brief(agent.id)} · {brief(agent.definition)}{agent.plays && " · " + brief(agent.plays)}</span>}
+    {model?.current && <span>{commandWords.current} · {brief(settings(model.current))}</span>}
+    {row && <div class="rpe-line">{when(row.at)} · {brief(noteLine(row))}
+      {row.gist && <p class="rpe-line">{brief(row.gist, 512)}</p>}</div>}
+    <div class="rpe-live-links">
+      {agent?.definition && <Button size="sm" onClick={() => app.go({ page: "agents", chat, at: [agent.definition] })}>
+        {commandWords.definition}</Button>}
+      {chat && turn && <Button size="sm" onClick={() => app.go({ page: "turns", chat, at: [turn] })}>{events.turn}</Button>}
+      {chat && <Button size="sm" onClick={() => app.go({ page: "sessions", chat, at: [id] })}>{events.session}</Button>}
+      {job && <Button size="sm" onClick={() => app.go({ page: "jobs", chat: chat ?? null, at: [job] })}>{events.job}</Button>}
+    </div>
+  </section>;
+}
+
+interface Place {
+  chat: string | null;
+  turn?: string;
+  anchor: readonly string[];
+}
+
+function Work({ chat, turn, anchor }: Place) {
+  const app = useApp();
+  const data = useReaderBoard({ chat, turn });
+  const { steer, board, problem } = data;
+  const [selected, select] = useState<{ owner: Data["steer"]; cursor: BoardSelection | null }>();
+  const cursor = selected?.owner === steer ? selected.cursor : null;
+  const focus = (next: BoardSelection | null) => select({ owner: steer, cursor: next });
+  const [dismissed, dismiss] = useState<Set<number>>(new Set());
+  useLayoutEffect(() => {
+    select(undefined);
+    dismiss(new Set());
+  }, [steer]);
+  const base = turn ? ["turn", turn] : [];
+  const [, run, generation, session, , seq] = anchor;
+  const head = run && one(board.heads.filter(h => h.run === run && h.generation === generation && h.scope.session === session));
+  const item = head && (seq ? one(board.rows.filter(r => r.head === head && String(r.seq) === seq)) : head);
+  const unavailable = problem !== null && !steer.source.signal || steer.problem === commandWords.access;
+  const goTurn = (id: string) => app.go({ page: "turns", chat, at: [id] });
+  return <>
+    <nav class="rpe-live-links" aria-label={words.live}>
+      <strong>{words.live}{turn && " · " + brief(turn)}</strong>
+      {(turn || run) && <Button size="sm" onClick={() => app.go({ page: "live", chat, at: run ? base : [] })}>
+        {run ? commandWords.back : words.all}</Button>}
+      {chat && <Button size="sm" variant="ghost" onClick={() => turn ? goTurn(turn) : app.go({ page: "turns", chat })}>
+        {turn ? events.turn : words.turns}</Button>}
+      {chat && <Button size="sm" variant="ghost" onClick={() => app.go({ page: "sessions", chat })}>{words.sessions}</Button>}
+      <Button size="sm" variant="ghost" onClick={() => app.go({ page: "jobs", chat })}>{words.jobs}</Button>
+      {(unavailable || steer.stale && !data.loading) && <Button size="sm" onClick={() => app.go({ page: "runtime", chat })}>
+        {words.runtime}</Button>}
+      {head && item ? <Button size="sm" disabled={data.loading || data.stale || !!steer.panel}
+        onClick={() => focus(observeSelection(data, item.id, head.id))}>
+        {events.inspect} · {brief(head.run)}{seq && " · " + brief(seq)}</Button>
+        : run && !data.loading && !unavailable && <span role="status">{events.unavailable}</span>}
+    </nav>
+    {chat && <FailureLines failures={data.failures.filter(f => !dismissed.has(f.seq))} onOpenTurn={goTurn}
+      onDismiss={seq => dismiss(new Set(data.failures.filter(f => f.seq === seq || dismissed.has(f.seq)).map(f => f.seq)))}/>}
+    {unavailable ? <div class="rpe-live-links">
+      <span role="alert">{brief(problem ?? commandWords.access, 512)}</span>
+      <Button onClick={data.reopen ?? data.refresh}>{words.refresh}</Button>
+    </div> : <MobileStatus.Provider value={{ pane: cursor ? undefined : "operators", requireTarget: !!run }}>
+      <Layouts data={chat ? { ...data, failures: [] } : data} selection={cursor} focus={focus}
+        column={props => <Column {...props} reader={steer.source}/>}
+        inspect={row => app.go({ page: "live", chat,
+          at: [...base, "run", row.run, row.generation, row.scope.session, "event", String(row.seq)] })}
+        panes={(_, pane, target) => pane === "agent" ? <Agent data={data} cursor={cursor} target={target}/> : null}/>
+    </MobileStatus.Provider>}
+  </>;
+}
+
+export function LivePage({ chat, at = [] }: { chat: string | null; at?: readonly string[] }) {
+  const app = useApp();
+  const scoped = at[0] === "turn";
+  const turn = scoped ? at[1] : undefined;
+  const anchor = scoped ? at.slice(2) : at;
+  const valid = (chat === null || !!chat.trim()) && (!scoped || !!chat && !!turn) && at.every(s => s.trim()) &&
+    (!anchor.length || anchor[0] === "run" && (anchor.length === 4 ||
+      anchor.length === 6 && anchor[4] === "event" && /^\d+$/.test(anchor[5])));
+  return <div class="lre-stack rpe-page" data-page="live">
+    {valid ? <Work key={JSON.stringify([chat, turn])} chat={chat} turn={turn} anchor={anchor}/> : <>
+      <span role="alert">{events.unavailable}</span>
+      <Button onClick={() => app.go({ page: "live", chat })}>{words.live}</Button>
+    </>}
+  </div>;
+}

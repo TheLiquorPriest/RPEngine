@@ -13,7 +13,7 @@ export function Stamp({ at }: { at: number }) {
 function RunFacts({ head, data, now }: { head: BoardHead; data: BoardProps; now: number }) {
   const app = useApp();
   const end = head.ended ?? (head.active ? now : undefined);
-  const turn = head.scope.turn;
+  const turn = head.turn ?? head.scope.turn;
   const usage = head.usage;
   const outcome = data.board.rows.findLast(row => row.head.id === head.id && row.lifecycle?.kind === "run_ended")?.lifecycle;
   return <div class="desk-line" data-run={head.id}>

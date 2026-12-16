@@ -75,7 +75,8 @@ function FieldBody({ data, item, lines, field }: RowProps & { field: Field }) {
 function Detail(props: RowProps) {
   const { data, item, inspect, lines } = props;
   const app = useContext(AppContext);
-  const { chat, turn, session } = item.scope;
+  const { chat, session } = item.scope;
+  const turn = item.head.turn ?? item.scope.turn;
   const job = item.agent?.job;
   const options = fields.filter(field => item.truncated ? item.truncated.some(t => t.field === field)
     : field === "event" || item.kind === "call_ended" && (field === "text" || field === "thinking")

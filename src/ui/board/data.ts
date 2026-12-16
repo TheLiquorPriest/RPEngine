@@ -24,11 +24,11 @@ export function useBoard(selection: Selection, grant: CommandGrant | null = null
   return useBoardView(watch, selection, grant, attachment);
 }
 
-export function useBoardWatch(selection: Selection): BoardWatch {
+export function useBoardWatch(selection: Selection, version = 0): BoardWatch {
   const { client, timers } = useApp();
   const settings = useUiSettings();
   const { chat, turn, target } = selection;
-  const id = selectionId(selection);
+  const id = JSON.stringify([selectionId(selection), version]);
   const [value, set] = useState<{ client: typeof client; id: string; watch: BoardWatch }>();
   useEffect(() => {
     const limits = () => {

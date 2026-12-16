@@ -15,6 +15,8 @@ import { check, deadline, samePath, sourceId, where } from "./read";
 export interface Selection { chat: string | null; turn?: string; target?: BoardKey }
 export interface BoardWatch extends Watched {
   access?: string;
+  /** A refused follow cannot refresh in place. */
+  refused?: boolean;
   /** The observed cut can be retired before the next scheduled redraw. */
   current(selection: Selection): boolean;
   streams: Streams | null;
@@ -118,7 +120,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     lastDraw = timers.now();
     const stale = !attached || quiet || !!request || !!problem || again || !!model.board?.controlsStale;
     const view = stale && model.board ? { ...model, board: { ...model.board, choices: undefined, waiting: undefined } } : model;
-    change({ model: view, access, streams, whole, behind, failures, problem, loading: !!request,
+    change({ model: view, access, refused, streams, whole, behind, failures, problem, loading: !!request,
       current: selection => selectedId === selectionId(selection) && alive && attached && !refused && !quiet
         && !request && !again && !problem && !stale && view.board === model.board,
       stale, next, refresh, letGo: [], detail: null });

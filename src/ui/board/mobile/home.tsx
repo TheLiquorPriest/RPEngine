@@ -124,7 +124,7 @@ function Theater(data: MobileProps) {
   const blocked = !ready(data) || lost || !!missingRow;
   const head = place.head ? board.heads.find(h => h.id === place.head) : undefined;
   const focus = !blocked && (!place.head || head) ? focusOf(steer, target, record, head) : undefined;
-  const quickTarget = !blocked && cut ? quickFocus(steer, focus, !!current || screen === "window") : undefined;
+  const quickTarget = !blocked && cut ? quickFocus(steer, focus, !!current || screen === "window" || !!status.requireTarget) : undefined;
   const sheetPin = JSON.stringify([quickTarget, current, row?.id, cut, place.pin, selectedPin,
     quickTarget && !current && mobilePin(steer, steer.menu.heads[0].id)]);
   const visible = !!sheet && sheet.pin === sheetPin && quickTarget !== undefined;

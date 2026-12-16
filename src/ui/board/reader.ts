@@ -4,6 +4,7 @@ import { useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { RpeError, type RpeClient } from "../client";
 import { useApp } from "../app";
 import { useUiSettings } from "../ui-settings";
+import { commandWords } from "./command-words";
 import type { CommandGrant, CommandSource } from "./command-types";
 import { useBoardView, useBoardWatch } from "./data";
 import { check, deadline, samePath, where } from "./read";
@@ -54,10 +55,11 @@ interface Held {
 export function useReaderBoard(selection: Selection, attachment?: CommandSource["attachment"]) {
   const { client, timers } = useApp();
   const settings = useUiSettings();
-  const id = selectionId(selection);
+  const [version, restart] = useState(0);
+  const id = JSON.stringify([selectionId(selection), version]);
   const [held, set] = useState<Held>();
   const grant = held?.client === client && held.id === id && !held.grant.signal.aborted ? held.grant : null;
-  const watch = useBoardWatch(selection);
+  const watch = useBoardWatch(selection, version);
   const owner = useMemo<{ read?(): void; observe?(watch: BoardWatch): void }>(() => ({}), [client, timers, settings, id]);
 
   useLayoutEffect(() => {
@@ -199,5 +201,9 @@ export function useReaderBoard(selection: Selection, attachment?: CommandSource[
     watch.refresh();
     owner.read();
   }
-  return { ...data, stale: watch.stale || !watch.current(selection), refresh };
+  // Refresh never restarts a refused follow. Only an explicit page
+  // reopening can release it and start a new authenticated lifetime.
+  const reopen = watch.refused && !watch.access || data.steer.problem === commandWords.access
+    ? () => { if (owner.read) restart(n => n + 1); } : undefined;
+  return { ...data, stale: watch.stale || !watch.current(selection), refresh, reopen };
 }

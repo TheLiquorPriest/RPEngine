@@ -31,7 +31,8 @@ export interface MobileProps extends Reader {
 }
 
 export const MobileStatus = createContext<{
-  pane?: Pane;
+  pane?: Pane | "operators";
+  requireTarget?: boolean;
   beat?: string;
   speakers?: readonly { name: string; sessionId?: string }[];
   returnLive?(): void;

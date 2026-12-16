@@ -19,6 +19,7 @@ export const legend = [
 ];
 
 export const words = {
+  jobs: "Jobs", turns: "Turns", runtime: "Runtime",
   workspace: "Live operators", lanes: "Operator lanes", columns: "Session columns", lane: "Lane",
   emptyLane: "Unassigned", emptySession: "Unnamed session", session: "Session", sessions: "Sessions",
   merged: "Merged feed", feed: "Feed", inspector: "Inspector", keys: "? Keys", close: "Close help",

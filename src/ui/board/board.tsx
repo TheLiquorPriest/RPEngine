@@ -417,7 +417,13 @@ function Workspace(data: DesktopProps) {
       </div>}
       {limit ? <div class="desk-list">{data.column({ data: view, id, title, rows: items, limit, lines: data.lines,
         active: session ? running(session) && (other || !run || run.active) : run ? run.active : board.heads.some(h => h.active),
-        selected: other ? comparison : selected?.id, pick: other ? selectOther : id => select(id), inspect: data.inspect })}</div> :
+        selected: other ? comparison : selected?.id, pick: other ? selectOther : id => select(id),
+        inspect: row => {
+          if (run && run !== row.head) choose(undefined);
+          select(row.id, run === row.head ? run.id : null);
+          if (pane !== "agent" || narrow && !expanded) changePane("agent");
+          data.inspect(row);
+        } })}</div> :
         <p>{words.budget} {other ? words.expandSide : words.pickSession}</p>}
     </section>;
   }

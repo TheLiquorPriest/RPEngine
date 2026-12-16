@@ -39,7 +39,7 @@ export function Status({ data, live, canBack }: { data: MobileProps; live(): voi
     <div class="rm-wrap">
       {canBack && <button type="button" onClick={nav.back}><Icon name="chevron-left"/>{words.back}</button>}
       <span role="status" class={nav.blocked ? "rm-warn" : "rm-meta"}>{state}</span>
-      {(nav.blocked || data.behind > 0) && <button type="button" disabled={data.loading} onClick={data.refresh}>{words.refresh}</button>}
+      {(nav.blocked || data.steer.stale || data.behind > 0) && <button type="button" disabled={data.loading} onClick={data.refresh}>{words.refresh}</button>}
       {(canBack || status.returnLive) && <button type="button" onClick={live}>{words.catchUp}</button>}
       {(decisions ?? questions) > 0 ? <button type="button" class="rm-warn" onClick={nav.waiting}>
         {decisions !== undefined ? counted(decisions, words.decision) : counted(questions, words.player)}

@@ -6,6 +6,8 @@ import { useLayoutEffect, useState } from "preact/hooks";
 import { act } from "preact/test-utils";
 import type { BoardRead, BoardRun } from "../../src/shared/board";
 import { AppContext, type Route, type UiApp } from "../../src/ui/app";
+import { PageFor } from "../../src/ui/frame";
+import { hashOf, routeOfHash } from "../../src/ui/web";
 import { createClient } from "../../src/ui/client";
 import type { LiveUpdate } from "../../src/ui/roads";
 import { isRecord } from "../../src/shared/json";
@@ -109,7 +111,8 @@ const click = (el: PageElement) => act(() => el.click());
 
 const flush = () => act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
 
-async function mount(drawer = false, source = cut(), writable = true, responsive = false) {
+async function mount(drawer = false, source = cut(), writable = true, responsive: boolean | "page" = false,
+  at?: readonly string[]) {
   const actions: string[] = [];
   const routes: Route[] = [];
   const live = new Set<string>();
@@ -126,9 +129,12 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
   const settings = createUiSettings(null);
   let cursor: BoardSelection | null = null;
   const chat = source.runs[0].scope.chat ?? null;
+  const router = createStore<Route>({ page: "live", chat, at });
+  const registered = responsive === "page";
+  if (registered && source.access) source.access = "a".repeat(64);
   const grant = { signal: lifetime.signal, scope: source.scope, chat, user: "reader", access: "view" };
   const app: UiApp = {
-    timers, shell: drawer ? "drawer" : "web", route: createStore<Route>({ page: "live" }),
+    timers, shell: drawer ? "drawer" : "web", route: router,
     client: createClient({ timers, canSwitch: false, missing: createStore(null), settings, close() {},
       connect: async () => ({
         credential: { token: () => "", renew: async () => false }, state: { phase: "relay", why: "fixture" },
@@ -146,6 +152,10 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
                 affected: ["reed"], survivors: ["brook"] } }) };
             }
             reads.push(path);
+            if (path.includes("/live/board-reader")) return writable ? { status: 200,
+              text: JSON.stringify({ chat, user: "reader", scope: source.scope, access: source.access }) } : { status: 503, text: "{}" };
+            if (registered && !source.access) return { status: 503, text: "{}" };
+            if (path.includes("/whole?")) return { status: 200, text: JSON.stringify({ ...source, rows: [] }) };
             if (path.includes("/receipts/")) return { status: 200, text: JSON.stringify(receipt ?? {}) };
             const answer = path.includes("cursor=") ? { ...source, more: false, next: undefined } :
               path.includes("/board") ? source : path.endsWith("/connections") ? { connections: [] } : {};
@@ -155,7 +165,13 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
       }),
     }),
     keptHost() { throw new Error("No host"); }, async kept() { throw new Error("No views"); },
-    go(route) { routes.push(route); },
+    go(route) {
+      routes.push(route);
+      if (registered && route.page === "live") {
+        router.set(route);
+        draw();
+      }
+    },
   };
   function List(p: Parameters<DesktopProps["column"]>[0]) {
     const [open, set] = useState<string>();
@@ -191,7 +207,9 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
       focus={id => { props.focusId = id; draw(); }} />;
   }
   function draw() {
-    render(<AppContext.Provider value={app}><UiSettingsContext.Provider value={settings}><Live /></UiSettingsContext.Provider></AppContext.Provider>, host);
+    render(<AppContext.Provider value={app}><UiSettingsContext.Provider value={settings}>
+      {registered ? <PageFor route={routeOfHash(hashOf(router.get()))}/> : <Live />}
+    </UiSettingsContext.Provider></AppContext.Provider>, host);
   }
   async function publish() {
     await flush();
@@ -199,7 +217,7 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
   }
   await act(draw);
   await publish();
-  if (!data.board.heads.length) throw Error(data.problem ?? "No page");
+  if (!registered && !data.board.heads.length) throw Error(data.problem ?? "No page");
   return { get board() { return data.board; }, get steer() { return data.steer; }, live, props, routes, actions,
     posts, reads, follows, get attached() { return attached; }, ticking: timers.waiting,
     update: (patch: Partial<typeof props>) => act(() => { Object.assign(props, patch); draw(); }),
@@ -209,6 +227,8 @@ async function mount(drawer = false, source = cut(), writable = true, responsive
       await publish();
     },
     refresh: () => data.refresh(), publish,
+    allow() { writable = true; },
+    deny: () => act(() => { emit?.({ type: "refused", message: "Denied." }); }),
     refuse() { refuse = true; },
     lose() { lost = true; },
     async recover(response: unknown) {
@@ -653,7 +673,7 @@ test("retirement before repaint closes command access, and unmount drops the pen
   expect(ui.ticking()).toBe(0);
 });
 
-test("a chatless job has its own recipient and run Stop confirmation without a session or lane", async () => {
+test("the registered Live page keeps chatless job steering and explicit Stop without a session or lane", async () => {
   const wire = cut();
   const path = { space: "stage", branch: "main", epoch: "one", attempt: "work" };
   const job: BoardRun = { run: "build", scope: { user: "reader", session: "job-space" }, path, what: "job",
@@ -662,8 +682,9 @@ test("a chatless job has its own recipient and run Stop confirmation without a s
   const press = { chat: null, run: "build", generation: "work-two", epoch: "one", rev: "job", attempt: "work" };
   const ui = await mount(false, { ...wire, runs: [job], scope: path, rows: [], watermarks: [],
     waiting: { rev: "waiting", items: [] }, choices: [{ kind: "job", job: "build", press,
-      stop: { lead: null, affected: ["build"], survivors: [] } }] });
-  expect(ui.reads[0]).toBe("/api/v1/jobs/board");
+      stop: { lead: null, affected: ["build"], survivors: [] } }] }, true, "page");
+  expect(ui.reads).toContain("/api/v1/jobs/board");
+  expect(ui.reads).toContain("/api/v1/live/board-reader");
   await key("1");
   for (const k of ["p", "P", "s", "S", "r", "m"]) expect(await key(k)).toBe(false);
   const stop = find(".desk-head details").querySelectorAll("button").find(b => b.textContent === "Stop");
@@ -969,5 +990,108 @@ test("keyboard focus follows the active surface but leaves another editor and a 
   outside.focus();
   await ui.resize(390);
   expect(document.activeElement === outside).toBe(true);
+  expect(ui.posts).toHaveLength(0);
+});
+
+test("the web Live route opens the real column and recovers one helper press after a lost response", async () => {
+  const wire = cut();
+  const ui = await mount(false, wire, true, "page", ["turn", "dawn"]);
+  expect(ui.reads).toContain("/api/v1/chats/play/board?turn=dawn");
+  expect(ui.reads.some(r => r.includes("/live/board-reader?") && r.includes("chat=play") && r.includes("turn=dawn"))).toBe(true);
+  expect(find(".desk-head").textContent).toContain("Go?");
+  await click(find(".rpe-feed [data-board-row]"));
+  await click(button("Inspect"));
+  const at = ["turn", "dawn", "run", "north", "new", "shelf", "event", "1"];
+  expect(ui.routes.at(-1)).toEqual({ page: "live", chat: "play", at });
+  expect(find(".desk-pane").textContent).toContain("handle0");
+  expect(find(".desk-pane").textContent).toContain("Joined");
+  await typeLine("Keep my place");
+  ui.lose();
+  expect(await key("p")).toBe(true);
+  await flush();
+  expect(ui.posts).toHaveLength(1);
+  const { path, body } = ui.posts[0];
+  expect(path).toBe("/api/v1/chats/play/sessions/reed/pause");
+  if (!isRecord(body) || !isRecord(body.press) || typeof body.press.op !== "string") throw Error("Missing operation");
+  const { op } = body.press;
+  expect(body.press).toMatchObject({ generation: "new", sessionIncarnation: "seat", run: "north", turn: "dawn" });
+  await ui.resize(280);
+  expect(find(".rm-body").textContent).toContain("Check receipt");
+  expect(button("Quick Steer").disabled).toBe(false);
+  await ui.resize(680);
+  expect(find(".desk-foot textarea").value).toBe("Keep my place");
+  expect(await key("p")).toBe(false);
+  await ui.recover({ done: true, receipt: { op, generation: "new", observed: "member",
+    requested: "pauseSession", state: "effective", target: "reed", affected: ["reed"], survivors: ["brook"], argsDigest: "digest" } });
+  expect(ui.reads.filter(p => p.endsWith("/receipts/" + op))).toHaveLength(1);
+  expect(find(".desk-foot").textContent).toContain("Effective");
+  expect(ui.posts).toHaveLength(1);
+  expect(ui.attached).toBe(1);
+  await click(button("Back"));
+  expect(ui.routes.at(-1)?.at).toEqual(["turn", "dawn"]);
+  await click(button("Open turn"));
+  expect(ui.routes.at(-1)).toEqual({ page: "turns", chat: "play", at: ["dawn"] });
+  await act(() => render(null, host));
+  expect(ui.follows.size).toBe(0);
+  expect(ui.ticking()).toBe(0);
+});
+
+test("a drawer link needs a current selection, including after reader recovery and replacement", async () => {
+  width = 280;
+  const wire = cut();
+  const ui = await mount(true, wire, false, "page", ["run", "north", "new", "shelf", "event", "1"]);
+  expect(find(".rm-body").getAttribute("data-screen")).toBe("operators");
+  expect(find(".rm-body").textContent).toContain("reed");
+  expect(button("Quick Steer").disabled).toBe(true);
+  ui.allow();
+  await click(button("Refresh"));
+  await ui.publish();
+  expect(button("Quick Steer").disabled).toBe(true);
+  await ui.resize(1120);
+  expect(await key("p")).toBe(false);
+  await click(button("Inspect · north · 1"));
+  expect(find(".desk-pane").textContent).toContain("handle0");
+  expect(await key("s")).toBe(true);
+  for (const c of [...wire.choices ?? [], ...wire.waiting?.items ?? []])
+    if (c.press.sessionIncarnation === "seat") c.press.sessionIncarnation = "second-seat";
+  await ui.recover({});
+  expect(page.document.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+  expect(await key("p")).toBe(false);
+  await click(button("Inspect · north · 1"));
+  expect(await key("p")).toBe(true);
+  await flush();
+  expect(ui.posts).toHaveLength(1);
+  expect(ui.posts[0].body).toMatchObject({ press: { sessionIncarnation: "second-seat" } });
+  expect(ui.attached).toBe(1);
+});
+
+test("unavailable Live has a visible recovery path without another read or control surface", async () => {
+  const wire = cut();
+  wire.access = "";
+  const ui = await mount(false, wire, false, "page");
+  expect(find('[role="alert"]').textContent.length).toBeGreaterThan(0);
+  expect(page.document.querySelectorAll(".rpe-desktop")).toHaveLength(0);
+  expect(ui.reads.every(r => r.includes("/board"))).toBe(true);
+  await click(button("Jobs"));
+  expect(ui.routes.at(-1)).toEqual({ page: "jobs", chat: "play" });
+  wire.access = "b".repeat(64);
+  ui.allow();
+  await click(button("Refresh"));
+  await ui.publish();
+  expect(find(".rpe-feed").textContent).toContain("reed");
+  expect(ui.attached).toBe(1);
+  expect(ui.follows.size).toBe(1);
+  await flush();
+  await key("1");
+  expect(await key("s")).toBe(true);
+  await ui.deny();
+  expect(find('[role="alert"]').textContent).toContain("Denied.");
+  expect(page.document.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+  await click(button("Refresh"));
+  await ui.publish();
+  expect(find(".rpe-page").textContent).toContain("reed");
+  expect(ui.attached).toBe(2);
+  expect(ui.follows.size).toBe(1);
+  expect(await key("p")).toBe(false);
   expect(ui.posts).toHaveLength(0);
 });
