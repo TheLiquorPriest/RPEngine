@@ -267,7 +267,10 @@ export function boardLine(chat: string, page: BoardRead & { activeComplete?: boo
         !head.liveRev?.trim() || !Array.isArray(head.asking) || !Array.isArray(head.waits)) throw new Error("stale");
     seen.add(head.run);
   }
-  const turns = live.filter(r => r.what === "turn");
+  // A standing Author runs a stretch. Only an explicit whole-turn
+  // observation can distinguish its lead from independent session work.
+  const stops = page.choices?.filter(c => c.kind === "turn") ?? [];
+  const turns = live.filter(r => r.what === "turn" || r.what === "stretch" && stops.some(c => c.press.run === r.run));
   if (!turns.length) {
     const last = runs.findLast(r => r.what === "turn" && (!scope.turn || r.turn === scope.turn));
     if (!last) return { line: NO_RUN };
@@ -329,11 +332,26 @@ export function boardLine(chat: string, page: BoardRead & { activeComplete?: boo
   const atWork = Object.fromEntries((head.sessions ?? []).map(s => [s.agent, s.agentLane ?? null]));
   // The selected path and live head must agree. A trace revision is not a control revision.
   const { attempt } = head.path;
+  const matches = stops.filter(c => c.press.run === head.run);
+  const control = matches[0];
+  const pin = control?.press;
+  if (control) {
+    if (matches.length !== 1 || control.kind !== "turn" || control.stop.lead?.run !== head.run ||
+        control.stop.lead.turn !== head.turn || control.expires !== undefined && !(control.expires > Date.now()) ||
+        pin?.chat !== chat || pin.turn !== head.turn || pin.generation !== head.generation ||
+        pin.epoch !== epoch || pin.attempt !== attempt || !pin.rev?.trim() ||
+        head.what === "stretch" && !pin.sessionIncarnation?.trim()) throw new Error("stale");
+    for (const c of page.choices ?? []) {
+      if (c.kind === "session" && c.lead && c.press.run === head.run &&
+          c.press.sessionIncarnation !== pin.sessionIncarnation) throw new Error("stale");
+    }
+  }
   const target = scope.turn === head.turn && head.path.turn === head.turn && attempt?.trim() &&
       (scope.take === undefined || scope.take === head.path.take) && (scope.input === undefined || scope.input === head.path.input) &&
       (scope.scene === undefined || scope.scene === head.path.scene) && (scope.reality === undefined || scope.reality === head.path.reality) &&
       (scope.attempt === undefined || scope.attempt === attempt) && epoch.trim() && head.liveRev?.trim()
-    ? Object.freeze({ chat, turn: head.turn, run: head.run, generation: head.generation, epoch, attempt, rev: head.liveRev })
+    ? Object.freeze({ chat, turn: head.turn, run: head.run, generation: head.generation, epoch, attempt, rev: pin?.rev ?? head.liveRev,
+      ...(pin?.sessionIncarnation && { sessionIncarnation: pin.sessionIncarnation }) })
     : undefined;
   const label = `${agentWords(lead ? agents[lead] : undefined)} is at work`;
   const activity: Activity = { chatId: chat, turn: head.turn, state: "running", since: head.started, run: head.run, target, label, released, cancellable: !!target };

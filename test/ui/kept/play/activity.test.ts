@@ -4,7 +4,7 @@ import type { LimitHit, LiveEvent, RunOutcome, TurnReply } from "../../../../src
 import { chatState } from "../../../../src/ui/kept/play/source";
 import { whyEnded } from "../../../../src/ui/trace-view";
 import { elapsedText, runningWords } from "../../../../src/frontend/play/activity";
-import { calls } from "../../../../src/ui/kept/calls/play";
+import { CALLS } from "../../../../src/ui/kept/calls";
 import { foldRun, NO_RUN, runOfTurn } from "../../../../src/ui/kept/play/activity";
 import { BOARD, board, recordedRpe, stopReply, trace } from "./bed";
 import { CHAT, recordedView } from "./recorded";
@@ -14,6 +14,7 @@ async function settle(): Promise<void> {
 }
 
 const VIEW = await recordedView();
+const calls = CALLS.find(file => file.name === "play")!;
 /** A record of the newest turn's run, as RPH's trace gives it. */
 function record(seq: number, at: number, event: Record<string, unknown>): Record<string, unknown> {
   return { run: "run-1", seq, at, scope: { user: "user-quill", chat: CHAT, session: "session-1", turn: "turn-1" }, event };
@@ -398,6 +399,32 @@ describe("the HUD's run line", () => {
     await expect(stop(CHAT, "turn-1", current)).rejects.toThrow();
     expect(rpe.asked.filter(c => c.key === post)).toEqual([{ key: post, chat: CHAT, turn: "turn-1", singleAttempt: true, body: undefined,
       query: { run: "run-1", generation: "gen", confirmTurn: "turn-1", epoch: "path", attempt: "attempt", rev: "active", op: expect.any(String) } }]);
+    state.stop();
+  });
+
+  test("a standing lead repeats the confirmed turn revision and incarnation, never a parallel stretch", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const page = active();
+    page.runs[0]!.what = "stretch";
+    page.rows[0]!.lifecycle = { kind: "run_started", run: "stretch" };
+    const lead = { run: "run-1", turn: "turn-1" };
+    const press = { ...lead, chat: CHAT, generation: "gen", epoch: "path", attempt: "attempt", rev: "turn-stop", sessionIncarnation: "one" };
+    rpe.answer = (key, _, query) => key === BOARD ? page : stopReply(query);
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity).toBeNull();
+    page.choices = [{ kind: "turn", press, stop: { lead, affected: ["lead"], survivors: [] } }];
+    rpe.reset();
+    await settle();
+    const target = state.get().activity!.target!;
+    expect(target).toMatchObject(press);
+    await calls.serve({ type: "lre.cancel", chatId: CHAT, turn: lead.turn, target, confirmTurn: lead.turn },
+      { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
+    expect(rpe.asked.at(-1)?.query).toMatchObject({ rev: "turn-stop", sessionIncarnation: "one" });
+    press.attempt = "earlier";
+    rpe.reset();
+    await settle();
+    expect(state.get().activity?.target).toBeUndefined();
     state.stop();
   });
 

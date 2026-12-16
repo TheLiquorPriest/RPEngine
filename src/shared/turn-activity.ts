@@ -4,7 +4,8 @@
 import type { ChatId } from "./ids";
 import type { SteerPress } from "./steer";
 
-export type StopTarget = Readonly<Required<Pick<SteerPress, "turn" | "run" | "generation" | "epoch" | "attempt" | "rev">> & { chat: ChatId }>;
+export type StopTarget = Readonly<Required<Pick<SteerPress, "turn" | "run" | "generation" | "epoch" | "attempt" | "rev">>
+  & Pick<SteerPress, "sessionIncarnation"> & { chat: ChatId }>;
 
 /** The in-flight line: what the engine is doing for the chat now, or what failed last. */
 export interface Activity {
