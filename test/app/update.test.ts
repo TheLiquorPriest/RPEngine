@@ -348,12 +348,12 @@ test("ordinary Restart and automatic Update refuse unknown hidden work", async (
   expect(builds.maintenance).toBeFalse();
 });
 
-test("the mounted aggregate keeps ordered host settlement under a hold and stays unknown without an owner grant", async () => {
+test("the default turn lane reports idle only after ordered host events settle across a hold", async () => {
   const b = await openTurnBed({ answers: [] });
   beds.push(b);
   const { builds } = b.app;
   await b.until("startup settlement", async () => await builds.busy() === 0);
-  expect(await builds.recoveryWork()).toBe("unknown");
+  expect(await builds.recoveryWork()).toBe("idle");
   const event = { chatId: CHAT, generationId: "fixture-generation" };
   b.server.emit("GENERATION_STARTED", event, USER);
   await b.until("observed generation", () => b.turns.lane.generating);
@@ -369,7 +369,7 @@ test("the mounted aggregate keeps ordered host settlement under a hold and stays
   expect(await reading).not.toBe("idle");
   expect(builds.barred).toBeFalse();
   await b.until("settled host event", async () => await builds.busy() === 0);
-  expect(await builds.recoveryWork()).toBe("unknown");
+  expect(await builds.recoveryWork()).toBe("idle");
 });
 
 test.each(["owner", "generation", "grant", "withdrawal", "closure"])("recovery holds require the installed owner and a current Harness inventory up to exit (%s)", async cause => {
