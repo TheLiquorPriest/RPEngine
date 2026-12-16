@@ -12,6 +12,7 @@ import { TALK_ROLE } from "./enrollment";
 import type { AssistantParent } from "./original";
 import { originalRecovery } from "./recovery";
 import { installPlay } from "./lead-installed";
+import { bindPlayed } from "./lead-receipt";
 import { signedLive } from "./signed-live";
 import type { Admission, AuthorityMount } from "./types";
 
@@ -107,5 +108,23 @@ export function installedAssistant(turns: () => Turns | null, work: InstalledWor
           return continuity.call(owner, writer, store);
       },
     };
-  }, true, (app, owner, ports, select, publish) => installPlay(app, owner, ports, select, publish, () => turns() ?? undefined));
+  }, true, (app, owner, ports, select, publish) => {
+    const installed = installPlay(app, owner, ports, select, publish, () => turns() ?? undefined);
+    const issuer = installed.leadIssuer, play = issuer?.play;
+    const threads = installed.threads, issued = threads?.issued;
+    requireEvidence(issuer && play && threads && issued, "unavailable");
+    const status = play.status;
+    // The signed choice attests the original page. Require a current
+    // page of this installation as well. No Assistant audience is implied.
+    bindPlayed(app, {
+      page: auth => threads.issued === issued && issued.call(threads, auth),
+      status(scope) {
+        const lane = turns();
+        if (lane?.playOwner === play && lane.env.durable === owner.durable
+          && installed.leadIssuer === issuer && issuer.play === play && play.status === status)
+          return status.call(play, scope);
+      },
+    }, installed.limits);
+    return installed;
+  });
 }

@@ -14,7 +14,7 @@ import type { RetentionAuthority } from "../retention-install";
 import { registration, retentionAuthority, TALK_ROLE, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
 import { threadCommands } from "./thread-commands";
-import { bindPlayed, playedView, type PlayedOwner } from "./lead-receipt";
+import { bindPlayed, hasPlayed, playedView, type PlayedOwner } from "./lead-receipt";
 import { chatStamp, sameScope } from "./owner";
 import type { Catalog, Producer, ProducerCall, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
 
@@ -193,7 +193,7 @@ export function originalAuthority(app: App, { correction, observeParent, played,
     const { scope, agent } = request;
     if (!scope.chat || !nonblank(id) || id.trim() !== id || !nonblank(rev) || rev.trim() !== rev
       || !app.hooks.assistant.correctionPreview?.()) return;
-    const view = played ? playedView(app, scope, request.store, agent)?.projection(id, rev)
+    const view = hasPlayed(app) ? playedView(app, scope, request.store, { agent })?.projection(id, rev)
       : correction?.(app.db, structuredClone(scope), agent.id, id, rev);
     const limits = input.limits();
     if (view && Number.isSafeInteger(view.rows) && view.rows > 0 && view.rows <= Math.min(limits.rows, limits.scan)
@@ -454,7 +454,7 @@ export function originalAuthority(app: App, { correction, observeParent, played,
       external(db, ref) {
         if (db !== app.db || !live()) return "unknown";
         if (same(policy, ref) || ref.kind === "talk-supervisor" && same(supervisorGrant?.(), ref)) return "current";
-        if (played && view?.played && source && same(source, ref)) return { played: view.played };
+        if (hasPlayed(app) && view?.played && source && same(source, ref)) return { played: view.played };
         return "unknown";
       },
       provenance: () => undefined,

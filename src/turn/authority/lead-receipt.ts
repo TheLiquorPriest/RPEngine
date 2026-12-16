@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { AgentRef, ProducerLeadSession, TrustedRunScope, TurnRequest } from "rp-harness/contract";
 import type { App } from "../../app";
+import type { CallAuth } from "../../app/routes";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { playedService, publish, records, retained, type Played } from "../evidence/played";
 import type { RunRecord } from "../runs";
@@ -24,13 +25,14 @@ const key = (s: Scope) => "turn.lead." + digest([s.user, s.turn]);
 // recognize it. A TurnRequest, a thread name or a tool choice is no grant.
 export interface PlayedOwner {
   status: ReturnType<typeof issueLeads>["status"];
+  page?(auth: CallAuth): boolean;
   assistant?(db: Database, approval: string): AgentRef | undefined;
 }
 const owners = new WeakMap<App, PlayedOwner & { limits(): { rows: number; bytes: number } }>();
 
 export function bindPlayed(app: App, owner: PlayedOwner, limits: () => { rows: number; bytes: number; scan: number }) {
   requireEvidence(!owners.has(app), "conflict");
-  owners.set(app, { status: owner.status, assistant: owner.assistant, limits() {
+  owners.set(app, { status: owner.status, page: owner.page, assistant: owner.assistant, limits() {
     const { rows, scan, bytes } = limits();
     return { rows: Math.min(rows, scan), bytes };
   } });
@@ -224,10 +226,13 @@ export function observeSave(app: App) {
 
 // Inspect only the current head and its shown message. A hidden, edited,
 // rebased or displaced tie cannot be substituted by an older matching text.
-export function playedView(app: App, scope: TrustedRunScope, store: string, agent?: AgentRef) {
+export function playedView(app: App, scope: TrustedRunScope, store: string, reader: { auth: CallAuth } | { agent: AgentRef }) {
   const owner = owners.get(app);
   const { user, chat, principal, path } = scope;
   if (!owner || !chat) return;
+  if ("auth" in reader && owner.page && !owner.page(reader.auth)) return;
+  const agent = "agent" in reader ? reader.agent : undefined;
+  if (agent && !owner.assistant) return;
   const limits = owner.limits();
   const active = app.db.query<{ turn: string; node: string; shown: string | null; heard: string; heard_count: number }, (string | number)[]>(
     `SELECT n.turn,n.key AS node,c.heard,c.heard_count,

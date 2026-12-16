@@ -111,8 +111,7 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       }
       live();
       if (played) {
-        const agent = caller.kind === "assistant" ? caller.agent : undefined;
-        const select = () => playedView(app, scope, store, agent);
+        const select = () => playedView(app, scope, store, caller);
         const view = select();
         requireEvidence(view && writer, "forbidden");
         let open = true;
@@ -190,7 +189,7 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
     const { scope, store, root } = selected;
     const seat = { user, chat, session: root };
     const writer = authority.writer(seat);
-    const view = writer && playedView(app, scope, store);
+    const view = writer && playedView(app, scope, store, { auth });
     if (!view || signal.aborted || app.builds.barred || !authenticated(app, auth)
       || !same(account, lane.current()) || !same(selected, authority.catalog(user, chat))
       || writer !== authority.writer(seat)) return;

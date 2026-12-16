@@ -36,6 +36,8 @@ import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
 import { CHATS_FOLDER, TreeChats, turnFolderName } from "../../src/tree";
 import { leadChoice } from "../../src/turn/authority/lead-issuer";
+import { digest } from "../../src/turn/evidence/scope";
+import type { CorrectionImpact } from "../../src/turn/evidence-routes";
 import { SESSION_DATABASE } from "../../src/tree/session-database";
 import { REAL_CLOCK } from "../ext/rig";
 import { world } from "../iface/rig";
@@ -79,7 +81,7 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
   );
 }
 
-for (const mode of ["release", "withdraw", "sign out", "missing"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
+for (const mode of ["release", "replacement", "withdraw", "sign out", "missing"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
   let reply = "";
   let ended: number | undefined;
   const b = await bed({ installed: true, allRules: true, answers: [
@@ -91,6 +93,25 @@ for (const mode of ["release", "withdraw", "sign out", "missing"]) test("install
       return typeof next === "function" ? next(req, info) : next;
     },
   ] });
+  const evidence = `/api/v1/chats/${CHAT}/evidence`;
+  type Choices = { message: string; items: { id: string; rev: string; type: string }[] };
+  const replacement = mode === "replacement" ? crypto.randomUUID() : undefined;
+  if (replacement) b.host.regexScripts = [{ find: "^.+$", replace: replacement }];
+  let beforeSave: number | undefined;
+  if (mode === "release") {
+    const origin = new URL(b.listening.url).origin;
+    const pass = b.host.servers.get(origin)!;
+    b.host.servers.set(origin, async request => {
+      const response = await pass(request);
+      if (new URL(request.url).pathname.endsWith("/chat/completions")) {
+        // Hold only the external consumer, after the complete stream and
+        // before the adapter saves it or sends generation-ended.
+        await response.clone().text();
+        beforeSave = (await b.page("GET", evidence)).status;
+      }
+      return response;
+    });
+  }
   const choice = mode === "missing" ? "scene" : "line";
   const depth = await b.page<{ request: { id: string } }>("POST", `/api/v1/chats/${CHAT}/requests`, { kind: "depth", choice });
   expect(depth.status).toBe(200);
@@ -111,7 +132,7 @@ for (const mode of ["release", "withdraw", "sign out", "missing"]) test("install
   expect(b.requests[0]?.lead).toBe("author");
   expect(toolResultsOf(b.model.requests[1])[0]).toMatchObject({ tool: "workflow", error: false });
   const scope = b.requests[0].scope;
-  const shown = () => b.host.chats.get(CHAT)?.messages.filter(m => m.content === reply).length;
+  const shown = () => b.host.chats.get(CHAT)?.messages.filter(m => m.content === (replacement ?? reply)).length;
   if (mode === "sign out") {
     expect(ended).toBe(204);
     expect(result.error).not.toBeNull();
@@ -121,6 +142,7 @@ for (const mode of ["release", "withdraw", "sign out", "missing"]) test("install
     return;
   }
   expect(result.error).toBeNull();
+  if (!replacement) expect(beforeSave).toBe(404);
   expect(result.reply?.content).toBe(reply);
   const turn = await settledTurn(b, result.generationId!);
   expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
@@ -128,11 +150,73 @@ for (const mode of ["release", "withdraw", "sign out", "missing"]) test("install
   expect(shown()).toBe(1);
   expect(b.model.requests).toHaveLength(2);
   expect(b.turns.runs.byGeneration(USER, result.generationId!)?.status).toBe("released");
+  const list = await b.page<Choices>("GET", evidence);
+  expect(list.status).toBe(200);
+  expect(list.body.message).toBe(result.messageId!);
+  expect(list.body.items.map(r => r.type)).toEqual(["input", "release", "saved"]);
+  const [, release, saved] = list.body.items;
+  const impact = `${evidence}/${release.id}/impact?rev=${release.rev}`;
+  expect((await b.page("GET", impact.replace(CHAT, "other"))).status).toBe(404);
+  expect((await b.page("GET", impact.replace(release.rev, saved.rev))).status).toBe(404);
   await b.restart();
   expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
   expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
   expect(shown()).toBe(1);
   expect(b.model.requests).toHaveLength(2);
+  expect(await b.page<Choices>("GET", evidence)).toEqual(list);
+  const preview = await b.page<{ items: CorrectionImpact[] }>("GET", impact);
+  expect(preview.status).toBe(200);
+  expect(preview.body.items[0]).toMatchObject({ coverageUnknown: true,
+    source: { type: "release", ref: { id: release.id, rev: release.rev } },
+    edges: [
+      { related: { type: "saved", ref: { id: saved.id, rev: saved.rev } },
+        relation: replacement ? "replacement" : "use", strength: replacement ? "unknown" : "direct" },
+      { related: { type: "input" }, relation: "use" },
+    ] });
+  const run = b.turns.runs.byGeneration(USER, result.generationId!)!;
+  expect(run.traceRun).toBeTruthy();
+  const receipt = b.app.db.query<{ root: number; actor: number; key: string }, string[]>(`
+    SELECT json_extract(value,'$.body.bound.session.conversation') AS root,
+      json_extract(value,'$.body.bound.session.standing.conversation') AS actor,
+      json_extract(value,'$.body.bound.session.standing.key') AS key
+    FROM kv WHERE user=? AND key=?`).get(USER, "turn.lead." + digest([USER, turn.id]))!;
+  expect(receipt.key).toBe("author");
+  expect(receipt.actor).toBeGreaterThan(0);
+  expect(receipt.actor).not.toBe(receipt.root);
+  const revision = b.app.db.query<{ body: string }, string[]>(
+    "SELECT body FROM evidence_revision WHERE user=? AND origin=? AND rev=?");
+  for (const item of [release, saved]) {
+    const row = JSON.parse(revision.get(USER, item.id, item.rev)!.body);
+    const bytes = item === saved && replacement ? replacement : reply;
+    expect(row.material.source.digest).toBe(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+    expect(row.producer).toMatchObject({ assignment: depth.body.request.id, session: scope.session,
+      run: run.traceRun, conversation: String(receipt.actor) });
+    expect(row.basis.scope.turn).toBe(scope.turn);
+    expect(row.audience).toHaveLength(1);
+    expect(JSON.stringify(preview.body)).not.toContain(bytes);
+  }
+  if (!replacement) {
+    // A fresh Talk has no independently signed recipient for this reply.
+    b.model.add(words("A"));
+    const opened = await b.page<{ talk: { id: string } }>("POST", "/api/v1/talks", { chat: CHAT, message: "A" });
+    expect(opened.status).toBe(200);
+    const thread = "/api/v1/talks/" + opened.body.talk.id;
+    await b.model.received(3);
+    // The answer can be visible before the signed operation has closed.
+    await b.until("the opening post to settle", async () => (await b.app.builds.busy()) === 0);
+    const authorizations = b.app.db.query("SELECT state FROM talk_authorization WHERE user=? LIMIT 2");
+    expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
+    const page = await b.page<{ talk: { run: string | null }; entries: { kind: string }[] }>("GET", thread);
+    expect(page.status).toBe(200);
+    expect(page.body.talk.run).toBeNull();
+    expect(page.body.entries.some(e => e.kind === "agent")).toBeTrue();
+    expect(b.model.requests).toHaveLength(3);
+    const selection = { id: release.id, rev: release.rev };
+    const refused = await b.page("POST", thread + "/messages", { message: "B", correction: selection });
+    expect(refused.status).toBe(404);
+    expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
+    expect(b.model.requests).toHaveLength(3);
+  }
 }));
 
 async function waitOwedLanded(b: TurnBed, agents: readonly string[], turnId?: string): Promise<void> {
