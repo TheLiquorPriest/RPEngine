@@ -122,7 +122,7 @@ export function menuOf(s: ControlSource, now: number, blocked = false) {
   const heads = (page ? s.board.heads : []).filter(h => h.source === "live" && h.ended === undefined &&
     (h.active && h.state === "active" || !h.active && h.state === "parked" && h.what === "talk") &&
     present(h.run) && present(h.generation) && present(h.scope.session) && present(h.path.attempt) &&
-    h.path.turn === h.scope.turn && (s.chat !== null || (h.what === "job" && !h.scope.turn)) &&
+    h.path.turn === h.scope.turn && (s.chat !== null || !h.scope.turn && (s.talk ? h.what === "talk" && h.active : h.what === "job")) &&
     byRun.has(key(h)))
     .filter(h => {
       const r = byRun.get(key(h));
@@ -146,7 +146,7 @@ export function menuOf(s: ControlSource, now: number, blocked = false) {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const choices: Choice[] = [];
-  const eligible = offered.filter(t => counts.get(slot(t)) === 1 && fresh(t));
+  const eligible = offered.filter(t => (!s.talk || t.kind === "talk") && counts.get(slot(t)) === 1 && fresh(t));
   for (const t of eligible) {
     const { press: p } = t;
     if (t.kind === "session" && t.idle) {
@@ -162,7 +162,7 @@ export function menuOf(s: ControlSource, now: number, blocked = false) {
   for (const h of heads) {
     // Run hold has no BoardChoice variant. Its authenticated projection is
     // the exact liveRev + holds pair and the corresponding folded command.
-    if (!h.active || !present(h.liveRev) || !h.holds || h.held !== !!h.holds.length ||
+    if (s.talk || !h.active || !present(h.liveRev) || !h.holds || h.held !== !!h.holds.length ||
       !choices.some(t => matches(h, t.press))) continue;
     const held = h.holds.includes("run");
     const command = one(h.commands.filter(c => c.kind === "run" && c.action === (held ? "resume" : "pause")));
@@ -170,7 +170,7 @@ export function menuOf(s: ControlSource, now: number, blocked = false) {
       command.press.attempt === h.path.attempt) runs.push({ kind: "run", press: { ...command.press }, held });
   }
   const decisions: Decision[] = [];
-  for (const d of waiting) {
+  for (const d of s.talk ? [] : waiting) {
     if (counts.get(slot(d)) !== 1 || !fresh(d)) continue;
     const h = head(d.press);
     if (h && decision(d, h, choices)) decisions.push(structuredClone(d));

@@ -1,5 +1,5 @@
-// Live §5.4. Only a chat or logical turn changes the reader. A shared
-// address offers a location on that reader's cut, never a command target.
+// Live §5.4. A location selects a reader. The independent page grant
+// and current observations determine which controls can be offered.
 import { useLayoutEffect, useState } from "preact/hooks";
 import { Button } from "../../../frontend/components";
 import { useApp } from "../../app";
@@ -12,6 +12,7 @@ import { words as events } from "../../board/feed-words";
 import { Layouts, observeSelection, type BoardSelection } from "../../board/layouts";
 import { MobileStatus } from "../../board/mobile/navigation";
 import type { BoardTarget } from "../../board/model";
+import type { TalkLocation } from "../../board/watch";
 import { useReaderBoard } from "../../board/reader";
 import { noteLine } from "../../board/rows";
 import { settings } from "../../board/runs-on";
@@ -53,12 +54,13 @@ function Agent({ data, target, cursor }: { data: Data; target?: BoardTarget; cur
 interface Place {
   chat: string | null;
   turn?: string;
+  talk?: TalkLocation;
   anchor: readonly string[];
 }
 
-function Work({ chat, turn, anchor }: Place) {
+function Work({ chat, turn, talk, anchor }: Place) {
   const app = useApp();
-  const data = useReaderBoard({ chat, turn });
+  const data = useReaderBoard({ chat, turn, talk });
   const { steer, board, problem } = data;
   const [selected, select] = useState<{ owner: Data["steer"]; cursor: BoardSelection | null }>();
   const cursor = selected?.owner === steer ? selected.cursor : null;
@@ -68,7 +70,7 @@ function Work({ chat, turn, anchor }: Place) {
     select(undefined);
     dismiss(new Set());
   }, [steer]);
-  const base = turn ? ["turn", turn] : [];
+  const base = talk ? ["talk", talk.session, talk.run, talk.generation] : turn ? ["turn", turn] : [];
   const [, run, generation, session, , seq] = anchor;
   const head = run && one(board.heads.filter(h => h.run === run && h.generation === generation && h.scope.session === session));
   const item = head && (seq ? one(board.rows.filter(r => r.head === head && String(r.seq) === seq)) : head);
@@ -77,6 +79,8 @@ function Work({ chat, turn, anchor }: Place) {
   return <>
     <nav class="rpe-live-links" aria-label={words.live}>
       <strong>{words.live}{turn && " · " + brief(turn)}</strong>
+      {talk && !run && <Button size="sm" onClick={() => app.go({ page: "assistant", chat, at: [talk.session] })}>
+        {commandWords.back}</Button>}
       {(turn || run) && <Button size="sm" onClick={() => app.go({ page: "live", chat, at: run ? base : [] })}>
         {run ? commandWords.back : words.all}</Button>}
       {chat && <Button size="sm" variant="ghost" onClick={() => turn ? goTurn(turn) : app.go({ page: "turns", chat })}>
@@ -109,12 +113,15 @@ export function LivePage({ chat, at = [] }: { chat: string | null; at?: readonly
   const app = useApp();
   const scoped = at[0] === "turn";
   const turn = scoped ? at[1] : undefined;
-  const anchor = scoped ? at.slice(2) : at;
-  const valid = (chat === null || !!chat.trim()) && (!scoped || !!chat && !!turn) && at.every(s => s.trim()) &&
+  const talk = at[0] === "talk" ? { session: at[1], run: at[2], generation: at[3] } : undefined;
+  const anchor = talk ? at.slice(4) : scoped ? at.slice(2) : at;
+  const valid = (!talk || chat === null && at.length >= 4 && (!anchor.length ||
+    anchor[1] === talk.run && anchor[2] === talk.generation && anchor[3] === talk.session)) &&
+    (chat === null || !!chat.trim()) && (!scoped || !!chat && !!turn) && at.every(s => s.trim()) &&
     (!anchor.length || anchor[0] === "run" && (anchor.length === 4 ||
       anchor.length === 6 && anchor[4] === "event" && /^\d+$/.test(anchor[5])));
   return <div class="lre-stack rpe-page" data-page="live">
-    {valid ? <Work key={JSON.stringify([chat, turn])} chat={chat} turn={turn} anchor={anchor}/> : <>
+    {valid ? <Work key={JSON.stringify([chat, turn, talk])} chat={chat} turn={turn} talk={talk} anchor={anchor}/> : <>
       <span role="alert">{events.unavailable}</span>
       <Button onClick={() => app.go({ page: "live", chat })}>{words.live}</Button>
     </>}

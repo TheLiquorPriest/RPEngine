@@ -240,7 +240,11 @@ export class Steering {
         this.entries.delete(pin.key);
         this.lastResult = { pin, result };
         if (result.receipt.state === "effective" && result.done !== false && result.answered !== false && result.did !== null && result.became !== null) entry.complete?.();
-        this.source.refresh();
+        // A reconnect may already have read the exact terminal page.
+        // Recovering its Stop receipt cannot advance that run again.
+        const { talk, page } = this.source;
+        if (mutation || !talk || pin.request !== "stopTalk" || pin.target !== talk.session
+          || result.receipt.state !== "effective" || page?.runs[0]?.state !== "ended") this.source.refresh();
       }
       this.redraw();
     };

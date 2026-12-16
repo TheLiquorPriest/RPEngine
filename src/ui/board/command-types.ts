@@ -1,7 +1,7 @@
 // Live §5.1, §5.6. A bounded page of visible choices, never an owner credential.
 import type { BoardChoice, BoardDecision, BoardImpact, BoardModel, BoardPath, BoardPress } from "../../shared/board";
 import type { SteerPress } from "../../shared/steer";
-import type { BoardWatch, Selection } from "./watch";
+import type { BoardWatch, Selection, TalkLocation } from "./watch";
 
 export type Observation = BoardPress;
 export type RunOn = BoardModel;
@@ -26,6 +26,7 @@ export interface CommandGrant {
   access: string;
   scope: BoardPath;
   signal: AbortSignal;
+  talk?: TalkLocation;
   expires?: number;
 }
 

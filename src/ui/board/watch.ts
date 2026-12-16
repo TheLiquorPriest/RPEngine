@@ -12,7 +12,13 @@ import { Whole } from "../whole";
 import { errorWords } from "../words";
 import { check, deadline, samePath, sourceId, where } from "./read";
 
-export interface Selection { chat: string | null; turn?: string; target?: BoardKey }
+export interface TalkLocation { session: string; run: string; generation: string }
+export interface Selection { chat: string | null; turn?: string; target?: BoardKey; talk?: TalkLocation }
+
+export function matchesTalk(talk: TalkLocation, r: BoardRun) {
+  return r.what === "talk" && r.scope.chat === undefined && r.scope.turn === undefined
+    && r.scope.session === talk.session && r.run === talk.run && r.generation === talk.generation;
+}
 export interface BoardWatch extends Watched {
   access?: string;
   /** A refused follow cannot refresh in place. */
@@ -54,8 +60,8 @@ interface Shared {
 
 const watching = new WeakMap<RpeClient, Map<string, Shared>>();
 
-export function selectionId({ chat, turn, target }: Selection) {
-  return JSON.stringify([chat, turn, target && sourceId(target)]);
+export function selectionId({ chat, turn, target, talk }: Selection) {
+  return JSON.stringify([chat, turn, target && sourceId(target), talk && [talk.session, talk.run, talk.generation]]);
 }
 
 export function observe(client: RpeClient, selection: Selection, timers: Timers, change: (value: BoardWatch) => void,
@@ -83,14 +89,14 @@ export function observe(client: RpeClient, selection: Selection, timers: Timers,
   };
 }
 
-function start(client: RpeClient, { chat, turn, target }: Selection, timers: Timers, change: (value: BoardWatch) => void,
+function start(client: RpeClient, { chat, turn, target, talk }: Selection, timers: Timers, change: (value: BoardWatch) => void,
   limits: () => WatchLimits) {
   const bound = () => ({
     rows: limits().boardRows ?? PAGE_DEFAULTS.boardRows, chars: limits().pieceBytes ?? PAGE_DEFAULTS.filePieceBytes,
     parallel: limits().keepRuns, timers, readMs: limits().readMs ?? PAGE_DEFAULTS.startMs,
   });
   const channel = chat ?? LIVE_JOBS;
-  const selectedId = selectionId({ chat, turn, target });
+  const selectedId = selectionId({ chat, turn, target, talk });
   let alive = true;
   let attached = false;
   let access: string | undefined;
@@ -236,8 +242,12 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     try {
       if (turn !== undefined) check(turn.trim() && chat !== null);
       if (key) check((key.scope.chat ?? null) === chat && key.scope.session && key.run && key.generation && (!turn || (repair?.turn ?? key.scope.turn) === turn));
+      if (talk) check(!target && chat === null && turn === undefined && talk.session.trim() && talk.run.trim()
+        && talk.generation.trim() && (!repair || matchesTalk(talk, repair)));
       const fetchPage = async (cursor?: string): Promise<BoardRead> => key
         ? replyOf(await client.call("GET /api/v1/runs/:run/board", { run: key.run }, { query: { ...where(key), from, cursor }, singleAttempt: true, signal }))
+        : talk ? replyOf(await client.call("GET /api/v1/runs/:run/board", { run: talk.run },
+          { query: { session: talk.session, generation: talk.generation, from, cursor }, singleAttempt: true, signal }))
         : chat === null
           ? await client.call("GET /api/v1/jobs/board", {}, { query: { cursor }, singleAttempt: true, signal })
           : replyOf(await client.call("GET /api/v1/chats/:chat/board", { chat }, { query: { turn, cursor }, singleAttempt: true, signal }));
@@ -256,7 +266,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
       for (let n = 1; ; n++) {
         if (!page.access?.trim() || page.gaps.some(g => g.reason === "forbidden")) throw new RpeError(403, "forbidden");
         check(page.runs.every(r => (r.scope.chat ?? null) === chat && (!key || sourceId(r) === sourceId(key))
-          && (chat !== null || r.what === "job")));
+          && (talk ? matchesTalk(talk, r) : chat !== null || r.what === "job")));
         check(!page.gaps.some(g => g.reason === "expired" || g.reason === "stale"));
         if (repair) {
           check(page.runs.length && page.runs.every(r => samePath(r.path, repair.path))
@@ -339,7 +349,7 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     for (const event of events) {
       if (event.chat !== channel || event.kind !== "trace" && event.kind !== "delta") continue;
       const data = event.data;
-      if (target && data.run !== target.run) continue;
+      if (target && data.run !== target.run || talk && data.scope?.session !== talk.session) continue;
       if (turn && data.scope?.turn !== turn && !model.board?.runs.some(r => r.run === data.run && r.scope.turn === data.scope?.turn)) continue;
       if (!data.scope || !data.generation || !data.path) continue;
       if ((data.scope.chat ?? null) !== chat) throw new RpeError(409, "stale");
@@ -356,6 +366,10 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
         continue;
       }
       if (!run) {
+        if (talk) {
+          if ((data.run !== talk.run || data.generation !== talk.generation) && model.board?.runs.some(r => r.state === "active")) catchUp();
+          continue;
+        }
         if (target) {
           if (data.run === target.run && data.generation !== target.generation && model.board?.runs.some(r => r.state === "active")) catchUp();
           continue;
@@ -431,10 +445,10 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
         }
         for (const e of events) {
           if (e.chat !== channel) continue;
-          if (e.kind === "handler_failed" && !target && !turn) {
+          if (e.kind === "handler_failed" && !target && !talk && !turn) {
             failures = [...failures, { seq: e.seq, at: e.at, ...e.data }].slice(-limits().keepFailures);
           }
-          if (e.kind === "requests" || e.kind === "state" || e.kind === "job" && (!turn || e.data.job.scope.turn === turn)) catchUp();
+          if (!talk && (e.kind === "requests" || e.kind === "state" || e.kind === "job" && (!turn || e.data.job.scope.turn === turn))) catchUp();
         }
         replay(events);
         soon();
@@ -446,7 +460,9 @@ function start(client: RpeClient, { chat, turn, target }: Selection, timers: Tim
     if (state.phase === "signed-out" || state.phase === "failed") deny(state.error);
     else if (state.phase !== "direct" && state.phase !== "relay") deny(null, state.phase === "connecting");
   });
-  if (!request && !refused) void read();
+  // For an exact thread, attach first so the initial page already
+  // covers the follow boundary. No speculative pre-attachment walk.
+  if (!talk && !request && !refused) void read();
   return () => {
     alive = false;
     clear();

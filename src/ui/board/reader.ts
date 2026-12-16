@@ -15,7 +15,7 @@ interface ReaderRoute {
   "GET /api/v1/live/board-reader": {
     params: Record<string, never>;
     query: { chat?: string; turn?: string; session?: string; run?: string; generation?: string };
-    reply: Omit<CommandGrant, "signal"> & { target?: { session: string; run: string; generation: string } };
+    reply: Omit<CommandGrant, "signal" | "talk"> & { target?: { session: string; run: string; generation: string } };
     joined: false; body: undefined; long: false; paged: false;
   };
 }
@@ -25,12 +25,14 @@ declare module "../../shared/api" {
 
 /** A point read for an already selected page. No follow or board walk. */
 export async function readBoardReader(client: RpeClient, selection: Selection, signal: AbortSignal) {
-  const { chat, turn, target } = selection;
+  const { chat, turn, target, talk } = selection;
   const id = selectionId(selection);
   check((chat === null || chat.trim()) && (turn === undefined || chat !== null && turn.trim())
+    && (!talk || chat === null && !target && !turn && talk.session.trim() && talk.run.trim() && talk.generation.trim())
     && (!target || (target.scope.chat ?? null) === chat && (!turn || target.scope.turn === turn)
       && target.scope.session.trim() && target.run.trim() && target.generation.trim()));
-  const query = target ? { ...where(target), run: target.run } : { chat: chat ?? undefined, turn };
+  const query = target ? { ...where(target), run: target.run } : talk
+    ? { session: talk.session, run: talk.run, generation: talk.generation } : { chat: chat ?? undefined, turn };
   const reply = await client.call("GET /api/v1/live/board-reader", {}, { query, signal, singleAttempt: true });
   signal.throwIfAborted();
   const { user, access, scope, expires, target: exact } = reply;
@@ -39,8 +41,9 @@ export async function readBoardReader(client: RpeClient, selection: Selection, s
     && (expires === undefined || Number.isSafeInteger(expires))
     && (target ? target.scope.user === user && target.scope.turn === scope.turn && exact?.run === target.run
       && exact.generation === target.generation && exact.session === target.scope.session
+      : talk ? scope.turn === undefined && exact?.session === talk.session && exact.run === talk.run && exact.generation === talk.generation
       : !exact && (!turn || scope.turn === turn) && (chat !== null || scope.turn === undefined)));
-  return { user, chat, access, scope, expires };
+  return { user, chat, access, scope, expires, ...(talk && { talk: exact }) };
 }
 
 interface Held {

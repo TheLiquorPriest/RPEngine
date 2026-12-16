@@ -295,6 +295,9 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
         onDraft={write}
         onInChat={setInChat}
         onOpen={go}
+        onLive={(session, run, generation) => {
+          if (open === session) app.go({ page: "live", chat: null, at: ["talk", session, run, generation] });
+        }}
         onStart={() => go(NEW)}
         onSend={() => {
           const text = draft.trim();

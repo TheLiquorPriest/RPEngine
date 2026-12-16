@@ -153,8 +153,22 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
         const head = heads?.items[0];
         requireEvidence(heads && !heads.unavailable && !heads.gaps.length && heads.items.length === 1
           && same(heads.scope, scope.path) && heads.epoch === path.epoch && heads.generation === generation
-          && head?.run === run && head.generation === generation
-          && (head.state === "active" || head.state === "parked" && what === "talk"), "forbidden");
+          && head?.run === run && head.generation === generation, "forbidden");
+        if (chat === null && what === "talk") {
+          // The last completed thread can still read its lost receipt on
+          // reconnect. A successor must never inherit that selection.
+          const thread = await lane.read(auth, { kind: "talk", operation: "talk-head", depth: "summary",
+            session, chat, id: session, generation }, signal, async trusted => {
+            requireEvidence(same(trusted, scope), "stale");
+            return turns.harness.talks?.head?.(trusted, { signal, bytes: limits.boardReadBytes, scan: 1 });
+          });
+          signal.throwIfAborted();
+          requireEvidence(thread && !("unavailable" in thread) && thread.view.session === session
+            && thread.view.chat === undefined && thread.latestRun === run && thread.generation === generation
+            && (head.state === "active" ? thread.view.run === run && thread.stoppable?.run === run
+              && thread.stoppable.generation === generation
+              : head.state === "ended" && thread.view.run === undefined && !thread.stoppable), "forbidden");
+        } else requireEvidence(head.state === "active" || head.state === "parked" && what === "talk", "forbidden");
         return () => {
           const now = source.activation?.(scope);
           return held() && !address.signal.aborted && now?.signal === address.signal && now.lifetime === address.lifetime;

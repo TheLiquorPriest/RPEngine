@@ -9,6 +9,7 @@ import { assistantRetention } from "../retention-creator";
 import { globalConfig } from "../settings";
 import { TALK_ROLE } from "./enrollment";
 import { originalRecovery } from "./recovery";
+import { signedLive } from "./signed-live";
 import type { Admission, AuthorityMount } from "./types";
 
 export function serviceLimits(app: App): AuthorityLimits {
@@ -68,6 +69,6 @@ export function installedAssistant(turns: () => Turns | null, work: AuthorityMou
       return { rev: digest({ actions, roles, predicates }), actions, roles, predicates };
     }
     const policy = { limits: () => limits, registry };
-    return { ...policy, turns: lane, work, ...originalRecovery(app, lookup, policy) };
+    return { ...policy, turns: lane, work, live: signedLive(app, owner, lane, policy.limits), ...originalRecovery(app, lookup, policy) };
   });
 }

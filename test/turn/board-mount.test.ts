@@ -17,7 +17,7 @@ import { handTimers } from "../ui/kept/bed";
 import { openPage, PageElement } from "../ui/kept/dom";
 import { PageFor } from "../../src/ui/frame";
 import { commandWords } from "../../src/ui/board/command-words";
-import { AppContext, type UiApp } from "../../src/ui/app";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
 import { readBoardReader, useReaderBoard } from "../../src/ui/board/reader";
 import { menuOf } from "../../src/ui/board/command-menu";
 import { boardOf } from "../../src/ui/board/model";
@@ -26,9 +26,10 @@ import { isRecord } from "../../src/shared/json";
 import { boardLifecycle } from "../../src/turn/board/active";
 import type { App } from "../../src/app";
 import { takeFolderLock } from "../../src/app/data-folder";
-import { assistantRetention, createRetainedThread } from "../../src/turn/retention-creator";
-import { signedLive } from "../../src/turn/authority/signed-live";
-import type { Turns } from "../../src/turn/lane";
+import { createRetainedThread } from "../../src/turn/retention-creator";
+import { words } from "../../src/ui/board/desktop-words";
+import { hashOf, routeOfHash } from "../../src/ui/web";
+import { LIVE_JOBS } from "../../src/shared/api";
 import { compose } from "../../src/app/compose";
 import { bindAuthority, type Admission, type AuthorityMount, type Original } from "../../src/turn/authority";
 import type { RunObservation } from "../../src/turn/board/observations";
@@ -255,19 +256,21 @@ function pageClient(m: Pick<Mounted, "app" | "token">, credential = m.token.toke
       const [, , , resource, id, field] = url.pathname.split("/");
       const receipt = resource === "live" && id === "receipts";
       const key = receipt ? "op" : resource === "talks" ? "talk" : resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
-      const pattern = url.pathname === paths.reader || url.pathname === paths.jobs ? url.pathname : receipt ? "/api/v1/live/receipts/:op" : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
+      const direct = ["/api/v1/talks", "/api/v1/settings/values", paths.reader, paths.jobs].includes(url.pathname);
+      const pattern = direct ? url.pathname : receipt ? "/api/v1/live/receipts/:op"
+        : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
       if (method !== "GET" && !(method === "POST" && (resource === "runs" && (field === "pause" || field === "resume" || field === "stop")
         || resource === "talks" && field === "messages")))
         throw Error("unexpected write");
       const route = routes.get(pattern)?.get(method)?.route;
       const param = receipt ? field : id;
-      if (!param || !route || "raw" in route || route.access !== "page") throw Error("missing route");
+      if (!param && !direct || !route || "raw" in route || route.access !== "page") throw Error("missing route");
       const body: unknown = raw === undefined ? undefined : JSON.parse(raw);
       if (route.body && bodyProblem(route.body, body)) throw Error("invalid body");
       const parsed = readQuery(route.query ?? {}, url.searchParams, pattern);
       if (!parsed.ok) throw Error(parsed.why);
       try {
-        const result = await route.handle({ auth: account, user: account.user, params: { [key]: decodeURIComponent(param) },
+        const result = await route.handle({ auth: account, user: account.user, params: !direct && param ? { [key]: decodeURIComponent(param) } : {},
           signal: new AbortController().signal, body, query: parsed.value });
         await intercept?.(url, result);
         return { status: 200, text: JSON.stringify(result) };
@@ -2021,22 +2024,17 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
 
     const model = scriptedModel([{ pieces: [{ hold }, { text: "1" }] }, { pieces: [{ hold }, { text: "2" }] }],
       { contextWindow: 128_000, maxTokens: 4000 });
-    let turns: Turns | undefined;
-    const retention = assistantRetention((app, owner) => ({
-      limits: boardLimits, turns: () => turns, live: signedLive(app, owner, () => turns, boardLimits),
-      registry: () => ({ rev: "list", actions: ["post"], roles: [], predicates: [] }),
-      hold: async () => undefined, recover: async () => "unresolved",
+    const live = compose({ ...local, retention: {
       work: current => ({
         authorize: async () => ({ allowed: false, reason: "forbidden" }),
         resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
         checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
         record: (scope, event) => current()!.evidence.publish(scope, event),
       }),
-    }));
-    const live = compose({ ...local, retention,
+    },
       harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
     const app = await bed.open({ areas: live.areas, config });
-    turns = live.turns()!;
+    const turns = live.turns()!;
     const lane = turns.authority!;
     const post = lane.post.bind(lane);
     spyOn(lane, "post").mockImplementation((...args) => {
@@ -2049,53 +2047,45 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
     const { client } = road;
     const signal = new AbortController().signal;
     try {
-      const board = async () => replyOf(await client.call("GET /api/v1/chats/:chat/board", { chat }, { query: {} }));
-      expect(await board()).toMatchObject({ runs: [], gaps: [] });
       const send = async (talk: string, n: number) => {
         await client.call("POST /api/v1/talks/:talk/messages", { talk }, { body: { message }, singleAttempt: true });
         await Promise.race([model.received(n), queued[n - 1].then(() => { throw Error("ended"); })]);
       };
       await send(shared.session, 1);
       await send(alone.session, 2);
-      // A send acknowledges storage. Read the running thread after the
-      // scripted request has actually begun.
-      const separate = async () => (await client.call("GET /api/v1/talks/:talk", { talk: alone.session },
+      // Compare the same peer's head before the press and after recovery.
+      const peer = async () => (await client.call("GET /api/v1/talks/:talk", { talk: shared.session },
         { query: { limit: 1 } })).talk;
-      const other = await separate();
-      if (!other.run) throw Error("missing");
-      const privatePage = replyOf(await client.call("GET /api/v1/runs/:run/board", { run: other.run },
-        { query: { session: alone.session }, signal }));
-      expect(privatePage).toMatchObject({ runs: [{ scope: { session: alone.session }, what: "talk", state: "active",
-        source: "live", agents: [{ definition: "assistant" }] }], choices: [{ kind: "talk" }], gaps: [] });
-      const target = privatePage.runs[0];
-      expect(target.activity?.waiting).toBeUndefined();
-      expect(await readBoardReader(client, { chat: null, target }, signal)).toMatchObject({ access: privatePage.access });
-      await expect(readBoardReader(client, { chat, target: { ...target, scope: { user: OWNER, chat, session: shared.session } } },
-        signal)).rejects.toMatchObject({ status: 503 });
+      const other = await peer();
+      if (!other.run || other.id !== shared.session || other.chat !== chat) throw Error("missing peer");
       expect(await client.call("GET /api/v1/jobs/board", {}, { query: {} })).toMatchObject({ runs: [], gaps: [] });
 
       const dom = openPage();
+      const height = Object.getOwnPropertyDescriptor(globalThis, "innerHeight");
+      Object.defineProperty(globalThis, "innerHeight", { configurable: true, value: dom.window.innerHeight });
       const rect = PageElement.prototype.getBoundingClientRect;
       const root = document.createElement("div");
       document.body.append(root);
       PageElement.prototype.getBoundingClientRect = function () { return { ...rect.call(this), width: 1200 }; };
       const timers = handTimers();
       timers.advance(app.now());
-      const router: UiApp = { timers, client, shell: "web", route: createStore({ page: "live", chat }),
-        go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
-      // Attaching the follow while the initial read is outstanding replaces that first cut.
-      let pages = 0;
+      const route = createStore<Route>({ page: "assistant", chat: null });
+      const router: UiApp = { timers, client, shell: "web", route,
+        go(next) { route.set(routeOfHash(hashOf(next))); }, keptHost() { throw Error(); }, kept() { throw Error(); } };
+      // One authenticated reader and one page on each side of the loss.
+      const initial = Promise.withResolvers<void>();
+      const renewed = Promise.withResolvers<void>();
+      let returning = false;
+      const opened = Promise.withResolvers<void>();
       const visible = Promise.withResolvers<unknown>();
-      const refreshed = Promise.withResolvers<void>();
       const settled = Promise.withResolvers<unknown>();
       const stopped = Promise.withResolvers<unknown>();
       const recovered = Promise.withResolvers<unknown>();
       road.hold(async (url, result) => {
-        if (url.pathname.endsWith("/board")) {
-          if (++pages === 2) visible.resolve(result);
-          if (pages === 3) refreshed.resolve();
-          if (pages === 4) settled.resolve(result);
-        }
+        if (url.pathname === "/api/v1/talks/" + alone.session) opened.resolve();
+        if (url.pathname === paths.reader && url.searchParams.get("session") === alone.session && url.searchParams.get("run") === route.get().at?.[2])
+          (returning ? renewed : initial).resolve();
+        if (url.pathname.endsWith("/board")) (returning ? settled : visible).resolve(result);
         if (url.pathname.endsWith("/stop")) {
           stopped.resolve(result);
           if (isRecord(result) && result.receipt) throw new RouteError(503, "unavailable");
@@ -2109,33 +2099,54 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
       const button = (text: string) => dom.document.querySelectorAll("button").find(b => b.textContent === text);
       try {
         await act(() => render(h(AppContext.Provider, { value: router }, h(PageFor, { route: router.route.get() })), root));
-        const page = await visible.promise;
         await flush();
-        expect(page).toMatchObject({ runs: [{ scope: { session: shared.session }, what: "talk", state: "active",
+        router.go({ page: "assistant", chat: null, at: [alone.session] });
+        await act(() => render(h(AppContext.Provider, { value: router }, h(PageFor, { route: route.get() })), root));
+        await opened.promise;
+        await flush();
+        const link = button(words.live);
+        if (!link) throw Error("missing link");
+        await act(() => link.click());
+        const { at } = router.route.get();
+        expect(router.route.get()).toMatchObject({ page: "live", chat: null });
+        if (!at || at[0] !== "talk" || at[1] !== alone.session || !at[2] || !at[3]) throw Error("missing thread");
+        const talk = { session: alone.session, run: at[2], generation: at[3] };
+        await act(() => render(h(AppContext.Provider, { value: router }, h(PageFor, { route: router.route.get() })), root));
+        const [page] = await Promise.all([visible.promise, initial.promise]);
+        await flush();
+        expect(page).toMatchObject({ runs: [{ scope: { session: alone.session }, run: talk.run, generation: talk.generation, what: "talk", state: "active",
           source: "live", agents: [{ definition: "assistant" }] }], choices: [{ kind: "talk" }], gaps: [] });
-        expect(road.following.size).toBe(1);
+        expect([...road.following.keys()]).toEqual([LIVE_JOBS]);
+        expect(road.calls.filter(u => u.pathname === paths.jobs)).toHaveLength(1);
+        const requests = () => road.calls.filter(u => u.pathname === "/api/v1/runs/" + talk.run + "/board");
+        expect(requests()).toHaveLength(1);
+        await expect(readBoardReader(client, { chat: null, talk: { ...talk, run: other.run } }, signal))
+          .rejects.toMatchObject({ status: 503 });
+        await expect(readBoardReader(client, { chat, target: { run: talk.run, generation: talk.generation,
+          scope: { user: OWNER, chat, session: shared.session } } }, signal)).rejects.toMatchObject({ status: 503 });
         const stop = button(commandWords.stop);
         if (!stop || stop.disabled) throw Error("missing");
         await act(() => stop.click());
-        expect(dom.document.querySelector(".rpe-command-panel")?.textContent).toContain(shared.session);
+        expect(dom.document.querySelector(".rpe-command-panel")?.textContent).toContain(alone.session);
         // Lose the terminal events and reply on this one road. The
         // returning reader can rediscover the result only by receipt.
         road.interrupt(true);
         await act(() => button(commandWords.confirmKey)!.click());
         const result = await stopped.promise;
         await flush();
-        expect(result).toMatchObject({ receipt: { state: "effective", requested: "stopTalk", target: shared.session } });
-        await queued[0];
+        expect(result).toMatchObject({ receipt: { state: "effective", requested: "stopTalk", target: alone.session } });
+        await queued[1];
         expect(hold.isOpen).toBeFalse();
+        returning = true;
         road.interrupt(false);
-        await act(() => road.receive({ type: "reset", chat }));
-        await refreshed.promise;
+        await act(() => client.reconnect());
+        const [terminal] = await Promise.all([settled.promise, renewed.promise]);
         await flush();
         await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
-        expect(road.calls.filter(u => u.pathname.includes("/receipts/"))).toHaveLength(1);
         if (!isRecord(result) || !isRecord(result.receipt) || typeof result.receipt.op !== "string") throw Error("missing");
         expect(await recovered.promise).toMatchObject({ receipt: result.receipt });
-        expect(await settled.promise).toMatchObject({ runs: [], gaps: [] });
+        expect(road.calls.filter(u => u.pathname.includes("/receipts/"))).toHaveLength(1);
+        expect(terminal).toMatchObject({ runs: [{ state: "ended", run: talk.run, generation: talk.generation }], gaps: [] });
         await flush();
         expect(root.textContent).toContain(commandWords.effective);
         expect(road.calls.filter(u => u.pathname.endsWith("/stop"))).toHaveLength(1);
@@ -2144,19 +2155,25 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
         if (original?.variant.kind !== "stopTalk") throw Error("missing");
         const { run, generation, session, rev } = original.variant;
         const { epoch, attempt } = original.control;
-        expect(session).toBe(shared.session);
-        const ended = replyOf(await client.call("GET /api/v1/runs/:run/board", { run },
-          { query: { chat, session, generation }, signal }));
-        expect(ended.runs).toMatchObject([{ state: "ended", run, generation }]);
-        expect(ended.rows.filter(row => row.kind === "run_ended")).toMatchObject([{ lifecycle: { status: "stopped" } }]);
+        expect({ run, generation, session }).toEqual(talk);
+        if (!isRecord(terminal) || !Array.isArray(terminal.rows)) throw Error("missing rows");
+        expect(terminal.rows.filter(row => row.kind === "run_ended")).toMatchObject([{ lifecycle: { status: "stopped" } }]);
         const op = crypto.randomUUID();
         await expect(lane.steering!.choice(call, { kind: "stopTalk", run, session }, op,
-          { run, chat, generation, epoch, attempt, rev, op })).rejects.toThrow("stale");
+          { run, chat: null, generation, epoch, attempt, rev, op })).rejects.toThrow("stale");
         expect(await lane.steering!.original(call, op)).toBeUndefined();
-        expect((await separate()).run).toBe(other.run);
+        expect(button(commandWords.stop)?.disabled ?? true).toBeTrue();
+        expect(requests()).toHaveLength(2);
+        expect(road.calls.filter(u => u.pathname === paths.reader && u.searchParams.get("run") === talk.run
+          && u.searchParams.get("session") === talk.session)).toHaveLength(2);
+        expect((await peer()).run).toBe(other.run);
+        await act(() => button(commandWords.back)!.click());
+        expect(router.route.get()).toEqual({ page: "assistant", chat: null, at: [alone.session] });
       } finally {
         await act(() => render(null, root));
         PageElement.prototype.getBoundingClientRect = rect;
+        if (height) Object.defineProperty(globalThis, "innerHeight", height);
+        else Reflect.deleteProperty(globalThis, "innerHeight");
         dom.close();
       }
       expect(road.following.size).toBe(0);
@@ -2170,7 +2187,7 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
       expect(activation?.signal.aborted).toBeTrue();
       await closing;
       expect(hold.isOpen).toBeFalse();
-    } finally { road.client.close(); }
+    } finally { road.client.close(); await app.close(); }
   } finally {
     hold.open();
     await Promise.allSettled(queued);
