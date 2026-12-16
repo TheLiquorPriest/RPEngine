@@ -41,6 +41,7 @@ export interface PaneHold {
   actor: string;
   // Digest of the exact independently authorized request, not the supplied locator.
   requestDigest: string;
+  admitted?: { artifact: Ref; parts: Ref[]; acl: string; lock: Ref };
   work?: WorkRef;
   role?: string;
   window?: { id: string; name: string; revision: string; membership: string; access: string; detail?: Ref };
@@ -66,6 +67,7 @@ export interface PaneHold {
 
 export interface PaneBinding {
   limits: { boardReadRows: number; boardReadBytes: number };
+  locate?(auth: CallAuth, chat: string, signal: AbortSignal): { location: PaneLocation; name: string } | undefined;
   // Use the original page credential and the bounded indexes, including
   // explicit chatless space, historical path and an exact cut for details.
   hold(auth: CallAuth, request: PaneRequest, signal: AbortSignal): Promise<PaneHold | undefined>;

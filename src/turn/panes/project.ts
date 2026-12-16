@@ -16,6 +16,9 @@ export function revision(ctx: Context, r: ArtifactRevision, id?: string): PaneRe
   requireEvidence(same(r.scope, ctx.scope.path) && r.space === space && r.branch === ctx.scope.path.branch
     && (id === undefined || r.artifact === id) && [r.artifact, r.rev, r.contentDigest, r.aclRev].every(nonblank), "stale");
   const { artifact, rev, parent, author, at, aclRev, contentDigest, state } = r;
+  const cut = ctx.hold.admitted;
+  if (cut) requireEvidence(same(cut.artifact, { space, kind: "artifact", id: artifact, rev, digest: contentDigest })
+    && same(cut.parts, r.parts) && cut.acl === aclRev, "stale");
   const origin = r.origin;
   return {
     artifact, rev, parent, author, at, aclRev, contentDigest, state, definition: reference(r.definition, space),
@@ -28,6 +31,7 @@ export function attestation(ctx: Context, a: Attestation, expected: Ref): PaneAt
   const space = ctx.scope.path.space;
   requireEvidence(same(a.scope, ctx.scope.path) && same(a.artifact, expected)
     && a.ref.id === expected.id && a.ref.kind === "attestation" && a.ref.digest === a.digest, "stale");
+  if (ctx.hold.admitted) requireEvidence(same(ctx.hold.admitted.lock, a.ref), "stale");
   return { ref: reference(a.ref, space), artifact: reference(a.artifact, space), definition: reference(a.definition, space),
     kind: a.kind, at: a.at, by: a.by, role: a.role };
 }

@@ -6,6 +6,7 @@ import type { AuthorityLease, Clock, ContractFacet, ContractFences, ContractGran
 import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same, sources } from "../evidence/scope";
+import { reads, rememberLock } from "../panes/selection";
 import { artifactCall, checkedCut } from "./lead-outline";
 import { automatic } from "./lead-release";
 import type { Operation } from "./operation";
@@ -193,6 +194,24 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     const op = local.getStore();
     const a = op?.facts;
     const access = a?.leadAccess;
+    const pane = !access && op && reads.get(op.held);
+    if (op && a && pane) {
+      if (!op.current() || lease && !lease.current()) return;
+      const { scope, store, root, actor, origin, basis, use, limits, checkpoint } = a;
+      const snapshot = { scope, store, root, actor, origin, basis, use, limits, checkpoint, entries: [pane.entry] };
+      const matches = () => local.getStore() === op && op.open && reads.get(op.held) === pane
+        && Bun.deepEquals(installed, registration, true) && Bun.deepEquals(installed, issuer.registration(), true);
+      const valid = () => matches() && op.current();
+      const grant: ContractGrant = {
+        ...structuredClone(snapshot), current: valid, writable: () => false, permits: () => false,
+        visible: ref => valid() && op.held.visible(app.db, scope, actor, ref),
+        field: (target, row) => valid() && pane.field(target, row),
+      };
+      const issued = { ...grant, ...snapshot };
+      const intact = () => matches() && Bun.deepEquals(grant, issued, true);
+      grants.set(grant, { op, intact });
+      return { grant, matches, intact };
+    }
     if (!op || !a || !access || !(lease === undefined ? op.current() : op.currentWith(lease))) return;
     const { scope, store, root, actor, agent, run, origin, basis, use, limits, checkpoint } = a;
     const { draft, make } = access;
@@ -325,6 +344,12 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
       const observed = observe();
       const grant = observed?.grant;
       const access = parent?.facts.leadAccess;
+      if (!access && parent && reads.has(parent.held)) {
+        requireEvidence(peer && observed && grant && observed.intact() && same(use, grant.use), "forbidden");
+        const value = await run();
+        requireEvidence(observed.intact() && grant.current(), "stale");
+        return value;
+      }
       // observe() just checked this parent. Compare the grant and live
       // registration here, then re-enter the parent with each child read.
       requireEvidence(parent && access && peer && observed && grant && parent.open && observed.matches()
@@ -356,6 +381,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
         requireEvidence(child.current(), "stale");
         if (outline && edit) {
           outline.committed(edit, answer);
+          if (edit.action === "lock") rememberLock(outline, answer);
           const selected = parent.leadBinding;
           requireEvidence(selected && outline.revision, "stale");
           selected.release = undefined;

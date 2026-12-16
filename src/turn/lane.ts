@@ -393,6 +393,7 @@ export interface TurnsOptions {
 export interface Turns {
   playOwner?: import("./authority").InstalledPlay;
   authority?: LaneAuthority;
+  panes?: import("./panes/binding").PaneBinding;
   talkRead?: TalkReadBinding;
   lane: TurnLane;
   store: Store;
@@ -1805,5 +1806,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
   };
   built = { playOwner: options.authority?.leadIssuer?.play, authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built.panes = authority?.panes(built);
   return built;
 }

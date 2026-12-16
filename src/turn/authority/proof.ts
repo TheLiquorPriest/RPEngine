@@ -3,6 +3,7 @@
 import type { AuthorityLimits, Ref, TrustedRunScope, WorkRef } from "rp-harness/contract";
 import { checksFor, nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same, sources } from "../evidence/scope";
+import type { Read } from "../panes/selection";
 import type { Admission, Lookup } from "./types";
 
 const bounds: (keyof AuthorityLimits)[] = ["rows", "bytes", "scan", "preview", "chunk", "nodes", "depth",
@@ -96,7 +97,7 @@ function assignment(a: Admission, lookup: Lookup) {
       locator.generationTask === undefined && locator.conversation === undefined), "forbidden");
 }
 
-export function validate(a: Admission, locator: Lookup) {
+export function validate(a: Admission, locator: Lookup, read?: Read) {
   const { scope, actor, agent, use, basis, limits, catalog, producer, registry } = a;
   const origin = a.assignment?.original ?? a.origin;
   const { path, user, principal, generation } = scope;
@@ -119,6 +120,16 @@ export function validate(a: Admission, locator: Lookup) {
       && scope.chat === undefined && valid(c) && c.chat === undefined && c.user === user && c.principal === principal
       && c.generation === generation && c.session === catalog.root && catalog.root !== a.root && nonblank(catalog.store)
       && catalog.store !== a.store && !same(c.grant, scope.grant), "forbidden");
+  }
+  if (read) {
+    requireEvidence(locator.kind === "page" && !locator.op && same(locator.target, read.target) && same(a, read.facts)
+      && scope.chat && scope.turn && actor === a.recipient && !producer && !agent && !a.run && !a.live && !catalog
+      && !a.binding && !a.leadAccess && !a.enrollment && "root" in origin && origin.root.kind === "page"
+      && (use.kind === "detail" && use.target.kind === "window-call" && (use.field === "head" || use.field === "page")
+        || use.kind === "evidence" && use.action === "range" && use.target.kind === "window-part"
+        || use.kind === "artifact" && !use.target.part && use.target.kind === "artifact-call"
+          && ["list", "history", "read", "definitionAt", "attestations"].includes(use.action)), "forbidden");
+    return;
   }
   if (locator.kind === "history") {
     requireEvidence(scope.session === locator.session && a.root === scope.session && !scope.turn && path.attempt

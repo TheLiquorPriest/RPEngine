@@ -10,6 +10,7 @@
 //   7b. `402: Insufficient Balance` credit error during `@clerk` owed stretch handled passively with `owed_failed` notice and zero `@author` failure-notice wake ping-pong.
 // Every name is invented.
 
+import type { PaneAttestations, PaneRange, PaneRevisions, PaneSelection, PaneWindowPage } from "../../src/shared/panes";
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -109,13 +110,13 @@ function sceneSteps(): Answer[] {
       for (const ref of refs) expect(Object.keys(ref).sort()).toEqual(["digest", "id", "kind", "rev", "space"]);
       return call("workflow", { name: "scene", phase: "plan" }, "choice");
     },
-    () => call("tool_search", { words: "contract_check artifact_create artifact_lock artifact_bind" }, "search"),
-    () => call("tool_use", { name: "contract_check", args: { mode: "resolve", name: "scene" } }, "resolve"),
+    () => ({ pieces: [
+      { call: "tool_search", args: { words: "contract_check artifact_create artifact_lock artifact_bind" }, id: "search" },
+      { call: "tool_use", args: { name: "contract_check", args: { mode: "resolve", name: "scene" } }, id: "resolve" },
+      { call: "tool_use", args: { name: "contract_check", args: { mode: "bindings", limit: 1 } }, id: "bindings" },
+    ] }),
     req => {
       resolved = result(req, "resolve");
-      return call("tool_use", { name: "contract_check", args: { mode: "bindings", limit: 1 } }, "bindings");
-    },
-    req => {
       const book = result(req, "bindings");
       expect(book.items[0]).toMatchObject({ state: "pending", workflow: resolved.workflow, use: { id: "anchor" } });
       pending = book.bindingRev;
@@ -264,6 +265,8 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "scene", "
   const impact = `${evidence}/${release.id}/impact?rev=${release.rev}`;
   expect((await b.page("GET", impact.replace(CHAT, "other"))).status).toBe(404);
   expect((await b.page("GET", impact.replace(release.rev, saved.rev))).status).toBe(404);
+  const panes = "/api/v1/chats/" + CHAT + "/windows";
+  const original = scene && await b.page<PaneSelection>("GET", panes);
   await b.restart();
   expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
   expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
@@ -301,6 +304,50 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "scene", "
     expect(row.basis.scope.turn).toBe(scope.turn);
     expect(row.audience).toHaveLength(eligible ? 2 : 1);
     expect(JSON.stringify(preview.body)).not.toContain(bytes);
+  }
+  if (scene) {
+    const root = panes;
+    const selected = await b.page<PaneSelection>("GET", root);
+    expect(selected.status).toBe(200);
+    expect(selected).toEqual(original);
+    const { name, revision, location } = selected.body;
+    expect(location).toMatchObject({ chat: CHAT, turn: turn.id, session: scope.session });
+    const window = root + "/" + encodeURIComponent(name);
+    const query = new URLSearchParams({ ...location });
+    const artifacts = "/api/v1/artifacts";
+    const heads = await b.page<PaneRevisions>("GET", artifacts + "?" + query);
+    expect(heads.status).toBe(200);
+    expect(heads.body.items).toHaveLength(1);
+    const row = heads.body.items[0]!;
+    expect(row.artifact).toBe(name);
+    expect(row.parts.map(p => p.part)).toEqual(["end", "b01", "b02"]);
+    expect(row).not.toHaveProperty("basis");
+    const artifact = artifacts + "/" + encodeURIComponent(row.artifact);
+    const version = artifact + "/revisions/" + encodeURIComponent(row.rev);
+    const history = await b.page<PaneRevisions>("GET", artifact + "/history?" + query);
+    expect(history.body.items).toEqual([row]);
+    const lock = await b.page<PaneAttestations>("GET", version + "/attestations?" + query + "&digest=" + row.contentDigest);
+    expect(lock.body.items[0]).toMatchObject({ kind: "lock", artifact: { rev: row.rev, digest: row.contentDigest } });
+    const part = await b.page<PaneRange>("GET", version + "?" + query + "&part=b01&from=0&to=2048");
+    expect(part.status).toBe(200);
+    expect(JSON.parse(part.body.text!)).toMatchObject({ purpose: "A", carries: "B" });
+    query.delete("chat");
+    const cut = window + "?" + query + "&revision=" + revision;
+    const parts = await b.page<PaneWindowPage>("GET", cut + "&section=parts");
+    expect(parts.status).toBe(200);
+    const beat = parts.body.items.find(item => item.section === "parts" && item.name === "b01");
+    if (beat?.section !== "parts") throw Error("b01");
+    expect(beat.detail).toEqual(row.parts[1]!);
+    const field = window + "/range?" + query + "&revision=" + revision + "&" + new URLSearchParams({ id: beat.detail.id, kind: beat.detail.kind, rev: beat.detail.rev, digest: beat.detail.digest, part: beat.name }) + "&from=0&to=2048";
+    expect((await b.page<PaneRange>("GET", field)).body.text).toBe(part.body.text);
+    const locks = await b.page<PaneWindowPage>("GET", cut + "&section=locks");
+    expect(locks.body.items[0]).toMatchObject({ section: "locks", at: lock.body.items[0]!.at });
+    expect((await b.page("GET", field.replace(beat.detail.digest, "other"))).status).toBe(404);
+    expect((await b.page("GET", field.replace(location.epoch, "other"))).status).toBe(404);
+    expect((await b.page("GET", root.replace(CHAT, "other"))).status).toBe(404);
+    expect((await b.page("GET", cut.replace(revision, "other") + "&section=parts")).status).toBe(404);
+    expect((await b.page("POST", "/api/v1/signin/end", {})).status).toBe(204);
+    expect((await b.page("GET", field)).status).not.toBe(200);
   }
   if (!replacement && !scene) {
     // Holding it later cannot add an audience to an earlier assignment.

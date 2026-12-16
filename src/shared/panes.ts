@@ -44,6 +44,11 @@ export interface PaneWindow extends Position {
   revision: string;
   life: "turn" | "scene" | "chat";
 }
+export interface PaneSelection {
+  location: PaneLocation;
+  name: string;
+  revision: string;
+}
 export type PaneWindowRow =
   | { section: "members"; who: string; as: "owner" | "reader" | "writer" }
   | { section: "parts"; name: string; order: number; version: number; detail: Ref }

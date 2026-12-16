@@ -3,7 +3,7 @@
 import type { TrustedChatScope, TrustedRunScope, WindowRow } from "rp-harness/contract";
 import { route, RouteError, shape } from "../app";
 import { isRecord } from "../shared/json";
-import type { PaneWindow, PaneWindowPage, PaneWindowRow } from "../shared/panes";
+import type { PaneSelection, PaneWindow, PaneWindowPage, PaneWindowRow } from "../shared/panes";
 import { nonblank } from "./evidence/journal";
 import { digest, requireEvidence, same } from "./evidence/scope";
 import { bound, type Context, get, id, location, opt, page, pane, range, rangeReply, reference, span, unavailable } from "./panes/access";
@@ -47,6 +47,19 @@ function row(ctx: Context, w: string, section: WindowRow["section"], item: Windo
 
 export function windowRoutes(ports: Pick<PanePorts, "windows" | "evidence">, binding?: PaneBinding) {
   const path = "/api/v1/chats/:chat/windows/:window";
+  async function readHead(ctx: Context, name: string): Promise<PaneWindow> {
+    const { scope, bytes, rows: scan, signal } = ctx;
+    inChat(scope);
+    const w = windowAt(ctx, name);
+    const target = { space: scope.path.space, kind: "window-call", id: name, rev: scope.generation,
+      digest: digest(["head", name, { bytes, scan }]) };
+    const result = await bound(ctx, { kind: "detail", field: "head", target }, () =>
+      ports.windows.head?.(scope, name, { bytes, scan, signal }) ?? unavailable());
+    if ("unavailable" in result) unavailable(result.unavailable);
+    requireEvidence(result.name === name && result.revision === w.revision && result.generation === scope.generation
+      && same(result.scope, scope.path), "stale");
+    return { scope: scope.path, generation: result.generation, name, life: result.life, revision: result.revision };
+  }
   return [
     route({
       ...get, path, does: "Read the head or one section at an exact window revision.",
@@ -54,27 +67,15 @@ export function windowRoutes(ports: Pick<PanePorts, "windows" | "evidence">, bin
       handle(call) {
         const { chat, window: name } = call.params;
         const { revision, section, cursor } = call.query;
-        if (!section && !revision && !cursor) return pane(binding, call, { ...call.query, chat }, { action: "window-head", name }, async ctx => {
-          const { scope, bytes, rows: scan, signal } = ctx;
-          inChat(scope);
-          const w = windowAt(ctx, name);
-          const target = { space: scope.path.space, kind: "window-head", id: w.id, rev: w.revision,
-            digest: digest(["window-head", w.id, w.revision, null, null]) };
-          const result = await bound(ctx, { kind: "summary", target }, () =>
-            ports.windows.head?.(scope, name, { bytes, scan, signal }) ?? unavailable());
-          if ("unavailable" in result) unavailable(result.unavailable);
-          requireEvidence(result.name === name && result.revision === w.revision && result.generation === scope.generation
-            && same(result.scope, scope.path), "stale");
-          return { scope: scope.path, generation: result.generation, name, life: result.life, revision: result.revision };
-        });
+        if (!section && !revision && !cursor) return pane(binding, call, { ...call.query, chat }, { action: "window-head", name }, ctx => readHead(ctx, name));
         if (!section || !revision) throw new RouteError(400, "invalid");
         return pane(binding, call, { ...call.query, chat }, { action: "window-page", name, revision, section, cursor }, async ctx => {
           const { scope, bytes, rows: scan, signal } = ctx;
           inChat(scope);
           const w = windowAt(ctx, name, revision);
-          const target = { space: scope.path.space, kind: "window-page", id: w.id, rev: revision,
-            digest: digest(["window-page", w.id, revision, null, section]) };
-          const result = await bound(ctx, { kind: "summary", target }, () =>
+          const target = { space: scope.path.space, kind: "window-call", id: name, rev: scope.generation,
+            digest: digest(["page", name, revision, section, { bytes, scan, limit: scan, at: revision }]) };
+          const result = await bound(ctx, { kind: "detail", field: "page", target }, () =>
             ports.windows.page?.(scope, name, revision, section, { bytes, scan, limit: scan, at: revision, cursor, signal }) ?? unavailable());
           requireEvidence(result.name === name && result.revision === revision && result.asOf === revision, "stale");
           return { ...page(ctx, result, item => row(ctx, w.id, section, item), cursor), name, revision, life: result.life };
@@ -94,10 +95,26 @@ export function windowRoutes(ports: Pick<PanePorts, "windows" | "evidence">, bin
           inChat(scope);
           const w = windowAt(ctx, name, revision);
           requireEvidence(w.id === id && same(w.detail, detail) && (kind === "window-part" ? nonblank(part) : !part), "forbidden");
-          const target = { space, kind: "window-range", id, rev, digest: digest(["window-range", id, rev, "text", detail]) };
-          const result = await bound(ctx, { kind: "detail", target, field: "text" }, () =>
+          const result = await bound(ctx, { kind: "evidence", target: detail, action: "range" }, () =>
             ports.evidence?.range(scope, detail, "text", { from, to, cursor, bytes, scan, signal }) ?? unavailable());
           return range(ctx, result, rev, "text", call.query);
+        });
+      },
+    }),
+    route({
+      ...get, path: "/api/v1/chats/:chat/windows", does: "Read the head or one section at an exact window revision.",
+      reply: shape.carried<PaneSelection>("PaneSelection", "../panes", "The current visible window revision.", "a window head",
+        (v): v is PaneSelection => isRecord(v) && isRecord(v.location) && nonblank(v.name) && nonblank(v.revision)),
+      async handle(call) {
+        const { chat } = call.params;
+        let selected;
+        try { selected = binding?.locate?.(call.auth, chat, call.signal); }
+        catch { call.signal.throwIfAborted(); unavailable("forbidden"); }
+        if (!selected || selected.location.chat !== chat) unavailable("forbidden");
+        const { name, location } = selected;
+        return pane(binding, call, location, { action: "window-head", name }, async ctx => {
+          const { revision } = await readHead(ctx, name);
+          return { location, name, revision };
         });
       },
     }),

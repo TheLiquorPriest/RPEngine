@@ -63,8 +63,10 @@ function use(action: Action, args: unknown[], part?: string): AuthorityUse {
 }
 
 function summary(kind: "window-head" | "window-page", section: string | null): AuthorityUse {
-  return { kind: "summary", target: { space, kind, id: detail.id, rev: window.revision,
-    digest: digest([kind, detail.id, window.revision, null, section]) } };
+  const field = kind === "window-head" ? "head" : "page";
+  const args = section ? [window.revision, section, { ...q, at: window.revision }] : [{ scan: q.scan, bytes: q.bytes }];
+  return { kind: "detail", field, target: { space, kind: "window-call", id: name, rev: generation,
+    digest: digest([field, name, ...args]) } };
 }
 
 function mount(allowed: AuthorityUse, pinned: TrustedRunScope = scope) {
@@ -153,8 +155,7 @@ test("window head, filtered cut and immutable Unicode detail require independent
   expect(await callPage(m.head, { user, params, query: cut })).toMatchObject({ next: "resume", items: [{ detail }] });
   await expect(callPage(m.head, { user, params, query: { ...cut, cursor: "resume" } })).rejects.toMatchObject({ status: 409 });
   await expect(callPage(m.head, { user, params, query: { ...cut, revision: "prior" } })).rejects.toMatchObject({ status: 409 });
-  const target = { space, kind: "window-range", id: detail.id, rev, digest: digest(["window-range", detail.id, rev, "text", detail]) };
-  m.state.allowed = { kind: "detail", target, field: "text" };
+  m.state.allowed = { kind: "evidence", target: detail, action: "range" };
   const span = { ...query, ...detail, revision: window.revision, from: 0, to: 4 };
   expect(await callPage(m.range, { user, params, query: span })).toMatchObject({ text: "🌊", next: 2, cursor: "more" });
   await expect(callPage(m.range, { user, params, query: { ...span, digest: "other" } })).rejects.toMatchObject({ status: 404 });
