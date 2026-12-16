@@ -10,7 +10,14 @@ import { retentionIssuer, type RetentionOwner } from "./retention-issuer";
 export type RetentionAuthority = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close">;
 export type RetentionControl = Pick<Awaited<ReturnType<typeof mountRetention>>, "refresh" | "provenance">;
 type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2]) => void;
-export type RetentionConnect = (app: App, signal: AbortSignal) => Promise<{
+// Only the account adapter sees the saved sign-in. A successful check
+// covers initial empty ownership, never a thread, operation or receipt.
+export type CheckInstallation = () => Promise<{ current(): boolean; unchanged(): Promise<boolean> }>;
+export type Installation = {
+  check: CheckInstallation;
+  chat(id: string, signal: AbortSignal): Promise<{ current(): boolean; place(): Promise<void> }>;
+};
+export type RetentionConnect = (app: App, signal: AbortSignal, installation?: Installation) => Promise<{
   owner: RetentionOwner;
   authority: RetentionAuthority;
   record?: ReceiptHook;

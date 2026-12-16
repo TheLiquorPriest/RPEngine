@@ -35,6 +35,7 @@ export interface RetentionOwner {
   readonly durable?: DurablePort;
   /** Only the held physical writer can attest a new file before publication. */
   issuingWriter?(): string | undefined;
+  placeChat?(chat: string, place: () => Promise<void>): Promise<void>;
   // Original birth and signed inventory under the currently held writer.
   continuity?(writer: string, store: string): string | undefined;
   current(): { scope: HostUserScope; revision: string; stores: number } | undefined;
