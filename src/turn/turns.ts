@@ -1338,6 +1338,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         const kept = typed !== undefined && typed.found !== "none";
         const depthAsked = asking.findLast((r) => r.kind === "depth");
         const workflowAsked = depthAsked === undefined ? null : (depthAsked.asked as ComposerAsk).choice;
+        if (workflowAsked !== null) firstLead?.workflow(workflowAsked);
         if (this.#d.starts !== undefined && (leadKind.standing || !leadKind.wholeFile)) {
           const carried = await this.#carriedForFirstStanding(scope, settings.lead);
           this.#d.starts.set(user, begun.id, this.#buildStartSnapshot({
