@@ -170,7 +170,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
     const now = owner.current();
     if (now && now.scope.user === auth.owner && now.scope.user === config.lumiverse.user &&
         now.revision.trim() && Number.isSafeInteger(now.stores) && now.stores >= 0 &&
-        (!account || same(now.scope, account))) {
+        (!account || Bun.deepEquals(now.scope, account, true))) {
       account ??= structuredClone(now.scope);
       return now;
     }
@@ -244,7 +244,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
         check();
         const currentWriter = () => {
           const now = proof.writer.current();
-          if (now && Object.hasOwn(now, "chat") && same(first, now)) return now;
+          if (now && Object.hasOwn(now, "chat") && Bun.deepEquals(first, now, true)) return now;
           lost = true;
         };
         requireEvidence(currentWriter(), "unresolved");

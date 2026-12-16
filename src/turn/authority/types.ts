@@ -258,6 +258,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // the writer. A recovery hold can attest only the original journal identity.
 export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
   current(db: Database, placing?: string, witness?: ReadWitness): Admission | undefined;
+  leadRefs?(db: Database, scope: TrustedScope, recipient: string, selection: Admission["beats"]): readonly Ref[] | undefined;
   head?(): LiveObservation | undefined;
   destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;

@@ -94,7 +94,14 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
   const key = Buffer.from(secret, "hex");
   const sign: Sign = value => createHmac("sha256", key).update(encode(value)).digest("hex");
   const generation = existing?.generation ?? randomUUID();
-  const scope = principal(user, generation, sign);
+  const scope = Object.freeze(principal(user, generation, sign));
+  Object.freeze(scope.grant);
+  // The account and generation are fixed for this creator. Pin only the
+  // expected signature, never the result of observing the live owner.
+  function inventorySeal(stamp: string, stores: number) {
+    return { stamp, stores, seal: sign(["inventory", scope, stamp, stores]) };
+  }
+  let expected = existing && inventorySeal(existing.stamp, existing.stores);
   let closed = false;
   const close = async () => { closed = true; observation?.close(); key.fill(0); };
   const valid = (observing = false) => !closed && live(observing) &&
@@ -103,8 +110,9 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     if (!valid(true)) { void close(); return; }
     const row = read.get(user);
     if (row && row.generation === generation && Number.isSafeInteger(row.stores) && row.stores >= 0 &&
-      row.seal === sign(["inventory", scope, row.stamp, row.stores])) {
-      return { scope: structuredClone(scope), stamp: row.stamp, stores: row.stores };
+      row.seal === (expected && row.stamp === expected.stamp && row.stores === expected.stores
+        ? expected.seal : inventorySeal(row.stamp, row.stores).seal)) {
+      return { scope, stamp: row.stamp, stores: row.stores };
     }
     void close();
   }
@@ -129,6 +137,19 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     "SELECT " + fields + " AND store=?").get(user, bytes, store));
   const catalog = (chat: string | null) => verify(db.query<StoreRow, [string, number, string]>(
     "SELECT " + fields + " AND catalog=?").get(user, bytes, digest(chat)));
+  // A catalog's exact signed body pins every birth field. The physical
+  // observer checks the file and live account on the same stack.
+  function signedRoot(birth: Birth) {
+    const { store, device, inode, created } = birth;
+    const path = fileOf(app, birth);
+    const body = encode(birth);
+    const seal = sign(["birth", scope, body]);
+    const catalog = digest(birth.chat);
+    const root = db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=? AND device=? AND inode=?
+      AND body=? AND seal=?`);
+    return (time: bigint) => !!current() && String(time) === created && fileOf(app, birth) === path
+      && !!root.get(user, store, catalog, device, inode, body, seal);
+  }
   function enrolled(file: FileEnrollment["file"]): FileEnrollment | undefined {
     if (!current()) return;
     const item = verify(db.query<StoreRow, [string, number, string, string]>(
@@ -137,6 +158,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     const { session, store, attempt, placement, members } = item;
     return { scope: structuredClone(scope), chat: item.chat ?? undefined, file, session, store,
       attempt, placement, members, earlier: false, history: [],
+      root: item.catalog && item.first ? signedRoot(item) : undefined,
       origin: item.catalog ? { kind: "catalog" } : reservedSeat(app, scope, sign, item, session) ?? { kind: "talk", opened: item.opened! },
       async aliases(after, size, budget, stop) {
         const items = [];
@@ -194,14 +216,15 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
       }
     }
     const revision = randomUUID(), stores = (at?.stores ?? 0) + added.length;
+    expected = inventorySeal(revision, stores);
     db.run(`INSERT INTO retention_owner VALUES(?,?,?,?,?) ON CONFLICT(user) DO UPDATE SET
       stamp=excluded.stamp,stores=excluded.stores,seal=excluded.seal`,
-      [user, generation, revision, stores, sign(["inventory", scope, revision, stores])]);
+      [user, generation, revision, stores, expected.seal]);
     requireEvidence(current(), "unavailable");
   }
   const initial = existing ? current() : undefined;
   requireEvidence(!existing || initial, "forbidden");
-  return { initial, current, enrolled, catalog, publish, sign, scope, byStore, close, valid };
+  return { initial, current, enrolled, catalog, publish, sign, scope, byStore, close, valid, signedRoot };
 }
 
 // Owner-only placement on the original lane before listening. This lane
@@ -456,21 +479,15 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
             const { user, generation } = source.scope;
             const birth = source.byStore(store);
             requireEvidence(birth?.catalog && birth.chat === chat && !reservedSeat(app, source.scope, source.sign, birth, session), "stale");
-            const body = encode(birth);
-            const seal = source.sign(["birth", source.scope, body]);
             const signed = source.sign(["alias", source.scope, store, session, opened]);
-            const catalog = digest(chat);
             const member = app.db.query(`SELECT 1 FROM retention_alias WHERE user=?1 AND store=?2 AND session=?3 AND opened=?4 AND seal=?5
               AND EXISTS(SELECT 1 FROM talk WHERE user=?1 AND id=?3 AND chat=?6 AND opened=?4)
               AND NOT EXISTS(SELECT 1 FROM session WHERE user=?1 AND id=?3)
               AND EXISTS(SELECT 1 FROM evidence_retention WHERE user=?1 AND destination=?2 AND origin=?6 AND kind='session' AND item=?3)
               AND EXISTS(SELECT 1 FROM evidence_peer WHERE user=?1 AND store=?2 AND generation=?7)`);
-            const root = app.db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=? AND device=? AND inode=?
-              AND body=? AND seal=?`);
             return {
               member: () => !!member.get(user, store, session, opened, signed, chat, generation),
-              root: (created: bigint) => String(created) === birth.created &&
-                !!root.get(user, store, catalog, birth.device, birth.inode, body, seal),
+              root: source.signedRoot(birth),
             };
           },
           continuity(store) {

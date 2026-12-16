@@ -192,12 +192,13 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
   function original(scope: Scope) {
     const run = owner.turns()?.runs.running(scope.user, scope.turn);
     const job = run && active.get(run);
-    if (job && !job.closed && Bun.deepEquals(job.approval.scope, scope, true)) return structuredClone(job.entered?.facts.producer);
+    const producer = job?.entered?.facts.producer;
+    if (producer && job && !job.closed && Bun.deepEquals(job.approval.scope, scope, true)) return { ...producer };
   }
 
   function authorized(s: Scope, offer?: { run: string; inputDigest: string }) {
     if (app.builds.barred || app.builds.stopping.aborted) return;
-    const value = owner.current(app.db, structuredClone(s), offer);
+    const value = owner.current(app.db, { ...s }, offer);
     if (sign && !app.builds.barred && !app.builds.stopping.aborted && value && !value.signal.aborted && value.approval.policy.registration === rights
       && s.user === app.auth.owner && value.auth.user === s.user && authenticated(app, value.auth)
       && Bun.deepEquals(s, value.approval.scope, true) && Bun.deepEquals(registration, owner.registration(), true)) return value;
@@ -416,8 +417,9 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
       };
       // Evidence authorizes the complete synchronous walk before looking up
       // individual refs. This inventory is local to that one held assignment.
-      const readable = (db: Database) => db === app.db && open && !stop.aborted && !job.closed
-        && !job.run.stop.signal.aborted && !app.builds.barred && !app.builds.stopping.aborted && approved();
+      const active = (db: Database) => db === app.db && open && !stop.aborted && !job.closed
+        && !job.run.stop.signal.aborted && !app.builds.barred && !app.builds.stopping.aborted;
+      const readable = (db: Database) => active(db) && approved();
       const inventory = [scope.grant, declared.ref, ...sources, ...a.enrollment?.record.proofs ?? []];
       const known = (r: Ref) => inventory.some(item => Bun.deepEquals(item, r, true))
         || !!unit?.approval.release && Bun.deepEquals(unit.approval.release.part, r, true)
@@ -426,6 +428,23 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           && r.rev === head && !r.part;
       return {
         current: db => live(db) ? a : undefined,
+        // The pending reader and the entered actor have separate inventories.
+        // Finish this walk's authorization after the writer and parent checks.
+        // Never promote a requested ref into the issuer's inventory.
+        leadRefs(db, s, recipient, selection) {
+          if (!sources.length || !decision) return;
+          requireEvidence(readable(db) && active(db) && recipient === a.recipient && Bun.deepEquals(s, scope, true), "forbidden");
+          const refs = inventory.map(ref => ({ ...ref }));
+          if (!a.leadAccess) return refs;
+          const { command, unit: issued } = decision.proposal;
+          if (command.expected && known(command.expected)) refs.push({ ...command.expected });
+          const beats = issued.beats;
+          if (selection && beats && Bun.deepEquals(selection, beats, true) && Bun.deepEquals(outline?.content, beats, true)) {
+            refs.push({ ...beats.chosen.artifact }, ...beats.revision.parts.map(ref => ({ ...ref })));
+            if (beats.window) refs.push({ ...beats.window.head });
+          }
+          return refs;
+        },
         visible: (db, s, recipient, r) => readable(db) && Bun.deepEquals(s, scope, true) && recipient === a.recipient && known(r),
         external: (db, r) => readable(db) && known(r) ? "current" : "unknown",
         destination: (db, intent) => live(db) && unit && same(intent, unit.request.intent) ? unit.approval.release?.part : undefined,

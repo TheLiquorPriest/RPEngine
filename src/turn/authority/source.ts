@@ -79,6 +79,7 @@ function command(scope: TrustedRunScope, { target, control, variant }: Original)
 function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buffer, owner: string, turnHold?: TurnHold): AuthoritySource {
   const sign = (value: unknown) => createHmac("sha256", key).update(encode(value)).digest("hex");
   const cursorKey = Buffer.from(sign("cursor"), "hex");
+  let sourceClosed = false;
   const tasks = input.installTasks?.(input, cursorKey, (auth, scope, store, signal) => {
     const { user, chat, session } = scope;
     if (!chat || user !== owner || !authenticated(app, auth)) return;
@@ -113,7 +114,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
 
   function inventory(user: string) {
     requireEvidence(user === owner && user === app.config.lumiverse.user, "forbidden");
-    const view = structuredClone(input.inventory(user));
+    // The installed reader already returns a fresh scope and grant.
+    const view = turnHold ? input.inventory(user) : structuredClone(input.inventory(user));
     const { scope } = view;
     requireEvidence(scope.host === "rpe" && scope.user === user && nonblank(scope.generation)
       && nonblank(scope.principal) && [scope.grant.space, scope.grant.id, scope.grant.rev,
@@ -132,14 +134,21 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       && nonblank(writer.writer) && writer.generation === inventory(owner.user).scope.generation) return writer;
   }
 
-  function resolve(owner: SeatOwner, turn?: string, writer = address(owner), account = inventory(owner.user).scope): Catalog {
+  function location(owner: SeatOwner) {
+    const { user, chat } = owner;
+    const row = chat === undefined ? undefined : store.user(user).chat(chat);
+    const placed = chat === undefined ? undefined : placement.get(user, chat);
+    requireEvidence(chat === undefined || row && row.deleted === null && placed, "forbidden");
+    return { row: row && { id: row.id, seed: row.seed, created: row.created,
+      sourceChat: row.sourceChat, sourceMessage: row.sourceMessage }, placed };
+  }
+
+  function resolve(owner: SeatOwner, turn?: string, writer = address(owner), account = inventory(owner.user).scope,
+    { row, placed } = location(owner)): Catalog {
     const { user, chat, session } = owner;
     requireEvidence(writer && nonblank(session), "forbidden");
     const attempt = writer.attempt;
     requireEvidence(attempt === undefined || nonblank(attempt), "stale");
-    const row = chat === undefined ? undefined : store.user(user).chat(chat);
-    const placed = chat === undefined ? undefined : placement.get(user, chat);
-    requireEvidence(chat === undefined || row && row.deleted === null && placed, "forbidden");
     const space = row ? sign(["chat", user, row.id, row.seed, row.created]) : account.grant.space;
     const branch = row?.id ?? space;
     const epoch = sign([space, placed ?? null, row?.sourceChat ?? null, row?.sourceMessage ?? null]);
@@ -370,7 +379,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
     work: (current, connect) => input.work(current, connect), open: () => input.open(),
-    async close() { watching = undefined; activeTalks = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
+    async close() { sourceClosed = true; watching = undefined; activeTalks = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
     async hold(locator, signal, auth, definition) {
       if (locator.kind === "history") {
         if (threads && !auth && locator.user === owner && available())
@@ -383,7 +392,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const owner = { user, chat, session };
         const writer = address(owner);
         requireEvidence(writer?.attempt, "forbidden");
-        const target = resolve(owner, turn, writer);
+        const account = inventory(user).scope;
+        const at = location(owner);
+        const target = resolve(owner, turn, writer, account, at);
         const lookup = { ...locator, address: structuredClone(target), writer: writer.writer };
         const guarded = turnHold && await turnHold(lookup, signal);
         const held = turnHold ? guarded?.held : await input.hold(lookup, signal);
@@ -400,8 +411,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const a = guarded ? sample?.facts : read.call(held, db);
           if (!a || a.root !== session || a.store !== target.store || !Bun.deepEquals(a.scope, target.scope, true)) return;
           const observed = guarded ? sample?.writer : address(owner);
-          if (observed && Bun.deepEquals(writer, observed, true)
-            && Bun.deepEquals(target, resolve(owner, turn, observed), true)) return a;
+          // These are all inputs to the original signed target. Compare
+          // the live inputs themselves instead of minting a second grant.
+          if (!observed || !Bun.deepEquals(writer, observed, true)) return;
+          if (!guarded) return Bun.deepEquals(target, resolve(owner, turn, observed), true) ? a : undefined;
+          if (Bun.deepEquals(account, inventory(user).scope, true)
+            && Bun.deepEquals(at, location(owner), true) && !sourceClosed) return a;
         } };
       }
       if (locator.kind === "producer" && jobs) {

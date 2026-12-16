@@ -81,12 +81,90 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
   );
 }
 
-for (const mode of ["release", "replacement", "withdraw", "sign out", "missing", "selected", "withdraw read"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
+// Only the request and returned tool results feed the next call. The
+// application verifies placement independently of this scripted provider.
+function sceneSteps(): Answer[] {
+  let resolved: { workflow: JsonObject; definitions: { definition: JsonObject }[]; contractDigest: string };
+  let created: { rev: string; digest: string; parts: JsonObject[]; definition: JsonObject };
+  let pending: string;
+  let artifact: string;
+  let role: string;
+  let use: string;
+  let refs: JsonObject[];
+  function result(req: RecordedRequest, id: string) {
+    const msg = req.messages.find(m => m.role === "toolResult" && m.toolCallId === id);
+    if (msg?.role !== "toolResult" || msg.content[0]?.type !== "text") throw Error(id);
+    expect(msg.toolName).toBe("tool_use");
+    expect(msg.isError).toBeFalse();
+    const text = msg.content[0].text;
+    return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  }
+  return [
+    req => {
+      const input = req.messages.flatMap(m => m.role !== "user" ? [] :
+        typeof m.content === "string" ? [m.content] : m.content.flatMap(c => c.type === "text" ? [c.text] : [])).join("\n");
+      expect(input).toContain("A Ω");
+      refs = input.split("\n").filter(line => line.startsWith("{") && line.includes('"space":')).map(line => JSON.parse(line));
+      expect(refs.map(r => r.kind)).toEqual(["place", "session", "person"]);
+      for (const ref of refs) expect(Object.keys(ref).sort()).toEqual(["digest", "id", "kind", "rev", "space"]);
+      return call("workflow", { name: "scene", phase: "plan" }, "choice");
+    },
+    () => call("tool_search", { words: "contract_check artifact_create artifact_lock artifact_bind" }, "search"),
+    () => call("tool_use", { name: "contract_check", args: { mode: "resolve", name: "scene" } }, "resolve"),
+    req => {
+      resolved = result(req, "resolve");
+      return call("tool_use", { name: "contract_check", args: { mode: "bindings", limit: 1 } }, "bindings");
+    },
+    req => {
+      const book = result(req, "bindings");
+      expect(book.items[0]).toMatchObject({ state: "pending", workflow: resolved.workflow, use: { id: "anchor" } });
+      pending = book.bindingRev;
+      const selected = book.items[0].use;
+      artifact = selected.window;
+      role = selected.role;
+      use = selected.id;
+      const [place, teller, who] = refs;
+      if (!place || !teller || !who || !artifact || !role) throw Error("missing");
+      const beat = { mode: "told", people: [who], place, teller };
+      return call("tool_use", { name: "artifact_create", args: { artifact, definition: resolved.definitions[0]!.definition, parts: [
+        { key: "end", value: "C", sources: [place] },
+        { key: "b01", value: { ...beat, purpose: "A", carries: "B" }, sources: [who] },
+        { key: "b02", value: { ...beat, purpose: "B", carries: "C", depends: ["b01"] }, sources: [who] },
+      ] } }, "create");
+    },
+    req => {
+      created = result(req, "create").revision;
+      expect(created.rev).toBeTruthy();
+      expect(created.digest).toBeTruthy();
+      expect(created.parts.map(p => p.part)).toEqual(["end", "b01", "b02"]);
+      return call("tool_use", { name: "artifact_lock", args: { artifact, definition: created.definition,
+        expectedRev: created.rev, parts: created.parts, role } }, "lock");
+    },
+    req => {
+      expect(result(req, "lock").attestation).toMatchObject({ kind: "lock", artifact: { rev: created.rev, digest: created.digest } });
+      return call("tool_use", { name: "artifact_bind", args: { artifact, definition: created.definition,
+        expectedRev: created.rev, digest: created.digest, bindingRev: pending, workflow: resolved.workflow,
+        contractDigest: resolved.contractDigest, use } }, "bind");
+    },
+    req => {
+      const row = result(req, "bind").affected[0];
+      expect(row).toMatchObject({ state: "bound", artifact: { rev: created.rev, digest: created.digest } });
+      expect(row.rev).not.toBe(pending);
+      return call("workflow", { phase: "tell" }, "tell");
+    },
+  ];
+}
+
+for (const mode of ["release", "replacement", "withdraw", "sign out", "scene", "missing", "selected", "withdraw read"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
   let reply = "";
   let ended: number | undefined;
+  const scene = mode === "scene" || mode === "missing";
+  const choice = scene ? "scene" : "line";
+  const steps = scene ? sceneSteps() : [call("workflow", { name: choice }, "choice")];
   const b = await bed({ installed: true, allRules: true, answers: [
-    call("workflow", { name: "line" }, "choice"),
+    ...steps,
     async (req, info) => {
+      expect(toolResultsOf(req)[0]).toMatchObject({ tool: "workflow", error: false });
       if (mode === "sign out") ended = (await b.page("POST", "/api/v1/signin/end", {})).status;
       if (mode === "withdraw read") await revoke();
       reply = crypto.randomUUID();
@@ -129,14 +207,24 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing",
       return response;
     });
   }
-  const choice = mode === "missing" ? "scene" : "line";
   const depth = await b.page<{ request: { id: string } }>("POST", `/api/v1/chats/${CHAT}/requests`, { kind: "depth", choice });
   expect(depth.status).toBe(200);
+  if (mode === "scene") {
+    const started = await b.page<{ answer: string }>("POST", "/api/v1/worlds/import", { file: world() });
+    expect(started.status).toBe(202);
+    const imported = await b.until("import", async () => {
+      const result = await b.page<{ world: { id: string } }>("GET", "/api/v1/answers/" + started.body.answer);
+      return result.status === 202 ? undefined : result;
+    });
+    expect(imported.status).toBe(200);
+    const attached = await b.page("POST", `/api/v1/worlds/${imported.body.world.id}/attach`, { chat: CHAT });
+    expect(attached.body).toMatchObject({ attached: true });
+  }
   if (mode === "withdraw") {
     const removed = await b.page("DELETE", `/api/v1/chats/${CHAT}/requests/${depth.body.request.id}`);
     expect(removed.body).toEqual({ withdrawn: true });
   }
-  b.host.send(CHAT, "A");
+  b.host.send(CHAT, scene ? "A Ω" : "A");
   const result = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
   if (mode === "withdraw" || mode === "missing") {
     expect(result.error).not.toBeNull();
@@ -165,7 +253,8 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing",
   expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
   expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
   expect(shown()).toBe(1);
-  expect(b.model.requests).toHaveLength(2);
+  expect(b.model.requests).toHaveLength(steps.length + 1);
+  if (scene) expect(b.host.chats.get(CHAT)?.messages.find(m => m.id === result.messageId)?.content).toBe(reply);
   expect(b.turns.runs.byGeneration(USER, result.generationId!)?.status).toBe("released");
   const list = await b.page<Choices>("GET", evidence);
   expect(list.status).toBe(200);
@@ -179,7 +268,8 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing",
   expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
   expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
   expect(shown()).toBe(1);
-  expect(b.model.requests).toHaveLength(2);
+  expect(b.model.requests).toHaveLength(steps.length + 1);
+  if (scene) expect(b.host.chats.get(CHAT)?.messages.find(m => m.id === result.messageId)?.content).toBe(reply);
   expect(await b.page<Choices>("GET", evidence)).toEqual(list);
   const preview = await b.page<{ items: CorrectionImpact[] }>("GET", impact);
   expect(preview.status).toBe(200);
@@ -212,7 +302,7 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing",
     expect(row.audience).toHaveLength(eligible ? 2 : 1);
     expect(JSON.stringify(preview.body)).not.toContain(bytes);
   }
-  if (!replacement) {
+  if (!replacement && !scene) {
     // Holding it later cannot add an audience to an earlier assignment.
     if (mode === "release") await hold();
     b.model.add(words("A"));

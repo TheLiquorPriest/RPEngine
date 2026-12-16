@@ -1,7 +1,7 @@
 // §5.contracts. A turn starts with a single independently provisioned reply
 // window. The producer owns the directory and policy, Harness owns its cuts.
 import type { AsyncLocalStorage } from "node:async_hooks";
-import type { Clock, ContractFacet, ContractFences, ContractGrant, ContractPermission, ContractRegistration, Harness,
+import type { AuthorityLease, Clock, ContractFacet, ContractFences, ContractGrant, ContractPermission, ContractRegistration, Harness,
   Ref, ReplyPermit, ReplyReleaseCandidate, ReplyRequest, ToolAdmission } from "rp-harness/contract";
 import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
@@ -187,11 +187,13 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     return observe()?.grant;
   }
 
-  function observe() {
+  const grants = new WeakMap<ContractGrant, { op: Operation; intact(): boolean }>();
+  const registered = issuer.registration;
+  function observe(lease?: AuthorityLease) {
     const op = local.getStore();
     const a = op?.facts;
     const access = a?.leadAccess;
-    if (!op || !a || !access || !op.current()) return;
+    if (!op || !a || !access || !(lease === undefined ? op.current() : op.currentWith(lease))) return;
     const { scope, store, root, actor, agent, run, origin, basis, use, limits, checkpoint } = a;
     const { draft, make } = access;
     const outline = op.held.outline;
@@ -203,8 +205,8 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     const snapshot = { scope, store, root, actor, agent, run, origin, basis, use, limits, checkpoint,
       entries: entry ? [draft, entry] : [draft], role: access.role?.name };
     const grant = structuredClone(snapshot);
-    const matches = () => Bun.deepEquals(grant, snapshot, true)
-      && Bun.deepEquals(installed, registration, true) && Bun.deepEquals(installed, issuer.registration(), true);
+    const unchanged = () => Bun.deepEquals(grant, snapshot, true) && Bun.deepEquals(installed, registration, true);
+    const matches = () => unchanged() && Bun.deepEquals(installed, issuer.registration(), true);
     const valid = () => op.open && op.current() && matches();
     const bound = () => local.getStore() === op && valid();
     const viewing = () => {
@@ -262,15 +264,50 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
         return true;
       },
       reply(request, candidate) {
-        if (!record || !valid()) return;
-        if (candidate === undefined && bound() && same(request, make.request)) return structuredClone(make.permit);
-        if (viewing()) return release(op, request, candidate);
+        if (!record) return;
+        // A local read already checks the record grant in bound(). A
+        // release through a child must still bracket that child's checks.
+        if (candidate === undefined) {
+          if (bound() && same(request, make.request)) return structuredClone(make.permit);
+          return;
+        }
+        if ((local.getStore() === op || valid()) && viewing()) return release(op, request, candidate);
       },
     };
-    return { grant: accessGrant, matches };
+    // Keep the original top-level fields and methods as well as the
+    // private facts behind the mutable directory and scope.
+    const issued = { ...accessGrant };
+    const intact = () => op.open && unchanged() && Bun.deepEquals(accessGrant, issued, true);
+    grants.set(accessGrant, { op, intact });
+    return { grant: accessGrant, matches, intact };
   }
-  return {
-    registration, current,
+
+  function observePinned(pinned: ContractGrant, bound?: AuthorityLease) {
+    const pin = grants.get(pinned);
+    const active = local.getStore();
+    const connected = () => facet.current === current && facet.observePinned === observePinned
+      && facet.registration === registration && issuer.registration === registered && local.getStore() === active;
+    try {
+      if (!pin || !active || !connected() || !pin.intact()) return;
+      const parent = pin.op;
+      const sameOperation = active === parent;
+      const next = observe(sameOperation ? bound : undefined);
+      if (!next || !next.matches()) return;
+      if (!sameOperation) {
+        // Child operations check their own cut and placement. The pin and
+        // its binding still belong to the original record operation.
+        if (active.held !== parent.held || active.facts.leadAccess !== parent.facts.leadAccess
+          || !(bound === undefined ? parent.current() : parent.currentWith(bound))
+          || active.facts.use.kind === "effect" && (!parent.placement
+            || !Bun.deepEquals(active.facts.binding, parent.placement.unit, true))
+          || !Bun.deepEquals(installed, issuer.registration(), true)) return;
+      }
+      if (connected() && next.intact() && pin.intact()) return next.grant;
+    } catch { /* A failed observation never selects a different grant. */ }
+  }
+
+  const facet: ContractFacet = {
+    registration, current, observePinned,
     async choose(admission, workflow) {
       const parent = local.getStore();
       const binding = parent?.facts.leadAccess?.output;
@@ -284,11 +321,13 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     },
     async enter(use, run) {
       const parent = local.getStore();
+      const peer = connection();
       const observed = observe();
       const grant = observed?.grant;
-      const peer = connection();
       const access = parent?.facts.leadAccess;
-      requireEvidence(parent && access && peer && observed && grant && grant.current()
+      // observe() just checked this parent. Compare the grant and live
+      // registration here, then re-enter the parent with each child read.
+      requireEvidence(parent && access && peer && observed && grant && parent.open && observed.matches()
         && grant.use.kind === "evidence" && grant.use.action === "record", "forbidden");
       const { scope, origin, registry } = parent.facts;
       const workflow = access.output?.binding.workflow;
@@ -330,4 +369,5 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
       } finally { child.close(); }
     },
   };
+  return facet;
 }
