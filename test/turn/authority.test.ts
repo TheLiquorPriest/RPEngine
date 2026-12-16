@@ -2,7 +2,7 @@
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
-  ApprovalTarget, AuthorityLease, Control, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, ToolAdmission, TrustedRunScope, WorkEvent,
+  ApprovalTarget, AuthorityLease, Control, Delivery, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, ToolAdmission, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
@@ -27,7 +27,6 @@ import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-r
 import { EvidenceService } from "../../src/turn/evidence";
 import { family } from "../../src/assistant/tools/revisions";
 import { isRecord } from "../../src/shared/json";
-import { replyProblems } from "../app/call";
 import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { replyProblems } from "../app/call";

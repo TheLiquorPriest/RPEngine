@@ -5,7 +5,7 @@ import type { AuthorityLease, Basis, Ref, TrustedRunScope } from "rp-harness/con
 import type { App } from "../app";
 import type { AuthoritySource, ProducerCall } from "./authority";
 import { authenticated, chatStamp, sameScope } from "./authority/owner";
-import { CorrectionPreview, type CorrectionCaller, type CorrectionQuery, type CorrectionReader } from "./correction-preview";
+import { CorrectionPreview, correctionVersion, type CorrectionCaller, type CorrectionQuery, type CorrectionReader } from "./correction-preview";
 import { nonblank } from "./evidence/journal";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
@@ -125,7 +125,7 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       const original = digest(approved);
       // A subsequent page can have a new signed checkpoint. Both tasks
       // must approve the same first invocation and exact causal read set.
-      const version = digest([approved.version, writer, stamp, basis, firstInvocation ?? null]);
+      const version = correctionVersion(approved.version, writer, stamp, basis, firstInvocation);
       const source = structuredClone(approved.source);
       return {
         evidence: e,

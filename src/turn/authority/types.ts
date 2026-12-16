@@ -25,7 +25,8 @@ export type Producer = { store: string; checkpoint: string; submission: string; 
 export type Recovery = { store: string; op: string; index: number };
 // A page can request one specific read with its send. It never supplies a
 // plan, work assignment, template, grant or invocation.
-export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; source: Ref };
+export type TalkRead = { kind: "guide"; tool: string }
+  | { kind: "correction"; source: Ref; continuation?: { run: string; cursor: string } };
 export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
 export type TalkOrigin = Catalog & {
   writer: string;

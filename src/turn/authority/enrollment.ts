@@ -22,6 +22,7 @@ export type ReadTemplate = {
 export type OriginalTalk = Omit<Enrollment, "authorization"> & {
   account: NonNullable<ReturnType<RetentionOwner["current"]>>;
   registry: string; policy: Ref; reads: readonly ReadTemplate[];
+  projection?: { rows: number; bytes: number; firstRun?: string };
 };
 export type ReadBinding = {
   template: string; checkpoint: string; authorization: string; op: string; invocation: string;

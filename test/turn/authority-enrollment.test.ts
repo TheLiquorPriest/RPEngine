@@ -51,7 +51,7 @@ async function fixture(preview = false, production = false) {
   await base.harness.sessions.opensWith({ user: OWNER, chat, session }, chat);
   await initial.close();
   const { dev, ino } = await lstat(join(bed.paths.files, "chats", folder.character, folder.chat, "rph.sqlite"), { bigint: true });
-  if (!production) {
+  if (!production || preview) {
     const dir = join(bed.paths.files, ".agents", "assistant");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "tools.yml"), 'tools:\n  todo: "held"\n  correction_preview: "held"\n');
@@ -82,23 +82,18 @@ async function fixture(preview = false, production = false) {
     },
   };
   const state: { missing: boolean; revoked: boolean; follow: boolean; releases: number; registered: boolean;
-    prior?: () => Promise<void>; policy: boolean; change(original: OriginalTalk): void; intervene(): void; visible: boolean; version: string;
+    policy: boolean; change(original: OriginalTalk): void; intervene(): void; visible: boolean; version: string;
     causal: "current" | "unknown" | "changed"; afterBind(): Promise<void> } = {
     missing: false, revoked: false, follow: false, releases: 0, registered: true, policy: true,
     change: (_original: OriginalTalk) => {}, intervene: () => {}, visible: true, version: "visible",
     causal: "current", afterBind: async () => {} };
   let scope: TrustedRunScope, saved: OriginalTalk | undefined, issuer: RetentionAuthority;
-  const first: { call: string; args: JsonObject } = production ? { call: "tool_search", args: { guide: "todo" } }
+  const first: { call: string; args: JsonObject } = production && !preview ? { call: "tool_search", args: { guide: "todo" } }
     : preview ? { call: tool.name, args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
   const next: JsonObject = {};
-  let following: { first: OriginalTalk; firstInvocation: string; bindings: ReadBinding[] } | undefined;
   const finish = { pieces: [{ text: "B" }] };
   const continuation = () => ({ pieces: [{ call: tool.name, args: next, id: "continuation" }] });
-  const model = scriptedModel([async () => {
-    if (!state.prior) return { pieces: [first] };
-    await state.prior();
-    return finish;
-  }, () => state.prior ? continuation() : finish, () => state.prior ? finish : continuation(), finish],
+  const model = scriptedModel([{ pieces: [first] }, finish, continuation, finish],
     { contextWindow: 128_000, maxTokens: 4000 });
   let turns: Turns | undefined;
   let installation: RetentionControl;
@@ -143,17 +138,23 @@ async function fixture(preview = false, production = false) {
           if (!same(caller.auth, pageAuth)) return;
           return { ...common, basis: basis(who) };
         }
-        const memo = (following?.bindings ?? bindings).find(m => m.invocation === caller.admission?.invocation);
+        if (production) {
+          const approved = caller.admission && turns?.authority?.correction?.(caller.admission);
+          if (!approved || !same(approved.source, source)) return;
+          const { checkpoint, firstInvocation, call } = approved;
+          return { ...common, checkpoint, firstInvocation, call, basis: caller.admission.basis };
+        }
+        const memo = bindings.find(m => m.invocation === caller.admission?.invocation);
         const read = saved?.reads.find(r => r.id === memo?.template);
         if (!saved || !memo || !read?.correction || caller.run !== saved.request.run || !same(read.correction.source, source)) return;
-        if (following && (!same(following.first.basis, saved.basis)
-          || !same(following.first.reads.find(r => r.correction)?.correction?.source, source)
-          || bindings.length !== 1 || bindings[0].invocation !== read.correction.firstInvocation)) return;
         const { invocation, op, checkpoint } = memo;
         return { ...common, checkpoint, basis: saved.basis, firstInvocation: read.correction.firstInvocation ?? invocation,
           call: { ...read.call, invocation, op } };
       };
-      if (caller.kind === "assistant" && caller.admission) received.push(turns?.authority?.correction?.(caller.admission));
+      if (caller.kind === "assistant" && caller.admission) {
+        received.push(turns?.authority?.correction?.(caller.admission));
+        if (production) state.follow = true;
+      }
       return { evidence, current, coverage() { state.intervene(); return { active: [], owed: [], unknown: false }; }, release() {} };
     });
     const input: Omit<EnrollmentOwner, "retain"> = {
@@ -169,7 +170,16 @@ async function fixture(preview = false, production = false) {
         record: (s, event) => current()!.evidence.publish(s, event),
       }),
     };
-    issuer = production ? originalAuthority(app, input) : retentionAuthority(app, {
+    issuer = production ? originalAuthority(app, {
+      ...input,
+      correction(db, who, recipient, id, rev) {
+        const source = ref(scope.path.space, "log");
+        if (db === app.db && same(who, scope) && recipient === agent.id && id === source.id && rev === source.rev
+          && state.visible && !state.revoked && state.causal === "current") {
+          return { source, version: state.version, rows: 50, bytes: 65536 };
+        }
+      },
+    }) : retentionAuthority(app, {
       ...input,
       async original(call, op) {
         selections.push(!!call.close);
@@ -186,24 +196,23 @@ async function fixture(preview = false, production = false) {
         const source = ref(space, "log");
         const policy = ref(space, "read");
         const request: RunnerRequest = { scope, root: session, store, writer, run, agent,
-          inputDigest: digest([session, run, agent.definition, following ? "inlet" : "bay", null]) };
-        const retained = following?.bindings ?? bindings;
+          inputDigest: digest([session, run, agent.definition, "bay", null]) };
         const original: OriginalTalk = saved ?? {
-          request, policy, registry: "list", account, submission: following ? "next" : "entry", checkpoint: "receipt",
+          request, policy, registry: "list", account, submission: "entry", checkpoint: "receipt",
           origin: { attempt, assignment: "ship", session, talk: session, run },
           basis: basis(scope),
           record: { role: "lead", session, parts: [], withdrawn: [], proofs: [source] },
           reads: [structuredClone(stock), { id: "preview", family: tool.family,
-            call: { name: tool.name, tier: "read", from: "host", args: following ? { ...next } : { ref: source.id, rev: source.rev } },
-            correction: { source, version: "visible", firstInvocation: following?.firstInvocation } }],
+            call: { name: tool.name, tier: "read", from: "host", args: { ref: source.id, rev: source.rev } },
+            correction: { source, version: "visible" } }],
         };
         state.change(original);
         return {
-          current: db => db === app.db && !state.revoked ? { original, bindings: retained } : undefined,
+          current: db => db === app.db && !state.revoked ? { original, bindings } : undefined,
           async bind(binding, stop, live) {
             if (stop.aborted || !live()) return false;
-            if (retained.some(b => b.op === binding.op || b.invocation === binding.invocation || b.template === binding.template)) return false;
-            retained.push(binding);
+            if (bindings.some(b => b.op === binding.op || b.invocation === binding.invocation || b.template === binding.template)) return false;
+            bindings.push(binding);
             saved = original;
             if (preview) state.follow = true;
             await state.afterBind();
@@ -230,7 +239,7 @@ async function fixture(preview = false, production = false) {
     const port = authority.producer!;
     const tools = turns.env.tools!;
     const all = tools.all.bind(tools);
-    spyOn(tools, "all").mockImplementation(async at => (await all(at)).filter(t => state.registered || t.name !== tool.name));
+    if (!production) spyOn(tools, "all").mockImplementation(async at => (await all(at)).filter(t => state.registered || t.name !== tool.name));
     const reader = app.hooks.assistant.correctionPreview!()!;
     const reads = spyOn(reader, "read");
     const token = await app.auth.mintSession("web shell");
@@ -238,7 +247,7 @@ async function fixture(preview = false, production = false) {
     return { app, lane, authority, port, received, reads, auth, harness: turns.harness, issuer };
   };
   const firstOpen = await open();
-  const { app, lane, auth, reads, port, authority } = firstOpen;
+  const { app, lane, auth } = firstOpen;
   scope = await lane.read(auth, { kind: "talk", operation: "talk-page", id: session, session, chat, depth: "summary" },
     signal, async scope => structuredClone(scope));
   pageAuth = auth;
@@ -268,19 +277,15 @@ async function fixture(preview = false, production = false) {
       e.link(db, { from: source, to: note, audience, producer, id: "derived", relation: "use", strength: "direct" });
     });
   }
-  const send = (message = "bay", read?: TalkRead) => lane.post(auth, session, message, {
+  const send = (message = "bay", read?: TalkRead, caller = auth) => lane.post(caller, session, message, {
     progress() {}, content() {}, finish() {}, error(e) {
       throw Error(JSON.stringify(e));
     },
   }, signal, () => { placed = true; task = undefined; }, read);
-  async function more(cursor: string, firstInvocation: string) {
+  function more(run: string, cursor: string) {
     Object.assign(next, { ref: source.id, rev: source.rev, cursor });
-    if (!saved) throw Error();
-    following = { first: saved, firstInvocation, bindings: [] };
-    saved = undefined;
     placed = false;
-    await send("inlet");
-    return following.bindings;
+    return send("inlet", { kind: "correction", source, continuation: { run, cursor } });
   }
   const resume = () => issuer.enroll!(structuredClone(saved!.request), signal);
   async function reopen() {
@@ -288,7 +293,7 @@ async function fixture(preview = false, production = false) {
     turns = undefined;
     return open();
   }
-  return { ...firstOpen, model, bindings, scope, state, send, resume, reopen, presses, selections, page, more };
+  return { ...firstOpen, model, bindings, scope, state, send, resume, reopen, presses, selections, page, more, source };
 }
 
 test("the installed writer holds the original Assistant grant across the real stock task and re-entry", async () => {
@@ -467,8 +472,16 @@ test("missing, moved, withdrawn or ambiguous originals refuse the authenticated 
 });
 
 test("a scheduled host preview receives only the approved source and the original task", async () => {
-  const { app, send, received, model, scope, bindings, reads, page, more } = await fixture(true);
-  await send();
+  const { app, auth, lane, send, source, received, model, scope, reads, page, more, reopen, state } = await fixture(true, true);
+  const choice = { kind: "correction", source } satisfies TalkRead;
+  for (const change of [{ rev: "other" }, { digest: digest("other") }, { part: "other" }, { space: "other" }]) {
+    await expect(send("bay", { ...choice, source: { ...source, ...change } })).rejects.toThrow();
+  }
+  state.visible = false;
+  await expect(send("bay", choice)).rejects.toThrow();
+  state.visible = true;
+  expect(app.db.query("SELECT run FROM talk_authorization").get()).toBeNull();
+  await send("bay", choice);
   const projected = await reads.mock.results[0]?.value;
   expect(projected).toMatchObject({ items: [{ edges: [{ id: "derived", category: "dependent" }] }] });
   expect(received).toHaveLength(1);
@@ -478,8 +491,21 @@ test("a scheduled host preview receives only the approved source and the origina
   await expect(page(projected.next)).rejects.toThrow("correction_stale");
   expect((await page(head.next)).items).toMatchObject([{ path: ["derived"] }]);
   expect(model.requests).toHaveLength(2);
-  const [memo] = bindings;
-  expect(memo.template).toBe("preview");
+  const closed = (run: string) => {
+    const entry = app.db.query<{ original: string; binding: string; state: string }, [string, string]>(
+      "SELECT original,binding,state FROM talk_authorization WHERE user=? AND run=?").get(OWNER, run)!;
+    expect(entry.state).toBe("closed");
+    const binding: ReadBinding = JSON.parse(entry.binding);
+    const saved: { original: OriginalTalk } = JSON.parse(entry.original);
+    expect(saved.original.reads[0].id).toBe(binding.template);
+    expect(saved.original.record.proofs).toEqual([source]);
+    return { original: saved.original, key: { session, chat, run, op: binding.op,
+      invocation: binding.invocation, checkpoint: binding.checkpoint } };
+  };
+  const [attempt, selected, query] = reads.mock.calls[0];
+  if (attempt.kind !== "assistant" || !attempt.admission || !attempt.run) throw Error();
+  const { original: initial, key: memo } = closed(attempt.run);
+  expect(await lane.receipt!(auth, memo, "verify", signal)).toBeTrue();
   expect(received[0]).toEqual({
     source: ref(scope.path.space, "log"), version: "visible", firstInvocation: memo.invocation,
     checkpoint: memo.checkpoint, call: { name: tool.name, tier: "read", from: "host",
@@ -489,60 +515,83 @@ test("a scheduled host preview receives only the approved source and the origina
   expect(JSON.stringify(answer)).toContain(projected.next);
   expect(answer).toMatchObject({ isError: false });
   expect(JSON.stringify(answer)).not.toMatch(/checkpoint|firstInvocation|digest|collection|recipient/);
-  const [attempt, selected, query] = reads.mock.calls[0];
-  if (attempt.kind !== "assistant" || !attempt.admission) throw Error();
   expect(attempt.admission.invocation).toBe(memo.invocation);
   expect(await app.hooks.assistant.correctionPreview!()!.read(attempt, selected, query, signal))
     .toEqual({ code: "correction_unavailable" });
-  const [second] = await more(projected.next, memo.invocation);
+  const continuation = { run: memo.run, cursor: projected.next };
+  const token = await app.auth.mintSession("web shell");
+  const other = app.auth.answer("page", token.token, "tcp")!;
+  await expect(send("inlet", { ...choice, continuation }, other)).rejects.toThrow();
+  await expect(send("inlet", { ...choice, source: { ...source, digest: "other" }, continuation })).rejects.toThrow();
+  const substitution = { ...continuation, firstInvocation: memo.invocation };
+  await expect(send("inlet", { ...choice, continuation: substitution })).rejects.toThrow();
+  await expect(more(memo.run, projected.next + "A")).rejects.toThrow();
+  await expect(more(memo.run, head.next)).rejects.toThrow();
+  await expect(more("other", projected.next)).rejects.toThrow();
+  state.causal = "unknown";
+  await expect(more(memo.run, projected.next)).rejects.toThrow();
+  state.causal = "current";
+  state.policy = false;
+  await expect(more(memo.run, projected.next)).rejects.toThrow();
+  state.policy = true;
+  state.version = "moved";
+  await expect(more(memo.run, projected.next)).rejects.toThrow();
+  state.version = "visible";
+  expect(model.requests).toHaveLength(2);
+  await more(memo.run, projected.next);
+  const follow = reads.mock.calls.at(-1)?.[0];
+  if (follow?.kind !== "assistant" || !follow.run) throw Error();
+  const { original, key: second } = closed(follow.run);
+  expect(second.run).not.toBe(memo.run);
+  expect(second.op).not.toBe(memo.op);
+  expect(original.policy).not.toEqual(initial.policy);
+  expect(original.submission).not.toBe(initial.submission);
+  expect(original.origin.assignment).not.toBe(initial.origin.assignment);
+  expect(original.projection?.firstRun).toBe(memo.run);
+  expect(original.reads[0].call.args).toEqual({ ref: source.id, rev: source.rev, cursor: projected.next });
+  expect(received[1]?.version).toBe(received[0]?.version);
   expect(second.invocation).not.toBe(memo.invocation);
   expect(second.checkpoint).not.toBe(memo.checkpoint);
   expect(received[1]?.firstInvocation).toBe(memo.invocation);
   expect(await reads.mock.results.at(-1)?.value).toMatchObject({ items: [{ path: ["derived"] }], next: null });
+  const result = model.requests[3].messages.findLast(message => message.role === "toolResult");
+  expect(result).toMatchObject({ isError: false });
+  expect(JSON.stringify(result)).not.toMatch(/checkpoint|firstInvocation|digest|collection|recipient/);
+  await expect(more(second.run, projected.next)).rejects.toThrow();
+  expect(model.requests).toHaveLength(4);
+  const after = await reopen();
+  expect(await after.lane.receipt!(auth, memo, "verify", signal)).toBeTrue();
+  expect(await after.lane.receipt!(auth, second, "verify", signal)).toBeTrue();
+  expect(await after.lane.receipt!(after.auth, memo, "verify", signal)).toBeFalse();
+  expect(await after.issuer.enroll!(original.request, signal)).toBeUndefined();
+  state.visible = false;
+  expect(await after.lane.receipt!(auth, memo, "verify", signal)).toBeFalse();
+  expect(await after.lane.receipt!(auth, second, "verify", signal)).toBeFalse();
+  state.visible = true;
+  await expect(after.lane.post(auth, session, "inlet", {
+    progress() {}, content() {}, finish() {}, error() { throw Error(); },
+  }, signal, undefined, { ...choice, continuation })).rejects.toThrow();
+  expect(await after.lane.receipt!(auth, memo, "withdraw", signal)).toBeTrue();
+  expect(await after.lane.receipt!(auth, second, "verify", signal)).toBeFalse();
   expect(model.requests).toHaveLength(4);
 });
 
-// Exercise the reader boundary with a separately enrolled prior read. As
-// in the dispatch checks below, the fixture supplies its first task. The
-// continuation is scheduled by Harness with the actual returned cursor.
-test("a scheduled continuation requires the prior dispatch and a fresh approval", async () => {
-  const { app, send, state, authority, scope, port, reads, more, received, bindings, model } = await fixture(true);
-  const reader = app.hooks.assistant.correctionPreview!()!;
-  state.prior = async () => {
-    const held = await authority.acquire();
-    if (!held || "root" in held.origin || !held.run) throw Error();
-    try {
-      const args = { ref: "log", rev: "1" };
-      const call: ProducerCall = { name: tool.name, from: "host", tier: "read", args, op: "lookup", invocation: "prior" };
-      const approval = await port.authorize(call);
-      if (!approval) throw Error();
-      const admission: ToolAdmission = { scope, basis: held.basis, work: held.origin, invocation: call.invocation, op: call.op,
-        intents: [], fences: [], approvals: approval.approvals };
-      const caller = { kind: "assistant", scope: { user: OWNER, chat, session }, agent, run: held.run, callId: "entry",
-        admission } satisfies Parameters<typeof reader.read>[0];
-      const unavailable = { code: "correction_unavailable" } satisfies Awaited<ReturnType<typeof reader.read>>;
-      expect(await reader.read(caller, chat, args, signal)).toEqual(unavailable);
-      expect(await port.authorize(call, admission)).toEqual(approval);
-      for (const change of [{ approvals: [] }, { op: "other" }, { invocation: "other" }]) {
-        expect(await reader.read({ ...caller, admission: { ...admission, ...change } }, chat, args, signal)).toEqual(unavailable);
-      }
-      expect(await reader.read(caller, chat, { ...args, rev: "2" }, signal)).toEqual(unavailable);
-      const value = await reader.read(caller, chat, args, signal);
-      if ("code" in value) throw Error();
-      expect(await reader.read(caller, chat, args, signal)).toMatchObject({ items: value.items });
-    } finally { held.release(); }
-  };
+test("a scheduled preview without the authenticated page choice gets no read", async () => {
+  const { app, send, reads, received, state, port, model } = await fixture(true, true);
+  const authorize = port.authorize.bind(port);
+  const attempts: unknown[] = [];
+  spyOn(port, "authorize").mockImplementation(async (call, admission) => {
+    const plan = await authorize(call, admission);
+    attempts.push([call.name, plan]);
+    state.follow = true;
+    return plan;
+  });
   await send();
-  const projected = await reads.mock.results.at(-1)?.value;
-  if (!isRecord(projected) || typeof projected.next !== "string") throw Error();
-  expect(bindings[0].invocation).toBe("prior");
-  const [bound] = await more(projected.next, bindings[0].invocation);
-  expect(received).toHaveLength(3);
-  expect(received[2]?.firstInvocation).toBe("prior");
-  expect(received[2]?.call.invocation).toBe(bound.invocation);
-  expect(bound.checkpoint).not.toBe(bindings[0].checkpoint);
-  expect(await reads.mock.results.at(-1)?.value).toMatchObject({ items: [{ path: ["derived"] }], next: null });
-  expect(model.requests).toHaveLength(3);
+  expect(attempts).toEqual([[tool.name, undefined]]);
+  expect(model.requests[1].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: true });
+  expect(reads.mock.calls).toHaveLength(0);
+  expect(received).toHaveLength(0);
+  expect(app.db.query("SELECT run FROM talk_authorization WHERE invocation IS NOT NULL").get()).toBeNull();
 });
 
 test("a scheduled preview cannot substitute a newer reader version", async () => {

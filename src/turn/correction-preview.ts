@@ -1,7 +1,7 @@
 // §5.revisions. Only the authenticated adapter resolves an opaque id to a
 // revision, a reader and an indexed view of that reader's writer coverage.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import type { Delivery, Ref, ToolCtx } from "rp-harness/contract";
+import type { AgentRef, Basis, Delivery, Ref, ToolCtx, TrustedRunScope } from "rp-harness/contract";
 import type { CallAuth } from "../app/routes";
 import type { EvidenceService, RevisionRecord } from "./evidence";
 import { preview } from "./evidence/preview";
@@ -37,6 +37,27 @@ type Link = ReturnType<EvidenceService["previewCorrection"]>["items"][number];
 // node. Never cache results, permissions or caller-supplied traversal state.
 type Focus = { index: number; ref: Ref; from?: string | null; to?: string | null };
 type Walk = { queue: Focus[]; seen: { hash: string; parent: number; edge: string }[]; truncated: boolean };
+
+export function correctionVersion(version: string, writer: string, stamp: string, basis: Basis, first?: string) {
+  return digest([version, writer, stamp, basis, first ?? null]);
+}
+
+type AssistantPosition = {
+  scope: TrustedRunScope; agent: AgentRef; first: string; store: string;
+  source: Ref; version: string; rows: number; bytes: number;
+};
+
+type PositionCaller = Extract<CorrectionCaller, { kind: "page" }>
+  | { kind: "assistant"; scope: ToolCtx["scope"]; agent: AgentRef; run?: string };
+
+function bindingFor(caller: PositionCaller, first: string | undefined, scope: EvidenceService["scope"],
+  host: Pick<EvidenceService["host"], "recipient" | "store" | "rows" | "bytes">,
+  source: Ref, version: string) {
+  const identity = caller.kind === "page" ? caller.auth
+    : [caller.scope, caller.agent, first ? { first } : { run: caller.run }];
+  const { recipient, store, rows, bytes } = host;
+  return digest([caller.kind, identity, scope, recipient, store, source, version, rows, bytes]);
+}
 
 function position(key: Buffer, binding: string, walk: Walk): string {
   const iv = randomBytes(12);
@@ -173,6 +194,20 @@ export class CorrectionPreview {
 
   constructor(private readonly authenticate: Authenticate) {}
 
+  // Check a requested position before signing a new Talk. The tool still
+  // opens it again under the newly dispatched reader's own live projection.
+  continues(cursor: string, position: AssistantPosition) {
+    if (!cursor || cursor.length > position.bytes) return false;
+    try {
+      const { scope, agent, first, store, source, version, rows, bytes } = position;
+      const { user, chat, session } = scope;
+      if (!chat || scope.turn) return false;
+      const binding = bindingFor({ kind: "assistant", scope: { user, chat, session }, agent }, first, scope,
+        { recipient: agent.id, store, rows, bytes }, source, version);
+      return resume(this.key, binding, cursor).queue.length > 0;
+    } catch { return false; }
+  }
+
   async read(caller: CorrectionCaller, chat: string, query: CorrectionQuery, signal: AbortSignal): Promise<Answer> {
     let held: CorrectionReader | undefined;
     try {
@@ -196,10 +231,8 @@ export class CorrectionPreview {
         // unavailable source, including on pages focused on a child.
         const view = snapshot(e);
         const root = view.node(source);
-        const identity = caller.kind === "page" ? caller.auth
-          : [caller.scope, caller.agent, reader.firstInvocation ? { first: reader.firstInvocation } : { run: caller.run }];
-        const { recipient, store, rows, bytes } = e.host;
-        const binding = digest([caller.kind, identity, e.scope, recipient, store, source, version, rows, bytes]);
+        const { bytes } = e.host;
+        const binding = bindingFor(caller, reader.firstInvocation, e.scope, e.host, source, version);
         const walk: Walk = cursor ? resume(this.key, binding, cursor) : {
           queue: [{ index: 0, ref: source }], seen: [{ hash: digest(source), parent: -1, edge: "" }], truncated: false,
         };

@@ -3,19 +3,25 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import type { Ref } from "rp-harness/contract";
+import type { Ref, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import { removing, unplaced } from "../../app/retained";
+import { correctionVersion } from "../correction-preview";
 import type { RevisionRecord } from "../evidence";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same, slot } from "../evidence/scope";
 import type { RetentionAuthority } from "../retention-install";
 import { registration, retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
-import { sameScope } from "./owner";
+import { chatStamp, sameScope } from "./owner";
 import type { RunnerRequest, TalkOrigin, TalkRead } from "./types";
 
-type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt">;
+type Projection = { source: Ref; version: string; rows: number; bytes: number };
+type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt"> & {
+  // Independently resolve the page choice for the current recipient. Use
+  // the same authority, projection stamp and limits as the held reader.
+  correction?(db: Database, scope: TrustedRunScope, recipient: string, id: string, rev: string): Projection | undefined;
+};
 type Send = { claimed: boolean; page: TalkOrigin; request: RunnerRequest; read?: TalkRead };
 type Saved = { original: OriginalTalk; registryDigest: string; checkpoint: string; authorization: string };
 type State = "issued" | "bound" | "dispatched" | "closed" | "withdrawn";
@@ -43,16 +49,19 @@ function readable(db: Database, page: TalkOrigin, ref: Ref, recipient: string, b
     && record.audience.includes(principal) && record.audience.includes(recipient);
 }
 
-function template(page: TalkOrigin, read: TalkRead, id: string): ReadTemplate | undefined {
+function template(page: TalkOrigin, read: TalkRead, id: string, view?: Projection, firstInvocation?: string): ReadTemplate | undefined {
   if (!page.scope.chat) return;
   if (read.kind === "guide" && /^[a-zA-Z0-9_-]{1,64}$/.test(read.tool) && same(read, { kind: "guide", tool: read.tool })) {
     return { id, family: "tools", call: { name: "tool_search", from: "rph", tier: "read", args: { guide: read.tool } } };
   }
-  if (read.kind !== "correction" || !same(read, { kind: "correction", source: read.source })) return;
-  const source = read.source;
-  if (!source || !Object.keys(source).every(k => ["space", "kind", "id", "rev", "part", "digest"].includes(k))) return;
+  if (read.kind !== "correction" || !view) return;
+  const { source, version } = view;
+  const continuation = read.continuation && { run: read.continuation.run, cursor: read.continuation.cursor };
+  if (!same(read, { kind: "correction", source, continuation }) ||
+    !Object.keys(source).every(k => ["space", "kind", "id", "rev", "part", "digest"].includes(k))) return;
   return { id, family: "revisions", call: { name: "correction_preview", from: "host", tier: "read",
-    args: { ref: source.id, rev: source.rev } }, correction: { source, version: page.seal([id, source]) } };
+    args: { ref: source.id, rev: source.rev, ...(continuation && { cursor: continuation.cursor }) } },
+    correction: { source, version, firstInvocation } };
 }
 
 function retain(db: Database, page: TalkOrigin, run: string, row: number | bigint) {
@@ -98,19 +107,63 @@ function advance(db: Database, page: TalkOrigin, run: string, row: Row, state: S
     page.scope.user, run, row.seal]).changes === 1, "conflict");
 }
 
+function closed(db: Database, page: TalkOrigin, run: string, bytes: number) {
+  const entry = lookup(db, page, run, bytes);
+  if (!entry?.memo || entry.row.state !== "closed") return;
+  const { row, memo } = entry;
+  const saved: Saved = JSON.parse(row.original);
+  const { original } = saved;
+  if (original.request.run !== run || memo.checkpoint !== saved.checkpoint || memo.authorization !== saved.authorization
+    || original.reads.length !== 1 || original.reads[0].id !== memo.template) return;
+  return { row, memo, saved };
+}
+
 // The private send context exists only during the installed enroll call.
 // A later locator, including a recovered call, cannot issue another original.
-export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
+export function originalAuthority(app: App, { correction, ...input }: Inputs): RetentionAuthority {
   const sending = new AsyncLocalStorage<Send>();
   const { owner, turns } = input;
 
+  function projection(request: RunnerRequest, source: Ref) {
+    const { scope, agent } = request;
+    const view = correction?.(app.db, structuredClone(scope), agent.id, source.id, source.rev);
+    const limits = input.limits();
+    if (view && Number.isSafeInteger(view.rows) && view.rows > 0 && view.rows <= Math.min(limits.rows, limits.scan)
+      && Number.isSafeInteger(view.bytes) && view.bytes > 0 && view.bytes <= limits.bytes
+      && nonblank(view.version) && Buffer.byteLength(view.version) <= limits.inputBytes && same(source, view.source)) return view;
+  }
+
+  // Read only the signed first operation. A continuation never becomes a
+  // new root and an issued, bound or merely dispatched task is insufficient.
+  function first(page: TalkOrigin, run: string, request: RunnerRequest, source: Ref, version: string) {
+    if (!nonblank(run) || run === request.run) return;
+    const entry = closed(app.db, page, run, input.limits().bytes);
+    if (!entry) return;
+    const { saved, memo } = entry;
+    const { original } = saved;
+    const [read] = original.reads;
+    if (!same(original.request.agent, request.agent) || !original.projection || original.projection.firstRun
+      || !same(read.correction, { source, version }) || !same(read.call.args, { ref: source.id, rev: source.rev })) return;
+    return { saved, invocation: memo.invocation };
+  }
+
   function current(page: TalkOrigin, original: OriginalTalk, registryDigest: string) {
     const { request, account, registry, reads } = original;
-    const source = reads[0]?.correction?.source;
     const now = input.registry();
-    return page.live() && same(account, owner.current()) && registry === now.rev && digest(now) === registryDigest
-      && same(request.scope, page.scope) && request.writer === page.writer && request.store === page.store
-      && request.root === page.root && (!source || readable(app.db, page, source, request.agent.id, input.limits().bytes));
+    if (!page.live() || !same(account, owner.current()) || registry !== now.rev || digest(now) !== registryDigest
+      || !same(request.scope, page.scope) || request.writer !== page.writer || request.store !== page.store
+      || request.root !== page.root) return false;
+    const grant = reads[0]?.correction;
+    if (!grant) return true;
+    const { source, version, firstInvocation } = grant;
+    const view = projection(request, source);
+    if (!view || view.version !== version || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes
+      || !readable(app.db, page, source, request.agent.id, input.limits().bytes)) return false;
+    const { firstRun } = original.projection;
+    if (!firstRun) return firstInvocation === undefined;
+    const prior = first(page, firstRun, request, source, version);
+    return !!prior && prior.invocation === firstInvocation && prior.saved.registryDigest === registryDigest
+      && same(prior.saved.original.account, account) && same(prior.saved.original.basis, original.basis);
   }
 
   async function retainTalk(request: RunnerRequest, signal: AbortSignal): Promise<RetainedTalk | undefined> {
@@ -123,18 +176,31 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
     const { user, session, path } = scope;
     const limits = structuredClone(input.limits());
     if (!page.live() || signal.aborted || !path.attempt || read && Buffer.byteLength(encode(read)) > limits.inputBytes) return;
-    const approved = read && template(page, read, randomUUID());
+    const choice = read?.kind === "correction" ? read : undefined;
+    const view = choice?.source && structuredClone(projection(request, choice.source));
+    const continuation = choice?.continuation;
+    const prior = continuation && view && first(page, continuation.run, request, view.source, view.version);
+    if (continuation !== undefined && (!prior || !view || !nonblank(continuation?.cursor)
+      || !current(page, prior.saved.original, prior.saved.registryDigest)
+      || !app.hooks.assistant.correctionPreview?.()?.continues(continuation.cursor, {
+        scope, agent: request.agent, first: prior.invocation, store: request.store,
+        source: view.source, rows: view.rows, bytes: view.bytes,
+        version: correctionVersion(view.version, request.writer, chatStamp(lane.store, scope), prior.saved.original.basis, prior.invocation),
+      }))) return;
+    const approved = read && template(page, read, randomUUID(), view, prior?.invocation);
     if (read && !approved) return;
     const reads = approved ? [approved] : [];
     const policySet = input.registry();
     const registry = policySet.rev, registryDigest = digest(policySet);
     const stamp = await registration(lane, { request, reads }, limits);
-    if (!stamp || !page.live() || signal.aborted || !same(account, owner.current()) || registryDigest !== digest(input.registry())) return;
+    if (!stamp || !page.live() || signal.aborted || !same(account, owner.current()) || registryDigest !== digest(input.registry())
+      || prior && digest([prior.saved.original, stamp]) !== prior.saved.authorization) return;
     const submission = randomUUID(), assignment = randomUUID();
     const policy = { space: path.space, kind: "talk-policy", id: submission, rev: registry,
       digest: page.seal([account, request, assignment, submission, stamp, registryDigest, reads]) };
     const source = approved?.correction?.source;
     const original: OriginalTalk = { request, account, registry, policy, reads, submission,
+      ...(view && { projection: { rows: view.rows, bytes: view.bytes, firstRun: continuation?.run } }),
       checkpoint: page.seal([submission, assignment, request.inputDigest, policy]),
       origin: { assignment, attempt: path.attempt, session, talk: session, run },
       basis: { scope: path, reads: [], sources: [], contracts: [] },
@@ -225,13 +291,12 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
       const lane = turns();
       if (!lane || signal.aborted || ![key.run, key.op, key.invocation, key.checkpoint].every(nonblank)) return false;
       const bytes = input.limits().bytes;
-      const entry = lookup(app.db, page, key.run, bytes);
-      if (!entry?.memo || entry.row.state !== "closed") return false;
-      const { original, registryDigest, checkpoint, authorization }: Saved = JSON.parse(entry.row.original);
+      const entry = closed(app.db, page, key.run, bytes);
+      if (!entry) return false;
+      const { original, registryDigest, checkpoint, authorization } = entry.saved;
       const { memo } = entry;
-      if (checkpoint !== key.checkpoint || memo.checkpoint !== checkpoint || memo.authorization !== authorization
-        || original.request.run !== key.run || memo.op !== key.op || memo.invocation !== key.invocation
-        || original.reads.length !== 1 || original.reads[0].id !== memo.template || !current(page, original, registryDigest)) return false;
+      if (checkpoint !== key.checkpoint || memo.op !== key.op || memo.invocation !== key.invocation
+        || !current(page, original, registryDigest)) return false;
       const stamp = await registration(lane, original, input.limits());
       if (!stamp || digest([original, stamp]) !== authorization) return false;
       const matches = (db: Database) => !signal.aborted && turns() === lane && current(page, original, registryDigest)
