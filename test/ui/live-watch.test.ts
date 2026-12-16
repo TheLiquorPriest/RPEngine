@@ -5,16 +5,16 @@
 
 import type { BoardKey, BoardRead, BoardRow, BoardStream } from "../../src/shared/board";
 import { PAGE_DEFAULTS } from "../../src/shared/page-settings";
-import type { TraceEvent } from "../../src/shared/api";
+import type { JobView, TraceEvent } from "../../src/shared/api";
 import { boardOf } from "../../src/ui/board/model";
 import type { BoardWatch } from "../../src/ui/board/watch";
 import { applyBoard, applyBoardTrace } from "../../src/ui/live-model";
 import { watchRun } from "../../src/ui/live-watch";
-import { watchJob } from "../../src/ui/job-watch";
+import { readRecord, watchJob } from "../../src/ui/job-watch";
 import { AUTHOR, GM, USER, SESSION, TOTAL } from "./recorded";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { issueJob, jobPress } from "../../src/ui/pages/jobs/actions";
+import { issueJob, jobPress, jobControls, observedJob } from "../../src/ui/pages/jobs/actions";
 import { readJobs, type JobsShown } from "../../src/ui/pages/jobs/inventory";
 import { JobOpen } from "../../src/ui/pages/jobs/open";
 import { isRecord } from "../../src/shared/json";
@@ -807,8 +807,9 @@ describe("board recovery boundaries", () => {
     expect(seen.at(-1)).toBeNull();
     client.asked[3].answer({ job: { ...job, target: { ...target, generation: "another" } } });
     await flush();
+    expect(client.asked[3].query).toMatchObject({ generation: key.generation, session: SESSION, chat: CHAT, turn: RUN });
     client.listener().events([fail], null);
-    client.asked[4].answer({ job: { ...job, target: { ...target, generation: "another" } } });
+    expect(client.asked).toHaveLength(4);
     await flush();
     expect(seen.at(-1)).toBeNull();
     stop();
@@ -994,7 +995,9 @@ test("the open job pins work and a word to the observed execution, leaving a new
       chat: "elsewhere", id: job.id, stamp: 0, onAgent() {}, onTurn() {}, onChanged: next => changes.push(next.id),
     })), root));
     expect(client.asked[0].key).toBe("GET /api/v1/jobs/:job/record");
-    await act(async () => { client.asked[0].answer({ job }); await flush(); });
+    const record = { job, observation: { job: job.id, scope: job.scope, press: { run: job.id, chat: CHAT, turn: RUN,
+      epoch: path.epoch, generation: key.generation, rev: job.target.rev, attempt: path.attempt } } };
+    await act(async () => { client.asked[0].answer(record); await flush(); });
     const cut = page();
     cut.runs[0].what = "job";
     const read = client.asked.find(a => a.key === "GET /api/v1/runs/:run/board");
@@ -1024,6 +1027,9 @@ test("the open job pins work and a word to the observed execution, leaving a new
     await act(async () => { write.answer({ receipt, done: true, job }); await flush(); });
     expect(changes).toEqual([job.id]);
     expect(line.value).toBe("harbour");
+    const refresh = client.asked.findLast(a => a.key.endsWith("/record"));
+    expect(refresh?.query).toMatchObject({ generation: key.generation, session: SESSION, chat: CHAT, turn: RUN });
+    await act(async () => { refresh?.answer(record); await flush(); });
     await act(() => say.click());
     const second = client.asked.findLast(a => a.key === "POST /api/v1/jobs/:job/word");
     if (!second || !isRecord(second.body) || !isRecord(second.body.press)) throw Error("missing second press");
@@ -1034,6 +1040,13 @@ test("the open job pins work and a word to the observed execution, leaving a new
     expect(line.value).toBe("harbour");
     await act(() => say.click());
     expect(client.asked.filter(a => a.key.startsWith("POST"))).toHaveLength(2);
+    const check = client.asked.at(-1);
+    expect(check).toMatchObject({ key: "GET /api/v1/live/receipts/:op", params: { op } });
+    await act(async () => { check?.answer({ receipt: { ...receipt, op } }); await flush(); });
+    expect(line.value).toBe("harbour");
+    expect(root.querySelector("[data-said]")).toBeNull();
+    expect(root.querySelector("[data-receipt]")).toBeTruthy();
+    expect(changes).toEqual([job.id]);
   } finally {
     await act(() => render(null, root));
     dom.close();
@@ -1083,4 +1096,123 @@ test("a chatless job repeats the exact threshold question and never falls back a
   stop.abort();
   await expect(issueJob(client, pending, "", stop.signal)).rejects.toThrow();
   expect(client.asked).toHaveLength(1);
+});
+
+test("the job record pins each guarded switch, and retirement blocks a new press", async () => {
+  const switches: ["cancel" | "pause" | "hold" | "release", JobView["state"]][] = [
+    ["cancel", "asking"], ["pause", "running"], ["hold", "queued"], ["release", "held"],
+  ];
+  for (const [action, state] of switches) {
+    const client = heldClient();
+    const scope = { user: USER, session: SESSION };
+    const run = state === "queued" || state === "held" ? undefined : key.run;
+    const pin = { chat: null, attempt: "first", epoch: "e", rev: "r", generation: "g", run };
+    const job = { id: key.run, agent: "helper", scope, state, started: T0, brief: "waves", usage: TOTAL,
+      target: { job: key.run, run: run ?? null, generation: "g", rev: "r" } };
+    const value = { ...job, startedBy: "user" };
+    const observation = { job: key.run, scope, press: pin };
+    let active = true;
+    const read = readRecord(client, job.id, new AbortController().signal);
+    client.asked[0].answer({ job: value, observation, lastCallError: null });
+    const { job: shown, observation: verified } = await read;
+    const controls = jobControls(client, shown, verified, () => active);
+    const pending = jobPress(shown, action, observedJob(shown, controls));
+    if (!pending) throw Error("press");
+    const signal = new AbortController().signal;
+    const sent = issueJob(client, pending, "", signal, controls);
+    expect(client.asked[1]).toMatchObject({ key: "POST /api/v1/jobs/:job/" + action, params: { job: key.run },
+      query: { ...pin, chat: undefined, op: pending.press.op } });
+    client.asked[1].answer({});
+    await sent;
+    active = false;
+    expect(observedJob(shown, controls)).toBeUndefined();
+    await expect(issueJob(client, pending, "", signal, controls)).rejects.toThrow("stale");
+    expect(client.asked).toHaveLength(2);
+  }
+});
+
+test("the selected Jobs page keeps a pending press through reconnect and rejects replacement", async () => {
+  const dom = openPage();
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const client = heldClient();
+  const app: UiApp = { client, timers: manualTimers(), shell: "web", route: createStore({ page: "jobs" }),
+    go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+  const job = { id: key.run, scope: { user: USER, session: SESSION }, started: T0, state: "queued", agent: "helper",
+    target: { job: key.run, run: null, rev: "placed", generation: "first" },
+    brief: "waves", startedBy: "user", usage: TOTAL };
+  const press = { chat: null, attempt: "one", epoch: "e", rev: "placed", generation: "first" };
+  const record = { job, observation: { job: job.id, scope: job.scope, press } };
+  const changes: string[] = [];
+  const load = (value: unknown) => act(async () => {
+    client.asked.findLast(a => a.key.endsWith("/record"))?.answer(value);
+    await flush();
+  });
+  try {
+    await act(() => render(h(AppContext.Provider, { value: app }, h(JobOpen, { chat: null, id: job.id, stamp: 0,
+      onAgent() {}, onTurn() {}, onChanged: next => changes.push(next.id) })), root));
+    await load(record);
+    const hold = dom.document.querySelectorAll("button").find(b => b.textContent === "Hold");
+    if (!hold) throw Error("hold");
+    await act(() => hold.click());
+    const sent = client.asked.find(a => a.key.endsWith("/hold"));
+    expect(sent?.query).toMatchObject({ generation: press.generation, epoch: press.epoch, rev: press.rev, attempt: press.attempt });
+    await act(() => client.listener().reset());
+    expect(sent?.signal?.aborted).toBeTrue();
+    await load(record);
+    const op = sent?.query.op;
+    if (typeof op !== "string" || !op) throw Error("operation");
+    const lookup = client.asked.find(a => a.key.endsWith("/receipts/:op"));
+    expect(lookup?.params.op).toBe(op);
+    const receipt = { op, generation: "first", observed: "placed", requested: "pauseJob", target: job.id, argsDigest: "one" };
+    await act(async () => {
+      sent?.answer({ job, done: true, receipt: { ...receipt, state: "effective" } });
+      lookup?.answer({ receipt: { ...receipt, state: "pending" } });
+      await flush();
+    });
+    expect(changes).toEqual([]);
+    expect(root.querySelector("[data-problem]")?.textContent).toContain("pending");
+    await act(() => client.listener().reset());
+    await load({ ...record, job: { ...job, target: { ...job.target, generation: "later" } } });
+    expect(root.querySelector("[data-job-open]")).toBeNull();
+    expect(client.asked.filter(a => a.key.startsWith("POST"))).toHaveLength(1);
+    expect(client.asked.filter(a => a.key.endsWith("/receipts/:op"))).toHaveLength(1);
+  } finally {
+    await act(() => render(null, root));
+    dom.close();
+  }
+});
+
+test("only a matching active job record may supply controls and only the failed execution supplies its error", async () => {
+  const client = heldClient();
+  const target = { job: key.run, run: key.run, generation: key.generation, rev: "on" };
+  const job = { id: key.run, scope: key.scope, started: T0, state: "running", target, usage: TOTAL };
+  const press = { run: key.run, generation: key.generation, rev: "on", chat: CHAT, turn: RUN, epoch: path.epoch, attempt: path.attempt };
+  const observation = { job: job.id, scope: key.scope, press };
+  const take = async (reply: unknown) => {
+    const read = readRecord(client, key.run, new AbortController().signal, key.scope, key.generation);
+    client.asked.at(-1)?.answer(reply);
+    return read;
+  };
+  for (const invalid of [null, { ...observation, job: "elsewhere" }, { ...observation, scope: { ...job.scope, user: "other" } },
+    ...[{ run: "other" }, { generation: "prior" }, { rev: "old" }, { chat: null }, { attempt: "" }, { epoch: "" }]
+      .map(change => ({ ...observation, press: { ...press, ...change } }))]) {
+    const view = await take({ job, observation: invalid, lastCallError: "other" });
+    expect(view.observation).toBeUndefined();
+    expect(view.error).toBeNull();
+  }
+  const selected = await take({ job, observation });
+  const issuer = new AbortController();
+  const owner = jobControls(client, selected.job, selected.observation, () => true);
+  const controls = jobControls(client, selected.job, selected.observation, () => true, { ...owner, signal: issuer.signal });
+  expect(observedJob(selected.job, controls)).toEqual(press);
+  expect(controls.approval?.(selected.job, { id: "q", agent: "helper", tool: "t", lane: "l",
+    args: {}, asked: T0, state: "waiting", answer: null })).toBeUndefined();
+  issuer.abort();
+  expect(observedJob(selected.job, controls)).toBeUndefined();
+  const prefix = "a".repeat(PAGE_DEFAULTS.filePieceBytes - 1);
+  const failed = await take({ job: { ...job, state: "failed", ended: T0 + 1 }, observation, lastCallError: prefix + "🌊" });
+  expect(failed.error).toBe(prefix);
+  expect(failed.observation).toBeUndefined();
+  expect(client.asked.every(a => a.key.endsWith("/record"))).toBeTrue();
 });

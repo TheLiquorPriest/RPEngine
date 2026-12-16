@@ -4,6 +4,7 @@ import { type JobRow, type JobState, type JobView, LIVE_JOBS, type LiveEvent, ty
 import type { JobTarget } from "rp-harness/contract";
 import { isRecord } from "../shared/json";
 import { PAGE_DEFAULTS } from "../shared/page-settings";
+import { jobRecord } from "./board/command-client";
 import { deadline } from "./board/read";
 import { browserDeps } from "./roads";
 import { RpeError, type RpeClient } from "./client";
@@ -18,6 +19,12 @@ export interface JobRef {
 
 /** What a page knows of a job it started, as it goes. */
 export interface JobWatched {
+  /** Invalidated synchronously on loss, refresh, replacement or teardown. */
+  current(): boolean;
+  lifetime: AbortSignal;
+  request: AbortSignal;
+  connection: number;
+  observation?: JobObservation;
   /** The record or the start response. An inventory row only invalidates this view. */
   job: JobView | null;
   /** What its run has spent so far, and in all once it ended; null before anything says. */
@@ -56,6 +63,40 @@ export function jobTarget(job: JobView | null | undefined): JobTarget | undefine
   return { job: id, generation, rev, run };
 }
 
+export interface JobObservation {
+  job: string;
+  scope: JobRow["scope"];
+  press: { generation: string; rev: string; chat: string | null; epoch: string; attempt: string; turn?: string; run?: string };
+}
+
+function observationOf(job: JobView, raw: unknown): JobObservation | undefined {
+  const target = jobTarget(job);
+  if (!target || !isRecord(raw) || raw.job !== job.id || !isRecord(raw.scope) || !isRecord(raw.press)
+    || raw.scope.user !== job.scope.user || raw.scope.session !== job.scope.session || raw.scope.chat !== job.scope.chat
+    || raw.scope.turn !== job.scope.turn || job.ended !== undefined || jobEnded(job.state)) return;
+  const { generation, rev, chat, epoch, attempt, turn, run } = raw.press;
+  if (typeof chat !== "string" && chat !== null || turn !== undefined && typeof turn !== "string"
+    || run !== undefined && typeof run !== "string" || generation !== target.generation || rev !== target.rev || chat !== (job.scope.chat ?? null)
+    || turn !== job.scope.turn || run !== (target.run ?? undefined) || (target.run === null) !== (job.state === "queued" || job.state === "held")
+    || typeof epoch !== "string" || !epoch.trim() || typeof attempt !== "string" || !attempt.trim()) return;
+  return { job: job.id, scope: job.scope, press: { generation, rev, chat, epoch, attempt, turn, run } };
+}
+
+export async function readRecord(client: Pick<RpeClient, "call">, id: string, signal: AbortSignal,
+  scope?: JobRow["scope"], generation?: string) {
+  const { chat, turn, session } = scope ?? {};
+  const reply = await jobRecord(client, id, { chat, turn, session, generation }, signal);
+  signal.throwIfAborted();
+  const job = reply.job;
+  const target = jobTarget(job);
+  if (!job?.scope || !job.usage || job.id !== id || scope && !matches(job, scope) || generation && target?.generation !== generation)
+    throw new RpeError(409, "stale");
+  const observation = observationOf(job, "observation" in reply ? reply.observation : undefined);
+  const error = "lastCallError" in reply && typeof reply.lastCallError === "string" && job.state === "failed"
+    && target?.run === id ? bounded(reply.lastCallError) : null;
+  return { job, observation, error };
+}
+
 /** An inventory update and a call or run boundary invalidate the record.
  * Only an authenticated read can replace it. */
 export function jobHeard(events: readonly LiveEvent[], missed: unknown, job: string): boolean {
@@ -74,7 +115,13 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
   onChange: (watched: JobWatched) => void) {
   const { timers } = browserDeps();
   let job = ref.view?.id === ref.id && (ref.view.scope.chat ?? null) === ref.chat ? ref.view : null;
-  const pinned = jobTarget(job);
+  let generation = jobTarget(job)?.generation;
+  let observation: JobObservation | undefined;
+  let reader: JobObservation["press"] | undefined;
+  let error: string | null = null;
+  const lifetime = new AbortController();
+  let link = new AbortController();
+  let connection = 0;
   let scope = job?.scope;
   let last: { seq: number; generation: string; scope: JobRow["scope"]; at: number; error: string | null } | undefined;
   let problem: string | null = null;
@@ -89,13 +136,22 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
   function tell() {
     if (!alive) return;
     const target = jobTarget(job);
-    const error = job?.state === "failed" && last && matches(job, last.scope)
+    const liveError = job?.state === "failed" && last && matches(job, last.scope)
       && target?.run === job.id && target.generation === last.generation
       && job.started <= last.at && job.ended !== undefined && last.at <= job.ended ? last.error : null;
-    onChange({ job, spent: job?.usage ?? null, error, problem });
+    const selected = job;
+    const at = version;
+    const current = () => alive && !denied && !revoked && !reading && !again && !problem && job === selected && version === at;
+    onChange({ job, spent: job?.usage ?? null, error: error ?? liveError, problem,
+      current, lifetime: lifetime.signal, request: link.signal, connection, observation: current() ? observation : undefined });
   }
   function reset(words: string | null) {
     denied = true;
+    version++;
+    link.abort();
+    if (revoked) lifetime.abort();
+    observation = undefined;
+    error = null;
     reading?.abort();
     reading = undefined;
     again = false;
@@ -115,13 +171,24 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
     const release = deadline(timers, PAGE_DEFAULTS.startMs, request);
     reading = request;
     try {
-      const got = await client.call("GET /api/v1/jobs/:job/record", { job: ref.id }, { signal: request.signal, singleAttempt: true });
-      request.signal.throwIfAborted();
+      const got = await readRecord(client, ref.id, request.signal, scope, generation);
       const next = got.job;
       const target = jobTarget(next);
-      if (!next || !next.scope || !next.usage || next.id !== ref.id || ref.chat !== undefined && (next.scope.chat ?? null) !== ref.chat
-        || scope && !matches(next, scope) || pinned && pinned.generation !== target?.generation) return reset("stale");
+      if (ref.chat !== undefined && (next.scope.chat ?? null) !== ref.chat) throw new RpeError(409, "stale");
       if (version === at) {
+        generation ??= target?.generation;
+        const press = got.observation?.press;
+        if (reader && press && (reader.epoch !== press.epoch || reader.attempt !== press.attempt)) throw new RpeError(409, "stale");
+        if (reader && !press && !jobEnded(next.state)) {
+          // An active record lost its authenticated control projection.
+          link.abort();
+          link = new AbortController();
+          connection++;
+          reader = undefined;
+        }
+        reader ??= press;
+        observation = got.observation;
+        error = got.error;
         if (last && (target?.generation !== last.generation || !matches(next, last.scope))) last = undefined;
         scope = next.scope;
         job = next;
@@ -130,7 +197,10 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
       }
     } catch (err) {
       if (request !== reading || !alive) return;
-      if (err instanceof RpeError && [401, 403, 404].includes(err.status)) return reset(err.message);
+      if (err instanceof RpeError && [401, 403, 404, 409, 410].includes(err.status)) {
+        revoked = true;
+        return reset(err.message);
+      }
       problem = errorWords(err);
     } finally {
       release();
@@ -145,6 +215,7 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
   function events(batch: readonly LiveEvent[], missed: unknown) {
     if (!alive || denied) return;
     if (!jobHeard(batch, missed, ref.id)) return;
+    observation = undefined;
     if (missed !== null) {
       version++;
       last = undefined;
@@ -176,12 +247,18 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
     events,
     attached() {
       if (revoked || !alive) return;
+      if (denied) {
+        link = new AbortController();
+        connection++;
+      }
       denied = false;
       void read();
     },
     reset() {
       if (denied || !alive) return;
       reset(null);
+      link = new AbortController();
+      connection++;
       denied = false;
       void read();
     },
@@ -192,7 +269,7 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
   };
   const stops = [client.follow(LIVE_JOBS, listener), client.state.subscribe(state => {
     if (state.phase === "signed-out" || state.phase === "failed") {
-      revoked ||= state.phase === "signed-out";
+      if (state.phase === "signed-out") revoked = true;
       reset(state.error);
     }
     else if (state.phase === "connecting") reset(null);
@@ -202,6 +279,8 @@ export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: u
   void read();
   return Object.assign(() => {
     alive = false;
+    link.abort();
+    lifetime.abort();
     reading?.abort();
     chatStop?.();
     for (const stop of stops) stop();

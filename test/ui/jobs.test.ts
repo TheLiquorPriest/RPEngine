@@ -188,6 +188,7 @@ describe("the jobs, on RPE's own job routes", () => {
     press(row("job-run"), "Cancel");
     expect(pressed).toEqual(["job-run"]);
     read.reader.cancel("job-run");
+    await read.next(s => s.cancelled?.job === "job-run");
     expect(read.shown().cancelled).toEqual({ job: "job-run", refused: "unavailable" });
     expect(jobs.all.find((j) => j.id === "job-run")?.state).toBe("running");
     expect(buttons(view(read.shown()).row("job-run"))).toEqual(["Its page on Jobs", "Cancel"]);

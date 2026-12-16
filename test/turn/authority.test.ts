@@ -25,6 +25,13 @@ import { Operation } from "../../src/turn/authority/operation";
 import { observer } from "../../src/turn/authority/recovery";
 import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
+import { readQuery, RouteError, shape } from "../../src/app/routes";
+import { createClient } from "../../src/ui/client";
+import { browserDeps, type Road } from "../../src/ui/roads";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings } from "../../src/ui/ui-settings";
+import { readRecord } from "../../src/ui/job-watch";
+import { readJobs, type JobsShown } from "../../src/ui/pages/jobs/inventory";
 import { replyProblems } from "../app/call";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 
@@ -3374,6 +3381,94 @@ async function reopened(b: Bed, item: Original) {
   issuer.saved.set(item.control.op, item);
   return owner;
 }
+
+test("the registered Jobs reader recovers a lost enrolled cancellation by its original receipt", async () => {
+  const x = await enrolledJob("queued");
+  const { first, current } = x;
+  const { app } = first;
+  const routes = app.routes.fix();
+  const token = await app.auth.mintSession("web shell");
+  const writes: string[] = [];
+  const reads: string[] = [];
+  const road: Road = {
+    kind: "direct", async follow() {}, async unfollow() {}, close() {},
+    onLive: () => () => {},
+    async request(method, path, body, credential) {
+      const auth = app.auth.answer("page", credential, "tcp");
+      if (!auth) return { status: 401, text: "" };
+      const url = new URL(path, "https://fixture.invalid");
+      const [, , , resource, id, field] = url.pathname.split("/");
+      const receipt = resource === "live" && id === "receipts";
+      const pattern = receipt ? "/api/v1/live/receipts/:op" : "/api/v1/jobs" + (field ? "/:job/" + field : "");
+      if (method !== "GET" && method !== "POST") throw Error("method");
+      const route = routes.get(pattern)?.get(method)?.route;
+      if (!route || "raw" in route || route.access !== "page" || body !== undefined) throw Error("route");
+      const query = readQuery(!field ? { ...route.query, limit: shape.whole({ least: 1 }) } : route.query ?? {}, url.searchParams, pattern);
+      if (!query.ok) throw Error(query.why);
+      const params: Record<string, string> = receipt ? { op: field } : id ? { job: id } : {};
+      if (method === "POST") {
+        const { op } = query.value;
+        if (field !== "cancel" || !current.target || typeof op !== "string") throw Error("unexpected");
+        writes.push(op);
+        // Bind the operation at the enrolled writer using its own target.
+        const original = x.issue(op, current, { kind: "cancelJob", target: current.target });
+        expect(query.value).toEqual(pressOf(original));
+      }
+      if (receipt) reads.push(field);
+      try {
+        const reply = await route.handle({ auth, user: auth.user, signal, params, query: query.value, body: undefined });
+        if (method === "POST") {
+          expect(reply).toMatchObject({ done: true, receipt: { state: "effective" } });
+          throw Error("lost");
+        }
+        return { status: 200, text: JSON.stringify(reply) };
+      } catch (e) {
+        if (!(e instanceof RouteError)) throw e;
+        return { status: e.status, text: JSON.stringify({ error: e.message }) };
+      }
+    },
+  };
+  const client = createClient({
+    timers: browserDeps().timers, missing: createStore(null), canSwitch: false, settings: createUiSettings(null), close() {},
+    async connect() {
+      return { state: { phase: "direct", address: "fixture" }, credential: { token: () => token.token,
+        async renew() { return false; } }, road };
+    },
+  });
+  const loaded = Promise.withResolvers<JobsShown>();
+  const lost = Promise.withResolvers<JobsShown>();
+  const recovered = Promise.withResolvers<JobsShown>();
+  const reader = readJobs(client, "ship", shown => {
+    if (shown.problem) loaded.reject(Error(shown.problem));
+    if (!shown.jobs && !shown.loading) lost.reject(Error("lost selection"));
+    if (shown.jobs) loaded.resolve(shown);
+    if (shown.cancelled?.refused) {
+      if (reads.length) recovered.reject(Error(shown.cancelled.refused));
+      else lost.resolve(shown);
+    }
+    if (shown.cancelled?.refused === null && shown.jobs?.[0]?.state === "cancelled") recovered.resolve(shown);
+  });
+  try {
+    expect((await loaded.promise).jobs?.[0]?.state).toBe("queued");
+    await expect(readRecord(client, current.id, signal, current.scope, "previous")).rejects.toMatchObject({ status: 409 });
+    reader.cancel(current.id);
+    expect((await lost.promise).cancelled?.refused).toContain("lost");
+    expect((await first.harness.jobs.get(OWNER, current.id))?.state).toBe("cancelled");
+    client.reconnect();
+    expect((await recovered.promise).cancelled).toEqual({ job: current.id, refused: null });
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual(writes);
+    expect(x.events.filter(v => v.state === "cancelled")).toHaveLength(1);
+    expect(first.model.requests).toHaveLength(0);
+    first.state.barred = true;
+    await expect(readRecord(client, current.id, signal)).rejects.toMatchObject({ status: 403 });
+  } finally {
+    first.state.barred = false;
+    reader.stop();
+    client.close();
+    await x.close();
+  }
+});
 
 test("a queued cancellation lost after the job write confirms its one transition on reopen", async () => {
   const x = await enrolledJob("queued");

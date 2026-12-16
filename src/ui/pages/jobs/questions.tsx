@@ -3,50 +3,75 @@
 // tool and what it was called with; Go ahead lets the call run, Don't refuses it with the reason he gives, which the agent is told. The
 // questions answered or taken down stay listed below, with his answer.
 
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { JobView } from "../../../shared/api";
 import { jobTarget } from "../../job-watch";
 import { isRecord } from "../../../shared/json";
 import { type JobControls, type Pending, outcome } from "./actions";
+import { commandWords } from "../../board/command-words";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Pre, Section } from "../../../frontend/components";
 import { useJobRead, useJobRequest } from "./requests";
 import { json, when } from "../../words";
 
-export function JobQuestions(props: { controls?: JobControls; job: JobView; stamp: number }) {
+export function JobQuestions(props: { controls: JobControls; job: JobView; stamp: number; lifetime: AbortSignal;
+  unresolved: { current: (Pending & { id: string }) | undefined } }) {
   const app = useApp();
   const [nth, setNth] = useState(0);
   const [reason, setReason] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const request = useJobRequest();
+  const request = useJobRequest(props.lifetime);
   const [problem, setProblem] = useState<string | null>(null);
   const read = useJobRead(signal => app.client.call("GET /api/v1/jobs/:job/questions", { job: props.job.id }, { signal, singleAttempt: true }), [props.job.id, props.stamp, props.job.state, nth]);
-  const unresolved = useRef<(Pending & { id: string }) | undefined>(undefined);
+  const { unresolved, controls, job } = props;
+  const [checked, setChecked] = useState(false);
+  function check() {
+    const prior = unresolved.current;
+    if (!prior || busy || controls.signal?.aborted || prior.press.generation !== jobTarget(job)?.generation) return;
+    setBusy(prior.id);
+    void request(signal => controls.receipt(prior.press.op, signal), reply => {
+      setBusy(null);
+      const state = outcome(prior, "approval", prior.id, reply);
+      if (state === "refused" || !state) unresolved.current = undefined;
+      setProblem(state);
+      if (!state) {
+        setChecked(true);
+        setNth(n => n + 1);
+      }
+    }, words => {
+      setBusy(null);
+      setProblem(words);
+    });
+  }
+  useEffect(check, []);
   const questions = read.value?.questions ?? [];
   if (read.problem) return <p class="rpe-line" data-problem>{read.problem}</p>;
-  if (questions.length === 0) return null;
-  const answer = (id: string, go: boolean): void => {
-    if (busy !== null) return;
-    const { job, controls } = props;
-    const question = questions.find(q => q.id === id && q.state === "waiting");
-    const chosen = question && controls?.approval?.(job, question);
+  if (questions.length === 0 && !unresolved.current && !checked) return null;
+  function approved(id: string) {
+    const choices = questions.filter(q => q.id === id);
+    const question = choices.length === 1 && choices[0].state === "waiting" ? choices[0] : undefined;
+    const chosen = question && controls.approval?.(job, question);
     const observed = chosen?.id === id && chosen.call.trim() ? chosen.press : undefined;
     const target = jobTarget(job);
-    const prior = unresolved.current;
-    if (!controls || prior && prior.id !== id) return setProblem("unavailable");
-    if (!prior && observed && observed.rev && observed.epoch && observed.attempt && target?.run === job.id
+    if (observed && observed.rev.trim() && observed.epoch.trim() && observed.attempt?.trim() && target?.run === job.id
       && observed.generation === target.generation && observed.chat === (job.scope.chat ?? null)
       && observed.turn === job.scope.turn && observed.run === job.id) {
-      unresolved.current = { id, press: { ...observed, op: crypto.randomUUID() } };
+      return chosen;
     }
-    const pending = unresolved.current;
-    if (!pending) return setProblem("unavailable");
+  }
+  const answer = (id: string, go: boolean): void => {
+    if (busy !== null) return;
+    if (unresolved.current) return check();
+    const selected = approved(id);
+    if (!selected) return setProblem("unavailable");
+    const pending = { id, press: { ...selected.press, op: crypto.randomUUID() } };
+    unresolved.current = pending;
     setBusy(id);
+    setChecked(false);
     setProblem(null);
     const why = (reason[id] ?? "").trim();
     const body = { press: pending.press, go, ...(!go && why && { reason: why }) };
-    void request<unknown>(signal => prior ? controls.receipt(prior.press.op, signal)
-      : app.client.call("POST /api/v1/jobs/:job/questions/:question/answer", { job: job.id, question: id }, { signal, singleAttempt: true, body }),
+    void request<unknown>(signal => app.client.call("POST /api/v1/jobs/:job/questions/:question/answer", { job: job.id, question: id }, { signal, singleAttempt: true, body }),
       said => {
         setBusy(null);
         const state = outcome(pending, "approval", id, said);
@@ -65,6 +90,8 @@ export function JobQuestions(props: { controls?: JobControls; job: JobView; stam
   const waiting = questions.filter((q) => q.state === "waiting");
   return (
     <Section id="questions" title={waiting.length === 0 ? "What it asked you" : `It waits for your word (${waiting.length})`}>
+      {checked && <p class="rpe-line" data-receipt>{commandWords.effective}</p>}
+      {unresolved.current && <Button size="sm" busy={busy !== null} onClick={check}>{commandWords.receipt}</Button>}
       <ul class="rpe-plain lre-stack">
         {questions.map((q) => (
           <li key={q.id} class="lre-stack" data-question={q.id} data-question-state={q.state}>
@@ -73,7 +100,7 @@ export function JobQuestions(props: { controls?: JobControls; job: JobView; stam
               {q.state === "waiting" ? <Badge tone="warn">waiting</Badge> : q.state === "taken_down" ? <Badge>taken down</Badge> : <Badge tone={q.answer?.go === true ? "pos" : "neg"}>{q.answer?.go === true ? "you said go ahead" : `you said no${q.answer?.reason === undefined ? "" : `: ${q.answer.reason}`}`}</Badge>}
             </span>
             <Pre text={json(q.args)} />
-            {q.state !== "waiting" ? null : (
+            {q.state !== "waiting" ? null : !approved(q.id) ? <span class="rpe-meta">{commandWords.unavailable}</span> : (
               <div class="lre-inline rpe-wrap">
                 <Button size="sm" busy={busy === q.id} onClick={() => answer(q.id, true)}>
                   Go ahead
