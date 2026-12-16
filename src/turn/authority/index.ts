@@ -219,6 +219,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     const resolver = source;
     const handle = peer;
     const recovery = locator.kind === "recover";
+    const history = locator.kind === "history" ? harness().talks : undefined;
+    const backfill = history?.backfill;
     requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
     let stored = false;
     const allowed = (placing?: string) => {
@@ -226,6 +228,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       if (!(recovery ? starting : ready) || handle !== peer
         || locator.user !== user() || signal.aborted || stop.signal.aborted || auth && !authenticated(app, auth)
         || Buffer.compare(cursorKey, resolver.cursorKey) !== 0) return false;
+      if (locator.kind === "history" && (!backfill || harness().talks !== history || history?.backfill !== backfill
+        || app.builds.barred || draining)) return false;
       const inventory = resolver.inventory(locator.user);
       // The insert trigger marks the new row before retain() removes it.
       // Only that proof can run while its own single marker is outstanding.
@@ -329,7 +333,34 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     if (!op?.facts.producer || op.facts.use.kind === "recover" || !op.current()) return;
     return { facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
   });
+  const prepare = source.history;
   const lane: LaneAuthority = {
+    ...(prepare && {
+      async prepareHistory() {
+        const api = harness().talks;
+        const backfill = api?.backfill;
+        if (!api || !backfill || !ready || draining) return;
+        const signal = AbortSignal.any([stop.signal, app.builds.stopping, app.builds.withdrawing]);
+        let failure: unknown;
+        let previous: { session: string; checkpoint: string } | undefined;
+        await prepare(signal, async session => {
+          if (signal.aborted || harness().talks !== api || api.backfill !== backfill) return false;
+          return run({ kind: "history", user: user(), session }, signal, async op => {
+            if (active.size > op.facts.limits.scan || [...active].some(other => other !== op &&
+              other.scope.session === session && (other.facts.enrollment || other.candidate))) return false;
+            const { checkpoint } = op.facts;
+            if (previous?.session === session && previous.checkpoint !== checkpoint || !op.current()) return false;
+            previous = { session, checkpoint };
+            const result = await backfill.call(api, structuredClone(op.scope), signal);
+            return op.current() && result === "indexing";
+          }).catch(error => {
+            failure ??= error;
+            return false;
+          });
+        });
+        if (failure) throw failure;
+      },
+    }),
     ...(source.openThread && {
       async openThread(auth, chat, signal) {
         requireEvidence(ready && peer && !draining && !app.builds.barred && authenticated(app, auth), "forbidden");

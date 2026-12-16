@@ -39,6 +39,7 @@ export type TalkOrigin = Catalog & {
   verifyClosedCorrection(writer: string, run: string, original: string, binding: string, seal: string): boolean;
 };
 export type Lookup =
+  | { kind: "history"; user: string; session: string }
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
   | { kind: "post"; user: string; session: string; run: string; message: string; read?: TalkRead }
   | { kind: "turn"; user: string; scope: TurnRequest["scope"] }
@@ -225,6 +226,7 @@ export interface LiveInputs {
 export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
+  history?(writer: string, store: string): string | undefined;
   leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
@@ -252,6 +254,7 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  history?(signal: AbortSignal, batch: (session: string) => Promise<boolean>): Promise<void>;
   observeTalk?(read: ObserveTalk): void;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];
@@ -288,6 +291,7 @@ export interface LaneAuthority extends LaneCalls {
   withdrawThread?: ThreadOwner["withdraw"];
   steering?: SteerSource;
   closeIntent?: CloseIntent;
+  prepareHistory?(): Promise<void>;
   activate(): Promise<void>;
   current(): HostUserScope | undefined;
   post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,

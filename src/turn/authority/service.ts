@@ -68,6 +68,12 @@ export function installedAssistant(turns: () => Turns | null, work: AuthorityMou
       return { rev: digest({ actions, roles, predicates }), actions, roles, predicates };
     }
     const policy = { limits: () => limits, registry };
-    return { ...policy, turns: lane, work, ...originalRecovery(app, lookup, policy) };
+    const continuity = owner.continuity;
+    return { ...policy, turns: lane, work, ...originalRecovery(app, lookup, policy),
+      history(writer, store) {
+        if (continuity && continuity === owner.continuity && lane()?.harness.talks?.backfill)
+          return continuity.call(owner, writer, store);
+      },
+    };
   });
 }
