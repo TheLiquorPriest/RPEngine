@@ -17,12 +17,13 @@ import type { SceneQuery } from "../../src/shared/scene-events";
 import { STORE_MIGRATIONS } from "../../src/store/schema";
 import { FIRST_REALITY } from "../../src/store/types";
 import { EvidenceService } from "../../src/turn/evidence";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
+import { RETENTION_MIGRATIONS } from "../../src/turn/retention-tables";
+import { TREE_MIGRATIONS } from "../../src/tree/chats";
 import { appendScene, type SceneAdmission, type SceneContext, type SceneSource } from "../../src/turn/scene-events";
 import { sceneRead } from "../../src/turn/scene-events/read";
 import { type SceneBinding, sceneRoutes } from "../../src/turn/scene-routes";
 import { STORE_AREAS } from "../../src/turn/store-areas";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
+import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "../../src/turn/tables";
 import { INN, INN_ROWS, worldWith } from "../iface/map/fixtures";
 import { engine, goTo, play, shown, testStore, USER } from "../store/fixtures";
 
@@ -48,7 +49,10 @@ async function fixture(openAt?: { file: string; turn: string }) {
   const db = openDatabase(file, 2000);
   const migrations = new Migrations();
   migrations.add("store", STORE_MIGRATIONS);
-  migrations.add("harness", [...HARNESS_MIGRATIONS.filter(s => s.version < 35), EVIDENCE_STEP]);
+  migrations.add("prompt", PROMPT_MIGRATIONS);
+  migrations.add("files", TREE_MIGRATIONS);
+  migrations.add("harness", HARNESS_MIGRATIONS);
+  migrations.add("retention", RETENTION_MIGRATIONS);
   migrate(db, migrations, { user: USER, version: "new", backups: null, now: () => 1 });
   const writes = new WriteQueue(db, 20);
   const workers = new Workers({ name: "scene", threads: 1, log: lineLog(() => {}) });
@@ -79,6 +83,9 @@ async function fixture(openAt?: { file: string; turn: string }) {
     db, writes, scope, recipient: "viewer", store: "local", rows: 50, bytes: 32000, now: () => state.clock,
     authorize: (_, caller) => state.allowed && caller.grant.rev === state.grant,
     visible: (_, __, recipient, r) => recipient === "viewer" && r.id !== "hidden",
+    provenance: (into, caller) => into === db && into.inTransaction && caller.chat === chat
+      ? { complete: true, peers: [], sources: [{ chat, kind: "turn", item: turn }, { chat, kind: "session", item: session }] }
+      : undefined,
     attest: () => true, observed: () => false, external: () => "current", producer: () => false, intake: () => undefined,
   });
   const cut = { evidence, node: state.node, current: () => s.path(chat).some(p => p.node === state.node && p.turn === turn) };

@@ -1447,7 +1447,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
             run: (args, ctx) => talks.made(ctx.scope, tool.name, ctx.callId, (keepChanges) => {
               const at: AreaCtx = { ...ctx, keepChanges };
               return tool.run(args, at);
-            }),
+            }, ctx.admission?.invocation, ctx.signal),
           }));
         },
         // Every tool `all` can return for some scope (RPH warns only of a listed name none of them is): the chat's areas, the Assistant's

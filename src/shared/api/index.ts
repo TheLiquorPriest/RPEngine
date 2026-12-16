@@ -4,8 +4,10 @@
 // the MCP server. Do not edit it: a route's declaration is where a type changes, and `bun run api`
 // writes this again. The reference for people is docs/api.md, written beside it.
 
+import type { BoardRange, BoardRead } from "../board";
 import type { JournalNote } from "../ledger";
 import type { OrgView } from "../org-view";
+import type { PaneAttestations, PaneBindings, PaneCheck, PaneDefinition, PaneDiff, PaneRange, PaneReceipt, PaneResolution, PaneResult, PaneRevisions, PaneSelection, PaneWindow, PaneWindowPage } from "../panes";
 import type { StateView } from "../state-view";
 
 /** Any JSON value. */
@@ -230,10 +232,12 @@ export interface ApplyNowReply {
 export interface ApprovalAnswerBody {
   go: boolean;
   reason?: string;
+  press?: SteerPress;
 }
 
 /** Whether his word reached a question that was waiting. */
 export interface ApprovalAnswerReply {
+  receipt?: CommandReceipt;
   answered: boolean;
   state: "answered" | "settled" | "unknown";
 }
@@ -483,6 +487,7 @@ export interface BuildsReply {
 
 /** The builds that meet at RPE, as its builds route and "Update now" give them. */
 export interface BuildsStatus {
+  identities?: { running: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null }; disk: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null }; extension: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null }; waiting: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null } };
   /** The build this process runs. */
   running: string;
   /** The build of the app file on disk; null where there is no file, or it gives none. */
@@ -753,6 +758,7 @@ export interface CastMemberRow {
   name: string;
   /** The chat it was first cast in: this chat, or one this chat was branched from. */
   chat: string;
+  obsoleteParked?: boolean;
   /** Its casting at the reading; null when it has none there (in the cast, not yet cast). */
   casting: CastingRow | null;
   /** Where its record on the path came from: writes on turns a migration's import wrote (carried), and writes on turns RPE played. */
@@ -786,6 +792,18 @@ export interface CastReply {
   turn: TurnId | null;
   /** In the order they were made: this chat's, and those of the chats it was branched from. */
   characters: CastMemberRow[];
+}
+
+/** One current mind entry or memory and its replacement text. */
+export interface CastRewordAsk {
+  id: string;
+  rev: string;
+  text: string;
+}
+
+/** Whether the owner changed the words. */
+export interface CastRewordReply {
+  changed: boolean;
 }
 
 /** How large a part a character plays. */
@@ -1063,6 +1081,22 @@ export interface CheckStoppedShown {
 
 /** Why a rule's question was not answered by the classifier named for rules' questions. */
 export type ClassifyFailure = { code: "part" } | { code: "classifies_none"; connection: string; provider: string } | { code: "unknown_model"; connection: string; model: string; apis: string[]; api?: string } | { code: "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none"; connection: string } | { code: "too_long"; connection: string; model: string; window: number; tokens: number } | { code: "too_big"; connection: string; max: number; value: number } | { code: "failed"; connection: string; model: string; kind: CallFailureKind; status?: number; said?: string; tries: number } | { code: "no_answer"; connection: string; model: string; tries: number; probability?: number } | { code: "stopped" };
+
+/** The recorded outcome of an owner control. */
+export interface CommandReceipt {
+  op: string;
+  requested: "answerJob" | "cancelJob" | "stopTalk" | "closeTalk" | "letGoItems" | "handoff" | "pauseLane" | "letGoLane" | "stopLane" | "pauseSession" | "letGoSession" | "stopSession" | "pause" | "letGo" | "pauseTurn" | "letGoTurn" | "stopTurn" | "pauseJob" | "letGoJob" | "say" | "tell" | "answer" | "retry" | "runOn" | "approval" | "forgetStanding";
+  argsDigest: string;
+  observed: string;
+  generation: string;
+  target: string;
+  affected: string[];
+  survivors: string[];
+  state: "requested" | "pending" | "effective" | "refused" | "uncertain";
+  reason?: string;
+  event?: string;
+  effectiveAt?: number;
+}
 
 /** How RPE stands as its own command line is told: the keys in force, the switches and the builds in words. */
 export interface CommandStatus {
@@ -1407,6 +1441,7 @@ export type EntryPart = "growth" | "mind" | "relationship" | "knowledge" | "hist
 
 /** An entry of a character's record as it stands on the path read: its fields, story time of its first write, its first write, whether it is struck, and every write of it. */
 export interface EntryRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -1487,7 +1522,7 @@ export interface FactShown {
   fields?: string[];
   from: "rph" | "host";
   clash?: true;
-  value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; fields?: { [key: string]: JsonValue } } | null;
+  value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; rowGroups?: { [key: string]: string[][] }; fields?: { [key: string]: JsonValue } } | null;
   rules: string[];
 }
 
@@ -2212,6 +2247,7 @@ export interface JobView {
   agent: string;
   brief: string;
   state: JobState;
+  target?: { job: string; generation: string; rev: string; run: string | null };
   scope: RunScope;
   startedBy: AgentRef | "user";
   /** The session it was started in. */
@@ -2246,7 +2282,7 @@ export interface JobView {
   /** For a job the owner started again: the job it repeats. */
   repeats?: string;
   /** For a job that asks: the ask point it reached, and the tokens it had spent when it did. */
-  asks?: { at: number; tokens: number };
+  asks?: { at: number; tokens: number; target?: { job: string; generation: string; rev: string; run: string; question: string; questionRev: string } };
   /** What the owner gave it beyond its limits by carrying it on, added up over every time he did. */
   more?: JobLimits;
   /** For a tag check: the connection it measures, by id. */
@@ -2732,12 +2768,14 @@ export interface LiveSessions {
 export interface LiveTell {
   to: string;
   words: string;
+  press?: SteerPress;
   wake?: boolean;
   urgent?: boolean;
 }
 
 /** What became of his words: at-work, heard at the session's next request; inbox, taken at its next stretch; woken, a stretch began for them; window, said into the window; null where to names no standing session and no window. */
 export interface LiveTold {
+  receipt?: CommandReceipt;
   became: "at-work" | "inbox" | "woken" | "window" | null;
 }
 
@@ -3143,6 +3181,7 @@ export interface MemoryItems {
 
 /** A memory, with its tier, strength (0 to 1) and whether it has faded to its gist, at story time at the reading (none while struck). */
 export interface MemoryRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -3330,6 +3369,7 @@ export interface MindFileItems {
 
 /** A mind file a migration carried, word for word (null: its row holds no text), with its filed mark. */
 export interface MindFileRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -3359,11 +3399,14 @@ export interface MissingPermissionShown {
   why: string;
 }
 
-/** One model offered by a connection's provider, by id, display name, and optional supported thinking efforts. */
+/** One model offered by a connection's provider, with supported efforts and longest reply when known. */
 export interface ModelChoice {
   id: string;
   name: string;
   efforts?: Effort[];
+  /** Effective longest reply in output tokens. */
+  maxReply?: number;
+  maxReplySource?: "override" | "provider" | "catalog";
 }
 
 /** A model's price in US dollars per million tokens, and where it came from. */
@@ -3679,6 +3722,7 @@ export interface PerceptionRecordReply {
 
 /** A perception, with the turn it is of and that turn's reply. */
 export interface PerceptionRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -4354,7 +4398,7 @@ export interface RuleFiring {
   callId?: string;
   tool?: string;
   matched?: string;
-  fact?: { name: string; value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; fields?: { [key: string]: JsonValue } } };
+  fact?: { name: string; value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; rowGroups?: { [key: string]: string[][] }; fields?: { [key: string]: JsonValue } } };
   reminded?: "connection";
   action: "cut" | "remind" | "hold" | "follow-up" | "briefing" | "call";
   dropped?: string;
@@ -4680,6 +4724,7 @@ export interface SessionCompactions {
 /** Whether his press took: false where the session was held already (pause), was not held (let go), had no stretch at work (stop), or is not one of the chat's. */
 export interface SessionControlled {
   done: boolean;
+  receipt?: CommandReceipt;
 }
 
 /** Outcome of pausing, resuming, or stopping a standing session. */
@@ -5248,12 +5293,37 @@ export interface Status {
   lumiverse: string | null;
 }
 
+/** The observation and operation selected on the page. */
+export interface SteerPress {
+  op: string;
+  generation: string;
+  rev: string;
+  epoch: string;
+  chat: string | null;
+  run?: string;
+  turn?: string;
+  attempt?: string;
+  sessionIncarnation?: string;
+  confirmTurn?: string;
+}
+
+/** The receipt and any confirmed result. */
+export interface SteerReply {
+  receipt: CommandReceipt;
+  done?: boolean;
+  answered?: boolean;
+  settled?: boolean;
+  did?: "now" | "again" | null;
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+}
+
 /** What stopped a run where it stood, its reply going out with what it had: one of RPH's limits (calls, tokens, time), or the hold of a reply asked for whole, in milliseconds from the request's arrival. */
 export type StoppedBy = { limit: LimitHit } | { hold: number };
 
 /** True when the turn was running and is being stopped, false when it had already ended. */
 export interface StopReply {
   stopped: boolean;
+  receipt?: CommandReceipt;
 }
 
 /** One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, a word more on that where its setting does not say it all, and what its press prunes by that setting. */
@@ -5697,11 +5767,12 @@ export interface TalkChangeWords {
 }
 
 /** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words. */
-export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[]; changeState?: "uncertain" | "malformed" | "oversize" | "pending"; changeNext?: number };
+export type TalkEntryShown = { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[]; changeState?: "uncertain" | "malformed" | "oversize" | "pending"; changeNext?: number };
 
 /** A message to a thread. */
 export interface TalkMessage {
   message: string;
+  correction?: { id: string; rev: string; continuation?: { run: string; cursor: string } };
 }
 
 /** A new thread: the chat it is of (null: of no chat) and his first message. */
@@ -5710,11 +5781,17 @@ export interface TalkOpen {
   message: string;
 }
 
-/** A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left. */
+/** A thread and a page of its entries, oldest first. A recent page shows only words delivered during this service run. It cannot establish complete history or permission to act. */
 export interface TalkRead {
   talk: TalkShown;
   entries: TalkEntryShown[];
   before: string | null;
+  source?: "recent";
+  pageGeneration?: string;
+  next?: string;
+  asOf?: string;
+  unavailable?: string;
+  gaps?: { from: string; to: string; reason: string }[];
 }
 
 /** A thread as it stands. */
@@ -5732,12 +5809,22 @@ export interface TalkShown {
   state: "open" | "closed";
   run: string | null;
   first: string;
+  generation?: string;
+  epoch?: string;
+  rev?: string;
+  firstSize?: number;
+  firstRevision?: string;
+  indexState?: string;
+  stoppable?: { run: string; generation: string; rev: string; epoch: string };
 }
 
 /** Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands. */
 export interface TalkStopped {
   stopped: boolean;
   talk: TalkShown;
+  op: string;
+  state: string;
+  receipt: CommandReceipt;
 }
 
 /** The current or latest recorded Assistant run, through seq inclusive. Null run means no record was found. Read again on reconnect. */
@@ -5748,6 +5835,12 @@ export interface TalkWork {
   now?: number;
   ended: boolean;
   unavailable?: true;
+  reason?: string;
+  generation?: string;
+  high?: number;
+  next?: string;
+  asOf?: string;
+  gaps?: { from: number; to: number; reason: string }[];
   agents: TalkWorker[];
   asks: TalkAsk[];
 }
@@ -5844,7 +5937,7 @@ export interface TraceDelta {
 }
 
 /** What RPH did; each kind's fields are the facts of it. */
-export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; previousRun?: string; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; deferred?: true | "15m" | "1h" | "24h"; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_deferred"; call: number; model: string; pollAt: number; expiresAt?: number } | { kind: "call_deferred_fallback"; call: number; waitedMs: number; reason: "wait" | "expired" } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; thinkingSummary?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache; parts?: PartSpend[]; answerCost?: number; pastWindow?: true; cutToFit?: true; cutShort?: true; deferred?: { waitedMs: number; billed?: true; fallback?: true } } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string; stop?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "picture_drawn"; callId: string; connection: string; model: string; pictures: number; usage: Usage; ms: number; said?: string; tries: number } | { kind: "picture_kept"; callId: string; kept: { path: string; mimeType: string; bytes: number; width?: number; height?: number; reply: boolean }[]; unkept?: { pictures: number; reason: string } } | { kind: "picture_failed"; callId: string; connection?: string; model?: string; failure: "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted" | "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; status?: number; said?: string; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; usage?: Usage } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "warm_judged"; made: boolean; tokens: number; counted: "reported" | "estimated"; warmCost: number; missCost: number; savings: number; least: number } | { kind: "warm_unjudged"; why: "unpriced" } | { kind: "tool_started"; invocation?: string | null; callId: string; tool: string; args: JsonValue; via?: "tool_use" | "codemode" } | { kind: "tool_update"; invocation?: string | null; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; invocation?: string | null; resultRef?: Ref | null; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; permissions?: CallPermission[]; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_classified"; rule: string; path: string; probability: number; bar: number; fired: boolean } | { kind: "rule_unclassified"; rule: string; path: string; failure: ClassifyFailure } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; question?: string; callId: string; tool: string; lane: string } | { kind: "approval_answered"; question?: string; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "player_answered"; call: string; text: string } | { kind: "tried_again"; call: number; how: "now" | "again" } | { kind: "runs_on"; call: number; connection?: string; model?: string; effort?: Effort } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "part_released"; part: string; order: number; text: string; beats?: string[]; by?: AgentRef; final: boolean } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "background" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "compaction_unplaced"; session: string; reason: "background"; of: "turns" | "run"; before: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "session"; session: string; change: "unkept"; turn?: string; key?: string; code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part"; path?: string; to?: string; version?: number; current?: number; cause?: string; lines?: { [key: string]: number } } | { kind: "carry"; root: string; of: number; done: number; bytes: number } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "turn_settled"; turn: string } | { kind: "run_ended"; outcome: RunOutcome };
+export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; previousRun?: string; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; deferred?: true | "15m" | "1h" | "24h"; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_deferred"; call: number; model: string; pollAt: number; expiresAt?: number } | { kind: "call_deferred_fallback"; call: number; waitedMs: number; reason: "wait" | "expired" } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; thinkingSummary?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache; parts?: PartSpend[]; answerCost?: number; pastWindow?: true; cutToFit?: true; cutShort?: true; deferred?: { waitedMs: number; billed?: true; fallback?: true } } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string; stop?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "picture_drawn"; callId: string; connection: string; model: string; pictures: number; usage: Usage; ms: number; said?: string; tries: number } | { kind: "picture_kept"; callId: string; kept: { path: string; mimeType: string; bytes: number; width?: number; height?: number; reply: boolean }[]; unkept?: { pictures: number; reason: string } } | { kind: "picture_failed"; callId: string; connection?: string; model?: string; failure: "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted" | "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; status?: number; said?: string; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; usage?: Usage } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "warm_judged"; made: boolean; tokens: number; counted: "reported" | "estimated"; warmCost: number; missCost: number; savings: number; least: number } | { kind: "warm_unjudged"; why: "unpriced" } | { kind: "tool_started"; invocation?: string | null; callId: string; tool: string; args: JsonValue; via?: "tool_use" | "codemode" } | { kind: "tool_update"; invocation?: string | null; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; invocation?: string | null; resultRef?: Ref | null; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; permissions?: CallPermission[]; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring | null } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_classified"; rule: string; path: string; probability: number; bar: number; fired: boolean } | { kind: "rule_unclassified"; rule: string; path: string; failure: ClassifyFailure } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; question?: string; callId: string; tool: string; lane: string } | { kind: "approval_answered"; question?: string; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "player_answered"; call: string; text: string } | { kind: "tried_again"; call: number; how: "now" | "again" } | { kind: "runs_on"; call: number; connection?: string; model?: string; effort?: Effort } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "part_released"; part: string; order: number; text: string; beats?: string[]; by?: AgentRef; final: boolean } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "background" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "compaction_unplaced"; session: string; reason: "background"; of: "turns" | "run"; before: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "session"; session: string; change: "unkept"; turn?: string; key?: string; code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part"; path?: string; to?: string; version?: number; current?: number; cause?: string; lines?: { [key: string]: number } } | { kind: "carry"; root: string; of: number; done: number; bytes: number } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "turn_settled"; turn: string } | { kind: "run_ended"; outcome: RunOutcome };
 
 /** An event of RPH's, numbered within its run, with who did it and where; for a sub-agent or a job, the agent, run and tool call that started it. No agent for a record of the host's word outside any agent's work (a session opened, closed, forked or opened again by a call of the sessions API). */
 export interface TraceRecord {
@@ -6028,6 +6121,7 @@ export interface TurnChange {
 /** Whether the control took: false when the turn's run is not going on (or, for resume, was not held by his pause; for say, the words were empty). */
 export interface TurnControlled {
   done: boolean;
+  receipt?: CommandReceipt;
 }
 
 /** A turn's id: the id RPE gives a turn when it begins it. */
@@ -6296,6 +6390,7 @@ export interface TurnRunRow {
 /** What he says to the Author while the turn runs: it reaches the lead at its next model call, as his words. */
 export interface TurnSay {
   text: string;
+  press?: SteerPress;
 }
 
 /** A chat's turns, newest first; and, where the chat holds more than one reality, how many and the scene's. */
@@ -6502,14 +6597,14 @@ export interface VersionedFilesReply {
   files: { path: string; versions: number; last: number; gone: boolean }[];
 }
 
-/** A wait and its revision. Database waits have no agent. */
-export type WaitRecord = { id: string; scope: RunScope; run: string; what: "turn" | "job" | "talk" | "stretch"; work?: WorkRef; parent?: string; since: number; ended?: number; rev: string; reason: { on: "carry"; root: string; of: number; done: number; bytes: number } | { on: "held" } } | { id: string; scope: RunScope; run: string; what: "turn" | "job" | "talk" | "stretch"; work?: WorkRef; parent?: string; since: number; ended?: number; rev: string; agent: AgentRef; reason: WaitOn | { on: "player"; call: string; question: string } | { on: "join"; join: string; pieces: string[] } };
-
 /** One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart. */
 export type WaitingOnUser = { kind: "guidance"; path: string; done: boolean } | { kind: "agent"; id: string; path: string; done: boolean; pins: string[]; deadTools: string[] } | { kind: "skill"; id: string; path: string; done: boolean } | { kind: "connection"; where: string; connection: string; agent: string | null; path: string | null; done: boolean } | { kind: "paused"; chat: string; questions: number; answered: "keep" | "discard" | null; done: boolean } | { kind: "staged"; chat: string; staged: number; done: boolean } | { kind: "chat"; chat: string; chips: number; reviewCards: number; rollback: boolean; done: boolean } | { kind: "filing"; chat: string; characters: number; notes: boolean; done: boolean } | { kind: "row"; path: string; done: boolean } | { kind: "pin"; file: string; role: string; done: boolean } | { kind: "text"; id: string; reason: string; missing: string[]; path: string; done: boolean };
 
 /** What a run or call waits on before its next step: restart recovery (`taken-up`), pause/job hold (`hold`), chat concurrency slot (`place`), tool or helper answer (`answer`), or user approval (`approval`). */
 export type WaitOn = { on: "taken-up" } | { on: "hold"; reason: "paused" | "all" | "asking" } | { on: "place" } | { on: "answer"; call: string; tool: string; from: string[] } | { on: "approval"; call: string; id: string };
+
+/** A wait and its revision. Database waits have no agent. */
+export type WaitRecord = { id: string; scope: RunScope; run: string; what: "turn" | "job" | "talk" | "stretch"; work?: WorkRef; parent?: string; since: number; ended?: number; rev: string; reason: { on: "carry"; root: string; of: number; done: number; bytes: number } | { on: "held" } } | { id: string; scope: RunScope; run: string; what: "turn" | "job" | "talk" | "stretch"; work?: WorkRef; parent?: string; since: number; ended?: number; rev: string; agent: AgentRef; reason: WaitOn | { on: "player"; call: string; question: string } | { on: "join"; join: string; pieces: string[] } };
 
 /** A run or call currently waiting as recorded by RPH, including across restarts. */
 export interface WaitView {
@@ -6643,6 +6738,18 @@ export interface WindowKept {
 /** How long a shared window lives: the turn, the scene, or the chat. */
 export type WindowLife = "turn" | "scene" | "chat";
 
+/** A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them. */
+export interface WorkflowView {
+  name: string;
+  path: string;
+  level: LayerLevel;
+  replaces: { level: LayerLevel; path: string }[];
+  when?: string;
+  situations?: string[];
+  phases: { name: string; line: string; skills?: string[] }[];
+  header: { [key: string]: JsonValue };
+}
+
 /** The assignment and attempt that produced this work. */
 export interface WorkRef {
   assignment: string;
@@ -6654,18 +6761,6 @@ export interface WorkRef {
   job?: string;
   session?: string;
   talk?: string;
-}
-
-/** A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them. */
-export interface WorkflowView {
-  name: string;
-  path: string;
-  level: LayerLevel;
-  replaces: { level: LayerLevel; path: string }[];
-  when?: string;
-  situations?: string[];
-  phases: { name: string; line: string; skills?: string[] }[];
-  header: { [key: string]: JsonValue };
 }
 
 /** What attaching came to: whether the chat plays the world's head from its next turn, the revision it plays, where it stood if it played a world already, and whether a turn runs now. */
@@ -7095,6 +7190,96 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** List visible artifact heads. */
+  "GET /api/v1/artifacts": {
+    params: Record<string, never>;
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string; cursor?: string };
+    body: undefined;
+    reply: PaneRevisions;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Apply one authorized change to a draft, revision, decision, membership or binding. */
+  "POST /api/v1/artifacts/:id/commands": {
+    params: { id: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string };
+    body: { kind: "create"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: null; parts: { key: string; value: JsonValue; sources: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] }[] } | { kind: "revise"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; parts: { key: string; value: JsonValue; sources: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] }[] } | { kind: "amend"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; lock: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; reasonRef: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; parts: { key: string; value: JsonValue; sources: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] }[]; relock?: boolean } | { kind: "lock"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; parts: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] } | { kind: "sign"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; decision: "approve" | "decline" } | { kind: "share"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; recipient: string; rights: ("read" | "write" | "lock" | "sign" | "interpret" | "share" | "bind")[] } | { kind: "bind"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; workflow: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; contractDigest: string; assignment: string; attempt: string; piece?: string; bindingRev: string; use: string; artifact: { space: string; kind: string; id: string; rev: string; part?: string; digest: string } };
+    reply: PaneResult;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Read a page of immutable revisions of one artifact. */
+  "GET /api/v1/artifacts/:id/history": {
+    params: { id: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string; cursor?: string };
+    body: undefined;
+    reply: PaneRevisions;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Read a range from one part at its selected revision. */
+  "GET /api/v1/artifacts/:id/revisions/:rev": {
+    params: { id: string; rev: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string; part: string; from: number; to: number; cursor?: string };
+    body: undefined;
+    reply: PaneRange;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Read the locks, approvals and declines recorded for this exact content. */
+  "GET /api/v1/artifacts/:id/revisions/:rev/attestations": {
+    params: { id: string; rev: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string; digest: string; cursor?: string };
+    body: undefined;
+    reply: PaneAttestations;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Compare changed parts with another selected revision. */
+  "GET /api/v1/artifacts/:id/revisions/:rev/compare": {
+    params: { id: string; rev: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string; compare: string; cursor?: string };
+    body: undefined;
+    reply: PaneDiff;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Interpret a revision under its stored definition. */
+  "GET /api/v1/artifacts/:id/revisions/:rev/schema": {
+    params: { id: string; rev: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string };
+    body: undefined;
+    reply: PaneDefinition;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Resolve the selected effective source and its reusable definitions. */
+  "GET /api/v1/artifacts/definitions/:id": {
+    params: { id: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string; kind: string; rev: string; digest: string; part?: string };
+    body: undefined;
+    reply: PaneResolution;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Read an existing operation state without repeating the change. */
+  "GET /api/v1/artifacts/receipts/:op": {
+    params: { op: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; chat?: string };
+    body: undefined;
+    reply: PaneReceipt;
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** Every copy of the database taken before a migration, every archive rpe backup made in the data folder, and every backup the migration took, with its kind, size and date; RPE removes none but the copies past database.copiesKept. */
   "GET /api/v1/backups": {
     params: Record<string, never>;
@@ -7325,6 +7510,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Read active work, the selected or latest turn and the newest job in this chat. */
+  "GET /api/v1/chats/:chat/board": {
+    params: { chat: string };
+    query: { turn?: TurnId; cursor?: string };
+    body: undefined;
+    reply: BoardRead;
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** A chat's bootstrap: the six facts of "done enough"; the start as it stands (whether the skill is in force, the relive words it offers, the token limit at which a job asks, how a cached token counts, and each cap on a bootstrap job's run); the chat's bootstrap jobs under way; and the question of each that waits for his word. */
   "GET /api/v1/chats/:chat/bootstrap": {
     params: { chat: string };
@@ -7445,6 +7640,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Revises only the words of one current mind entry or memory at the revision the owner read. */
+  "POST /api/v1/chats/:chat/cast/:character/reword": {
+    params: { chat: string; character: string };
+    query: Record<string, never>;
+    body: CastRewordAsk;
+    reply: CastRewordReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** A character's session as its sheet shows it: the standing session that plays it (its own, or its group's ensemble), where it stands, its window, what waits for it, its last stretch, its settings and the profiles it may run on. */
   "GET /api/v1/chats/:chat/cast/:character/session": {
     params: { chat: string; character: string };
@@ -7512,6 +7717,26 @@ export interface ApiRoutes {
     body: undefined;
     reply: TapReply;
     paged: false;
+    long: false;
+    joined: false;
+  };
+  /** correction_preview */
+  "GET /api/v1/chats/:chat/evidence": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: { message: string; items: ({ type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; id: string; rev: string })[] };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** correction_preview */
+  "GET /api/v1/chats/:chat/evidence/:id/impact": {
+    params: { chat: string; id: string };
+    query: { rev: string; limit?: number; cursor?: string };
+    body: undefined;
+    reply: { items: ({ source: { ref: { kind: string; id: string; rev: string; part?: string }; type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; unavailable: boolean }; focus: { ref: { kind: string; id: string; rev: string; part?: string }; type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; unavailable: boolean }; path: string[]; edges: ({ id: string; direction: "from" | "to"; related: { ref: { kind: string; id: string; rev: string; part?: string }; type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; unavailable: boolean }; reason?: { kind: string; id: string; rev: string; part?: string }; relation: "use" | "excerpt" | "support" | "contradiction" | "replacement" | "derivation" | "possible_match"; strength: "direct" | "independent" | "candidate" | "unknown"; category: "dependent" | "independent" | "candidate" | "unknown" | "context" })[]; active: ({ id: string; delivery?: { form: "whole" | "range" | "outline" | "pointer" | "missing" | "superseded" | "unknown"; status: "offered" | "admitted" | "request-visible" | "transport" | "response" | "acknowledged" | "unknown" } })[]; owed: ({ id: string; delivery?: { form: "whole" | "range" | "outline" | "pointer" | "missing" | "superseded" | "unknown"; status: "offered" | "admitted" | "request-visible" | "transport" | "response" | "acknowledged" | "unknown" } })[]; coverageUnknown: boolean; truncated: boolean; uncertain: boolean })[]; next: string | null };
+    paged: true;
     long: false;
     joined: false;
   };
@@ -7635,7 +7860,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same. */
+  /** He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). A character with no playing session cannot start either job. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); a character no session plays (page_take_in_not_played or page_in_order_not_played) or, for in-order, one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same. */
   "POST /api/v1/chats/:chat/jobs/take-in": {
     params: { chat: string };
     query: Record<string, never>;
@@ -7665,6 +7890,36 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
+  /** Controls the selected lane. */
+  "POST /api/v1/chats/:chat/lanes/:lane/pause": {
+    params: { chat: string; lane: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Controls the selected lane. */
+  "POST /api/v1/chats/:chat/lanes/:lane/resume": {
+    params: { chat: string; lane: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Controls the selected lane. */
+  "POST /api/v1/chats/:chat/lanes/:lane/stop": {
+    params: { chat: string; lane: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** The chat's standing sessions as Live shows them: each as its records say it stands, the words that wait for its next stretch, and, where a stretch of it works in a run going on, that run and whether it works, waits, listens or is held. */
   "GET /api/v1/chats/:chat/live/sessions": {
     params: { chat: string };
@@ -7678,7 +7933,7 @@ export interface ApiRoutes {
   /** Lets his hold of one standing session go: its agent goes on where it waited. */
   "POST /api/v1/chats/:chat/live/sessions/:key/let-go": {
     params: { chat: string; key: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; turn?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string };
     body: undefined;
     reply: SessionControlled;
     paged: false;
@@ -7688,7 +7943,7 @@ export interface ApiRoutes {
   /** Holds one standing session: its agent waits before its next request, and a stretch begun meanwhile before its first. */
   "POST /api/v1/chats/:chat/live/sessions/:key/pause": {
     params: { chat: string; key: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; turn?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string };
     body: undefined;
     reply: SessionControlled;
     paged: false;
@@ -7698,7 +7953,7 @@ export interface ApiRoutes {
   /** Stops the stretch of one standing session under way, and what it started; its inbox and its work so far stay. */
   "POST /api/v1/chats/:chat/live/sessions/:key/stop": {
     params: { chat: string; key: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; turn?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string };
     body: undefined;
     reply: SessionControlled;
     paged: false;
@@ -8205,6 +8460,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Sends words to the selected session or window. */
+  "POST /api/v1/chats/:chat/say": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: { press: SteerPress; to: string; text: string; urgent?: boolean; wake?: boolean };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** A chat's sessions in the order they were opened, a page at a time: scenes, and the sessions of its sub-agents, jobs and talks, each with where it stands. Listed from the chat's index; no session file is read. */
   "GET /api/v1/chats/:chat/sessions": {
     params: { chat: string };
@@ -8245,12 +8510,42 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Controls the selected standing session. */
+  "POST /api/v1/chats/:chat/sessions/:session/pause": {
+    params: { chat: string; session: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** His Undo of a close: takes back the change the close answered with, so the scene stands open in the story record, and opens the session again. */
   "POST /api/v1/chats/:chat/sessions/:session/reopen": {
     params: { chat: string; session: string };
     query: Record<string, never>;
     body: SessionReopenAsk;
     reply: SessionOne;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Controls the selected standing session. */
+  "POST /api/v1/chats/:chat/sessions/:session/resume": {
+    params: { chat: string; session: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Controls the selected standing session. */
+  "POST /api/v1/chats/:chat/sessions/:session/stop": {
+    params: { chat: string; session: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
     paged: false;
     long: false;
     joined: false;
@@ -8808,7 +9103,7 @@ export interface ApiRoutes {
   /** Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it). */
   "POST /api/v1/chats/:chat/turns/:turn/pause": {
     params: { chat: string; turn: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string };
     body: undefined;
     reply: TurnControlled;
     paged: false;
@@ -8848,7 +9143,7 @@ export interface ApiRoutes {
   /** Lets a turn's run go on where his pause held it. */
   "POST /api/v1/chats/:chat/turns/:turn/resume": {
     params: { chat: string; turn: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string };
     body: undefined;
     reply: TurnControlled;
     paged: false;
@@ -8868,7 +9163,7 @@ export interface ApiRoutes {
   /** Stops a turn going on now (or, with only=owed, only its post-reply owed work); says whether anything was stopped. */
   "POST /api/v1/chats/:chat/turns/:turn/stop": {
     params: { chat: string; turn: string };
-    query: { only?: "owed"; atNextRequest?: boolean };
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string; only?: "owed"; atNextRequest?: boolean };
     body: undefined;
     reply: StopReply;
     paged: false;
@@ -8964,6 +9259,36 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: false;
+  };
+  /** Read the head or one section at an exact window revision. */
+  "GET /api/v1/chats/:chat/windows": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: PaneSelection;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Read the head or one section at an exact window revision. */
+  "GET /api/v1/chats/:chat/windows/:window": {
+    params: { chat: string; window: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; revision?: string; section?: "members" | "parts" | "locks" | "history" | "speech" | "children"; cursor?: string };
+    body: undefined;
+    reply: PaneWindow | PaneWindowPage;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Read part of a visible window field or conversation line. */
+  "GET /api/v1/chats/:chat/windows/:window/range": {
+    params: { chat: string; window: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt?: string; take?: string; turn?: TurnId; from: number; to: number; cursor?: string; revision: string; id: string; kind: "window-part" | "window-speech"; rev: string; digest: string; part?: string };
+    body: undefined;
+    reply: PaneRange;
+    paged: false;
+    long: false;
+    joined: true;
   };
   /** The world's tree for a chat: the level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn; in the scene's reality, or one the page looks into. */
   "GET /api/v1/chats/:chat/world": {
@@ -9579,8 +9904,8 @@ export interface ApiRoutes {
   "POST /api/v1/jobs/:job/answer": {
     params: { job: string };
     query: Record<string, never>;
-    body: { go: "on"; askAt?: number } | { go: "end" };
-    reply: JobReply;
+    body: { press?: SteerPress; question?: string; questionRev?: string; go: "on"; askAt?: number } | { press?: SteerPress; question?: string; questionRev?: string; go: "end" };
+    reply: { job?: JobView; receipt: CommandReceipt; done?: boolean };
     paged: false;
     long: false;
     joined: false;
@@ -9588,9 +9913,9 @@ export interface ApiRoutes {
   /** Cancels a job; one that has ended already is given as it ended. */
   "POST /api/v1/jobs/:job/cancel": {
     params: { job: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; turn?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string; chat?: string };
     body: undefined;
-    reply: JobReply;
+    reply: { job?: JobView; receipt: CommandReceipt; done?: boolean };
     paged: false;
     long: false;
     joined: false;
@@ -9628,9 +9953,9 @@ export interface ApiRoutes {
   /** Holds a job that waits for a place: it keeps its place and does not start until let go. */
   "POST /api/v1/jobs/:job/hold": {
     params: { job: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; turn?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string; chat?: string };
     body: undefined;
-    reply: JobReply;
+    reply: { job?: JobView; receipt: CommandReceipt; done?: boolean };
     paged: false;
     long: false;
     joined: false;
@@ -9638,9 +9963,9 @@ export interface ApiRoutes {
   /** Pauses a running job: every agent of its run waits at its next call until he lets it go. */
   "POST /api/v1/jobs/:job/pause": {
     params: { job: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; turn?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string; chat?: string };
     body: undefined;
-    reply: JobReply;
+    reply: { job?: JobView; receipt: CommandReceipt; done?: boolean };
     paged: false;
     long: false;
     joined: false;
@@ -9650,7 +9975,7 @@ export interface ApiRoutes {
     params: { job: string };
     query: Record<string, never>;
     body: undefined;
-    reply: { questions: CardQuestion[] };
+    reply: { questions: CardQuestion[]; approval?: { id: string; call: string; press: { generation: string; epoch: string; attempt: string; rev: string; run: string; turn?: string; chat: string | null; sessionIncarnation?: string } }; historyOmitted?: boolean };
     paged: false;
     long: false;
     joined: false;
@@ -9668,9 +9993,9 @@ export interface ApiRoutes {
   /** One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart. */
   "GET /api/v1/jobs/:job/record": {
     params: { job: string };
-    query: Record<string, never>;
+    query: { generation?: string; rev?: string; session?: string; chat?: string; turn?: TurnId };
     body: undefined;
-    reply: JobReply;
+    reply: { job: JobView; observation: { job: string; scope: RunScope; press: { generation: string; rev: string; chat: string | null; epoch: string; attempt: string; turn?: string; run?: string } } | null; lastCallError: string | null };
     paged: false;
     long: false;
     joined: false;
@@ -9678,9 +10003,9 @@ export interface ApiRoutes {
   /** Lets go a job he held while it waited, or one he paused while it ran. */
   "POST /api/v1/jobs/:job/release": {
     params: { job: string };
-    query: Record<string, never>;
+    query: { op?: string; generation?: string; rev?: string; epoch?: string; run?: string; turn?: string; attempt?: string; sessionIncarnation?: string; confirmTurn?: string; chat?: string };
     body: undefined;
-    reply: JobReply;
+    reply: { job?: JobView; receipt: CommandReceipt; done?: boolean };
     paged: false;
     long: false;
     joined: false;
@@ -9739,8 +10064,18 @@ export interface ApiRoutes {
   "POST /api/v1/jobs/:job/word": {
     params: { job: string };
     query: Record<string, never>;
-    body: { text: string };
-    reply: JobReply;
+    body: { text: string; press?: SteerPress };
+    reply: { job?: JobView; receipt: CommandReceipt; done?: boolean };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Read active jobs and the newest job outside chats. */
+  "GET /api/v1/jobs/board": {
+    params: Record<string, never>;
+    query: { cursor?: string };
+    body: undefined;
+    reply: BoardRead;
     paged: false;
     long: false;
     joined: false;
@@ -9761,6 +10096,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: { off?: boolean; held?: boolean };
     reply: JobSwitchesReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Whose the page's credential is, where the board can be read and when access ends. */
+  "GET /api/v1/live/board-reader": {
+    params: Record<string, never>;
+    query: { chat?: string; turn?: TurnId; session?: string; run?: string; generation?: string };
+    body: undefined;
+    reply: { user: string; chat: string | null; access: string; expires?: number; scope: { space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; turn?: string; attempt?: string; take?: string }; target?: { session: string; run: string; generation: string } };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Reads one control receipt without sending the command again. */
+  "GET /api/v1/live/receipts/:op": {
+    params: { op: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: { receipt: CommandReceipt };
     paged: false;
     long: false;
     joined: false;
@@ -10015,6 +10370,106 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Answers one open player question. */
+  "POST /api/v1/runs/:run/agents/:agent/answer": {
+    params: { run: string; agent: string };
+    query: Record<string, never>;
+    body: { press: SteerPress; question: string; call: string; text: string };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Retries the selected attempt if still eligible. */
+  "POST /api/v1/runs/:run/agents/:agent/retry": {
+    params: { run: string; agent: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Changes the next requests of this agent in this run. */
+  "POST /api/v1/runs/:run/agents/:agent/runs-on": {
+    params: { run: string; agent: string };
+    query: Record<string, never>;
+    body: { press: SteerPress; connection?: string; model?: string; effort?: Effort };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Read one run from a sequence number, optionally restricted to one generation and agent. */
+  "GET /api/v1/runs/:run/board": {
+    params: { run: string };
+    query: { chat?: string; session: string; turn?: TurnId; generation?: string; from?: number; agent?: string; cursor?: string };
+    body: undefined;
+    reply: BoardRead;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Changes only the hold on this run. */
+  "POST /api/v1/runs/:run/pause": {
+    params: { run: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Read part of a stored field at its exact revision. Resume at next with the returned cursor. */
+  "GET /api/v1/runs/:run/range": {
+    params: { run: string };
+    query: { chat?: string; session: string; turn?: TurnId; generation: string; from: number; to: number; cursor?: string; seq: number; rev: string; field: "event" | "text" | "thinking" | "arguments" | "result" };
+    body: undefined;
+    reply: BoardRange;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Changes only the hold on this run. */
+  "POST /api/v1/runs/:run/resume": {
+    params: { run: string };
+    query: Record<string, never>;
+    body: { press: SteerPress };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Stops the selected execution through its owner. */
+  "POST /api/v1/runs/:run/stop": {
+    params: { run: string };
+    query: Record<string, never>;
+    body: { press: SteerPress; kind: "turn" } | { press: SteerPress; kind: "job"; job: string } | { press: SteerPress; kind: "talk"; session: string } | { press: SteerPress; kind: "stretch"; key: string };
+    reply: SteerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Recover a missing text or thinking span of one call attempt. */
+  "GET /api/v1/runs/:run/stream": {
+    params: { run: string };
+    query: { chat?: string; session: string; turn?: TurnId; generation: string; from: number; to: number; cursor?: string; agent: string; call: number; attempt: number; field: "text" | "thinking" };
+    body: undefined;
+    reply: BoardRange;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Resolve comma-separated sequence numbers to immutable event and field references. */
+  "GET /api/v1/runs/:run/whole": {
+    params: { run: string };
+    query: { chat?: string; session: string; turn?: TurnId; generation: string; seqs: string; cursor?: string };
+    body: undefined;
+    reply: BoardRead;
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** How RPE runs: under its service or by hand, since when, where it listens, its build, whether its service put the known-good copy back, and the memory it holds now against its service's limit. */
   "GET /api/v1/service": {
     params: Record<string, never>;
@@ -10215,6 +10670,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** One changelog entry for a verified Runtime build, newest first. */
+  "GET /api/v1/status/changelog": {
+    params: Record<string, never>;
+    query: { build: string; project?: "engine" | "harness"; limit?: number; cursor?: string };
+    body: undefined;
+    reply: { items: ({ version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; date: string; sections: readonly ({ kind: "added" | "changed" | "mended" | "upgrade" | "host" | "text"; text: string })[] })[]; next: string | null };
+    paged: true;
+    long: false;
+    joined: false;
+  };
   /** How RPE's extension in Lumiverse last said it stands with RPE. */
   "GET /api/v1/status/extension": {
     params: Record<string, never>;
@@ -10345,12 +10810,12 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now. */
+  /** Lists Assistant threads for this chat or for no chat, newest opening first. An earlier thread shows its opening time without a preview or live status. After a fresh owner sign-in, select it separately to inspect unverified local history. */
   "GET /api/v1/talks": {
     params: Record<string, never>;
     query: { chat: string; limit?: number; cursor?: string };
     body: undefined;
-    reply: { items: TalkShown[]; next: string | null };
+    reply: { items: (TalkShown | { kind: "earlier"; id: string; chat: string | null; opened: number; selection: string | null })[]; next: string | null };
     paged: true;
     long: false;
     joined: false;
@@ -10365,10 +10830,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made. */
+  /** A thread and a page of its entries, oldest first. */
   "GET /api/v1/talks/:talk": {
     params: { talk: string };
-    query: { changeEntry?: string; changeAfter?: number; before?: string; limit?: number };
+    query: { changeEntry?: string; changeAfter?: number; before?: string; after?: string; limit?: number };
     body: undefined;
     reply: TalkRead;
     paged: false;
@@ -10388,9 +10853,39 @@ export interface ApiRoutes {
   /** Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on. */
   "POST /api/v1/talks/:talk/close": {
     params: { talk: string };
+    query: { op?: string; generation?: string; rev?: string; epoch?: string };
+    body: undefined;
+    reply: { talk: TalkShown; receipt?: CommandReceipt };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Reads one control receipt without sending the command again. */
+  "GET /api/v1/talks/:talk/close/:op": {
+    params: { talk: string; op: string };
     query: Record<string, never>;
     body: undefined;
-    reply: TalkReply;
+    reply: { receipt: CommandReceipt };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Shows completed plain-text exchanges from an earlier local thread to its owner. The wording and completeness are unverified. Opening this view leaves the thread closed. */
+  "POST /api/v1/talks/:talk/earlier": {
+    params: { talk: string };
+    query: Record<string, never>;
+    body: { chat: string | null; selection: string; custody: true };
+    reply: { kind: "unavailable" } | { kind: "unverified"; exchanges: { question: string; answer: string }[] };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** TalkEntryShown */
+  "GET /api/v1/talks/:talk/entries/:entry/range": {
+    params: { talk: string; entry: string };
+    query: { field: "text" | "thinking" | "arguments" | "answer"; revision: string; generation: string; epoch: string; from: number; to: number; after?: string };
+    body: undefined;
+    reply: { generation: string; epoch: string; revision: string; field: string; from: number; to: number; total?: number; text?: string; missing: { from: number; to: number }[]; unavailable?: string; next?: number; cursor?: string };
     paged: false;
     long: false;
     joined: false;
@@ -10405,10 +10900,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Stops the run going on in one of his threads and waits for it to end; after a restart, the run the restart cut off. */
+  /** TalkStopped */
   "POST /api/v1/talks/:talk/stop": {
     params: { talk: string };
-    query: Record<string, never>;
+    query: { op: string; run: string; generation: string; rev: string; epoch: string };
     body: undefined;
     reply: TalkStopped;
     paged: false;
@@ -10418,7 +10913,7 @@ export interface ApiRoutes {
   /** The work of his Assistant and its helpers in this thread's current or latest recorded run, with the questions they asked. */
   "GET /api/v1/talks/:talk/work": {
     params: { talk: string };
-    query: Record<string, never>;
+    query: { after?: string; limit?: number };
     body: undefined;
     reply: TalkWork;
     paged: false;
@@ -10454,6 +10949,36 @@ export interface ApiRoutes {
     paged: false;
     long: true;
     joined: false;
+  };
+  /** Read current or historical requirements for a specific assignment attempt. */
+  "GET /api/v1/work/:assignment/contracts": {
+    params: { assignment: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt: string; take?: string; turn?: TurnId; chat?: string; piece?: string; at?: string; cursor?: string };
+    body: undefined;
+    reply: PaneBindings;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Replace the entire reviewed binding selection at the expected revision. */
+  "POST /api/v1/work/:assignment/contracts": {
+    params: { assignment: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt: string; take?: string; turn?: TurnId; chat?: string; piece?: string };
+    body: { state: "empty"; op: string; expectedRev: string | null; workflow: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; contractDigest: string; comparison: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; proof: { space: string; kind: string; id: string; rev: string; part?: string; digest: string } } | { state: "declared"; op: string; expectedRev: string | null; workflow: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; contractDigest: string; comparison: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; requirements: ({ state: "pending"; use: string } | { state: "bound"; use: string; artifact: { space: string; kind: string; id: string; rev: string; part?: string; digest: string } })[] };
+    reply: PaneResult;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** Inspect a protected action without changing the work. */
+  "GET /api/v1/work/:assignment/contracts/check": {
+    params: { assignment: string };
+    query: { session: string; generation: string; space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; attempt: string; take?: string; turn?: TurnId; chat?: string; piece?: string; action: string; bindingRev: string };
+    body: undefined;
+    reply: PaneCheck;
+    paged: false;
+    long: false;
+    joined: true;
   };
   /** His worlds, by name. */
   "GET /api/v1/worlds": {

@@ -2,16 +2,18 @@
 // The writer independently holds the submission, destination and approval.
 import { isDeepStrictEqual } from "node:util";
 import type { AsyncLocalStorage } from "node:async_hooks";
-import type { AuthorityUse, Basis, Clock, ContractFences, ToolAdmission } from "rp-harness/contract";
+import type { AuthorityUse, Basis, Clock, ContractFences, JsonValue, ToolAdmission } from "rp-harness/contract";
 import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
-import { digest, requireEvidence, same } from "../evidence/scope";
+import { deskAnswer, type DeskExecution, deskTool } from "../desk-effects";
+import { isRecord } from "../../shared/json";
+import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { contractTools } from "./contracts";
 import { checkedCut } from "./lead-outline";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, AssignmentProof, ChildCapture, ChildHold, ChildPlacement, CorrectionGrant, Enrollment, Held, LeadIssuer, ProducerCall, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, AssignmentProof, ChildCapture, ChildHold, ChildPlacement, CallProof, CorrectionGrant, DeskGrant, DeskRunner, DeskSlot, Unit, Enrollment, Held, LeadIssuer, ProducerCall, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
@@ -122,7 +124,13 @@ function supervised(parent: Enrollment, member: NonNullable<AssignmentProof["mem
 }
 
 export function enrolled(a: Admission, writer: string, session = a.scope.session, settlement = false) {
-  const { enrollment, producer, origin, use, scope, agent, run } = a;
+  const { enrollment, producer, origin, scope, agent, run } = a;
+  const desk = a.binding?.desk;
+  if (desk) {
+    requireEvidence(a.use.kind === "recover" && enrollment && same(a.binding,
+      deskUnit({ ...a, use: desk.record }, desk.approved, desk.proof)), "unresolved");
+  }
+  const use = desk?.record ?? a.use;
   if (!enrollment) {
     requireEvidence(!a.deliveryProof, "forbidden");
     return;
@@ -390,9 +398,64 @@ export function sponsorOf(app: App, operations: ReadonlySet<Operation>, facts: A
   return { parent, child, current, advance, capture: { pin, saved, placements } };
 }
 
+// The held owner selects the exact operation. Pi's private comparison supplies
+// the two inputs which cannot be reconstructed from public tool arguments.
+export function deskTarget(space: string, call: ProducerCall, grant: Omit<DeskGrant, "approval">) {
+  const { chat, checkpoint, stamp, reality, previous } = grant;
+  return { space, kind: "desk", id: previous?.receipt.undoGroup ?? chat, rev: digest(stamp),
+    digest: digest([call.op, call.invocation, call.parent ?? null, grant.operation, chat, checkpoint, reality, previous ?? null]) };
+}
+
+export function deskResolution(grant: DeskGrant) {
+  return { chat: grant.chat, tool: grant.operation.name, args: grant.operation.args, stamp: grant.stamp, reality: grant.reality,
+    checkpoint: grant.checkpoint, approval: digest([grant.policy, grant.approval]), previous: grant.previous ? digest(grant.previous) : null };
+}
+
+export function deskUnit(a: Pick<Admission, "scope" | "root" | "store" | "actor" | "agent" | "origin" | "use" |
+  "checkpoint" | "producer" | "enrollment" | "registry" | "basis">, approved: ApprovalPlan, proof: CallProof | undefined): Unit {
+  const { scope, origin, enrollment, producer } = a;
+  const { call, plan, desk } = approved;
+  const unit = plan.units[0];
+  requireEvidence(a.use.kind === "evidence" && a.use.action === "record" && desk && enrollment && producer && !("root" in origin) && proof && /^[a-f0-9]{64}$/.test(proof.identity)
+    && proof.argsDigest === digest(call.gateArgs === undefined ? [call.args] : [call.args, call.gateArgs])
+    && same(desk.operation, { name: call.name, args: call.args })
+    && !approved.read && call.from === "host" && call.tier === "write" && deskTool(call.name)
+    && isRecord(call.args) && !Object.hasOwn(call.args, "into") && (call.gateArgs === undefined || same(call.gateArgs, call.args))
+    && call.permission === undefined && call.permissions === undefined && call.right === undefined && call.requiredRight === undefined
+    && same(call.actions, [call.name]) && !call.switchable && plan.units.length === 1 && unit && unit.local === false
+    && unit.action === call.name && unit.kind === call.name && unit.bindingRev === desk.approval.bindingRev
+    && nonblank(desk.stamp) && nonblank(desk.reality) && nonblank(desk.chat) && scope.chat === desk.chat && !scope.turn
+    && (call.args.chat === undefined || call.args.chat === desk.chat) && desk.checkpoint === enrollment.checkpoint
+    && same(unit.target, deskTarget(scope.path.space, call, desk))
+    && (!scope.path.reality || scope.path.reality === desk.reality) && same(unit.resolved, deskResolution(desk))
+    && unit.consentRef === undefined && plan.approvals.some(ref => same(ref, desk.policy)) && desk.approval.pinned.some(ref => same(ref, unit.target))
+    && plan.approvals.every(ref => desk.approval.pinned.some(pin => same(pin, ref)))
+    && desk.approval.resources.length && !desk.approval.release && desk.approval.checks.length
+    && desk.approval.checks.every(check => check.status === "satisfied"), "forbidden");
+  const { previous } = desk;
+  if (call.name === "gm_edit_undo") {
+    requireEvidence(previous && previous.receipt.undoGroup === unit.target.id && unit.target.id.startsWith("desk:")
+      && call.args.edit === unit.target.id && previous.request.intent.op === previous.receipt.op
+      && previous.request.intent.index === previous.receipt.index && previous.request.intent.actor === scope.principal
+      && previous.request.intent.target === desk.chat && deskTool(previous.request.intent.kind)
+      && previous.request.intent.kind !== call.name && previous.request.action === previous.request.intent.kind
+      && previous.request.mode === "paired" && previous.receipt.attempt === previous.request.intent.origin.attempt
+      && ["committed", "placed"].includes(previous.receipt.state) && previous.receipt.changes.length, "forbidden");
+  } else requireEvidence(!previous && unit.target.id === desk.chat, "forbidden");
+  const { action, kind, bindingRev, target, local, resolved } = unit;
+  const args: JsonValue = JSON.parse(encode([proof.identity, proof.argsDigest, resolved,
+    { action, bindingRev, target, local }, digest([plan.approvals])]));
+  const intent = { op: call.op, index: 0, actor: scope.principal, origin, basis: a.basis, kind,
+    target: target.id, argsDigest: digest(args) };
+  const custody = digest([scope, a.root, a.store, a.actor, a.agent, a.checkpoint, producer, enrollment, a.registry, a.use]);
+  return { args, policy: desk.policy, approval: desk.approval, beats: null,
+    request: { intent, action, mode: "paired" }, desk: { proof, approved, custody, record: a.use } };
+}
+
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
   connection: () => ContractFences | undefined, issuer?: LeadIssuer, turn?: ProducerPort["turn"],
   choose?: (op: Operation) => Promise<void>) {
+  const preparing = new WeakMap<Operation, DeskSlot>();
   const dispatched = new WeakMap<Operation, Map<string, ToolAdmission>>();
   function source() {
     const op = local.getStore();
@@ -412,7 +475,17 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     const original = () => placement ? held.releaseUnit?.(app.db, structuredClone(placement.request), placement.bindingRev,
       structuredClone(placement.candidate), structuredClone(parent.leadBinding?.release))
       : held.unit?.(app.db, op, index);
-    const binding = structuredClone(original());
+    const slot = parent.slot(op);
+    const retained = original;
+    const known = retained();
+    if (known?.desk) parent.evidence.bounded(known);
+    const saved = structuredClone(known);
+    const binding = slot?.unit ?? saved;
+    if (binding?.desk || deskTool(binding?.request.intent.kind ?? "")) {
+      requireEvidence(binding?.desk && index === 0 && (saved ? same(saved, binding) : slot && !slot.fence && use.kind === "effect")
+        && same(binding, deskUnit(facts, binding.desk.approved, binding.desk.proof))
+        && same(binding.desk.approved, held.approved?.(app.db, structuredClone(binding.desk.approved.call))), "forbidden");
+    }
     const next: Admission = { ...facts, use, binding, beats: binding?.beats, catalog: undefined };
     const outline = !binding && use.kind === "recover" && approval?.plan.units.length ? held.outline : undefined;
     const settlement = () => !!outline && !!approval && parent.dispatched(op) === approval
@@ -435,12 +508,21 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       ? (a: unknown, b: unknown) => Bun.deepEquals(a, b, true) : same;
     const approved = () => placement ? matches(binding, placement.unit)
       : !!approval && same(approval, held.approved?.(app.db, structuredClone(approval.call)));
+    const stillBound = () => {
+      const now = retained();
+      return saved || !binding?.desk ? matches(saved ?? null, now ?? null) : now ? same(binding, now) : !slot?.fence;
+    };
     const check = (placing?: string) => connection() === peer && parent.open && parent.retained()
       && (use.kind === "recover" ? !outline || settlement() : approved()
         && (placing ? parent.valid(placing) : parent.current()))
-      && matches(binding ?? null, original() ?? null) && parent.open && parent.retained();
+      && stillBound() && (!binding?.desk || !!held.approved && same(binding.desk.approved,
+        held.approved(app.db, structuredClone(binding.desk.approved.call))) && (placing ? parent.valid(placing) : parent.current())
+        && (use.kind !== "recover" || !!placing || !!binding.desk.approved.desk && parent.evidence.compare({
+          ...facts.basis, sources: [...binding.desk.approved.plan.approvals, ...binding.desk.approved.desk.approval.pinned],
+        }).status === "current")) && parent.open && parent.retained();
     const child = new Operation(app, clock, checkedCut(next, placement && parent.held.outline ? binding?.beats : undefined),
       held, peer, check, parent.retained);
+    if (slot) preparing.set(child, slot);
     try {
       requireEvidence(child.current(), "unresolved");
       const result = await local.run(child, run);
@@ -561,6 +643,43 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     if (dispatch) return digest(dispatch);
   };
 
+  const desk: DeskRunner = async (ctx, name, args, run) => {
+    const parent = source();
+    const { admission, signal } = ctx;
+    signal.throwIfAborted();
+    requireEvidence(parent && admission, "forbidden");
+    const approved = parent.dispatched(admission.op);
+    const slot = parent.slot(admission.op);
+    const grant = approved?.desk;
+    requireEvidence(approved && grant && slot?.fence && !slot.used && same(slot.unit.desk?.approved, approved)
+      && matches(parent.facts, approved, admission) && same(admission.fences, [slot.fence])
+      && same(admission.intents, [slot.unit.request.intent]) && approved.call.name === name && same(approved.call.args, args)
+      && same(parent.facts.agent, ctx.agent) && ctx.run === parent.facts.run && ctx.scope.session === parent.scope.session
+      && ctx.scope.user === parent.scope.user && ctx.scope.chat === grant.chat && ctx.scope.turn === undefined, "forbidden");
+    slot.used = true;
+    const { intent, action } = slot.unit.request;
+    const fence = slot.fence;
+    return enter(parent, { kind: "effect", intent, action, bindingRev: fence.bindingRev, local: false }, async () => {
+      const active = local.getStore();
+      requireEvidence(active && active.effects.owns(fence) && slot.unit.args !== undefined, "forbidden");
+      const current = () => !signal.aborted && active.current() && active.effects.owns(fence);
+      const execution: DeskExecution = {
+        target: structuredClone(approved.plan.units[0]!.target), effects: active.effects,
+        command: { action, intent: structuredClone(intent), args: structuredClone(slot.unit.args), mode: "paired" },
+        stamp: grant.stamp, reality: grant.reality, version: structuredClone(grant.previous?.receipt), current,
+      };
+      try {
+        return await run(execution);
+      } finally {
+        // An invalid domain operation can return before the writer runs.
+        // Give up only this still-owned first reservation.
+        if (active.current() && active.effects.owns(fence)) {
+          await active.effects.abort(intent.op, intent.index, signal.aborted ? "cancelled" : "refused");
+        }
+      }
+    });
+  };
+
   const producer: ProducerPort = {
     turn,
     contractTools: issuer && contractTools(app, clock, local, connection, issuer, (op, admission, phase) => {
@@ -665,6 +784,26 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
           if (!op.current() || check && check.status !== "satisfied") return;
         }
       }
+      let slot: DeskSlot | undefined;
+      if (deskTool(call.name) || approved.desk) {
+        if (!proof) return;
+        op.evidence.bounded(proof);
+        const unit = deskUnit(op.facts, approved, structuredClone(proof));
+        op.evidence.bounded(unit);
+        const prior = op.slot(call.op);
+        if (prior && !same(prior.unit, unit)) return;
+        if (original) {
+          if (!same(op.held.unit?.(app.db, call.op, 0), unit) || !same(original.intents, [unit.request.intent]) || !matches(op.facts, approved, original)) return;
+          if (prior) {
+            if (!prior.fence || !same(original.fences, [prior.fence])) return;
+          } else {
+            // Re-entry without our live prepare may prove a closed answer.
+            // It cannot create a dispatch slot, even with an identical pending row.
+            slot = { unit, used: true, fence: original.fences[0] };
+          }
+        }
+        slot ??= prior ?? { unit, used: false };
+      }
       if (call.name === "correction_preview" && (!read?.correction || plan.units.length)) return;
       const refs = [...plan.approvals];
       if (approved.task) {
@@ -703,7 +842,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (refs.length && op.evidence.compare({ ...op.facts.basis, sources: refs }).status !== "current") return;
       if (!op.current()) return;
       const prior = op.approval(call.op);
-      if (prior && !same(prior, approved) || original && (!prior || !matches(op.facts, approved, original))) return;
+      if (prior && !same(prior, approved) || original && (!prior && !slot?.used || !matches(op.facts, approved, original))) return;
       if (original && !approved.task && op.held.dispatchTalk) {
         if (!await op.held.dispatchTalk(structuredClone(call), () => op.current())
           || !op.current() || !same(approved, op.held.approved?.(app.db, structuredClone(call)))
@@ -717,8 +856,20 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         dispatched.set(op, receipts);
       }
       if (briefing !== op.held.briefing || briefing && !briefing.compare(proof?.briefing)) return;
-      op.pin(approved, !!original);
+      op.pin(approved, !!original, slot);
       return structuredClone(plan);
+    },
+    async replay(admission, receipts) {
+      const parent = source();
+      const slot = parent && parent.slot(admission.op);
+      const approved = parent?.dispatched(admission.op);
+      const [receipt] = receipts;
+      requireEvidence(parent && approved?.desk && slot?.used && slot.fence && receipt && receipts.length === 1
+        && same(approved, slot.unit.desk?.approved) && matches(parent.facts, approved, admission)
+        && same(admission.intents, [slot.unit.request.intent]) && same(admission.fences, [slot.fence]), "forbidden");
+      const outcome = parent.effects.settledDesk(slot.unit, receipt, slot.fence);
+      requireEvidence(outcome && parent.current(), "unresolved");
+      return deskAnswer(outcome);
     },
     async effect(use, run) {
       const parent = source();
@@ -729,7 +880,13 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       const active = local.getStore();
       const use = active?.facts.use;
       requireEvidence(active && use?.kind === "effect" && active.current(), "unresolved");
-      if (!use.local) return active.effects.reserve();
+      if (!use.local) {
+        const slot = preparing.get(active);
+        requireEvidence(!active.facts.binding?.desk || slot && !slot.fence && !slot.used, "conflict");
+        const answer = await active.effects.reserve();
+        if (slot && answer.prepared) slot.fence = structuredClone(answer.fence);
+        return answer;
+      }
       return active.effects.prepare(active.scope, use.intent, use.action, { bindingRev: use.bindingRev });
     },
     async refused(id) {
@@ -745,11 +902,17 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         || use.kind === "recover" && use.op === op), "unresolved");
       return enter(active, { kind: "recover", op, index: i }, run);
     },
-    async reconcile(intent, action, id) {
+    async reconcile(intent, action, id, mode) {
       const active = local.getStore();
       const request = active?.facts.binding?.request;
       requireEvidence(active && active.facts.use.kind === "recover" && request && same(request.intent, intent)
         && request.action === action && active.current(), "unresolved");
+      if (active.facts.binding?.desk && mode === "cancel") {
+        const decision = await active.effects.decision(active.scope, intent.op, intent.index);
+        if (decision?.state === "unresolved" && decision.fence === id) {
+          await active.effects.abort(intent.op, intent.index, "cancelled");
+        }
+      }
       const answer = await active.effects.recover(intent.op, intent.index);
       requireEvidence(active.current() && answer?.fence === id, "unresolved");
       return answer;
@@ -761,5 +924,5 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     if (approval?.task && receipt && matches(operation.facts, approval, receipt))
       return { approval: structuredClone(approval), receipt: digest(receipt) };
   }
-  return { producer, child, dispatch };
+  return { producer, child, dispatch, desk };
 }

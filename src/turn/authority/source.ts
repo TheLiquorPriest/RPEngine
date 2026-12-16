@@ -194,12 +194,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     requireEvidence(chat !== undefined || aggregate && aggregate.store !== at.store, "forbidden");
     return {
       ...structuredClone(at), writer, catalog: aggregate,
-      live(placing?: string) {
+      live(placing?: string | { op: string; prior?: string }) {
         // Receipts and unstored posts lose their signal at the admission
         // barrier. Only the stored post keeps its signal until withdrawal.
         if (signal.aborted || app.builds.writerBarred || !authenticated(app, auth)) return false;
         const view = inventory(user);
-        if (placing) {
+        if (typeof placing === "string") {
           // Only the Task's own synchronous retention step can see one
           // outstanding marker on this writer.
           if (!tasks || !seat || !app.db.inTransaction || view.state !== "unresolved" ||
@@ -207,7 +207,20 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const rows = app.db.query<{ source: string }, [string]>(
             "SELECT source FROM evidence_unplaced WHERE user=? LIMIT 2").all(user);
           if (rows.length !== 1 || rows[0]?.source !== placing) return false;
-        } else if (view.state !== "ready") return false;
+        } else if (view.state !== "ready") {
+          if (!placing || view.state !== "unresolved" || !app.db.inTransaction) return false;
+          const pending = app.db.query<{ source: string; record: number }, [string]>(
+            "SELECT source,record FROM evidence_unplaced WHERE user=? LIMIT 2").all(user);
+          if (pending.length !== 1) return false;
+          const [{ source, record }] = pending;
+          const owner = digest([digest([at.scope.host, user, chat ?? null, at.scope.path.space]), at.scope.principal]);
+          const row = source === "effect_intent" ? app.db.query<{ op: string }, [number, string, string]>(
+            "SELECT op FROM effect_intent WHERE id=? AND user=? AND owner=? AND idx=0").get(record, user, owner)
+            : source === "effect_receipt" ? app.db.query<{ op: string }, [number, string, string]>(
+              "SELECT i.op FROM effect_receipt r JOIN effect_intent i ON i.id=r.intent AND i.user=r.user WHERE r.seq=? AND i.user=? AND i.owner=? AND i.idx=0"
+            ).get(record, user, owner) : undefined;
+          if (!row || row.op !== placing.op && !(source === "effect_receipt" && row.op === placing.prior)) return false;
+        }
         if (view.barred || !same(thread.get(user, session), { chat: chat ?? null, opened })) return false;
         if (seat) {
           const held = selectedWriter(seat, at, writer);

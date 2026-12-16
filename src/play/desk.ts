@@ -3,18 +3,11 @@
 // Assistant's `gm_desk` tools both call these, so the one read and the one write are never done twice. Reads are everything as it
 // stands, secrets included.
 
-import { type JsonValue, isRecord } from "../shared/json";
-import type { Store } from "../store";
+import type { JsonValue } from "../shared/json";
+import type { DeskWrite } from "../turn/desk-effects";
 import { type GmReadDeps, gmReads } from "./gm-read";
 import type { OwnChange, OwnService } from "./own";
-import { type PlayService, unitOf } from "./service";
-
-/** The changes an Undo of one edit takes: one of each unit the edit recorded, the last first (the store undoes a change with the rest of its unit). Empty for an edit that is not there. */
-function unitsOf(store: Store, user: string, chat: string, edit: string): number[] {
-  const units = new Map<string, number>();
-  for (const c of store.user(user).ownerChanges(chat)) if (isRecord(c.cite) && c.cite.tap === edit && !units.has(unitOf(c))) units.set(unitOf(c), c.id);
-  return [...units.values()].reverse();
-}
+import type { PlayService } from "./service";
 
 /** What an edit of his came to, with the changes its Undo takes. */
 export interface Desked {
@@ -22,35 +15,34 @@ export interface Desked {
   undo: string | null;
   words: string;
   reports: string[];
-  /** One change of each unit the edit recorded, for the store's undo; empty where nothing was recorded. */
+  /** The committed members of the edit, empty where nothing was recorded. */
   units: number[];
 }
 
 export function gmDesk(deps: GmReadDeps, play: PlayService, own: OwnService) {
-  const { store } = deps;
-  const desked = (user: string, chat: string, done: { applied: boolean; undo: string | null; words: string; reports?: string[] }): Desked => ({
+  const desked = (desk: DeskWrite, done: { applied: boolean; undo: string | null; words: string; reports?: string[] }): Desked => ({
     applied: done.applied,
     undo: done.undo,
     words: done.words,
     reports: done.reports ?? [],
-    units: done.undo === null ? [] : unitsOf(store, user, chat, done.undo),
+    units: desk.ids,
   });
   return {
     ...gmReads(deps),
 
     /** The GM page's operations in order, all or none, as one edit of his with its Undo: a refusal is answered in words with nothing changed. */
-    async edit(user: string, chat: string, ops: JsonValue[], tell?: boolean, routineOnly = false): Promise<Desked> {
-      return desked(user, chat, await play.tap(user, chat, { kind: "ops", ops, routineOnly, ...(tell === undefined ? {} : { tell }) }));
+    async edit(desk: DeskWrite, user: string, chat: string, ops: JsonValue[], tell?: boolean, routineOnly = false): Promise<Desked> {
+      return desked(desk, await play.tap(user, chat, { kind: "ops", ops, routineOnly, ...(tell === undefined ? {} : { tell }) }, null, desk));
     },
 
     /** The Undo of an edit of his by its own id, at once. */
-    async undo(user: string, chat: string, edit: string) {
-      return await play.undoEdit(user, chat, edit);
+    async undo(desk: DeskWrite, user: string, chat: string, edit: string) {
+      return await play.undoEdit(user, chat, edit, desk);
     },
 
     /** One of the clock's time controls at its scope and value, as an edit of his. */
-    async time(user: string, chat: string, ask: { control: string; scope: JsonValue; to: JsonValue }): Promise<Desked> {
-      return desked(user, chat, await play.time(user, chat, ask));
+    async time(desk: DeskWrite, user: string, chat: string, ask: { control: string; scope: JsonValue; to: JsonValue }): Promise<Desked> {
+      return desked(desk, await play.time(user, chat, ask, null, desk));
     },
 
     /** What the chat plays by on its own now. */
@@ -59,8 +51,8 @@ export function gmDesk(deps: GmReadDeps, play: PlayService, own: OwnService) {
     },
 
     /** One change to what the chat plays by on its own, from now on, as an edit of his. */
-    async marker(user: string, chat: string, change: OwnChange): Promise<Desked> {
-      return desked(user, chat, await own.change(user, chat, change));
+    async marker(desk: DeskWrite, user: string, chat: string, change: OwnChange): Promise<Desked> {
+      return desked(desk, await play.deskMarker(desk, user, chat, change));
     },
   };
 }

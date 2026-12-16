@@ -4840,7 +4840,8 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   const x = await enrolledJob("approval");
   const { first, issue, current, gatekeeper } = x;
   const target = x.approval!;
-  const variant: Decision = { kind: "approval", target, answer: { go } };
+  const answer = go ? { go } : { go, reason: "Leave the other jobs be." };
+  const variant: Decision = { kind: "approval", target, answer };
   let item: Original;
   try {
     const waiting = () => first.turns.approvals.ofJob(OWNER, current.id).filter(row => row.id === target.id);
@@ -4888,7 +4889,7 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
     expect(await readDecision(first, item)).toMatchObject({ receipt: { op, observed: target.rev, state: "effective" } });
     expect(await decide(first, item)).toEqual(sent);
     expect((await x.ended).state).toBe("done");
-    expect(waiting()).toMatchObject([{ state: "answered", answer: { go } }]);
+    expect(waiting()).toMatchObject([{ state: "answered", answer }]);
     // A decision reaches the guarded operation. The independent issuer
     // supplies no grant for an Engine write.
     expect(x.calls).toHaveLength(go ? 1 : 0);
@@ -4902,7 +4903,7 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   expect(await readDecision(second, item)).toMatchObject({ receipt: { target: target.id, state: "effective" } });
   expect(await decide(second, item)).toMatchObject({ answered: true, receipt: { state: "effective" } });
   const history = second.turns.approvals.ofJob(OWNER, current.id).filter(row => row.chat === "ship" && row.turn === null);
-  expect(history.filter(row => row.id === target.id)).toMatchObject([{ state: "answered", answer: { go } }]);
+  expect(history.filter(row => row.id === target.id)).toMatchObject([{ state: "answered", answer }]);
   expect(history).toHaveLength(go ? second.authority.jobReadLimits().rows + 2 : 1);
   expect(second.model.requests).toHaveLength(0);
 });

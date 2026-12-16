@@ -24,6 +24,7 @@ import { STARTER_WORLDS } from "../../src/packs/index";
 import { asUnit, posting } from "../../src/packs/economy/core/pay";
 import { ownerJobOps } from "../../src/turn/owner-jobs";
 import { engine, inventedWorld, make, play, shown } from "../store/fixtures";
+import { bindDesk, talkOffer } from "../assistant/talk";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -386,7 +387,15 @@ describe("the Assistant's threads", () => {
     b.model.add({ pieces: [{ call: "tool_use", args: { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 90, source: { from: "player" } }] } } }] }, { pieces: [{ text: "An hour and a half went by." }], end: "stop" });
     const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Let an hour and a half go by." });
     const id = opened.body.talk.id;
-    const read = await answered(b, id, "An hour and a half went by.");
+    await answered(b, id, "An hour and a half went by.");
+    const scope = b.turns.talks.scopeOf(USER, id)!;
+    const [link, extra] = b.turns.store.db.query<{ call: string; invocation: string | null }, [string, string, string]>(
+      "SELECT DISTINCT call,invocation FROM talk_change WHERE user=? AND talk=? AND target=? AND tool='world_apply' LIMIT 2"
+    ).all(USER, id, CHAT);
+    expect(extra).toBeUndefined();
+    if (!link?.invocation) throw new Error("talk_change");
+    enrolledChanges(b, scope, "world_apply", link.call, link.invocation);
+    const read = (await b.page<Read>("GET", `/api/v1/talks/${id}`)).body;
     const call = read.entries.find((e) => e.kind === "tool");
     const changes = call?.kind === "tool" ? call.changes : [];
     expect(changes.length).toBeGreaterThan(0);
@@ -410,10 +419,22 @@ describe("the Assistant's threads", () => {
 
   test("an edit of two changes is one Undo: the first row's Undo takes the whole edit back, and the second says it is undone already", async () => {
     const b = await bed();
+    const desk = await bindDesk(b);
+    desk.state.nested = true;
     b.model.add({ pieces: [{ call: "tool_use", args: { name: "gm_time", args: { control: "pause", scope: { all: true }, to: true } } }] }, { pieces: [{ text: "The clock is paused." }], end: "stop" });
     const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Pause the clock." });
     const id = opened.body.talk.id;
-    const read = await answered(b, id, "The clock is paused.");
+    await answered(b, id, "The clock is paused.");
+    const scope = b.turns.talks.scopeOf(USER, id)!;
+    expect(b.turns.store.user(USER).headState(CHAT).state.world.time.paused).toBe(false);
+    expect(desk.last()).toBeUndefined();
+    const offer = await talkOffer(b, scope);
+    expect((await offer.call("gm_time", { control: "pause", scope: { all: true }, to: true }))?.error).toBeUndefined();
+    const { admission, callId } = desk.last();
+    expect(admission.work.talk).toBe(scope.session);
+    enrolledChanges(b, scope, "gm_time", callId, admission.invocation);
+    const read = (await b.page<Read>("GET", `/api/v1/talks/${id}`)).body;
+    expect(read.entries[1]).toMatchObject({ changes: [], changeState: "uncertain" });
     const call = read.entries.find((e) => e.kind === "tool");
     const changes = call?.kind === "tool" ? call.changes : [];
     // A pause is the time control and the pin that holds the clock in its scene: two changes of one edit.
@@ -816,6 +837,28 @@ test("storage review bounds the generated inversion in the worker", async () => 
   expect(s.ownerChanges(CHAT)).toHaveLength(2);
 });
 
+test("desk job preflights an oversized native inverse before reversing the other edit", async () => {
+  const { b, talks, store, s } = await reviewBed();
+  await bindDesk(b);
+  const scope = { user: USER, chat: CHAT, session: "river" };
+  const job = { id: "canoe", scope, state: "running", started: 1, startedBy: "user", agent: "assistant", brief: "", usage: {} };
+  const ids = await b.app.writes.run(db => {
+    db.run("INSERT INTO own_job(user,session,job,gate,started) VALUES(?,?,?,1,1)", [USER, scope.session, job.id]);
+    db.run("INSERT INTO job(user,id,chat,state,value) VALUES(?,?,?,'running',?)", [USER, job.id, CHAT, JSON.stringify(job)]);
+    s.addOwnerChanges(CHAT, [field("x".repeat(80000))]);
+    const changes = s.addOwnerChanges(CHAT, [field("y")]).changes.map(c => c.id);
+    talks.keepChanges(db, scope, "write", "same", "one", changes);
+    return changes;
+  });
+  const offer = await talkOffer(b, scope);
+  expect((await offer.call("gm_time", { control: "pause", to: true }))?.error).toBeUndefined();
+  const plan = await store.readChanges(USER, { kind: "undo", chat: CHAT, members: ids, limits: await talks.limits(scope) });
+  expect(plan).toMatchObject({ kind: "undo", plan: { left: [{ values: { reason: "oversize" } }] } });
+  expect((await ownerJobOps(b.turns).undoAll(USER, job.id)).recorded).toEqual([]);
+  expect(s.ownerChanges(CHAT)).toHaveLength(4);
+  expect(s.headState(CHAT).state.world.time.paused).toBe(true);
+});
+
 test("storage review effective Assistant and harness limits control projection", async () => {
   const b = await bed("assistant:\n  changePage: 2\n  changeMembers: 3\n  changeBytes: 1024\ntalk:\n  entriesPage: 4\n");
   const { talks, store } = b.turns;
@@ -848,6 +891,20 @@ test("storage review link metadata cannot fan out beyond the byte allowance", as
 
 // Invented owner and public Stock ports on the mounted turn bed. The lane
 // authorizes only the bed page and its exact stored thread or catalog.
+function enrolledChanges(b: TurnBed, scope: RunScope, name: string, callId: string, invocation: string) {
+  const id = scope.session;
+  const { api, cut, grants } = bindReaders(b, scope, headOf(scope));
+  const excerpt = JSON.stringify({ name });
+  const detail = { space: cut.scope.space, kind: "talk", id: "entry-one", rev: "entry", digest: "entry" };
+  const item: TalkEntrySummary = { id: detail.id, revision: detail.rev, detail, role: "tool", at: 1, call: callId,
+    agent: { id: "assistant", definition: "assistant" }, tool: "tool_use", excerpt, placement: "placed", state: "completed",
+    result: null, invocation, truncated: { arguments: excerpt.length, answer: 0 } };
+  api.page = async at => {
+    expect(grants.get(at)).toEqual({ kind: "talk-page", id });
+    return { ...cut, items: [item, { ...item, id: "legacy", detail: { ...detail, id: "legacy" }, invocation: null }] };
+  };
+}
+
 function bindReaders(b: TurnBed, thread: RunScope, head: TalkHead) {
   const turns: Pick<Turns, "harness" | "trace" | "talkRead"> & { authority?: LaneCalls & Pick<LaneAuthority, "steering"> } = b.turns;
   const api = turns.harness.talks!;

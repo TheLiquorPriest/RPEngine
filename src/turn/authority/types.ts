@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import type {
   Check, TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyReleaseCandidate, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
-  AgentRef, ApprovalTarget, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, DeliveryPacket, EvidencePort, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  AgentRef, ApprovalTarget, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, DeliveryPacket, EvidencePort, EffectIntent, Fence, Receipt, ToolCtx, ToolResult, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, RunScope, StockTraceRecord, ToolAdmission, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { jobOwner, ReserveJob } from "./job-owner";
@@ -42,7 +42,7 @@ export type TalkReceipt = { session: string; chat: string | null; run: string; o
 export type TalkOrigin = Catalog & {
   catalog?: Catalog;
   writer: string;
-  live(placing?: string): boolean;
+  live(placing?: string | { op: string; prior?: string }): boolean;
   seal(value: unknown): string;
   verifyClosedCorrection(writer: string, run: string, original: string, binding: string, seal: string): boolean;
 };
@@ -108,10 +108,16 @@ export type Enrollment = {
 };
 export type CorrectionGrant = { source: Ref; version: string; selected?: true; firstInvocation: string; firstWriter?: string; rows: number; bytes: number };
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
+export type DeskGrant = {
+  operation: { name: string; args: JsonValue };
+  checkpoint: string; chat: string; stamp: string; reality: string; policy: Ref; approval: Approval;
+  previous?: { request: Request; receipt: Receipt };
+};
 export type ApprovalPlan = {
   call: ProducerCall; plan: ProducerPlan;
   task?: { call: string; settlement?: { approval: string; duplicate: boolean } };
   read?: ReadApproval;
+  desk?: DeskGrant;
 };
 // The original issuer holds these records until the parent is released.
 // A rejoining runner also needs the writer's original dispatch receipt.
@@ -136,7 +142,12 @@ export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
   approved?(db: Database, locator: AssignmentLocator, call: ProducerCall): ApprovalPlan | undefined;
 }
 export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: (placements: readonly ChildPlacement[], right?: string) => void) => string | void;
-export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
+export type CallProof = NonNullable<Parameters<ProducerPort["authorize"]>[2]>;
+export type DeskProof = { approved: ApprovalPlan; proof: CallProof; custody: string; record: Admission["use"] };
+export type DeskRunner = (ctx: ToolCtx, name: string, args: JsonValue,
+  run: (execution: import("../desk-effects").DeskExecution) => Promise<ToolResult>) => Promise<ToolResult>;
+export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue; desk?: DeskProof };
+export type DeskSlot = { unit: Unit; fence?: Fence; used: boolean };
 // The application retains the original assignment and its policy. Neither
 // the requested window nor a Harness-supplied invocation establishes access.
 export interface LeadTicket {
@@ -196,7 +207,11 @@ export interface LeadAccess {
   reads: Extract<AuthorityUse, { kind: "summary" | "detail" }>[];
   permissions: { call: ProducerCall; phases: ContractPermission[] }[];
 }
-export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+type Origin = Parameters<EvidenceHost["provenance"]>[2];
+export interface Destinations {
+  // Only the authenticated writer sees this private comparison. An owner
+  // supporting restart retains it with the intent and returns it from unit().
+  provenance(db: Database, scope: TrustedScope, origin: Origin & { deskUnit?: Unit }): ReturnType<EvidenceHost["provenance"]>;
   outline?: import("./lead-outline").LeadOutline;
   // Independently inspected public head of the original enrolled draft.
   inspectDraft?(): Promise<void>;
@@ -434,6 +449,7 @@ export interface LaneAuthority extends LaneCalls {
   receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   produce<T>(producer: Producer, signal: AbortSignal, call: (scope: TrustedRunScope,
     services: { evidence: EvidenceService; effects: EffectService }) => Promise<T>): Promise<T>;
+  desk?: DeskRunner;
   correction?(admission: ToolAdmission): (CorrectionGrant & { call: ProducerCall; checkpoint: string }) | undefined;
   trace(target: TraceTarget): boolean;
   beatCount(scope: TrustedScope, work: WorkRef): { value: number; proof: Ref } | undefined;

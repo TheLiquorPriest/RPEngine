@@ -191,6 +191,34 @@ His word on a question a lane set to Confirm is waiting on: go ahead, or not wit
 | Reply | [`ApprovalAnswerReply`](#approvalanswerreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/evidence`
+
+correction_preview
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | `{ message: string; items: ({ type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; id: string; rev: string })[] }` |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/evidence/:id/impact`
+
+correction_preview
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `id` |
+| Query | `rev`: `string`<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
+| Body | none |
+| Reply | `{ items: ({ source: { ref: { kind: string; id: string; rev: string; part?: string }; type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; unavailable: boolean }; focus: { ref: { kind: string; id: string; rev: string; part?: string }; type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; unavailable: boolean }; path: string[]; edges: ({ id: string; direction: "from" | "to"; related: { ref: { kind: string; id: string; rev: string; part?: string }; type: "input" | "lineage" | "attempt" | "take" | "draft" | "edit" | "rationale" | "release" | "saved" | "action" | "intent" | "observation" | "interpretation" | "commitment" | "proposal" | "simulation" | "collection" | "predicate" | "visibility" | "note" | "summary" | "unknown"; unavailable: boolean }; reason?: { kind: string; id: string; rev: string; part?: string }; relation: "use" | "excerpt" | "support" | "contradiction" | "replacement" | "derivation" | "possible_match"; strength: "direct" | "independent" | "candidate" | "unknown"; category: "dependent" | "independent" | "candidate" | "unknown" | "context" })[]; active: ({ id: string; delivery?: { form: "whole" | "range" | "outline" | "pointer" | "missing" | "superseded" | "unknown"; status: "offered" | "admitted" | "request-visible" | "transport" | "response" | "acknowledged" | "unknown" } })[]; owed: ({ id: string; delivery?: { form: "whole" | "range" | "outline" | "pointer" | "missing" | "superseded" | "unknown"; status: "offered" | "admitted" | "request-visible" | "transport" | "response" | "acknowledged" | "unknown" } })[]; coverageUnknown: boolean; truncated: boolean; uncertain: boolean })[]; next: string | null }`, a page at a time |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
 ### `GET /api/v1/chats/:chat/halted`
 
 The chat's turns that stopped before they finished and whose work can be gone on with, the newest first, each as RPH keeps it: why it stopped, the error's own words, the work that stands, its lead, and the points it can go back to. One RPH no longer keeps is let go as it is read.
@@ -228,10 +256,10 @@ Lets his hold of one standing session go: its agent goes on where it waited.
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `key` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`turn` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string` |
 | Body | none |
 | Reply | [`SessionControlled`](#sessioncontrolled) |
-| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
 ### `POST /api/v1/chats/:chat/live/sessions/:key/pause`
 
@@ -242,10 +270,10 @@ Holds one standing session: its agent waits before its next request, and a stret
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `key` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`turn` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string` |
 | Body | none |
 | Reply | [`SessionControlled`](#sessioncontrolled) |
-| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
 ### `POST /api/v1/chats/:chat/live/sessions/:key/stop`
 
@@ -256,10 +284,10 @@ Stops the stretch of one standing session under way, and what it started; its in
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `key` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`turn` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string` |
 | Body | none |
 | Reply | [`SessionControlled`](#sessioncontrolled) |
-| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
 ### `POST /api/v1/chats/:chat/live/tell`
 
@@ -273,7 +301,7 @@ His words to a standing session (@ and its key) or into a shared window (its nam
 | Query | none |
 | Body | [`LiveTell`](#livetell) |
 | Reply | [`LiveTold`](#livetold) |
-| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
 ### `GET /api/v1/chats/:chat/newest`
 
@@ -636,7 +664,7 @@ Holds a turn's run before its next model call (the call in flight finishes; Stop
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `turn` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string` |
 | Body | none |
 | Reply | [`TurnControlled`](#turncontrolled) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -709,7 +737,7 @@ Lets a turn's run go on where his pause held it.
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `turn` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string` |
 | Body | none |
 | Reply | [`TurnControlled`](#turncontrolled) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -739,7 +767,7 @@ Stops a turn going on now (or, with only=owed, only its post-reply owed work); s
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `turn` |
-| Query | `only` (may be left out): `"owed"`, When "owed", stops only post-reply owed pieces tagged with this turn<br>`atNextRequest` (may be left out): `boolean`, When true, stops each piece before its next model request, keeping the call in flight |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string`<br>`only` (may be left out): `"owed"`, When "owed", stops only post-reply owed pieces tagged with this turn<br>`atNextRequest` (may be left out): `boolean`, When true, stops each piece before its next model request, keeping the call in flight |
 | Body | none |
 | Reply | [`StopReply`](#stopreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -1613,6 +1641,20 @@ Says which of the world's people a character is, by the person's id or name (nul
 | Query | none |
 | Body | [`PersonAsk`](#personask) |
 | Reply | [`CastEditedReply`](#casteditedreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/cast/:character/reword`
+
+Revises only the words of one current mind entry or memory at the revision the owner read.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `character` |
+| Query | none |
+| Body | [`CastRewordAsk`](#castrewordask) |
+| Reply | [`CastRewordReply`](#castrewordreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
 ### `GET /api/v1/chats/:chat/cast/:character/session`
@@ -3218,7 +3260,7 @@ Cast page press Prepare the understudy: starts a job (for: prepare) of the playe
 
 ### `POST /api/v1/chats/:chat/jobs/take-in`
 
-He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.
+He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). A character with no playing session cannot start either job. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); a character no session plays (page_take_in_not_played or page_in_order_not_played) or, for in-order, one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.
 
 | | |
 |---|---|
@@ -3294,8 +3336,8 @@ Answers a job that asks whether to go on: it goes on in its own session, to the 
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `job` |
 | Query | none |
-| Body | `{ go: "on"; askAt?: number } | { go: "end" }` |
-| Reply | [`JobReply`](#jobreply) |
+| Body | `{ press?: SteerPress; question?: string; questionRev?: string; go: "on"; askAt?: number } | { press?: SteerPress; question?: string; questionRev?: string; go: "end" }` |
+| Reply | `{ job?: JobView; receipt: CommandReceipt; done?: boolean }` |
 
 ### `POST /api/v1/jobs/:job/cancel`
 
@@ -3306,9 +3348,9 @@ Cancels a job; one that has ended already is given as it ended.
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `job` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`turn` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string`<br>`chat` (may be left out): `string` |
 | Body | none |
-| Reply | [`JobReply`](#jobreply) |
+| Reply | `{ job?: JobView; receipt: CommandReceipt; done?: boolean }` |
 
 ### `GET /api/v1/jobs/:job/changes`
 
@@ -3358,9 +3400,9 @@ Holds a job that waits for a place: it keeps its place and does not start until 
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `job` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`turn` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string`<br>`chat` (may be left out): `string` |
 | Body | none |
-| Reply | [`JobReply`](#jobreply) |
+| Reply | `{ job?: JobView; receipt: CommandReceipt; done?: boolean }` |
 
 ### `POST /api/v1/jobs/:job/pause`
 
@@ -3371,9 +3413,9 @@ Pauses a running job: every agent of its run waits at its next call until he let
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `job` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`turn` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string`<br>`chat` (may be left out): `string` |
 | Body | none |
-| Reply | [`JobReply`](#jobreply) |
+| Reply | `{ job?: JobView; receipt: CommandReceipt; done?: boolean }` |
 
 ### `GET /api/v1/jobs/:job/questions`
 
@@ -3386,7 +3428,7 @@ The questions a job of his asked: each call held for his word (in a job he start
 | Params | `job` |
 | Query | none |
 | Body | none |
-| Reply | `{ questions: CardQuestion[] }` |
+| Reply | `{ questions: CardQuestion[]; approval?: { id: string; call: string; press: { generation: string; epoch: string; attempt: string; rev: string; run: string; turn?: string; chat: string | null; sessionIncarnation?: string } }; historyOmitted?: boolean }` |
 
 ### `POST /api/v1/jobs/:job/questions/:question/answer`
 
@@ -3410,9 +3452,9 @@ One job whole, as RPH keeps it, without its run's work: what a page shows of a j
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `job` |
-| Query | none |
+| Query | `generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`session` (may be left out): `string`<br>`chat` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid) |
 | Body | none |
-| Reply | [`JobReply`](#jobreply) |
+| Reply | `{ job: JobView; observation: { job: string; scope: RunScope; press: { generation: string; rev: string; chat: string | null; epoch: string; attempt: string; turn?: string; run?: string } } | null; lastCallError: string | null }` |
 
 ### `POST /api/v1/jobs/:job/release`
 
@@ -3423,9 +3465,9 @@ Lets go a job he held while it waited, or one he paused while it ran.
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `job` |
-| Query | none |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string`<br>`run` (may be left out): `string`<br>`turn` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`sessionIncarnation` (may be left out): `string`<br>`confirmTurn` (may be left out): `string`<br>`chat` (may be left out): `string` |
 | Body | none |
-| Reply | [`JobReply`](#jobreply) |
+| Reply | `{ job?: JobView; receipt: CommandReceipt; done?: boolean }` |
 
 ### `POST /api/v1/jobs/:job/restart`
 
@@ -3502,8 +3544,8 @@ Says a word to a running job's lead, which hears it at its next call as his.
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `job` |
 | Query | none |
-| Body | `{ text: string }` |
-| Reply | [`JobReply`](#jobreply) |
+| Body | `{ text: string; press?: SteerPress }` |
+| Reply | `{ job?: JobView; receipt: CommandReceipt; done?: boolean }` |
 
 ### `GET /api/v1/jobs/switches`
 
@@ -3733,7 +3775,7 @@ What each agent definition in force for a chat is given by name, each name's kin
 
 ### `GET /api/v1/talks`
 
-His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now.
+Lists Assistant threads for this chat or for no chat, newest opening first. An earlier thread shows its opening time without a preview or live status. After a fresh owner sign-in, select it separately to inspect unverified local history.
 
 | | |
 |---|---|
@@ -3742,7 +3784,7 @@ His Assistant's threads of one chat, or of no chat, the newest opened first, a p
 | Params | none |
 | Query | `chat`: `string`, A chat's id, or `none` for the threads of no chat<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
 | Body | none |
-| Reply | `{ items: TalkShown[]; next: string | null }`, a page at a time |
+| Reply | `{ items: (TalkShown | { kind: "earlier"; id: string; chat: string | null; opened: number; selection: string | null })[]; next: string | null }`, a page at a time |
 
 ### `POST /api/v1/talks`
 
@@ -3759,14 +3801,14 @@ Opens a new thread with his Assistant (the agent `assistant.agent` names), of a 
 
 ### `GET /api/v1/talks/:talk`
 
-One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made.
+A thread and a page of its entries, oldest first.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `talk` |
-| Query | `changeEntry` (may be left out): `string`<br>`changeAfter` (may be left out): `number`<br>`before` (may be left out): `string`, An entry's id: the page ends before it; the newest entries when left out<br>`limit` (may be left out): `number`, How many entries; `talk.entriesPage` when left out |
+| Query | `changeEntry` (may be left out): `string`<br>`changeAfter` (may be left out): `number`<br>`before` (may be left out): `string`<br>`after` (may be left out): `string`<br>`limit` (may be left out): `number` |
 | Body | none |
 | Reply | [`TalkRead`](#talkread) |
 
@@ -3792,9 +3834,48 @@ Closes one of his threads and its session, as his own close: it stays listed, an
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `talk` |
+| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string` |
+| Body | none |
+| Reply | `{ talk: TalkShown; receipt?: CommandReceipt }` |
+
+### `GET /api/v1/talks/:talk/close/:op`
+
+Reads one control receipt without sending the command again.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `talk`, `op` |
 | Query | none |
 | Body | none |
-| Reply | [`TalkReply`](#talkreply) |
+| Reply | `{ receipt: CommandReceipt }` |
+
+### `POST /api/v1/talks/:talk/earlier`
+
+Shows completed plain-text exchanges from an earlier local thread to its owner. The wording and completeness are unverified. Opening this view leaves the thread closed.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `talk` |
+| Query | none |
+| Body | `{ chat: string | null; selection: string; custody: true }` |
+| Reply | `{ kind: "unavailable" } | { kind: "unverified"; exchanges: { question: string; answer: string }[] }` |
+
+### `GET /api/v1/talks/:talk/entries/:entry/range`
+
+TalkEntryShown
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `talk`, `entry` |
+| Query | `field`: `"text" | "thinking" | "arguments" | "answer"`<br>`revision`: `string`<br>`generation`: `string`<br>`epoch`: `string`<br>`from`: `number`<br>`to`: `number`<br>`after` (may be left out): `string` |
+| Body | none |
+| Reply | `{ generation: string; epoch: string; revision: string; field: string; from: number; to: number; total?: number; text?: string; missing: { from: number; to: number }[]; unavailable?: string; next?: number; cursor?: string }` |
 
 ### `POST /api/v1/talks/:talk/messages`
 
@@ -3811,14 +3892,14 @@ Sends a message to one of his threads: a run of its own where the agent is idle 
 
 ### `POST /api/v1/talks/:talk/stop`
 
-Stops the run going on in one of his threads and waits for it to end; after a restart, the run the restart cut off.
+TalkStopped
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `talk` |
-| Query | none |
+| Query | `op`: `string`<br>`run`: `string`<br>`generation`: `string`<br>`rev`: `string`<br>`epoch`: `string` |
 | Body | none |
 | Reply | [`TalkStopped`](#talkstopped) |
 
@@ -3831,7 +3912,7 @@ The work of his Assistant and its helpers in this thread's current or latest rec
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `talk` |
-| Query | none |
+| Query | `after` (may be left out): `string`<br>`limit` (may be left out): `number` |
 | Body | none |
 | Reply | [`TalkWork`](#talkwork) |
 
@@ -5397,6 +5478,19 @@ When RPE started, and the builds that meet at it, its app file read again.
 | Body | none |
 | Reply | [`BuildsReply`](#buildsreply) |
 
+### `GET /api/v1/status/changelog`
+
+One changelog entry for a verified Runtime build, newest first.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `build`: `string`<br>`project` (may be left out): `"engine" | "harness"`<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
+| Body | none |
+| Reply | `{ items: ({ version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; date: string; sections: readonly ({ kind: "added" | "changed" | "mended" | "upgrade" | "host" | "text"; text: string })[] })[]; next: string | null }`, a page at a time |
+
 ### `GET /api/v1/status/extension`
 
 How RPE's extension in Lumiverse last said it stands with RPE.
@@ -5464,6 +5558,303 @@ Every thing that runs a command or calls out that the page's own user has listed
 
 ## The live socket
 
+### `GET /api/v1/artifacts`
+
+List visible artifact heads.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneRevisions`](#panerevisions) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `POST /api/v1/artifacts/:id/commands`
+
+Apply one authorized change to a draft, revision, decision, membership or binding.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `id` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string` |
+| Body | `{ kind: "create"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: null; parts: { key: string; value: JsonValue; sources: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] }[] } | { kind: "revise"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; parts: { key: string; value: JsonValue; sources: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] }[] } | { kind: "amend"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; lock: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; reasonRef: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; parts: { key: string; value: JsonValue; sources: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] }[]; relock?: boolean } | { kind: "lock"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; parts: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }[] } | { kind: "sign"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; decision: "approve" | "decline" } | { kind: "share"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; recipient: string; rights: ("read" | "write" | "lock" | "sign" | "interpret" | "share" | "bind")[] } | { kind: "bind"; op: string; definition: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; expectedRev: string; aclRev: string; workflow: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; contractDigest: string; assignment: string; attempt: string; piece?: string; bindingRev: string; use: string; artifact: { space: string; kind: string; id: string; rev: string; part?: string; digest: string } }` |
+| Reply | [`PaneResult`](#paneresult) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/artifacts/:id/history`
+
+Read a page of immutable revisions of one artifact.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneRevisions`](#panerevisions) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/artifacts/:id/revisions/:rev`
+
+Read a range from one part at its selected revision.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id`, `rev` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`part`: `string`<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneRange`](#panerange) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/artifacts/:id/revisions/:rev/attestations`
+
+Read the locks, approvals and declines recorded for this exact content.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id`, `rev` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`digest`: `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneAttestations`](#paneattestations) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/artifacts/:id/revisions/:rev/compare`
+
+Compare changed parts with another selected revision.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id`, `rev` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`compare`: `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneDiff`](#panediff) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/artifacts/:id/revisions/:rev/schema`
+
+Interpret a revision under its stored definition.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id`, `rev` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneDefinition`](#panedefinition) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/artifacts/definitions/:id`
+
+Resolve the selected effective source and its reusable definitions.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`kind`: `string`<br>`rev`: `string`<br>`digest`: `string`<br>`part` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneResolution`](#paneresolution) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/artifacts/receipts/:op`
+
+Read an existing operation state without repeating the change.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `op` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneReceipt`](#panereceipt) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/board`
+
+Read active work, the selected or latest turn and the newest job in this chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | `turn` (may be left out): [`TurnId`](#turnid)<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`BoardRead`](#boardread) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `POST /api/v1/chats/:chat/lanes/:lane/pause`
+
+Controls the selected lane.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `lane` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/lanes/:lane/resume`
+
+Controls the selected lane.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `lane` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/lanes/:lane/stop`
+
+Controls the selected lane.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `lane` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/say`
+
+Sends words to the selected session or window.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ press: SteerPress; to: string; text: string; urgent?: boolean; wake?: boolean }` |
+| Reply | [`SteerReply`](#steerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/sessions/:session/pause`
+
+Controls the selected standing session.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `session` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/sessions/:session/resume`
+
+Controls the selected standing session.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `session` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/sessions/:session/stop`
+
+Controls the selected standing session.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `session` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/windows`
+
+Read the head or one section at an exact window revision.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`PaneSelection`](#paneselection) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/windows/:window`
+
+Read the head or one section at an exact window revision.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `window` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`revision` (may be left out): `string`<br>`section` (may be left out): `"members" | "parts" | "locks" | "history" | "speech" | "children"`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | `PaneWindow | PaneWindowPage` |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/windows/:window/range`
+
+Read part of a visible window field or conversation line.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `window` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt` (may be left out): `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string`<br>`revision`: `string`<br>`id`: `string`<br>`kind`: `"window-part" | "window-speech"`<br>`rev`: `string`<br>`digest`: `string`<br>`part` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneRange`](#panerange) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/jobs/board`
+
+Read active jobs and the newest job outside chats.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`BoardRead`](#boardread) |
+
 ### `GET /api/v1/live`
 
 The live socket: a page follows chats on it (and ~jobs, ~user, or an address RPE gave it), and is sent each one's events in order (the live kinds), held to the token it opened with.
@@ -5474,6 +5865,208 @@ The live socket: a page follows chats on it (and ~jobs, ~user, or an address RPE
 | Body limit | takes no body |
 | Params | none |
 | Answers | a WebSocket on the protocol rpe.live; 426 when the request is not a socket's, 400 when it offers protocols and not rpe.live |
+
+### `GET /api/v1/live/board-reader`
+
+Whose the page's credential is, where the board can be read and when access ends.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`session` (may be left out): `string`<br>`run` (may be left out): `string`<br>`generation` (may be left out): `string` |
+| Body | none |
+| Reply | `{ user: string; chat: string | null; access: string; expires?: number; scope: { space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; turn?: string; attempt?: string; take?: string }; target?: { session: string; run: string; generation: string } }` |
+
+### `GET /api/v1/live/receipts/:op`
+
+Reads one control receipt without sending the command again.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `op` |
+| Query | none |
+| Body | none |
+| Reply | `{ receipt: CommandReceipt }` |
+
+### `POST /api/v1/runs/:run/agents/:agent/answer`
+
+Answers one open player question.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `run`, `agent` |
+| Query | none |
+| Body | `{ press: SteerPress; question: string; call: string; text: string }` |
+| Reply | [`SteerReply`](#steerreply) |
+
+### `POST /api/v1/runs/:run/agents/:agent/retry`
+
+Retries the selected attempt if still eligible.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `run`, `agent` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+
+### `POST /api/v1/runs/:run/agents/:agent/runs-on`
+
+Changes the next requests of this agent in this run.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `run`, `agent` |
+| Query | none |
+| Body | `{ press: SteerPress; connection?: string; model?: string; effort?: Effort }` |
+| Reply | [`SteerReply`](#steerreply) |
+
+### `GET /api/v1/runs/:run/board`
+
+Read one run from a sequence number, optionally restricted to one generation and agent.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `run` |
+| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation` (may be left out): `string`<br>`from` (may be left out): `number`<br>`agent` (may be left out): `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`BoardRead`](#boardread) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `POST /api/v1/runs/:run/pause`
+
+Changes only the hold on this run.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `run` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+
+### `GET /api/v1/runs/:run/range`
+
+Read part of a stored field at its exact revision. Resume at next with the returned cursor.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `run` |
+| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation`: `string`<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string`<br>`seq`: `number`<br>`rev`: `string`<br>`field`: `"event" | "text" | "thinking" | "arguments" | "result"` |
+| Body | none |
+| Reply | [`BoardRange`](#boardrange) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `POST /api/v1/runs/:run/resume`
+
+Changes only the hold on this run.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `run` |
+| Query | none |
+| Body | `{ press: SteerPress }` |
+| Reply | [`SteerReply`](#steerreply) |
+
+### `POST /api/v1/runs/:run/stop`
+
+Stops the selected execution through its owner.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `run` |
+| Query | none |
+| Body | `{ press: SteerPress; kind: "turn" } | { press: SteerPress; kind: "job"; job: string } | { press: SteerPress; kind: "talk"; session: string } | { press: SteerPress; kind: "stretch"; key: string }` |
+| Reply | [`SteerReply`](#steerreply) |
+
+### `GET /api/v1/runs/:run/stream`
+
+Recover a missing text or thinking span of one call attempt.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `run` |
+| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation`: `string`<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string`<br>`agent`: `string`<br>`call`: `number`<br>`attempt`: `number`<br>`field`: `"text" | "thinking"` |
+| Body | none |
+| Reply | [`BoardRange`](#boardrange) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/runs/:run/whole`
+
+Resolve comma-separated sequence numbers to immutable event and field references.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `run` |
+| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation`: `string`<br>`seqs`: `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`BoardRead`](#boardread) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/work/:assignment/contracts`
+
+Read current or historical requirements for a specific assignment attempt.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `assignment` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt`: `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`piece` (may be left out): `string`<br>`at` (may be left out): `string`<br>`cursor` (may be left out): `string` |
+| Body | none |
+| Reply | [`PaneBindings`](#panebindings) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `POST /api/v1/work/:assignment/contracts`
+
+Replace the entire reviewed binding selection at the expected revision.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `assignment` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt`: `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`piece` (may be left out): `string` |
+| Body | `{ state: "empty"; op: string; expectedRev: string | null; workflow: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; contractDigest: string; comparison: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; proof: { space: string; kind: string; id: string; rev: string; part?: string; digest: string } } | { state: "declared"; op: string; expectedRev: string | null; workflow: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; contractDigest: string; comparison: { space: string; kind: string; id: string; rev: string; part?: string; digest: string }; requirements: ({ state: "pending"; use: string } | { state: "bound"; use: string; artifact: { space: string; kind: string; id: string; rev: string; part?: string; digest: string } })[] }` |
+| Reply | [`PaneResult`](#paneresult) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/work/:assignment/contracts/check`
+
+Inspect a protected action without changing the work.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `assignment` |
+| Query | `session`: `string`<br>`generation`: `string`<br>`space`: `string`<br>`branch`: `string`<br>`epoch`: `string`<br>`reality` (may be left out): `string`<br>`scene` (may be left out): `string`<br>`input` (may be left out): `string`<br>`attempt`: `string`<br>`take` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`chat` (may be left out): `string`<br>`piece` (may be left out): `string`<br>`action`: `string`<br>`bindingRev`: `string` |
+| Body | none |
+| Reply | [`PaneCheck`](#panecheck) |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
 ## The web UI
 
@@ -5865,6 +6458,7 @@ His word on a question: go ahead, or not, with a reason the agent is given.
 export interface ApprovalAnswerBody {
   go: boolean;
   reason?: string;
+  press?: SteerPress;
 }
 ```
 
@@ -5874,6 +6468,7 @@ Whether his word reached a question that was waiting.
 
 ```ts
 export interface ApprovalAnswerReply {
+  receipt?: CommandReceipt;
   answered: boolean;
   state: "answered" | "settled" | "unknown";
 }
@@ -6263,6 +6858,7 @@ The builds that meet at RPE, as its builds route and "Update now" give them.
 
 ```ts
 export interface BuildsStatus {
+  identities?: { running: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null }; disk: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null }; extension: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null }; waiting: { state: "verified"; id: string; identity: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; harness: { version: string; type: "alpha" | "beta" | "rc" | "stable"; build: string; commit: string; series: string; release: string; tag: string } }; key: string } | { state: "unknown" | "unverified"; id: string | null } };
   /** The build this process runs. */
   running: string;
   /** The build of the app file on disk; null where there is no file, or it gives none. */
@@ -6658,6 +7254,7 @@ export interface CastMemberRow {
   name: string;
   /** The chat it was first cast in: this chat, or one this chat was branched from. */
   chat: string;
+  obsoleteParked?: boolean;
   /** Its casting at the reading; null when it has none there (in the cast, not yet cast). */
   casting: CastingRow | null;
   /** Where its record on the path came from: writes on turns a migration's import wrote (carried), and writes on turns RPE played. */
@@ -6706,6 +7303,28 @@ export interface CastReply {
   turn: TurnId | null;
   /** In the order they were made: this chat's, and those of the chats it was branched from. */
   characters: CastMemberRow[];
+}
+```
+
+### `CastRewordAsk`
+
+One current mind entry or memory and its replacement text.
+
+```ts
+export interface CastRewordAsk {
+  id: string;
+  rev: string;
+  text: string;
+}
+```
+
+### `CastRewordReply`
+
+Whether the owner changed the words.
+
+```ts
+export interface CastRewordReply {
+  changed: boolean;
 }
 ```
 
@@ -7108,6 +7727,27 @@ Why a rule's question was not answered by the classifier named for rules' questi
 
 ```ts
 export type ClassifyFailure = { code: "part" } | { code: "classifies_none"; connection: string; provider: string } | { code: "unknown_model"; connection: string; model: string; apis: string[]; api?: string } | { code: "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none"; connection: string } | { code: "too_long"; connection: string; model: string; window: number; tokens: number } | { code: "too_big"; connection: string; max: number; value: number } | { code: "failed"; connection: string; model: string; kind: CallFailureKind; status?: number; said?: string; tries: number } | { code: "no_answer"; connection: string; model: string; tries: number; probability?: number } | { code: "stopped" };
+```
+
+### `CommandReceipt`
+
+The recorded outcome of an owner control.
+
+```ts
+export interface CommandReceipt {
+  op: string;
+  requested: "answerJob" | "cancelJob" | "stopTalk" | "closeTalk" | "letGoItems" | "handoff" | "pauseLane" | "letGoLane" | "stopLane" | "pauseSession" | "letGoSession" | "stopSession" | "pause" | "letGo" | "pauseTurn" | "letGoTurn" | "stopTurn" | "pauseJob" | "letGoJob" | "say" | "tell" | "answer" | "retry" | "runOn" | "approval" | "forgetStanding";
+  argsDigest: string;
+  observed: string;
+  generation: string;
+  target: string;
+  affected: string[];
+  survivors: string[];
+  state: "requested" | "pending" | "effective" | "refused" | "uncertain";
+  reason?: string;
+  event?: string;
+  effectiveAt?: number;
+}
 ```
 
 ### `CommandStatus`
@@ -7632,6 +8272,7 @@ An entry of a character's record as it stands on the path read: its fields, stor
 
 ```ts
 export interface EntryRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -7747,7 +8388,7 @@ export interface FactShown {
   fields?: string[];
   from: "rph" | "host";
   clash?: true;
-  value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; fields?: { [key: string]: JsonValue } } | null;
+  value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; rowGroups?: { [key: string]: string[][] }; fields?: { [key: string]: JsonValue } } | null;
   rules: string[];
 }
 ```
@@ -8454,6 +9095,14 @@ export interface HistoryUnhidden {
 }
 ```
 
+### `HoldReason`
+
+One reason work is on hold.
+
+```ts
+export type HoldReason = "run" | "turn" | "session" | "lane" | "user" | "job" | "settlement";
+```
+
 ### `HookEvent`
 
 A moment a hook of his runs at, as his hooks file writes it.
@@ -8849,6 +9498,7 @@ export interface JobView {
   agent: string;
   brief: string;
   state: JobState;
+  target?: { job: string; generation: string; rev: string; run: string | null };
   scope: RunScope;
   startedBy: AgentRef | "user";
   /** The session it was started in. */
@@ -8883,7 +9533,7 @@ export interface JobView {
   /** For a job the owner started again: the job it repeats. */
   repeats?: string;
   /** For a job that asks: the ask point it reached, and the tokens it had spent when it did. */
-  asks?: { at: number; tokens: number };
+  asks?: { at: number; tokens: number; target?: { job: string; generation: string; rev: string; run: string; question: string; questionRev: string } };
   /** What the owner gave it beyond its limits by carrying it on, added up over every time he did. */
   more?: JobLimits;
   /** For a tag check: the connection it measures, by id. */
@@ -9575,12 +10225,16 @@ export type LiveMessage = { type: "following"; chat: string; seq: number } | { t
 
 ### `LiveMissed`
 
-The first and the last number of the events the hub dropped before a batch, for a page that fell behind further than liveSocket.queueEvents holds for it.
+Inclusive bounds of possible loss. Refresh the named stream or the whole follow when no stream is named.
 
 ```ts
 export interface LiveMissed {
   from: number;
   to: number;
+  run?: string;
+  agent?: string;
+  talk?: string;
+  generation?: string;
 }
 ```
 
@@ -9615,6 +10269,7 @@ His words to a standing session or into a shared window: to as an agent's say wr
 export interface LiveTell {
   to: string;
   words: string;
+  press?: SteerPress;
   wake?: boolean;
   urgent?: boolean;
 }
@@ -9626,6 +10281,7 @@ What became of his words: at-work, heard at the session's next request; inbox, t
 
 ```ts
 export interface LiveTold {
+  receipt?: CommandReceipt;
   became: "at-work" | "inbox" | "woken" | "window" | null;
 }
 ```
@@ -10216,6 +10872,7 @@ A memory, with its tier, strength (0 to 1) and whether it has faded to its gist,
 
 ```ts
 export interface MemoryRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -10493,6 +11150,7 @@ A mind file a migration carried, word for word (null: its row holds no text), wi
 
 ```ts
 export interface MindFileRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -10530,13 +11188,16 @@ export interface MissingPermissionShown {
 
 ### `ModelChoice`
 
-One model offered by a connection's provider, by id, display name, and optional supported thinking efforts.
+One model offered by a connection's provider, with supported efforts and longest reply when known.
 
 ```ts
 export interface ModelChoice {
   id: string;
   name: string;
   efforts?: Effort[];
+  /** Effective longest reply in output tokens. */
+  maxReply?: number;
+  maxReplySource?: "override" | "provider" | "catalog";
 }
 ```
 
@@ -11057,6 +11718,7 @@ A perception, with the turn it is of and that turn's reply.
 
 ```ts
 export interface PerceptionRow {
+  rev?: string;
   id: string;
   part: EntryPart;
   /** Every field its writes set, the latest of each: its words among them, as they were written. */
@@ -11362,6 +12024,25 @@ export interface PlayedReply {
   message: string;
   generation: string;
   request: string;
+}
+```
+
+### `PlayerAsk`
+
+An open question for the player.
+
+```ts
+export interface PlayerAsk {
+  agent: AgentRef;
+  call: string;
+  text: string;
+  attach?: string[];
+  at: number;
+  id: string;
+  run: string;
+  work?: WorkRef;
+  rev: string;
+  state: "open";
 }
 ```
 
@@ -11723,6 +12404,21 @@ export interface RebuiltMessage {
 }
 ```
 
+### `Ref`
+
+An immutable reference to authorized detail.
+
+```ts
+export interface Ref {
+  space: string;
+  kind: string;
+  id: string;
+  rev: string;
+  part?: string;
+  digest: string;
+}
+```
+
 ### `RegisteredTool`
 
 A tool the registry holds for a chat: its name, its family, and whose it is: RPH's own, the host's, or his own from a manifest.
@@ -12068,7 +12764,7 @@ export interface RuleFiring {
   callId?: string;
   tool?: string;
   matched?: string;
-  fact?: { name: string; value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; fields?: { [key: string]: JsonValue } } };
+  fact?: { name: string; value: { count: number; names?: string[]; by?: { [key: string]: number }; namesBy?: { [key: string]: string[] }; rowGroups?: { [key: string]: string[][] }; fields?: { [key: string]: JsonValue } } };
   reminded?: "connection";
   action: "cut" | "remind" | "hold" | "follow-up" | "briefing" | "call";
   dropped?: string;
@@ -12280,6 +12976,11 @@ export interface RunView {
   held: boolean;
   sessions: SessionAtWork[];
   waiting?: RunWait;
+  generation?: string;
+  rev?: string;
+  asking?: PlayerAsk[];
+  holds?: HoldReason[];
+  waits?: WaitRecord[];
 }
 ```
 
@@ -12330,6 +13031,24 @@ export interface Scope {
   chat: string;
   session: string;
   turn?: string;
+}
+```
+
+### `ScopeRef`
+
+The path and epoch of one execution.
+
+```ts
+export interface ScopeRef {
+  space: string;
+  branch: string;
+  epoch: string;
+  reality?: string;
+  scene?: string;
+  input?: string;
+  turn?: string;
+  attempt?: string;
+  take?: string;
 }
 ```
 
@@ -12536,6 +13255,7 @@ Whether his press took: false where the session was held already (pause), was no
 ```ts
 export interface SessionControlled {
   done: boolean;
+  receipt?: CommandReceipt;
 }
 ```
 
@@ -13375,6 +14095,40 @@ export interface Status {
 }
 ```
 
+### `SteerPress`
+
+The observation and operation selected on the page.
+
+```ts
+export interface SteerPress {
+  op: string;
+  generation: string;
+  rev: string;
+  epoch: string;
+  chat: string | null;
+  run?: string;
+  turn?: string;
+  attempt?: string;
+  sessionIncarnation?: string;
+  confirmTurn?: string;
+}
+```
+
+### `SteerReply`
+
+The receipt and any confirmed result.
+
+```ts
+export interface SteerReply {
+  receipt: CommandReceipt;
+  done?: boolean;
+  answered?: boolean;
+  settled?: boolean;
+  did?: "now" | "again" | null;
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+}
+```
+
 ### `StoppedBy`
 
 What stopped a run where it stood, its reply going out with what it had: one of RPH's limits (calls, tokens, time), or the hold of a reply asked for whole, in milliseconds from the request's arrival.
@@ -13390,6 +14144,7 @@ True when the turn was running and is being stopped, false when it had already e
 ```ts
 export interface StopReply {
   stopped: boolean;
+  receipt?: CommandReceipt;
 }
 ```
 
@@ -14073,7 +14828,7 @@ export interface TalkChangeWords {
 One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.
 
 ```ts
-export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[]; changeState?: "uncertain" | "malformed" | "oversize" | "pending"; changeNext?: number };
+export type TalkEntryShown = { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[]; changeState?: "uncertain" | "malformed" | "oversize" | "pending"; changeNext?: number };
 ```
 
 ### `TalkMessage`
@@ -14083,6 +14838,7 @@ A message to a thread.
 ```ts
 export interface TalkMessage {
   message: string;
+  correction?: { id: string; rev: string; continuation?: { run: string; cursor: string } };
 }
 ```
 
@@ -14099,13 +14855,19 @@ export interface TalkOpen {
 
 ### `TalkRead`
 
-A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.
+A thread and a page of its entries, oldest first. A recent page shows only words delivered during this service run. It cannot establish complete history or permission to act.
 
 ```ts
 export interface TalkRead {
   talk: TalkShown;
   entries: TalkEntryShown[];
   before: string | null;
+  source?: "recent";
+  pageGeneration?: string;
+  next?: string;
+  asOf?: string;
+  unavailable?: string;
+  gaps?: { from: string; to: string; reason: string }[];
 }
 ```
 
@@ -14133,6 +14895,13 @@ export interface TalkShown {
   state: "open" | "closed";
   run: string | null;
   first: string;
+  generation?: string;
+  epoch?: string;
+  rev?: string;
+  firstSize?: number;
+  firstRevision?: string;
+  indexState?: string;
+  stoppable?: { run: string; generation: string; rev: string; epoch: string };
 }
 ```
 
@@ -14144,6 +14913,9 @@ Whether a run of the thread was going on (or one a restart cut off had not been 
 export interface TalkStopped {
   stopped: boolean;
   talk: TalkShown;
+  op: string;
+  state: string;
+  receipt: CommandReceipt;
 }
 ```
 
@@ -14159,6 +14931,12 @@ export interface TalkWork {
   now?: number;
   ended: boolean;
   unavailable?: true;
+  reason?: string;
+  generation?: string;
+  high?: number;
+  next?: string;
+  asOf?: string;
+  gaps?: { from: number; to: number; reason: string }[];
   agents: TalkWorker[];
   asks: TalkAsk[];
 }
@@ -14283,7 +15061,7 @@ export type ToolsAs = "auto" | "native" | "text";
 
 ### `TraceDelta`
 
-Text of a model call as it streams: what arrived since the last piece, never numbered; the key of the agent whose piece it is, where it has one.
+A call's streaming text or thinking. Positioned pieces carry inclusive sequence bounds and independent UTF-16 start offsets.
 
 ```ts
 export interface TraceDelta {
@@ -14294,6 +15072,14 @@ export interface TraceDelta {
   thinking?: string;
   at: number;
   key?: string;
+  scope?: RunScope;
+  path?: ScopeRef;
+  generation?: string;
+  attempt?: number;
+  fromSeq?: number;
+  toSeq?: number;
+  textAt?: number;
+  thinkingAt?: number;
 }
 ```
 
@@ -14302,7 +15088,7 @@ export interface TraceDelta {
 What RPH did; each kind's fields are the facts of it.
 
 ```ts
-export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; previousRun?: string; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; deferred?: true | "15m" | "1h" | "24h"; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_deferred"; call: number; model: string; pollAt: number; expiresAt?: number } | { kind: "call_deferred_fallback"; call: number; waitedMs: number; reason: "wait" | "expired" } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; thinkingSummary?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache; parts?: PartSpend[]; answerCost?: number; pastWindow?: true; cutToFit?: true; cutShort?: true; deferred?: { waitedMs: number; billed?: true; fallback?: true } } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string; stop?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "picture_drawn"; callId: string; connection: string; model: string; pictures: number; usage: Usage; ms: number; said?: string; tries: number } | { kind: "picture_kept"; callId: string; kept: { path: string; mimeType: string; bytes: number; width?: number; height?: number; reply: boolean }[]; unkept?: { pictures: number; reason: string } } | { kind: "picture_failed"; callId: string; connection?: string; model?: string; failure: "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted" | "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; status?: number; said?: string; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; usage?: Usage } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "warm_judged"; made: boolean; tokens: number; counted: "reported" | "estimated"; warmCost: number; missCost: number; savings: number; least: number } | { kind: "warm_unjudged"; why: "unpriced" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" | "codemode" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; permissions?: CallPermission[]; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_classified"; rule: string; path: string; probability: number; bar: number; fired: boolean } | { kind: "rule_unclassified"; rule: string; path: string; failure: ClassifyFailure } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; question?: string; callId: string; tool: string; lane: string } | { kind: "approval_answered"; question?: string; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "part_released"; part: string; order: number; text: string; beats?: string[]; by?: AgentRef; final: boolean } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "background" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "compaction_unplaced"; session: string; reason: "background"; of: "turns" | "run"; before: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "session"; session: string; change: "unkept"; turn?: string; key?: string; code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part"; path?: string; to?: string; version?: number; current?: number; cause?: string; lines?: { [key: string]: number } } | { kind: "carry"; root: string; of: number; done: number; bytes: number } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "turn_settled"; turn: string } | { kind: "run_ended"; outcome: RunOutcome };
+export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; previousRun?: string; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; deferred?: true | "15m" | "1h" | "24h"; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_deferred"; call: number; model: string; pollAt: number; expiresAt?: number } | { kind: "call_deferred_fallback"; call: number; waitedMs: number; reason: "wait" | "expired" } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; thinkingSummary?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache; parts?: PartSpend[]; answerCost?: number; pastWindow?: true; cutToFit?: true; cutShort?: true; deferred?: { waitedMs: number; billed?: true; fallback?: true } } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string; stop?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "picture_drawn"; callId: string; connection: string; model: string; pictures: number; usage: Usage; ms: number; said?: string; tries: number } | { kind: "picture_kept"; callId: string; kept: { path: string; mimeType: string; bytes: number; width?: number; height?: number; reply: boolean }[]; unkept?: { pictures: number; reason: string } } | { kind: "picture_failed"; callId: string; connection?: string; model?: string; failure: "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted" | "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; status?: number; said?: string; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; usage?: Usage } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "warm_judged"; made: boolean; tokens: number; counted: "reported" | "estimated"; warmCost: number; missCost: number; savings: number; least: number } | { kind: "warm_unjudged"; why: "unpriced" } | { kind: "tool_started"; invocation?: string | null; callId: string; tool: string; args: JsonValue; via?: "tool_use" | "codemode" } | { kind: "tool_update"; invocation?: string | null; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; invocation?: string | null; resultRef?: Ref | null; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; permissions?: CallPermission[]; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring | null } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_classified"; rule: string; path: string; probability: number; bar: number; fired: boolean } | { kind: "rule_unclassified"; rule: string; path: string; failure: ClassifyFailure } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; question?: string; callId: string; tool: string; lane: string } | { kind: "approval_answered"; question?: string; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "player_answered"; call: string; text: string } | { kind: "tried_again"; call: number; how: "now" | "again" } | { kind: "runs_on"; call: number; connection?: string; model?: string; effort?: Effort } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "part_released"; part: string; order: number; text: string; beats?: string[]; by?: AgentRef; final: boolean } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "background" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "compaction_unplaced"; session: string; reason: "background"; of: "turns" | "run"; before: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "session"; session: string; change: "unkept"; turn?: string; key?: string; code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part"; path?: string; to?: string; version?: number; current?: number; cause?: string; lines?: { [key: string]: number } } | { kind: "carry"; root: string; of: number; done: number; bytes: number } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "turn_settled"; turn: string } | { kind: "run_ended"; outcome: RunOutcome };
 ```
 
 ### `TraceRecord`
@@ -14318,6 +15104,11 @@ export interface TraceRecord {
   agent?: AgentRef;
   parent?: { agent: string; run: string; call: string };
   event: TraceEvent;
+  path?: ScopeRef;
+  generation?: string;
+  attempt?: number;
+  work?: WorkRef;
+  revision?: string;
 }
 ```
 
@@ -14546,6 +15337,7 @@ Whether the control took: false when the turn's run is not going on (or, for res
 ```ts
 export interface TurnControlled {
   done: boolean;
+  receipt?: CommandReceipt;
 }
 ```
 
@@ -14899,6 +15691,7 @@ What he says to the Author while the turn runs: it reaches the lead at its next 
 ```ts
 export interface TurnSay {
   text: string;
+  press?: SteerPress;
 }
 ```
 
@@ -15217,6 +16010,14 @@ What a run or call waits on before its next step: restart recovery (`taken-up`),
 export type WaitOn = { on: "taken-up" } | { on: "hold"; reason: "paused" | "all" | "asking" } | { on: "place" } | { on: "answer"; call: string; tool: string; from: string[] } | { on: "approval"; call: string; id: string };
 ```
 
+### `WaitRecord`
+
+A wait and its revision. Database waits have no agent.
+
+```ts
+export type WaitRecord = { id: string; scope: RunScope; run: string; what: "turn" | "job" | "talk" | "stretch"; work?: WorkRef; parent?: string; since: number; ended?: number; rev: string; reason: { on: "carry"; root: string; of: number; done: number; bytes: number } | { on: "held" } } | { id: string; scope: RunScope; run: string; what: "turn" | "job" | "talk" | "stretch"; work?: WorkRef; parent?: string; since: number; ended?: number; rev: string; agent: AgentRef; reason: WaitOn | { on: "player"; call: string; question: string } | { on: "join"; join: string; pieces: string[] } };
+```
+
 ### `WaitView`
 
 A run or call currently waiting as recorded by RPH, including across restarts.
@@ -15428,6 +16229,24 @@ export interface WorkflowView {
   situations?: string[];
   phases: { name: string; line: string; skills?: string[] }[];
   header: { [key: string]: JsonValue };
+}
+```
+
+### `WorkRef`
+
+The assignment and attempt that produced this work.
+
+```ts
+export interface WorkRef {
+  assignment: string;
+  attempt: string;
+  piece?: string;
+  parentPiece?: string;
+  run?: string;
+  conversation?: string;
+  job?: string;
+  session?: string;
+  talk?: string;
 }
 ```
 
@@ -15831,6 +16650,18 @@ export interface WorldStateSections {
 }
 ```
 
+### `BoardRange`
+
+One authorized field with UTF-16 positions, omissions and continuation.
+
+Carried as the previous build wrote it: the type `BoardRange` of `src/shared/board.ts`.
+
+### `BoardRead`
+
+The visible runs and their scanned positions at one inventory revision.
+
+Carried as the previous build wrote it: the type `BoardRead` of `src/shared/board.ts`.
+
 ### `JournalNote`
 
 One of the Journal's notes: what a turn recorded that the player may read (a line of what happened, as his character knows it, or a beat the story wrote), or what it recorded that took no effect, with why; under the reply its turn made.
@@ -15842,6 +16673,84 @@ Carried as the previous build wrote it: the type `JournalNote` of `src/shared/le
 One organization's page as Orgs draws it: the reader's place there, who runs it, its people, positions and delegations, the organizations holding it and held by it, and the packs' sections the reader may see.
 
 Carried as the previous build wrote it: the type `OrgView` of `src/shared/org-view.ts`.
+
+### `PaneAttestations`
+
+Locks and decisions on this revision.
+
+Carried as the previous build wrote it: the type `PaneAttestations` of `src/shared/panes.ts`.
+
+### `PaneBindings`
+
+The reviewed selection for this work.
+
+Carried as the previous build wrote it: the type `PaneBindings` of `src/shared/panes.ts`.
+
+### `PaneCheck`
+
+Evidence for a protected operation at a binding revision.
+
+Carried as the previous build wrote it: the type `PaneCheck` of `src/shared/panes.ts`.
+
+### `PaneDefinition`
+
+The schema stored with this revision.
+
+Carried as the previous build wrote it: the type `PaneDefinition` of `src/shared/panes.ts`.
+
+### `PaneDiff`
+
+Changed part references between two revisions.
+
+Carried as the previous build wrote it: the type `PaneDiff` of `src/shared/panes.ts`.
+
+### `PaneRange`
+
+A field of an immutable revision at UTF-16 offsets.
+
+Carried as the previous build wrote it: the type `PaneRange` of `src/shared/panes.ts`.
+
+### `PaneReceipt`
+
+Recorded state of an artifact operation.
+
+Carried as the previous build wrote it: the type `PaneReceipt` of `src/shared/panes.ts`.
+
+### `PaneResolution`
+
+Effective definitions and their origins.
+
+Carried as the previous build wrote it: the type `PaneResolution` of `src/shared/panes.ts`.
+
+### `PaneResult`
+
+An artifact or selection result with its operation state.
+
+Carried as the previous build wrote it: the type `PaneResult` of `src/shared/panes.ts`.
+
+### `PaneRevisions`
+
+Accessible artifact revisions in storage order.
+
+Carried as the previous build wrote it: the type `PaneRevisions` of `src/shared/panes.ts`.
+
+### `PaneSelection`
+
+The current visible window revision.
+
+Carried as the previous build wrote it: the type `PaneSelection` of `src/shared/panes.ts`.
+
+### `PaneWindow`
+
+The current visible window revision.
+
+Carried as the previous build wrote it: the type `PaneWindow` of `src/shared/panes.ts`.
+
+### `PaneWindowPage`
+
+One section of a selected window revision.
+
+Carried as the previous build wrote it: the type `PaneWindowPage` of `src/shared/panes.ts`.
 
 ### `StateView`
 

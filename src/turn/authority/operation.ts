@@ -5,13 +5,13 @@ import type {
   AuthorityLease, Check, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, ToolAdmission, TrustedScope, WorkRef,
 } from "rp-harness/contract";
 import type { App } from "../../app";
-import { EffectService, type EffectPolicy } from "../effects";
+import { EffectService, type Command, type EffectPolicy } from "../effects";
 import type { Entry } from "../evidence/journal";
 import { EvidenceService } from "../evidence";
 import { digest, type ReadWitness, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, Held, ProducerPort, Sponsorship, TraceTarget, Unit } from "./types";
+import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, DeskSlot, Held, ProducerPort, Sponsorship, TraceTarget, Unit } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -34,6 +34,14 @@ class Effects extends EffectService {
       && same(entry.resources, [...new Set([...approval.resources, digest(["target", entry.request.intent.target])])].sort())
       && approval.pinned.every(ref => entry.pin.pinned.some(pin => same(pin, ref))), "conflict");
     return entry;
+  }
+
+  protected override reversal(command: Command, group: string, versions: Receipt[]) {
+    const b = this.grant;
+    if (!b?.desk) return super.reversal(command, group, versions);
+    const original = b.desk.approved.desk?.previous;
+    return !!original && original.receipt.undoGroup === group && same([original.receipt], versions)
+      && same(command, { ...b.request, args: b.args });
   }
 
   async reserve(): ReturnType<NonNullable<ProducerPort["prepare"]>> {
@@ -66,10 +74,20 @@ class Effects extends EffectService {
       && entry.outcome.receipt.state === "refused";
   }
 
+  settledDesk(unit: Unit, receipt: Receipt, fence: Fence) {
+    const entry = this.entry(unit.request.intent);
+    if (unit.desk && entry?.settled && same(entry.pin, fence) && same(entry.request, unit.request) && entry.peer
+      && entry.pin.bindingRev === unit.approval.bindingRev && entry.decision?.state === "committed"
+      && same(entry.decision.receipt, receipt) && same(entry.outcome.receipt, receipt) && this.attributed(entry, receipt)) {
+      return entry.outcome;
+    }
+  }
+
   confirmed(a: Admission, intent: EffectIntent, receipt: Receipt) {
     const entry = this.original(intent);
     return !!entry && entry.request.mode === "paired" && same(entry.request, a.binding?.request)
       && entry.pin.bindingRev === a.binding?.approval.bindingRev && entry.decision?.state === "committed"
+      && (!a.binding?.desk || same(entry.outcome.receipt, receipt))
       && same(entry.request.intent, intent) && same(entry.decision.receipt, receipt) && this.attributed(entry, receipt);
   }
 
@@ -127,7 +145,7 @@ export class Operation {
   continuation?: readonly ChildPlacement[];
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
-  readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
+  readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean; slot?: DeskSlot }>();
   // The reader takes a private copy once per lookup. It may recheck that
   // same admission through delivery, but a second lookup cannot reuse it.
   #selection?: ToolAdmission;
@@ -188,6 +206,8 @@ export class Operation {
     const recovery = use.kind === "recover";
     const { provenance, leadRefs, visible, external } = held;
     const lead = !!facts.leadAccess || !!held.admitLead && !producer;
+    const priorDesk = use.kind === "effect" && binding?.request.intent.kind === "gm_edit_undo"
+      ? binding.desk?.approved.desk?.previous : undefined;
     const evidence = this.evidence = new EvidenceService({
       db: app.db, writes: app.writes, now: () => clock.now(), rows: limits.rows, bytes: limits.bytes,
       scope: this.scope, store, recipient,
@@ -212,13 +232,17 @@ export class Operation {
       provenance: (db, s, origin) => {
         if (db !== app.db || !db.inTransaction || !sameScope(s, this.scope) || !(producer || recovery)) return;
         if (origin.table === "effect_intent" || origin.table === "effect_receipt") {
-          if (!binding || !same(binding.request, origin.value)) return;
-          const { intent } = binding.request;
+          const reverse = priorDesk && origin.table === "effect_receipt" && origin.receipt.state === "reversed"
+            && same(priorDesk.request, origin.value) && same({ ...priorDesk.receipt, state: "reversed", seq: origin.receipt.seq }, origin.receipt);
+          if (!binding || !reverse && !same(binding.request, origin.value)) return;
+          const { intent } = origin.value;
           if (origin.table === "effect_receipt" && (origin.receipt.op !== intent.op || origin.receipt.index !== intent.index
             || origin.receipt.attempt !== intent.origin.attempt)) return;
         } else if (recovery) return;
         if (!this.valid(origin.table) || held.provenance !== provenance) return;
-        const proof = structuredClone(provenance.call(held, db, structuredClone(s), structuredClone(origin)));
+        const retained = binding?.desk && origin.table === "effect_intent" ? { ...origin, deskUnit: binding } : origin;
+        const proof = structuredClone(provenance.call(held, db, structuredClone(s), structuredClone(retained)));
+        if (binding?.desk && origin.table === "effect_intent" && !same(binding, held.unit?.(db, binding.request.intent.op, 0))) return;
         if (proof?.complete !== true || !Array.isArray(proof.sources) || !Array.isArray(proof.peers)) return;
         this.evidence.bounded(proof, proof.sources.length + proof.peers.length);
         const peers = new Set<string>();
@@ -254,8 +278,11 @@ export class Operation {
         approval.pinned.push(...structuredClone(selection(facts)));
         return approval;
       },
-      disclose: (_, request) => !recovery && same(request, binding?.request) && this.valid(),
-      confirmed: (db, request) => this.valid() && same(request, binding?.request) ? held.destination(db, structuredClone(request.intent)) : undefined,
+      disclose: (_, request, outcome) => !recovery && this.valid() && (same(request, binding?.request)
+        || !!priorDesk && same(request, priorDesk.request) && same(outcome.receipt, priorDesk.receipt)),
+      confirmed: (db, request) => this.valid() && (same(request, binding?.request)
+        || same(request, this.slot(request.intent.op)?.unit.request) && !!this.dispatched(request.intent.op)?.desk)
+        ? held.destination(db, structuredClone(request.intent)) : undefined,
     }, binding);
     this.effects.connect(peer);
     if (!recovery && facts.beats) {
@@ -357,10 +384,14 @@ export class Operation {
     if (entry?.dispatched && this.approvalsSince(entry.step - 1)) return entry.approved;
   }
 
-  pin(approved: ApprovalPlan, dispatched: boolean) {
+  slot(id: string) {
+    return this.#plans.get(id)?.slot;
+  }
+
+  pin(approved: ApprovalPlan, dispatched: boolean, slot?: DeskSlot) {
     const id = approved.call.op;
     requireEvidence(this.open && (this.#plans.has(id) || this.#plans.size < this.facts.limits.scan), "unavailable");
-    this.#plans.set(id, { approved, step: ++this.#step, dispatched });
+    this.#plans.set(id, { approved, step: ++this.#step, dispatched, slot });
   }
 
   private approvalsSince(start: number, leadLease = false) {
@@ -370,10 +401,13 @@ export class Operation {
     // A lead's checkpoint already walks the registered policy proofs
     // and workflow. Read every current approval before that final walk.
     const covered = leadLease && [...this.facts.basis.contracts, ...this.facts.enrollment?.record.proofs ?? []];
-    for (const { approved, step } of this.#plans.values()) {
+    for (const { approved, step, slot } of this.#plans.values()) {
       if (step <= start) continue;
       const current = this.held.approved?.(this.evidence.db, structuredClone(approved.call));
       if (!(this.held.outline ? Bun.deepEquals(approved, current, true) : same(approved, current))) return false;
+      if (slot?.fence && !same(slot.unit, this.held.unit?.(this.evidence.db, approved.call.op, 0))) return false;
+      if (approved.desk && this.evidence.compare({ ...this.facts.basis,
+        sources: [...approved.plan.approvals, ...approved.desk.approval.pinned] }).status !== "current") return false;
       if (!approved.read) continue;
       const sources = [approved.read.policy, ...approved.plan.approvals];
       if (covered && sources.every(ref => covered.some(item => Bun.deepEquals(ref, item, true)))) continue;
@@ -464,6 +498,9 @@ export class Operation {
       },
       confirmed: (intent: EffectIntent, receipt: Receipt) => {
         try {
+          const selected = this.slot(intent.op);
+          if (selected) return current() && selected.used && !!selected.fence && same(intent, selected.unit.request.intent)
+            && !!this.effects.settledDesk(selected.unit, receipt, selected.fence) && current();
           return current() && same(intent, binding?.request.intent) && this.effects.confirmed(this.facts, intent, receipt);
         } catch { return false; }
       },

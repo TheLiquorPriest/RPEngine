@@ -146,7 +146,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       } finally { delete stamp.pending; }
     };
   }
-  const { producer, child, dispatch } = producerPort(app, clock, local, () => peer, issuer, handoff, op => bind(op, true));
+  const { producer, child, dispatch, desk } = producerPort(app, clock, local, () => peer, issuer, handoff, op => bind(op, true));
   const jobs = source.jobs?.port((...args) => lane.produce(...args));
   const port = {
     producer: { ...producer,
@@ -403,6 +403,11 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             || !Bun.deepEquals(registration, issuer.registration(), true)
             || !Bun.deepEquals(issuer.original(now.leadAccess.member.scope), now.producer, true)
             || !Bun.deepEquals(held.liveActor?.member(), now.leadAccess.member, true))) return false;
+          if (facts.binding?.desk) {
+            const { approved } = facts.binding.desk;
+            if (!recovery || !same(facts.binding, held.unit?.(app.db, approved.call.op, 0))
+              || !same(approved, held.approved?.(app.db, structuredClone(approved.call)))) return false;
+          }
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             const issued = now.assignment?.member ? now.assignment.issuer : now.deliveryProof?.launch?.issuer;
@@ -747,6 +752,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       return run({ kind: "producer", user: user(), producer: structuredClone(producer) }, signal,
         op => call(structuredClone(op.scope), { evidence: op.evidence, effects: op.effects }));
     },
+    desk,
     correction: admission => correction(local.getStore(), admission),
     trace: target => local.getStore()?.trace(target) === true,
     beatCount: (scope, work) => local.getStore()?.beatCount(scope, work),

@@ -62,6 +62,8 @@ import { STORE_OPS } from "../store/types";
 import { type DueRead, type Say, turnDue } from "./due";
 import { RunEnds, stateChanged } from "./live";
 import type { PanelAsk, RequestRecord, Requests, TapFrom } from "../turn/requests";
+import type { DeskWrite, DeskUndo } from "../turn/desk-effects";
+import { OwnService, type OwnChange } from "./own";
 import { editId, editSeed, type Head, headOf, PLAYER, recordOwnerEdit, Refused, type Resolved } from "./owner-edits";
 import { type GuidanceFiles, historyTexts } from "../iface";
 import { afterTurns, type KeepTurnReads, turnReadKeeper } from "../store/turn-reads";
@@ -125,6 +127,7 @@ export interface PlaySettings {
 }
 
 export interface PlayDeps {
+  deskUndo?: DeskUndo;
   /** RPE's store, which holds each chat's state. */
   store: Store;
   /** The application's write queue: the store takes writes only through it. */
@@ -472,17 +475,21 @@ export class PlayService {
    * A tap on the typed route, recorded as his own edit; a refusal answered in words with nothing changed. `shown` is the reality the page
    * showed (none: it names none), which the edit is refused in unless the scene is in it (`recordOwnerEdit`).
    */
-  async tap(user: string, chat: string, ask: TapAsk, shown: string | null = null): Promise<TapAnswer> {
+  async tap(user: string, chat: string, ask: TapAsk, shown: string | null = null, desk?: DeskWrite): Promise<TapAnswer> {
     try {
       // A tap of an action that does not manage is a request of his to the Author: held, taken back, or played now; the answer says which.
       if (ask.kind === "action") {
         const asked = await this.requested(user, chat, ask);
         if (asked !== undefined) return { applied: true, reports: [], undo: null, words: "", asked };
       }
+      // A malformed Assistant operation cannot select a chat for settings or a head read.
+      const parsed = desk && ask.kind === "ops" ? this.readOps(ask, ask.ops.length) : undefined;
+      desk?.authorize(user, chat);
       const settings = await this.deps.settings(user, chat);
+      if (parsed && parsed.length > settings.editOps) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most: settings.editOps } });
       const tell = ask.tell ?? null;
       // Parse before recordOwnerEdit warms the head or queues a write. Cite exactly what resolves.
-      const prepared = ask.kind === "ops" ? { kind: ask.kind, ops: this.readOps(ask, settings), tell } : ask;
+      const prepared = ask.kind === "ops" ? { kind: ask.kind, ops: parsed ?? this.readOps(ask, settings.editOps), tell } : ask;
       const { kind: _kind, tell: _tell, ...request } = prepared;
       const resolve = (head: Head): Resolved => {
         switch (prepared.kind) {
@@ -499,9 +506,16 @@ export class PlayService {
       // What a tap of one of the world's actions did, in the words its press is shown in (`pressedLine`), read before it is recorded; kept
       // with the edit, so that the next turn is told what was pressed by those words (`ownerEditsBefore`).
       const did = ask.kind === "action" ? pressedLine(await this.pressed(user, chat, { action: ask.action, values: ask.params, from: tapFrom(ask.source) }, ask.text ?? "")) : null;
-      const { undo, advised } = await recordOwnerEdit(this.deps, user, chat, { ...request, ...(did !== null ? { pressed: did } : {}) } as unknown as JsonObject, tell, resolve, shown);
+      const answers = desk ? await this.part() : undefined;
+      if (desk && answers) desk.describe = advised => {
+        const reports = adviceWords(advised);
+        return { reports, words: reports.length ? answerWords(answers, "applied_advised", { reports: reports.join(SENTENCES) }) : "" };
+      };
+      const { undo, advised } = await recordOwnerEdit({ ...this.deps, desk }, user, chat, { ...request, ...(did !== null ? { pressed: did } : {}) } as unknown as JsonObject, tell, resolve, shown);
       const reports = adviceWords(advised);
-      const words = undo === null ? await this.words("changes_nothing") : reports.length > 0 ? await this.words("applied_advised", { reports: reports.join(SENTENCES) }) : did === null ? "" : await this.words("did_action", { what: did });
+      const words = undo === null ? await this.words("changes_nothing") :
+        reports.length > 0 ? answerWords(answers ?? await this.part(), "applied_advised", { reports: reports.join(SENTENCES) }) :
+        did === null ? "" : await this.words("did_action", { what: did });
       return { applied: undo !== null, reports, undo, words };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
@@ -509,9 +523,24 @@ export class PlayService {
     }
   }
 
+  deskMarker(desk: DeskWrite, user: string, chat: string, ask: OwnChange) {
+    desk.authorize(user, chat);
+    const deps = { ...this.deps, desk };
+    return new OwnService(deps).change(user, chat, ask);
+  }
+
   /** The Undo of an edit of his by its own id, on the typed route: at once, whatever runs. */
-  async undoEdit(user: string, chat: string, edit: string): Promise<TapAnswer> {
+  async undoEdit(user: string, chat: string, edit: string, desk?: DeskWrite): Promise<TapAnswer> {
     try {
+      if (desk || editId(edit).startsWith("desk:")) {
+        const undo = desk?.undo ?? this.deps.deskUndo;
+        if (!undo) throw new Refused("unavailable", { line: "no_undo" });
+        const done = await undo(user, chat, editId(edit));
+        if (done && !desk?.replayed) {
+          try { stateChanged(this.deps.live, chat); } catch { /* Already durable. */ }
+        }
+        return { applied: done, reports: [], undo: null, words: "" };
+      }
       const { done, left } = await this.undone(user, chat, edit);
       if (done) stateChanged(this.deps.live, chat);
       return { applied: done, reports: [], undo: null, words: left.length > 0 ? await this.leftWords(left, done) : "" };
@@ -525,11 +554,11 @@ export class PlayService {
    * The HUD's time controls on their typed route (Pause clock, Resume clock, and the other controls today's time marker carries), each
    * his own edit at once; a refusal is answered in words with nothing changed. `shown` is as a tap's.
    */
-  async time(user: string, chat: string, ask: { control: string; scope: JsonValue; to: JsonValue }, shown: string | null = null): Promise<TapAnswer> {
+  async time(user: string, chat: string, ask: { control: string; scope: JsonValue; to: JsonValue }, shown: string | null = null, desk?: DeskWrite): Promise<TapAnswer> {
     try {
       const body = validMarkerBody({ kind: "time", control: ask.control, scope: ask.scope, to: ask.to });
       if (body === null || body.kind !== "time" || !TIME_CONTROLS.some((c) => c === body.control)) throw new Refused("bad_request", { line: "bad_marker" });
-      const { undo } = await recordOwnerEdit(this.deps, user, chat, { kind: "time", ...ask } as unknown as JsonObject, null, (head) => this.timeMarker(head, body), shown);
+      const { undo } = await recordOwnerEdit({ ...this.deps, desk }, user, chat, { kind: "time", ...ask } as unknown as JsonObject, null, (head) => this.timeMarker(head, body), shown);
       return { applied: undo !== null, reports: [], undo, words: undo === null ? await this.words("changes_nothing") : "" };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
@@ -800,8 +829,8 @@ export class PlayService {
     return { opened, events: w.events.filter((e) => !opened.includes(e)), store };
   }
 
-  private readOps(ask: Extract<TapAsk, { kind: "ops" }>, settings: PlaySettings): EditOp[] {
-    const ops = parseEditOps(ask.ops, settings.editOps, {
+  private readOps(ask: Extract<TapAsk, { kind: "ops" }>, most: number): EditOp[] {
+    const ops = parseEditOps(ask.ops, most, {
       registry: this.deps.store.env.registry,
       routineOnly: ask.routineOnly === true,
       unread: (n) => {
@@ -809,7 +838,7 @@ export class PlayService {
         throw new Refused("bad_request", { line: "edit_op_unread", fields: { n } });
       },
     });
-    if (!Array.isArray(ops)) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most: settings.editOps } });
+    if (!Array.isArray(ops)) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most } });
     return ops;
   }
 

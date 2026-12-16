@@ -7,6 +7,7 @@
 // `.tools/<tool>.md`, `.tools/gm_desk.md`, `.prompts/gm_desk-answers.md`.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { deskTool } from "../../turn/desk-effects";
 import { RouteError } from "../../app";
 import { TIME_CONTROLS } from "../../engine/events";
 import type { Reply } from "../../iface/kit";
@@ -52,7 +53,7 @@ function refused(call: AssistantCall, error: RouteError): Reply {
  */
 async function acting(call: AssistantCall, work: (desk: GmDesk, chat: string) => Promise<Reply>): Promise<Reply> {
   const desk = call.deps.services.gmdesk?.();
-  if (desk === undefined || call.chat === null) return call.reply().line("unavailable").fail();
+  if (desk === undefined || call.chat === null || (deskTool(call.tool) && !call.desk)) return call.reply().line("unavailable").fail();
   try {
     return await work(desk, call.chat);
   } catch (error) {
@@ -164,10 +165,17 @@ const gmEditsList: AssistantSpec = {
 };
 
 /** What an edit of his came to, said in the family's lines, with the receipt that names its Undo. */
-function edited(call: AssistantCall, done: { applied: boolean; undo: string | null; words: string; reports: string[]; units: number[] }, line: { done: string; not: string }, fields: Record<string, string | number | boolean>): Reply {
-  const reply = call.reply();
-  if (!done.applied || done.undo === null) return reply.line(line.not, { ...fields, words: done.words }).fail();
-  return receipt(reply.line(line.done, { ...fields, undo: done.undo, words: done.words, has_words: done.words !== "", reports: done.reports.join(" "), has_reports: done.reports.length > 0 }).data({ undo: done.undo, reports: done.reports }), { changed: [`edit ${done.undo}`], changes: done.units });
+type EditAnswer = { applied: boolean; undo: string | null; words: string; reports: string[]; units: number[] };
+
+async function editingAnswer(call: AssistantCall, write: () => Promise<EditAnswer>, line: { done: string; not: string },
+  fields: Record<string, string | number | boolean>) {
+  const success = (undo: string, units: number[], { words, reports }: Pick<EditAnswer, "words" | "reports">) =>
+    receipt(call.reply().line(line.done, { ...fields, undo, words, has_words: words !== "", reports: reports.join(" "),
+      has_reports: reports.length > 0 }).data({ undo, reports }), { changed: [`edit ${undo}`], changes: units });
+  call.desk!.answer = (undo, units, advice) => success(undo, units, advice).result();
+  const done = await write();
+  if (!done.applied || done.undo === null) return call.reply().line(line.not, { ...fields, words: done.words }).fail();
+  return success(done.undo, done.units, done);
 }
 
 /** The tools that edit by operations: the one call, which the two tools' own words tell apart. */
@@ -184,7 +192,7 @@ function editing(name: "gm_edit" | "gm_routine_change", example: JsonObject): As
       if (!Array.isArray(ops) || ops.length === 0) return call.reply().line("needs_ops", { tool: name }).fail();
       return await acting(call, async (desk, chat) => {
         const tell = typeof args.tell === "boolean" ? args.tell : undefined;
-        return edited(call, await desk.edit(call.scope.user, chat, ops, tell, name === "gm_routine_change"), { done: "edit_done", not: "edit_not_done" }, { n: ops.length, one: ops.length === 1 });
+        return editingAnswer(call, () => desk.edit(call.desk!, call.scope.user, chat, ops, tell, name === "gm_routine_change"), { done: "edit_done", not: "edit_not_done" }, { n: ops.length, one: ops.length === 1 });
       });
     },
   };
@@ -201,10 +209,13 @@ const gmEditUndo: AssistantSpec = {
     const edit = textOf(args, "edit");
     if (edit === undefined) return call.reply().line("needs_edit").fail();
     return await acting(call, async (desk, chat) => {
-      const undone = await desk.undo(call.scope.user, chat, edit);
+      const success = (units: number[], words: string) =>
+        receipt(call.reply().line("edit_undone", { edit, words, has_words: words !== "" }).data({ edit }), { changed: [`edit ${edit}`], changes: units });
+      call.desk!.answer = (_, units) => success(units, "").result();
+      const undone = await desk.undo(call.desk!, call.scope.user, chat, edit);
       const reply = call.reply();
       if (!undone.applied) return reply.line("undo_not_done", { words: undone.words, has_words: undone.words !== "" }).fail();
-      return receipt(reply.line("edit_undone", { edit, words: undone.words, has_words: undone.words !== "" }).data({ edit }), { changed: [`edit ${edit}`], changes: [] });
+      return success(call.desk!.ids, undone.words);
     });
   },
 };
@@ -218,9 +229,10 @@ const gmTime: AssistantSpec = {
   example: { control: "pause", scope: { all: true }, to: true },
   async run(args, call) {
     const control = textOf(args, "control");
-    if (control === undefined || args.to === undefined) return call.reply().line("needs_control").fail();
+    const { to } = args;
+    if (control === undefined || to === undefined) return call.reply().line("needs_control").fail();
     const scope = isRecord(args.scope) ? args.scope : { all: true };
-    return await acting(call, async (desk, chat) => edited(call, await desk.time(call.scope.user, chat, { control, scope, to: args.to as JsonValue }), { done: "time_set", not: "time_not_set" }, { control }));
+    return await acting(call, async (desk, chat) => editingAnswer(call, () => desk.time(call.desk!, call.scope.user, chat, { control, scope, to }), { done: "time_set", not: "time_not_set" }, { control }));
   },
 };
 
@@ -314,7 +326,7 @@ const gmMarker: AssistantSpec = {
   async run(args, call) {
     const change = changeOf(args);
     if ("wants" in change) return call.reply().line("marker_needs", { kind: textOf(args, "kind") ?? "", wants: change.wants }).fail();
-    return await acting(call, async (desk, chat) => edited(call, await desk.marker(call.scope.user, chat, change), { done: "marker_set", not: "marker_not_set" }, { kind: change.kind }));
+    return await acting(call, async (desk, chat) => editingAnswer(call, () => desk.marker(call.desk!, call.scope.user, chat, change), { done: "marker_set", not: "marker_not_set" }, { kind: change.kind }));
   },
 };
 

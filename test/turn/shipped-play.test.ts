@@ -110,7 +110,7 @@ function sceneSteps(): Answer[] {
       for (const ref of refs) expect(Object.keys(ref).sort()).toEqual(["digest", "id", "kind", "rev", "space"]);
       return call("workflow", { name: "scene", phase: "plan" }, "choice");
     },
-    () => ({ pieces: [
+    (): ReplyValue => ({ pieces: [
       { call: "tool_search", args: { words: "contract_check artifact_create artifact_lock artifact_bind" }, id: "search" },
       { call: "tool_use", args: { name: "contract_check", args: { mode: "resolve", name: "scene" } }, id: "resolve" },
       { call: "tool_use", args: { name: "contract_check", args: { mode: "bindings", limit: 1 } }, id: "bindings" },
@@ -309,6 +309,7 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "scene", "
     const root = panes;
     const selected = await b.page<PaneSelection>("GET", root);
     expect(selected.status).toBe(200);
+    if (!original) throw Error("missing the original window selection");
     expect(selected).toEqual(original);
     const { name, revision, location } = selected.body;
     expect(location).toMatchObject({ chat: CHAT, turn: turn.id, session: scope.session });
