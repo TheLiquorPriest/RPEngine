@@ -20,6 +20,11 @@ const empty: BoardWatch = {
 /** The caller owns the reader lifetime. A board alone grants no commands. */
 export function useBoard(selection: Selection, grant: CommandGrant | null = null,
   attachment?: CommandSource["attachment"]): BoardData {
+  const watch = useBoardWatch(selection);
+  return useBoardView(watch, selection, grant, attachment);
+}
+
+export function useBoardWatch(selection: Selection): BoardWatch {
   const { client, timers } = useApp();
   const settings = useUiSettings();
   const { chat, turn, target } = selection;
@@ -39,7 +44,11 @@ export function useBoard(selection: Selection, grant: CommandGrant | null = null
     }
     return observe(client, selection, timers, show, limits);
   }, [id, client, settings, timers]);
-  const watch = value?.id === id && value.client === client ? value.watch : empty;
+  return value?.id === id && value.client === client ? value.watch : empty;
+}
+
+export function useBoardView(watch: BoardWatch, selection: Selection, grant: CommandGrant | null,
+  attachment?: CommandSource["attachment"]): BoardData {
   const steer = useSteering({ watch, selection, grant, attachment });
   const { streams, whole, loading, stale, problem, behind, failures, refresh, next } = watch;
   return { board: steer.board, steer, streams, whole, loading, stale, problem, behind, failures,
