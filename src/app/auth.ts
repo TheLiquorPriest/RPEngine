@@ -184,20 +184,40 @@ interface TokenRow {
   expires: number | null;
 }
 
-// Only signed thread commands need proof of issuance since their mount.
-// Retain bounded fingerprints, never bearer text or usable credential hashes.
-// Eviction requires another sign-in for those commands alone.
-const MAX_PAGE_ISSUES = 10_000;
-type PageIssues = { db: Database; pages: Map<string, { by: TokenMaker; made: number; until: number }> };
+// The observer belongs to one Auth mount and its writer. Keep a salted
+// fingerprint only for the lifetime of the corresponding page_token row.
+type PageIssues = { db: Database; salt: string; ready: boolean };
 const issues = new WeakMap<Auth, PageIssues>();
 
+function issueProof(mount: PageIssues, hash: string, user: string, by: string, made: number, expires: number) {
+  return secretHash(JSON.stringify([mount.salt, hash, user, by, made, expires]));
+}
+
+function recordIssue(mount: PageIssues, page: PageToken, by: TokenMaker, made: number) {
+  const { db } = mount;
+  if (!mount.ready) {
+    db.run(`CREATE TEMP TABLE IF NOT EXISTS page_issue (id INTEGER PRIMARY KEY, proof TEXT NOT NULL);
+      CREATE TEMP TRIGGER IF NOT EXISTS forget_page_issue AFTER DELETE ON main.page_token
+        BEGIN DELETE FROM page_issue WHERE id = OLD.rowid; END;`);
+  }
+  // Row numbers link the two deletes. Reuse alone cannot prove issuance.
+  const hash = secretHash(page.token);
+  db.run(`INSERT INTO temp.page_issue (id, proof)
+    SELECT rowid, ? FROM main.page_token WHERE hash = ?`, [issueProof(mount, hash, page.user, by, made, page.expires), hash]);
+}
+
 export function observePageIssues(auth: Auth, db: Database) {
-  const current: PageIssues = { db, pages: new Map() };
+  const current: PageIssues = { db, salt: randomBytes(32).toString("hex"), ready: false };
   issues.set(auth, current);
   return (credential: CallCredential, now: number) => {
-    if (credential.kind !== "page" || issues.get(auth) !== current) return false;
-    const page = current.pages.get(secretHash(credential.hash));
-    return !!page && page.by === credential.madeBy && page.until === credential.until && page.made <= now && now < page.until;
+    if (credential.kind !== "page" || issues.get(auth) !== current || !current.ready) return false;
+    const page = db.query<{ made_by: string; made: number; expires: number; proof: string }, [string, string]>(
+      `SELECT p.made_by, p.made, p.expires, i.proof FROM main.page_token p
+       JOIN temp.page_issue i ON i.id = p.rowid WHERE p.hash = ? AND p.user = ? AND p.kind = 'page'`
+    ).get(credential.hash, auth.owner);
+    return !!page && page.made_by === credential.madeBy && page.expires === credential.until
+      && page.made <= now && now < page.expires
+      && page.proof === issueProof(current, credential.hash, auth.owner, page.made_by, page.made, page.expires);
   };
 }
 
@@ -246,19 +266,16 @@ export class Auth {
   private async mint(by: TokenMaker, ttl: number, label: string): Promise<PageToken> {
     const mount = issues.get(this);
     const { owner } = this.deps;
-    const { page, made, local } = await this.deps.writes.run(db => {
+    const { page, observed } = await this.deps.writes.run(db => {
       const made = this.deps.now();
       const page = insertPageToken(db, owner, by, ttl, made);
-      return { page, made, local: db === this.deps.db && db === mount?.db };
+      // Never carry a queued mint over to a replacement mount. The proof
+      // commits or rolls back with the token, including the first temp DDL.
+      const observed = db === mount?.db && db === this.deps.db && issues.get(this) === mount && owner === this.owner ? mount : undefined;
+      if (observed) recordIssue(observed, page, by, made);
+      return { page, observed };
     }, label);
-    // Publish only after commit, and only to the observer that saw this
-    // mint begin. A queued issuance cannot cross into a later mount.
-    if (local && mount && issues.get(this) === mount && owner === this.owner) {
-      const { pages } = mount;
-      if (pages.size >= MAX_PAGE_ISSUES) pages.delete(pages.keys().next().value!);
-      const hash = secretHash(page.token);
-      pages.set(secretHash(hash), { by, made, until: page.expires });
-    }
+    if (observed) observed.ready = true;
     return page;
   }
 
@@ -276,7 +293,6 @@ export class Auth {
   /** Ends the session by its hash: it opens nothing from now on. */
   async endSession(hash: string): Promise<void> {
     await this.deps.writes.run((db) => db.run("DELETE FROM page_token WHERE hash = ? AND user = ? AND kind = 'page'", [hash, this.deps.owner]), "ending a session");
-    issues.get(this)?.pages.delete(secretHash(hash));
   }
 
   /**
