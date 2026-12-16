@@ -17,12 +17,12 @@ type Read = Pick<ProducerCall, "name" | "args" | "gateArgs" | "requiredRight" | 
   & { tier: "read"; from: "host" | "rph" };
 export type ReadTemplate = {
   id: string; family: string; call: Read;
-  correction?: { source: Ref; version: string; firstInvocation?: string };
+  correction?: { source: Ref; version: string; firstInvocation?: string; firstWriter?: string };
 };
 export type OriginalTalk = Omit<Enrollment, "authorization"> & {
   account: NonNullable<ReturnType<RetentionOwner["current"]>>;
   registry: string; policy: Ref; reads: readonly ReadTemplate[];
-  projection?: { rows: number; bytes: number; firstRun?: string };
+  projection?: { rows: number; bytes: number; firstRun?: string; continuity?: string };
 };
 export type ReadBinding = {
   template: string; checkpoint: string; authorization: string; op: string; invocation: string;

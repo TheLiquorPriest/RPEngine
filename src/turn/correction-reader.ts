@@ -25,6 +25,7 @@ export interface CorrectionHold extends Pick<CorrectionReader, "evidence" | "cov
     checkpoint?: string;
     call?: ProducerCall;
     firstInvocation?: string;
+    firstWriter?: string;
     source: Ref;
     version: string;
   } | undefined;
@@ -118,16 +119,17 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
         && approved.store === store && approved.writer === writer && approved.recipient === recipient
         && approved.checkpoint === lease?.checkpoint && nonblank(approved.version) && approved.source.space === scope.path.space
         && approved.source.id === query.ref && approved.source.rev === query.rev, "forbidden");
-      const { call, firstInvocation, checkpoint, basis } = approved;
+      const { call, firstInvocation, firstWriter, checkpoint, basis } = approved;
       if (grant) {
-        requireEvidence(same(grant, { call, firstInvocation, checkpoint, source: approved.source, version: approved.version,
-          rows: e.host.rows, bytes: e.host.bytes })
+        requireEvidence((firstWriter === undefined || !!query.cursor && nonblank(firstWriter))
+          && same(grant, { call, firstInvocation, firstWriter, checkpoint, source: approved.source, version: approved.version,
+            rows: e.host.rows, bytes: e.host.bytes })
           && same(basis, lease?.basis), "forbidden");
-      } else requireEvidence(call === undefined && firstInvocation === undefined, "forbidden");
+      } else requireEvidence(call === undefined && firstInvocation === undefined && firstWriter === undefined, "forbidden");
       const original = digest(approved);
       // A subsequent page can have a new signed checkpoint. Both tasks
       // must approve the same first invocation and exact causal read set.
-      const version = correctionVersion(approved.version, writer, stamp, basis, firstInvocation);
+      const version = correctionVersion(approved.version, firstWriter ?? writer, stamp, basis, firstInvocation);
       const source = structuredClone(approved.source);
       return {
         evidence: e,

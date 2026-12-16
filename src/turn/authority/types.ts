@@ -34,6 +34,7 @@ export type TalkOrigin = Catalog & {
   writer: string;
   live(): boolean;
   seal(value: unknown): string;
+  verifyClosedCorrection(writer: string, run: string, original: string, binding: string, seal: string): boolean;
 };
 export type Lookup =
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
@@ -68,7 +69,7 @@ export type Enrollment = {
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string; rows: number; bytes: number };
+export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string; firstWriter?: string; rows: number; bytes: number };
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
 export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
