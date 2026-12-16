@@ -8,6 +8,7 @@ import type { App } from "../app/app";
 import { removing, unplaced } from "../app/retained";
 import { databaseIdentity, storeStamp, type BackupAdmission, type BackupPeer } from "../app/retained-backup";
 import { sessionDatabases, storeOwner } from "../tree/session-database";
+import type { FirstTalk } from "./authority/types";
 import { requireEvidence, same, type EvidenceHost } from "./evidence/scope";
 
 type Installation = Pick<App, "db" | "writes" | "config" | "paths" | "auth" | "builds" | "now">;
@@ -504,7 +505,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
 
     // The only live addition is the first Talk on a complete Jobs-only
     // catalog. Pin the exact membership and lease across the queued write.
-    async function firstTalk(chat: string, store: string, item: TalkAlias, check: (placed?: string) => boolean,
+    async function firstTalk(chat: string, store: string, item: TalkAlias, { page, members }: FirstTalk,
       place: () => void, signal: AbortSignal) {
       const root = view.roots.get(store);
       const group = view.jobs.get(chat);
@@ -518,13 +519,15 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         group.every(({ session }) => lookup({ user, chat, session })?.root === root);
       let pending: ReturnType<StageTalk> | undefined;
       try {
-        complete(ready() && check());
+        complete(ready() && page() && members());
         await writes.run(() => {
-          complete(ready() && check());
+          complete(ready() && page() && members());
           pending = stage(item, place);
-          complete(ready() && pending.writer.current() && check(item.session));
+          complete(ready() && pending.writer.current() && members(item.session) && page());
         }, undefined, signal);
-        requireEvidence(pending && !db.inTransaction && ready() && pending.writer.current() && check(item.session), "stale");
+        // Another queued write can end the page after COMMIT. Retain the
+        // signed member on its own proof. The caller rechecks the page before posting.
+        requireEvidence(pending && !db.inTransaction && ready() && pending.writer.current() && members(item.session), "stale");
         pending.commit();
       } catch (error) {
         pending?.close();

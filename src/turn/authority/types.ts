@@ -288,11 +288,15 @@ export interface ThreadWriter {
   current(session: string): NonNullable<Original["close"]> | undefined;
   seal(value: unknown): string;
 }
+export interface FirstTalk {
+  page(): boolean;
+  members(placed?: string): boolean;
+}
 export interface ThreadOwner {
   owns?(user: string, op: string): boolean;
   issued?(auth: SteerCall["auth"]): boolean;
   connect(writer: ThreadWriter): void;
-  open(auth: CallAuth, chat: string | null, signal: AbortSignal, first?: (placed?: string) => boolean): Promise<{ session: string; store: string; attempt: string }>;
+  open(auth: CallAuth, chat: string | null, signal: AbortSignal, first?: FirstTalk): Promise<{ session: string; store: string; attempt: string }>;
   withdraw(call: SteerCall, op: string): Promise<boolean>;
 }
 export interface LiveInputs {

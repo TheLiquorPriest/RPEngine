@@ -1889,9 +1889,10 @@ for (const root of [chat, null]) test("the installed history pass restores a pre
 for (const selected of [chat, null]) test("installed Jobs recovers " +
   (selected ? "a lost helper answer" : "a chatless result") + " after reopening", () => installedJobs(selected));
 
-test("a waiting Job keeps its question while the same owner uses a kept Assistant Task", () => installedJobs(chat, true));
+test("a waiting Job keeps its question while the same owner uses a kept Assistant Task", () => installedJobs(chat, "task"));
+test("a waiting Job survives loss of the page opening the first Assistant thread", () => installedJobs(chat, "loss"));
 
-async function installedJobs(selected: string | null, together = false) {
+async function installedJobs(selected: string | null, opening?: "task" | "loss") {
   const bed = await makeBed();
   const { config, local, page } = await installation(bed);
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
@@ -1900,13 +1901,13 @@ async function installedJobs(selected: string | null, together = false) {
     await writeFile(bed.paths.globalConfig, "permissions:\n  engine: confirm\n");
     const model = scriptedModel([
       { pieces: [{ call: "roll", args: { sum: "2+2" }, id: "write" }] },
-      ...together ? [
+      ...opening === "task" ? [
         { pieces: [{ call: "task", args: { pieces: [{ brief: "bay", keep: true }] } }] },
         { pieces: [{ text: "inlet" }] }, { pieces: [{ text: "coast" }] },
       ] : [],
       { pieces: [{ text: "B" }] },
     ], { contextWindow: 128_000, maxTokens: 4000 });
-    const retention = { work: together ? assistantWork() : work };
+    const retention = { work: opening ? assistantWork() : work };
     const harness = { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } };
     const live = compose({ ...local, retention, harness });
     const app = await bed.open({ areas: live.areas, config });
@@ -1943,6 +1944,9 @@ async function installedJobs(selected: string | null, together = false) {
     let dropped = 0;
     function noTalk({ db }: App) {
       expect(db.query("SELECT 1 FROM talk WHERE user=? AND chat IS ?").get(OWNER, selected)).toBeNull();
+      noTalkGrant(db);
+    }
+    function noTalkGrant(db: App["db"]) {
       // The shared authorization table may contain only the job's own records.
       expect(db.query(`SELECT 1 FROM talk_authorization WHERE user=? AND
         substr(run,1,instr(run,':')) NOT IN ('job-seat:', 'job-placement:', 'job-press:', 'job-ended:')`).get(OWNER)).toBeNull();
@@ -1993,11 +1997,88 @@ async function installedJobs(selected: string | null, together = false) {
       if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
       question = approval.id;
       expect(questions).toMatchObject([{ id: question, state: "waiting" }]);
-      if (together) {
+      if (opening) {
         updates.stop();
         expect(await reader.call("GET", "", "", { chat: selected })).toEqual({ items: [], next: null });
         noTalk(app);
         const posted = spyOn(live.turns()!.authority!, "post");
+        async function decide(returning: typeof reader, crossed?: string) {
+          const client = createClient(webConnector(returning.server.loopback, { get: () => returning.token, set() {} }, browserDeps()));
+          try {
+            const current = await client.call("GET /api/v1/jobs/:job/questions", { job: id });
+            expect(current).toMatchObject({ questions, approval });
+            if (!current.approval) throw Error("missing approval");
+            const target = current.approval;
+            const answer = (job: string, op: string) => client.call("POST /api/v1/jobs/:job/questions/:question/answer",
+              { job, question: target.id }, { singleAttempt: true, body: { ...decision, press: { ...target.press, op } } });
+            if (crossed) await expect(answer(crossed, crypto.randomUUID())).rejects.toThrow();
+            expect(await answer(id, op)).toMatchObject({ answered: true, receipt: { op, state: "effective", target: question } });
+          } finally { client.close(); }
+          expect((await ended.promise).state).toBe("done");
+          await live.turns()!.harness.jobs.get(OWNER, id);
+        }
+        if (opening === "loss") {
+          const other = await page(app);
+          const seat = (session: string) => live.turns()!.env.authority!.seat!({ user: OWNER, chat: selected, session });
+          const jobSession = app.db.query<{ session: string }, [string, string]>(
+            "SELECT json_extract(value,'$.scope.session') AS session FROM job WHERE user=? AND id=?").get(OWNER, id)!.session;
+          const held = live.turns()!.authority!.current();
+          expect(held).toBeDefined();
+          const open = (auth: CallAuth, stop = signal) =>
+            pageRoutes({ app, auth })("POST", "", "", {}, { chat: selected, message: "shore" }, "", stop);
+          const cut = () => app.db.query<{ additions: number; changed: number }, []>(
+            "SELECT additions,changed FROM temp.retention_stamp").get()!;
+          const before = cut();
+          const abort = new AbortController();
+          const run = app.writes.run.bind(app.writes);
+          const queue = spyOn(app.writes, "run").mockImplementationOnce((write, label, stop) => run(db => {
+            const value = write(db);
+            expect(db.query("SELECT 1 FROM talk WHERE user=?").get(OWNER)).not.toBeNull();
+            abort.abort(Error("cancel opening"));
+            return value;
+          }, label, stop));
+          const [first, competing] = await Promise.allSettled([open(reader.auth, abort.signal), open(other.auth)]);
+          expect(first.status === "rejected" && first.reason).toBe(abort.signal.reason);
+          expect(competing.status === "rejected" && competing.reason).toMatchObject({ status: 503, message: "unavailable" });
+          expect(queue).toHaveBeenCalledTimes(1);
+          expect(cut()).toEqual(before);
+          noTalk(app);
+          expect(seat(jobSession)).toBeDefined();
+
+          // Queue the real logout immediately behind the append. Let both
+          // writes finish before resuming the opener even across a drain slice.
+          let logout: Promise<void>;
+          queue.mockImplementationOnce(async (write, label, stop) => {
+            const result = await run(write, label, stop);
+            await logout;
+            return result;
+          });
+          const lost = open(reader.auth);
+          logout = app.auth.endSession(reader.auth.credential!.hash);
+          await expect(lost).rejects.toThrow("stale");
+          queue.mockRestore();
+          expect(app.auth.pageUser(reader.token)).toBeNull();
+          const talks = app.db.query<{ id: string }, [string, string]>(
+            "SELECT id FROM talk WHERE user=? AND chat=?").all(OWNER, selected);
+          expect(talks).toHaveLength(1);
+          expect(cut()).toEqual({ additions: before.additions + 3, changed: 0 });
+          expect(live.turns()!.authority!.current()).toEqual(held);
+          expect(seat(talks[0]!.id)).toBeDefined();
+          expect(seat(jobSession)).toBeDefined();
+          noTalkGrant(app.db);
+          expect(posted).not.toHaveBeenCalled();
+          expect(model.requests).toHaveLength(1);
+          const fresh = await page(app);
+          await decide(fresh);
+          expect(await request(fresh, route + "/questions")).toMatchObject({
+            questions: [{ id: question, state: "answered", answer: decision }],
+          });
+          expect(app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+          expect(posted).not.toHaveBeenCalled();
+          expect(model.requests).toHaveLength(2);
+          await app.close();
+          return;
+        }
         const { talk } = await reader.call("POST", "", "", {}, { chat: selected, message: "shore" });
         expect(posted).toHaveBeenCalledTimes(1);
         await posted.mock.results[0]!.value;
@@ -2021,19 +2102,7 @@ async function installedJobs(selected: string | null, together = false) {
         }
         const returning = await page(app);
         const entries = await thread(returning);
-        const client = createClient(webConnector(returning.server.loopback, { get: () => returning.token, set() {} }, browserDeps()));
-        try {
-          const current = await client.call("GET /api/v1/jobs/:job/questions", { job: id });
-          expect(current).toMatchObject({ questions, approval });
-          if (!current.approval) throw Error("missing approval");
-          const target = current.approval;
-          const answer = (job: string, op: string) => client.call("POST /api/v1/jobs/:job/questions/:question/answer",
-            { job, question: target.id }, { singleAttempt: true, body: { ...decision, press: { ...target.press, op } } });
-          await expect(answer(talk.id, crypto.randomUUID())).rejects.toThrow();
-          expect(await answer(id, op)).toMatchObject({ answered: true, receipt: { op, state: "effective", target: question } });
-        } finally { client.close(); }
-        expect((await ended.promise).state).toBe("done");
-        await live.turns()!.harness.jobs.get(OWNER, id);
+        await decide(returning, talk.id);
         await app.close();
         const again = compose({ ...local, retention: { work: assistantWork() }, harness });
         const next = await bed.open({ areas: again.areas, config });

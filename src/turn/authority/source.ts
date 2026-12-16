@@ -304,7 +304,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         requireEvidence(valid(), "forbidden");
         const root = chat && registration && installed && catalog(owner, chat);
         const empty = root && emptyTalks(root.scope, true);
-        const first = empty ? (placed?: string) => valid() && threads.issued?.(auth) === true && empty(placed) : undefined;
+        const first = empty ? { page: () => valid() && threads.issued?.(auth) === true, members: empty } : undefined;
         const made = await threads.open(structuredClone(auth), chat, signal, first);
         const now = currentThread(made.session);
         requireEvidence(valid() && now && (now.scope.chat ?? null) === chat && now.store === made.store

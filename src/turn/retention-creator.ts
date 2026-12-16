@@ -13,6 +13,7 @@ import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
 import { originalAuthority } from "./authority/original";
 import { authenticated } from "./authority/owner";
+import type { FirstTalk } from "./authority/types";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
 import { placed, provision } from "./retention-create";
@@ -270,10 +271,10 @@ export function createRetainedThread(app: App, turns: Turns, credential: CallAut
 // Private composition seam. The destination still owns policy, runner
 // enrollment, provenance and settlement. No page can supply these inputs.
 export type CreatedControl = {
-  thread(auth: CallAuth, chat: string | null, signal?: AbortSignal, first?: (placed?: string) => boolean): ReturnType<typeof provision>;
+  thread(auth: CallAuth, chat: string | null, signal?: AbortSignal, first?: FirstTalk): ReturnType<typeof provision>;
 };
 export type Publisher = (auth: CallAuth, chat: string | null, signal?: AbortSignal,
-  job?: Parameters<typeof provision>[6], first?: (placed?: string) => boolean) => ReturnType<typeof provision>;
+  job?: Parameters<typeof provision>[6], first?: FirstTalk) => ReturnType<typeof provision>;
 
 // Only a public Harness initializer may populate this reserved inode. The
 // callback has no authority over an existing store or an earlier generation.
@@ -331,19 +332,21 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
     creating.add(app);
     try {
       if (first) {
-        requireEvidence(!job && chat && !unplaced && authorized() && first(), "forbidden");
+        const page = () => authorized() && first.page();
+        requireEvidence(!job && chat && !unplaced && page() && first.members(), "forbidden");
         const at = source.current(), catalog = source.catalog(chat);
         requireEvidence(at && catalog?.catalog && catalog.chat === chat && catalog.members > 1, "unavailable");
         const { store, attempt } = catalog;
         const session = TALK_SESSION + randomUUID(), opened = app.now();
-        const check = (name?: string) => authorized() && first(name) && same(at, source.current()) &&
+        const members = (name?: string) => !signal.aborted && disk === retainedDurable(app.db) &&
+          first.members(name) && same(at, source.current()) &&
           same(source.catalog(chat), name ? { ...catalog, members: catalog.members + 1 } : catalog) &&
           same(placed(app, chat), catalog.placement);
-        await control.firstTalk(chat, store, { session, origin: { kind: "talk", opened } }, check, () => {
+        await control.firstTalk(chat, store, { session, origin: { kind: "talk", opened } }, { page, members }, () => {
           app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [auth.user, session, chat, opened]);
           source.publish(at, [], { catalog, session, opened, first: true });
         }, cancel);
-        requireEvidence(authorized(), "stale");
+        requireEvidence(page(), "stale");
         return { session, store, attempt };
       }
       let result: Awaited<ReturnType<typeof provision>> | undefined;
