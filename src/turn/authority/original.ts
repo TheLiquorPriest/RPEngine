@@ -10,12 +10,13 @@ import type { RevisionRecord } from "../evidence";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same, slot } from "../evidence/scope";
 import type { RetentionAuthority } from "../retention-install";
-import { registration, retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
+import { registration, retentionAuthority, type EnrollmentOwner, type OriginalTalk,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
 import { sameScope } from "./owner";
-import type { RunnerRequest, TalkOrigin, TalkRead } from "./types";
+import { deskDestination, type DeskIssuer, type DeskMemo, deskPlan, restoreDesk, selection } from "./desk";
+import type { ProducerCall, RunnerRequest, TalkOrigin, TalkRead, TalkReceipt, Unit } from "./types";
 
-type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt">;
+type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt"> & { desk?: DeskIssuer };
 type Send = { claimed: boolean; page: TalkOrigin; request: RunnerRequest; read?: TalkRead };
 type Saved = { original: OriginalTalk; registryDigest: string; checkpoint: string; authorization: string };
 type State = "issued" | "bound" | "dispatched" | "closed" | "withdrawn";
@@ -72,8 +73,12 @@ function signature(page: TalkOrigin, run: string, original: string, state: State
 }
 
 function lookup(db: Database, page: TalkOrigin, run: string, bytes: number) {
+  if (page.live()) return readRow(db, page, run, bytes);
+}
+
+function readRow(db: Database, page: TalkOrigin, run: string, bytes: number, placing?: { op: string; prior?: string }) {
   const { user, chat, session, generation } = page.scope;
-  if (!page.live() || removing(db, user) || unplaced(db, user)) return;
+  if (removing(db, user) || !placing && unplaced(db, user)) return;
   const row = db.query<Row, [string, string, number]>(
     `SELECT original,state,op,invocation,binding,seal FROM talk_authorization WHERE user=?1 AND run=?2
       AND octet_length(original)+coalesce(octet_length(binding),0)+coalesce(octet_length(op),0)
@@ -85,12 +90,12 @@ function lookup(db: Database, page: TalkOrigin, run: string, bytes: number) {
       .get(user, path, chat ?? "", session)
     || !db.query("SELECT 1 FROM evidence_retention WHERE user=? AND destination=? AND origin=? AND kind='run' AND item=?")
       .get(user, path, chat ?? "", run)) return;
-  const memo: ReadBinding | null = row.binding && JSON.parse(row.binding);
+  const memo: DeskMemo | null = row.binding && JSON.parse(row.binding);
   if ((memo?.op ?? null) !== row.op || (memo?.invocation ?? null) !== row.invocation) return;
   return { row, memo };
 }
 
-function advance(db: Database, page: TalkOrigin, run: string, row: Row, state: State, memo: ReadBinding | null) {
+function advance(db: Database, page: TalkOrigin, run: string, row: Row, state: State, memo: DeskMemo | null) {
   const binding = memo && encode(memo);
   const seal = signature(page, run, row.original, state, binding);
   requireEvidence(db.run(`UPDATE talk_authorization SET state=?,op=?,invocation=?,binding=?,seal=?
@@ -102,13 +107,43 @@ function advance(db: Database, page: TalkOrigin, run: string, row: Row, state: S
 // A later locator, including a recovered call, cannot issue another original.
 export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
   const sending = new AsyncLocalStorage<Send>();
+  const { desk, ...ports } = input;
   const { owner, turns } = input;
+  const select = desk?.select, resolve = desk?.current;
 
-  function current(page: TalkOrigin, original: OriginalTalk, registryDigest: string) {
+  function confirmed(page: TalkOrigin, key: TalkReceipt) {
+    const lane = turns();
+    if (!lane || !desk || key.chat !== page.scope.chat || key.session !== page.scope.session || !page.live()) return;
+    const limits = input.limits();
+    const entry = lookup(app.db, page, key.run, limits.bytes);
+    if (!entry?.memo?.desk || entry.row.state !== "closed") return;
+    const { original, checkpoint, authorization, registryDigest }: Saved = JSON.parse(entry.row.original);
+    const { memo } = entry;
+    if (!original.desk || original.request.run !== key.run || key.op !== memo.op || key.invocation !== memo.invocation
+      || memo.authorization !== authorization || checkpoint !== key.checkpoint || memo.checkpoint !== checkpoint
+      || memo.template !== original.desk.version || !current(page, original, registryDigest)) return;
+    const operation = authorized(original);
+    if (!operation) return;
+    const unit = restoreDesk(original, memo, operation, input.registry());
+    if (!unit) return;
+    const destination = deskDestination(app.db, lane, original, memo, unit, limits, true);
+    if (destination) return { previous: destination.previous, seal: entry.row.seal, original };
+  }
+
+  function authorized(original: OriginalTalk) {
+    const selected = original.desk;
+    if (!selected || !desk || input.desk !== desk || desk.select !== select || desk.current !== resolve) return;
+    const value = desk.current(app.db, structuredClone(original.request), selected.version);
+    if (value && Buffer.byteLength(encode(value)) <= input.limits().bytes && digest(value) === selected.operationDigest) {
+      return structuredClone(value);
+    }
+  }
+
+  function current(page: TalkOrigin, original: OriginalTalk, registryDigest: string, placing?: { op: string; prior?: string }) {
     const { request, account, registry, reads } = original;
     const source = reads[0]?.correction?.source;
     const now = input.registry();
-    return page.live() && same(account, owner.current()) && registry === now.rev && digest(now) === registryDigest
+    return page.live(placing) && (!original.desk || !!authorized(original)) && same(account, owner.current()) && registry === now.rev && digest(now) === registryDigest
       && same(request.scope, page.scope) && request.writer === page.writer && request.store === page.store
       && request.root === page.root && (!source || readable(app.db, page, source, request.agent.id, input.limits().bytes));
   }
@@ -128,31 +163,85 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
     const reads = approved ? [approved] : [];
     const policySet = input.registry();
     const registry = policySet.rev, registryDigest = digest(policySet);
-    const stamp = await registration(lane, { request, reads }, limits);
-    if (!stamp || !page.live() || signal.aborted || !same(account, owner.current()) || registryDigest !== digest(input.registry())) return;
     const submission = randomUUID(), assignment = randomUUID();
+    const origin = { assignment, attempt: path.attempt, session, talk: session, run };
+    if (!read && desk && (input.desk !== desk || desk.select !== select || desk.current !== resolve)) return;
+    const choice = !read && desk && scope.chat
+      ? structuredClone(await desk.select(structuredClone(request), structuredClone(origin), signal)) : undefined;
+    if (choice && Buffer.byteLength(encode(choice)) > limits.bytes) return;
+    const prior = choice?.previous && confirmed(page, choice.previous.key);
+    const previous = prior?.previous;
+    if (choice?.previous && (!previous || previous.receipt.seq !== choice.previous.seq)) return;
+    const selected = choice && selection(choice, request, lane, limits, previous);
+    if (choice && (!selected || !policySet.actions.includes(selected.name))) return;
+    const stamp = await registration(lane, { request, reads, desk: selected }, limits);
+    if (!stamp || !page.live() || signal.aborted || !same(account, owner.current()) || registryDigest !== digest(input.registry())) return;
     const policy = { space: path.space, kind: "talk-policy", id: submission, rev: registry,
-      digest: page.seal([account, request, assignment, submission, stamp, registryDigest, reads]) };
+      digest: page.seal([account, request, assignment, submission, stamp, registryDigest, reads, ...(selected ? [selected] : [])]) };
     const source = approved?.correction?.source;
     const original: OriginalTalk = { request, account, registry, policy, reads, submission,
       checkpoint: page.seal([submission, assignment, request.inputDigest, policy]),
-      origin: { assignment, attempt: path.attempt, session, talk: session, run },
-      basis: { scope: path, reads: [], sources: [], contracts: [] },
-      record: { role: "lead", session, withdrawn: [], parts: [], proofs: source ? [source] : [] } };
+      origin, ...(selected && { desk: selected }),
+      basis: choice?.basis ?? { scope: path, reads: [], sources: [], contracts: [] },
+      record: { role: "lead", session, withdrawn: [], parts: [], proofs: source ? [source] : choice?.basis.contracts ?? [] } };
     let released = false, stale = false, saved: Saved | undefined;
+    let proposed: ProducerCall | undefined, retained: Unit | undefined, sealed: string | undefined;
+    const placing = () => selected && proposed && app.db.inTransaction
+      ? { op: proposed.op, prior: selected.previous?.request.intent.op } : undefined;
     const live = () => !released && !stale && !signal.aborted && turns() === lane && same(limits, input.limits())
-      && current(page, original, registryDigest);
+      && current(page, original, registryDigest, placing())
+      && (!prior || !!authorized(prior.original) && !!app.db.query(
+        "SELECT 1 FROM talk_authorization WHERE user=? AND run=? AND state='closed' AND seal=?"
+      ).get(user, prior.original.request.run, prior.seal));
     const held = (db: Database) => {
       if (!saved || db !== app.db || !live()) return;
-      const found = lookup(db, page, run, limits.bytes);
-      if (found && found.row.original === encode(saved) && found.row.state !== "withdrawn") return found;
+      const found = readRow(db, page, run, limits.bytes, placing());
+      if (found && found.row.original === sealed && found.row.state !== "withdrawn") return found;
     };
     const registered = async () => {
       if (live() && await registration(lane, original, limits) === stamp && live()) return true;
       stale = true;
       return false;
     };
+    // The call stays provisional until the journal inserts this operation's
+    // intent. Only that transaction may attach the private custody proof.
+    const deskHold: RetainedTalk["desk"] = selected ? {
+      async prepareRead(call, checkpoint, dispatch, check) {
+        if (!saved || checkpoint !== saved.checkpoint || !check() || !live()) return false;
+        const entry = held(app.db);
+        const operation = authorized(original);
+        if (!entry || !operation || !deskPlan(original, call, operation)) return false;
+        if (dispatch) return entry.row.state === "bound" && !!retained && same(proposed, call);
+        if (entry.row.state !== "issued" || proposed && !same(call, proposed)
+          || !scope.chat || lane.store.user(user).undoStamp(scope.chat) !== selected.stamp) return false;
+        proposed = structuredClone(call);
+        return true;
+      },
+      approved(db, call) {
+        if (!same(proposed, call) || !held(db)) return;
+        const operation = authorized(original);
+        if (operation) return deskPlan(original, call, operation);
+      },
+      unit(db, op, index) {
+        if (index !== 0 || !retained || proposed?.op !== op) return;
+        const found = held(db);
+        if (found?.memo?.desk && found.memo.desk.unit === digest(retained) && found.memo.op === op) return structuredClone(retained);
+      },
+      destination(db, intent) {
+        if (!retained || !same(intent, retained.request.intent)) return;
+        const entry = held(db);
+        if (entry?.memo && entry.row.state === "dispatched") return deskDestination(db, lane, original, entry.memo, retained, limits, false)?.target;
+      },
+    } : undefined;
+    const known = (ref: Ref) => {
+      if (same(policy, ref)) return true;
+      if (!selected || !choice) return false;
+      if ([...original.basis.contracts, ...selected.approval.pinned].some(r => same(r, ref))) return true;
+      const plan = retained?.desk?.approved ?? (proposed && deskPlan(original, proposed, choice.operation));
+      return !!plan && same(ref, plan.plan.units[0]?.target);
+    };
     return {
+      desk: deskHold,
       async issue(checkpoint, authorization) {
         requireEvidence(!saved && authorization === digest([original, stamp]) && live(), "stale");
         const entry = { original, registryDigest, checkpoint, authorization };
@@ -166,13 +255,14 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
           requireEvidence(live() && lookup(db, page, run, limits.bytes)?.row.original === body, "stale");
         }, undefined, signal);
         saved = entry;
+        sealed = body;
         requireEvidence(await registered(), "stale");
       },
       current(db) {
-        if (db !== app.db || !live()) return;
-        if (!saved) return { original, bindings: [] };
+        if (db !== app.db) return;
+        if (!saved) return live() ? { original, bindings: [] } : undefined;
         const entry = held(db);
-        if (entry) return { original, bindings: entry.memo ? [entry.memo] : [] };
+        if (entry) return { original, bindings: entry.memo && !selected ? [entry.memo] : [] };
       },
       ready: dispatch => held(app.db)?.row.state === (dispatch ? "bound" : "issued"),
       async bind(memo, stop, authorized) {
@@ -208,9 +298,30 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
         }, undefined, signal);
       },
       visible: (db, who, to, ref) => db === app.db && live() && sameScope(who, scope) && to === request.agent.id
-        && (same(policy, ref) || !!source && same(source, ref)),
-      external: (db, ref) => db === app.db && live() && same(policy, ref) ? "current" : "unknown",
-      provenance: () => undefined,
+        && (known(ref) || !!source && same(source, ref)),
+      external: (db, ref) => db === app.db && live() && known(ref) ? "current" : "unknown",
+      provenance(db, who, fact) {
+        if (!db.inTransaction || !saved || !selected || !proposed || !sameScope(who, scope)) return;
+        const entry = held(db);
+        if (!entry) return;
+        if (fact.table === "effect_intent") {
+          const unit = fact.deskUnit;
+          if (!unit?.desk || retained || entry.row.state !== "issued" || !scope.chat
+            || lane.store.user(user).undoStamp(scope.chat) !== selected.stamp
+            || !same(fact.value, unit.request) || !same(unit.desk.approved.call, proposed)) return;
+          const memo: DeskMemo = { template: selected.version, checkpoint: saved.checkpoint, authorization: saved.authorization,
+            op: proposed.op, invocation: proposed.invocation,
+            desk: { proof: unit.desk.proof, unit: digest(unit), pin: digest(fact.pin) } };
+          const operation = authorized(original);
+          if (!operation || !same(unit, restoreDesk(original, memo, operation, input.registry()))) return;
+          advance(db, page, run, entry.row, "bound", memo);
+          retained = structuredClone(unit);
+          requireEvidence(same(held(db)?.memo, memo), "stale");
+        } else if (fact.table !== "effect_receipt" || !retained || !entry.memo?.desk ||
+          !(same(fact.value, retained.request) || fact.receipt.state === "reversed" && same(fact.value, selected.previous?.request))) return;
+        return { complete: true, peers: [{ chat: scope.chat, session, store: page.store, generation: scope.generation }],
+          sources: [{ chat: scope.chat, kind: "session", item: session }] };
+      },
       delivery: db => !stale && db === app.db && current(page, original, registryDigest)
         && lookup(db, page, run, limits.bytes)?.row.state === "closed",
       release() { released = true; },
@@ -218,7 +329,7 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
   }
 
   return retentionAuthority(app, {
-    ...input,
+    ...ports,
     retain: retainTalk,
     submit: (page, request, read, enroll) => sending.run({ page, request, read, claimed: false }, enroll),
     async receipt(page, key, action, signal) {
@@ -231,11 +342,14 @@ export function originalAuthority(app: App, input: Inputs): RetentionAuthority {
       const { memo } = entry;
       if (checkpoint !== key.checkpoint || memo.checkpoint !== checkpoint || memo.authorization !== authorization
         || original.request.run !== key.run || memo.op !== key.op || memo.invocation !== key.invocation
-        || original.reads.length !== 1 || original.reads[0].id !== memo.template || !current(page, original, registryDigest)) return false;
+        || !current(page, original, registryDigest)) return false;
+      if (original.desk) {
+        if (!confirmed(page, key)) return false;
+      } else if (original.reads.length !== 1 || original.reads[0].id !== memo.template) return false;
       const stamp = await registration(lane, original, input.limits());
       if (!stamp || digest([original, stamp]) !== authorization) return false;
       const matches = (db: Database) => !signal.aborted && turns() === lane && current(page, original, registryDigest)
-        && lookup(db, page, key.run, bytes)?.row.seal === entry.row.seal;
+        && lookup(db, page, key.run, bytes)?.row.seal === entry.row.seal && (!original.desk || !!confirmed(page, key));
       if (action === "verify") return matches(app.db);
       if (action !== "withdraw") return false;
       return app.writes.run(db => {

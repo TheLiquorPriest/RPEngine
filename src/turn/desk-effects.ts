@@ -118,7 +118,7 @@ function rowRefs(refs: JsonValue | undefined): refs is (Ref & JsonObject)[] {
     && typeof r.space === "string" && typeof r.rev === "string" && typeof r.digest === "string");
 }
 
-function members({ receipt, original, result }: EffectOutcome) {
+export function deskMembers({ receipt, original, result }: EffectOutcome) {
   if (!isRecord(result) || !Object.hasOwn(result, "members")) return receipt.changes;
   const refs = result.members;
   requireEvidence(rowRefs(refs) && same(receipt.changes, [receipt.destinationRef]) && receipt.prior.length === 1
@@ -130,7 +130,7 @@ function members({ receipt, original, result }: EffectOutcome) {
 // destination and row versions can be returned on a closed Pi invocation.
 export function deskAnswer(outcome: EffectOutcome): ToolResult {
   const { receipt, result } = outcome;
-  requireEvidence(receipt.state === "committed" && isRecord(result) && rowRefs(result.members) && members(outcome).length);
+  requireEvidence(receipt.state === "committed" && isRecord(result) && rowRefs(result.members) && deskMembers(outcome).length);
   const answer = result.answer;
   requireEvidence(isRecord(answer) && Array.isArray(answer.content) && isRecord(answer.data) && isRecord(answer.details)
     && Object.keys(answer).every(k => ["content", "data", "details"].includes(k)), "unresolved");
@@ -292,7 +292,7 @@ export class DeskEffects {
         requireEvidence((receipt.state === "committed" || receipt.state === "placed") && isRecord(result) && typeof result.undo === "string"
           && result.undo === receipt.undoGroup && advised(result.advised) && isRecord(outcome.original)
           && outcome.original.invocation === invocation && outcome.original.call === callId, "unresolved");
-        desk.ids = members(outcome).map(r => Number(r.id));
+        desk.ids = deskMembers(outcome).map(r => Number(r.id));
         if (replayed) {
           const unit = desk.ids.length && this.hooks.unit(user, desk.ids[0]!, limits);
           requireEvidence(unit && !unit.issue && !unit.undone && same(unit.members, desk.ids), "unresolved");
@@ -334,7 +334,7 @@ export class DeskEffects {
           !rows.every(row => row.reality === o.reality) ||
           typeof o.session !== "string" || !links.every(l => l.target === chat && l.talk === o.session && l.call === o.call
             && l.tool === o.tool && l.invocation === o.invocation) ||
-          !same(members(outcome), rows.map(c => changeRef(effects.evidence.scope.path.space, c)))) return false;
+          !same(deskMembers(outcome), rows.map(c => changeRef(effects.evidence.scope.path.space, c)))) return false;
       const job = this.#job(user, o.session, effects.evidence.host.bytes);
       const thread = db.query<{ chat: string | null }, [string, string]>("SELECT chat FROM talk WHERE user=? AND id=?").get(user, o.session);
       return o.job === null ? !db.query("SELECT 1 FROM own_job WHERE user=? AND session=?").get(user, o.session) && !!thread && thread.chat === o.from :
@@ -374,7 +374,7 @@ export class DeskEffects {
       requireEvidence(prior && same(prior.receipt, version)
         && (!binding.execution || isRecord(prior.original) && prior.original.reality === binding.execution.reality)
         && unit && !unit.issue && !unit.undone
-        && same(unit.members, members(prior).map(r => Number(r.id)))
+        && same(unit.members, deskMembers(prior).map(r => Number(r.id)))
         && (!authorize || unit.members.every(authorize)), "changed_since");
       return unit.members;
     };
@@ -401,6 +401,6 @@ export class DeskEffects {
     });
     requireEvidence((outcome.receipt.state === "committed" || outcome.receipt.state === "placed") && outcome.receipt.destinationRef?.id === group
       && same(outcome.original, { group, chat, attribution }), "unresolved");
-    return { changes: members(outcome).map(r => ({ id: Number(r.id) })), left: [], replayed };
+    return { changes: deskMembers(outcome).map(r => ({ id: Number(r.id) })), left: [], replayed };
   }
 }

@@ -10,6 +10,8 @@ import type { Turns } from "../lane";
 import type { RetentionAuthority } from "../retention-install";
 import type { RetentionOwner } from "../retention-issuer";
 import { sameScope } from "./owner";
+import type { DeskRecord } from "./desk";
+import { deskTool } from "../desk-effects";
 import { preview } from "./producer";
 import type { ApprovalPlan, Enrollment, ProducerCall, RunnerHold, RunnerRequest } from "./types";
 
@@ -21,6 +23,7 @@ export type ReadTemplate = {
 };
 export type OriginalTalk = Omit<Enrollment, "authorization"> & {
   account: NonNullable<ReturnType<RetentionOwner["current"]>>;
+  desk?: DeskRecord;
   registry: string; policy: Ref; reads: readonly ReadTemplate[];
 };
 export type ReadBinding = {
@@ -30,6 +33,7 @@ export interface RetainedTalk extends Pick<RunnerHold, "provenance" | "visible" 
   // The original is immutable. Only its writer can attach a unique task
   // to a template. On resume it must return the already retained bindings.
   current(db: Database): { original: OriginalTalk; bindings: readonly ReadBinding[] } | undefined;
+  desk?: Required<Pick<RunnerHold, "unit" | "approved" | "destination" | "prepareRead">>;
   ready?(dispatch: boolean): boolean;
   bind(binding: ReadBinding, signal: AbortSignal, live: () => boolean): Promise<boolean>;
 }
@@ -57,8 +61,9 @@ function approvedRead(template: ReadTemplate, scope: TrustedRunScope, invocation
 
 // Use the live public registry and the effective Talk declaration. A host
 // preview can be found by name, but must also be the exact read-only kit tool.
-export async function registration(turns: Turns, original: Pick<OriginalTalk, "request" | "reads">, limits: AuthorityLimits) {
-  const { request: { scope, agent }, reads } = original;
+export async function registration(turns: Turns, original: Pick<OriginalTalk, "request" | "reads" | "desk">, limits: AuthorityLimits) {
+  const { request: { scope, agent }, reads, desk } = original;
+  if (desk && (!scope.chat || reads.length || !deskTool(desk.name))) return;
   const { user, chat, session } = scope;
   if (await turns.talks.agent({ user, chat, session }) !== agent.definition) return;
   if (chat === undefined) return reads.length ? undefined : digest([agent, scope.grant]);
@@ -71,10 +76,22 @@ export async function registration(turns: Turns, original: Pick<OriginalTalk, "r
   if (list.length !== 1 || list[0].off) return;
   const tools = await definitions.tools(at);
   const declared = (await definitions.declared(at, agent.definition, run)).tools;
-  const hosts = reads.some(r => r.correction) ? await turns.env.tools?.all(at) : [];
+  const hosts = desk || reads.some(r => r.correction) ? await turns.env.tools?.all(at) : [];
   if (tools.length > limits.nodes || declared.length > limits.nodes || (hosts?.length ?? 0) > limits.nodes
     || list[0].tools.length > limits.nodes || list[0].outOfReach.length > limits.nodes) return;
   const pins = [];
+  if (desk) {
+    const found = tools.filter(t => t.name === desk.name);
+    const offered = declared.filter(t => t.name === desk.name);
+    const selected = hosts?.filter(t => t.name === desk.name);
+    if (found.length !== 1 || found[0].from !== "host" || found[0].family !== "gm_desk" || offered.length !== 1
+      || selected?.length !== 1 || list[0].outOfReach.includes("gm_desk")) return;
+    const [tool] = selected;
+    if (tool.family !== "gm_desk" || tool.tier !== "write" || tool.right !== undefined || tool.rightStates !== undefined
+      || tool.lane !== undefined || tool.lanes !== undefined || tool.switchable !== undefined
+      || !same(tool.admission, { actions: [desk.name], recovery: "receipt" })) return;
+    pins.push([found[0], offered[0], tool.parameters, tool.admission]);
+  }
   for (const { call, family, correction } of reads) {
     const found = tools.filter(t => t.name === call.name);
     if (found.length !== 1 || found[0].from !== call.from || found[0].family !== family) return;
@@ -154,7 +171,7 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
         const saved = held.current(app.db);
         if (!saved || saved.bindings.length > input.limits().scan) return;
         const { original, bindings } = structuredClone(saved);
-        if (!valid(original, request, input)) return;
+        if (!valid(original, request, input) || !!original.desk !== !!held.desk) return;
         const { policy, reads, basis, checkpoint, origin, record, submission } = original;
         const registrationStamp = await registration(lane, original, input.limits());
         if (!registrationStamp) return;
@@ -203,7 +220,10 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
           ...(held.dispatchTalk && { dispatchTalk: held.dispatchTalk.bind(held) }),
           ...(held.finishTalk && { finishTalk: held.finishTalk.bind(held) }),
           current: db => current(db) ? structuredClone(enrollment) : undefined,
+          ...(held.desk && { unit: held.desk.unit, destination: held.desk.destination }),
           async prepareRead(call, stamp, dispatch, live) {
+            if (held.desk) return !!current(app.db) && await registered() && live()
+              && await held.desk.prepareRead(call, stamp, dispatch, live) && !!current(app.db) && live();
             const template = select(call);
             if (!template || !nonblank(stamp) || !live() || !current(app.db) || held.ready && !held.ready(dispatch)) return false;
             const memo = { template: template.id, checkpoint: stamp, authorization, op: call.op, invocation: call.invocation };
@@ -217,6 +237,7 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
             return same(bound.get(template.id), memo) && live();
           },
           approved(db, call): ApprovalPlan | undefined {
+            if (held.desk) return current(db) ? held.desk.approved(db, call) : undefined;
             const template = select(call);
             if (!template || !current(db)) return;
             const memo = bound.get(template.id);

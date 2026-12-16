@@ -125,7 +125,8 @@ export function deskResolution(grant: DeskGrant) {
     checkpoint: grant.checkpoint, approval: digest([grant.policy, grant.approval]), previous: grant.previous ? digest(grant.previous) : null };
 }
 
-function deskUnit(a: Admission, approved: ApprovalPlan, proof: CallProof | undefined): Unit {
+export function deskUnit(a: Pick<Admission, "scope" | "root" | "store" | "actor" | "agent" | "origin" | "use" |
+  "checkpoint" | "producer" | "enrollment" | "registry" | "basis">, approved: ApprovalPlan, proof: CallProof | undefined): Unit {
   const { scope, origin, enrollment, producer } = a;
   const { call, plan, desk } = approved;
   const unit = plan.units[0];

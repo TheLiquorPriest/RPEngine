@@ -10,8 +10,9 @@ import { hashJson } from "../../src/shared/hash";
 import { FIRST_REALITY } from "../../src/store/types";
 import { inventedWorld } from "../store/fixtures";
 import { deskResolution, deskTarget } from "../../src/turn/authority/producer";
-import type { Admission, DeskGrant, LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead, Unit } from "../../src/turn/authority";
+import type { Admission, DeskGrant, LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead, TalkReceipt, Unit } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
+import type { DeskIssuer } from "../../src/turn/authority/desk";
 import { originalAuthority } from "../../src/turn/authority/original";
 import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { digest, same } from "../../src/turn/evidence/scope";
@@ -34,7 +35,11 @@ const tool: HostTool = { name: "correction_preview", family: "revisions", tier: 
   parameters: { type: "object", properties: { ref: { type: "string" }, rev: { type: "string" } }, required: ["ref", "rev"] },
   description: "", async run() { throw Error("unexpected"); } };
 
-type Desk = { previous?: DeskGrant["previous"]; missingProof?: boolean; changed?: boolean };
+type Desk = {
+  reverse?: { key: TalkReceipt; seq: string; edit: string };
+  previous?: DeskGrant["previous"];
+  missingProof?: boolean; changed?: boolean; withoutUnit?: boolean; deniedUnit?: boolean;
+};
 async function fixture(preview = false, production = false, desk?: Desk) {
   const bed = await makeBed();
   beds.push(bed);
@@ -54,7 +59,7 @@ async function fixture(preview = false, production = false, desk?: Desk) {
   await base.harness.sessions.opensWith({ user: OWNER, chat, session }, chat);
   await initial.close();
   const { dev, ino } = await lstat(join(bed.paths.files, "chats", folder.character, folder.chat, "rph.sqlite"), { bigint: true });
-  if (!production) {
+  if (!production || desk) {
     const dir = join(bed.paths.files, ".agents", "assistant");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "tools.yml"), desk ? 'tools:\n  gm_time: "held"\n  gm_edit_undo: "held"\n' : 'tools:\n  todo: "held"\n  correction_preview: "held"\n');
@@ -154,7 +159,7 @@ async function fixture(preview = false, production = false, desk?: Desk) {
     });
     if (desk) {
       let setup: Admission | undefined;
-      issuer.hold = async locator => {
+      const hold: RetentionAuthority["hold"] = async locator => {
         const saved = setup;
         if (!saved || locator.kind !== "producer" || !same(locator.producer, saved.producer)) return;
         const known = [saved.scope.grant, ...saved.basis.contracts, ...saved.basis.sources];
@@ -166,12 +171,11 @@ async function fixture(preview = false, production = false, desk?: Desk) {
           attest: () => false, observed: () => false, intake() { throw Error("unexpected"); },
         };
       };
-      issuer.enroll = async request => {
+      const prepare = async (request: RunnerRequest, origin: OriginalTalk["origin"]) => {
         const t = turns!;
         const { run } = request;
         if (!same(request.scope, scope) || !same(request.agent, agent) || request.store !== store || request.writer !== writer
           || request.inputDigest !== digest([session, run, agent.definition, "bay", null])) return;
-        const origin = { attempt, assignment: run, session, talk: session, run };
         const space = scope.path.space;
         const policy = ref(space, "desk");
         const owner = { user: OWNER, chat, session };
@@ -199,8 +203,52 @@ async function fixture(preview = false, production = false, desk?: Desk) {
         const book = await t.authority!.produce(producer, signal, scope => contracts.rebind(scope, run, null, selection));
         setup = undefined;
         if (!book.ok) throw Error(book.status);
-        const { bindingRev } = book;
-        const grants = [proof, workflow, policy];
+        return { bindingRev: book.bindingRev, basis, policy, checkpoint, space };
+      };
+      if (production) {
+        const issued: DeskIssuer = {
+          async select(request, work, stop) {
+            const ready = await prepare(request, work);
+            const operation = this.current(app.db, request, desk.reverse ? "undo" : "pause");
+            if (!ready || !operation || stop.aborted) return;
+            const { basis, bindingRev, policy } = ready;
+            const stamp = turns!.store.user(OWNER).undoStamp(chat);
+            return { operation, version: desk.reverse ? "undo" : "pause", basis, stamp, reality: FIRST_REALITY,
+              previous: desk.reverse && { key: desk.reverse.key, seq: desk.reverse.seq },
+              approval: { bindingRev, resources: [chat], pinned: [policy], checks: [
+                { status: "satisfied", bindingRev, expected: [policy], action: operation.name, work, source: policy,
+                  checkedAt: 1, owner: scope.principal, fixers: [], missing: [] },
+              ] } };
+          },
+          current(db, request, version): DeskGrant["operation"] | undefined {
+            if (db !== app.db || state.revoked || !state.policy || !same(request.scope, scope)
+              || request.inputDigest !== digest([session, request.run, agent.definition, "bay", null])) return;
+            if (version === "pause") return { name: "gm_time", args: { control: "pause", to: !desk.changed } };
+            if (version === "undo" && desk.reverse) return { name: "gm_edit_undo", args: { edit: desk.reverse.edit } };
+          },
+        };
+        issuer = originalAuthority(app, { ...input, hold, desk: issued });
+        if (desk.withoutUnit) {
+          const enroll = issuer.enroll!;
+          issuer.enroll = async (...args) => {
+            const held = await enroll(...args);
+            if (held) return { ...held, unit(db, op, index) {
+              if (held.unit?.(db, op, index)) desk.deniedUnit = true;
+              return undefined;
+            } };
+          };
+        }
+        return { owner, authority: issuer };
+      }
+      issuer.hold = hold;
+      issuer.enroll = async request => {
+        const t = turns!;
+        const { run } = request;
+        const origin = { attempt, assignment: run, session, talk: session, run };
+        const ready = await prepare(request, origin);
+        if (!ready) return;
+        const { basis, bindingRev, policy, checkpoint, space } = ready;
+        const grants = [...basis.contracts, policy];
         const ownerKey = digest([digest([scope.host, OWNER, chat, space]), scope.principal]);
         const units = new Map<string, Unit>();
         const plans = new Map<string, { selected: ProducerCall; grant: DeskGrant; target: Ref }>();
@@ -274,6 +322,15 @@ async function fixture(preview = false, production = false, desk?: Desk) {
     const lane = turns.authority!;
     const authority = turns.env.authority!;
     const port = authority.producer!;
+    if (production && desk) {
+      const authorize = port.authorize.bind(port);
+      spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+        const plan = await authorize(call, admission, proof);
+        // The next generation can acknowledge a refused tool as well.
+        state.follow = true;
+        return plan;
+      });
+    }
     const tools = turns.env.tools!;
     const all = tools.all.bind(tools);
     const received: ReturnType<NonNullable<LaneAuthority["correction"]>>[] = [];
@@ -803,4 +860,131 @@ for (const fault of ["provenance", "revoked", "withdrawn", "changed custody"]) t
   expect(app.db.query("SELECT 1 FROM talk_change").get()).toBeNull();
   expect(app.db.query("SELECT 1 FROM effect_receipt WHERE json_extract(body,'$.receipt.state')='committed'").get()).toBeNull();
   expect(app.db.query("SELECT 1 FROM evidence_unplaced").get()).toBeNull();
+});
+
+test("the retained desk binds the first reservation and verifies its original after reopening", async () => {
+  const desk: Desk = {};
+  const { app, lane, auth, send, state, model, reopen, turns } = await fixture(false, true, desk);
+  model.add({ pieces: [{ text: "B" }] });
+  const execute = lane.desk!;
+  let lost = 0;
+  lane.desk = (ctx, name, args, run) => execute(ctx, name, args, execution => {
+    const effects = execution.effects;
+    const commit = effects.commitEffect.bind(effects);
+    spyOn(effects, "commitEffect").mockImplementation(async (...args) => {
+      await commit(...args);
+      lost++;
+      throw Error("lost");
+    });
+    return run(execution);
+  });
+  await send();
+  expect(lost).toBe(1);
+  const row = app.db.query<{ run: string; state: string; binding: string }, [string]>(
+    "SELECT run,state,binding FROM talk_authorization WHERE user=?").get(OWNER)!;
+  expect(row.state).toBe("closed");
+  expect(model.requests[1]?.messages.at(-1)).toMatchObject({ role: "toolResult", isError: false });
+  const { op, invocation, checkpoint } = JSON.parse(row.binding);
+  const key = { chat, session, run: row.run, op, invocation, checkpoint };
+  expect(turns.store.user(OWNER).ownerChanges(chat)).toHaveLength(2);
+  expect(await lane.receipt!(auth, key, "verify", signal)).toBeTrue();
+  const after = await reopen();
+  expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeTrue();
+  expect(after.turns.store.user(OWNER).ownerChanges(chat)).toHaveLength(2);
+  const journal = after.app.db.query<{ body: string }, [string]>(
+    "SELECT body FROM effect_receipt WHERE user=? ORDER BY seq DESC LIMIT 1").get(OWNER)!;
+  const { receipt, result } = JSON.parse(journal.body);
+  expect(receipt.destinationRef).toEqual(receipt.changes[0]);
+  expect(result.answer.content).toEqual(model.requests[1]?.messages.at(-1)?.content);
+  expect(result.members.map((r: Ref) => Number(r.id)))
+    .toEqual(after.turns.store.user(OWNER).ownerChanges(chat).map(c => c.id).sort((a, b) => a - b));
+  expect(retainedSources(after.app.db, OWNER, chat, "run", key.run)).toBeTrue();
+  expect(retainedLink(after.app.db, OWNER, "session", session)).toBeTrue();
+  expect(retainedBackup(after.app.db, OWNER)).toBeTrue();
+  expect(row.binding).not.toContain("control");
+  expect(await after.lane.receipt!(auth, { ...key, checkpoint: "other" }, "verify", signal)).toBeFalse();
+  desk.changed = true;
+  expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+  desk.changed = false;
+  state.revoked = true;
+  expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+  state.revoked = false;
+  expect(await after.lane.receipt!(auth, key, "withdraw", signal)).toBeTrue();
+  expect(await after.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+  expect(after.app.db.query("SELECT count(*) FROM effect_intent").values()).toEqual([[1]]);
+  expect(after.app.db.query("SELECT count(*) FROM effect_receipt").values()).toEqual([[2]]);
+  expect(after.app.db.query("SELECT 1 FROM evidence_unplaced").get()).toBeNull();
+  expect(model.requests).toHaveLength(2);
+});
+
+test("the retained desk verifies the selected version on a second post and records grouped Undo", async () => {
+  const desk: Desk = {};
+  const { app, send, auth, lane, turns, model, state } = await fixture(false, true, desk);
+  model.add({ pieces: [{ text: "B" }] });
+  await send();
+  const latest = () => app.db.query<{ run: string; binding: string; seq: number; edit: string }, [string]>(`
+    SELECT a.run,a.binding,r.seq,json_extract(r.body,'$.receipt.undoGroup') AS edit
+    FROM talk_authorization a JOIN effect_intent i ON a.user=i.user AND a.op=i.op
+    JOIN effect_receipt r ON r.user=i.user AND r.intent=i.id WHERE a.user=? ORDER BY r.seq DESC LIMIT 1`).get(OWNER)!;
+  const keyOf = (row: ReturnType<typeof latest>) => {
+    const { checkpoint, op, invocation } = JSON.parse(row.binding);
+    return { chat, session, checkpoint, op, invocation, run: row.run };
+  };
+  const first = latest();
+  desk.reverse = { key: keyOf(first), seq: "0", edit: first.edit };
+  await expect(send()).rejects.toThrow();
+  expect(latest()).toEqual(first);
+  expect(model.requests).toHaveLength(2);
+  expect(turns.store.user(OWNER).ownerChanges(chat)).toHaveLength(2);
+  desk.reverse.seq = String(first.seq);
+  state.follow = true;
+  model.add({ pieces: [{ call: "gm_edit_undo", args: { edit: first.edit } }] }, { pieces: [{ text: "B" }] });
+  await send();
+  expect(app.db.query("SELECT json_extract(body,'$.receipt.state') FROM effect_receipt ORDER BY seq").values().flat())
+    .toEqual(["pending", "committed", "pending", "reversed", "committed"]);
+  expect(turns.store.user(OWNER).ownerChanges(chat)).toHaveLength(4);
+  expect(turns.store.user(OWNER).headState(chat).state.world.time.paused).toBe(false);
+  expect(await lane.receipt!(auth, keyOf(first), "verify", signal)).toBeFalse();
+  expect(await lane.receipt!(auth, keyOf(latest()), "verify", signal)).toBeTrue();
+});
+
+for (const fault of ["missing unit", "revoked"]) test("the retained desk refuses a " + fault + " grant", async () => {
+  const desk: Desk = { withoutUnit: fault === "missing unit" };
+  const { app, turns, lane, state, model, send } = await fixture(false, true, desk);
+  model.add({ pieces: [{ text: "B" }] });
+  let entered = false;
+  const execute = lane.desk!;
+  lane.desk = (ctx, name, args, run) => execute(ctx, name, args, execution => {
+    const effects = execution.effects;
+    const commit = effects.commitEffect.bind(effects);
+    spyOn(effects, "commitEffect").mockImplementation((command, write, signal) =>
+      commit(command, (...args) => {
+        entered = app.db.inTransaction;
+        state.revoked = true;
+        return write(...args);
+      }, signal));
+    return run(execution);
+  });
+  const result = await send().then(() => "answered", () => "lost");
+  if (result === "answered") expect(model.requests[1]?.messages.at(-1)).toMatchObject({ role: "toolResult", isError: true });
+  expect(entered).toBe(fault === "revoked");
+  if (desk.withoutUnit) {
+    expect(desk.deniedUnit).toBeTrue();
+    expect(app.db.query("SELECT 1 FROM effect_intent").get()).toBeNull();
+  }
+  expect(turns.store.user(OWNER).ownerChanges(chat)).toHaveLength(0);
+  expect(turns.store.user(OWNER).headState(chat).state.world.time.paused).toBeFalse();
+  expect(app.db.query("SELECT 1 FROM talk_change").get()).toBeNull();
+  expect(app.db.query("SELECT 1 FROM effect_receipt WHERE json_extract(body,'$.receipt.state')='committed'").get()).toBeNull();
+  expect(app.db.query("SELECT 1 FROM evidence_unplaced").get()).toBeNull();
+});
+
+test("the retained desk cannot use a guide read to authorize its scheduled write", async () => {
+  const { app, turns, model, send } = await fixture(false, true, {});
+  model.add({ pieces: [{ text: "B" }] });
+  await send("bay", { kind: "guide", tool: "gm_time" });
+  expect(model.requests[1]?.messages.at(-1)).toMatchObject({ role: "toolResult", isError: true });
+  expect(app.db.query("SELECT state,binding FROM talk_authorization").all()).toEqual([{ state: "closed", binding: null }]);
+  expect(app.db.query("SELECT 1 FROM effect_intent").get()).toBeNull();
+  expect(turns.store.user(OWNER).ownerChanges(chat)).toHaveLength(0);
 });

@@ -29,7 +29,7 @@ export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; s
 export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
 export type TalkOrigin = Catalog & {
   writer: string;
-  live(): boolean;
+  live(placing?: { op: string; prior?: string }): boolean;
   seal(value: unknown): string;
 };
 export type Lookup =

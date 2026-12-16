@@ -140,10 +140,26 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     const credential = sign(["credential", auth.credential.hash]);
     return {
       ...structuredClone(at), writer,
-      live() {
+      live(placing?: { op: string; prior?: string }) {
         if (signal.aborted || app.builds.stopping.aborted || app.builds.barred || !authenticated(app, auth)) return false;
         const view = inventory(user);
-        return view.state === "ready" && !view.barred && same(thread.get(user, session), { chat: chat ?? null, opened })
+        // A desk insertion temporarily marks the inventory unresolved.
+        // Only its own single trigger row may cross this synchronous check.
+        if (view.state !== "ready") {
+          if (!placing || view.state !== "unresolved" || !app.db.inTransaction) return false;
+          const pending = app.db.query<{ source: string; record: number }, [string]>(
+            "SELECT source,record FROM evidence_unplaced WHERE user=? LIMIT 2").all(user);
+          if (pending.length !== 1) return false;
+          const [{ source, record }] = pending;
+          const owner = digest([digest([at.scope.host, user, chat ?? null, at.scope.path.space]), at.scope.principal]);
+          const row = source === "effect_intent" ? app.db.query<{ op: string }, [number, string, string]>(
+            "SELECT op FROM effect_intent WHERE id=? AND user=? AND owner=? AND idx=0").get(record, user, owner)
+            : source === "effect_receipt" ? app.db.query<{ op: string }, [number, string, string]>(
+              "SELECT i.op FROM effect_receipt r JOIN effect_intent i ON i.id=r.intent AND i.user=r.user WHERE r.seq=? AND i.user=? AND i.owner=? AND i.idx=0"
+            ).get(record, user, owner) : undefined;
+          if (!row || row.op !== placing.op && !(source === "effect_receipt" && row.op === placing.prior)) return false;
+        }
+        return !view.barred && same(thread.get(user, session), { chat: chat ?? null, opened })
           && same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer;
       },
       seal: (value: unknown) => sign(["talk", credential, opened, writer, at, value]),
