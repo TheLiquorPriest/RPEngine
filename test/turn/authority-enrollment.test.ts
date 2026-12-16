@@ -2,9 +2,11 @@
 // The disposable writer holds the submission and templates before the tool runs.
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import type { JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
-import { rigModels, scriptedModel } from "rp-harness/testing/rig";
+import { dirname, join } from "node:path";
+import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
+import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
+import type { RouteReply } from "../../src/app";
+import type { talkRoutes } from "../../src/turn/talk-routes";
 import type { App } from "../../src/app";
 import type { CallAuth } from "../../src/app/routes";
 import { compose } from "../../src/app/compose";
@@ -35,7 +37,7 @@ const stock: ReadTemplate = { id: "steps", family: "todo",
 const tool = { name: "correction_preview", family: "revisions" };
 const catalog = "fleet";
 
-async function fixture(preview = false, production = false) {
+async function fixture(preview = false, production = false, page?: "chat" | "chatless", held?: Gate) {
   const bed = await makeBed();
   beds.push(bed);
   const config = { lumiverse: { url: null, user: OWNER } };
@@ -49,6 +51,15 @@ async function fixture(preview = false, production = false) {
     db.run("INSERT INTO talk VALUES(?,?,?,1)", [OWNER, session, chat]);
   });
   await base.harness.sessions.opensWith({ user: OWNER, chat, session }, chat);
+  const alone = new Map<string, { dev: bigint; ino: bigint }>();
+  async function reserve(lane: Turns, id: string) {
+    const file = await lane.env.durable!.file({ user: OWNER, session: id });
+    await mkdir(dirname(file), { recursive: true });
+    expect((await lane.harness.sessions.copyStore({ user: OWNER, chat }, file)).copied).toBeTrue();
+    const { dev, ino } = await lstat(file, { bigint: true });
+    alone.set(id, { dev, ino });
+  }
+  if (page === "chatless") await reserve(base, "catalog");
   await initial.close();
   const { dev, ino } = await lstat(join(bed.paths.files, "chats", folder.character, folder.chat, "rph.sqlite"), { bigint: true });
   if (!production || preview) {
@@ -60,13 +71,18 @@ async function fixture(preview = false, production = false) {
   const bindings: ReadBinding[] = [];
   const presses = new Map<string, Original>();
   const selections: boolean[] = [];
+  const created = "talk-coast";
+  let issued = false, control: RetentionControl | undefined;
   const owner: RetentionOwner = {
-    current: () => account, opened() {}, refresh() {}, refreshed() {}, async close() {},
+    current: () => ({ ...account, revision: issued ? "joined" : "first", stores: 1 + alone.size }), opened() {}, refresh() {}, refreshed() {}, async close() {},
     async resolve(location) {
-      if (location.chat !== chat || location.session) return;
-      return { file: { dev, ino }, history: [], catalog: true, origin: { kind: "catalog" },
+      const id = location.session ?? (preview ? catalog : session);
+      const file = location.chat === chat && !location.session ? { dev, ino } : alone.get(id);
+      if (!file) return;
+      const isCatalog = preview || id === "catalog";
+      return { file, origin: isCatalog ? { kind: "catalog" } : { kind: "talk", opened: 1 }, history: [], catalog: isCatalog,
         writer: {
-          current: () => ({ user: OWNER, chat, session: catalog, store, writer, generation: account.scope.generation, attempt }),
+          current: () => ({ user: OWNER, chat: location.chat, session: id, store: location.session ?? store, writer, generation: account.scope.generation, attempt }),
           check(key) {
             if (!placed || key.kind !== "generation" || key.conversation <= 0 || key.task <= 0) return "unknown";
             conversation ??= key.conversation;
@@ -74,17 +90,20 @@ async function fixture(preview = false, production = false) {
             if (!task || state.follow && key.task !== task) { task = key.task; state.follow = false; }
             return task === key.task ? "owned" : "unknown";
           },
-          interrupted: () => false,
+          interrupted: run => state.interrupted === run,
         },
-        async aliases() { return { items: [{ session, origin: { kind: "talk", opened: 1 } }], done: true }; },
+        async aliases() {
+          const items = preview ? [{ session, origin: { kind: "talk" as const, opened: 1 } }] : page === "chat" && issued ? [{ session: created, origin: { kind: "talk" as const, opened: 1 } }] : [];
+          return { items, done: true };
+        },
         async pending() { return { items: [], done: true }; },
       };
     },
   };
   const state: { missing: boolean; revoked: boolean; follow: boolean; releases: number; registered: boolean;
-    policy: boolean; change(original: OriginalTalk): void; intervene(): void; visible: boolean; version: string;
+    policy: boolean; conflict: boolean; interrupted: string; change(original: OriginalTalk): void; intervene(): void; visible: boolean; version: string;
     causal: "current" | "unknown" | "changed"; afterBind(): Promise<void> } = {
-    missing: false, revoked: false, follow: false, releases: 0, registered: true, policy: true,
+    missing: false, revoked: false, follow: false, releases: 0, registered: true, policy: true, conflict: false, interrupted: "",
     change: (_original: OriginalTalk) => {}, intervene: () => {}, visible: true, version: "visible",
     causal: "current", afterBind: async () => {} };
   let scope: TrustedRunScope, saved: OriginalTalk | undefined, issuer: RetentionAuthority;
@@ -93,7 +112,10 @@ async function fixture(preview = false, production = false) {
   const next: JsonObject = {};
   const finish = { pieces: [{ text: "B" }] };
   const continuation = () => ({ pieces: [{ call: tool.name, args: next, id: "continuation" }] });
-  const model = scriptedModel([{ pieces: [first] }, finish, continuation, finish],
+  const waiting = gate();
+  const model = scriptedModel(preview ? [{ pieces: [first] }, finish, continuation, finish] : page ? [
+    { pieces: [{ text: "A" }] }, { pieces: [{ hold: waiting }, { text: "B" }] }, { pieces: [{ text: "C" }] },
+  ] : [{ pieces: [first] }, { pieces: [...(held ? [{ hold: held }] : []), { text: "B" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
   let turns: Turns | undefined;
   let installation: RetentionControl;
@@ -179,6 +201,31 @@ async function fixture(preview = false, production = false) {
           return { source, version: state.version, rows: 50, bytes: 65536 };
         }
       },
+      original: async () => state.conflict ? "ambiguous" : undefined,
+      live: page ? {
+        activation: () => ({ signal: app.builds.stopping, lifetime: "page" }),
+        actor({ run, agent, scope }) {
+          const { user, chat, session, generation } = scope;
+          const id = crypto.randomUUID();
+          return {
+            member: () => ({ id, kind: "talk", agent, run, scope: { user, chat, session }, generation }),
+            observe: () => () => {}, retained: () => undefined,
+          };
+        },
+      } : undefined,
+      async thread(auth, selected, stop) {
+        expect(auth.user).toBe(OWNER);
+        expect(selected).toBe(page === "chat" ? chat : null);
+        if (!page || issued || !control || !turns) throw Error("unavailable");
+        const lane = turns;
+        await control.refresh(async () => {
+          stop.throwIfAborted();
+          if (page === "chatless") await reserve(lane, created);
+          await app.writes.run(db => db.run("INSERT INTO talk VALUES(?,?,?,1)", [OWNER, created, selected]));
+          issued = true;
+        });
+        return { session: created, attempt, store: selected ? store : created };
+      },
     }) : retentionAuthority(app, {
       ...input,
       async original(call, op) {
@@ -227,7 +274,7 @@ async function fixture(preview = false, production = false) {
         };
       },
     });
-    return { owner, authority: issuer, installed(control) { installation = control; } };
+    return { owner, authority: issuer, installed(value) { installation = control = value; } };
   };
   const open = async () => {
     const composition = compose({ ...offline, retention: connect,
@@ -244,18 +291,34 @@ async function fixture(preview = false, production = false) {
     const reads = spyOn(reader, "read");
     const token = await app.auth.mintSession("web shell");
     const auth = app.auth.answer("page", token.token, "tcp")!;
-    return { app, lane, authority, port, received, reads, auth, harness: turns.harness, issuer };
+    const completions: Promise<void>[] = [];
+    const receipts: string[] = [];
+    if (page) {
+      const post = lane.post.bind(lane);
+      spyOn(lane, "post").mockImplementation((who, id, text, sink, stop, stored, read) => {
+        expect(read).toBeUndefined();
+        const result = post(who, id, text, sink, stop, () => {
+          receipts.push(id);
+          placed = true;
+          task = undefined;
+          stored?.();
+        });
+        completions.push(result);
+        return result;
+      });
+    }
+    return { app, lane, authority, port, received, reads, auth, harness: turns.harness, issuer, completions, receipts };
   };
   const firstOpen = await open();
   const { app, lane, auth } = firstOpen;
   scope = await lane.read(auth, { kind: "talk", operation: "talk-page", id: session, session, chat, depth: "summary" },
     signal, async scope => structuredClone(scope));
   pageAuth = auth;
-  pageScope = await lane.read(auth, { kind: "talks", operation: "talk-heads", id: chat, chat, depth: "summary" },
+  if (preview) pageScope = await lane.read(auth, { kind: "talks", operation: "talk-heads", id: chat, chat, depth: "summary" },
     signal, async scope => structuredClone(scope));
   const source = ref(scope.path.space, "log");
   const path = "/api/v1/chats/:chat/evidence/:id/impact";
-  async function page(after?: string, rev = source.rev) {
+  async function impactPage(after?: string, rev = source.rev) {
     const route = app.routes.fix().get(path)!.get("GET")!.route;
     if (!("handle" in route)) throw Error();
     const reply: unknown = await route.handle({ auth, user: OWNER, params: { id: source.id, chat }, query: { rev, after },
@@ -279,7 +342,7 @@ async function fixture(preview = false, production = false) {
   }
   const send = (message = "bay", read?: TalkRead, caller = auth) => lane.post(caller, session, message, {
     progress() {}, content() {}, finish() {}, error(e) {
-      throw Error(JSON.stringify(e));
+      if (!held || e.code !== "closed") throw Error(JSON.stringify(e));
     },
   }, signal, () => { placed = true; task = undefined; }, read);
   function more(run: string, cursor: string) {
@@ -293,7 +356,7 @@ async function fixture(preview = false, production = false) {
     turns = undefined;
     return open();
   }
-  return { ...firstOpen, model, bindings, scope, state, send, resume, reopen, presses, selections, page, more, source };
+  return { ...firstOpen, model, bindings, scope, state, send, resume, reopen, presses, selections, waiting, page: impactPage, more, source };
 }
 
 test("the installed writer holds the original Assistant grant across the real stock task and re-entry", async () => {
@@ -337,6 +400,33 @@ test("the installed writer holds the original Assistant grant across the real st
   expect(await resume()).toBeUndefined();
   hold?.release();
   expect(port.capture()).toBeUndefined();
+});
+
+test.each(["current", "revoked", "forced"])("normal shutdown rechecks the enrolled read before parking (%s)", async mode => {
+  const held = gate();
+  const { app, state, model, send, resume, bindings, received } = await fixture(true, false, undefined, held);
+  const post = send();
+  try {
+    await Promise.race([model.received(2), post.then(() => { throw Error("ended"); })]);
+    expect(received).toHaveLength(1);
+    expect(bindings).toHaveLength(1);
+    app.builds.stopping.addEventListener("abort", () => {
+      if (mode === "revoked") state.policy = false;
+      if (mode === "forced") app.builds.close();
+    }, { once: true });
+    const closing = app.close();
+    const [result, end, late] = await Promise.allSettled([post, closing, resume()]);
+    expect(end.status).toBe("fulfilled");
+    expect(late).toEqual({ status: "fulfilled", value: undefined });
+    if (mode !== "current") expect(result).toMatchObject({ status: "rejected", reason: { message: "forbidden" } });
+    else if (result.status === "rejected") throw result.reason;
+    expect(state.releases).toBe(1);
+    expect(bindings).toHaveLength(1);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
 });
 
 test("the enrolled Assistant recovers a lost Close only with the retained writer and a new authenticated read", async () => {
@@ -820,4 +910,266 @@ test("the authenticated writer refuses a lost page between planning and dispatch
   const other = after.app.auth.answer("page", token.token, "tcp")!;
   expect(await after.lane.receipt!(other, key, "verify", signal)).toBeFalse();
   await expect(after.lane.receipt!(auth, key, "verify", signal)).rejects.toThrow();
+});
+
+function pageRoutes({ app, auth }: Pick<Awaited<ReturnType<typeof fixture>>, "app" | "auth">) {
+  const routes = app.routes.fix();
+  type Paths = ReturnType<typeof talkRoutes>;
+  return async function call<S extends string>(method: "GET" | "POST", suffix: S, talk: string, query = {}, body?: unknown,
+    op = "", stop = signal) {
+    const path = "/api/v1/talks" + suffix;
+    const route = routes.get(path)?.get(method)?.route;
+    if (!route || !("handle" in route)) throw Error("missing");
+    const reply = await route.handle({ params: { talk, op }, query, body, user: OWNER, auth, signal: stop });
+    type Reply = RouteReply<S extends "" ? Paths[1] : Extract<Paths[number], { path: `/api/v1/talks${S}` }>>;
+    function valid(value: unknown): value is Reply {
+      const problems = replyProblems(app, method + " " + path, value);
+      expect(problems).toEqual([]);
+      return !problems.length;
+    }
+    const sent: unknown = JSON.parse(JSON.stringify(reply));
+    if (!valid(sent)) throw Error("unavailable");
+    return sent;
+  };
+}
+
+for (const root of ["chat", "chatless"] as const) test("the retained page authenticates queued sends and both lost commands on " + root, async () => {
+  const b = await fixture(false, true, root);
+  const call = pageRoutes(b);
+  const { harness, app, model, completions, receipts } = b;
+  const selected = root === "chat" ? chat : null;
+  try {
+    const opened = await call("POST", "", "", {}, { chat: selected, message: "bay" });
+    const id = opened.talk.id;
+    await completions[0];
+    expect(opened.talk).toMatchObject({ chat: selected, first: "bay" });
+    if (root === "chatless") expect(retainedLink(app.db, OWNER, "session", "catalog")).toBeTrue();
+    expect(app.db.query("SELECT state FROM talk_authorization WHERE user=?").get(OWNER)).toEqual({ state: "closed" });
+    await call("POST", "/:talk/messages", id, {}, { message: "coast" });
+    await Promise.race([model.received(2), completions[1].then(() => { throw Error("ended"); })]);
+    expect(receipts).toEqual([id, id]);
+    const current = (await call("GET", "/:talk", id)).talk;
+    expect(current.stoppable?.run).toBeString();
+    const { generation, epoch, rev } = current;
+    const close = { op: "retire", generation, epoch, rev };
+    const api = harness.talks!;
+    let writes = 0;
+    harness.talks = { ...api, async closeThread(...args) {
+      writes++;
+      await api.closeThread!(...args);
+      throw Error("lost");
+    } };
+    await expect(call("POST", "/:talk/close", id, { ...close, rev: "other" })).rejects.toThrow();
+    expect(writes).toBe(0);
+    await expect(call("POST", "/:talk/close", id, close)).rejects.toThrow("unavailable");
+    expect(writes).toBe(1);
+    b.state.conflict = true;
+    await expect(call("GET", "/:talk/close/:op", id, {}, undefined, close.op)).rejects.toThrow();
+    b.state.conflict = false;
+    const recovered = await call("GET", "/:talk/close/:op", id, {}, undefined, close.op);
+    expect(recovered.receipt.state).toBe("effective");
+    const closed = await call("POST", "/:talk/close", id, close);
+    expect(closed.receipt).toEqual(recovered.receipt);
+    expect(writes).toBe(1);
+    await expect(call("POST", "/:talk/close", session, close)).rejects.toThrow();
+    const stop = { ...closed.talk.stoppable!, op: "halt" };
+    const live = harness.live;
+    let stops = 0;
+    harness.live = { ...live, async command(...args) {
+      stops++;
+      await live.command!(...args);
+      throw Error("lost");
+    } };
+    await expect(call("POST", "/:talk/stop", id, { ...stop, rev })).rejects.toThrow();
+    await expect(call("POST", "/:talk/stop", session, stop)).rejects.toThrow();
+    expect(stops).toBe(0);
+    await expect(call("POST", "/:talk/stop", id, stop)).rejects.toThrow("unavailable");
+    expect(stops).toBe(1);
+    const stopped = await call("POST", "/:talk/stop", id, stop);
+    expect(stopped).toMatchObject({ stopped: true, receipt: { state: "effective", requested: "stopTalk" } });
+    expect(stops).toBe(1);
+    await completions[1];
+    await app.auth.endSession(b.auth.credential!.hash);
+    await expect(call("POST", "/:talk/stop", id, stop)).rejects.toThrow();
+    await expect(call("POST", "/:talk/messages", id, {}, { message: "lost" })).rejects.toThrow();
+    const next = await b.reopen();
+    const read = pageRoutes(next);
+    await read("POST", "/:talk/messages", id, {}, { message: "again" });
+    await next.completions[0];
+    expect((await read("POST", "/:talk/close", id, close)).talk.state).toBe("open");
+    expect((await read("POST", "/:talk/stop", id, stop)).receipt).toEqual(stopped.receipt);
+    expect((await read("GET", "/:talk", id)).talk.state).toBe("open");
+    expect(model.requests.length).toBe(3);
+    expect(next.app.db.query("SELECT 1 FROM talk_authorization WHERE user=? AND original LIKE '%again%'").get(OWNER)).toBeNull();
+    await expect(read("POST", "/:talk/stop", id, { ...stop, run: "other" })).rejects.toThrow();
+    b.state.policy = false;
+    await expect(read("POST", "/:talk/close", id, close)).rejects.toThrow();
+    b.state.policy = true;
+    expect(await next.lane.withdrawThread!({ auth: next.auth, user: OWNER, signal }, close.op)).toBeTrue();
+    await expect(read("GET", "/:talk/close/:op", id, {}, undefined, close.op)).rejects.toThrow();
+  } finally {
+    b.waiting.open();
+    await Promise.allSettled(completions);
+  }
+});
+
+for (const root of ["chat", "chatless"] as const) test("normal shutdown checkpoints the queued original on " + root, async () => {
+  const b = await fixture(false, true, root);
+  const call = pageRoutes(b);
+  const { app, auth, lane, completions, receipts, model } = b;
+  const selected = root === "chat" ? chat : null;
+  try {
+    const { talk: { id } } = await call("POST", "", "", {}, { chat: selected, message: "bay" });
+    await completions[0];
+    await call("POST", "/:talk/messages", id, {}, { message: "coast" });
+    const post = completions[1];
+    await Promise.race([model.received(2), post.then(() => { throw Error("ended"); })]);
+    const head = { kind: "talk", operation: "talk-head", depth: "summary", session: id, chat: selected, id } as const;
+    const active = await lane.read(auth, head, signal, scope => b.harness.talks!.head!(scope));
+    if ("unavailable" in active || !active.stoppable) throw Error("missing run");
+    const run = active.stoppable.run;
+    expect(active.view.run).toBe(run);
+    const closing = app.close();
+    expect(app.builds.barred).toBeTrue();
+    expect(app.builds.writerBarred).toBeFalse();
+    const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
+    const [result, end, refused] = await Promise.allSettled([post, closing, late]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused.status).toBe("rejected");
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    expect(receipts).toEqual([id, id]);
+    if (result.status === "rejected") throw result.reason;
+    b.state.interrupted = run;
+    const next = await b.reopen();
+    const parked = await next.lane.read(next.auth, head, signal, scope => next.harness.talks!.head!(scope));
+    if ("unavailable" in parked) throw Error(parked.unavailable);
+    expect(parked.stoppable).toEqual(active.stoppable);
+    expect(parked.view.run).toBeUndefined();
+    const generation = active.generation;
+    const trace = await next.lane.read(next.auth, { kind: "run", id: run, session: id, chat: selected, run, generation,
+      depth: "summary", operation: "trace-page" }, signal, scope => next.harness.watches.tracePage!({ scope, run, generation }, {}));
+    expect(trace.items.length).toBeGreaterThan(0);
+    expect(trace.items.some(item => item.kind === "run_ended")).toBeFalse();
+    expect(next.app.db.query("SELECT state FROM talk_authorization WHERE user=? AND run=?").get(OWNER, run))
+      .toEqual({ state: "closed" });
+    expect(next.receipts).toHaveLength(0);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    b.waiting.open();
+    await Promise.allSettled([...completions, app.close()]);
+  }
+});
+
+test.each(["current", "policy", "credential", "forced"])("normal shutdown preserves only a verified original read (%s)", async mode => {
+  const held = gate();
+  const { app, auth, lane, state, send, port, model, reopen } = await fixture(false, true, undefined, held);
+  const authorize = port.authorize.bind(port);
+  let dispatched = 0;
+  const approved = Promise.withResolvers<void>();
+  spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+    const plan = await authorize(call, admission, proof);
+    if (admission && plan) {
+      dispatched++;
+      state.follow = true;
+    }
+    if (admission || !plan) approved.resolve();
+    return plan;
+  });
+  const post = send("bay", { kind: "guide", tool: "todo" });
+  try {
+    await Promise.race([approved.promise, post]);
+    expect(dispatched).toBe(1);
+    await Promise.race([model.received(2), post]);
+    expect(model.requests).toHaveLength(2);
+    const row = app.db.query<{ run: string; original: string; binding: string; state: string }, [string]>(
+      "SELECT run,original,binding,state FROM talk_authorization WHERE user=?").get(OWNER)!;
+    expect(row.state).toBe("dispatched");
+    const { run } = row;
+    const memo: ReadBinding = JSON.parse(row.binding);
+    const key = { run, session, chat, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint };
+    if (mode === "credential") await app.auth.endSession(auth.credential!.hash);
+    app.builds.stopping.addEventListener("abort", () => {
+      if (mode === "policy") state.policy = false;
+      if (mode === "forced") app.builds.close();
+    }, { once: true });
+    const closing = app.close();
+    const [result, end, late, newPost] = await Promise.allSettled([
+      post, closing, lane.receipt!(auth, key, "verify", signal), send(),
+    ]);
+    expect(end.status).toBe("fulfilled");
+    expect(late.status).toBe("rejected");
+    expect(newPost.status).toBe("rejected");
+    if (mode === "current" && result.status === "rejected") throw result.reason;
+    if (mode !== "current") expect(result.status).toBe("rejected");
+    state.policy = true;
+    const next = await reopen();
+    const persisted = next.app.db.query("SELECT run,original,binding,state FROM talk_authorization WHERE user=? AND run=?")
+      .get(OWNER, run);
+    expect(persisted).toEqual({ ...row, state: mode === "current" ? "closed" : "dispatched" });
+    const saved: { original: OriginalTalk } = JSON.parse(row.original);
+    expect(await next.issuer.enroll!(saved.original.request, signal)).toBeUndefined();
+    if (mode === "credential") await expect(next.lane.receipt!(auth, key, "verify", signal)).rejects.toThrow();
+    else expect(await next.lane.receipt!(auth, key, "verify", signal)).toBe(mode === "current");
+    expect(await next.lane.receipt!(next.auth, key, "verify", signal)).toBeFalse();
+    expect(dispatched).toBe(1);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
+});
+
+test.each(["bound", "dispatched"])("normal shutdown bars dispatch during the original read check (%s)", async phase => {
+  const held = gate();
+  const { app, auth, send, port, model, reopen, harness } = await fixture(false, true, undefined, held);
+  const authorize = port.authorize.bind(port);
+  const entering = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let refused = false;
+  const list = harness.definitions.list.bind(harness.definitions);
+  // Stop either before entering dispatch, or while its last registry
+  // recheck is outstanding after the writer has recorded the attempt.
+  let checking = false;
+  spyOn(harness.definitions, "list").mockImplementation(async (...args) => {
+    if (checking && phase === "dispatched" && app.db.query(
+      "SELECT 1 FROM talk_authorization WHERE user=? AND state='dispatched'").get(OWNER)) {
+      entering.resolve();
+      await resume.promise;
+    }
+    return list(...args);
+  });
+  spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+    if (!admission) return authorize(call, admission, proof);
+    checking = true;
+    if (phase === "bound") {
+      entering.resolve();
+      await resume.promise;
+    }
+    const plan = await authorize(call, admission, proof);
+    refused = !plan;
+    return plan;
+  });
+  const post = send("bay", { kind: "guide", tool: "todo" });
+  try {
+    await Promise.race([entering.promise, post]);
+    const row = app.db.query<{ run: string; binding: string; state: string }, [string]>(
+      "SELECT run,binding,state FROM talk_authorization WHERE user=?").get(OWNER)!;
+    expect(row.state).toBe(phase);
+    const closing = app.close();
+    resume.resolve();
+    const [result, end] = await Promise.allSettled([post, closing]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused).toBeTrue();
+    expect(result.status).toBe("rejected");
+    const next = await reopen();
+    expect(next.app.db.query("SELECT run,binding,state FROM talk_authorization WHERE user=?").get(OWNER)).toEqual(row);
+    const memo: ReadBinding = JSON.parse(row.binding);
+    const key = { session, chat, run: row.run, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint };
+    expect(await next.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+    expect(model.requests).toHaveLength(1);
+  } finally {
+    resume.resolve();
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
 });

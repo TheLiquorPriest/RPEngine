@@ -13,11 +13,13 @@ import { digest, encode, requireEvidence, same, slot } from "../evidence/scope";
 import type { RetentionAuthority } from "../retention-install";
 import { registration, retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
+import { threadCommands } from "./thread-commands";
 import { chatStamp, sameScope } from "./owner";
-import type { RunnerRequest, TalkOrigin, TalkRead } from "./types";
+import type { Catalog, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
 
 type Projection = { source: Ref; version: string; rows: number; bytes: number };
-type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt"> & {
+type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt" | "threads"> & {
+  thread?: ThreadOwner["open"];
   // Independently resolve the page choice for the current recipient. Use
   // the same authority, projection stamp and limits as the held reader.
   correction?(db: Database, scope: TrustedRunScope, recipient: string, id: string, rev: string): Projection | undefined;
@@ -27,7 +29,7 @@ type Saved = { original: OriginalTalk; registryDigest: string; checkpoint: strin
 type State = "issued" | "bound" | "dispatched" | "closed" | "withdrawn";
 type Row = { original: string; state: State; op: string | null; invocation: string | null; binding: string | null; seal: string };
 
-function pathOf({ scope: { host, user, chat, principal, path } }: TalkOrigin) {
+function pathOf({ scope: { host, user, chat, principal, path } }: Pick<TalkOrigin, "scope">) {
   const space = digest([host, user, chat ?? null, path.space]);
   return digest([digest([space, principal]), path.branch, path.reality ?? null, path.epoch]);
 }
@@ -64,16 +66,22 @@ function template(page: TalkOrigin, read: TalkRead, id: string, view?: Projectio
     correction: { source, version, firstInvocation } };
 }
 
-function retain(db: Database, page: TalkOrigin, run: string, row: number | bigint) {
+function pin(db: Database, page: Pick<Catalog, "scope" | "store">, run?: string) {
   const { scope: { user, chat, session, generation }, store } = page;
   const insert = db.query("INSERT OR IGNORE INTO evidence_retention VALUES(?,?,?,?,?)");
   const path = pathOf(page);
-  for (const [kind, item] of [["placement", ""], ["session", session], ["run", run]]) {
-    insert.run(user, path, chat ?? "", kind, item);
-  }
+  insert.run(user, path, chat ?? "", "placement", "");
+  insert.run(user, path, chat ?? "", "session", session);
+  if (run) insert.run(user, path, chat ?? "", "run", run);
   db.run("INSERT OR IGNORE INTO evidence_peer VALUES(?,?,?)", [user, store, generation]);
+}
+
+function retain(db: Database, page: Pick<Catalog, "scope" | "store"> & { catalog?: Catalog },
+  run: string | undefined, row: number | bigint) {
+  pin(db, page, run);
+  if (page.catalog) pin(db, page.catalog);
   requireEvidence(db.run("DELETE FROM evidence_unplaced WHERE user=? AND source='talk_authorization' AND record=?",
-    [user, row]).changes === 1, "unavailable");
+    [page.scope.user, row]).changes === 1, "unavailable");
 }
 
 function signature(page: TalkOrigin, run: string, original: string, state: State, binding: string | null) {
@@ -122,7 +130,8 @@ function closed(db: Database, page: TalkOrigin, run: string, bytes: number) {
 // A later locator, including a recovered call, cannot issue another original.
 export function originalAuthority(app: App, { correction, ...input }: Inputs): RetentionAuthority {
   const sending = new AsyncLocalStorage<Send>();
-  const { owner, turns } = input;
+  const { owner, turns, thread, ...ports } = input;
+  const commands = threadCommands(app, input, retain);
 
   function projection(request: RunnerRequest, source: Ref) {
     const { scope, agent } = request;
@@ -208,6 +217,9 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
     let released = false, stale = false, saved: Saved | undefined;
     const live = () => !released && !stale && !signal.aborted && turns() === lane && same(limits, input.limits())
       && current(page, original, registryDigest);
+    // A stored original remains evidence for its own checkpoint. It
+    // cannot open an actor, bind a task or authorize dispatch during drain.
+    const active = () => !app.builds.barred && live();
     const held = (db: Database) => {
       if (!saved || db !== app.db || !live()) return;
       const found = lookup(db, page, run, limits.bytes);
@@ -218,14 +230,33 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
       stale = true;
       return false;
     };
+    const actor = input.live?.actor?.(structuredClone(request));
+    if (input.live && !actor) return;
     return {
+      liveActor: actor && {
+        member: () => active() ? actor.member() : undefined,
+        observe(read, custody) {
+          requireEvidence(active(), "stale");
+          return actor.observe(read, custody);
+        },
+        approval: target => active() && actor.approval?.(target) === true,
+        retained(op) {
+          if (!active()) return;
+          const command = commands.retained(user, op);
+          if (command) return command.variant.kind === "stopTalk" && command.variant.run === run
+            && command.variant.session === session ? { original: command } : undefined;
+          const retained = actor.retained(op);
+          if (retained && retained.original.variant.kind !== "stopTalk" && retained.original.variant.kind !== "closeTalk")
+            return retained;
+        },
+      },
       async issue(checkpoint, authorization) {
-        requireEvidence(!saved && authorization === digest([original, stamp]) && live(), "stale");
+        requireEvidence(!saved && authorization === digest([original, stamp]) && active(), "stale");
         const entry = { original, registryDigest, checkpoint, authorization };
         const body = encode(entry);
         requireEvidence(Buffer.byteLength(body) <= limits.bytes, "unavailable");
         await app.writes.run(db => {
-          requireEvidence(db.inTransaction && live() && !removing(db, user) && !unplaced(db, user), "forbidden");
+          requireEvidence(db.inTransaction && active() && !removing(db, user) && !unplaced(db, user), "forbidden");
           const result = db.run(`INSERT INTO talk_authorization(user,run,original,seal,state) VALUES(?,?,?,?,'issued')`,
             [user, run, body, signature(page, run, body, "issued", null)]);
           retain(db, page, run, result.lastInsertRowid);
@@ -240,37 +271,38 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
         const entry = held(db);
         if (entry) return { original, bindings: entry.memo ? [entry.memo] : [] };
       },
-      ready: dispatch => held(app.db)?.row.state === (dispatch ? "bound" : "issued"),
+      ready: dispatch => !app.builds.barred && held(app.db)?.row.state === (dispatch ? "bound" : "issued"),
       async bind(memo, stop, authorized) {
         if (!saved || !approved || memo.template !== approved.id || memo.authorization !== saved.authorization
-          || memo.checkpoint !== saved.checkpoint || stop.aborted || !authorized() || !live()) return false;
+          || memo.checkpoint !== saved.checkpoint || stop.aborted || !authorized() || !active()) return false;
         return app.writes.run(db => {
           const entry = held(db);
-          if (!entry || entry.row.state !== "issued" || entry.memo || !authorized() || stop.aborted) return false;
+          if (!entry || entry.row.state !== "issued" || entry.memo || !authorized() || app.builds.barred || stop.aborted) return false;
           advance(db, page, run, entry.row, "bound", memo);
           requireEvidence(authorized() && same(held(db)?.memo, memo), "stale");
           return true;
         }, undefined, stop);
       },
       async dispatchTalk(call, authorized) {
-        if (!authorized() || !live()) return false;
+        if (!authorized() || !active()) return false;
         const dispatched = await app.writes.run(db => {
           const entry = held(db);
-          if (!entry?.memo || entry.row.state !== "bound" || !authorized()
+          if (!entry?.memo || entry.row.state !== "bound" || !authorized() || app.builds.barred
             || entry.memo.op !== call.op || entry.memo.invocation !== call.invocation) return false;
           advance(db, page, run, entry.row, "dispatched", entry.memo);
           requireEvidence(authorized() && held(db)?.row.state === "dispatched", "stale");
           return true;
         }, undefined, signal);
-        return dispatched && await registered() && authorized() && held(app.db)?.row.state === "dispatched";
+        return dispatched && !app.builds.barred && await registered() && !app.builds.barred && authorized() && held(app.db)?.row.state === "dispatched";
       },
       async finishTalk(authorized) {
         requireEvidence(authorized() && await registered(), "stale");
         await app.writes.run(db => {
           const entry = held(db);
-          requireEvidence(entry && authorized() && (entry.row.state === "issued" || entry.row.state === "dispatched"), "forbidden");
+          requireEvidence(entry && (entry.row.state === "issued" && !entry.memo
+            || entry.row.state === "dispatched" && entry.memo) && authorized(entry.memo?.op), "forbidden");
           advance(db, page, run, entry.row, "closed", entry.memo);
-          requireEvidence(authorized() && held(db)?.row.state === "closed", "stale");
+          requireEvidence(authorized(entry.memo?.op) && held(db)?.row.state === "closed", "stale");
         }, undefined, signal);
       },
       visible: (db, who, to, ref) => db === app.db && live() && sameScope(who, scope) && to === request.agent.id
@@ -284,7 +316,8 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
   }
 
   return retentionAuthority(app, {
-    ...input,
+    ...ports, owner, turns,
+    threads: commands.threads, original: commands.original,
     retain: retainTalk,
     submit: (page, request, read, enroll) => sending.run({ page, request, read, claimed: false }, enroll),
     async receipt(page, key, action, signal) {
