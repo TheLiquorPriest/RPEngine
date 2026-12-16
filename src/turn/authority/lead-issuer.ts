@@ -202,12 +202,8 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           && !app.builds.barred && !app.builds.stopping.aborted && lane === owner.turns()
           && encode(now.assignment) === assignment && encode(now.auth) === identity;
       };
-      // Bound the job read even where unrelated chats share this user.
       const empty = (run?: Run) => {
-        const scan = Math.min(authority.limits().scan, app.config.workers.readSources);
-        if (!Number.isSafeInteger(scan) || scan < 1) return false;
-        const jobs = db.query<{ chat: string }, [string, number]>("SELECT chat FROM job INDEXED BY job_by_start WHERE user=? LIMIT ?").all(user, scan + 1);
-        return jobs.length <= scan && !jobs.some(row => row.chat === chat)
+        return !db.query("SELECT 1 FROM job INDEXED BY job_by_chat WHERE user=? AND chat=? LIMIT 1").get(user, chat)
           && lane.runs.ofChat(user, chat).every(other => other === run)
           && !db.query("SELECT 1 FROM turn_run WHERE user=? AND chat=? AND id IS NOT ? LIMIT 1").get(user, chat, run?.id ?? null)
           && !db.query("SELECT 1 FROM turn_ledger WHERE user=? AND chat=? AND turn IS NOT ? LIMIT 1").get(user, chat, run?.turn ?? null)

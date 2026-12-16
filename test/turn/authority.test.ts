@@ -4486,7 +4486,7 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
   }
 });
 
-for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
+for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
   const b = await bed();
   using cleanup = new DisposableStack();
   const source = new StandInDb();
@@ -4508,8 +4508,20 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
   await seed.harness.sessions.opensWith({ user: OWNER, chat, session: "thread" }, "thread");
   const path = await seed.env.durable!.file({ user: OWNER, chat });
   await seed.app.secrets.write("lumiverse", { user: OWNER, username: "bay", token: crypto.randomUUID(), savedAt: b.clock.now });
+  if (mode === "stream" || mode === "prior") {
+    await seed.app.writes.run(db => {
+      // An older matching job would be outside the former account page.
+      db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
+        INSERT INTO job(user,id,started,chat,state) SELECT ?,i,i,'elsewhere','done' FROM n`,
+        [facts().limits.scan + 2, OWNER]);
+      db.run("INSERT INTO job(user,id,started,chat,state) VALUES('other','one',0,?,'done')", [chat]);
+      if (mode === "prior") db.run("INSERT INTO job(user,id,started,chat,state) VALUES(?,'old',0,?,'done')", [OWNER, chat]);
+    });
+  }
   await seed.app.close();
-  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\nturn: { lead: co-gm }\n");
+  const form = mode === "message" ? "message" : "tags";
+  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\nturn: { lead: co-gm }\n" +
+    (form === "message" ? "reply: { form: two-step }\n" : ""));
   const { dev, ino } = await lstat(path, { bigint: true });
   const session = scene.id;
   const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
@@ -4529,7 +4541,7 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
     lead: "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
     store: "dock", generation: account.generation, attempt: "one", workflow: "request", rights: ["read", "create", "release"],
     policy: { rev: "approved", registry: digest(registry), registration: digest(registration) },
-    output: { form: "tags", approval: "release" } };
+    output: { form, approval: "release" } };
   let assignment: LeadApproval | undefined;
   let credential: Mounted["auth"];
   let decision: string | undefined;
@@ -4574,7 +4586,7 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
         },
         approve(db, proposal) {
           approvals++;
-          if (db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
+          if (proposal.candidate.form !== form || db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
             || proposal.writer !== request.writer || proposal.command.run !== request.run
             || proposal.candidate.sha256 !== new Bun.CryptoHasher("sha256").update(output).digest("hex")) return;
           decision = digest(mode === "changed" ? { ...proposal, writer: "other" } : proposal);
@@ -4592,7 +4604,7 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
     }, { retained, database: source.path }, false, undefined, { answers: [() => {
       if (!assignment || !request) throw Error("missing");
       output = crypto.randomUUID() + "Ω";
-      const reply = replying(output, "A");
+      const reply = form === "message" ? { pieces: [{ text: output }] } : replying(output, "A");
       if (typeof reply === "function" || !("pieces" in reply)) throw Error("missing");
       producing.open();
       return { pieces: [{ hold: waiting }, ...reply.pieces] };
@@ -4601,7 +4613,15 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
   const first = await start();
   credential = first.auth;
   const meta = { id: generation, model: "A", created: 1 };
+  const blocked = mode === "prior" || mode === "parked" || mode === "ledger";
+  if (mode === "ledger" || mode === "parked") await first.app.writes.run(db => {
+    if (mode === "ledger") db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,?,?,?)",
+      [OWNER, scene.openedBy, chat, session, "previous", 1]);
+    else db.run("INSERT INTO turn_halted(user,turn,chat,run,session,cause,at) VALUES(?,?,?,?,?,?,?)",
+      [OWNER, scene.openedBy, chat, "old", session, "stopped", 1]);
+  });
   const done = Promise.withResolvers<void>();
+  let refused: unknown;
   const play: ReplyRun = async (out, abort) => {
     try {
       if (mode === "closed") out.finish();
@@ -4612,12 +4632,22 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
         if (mode === "lost") throw Error("interrupted");
         return state;
       } }, abort);
-    } finally { done.resolve(); }
+    } catch (error) { refused = error; throw error; } finally { done.resolve(); }
   };
   const response = mode === "whole" ? wholeReply(play, meta, signal) :
     Promise.resolve(streamedReply(play, meta, signal, { clock: MACHINE_CLOCK, turn: true }));
   const bytes = response.then(r => r.text());
   try {
+    if (blocked) {
+      await Promise.race([done.promise, producing.opened]);
+      expect(refused).toMatchObject({ code: "forbidden" });
+      expect(await bytes).toContain('"error"');
+      expect(first.model.requests).toHaveLength(0);
+      expect(assignment).toBeUndefined();
+      expect(approvals).toBe(0);
+      expect(offered).toBe(0);
+      return;
+    }
     await Promise.race([producing.opened, done.promise.then(() => { throw Error("missing"); })]);
     if (!assignment) throw Error("missing");
     const { scope } = assignment;
@@ -4637,7 +4667,7 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
     await run.over;
     expect(first.model.requests).toHaveLength(1);
     expect(approvals).toBe(mode === "stop" ? 0 : 1);
-    const accepted = mode === "stream" || mode === "whole";
+    const accepted = mode === "stream" || mode === "whole" || mode === "message";
     expect(text.split(output)).toHaveLength(accepted || mode === "lost" ? 2 : 1);
     expect(offered).toBe(accepted || mode === "lost" || mode === "closed" || mode === "dropped" ? 1 : 0);
     expect(run.error?.text).toBeUndefined();
@@ -4653,7 +4683,7 @@ for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "c
     const reopened = await start();
     try {
       credential = reopened.auth;
-      const state = mode === "stream" ? "enqueued" : mode === "whole" ? "buffered" :
+      const state = mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
         mode === "lost" || mode === "closed" || mode === "dropped" ? "uncertain" : "unresolved";
       expect(installed.status(scope)).toBe(mode === "withdraw" ? undefined : state);
       if (mode === "stream" || mode === "lost") {
