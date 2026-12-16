@@ -1,7 +1,7 @@
 // §5.revisions. Only an authenticated submission can hold read templates.
 // Harness authenticates the task ids. They do not decide what the task may do.
 import type { Database } from "bun:sqlite";
-import type { AuthorityLimits, Ref, RunAs, TrustedRunScope } from "rp-harness/contract";
+import type { AuthorityLimits, ListedDefinition, Ref, RunAs, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import { isTalk } from "../../assistant/kit";
 import { nonblank } from "../evidence/journal";
@@ -35,6 +35,7 @@ export interface RetainedTalk extends Pick<RunnerHold, "liveActor" | "provenance
   current(db: Database): { original: OriginalTalk; bindings: readonly ReadBinding[] } | undefined;
   // The signed issuer can check this read's policy and bindings together.
   currentCorrection?(db: Database, scope: TrustedRunScope, recipient: string, policy: Ref): ReturnType<RetainedTalk["current"]>;
+  currentTask?(db: Database, scope: TrustedRunScope, recipient: string, policy: Ref): ReturnType<RetainedTalk["current"]>;
   ready?(dispatch: boolean): boolean;
   bind(binding: ReadBinding, signal: AbortSignal, live: () => boolean): Promise<boolean>;
 }
@@ -55,14 +56,28 @@ function approvedRead(template: ReadTemplate, scope: TrustedRunScope, invocation
     return preview(call, scope, { ...correction, firstInvocation: correction.firstInvocation ?? invocation }, invocation);
   }
   return !correction && call.from === "rph" && call.tier === "read"
-    && !["correction_preview", "say", "delegate", "work_wait"].includes(call.name)
+    && !["correction_preview", "say", "delegate", "work_wait", "task", "sub"].includes(call.name)
     && (call.requiredRight === undefined ? call.right === undefined : nonblank(call.requiredRight) && nonblank(call.right))
     && ![call.args, call.gateArgs].some(v => v && typeof v === "object" && Object.hasOwn(v, "into"));
 }
 
+// Only a self helper with an unambiguous effective start right. Never
+// resolve another definition, standing session, alias or pattern here.
+function selfStart(definition: ListedDefinition) {
+  if (definition.standing) return false;
+  if (!definition.sources) return !definition.starts || definition.starts.includes(definition.name);
+  const name = /^[A-Za-z0-9_-]+$/.test(definition.name) ? definition.name : JSON.stringify(definition.name);
+  const rules = definition.sources.filter(s => !s.heldBy && s.path.endsWith("/permissions.yml"))
+    .map(s => ({ key: s.key.replace(/^as\.talk\./, ""), value: s.value }))
+    .filter(s => s.key === "start." + name || s.key.startsWith("start.") && s.key.includes("*"));
+  return rules.every(s => s.value === "yes") &&
+    rules.some(s => s.key === 'start."*"' || s.key === "start." + name);
+}
+
 // Use the live public registry and the effective Talk declaration. A host
 // preview can be found by name, but must also be the exact read-only kit tool.
-export async function registration(turns: Turns, original: Pick<OriginalTalk, "request" | "reads">, limits: AuthorityLimits) {
+export async function registration(turns: Turns, original: Pick<OriginalTalk, "request" | "reads">, limits: AuthorityLimits,
+  task?: (stamp: string) => void) {
   const { request: { scope, agent }, reads } = original;
   const { user, chat, session } = scope;
   if (await turns.talks.agent({ user, chat, session }) !== agent.definition) return;
@@ -79,6 +94,25 @@ export async function registration(turns: Turns, original: Pick<OriginalTalk, "r
   const hosts = reads.some(r => r.correction) ? await turns.env.tools?.all(at) : [];
   if (tools.length > limits.nodes || declared.length > limits.nodes || (hosts?.length ?? 0) > limits.nodes
     || list[0].tools.length > limits.nodes || list[0].outOfReach.length > limits.nodes) return;
+  if (task && !reads.length) {
+    // A declaration can disappear independently of a page grant. Pin the
+    // effective sources without interpreting them as permission for a child.
+    const found = tools.filter(t => t.name === "task");
+    const offered = declared.filter(t => t.name === "task");
+    const { starts, sources } = list[0];
+    if (found.length === 1 && found[0].from === "rph" && found[0].family === "agents" && offered.length === 1
+      && (starts?.length ?? 0) <= limits.nodes && (sources?.length ?? 0) <= limits.nodes) {
+      const helpers = selfStart(list[0]) && await definitions.list(at, { ways: ["helper"] });
+      if (helpers && helpers.length <= limits.nodes) {
+        const match = helpers.filter(d => d.name === agent.definition);
+        if (match.length === 1 && !match[0].off && !match[0].standing && !match[0].given.length
+          && (match[0].sources?.length ?? 0) <= limits.nodes) {
+          const inputs = { tool: found[0], offered: offered[0], starts, sources, helper: match[0] };
+          if (Buffer.byteLength(encode(inputs)) <= limits.documentBytes) task(digest(inputs));
+        }
+      }
+    }
+  }
   const pins = [];
   for (const { call, family, correction } of reads) {
     const found = tools.filter(t => t.name === call.name);
@@ -174,11 +208,12 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
         const ids = new Set(reads.map(r => r.id));
         const current = (db: Database) => {
           if (released || stale || db !== app.db || !retained()) return;
-          const correction = reads.length === 1 && reads[0].correction && held.currentCorrection;
-          const now = correction ? correction.call(held, db, scope, agent.id, policy) : held.current(db);
+          const checked = reads.length === 1 && reads[0].correction ? held.currentCorrection :
+            !reads.length && input.installTasks && held.currentTask;
+          const now = checked ? checked.call(held, db, scope, agent.id, policy) : held.current(db);
           if (!now || !sameScope(now.original.request.scope, scope) || !same(original, now.original)
             || now.bindings.length > reads.length || !retained()) return;
-          if (!correction && (!held.visible(db, scope, agent.id, policy) || held.external(db, policy) !== "current")) return;
+          if (!checked && (!held.visible(db, scope, agent.id, policy) || held.external(db, policy) !== "current")) return;
           const keys = new Set<string>(), tasks = new Set<string>(), operations = new Set<string>();
           for (const memo of now.bindings) {
             if (!nonblank(memo.op) || !nonblank(memo.invocation) || !nonblank(memo.checkpoint)

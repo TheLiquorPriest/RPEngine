@@ -5,9 +5,13 @@ import type { Database } from "bun:sqlite";
 import type { PieceState, Sequence, WorkEvent, WorkRef } from "rp-harness/contract";
 import { current, digest, fits, requireWork, workKey, type WorkBinding, type WorkEvidence, type WorkHost } from "./authority";
 
-function source(binding: WorkBinding) {
+export function source(binding: WorkBinding) {
   const { scope: { user, host, chat, path }, store } = binding;
-  return [user, digest([host, chat, path.space]), store];
+  // A request and an assignment can use the same physical writer and
+  // position. Only the authenticated delivery projection marks this clock.
+  const seat = [host, chat, path.space];
+  if (binding.requestClock) seat.push("evidence");
+  return [user, digest(seat), store];
 }
 
 function transition(kind: WorkEvent["kind"]): kind is PieceState | "stale" {
@@ -92,6 +96,7 @@ export function workEvidence(host: WorkHost, binding: WorkBinding) {
         evidence.delivery(db, delivery);
       }
       requireWork(host.changed(db, event, watermark(db, binding).through) === undefined);
+      if (binding.requestClock) verify(db, event);
     },
   });
   return evidence;

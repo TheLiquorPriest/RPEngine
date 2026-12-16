@@ -202,6 +202,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
   const told = new Map<string, Promise<void>>();
   const talks = new Set<Promise<void>>();
   let finishing: Promise<void> | undefined;
+  let history: Promise<void> | undefined;
   const changed = (change: ChatChange): void => {
     // Settlement and edits remain ordered during a provisional hold. Either
     // invalidates the sample, even when its write settles before the count.
@@ -557,6 +558,9 @@ export function turnArea(takes: TurnTakes): TurnArea {
     // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
     started: () => {
       preparer?.start();
+      history = turns?.authority?.prepareHistory?.().catch(() => {
+        // A withdrawn installation leaves the original history untouched.
+      }).finally(() => { history = undefined; });
       finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
@@ -565,7 +569,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         await closeLane();
       } finally {
         if (turns?.authority) app?.builds.withdraw();
-        await Promise.allSettled([finishing, ...told.values(), ...talks]);
+        await Promise.allSettled([finishing, history, ...told.values(), ...talks]);
         await turns?.lane.wound();
       }
     },

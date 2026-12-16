@@ -112,7 +112,7 @@ export async function installRetention(app: App, connect: RetentionConnect) {
       }
       const enroll = authority.enroll;
       const binding: AuthorityMount = {
-        ...authority, ...inventory,
+        ...authority, ...inventory, taskProvenance: provenance,
         async hold(locator, stop) {
           const held = await authority.hold(locator, stop);
           if (held) return { ...held, ...guard(held, stop) };

@@ -13,15 +13,33 @@ import { requireEvidence, same, type EvidenceHost } from "./evidence/scope";
 type Installation = Pick<App, "db" | "writes" | "config" | "paths" | "auth" | "builds" | "now">;
 type Owner = { user: string; chat: string | undefined; session: string };
 export type RetentionWriter = Omit<NonNullable<ReturnType<NonNullable<AuthorityPort["seat"]>>>, "current"> & {
+  reporter?: import("./authority/types").Writer["reporter"];
   current(): (Owner & { store: string; generation: string; writer: string; attempt?: string }) | undefined;
 };
 type Recovery = { store: string; op: string; index: number };
 type Provenance = EvidenceHost["provenance"];
 type CopyOwner = ReturnType<typeof storeOwner>;
 
+export function workObserver(writer: RetentionWriter, current: () => boolean) {
+  const { work, reporter } = writer;
+  const result: Pick<RetentionWriter, "work" | "reporter"> = {};
+  if (work) result.work = query => {
+    if (!current() || work !== writer.work) return "unknown";
+    const state = work.call(writer, query);
+    return current() && work === writer.work ? state : "unknown";
+  };
+  if (reporter) result.reporter = locator => {
+    if (!current() || reporter !== writer.reporter) return;
+    const key = reporter.call(writer, locator);
+    if (current() && reporter === writer.reporter) return key;
+  };
+  return result;
+}
+
 export type RetentionRoot = Omit<BackupPeer, "path"> & {
   owner: Owner;
   writer: RetentionWriter;
+  comparison?(session: string): RetentionWriter | undefined;
   member?(session: string): boolean;
   aliases: readonly string[];
   earlier?: boolean;
@@ -157,9 +175,9 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       const generations = new Map<string, Set<string>>();
       let remaining = bytes, count = 0, visited = 0;
       for await (const record of issuer.roots(structuredClone(scope), rows, bytes, stopped)) {
-        const { writer, member, ...metadata } = record;
+        const { writer, member, comparison, ...metadata } = record;
         complete(Array.isArray(record.aliases) && record.aliases.length + (record.history?.length ?? 0) < remaining);
-        const root = { ...structuredClone(metadata), writer, member };
+        const root = { ...structuredClone(metadata), writer, member, comparison };
         const { owner, store, aliases, file, history } = root;
         const { chat, session } = owner;
         complete(live() && Object.hasOwn(owner, "chat") && owner.user === user && root.generation === generation);
@@ -202,28 +220,35 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           complete(!catalogs.has(chat));
           catalogs.set(chat, session);
         }
-        function current(name: string) {
+        function current(name: string, observer: RetentionWriter, expected: typeof pinned) {
           if (!live() || revision !== epoch || (member && !member(name))) return false;
-          const now = writer.current();
+          const now = observer.current();
           if (chat !== undefined && !same(placement.get(user, chat), placed)) failed = true;
-          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, pinned);
+          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, expected);
         }
-        complete(current(session));
+        complete(current(session, writer, pinned));
         if (root.earlier) continue;
         for (const name of [session, ...aliases]) {
           if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
           complete(live() && (remaining -= 32) >= 0);
           const address = key(chat, name);
           complete(!seats.has(address));
+          // The same signed member must witness a history opening and
+          // answer the physical comparison. Never mix observer identities.
+          const observer = name !== session && root.comparison ? root.comparison(name) : writer;
+          requireEvidence(observer, "unavailable");
+          const identity = { ...pinned, session: name };
+          const held = () => current(name, observer, root.comparison ? identity : pinned);
           seats.set(address, { root, writer: {
-            current: () => current(name) ? { ...pinned, session: name } : undefined,
+            current: () => held() ? { ...identity } : undefined,
             check(task) {
-              if (!current(name)) return "unknown";
-              const state = writer.check(task);
-              return current(name) ? state : "unknown";
+              if (!held()) return "unknown";
+              const state = observer.check(task);
+              return held() ? state : "unknown";
             },
-            until: task => current(name) ? writer.until?.(task) : undefined,
-            interrupted: run => current(name) && writer.interrupted(run) === true && current(name),
+            ...workObserver(observer, held),
+            until: task => held() ? observer.until?.(task) : undefined,
+            interrupted: run => held() && observer.interrupted(run) === true && held(),
           } });
         }
       }
@@ -256,6 +281,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         return { identity, writer: next.writer };
       }
       return {
+        ...workObserver(found.writer, () => bound()?.writer === found.writer),
         current: () => bound()?.identity,
         check: task => bound()?.writer.check(task) ?? "unknown",
         until: task => bound()?.writer.until?.(task),

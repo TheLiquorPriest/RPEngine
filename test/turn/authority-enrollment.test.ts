@@ -16,10 +16,12 @@ import { storeStamp } from "../../src/app/retained-backup";
 import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { assistantRetention, createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
+import { assistantWork } from "../../src/turn/work";
+import type { IssuedTask, TaskSelection } from "../../src/turn/work/issuance";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
-import { originalAuthority } from "../../src/turn/authority/original";
+import { originalAuthority, type AssistantParent } from "../../src/turn/authority/original";
 import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { isRecord } from "../../src/shared/json";
 import { createClient, webConnector } from "../../src/ui/client";
@@ -584,6 +586,8 @@ test("missing, moved, withdrawn or ambiguous originals refuse the authenticated 
     o => { o.record.withdrawn = [o.submission]; },
     o => { o.registry = "old"; },
     o => { o.reads = [...o.reads, { ...stock, id: "another" }]; },
+    o => { o.reads[0].call.name = "task"; },
+    o => { o.reads[0].call.name = "sub"; },
     o => { o.reads[1].correction!.source = ref(o.request.scope.path.space, "other"); },
     o => { o.reads[1].call.gateArgs = {}; },
     o => { o.reads[1].call.requiredRight = "other"; },
@@ -1239,7 +1243,7 @@ async function installation(bed: Bed) {
     const body: unknown = await reply.json();
     if (!isRecord(body) || typeof body.session !== "string") throw Error("unavailable");
     const auth = app.auth.answer("page", body.session, "tcp")!;
-    return { call: pageRoutes({ app, auth, http: body.session }), server, headers: bearer(body.session), token: body.session };
+    return { call: pageRoutes({ app, auth, http: body.session }), auth, server, headers: bearer(body.session), token: body.session };
   }
   return { local, config: { lumiverse }, host, page };
 }
@@ -1646,6 +1650,72 @@ for (const fault of faults) test("an interrupted first page cannot sign a root a
   }
 });
 
+for (const root of [chat, null]) test("the installed history pass restores a pre-index " +
+  (root ? "chat" : "chatless") + " thread before paging", async () => {
+  const bed = await makeBed();
+  const { local, config, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    // The creator had already enrolled this exact file and thread before
+    // its first ordinary send. No owner is added to an existing history.
+    const model = scriptedModel([{ pieces: [{ text: "B" }] }, { pieces: [{ text: "C" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const seed = compose({ ...local, resumeOnStart: false,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const first = await bed.open({ areas: seed.areas, config });
+    const initial = seed.turns()!;
+    if (root) {
+      await initial.chats.place(OWNER, root, { character: null, chat: { name: root } });
+      await first.writes.run(() => initial.store.user(OWNER).createChat({ id: root }));
+    }
+    const token = await first.auth.mintSession("web shell");
+    const original = first.auth.answer("page", token.token, "tcp")!;
+    const { session: id } = await createRetainedThread(first, initial, original, root);
+    const sent = spyOn(initial.harness, "talk");
+    for (const message of ["bay", "sea"]) {
+      await initial.talks.send(initial.talks.scopeOf(OWNER, id)!, message);
+      await sent.mock.results.at(-1)?.value;
+    }
+    expect(model.requests).toHaveLength(2);
+    await first.close();
+
+    const live = compose({ ...local, retention: { work } });
+    const app = await bed.open({ areas: live.areas, config, version: "1.0.1" });
+    const turns = live.turns()!;
+    const prepare = spyOn(turns.authority!, "prepareHistory");
+    // Harness caches bound methods behind a proxy. Observe the published
+    // delegate on the lane so both calls and their results are counted.
+    turns.harness.talks = { ...turns.harness.talks! };
+    const batch = spyOn(turns.harness.talks, "backfill");
+    const send = spyOn(turns.harness, "talk");
+    const login = await app.auth.mintSession("web shell");
+    const auth = app.auth.answer("page", login.token, "tcp")!;
+    await expect(pageRoutes({ app, auth })("GET", "/:talk", id)).rejects.toThrow("unknown");
+    expect(batch).not.toHaveBeenCalled();
+    const fresh = await page(app);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await prepare.mock.results[0]!.value;
+    const batches = batch.mock.calls.length;
+    expect(batches).toBeGreaterThan(0);
+    expect(await batch.mock.results.at(-1)!.value).toBe("ready");
+    const latest = await fresh.call("GET", "/:talk", id, { limit: 2 });
+    expect(latest.entries).toMatchObject([{ kind: "user", text: "sea" }, { kind: "agent", text: "C" }]);
+    expect(latest.before).toBeString();
+    const older = await fresh.call("GET", "/:talk", id, { before: latest.before, limit: 2 });
+    expect(older.entries).toMatchObject([{ kind: "user", text: "bay" }, { kind: "agent", text: "B" }]);
+    expect(older.entries[0]!.at).toBeGreaterThan(older.entries[1]!.at);
+    expect(older.asOf).toBe(latest.asOf);
+    expect(older.before).toBeNull();
+    expect((await fresh.call("GET", "/:talk", id)).entries).toEqual([...older.entries, ...latest.entries]);
+    expect(batch).toHaveBeenCalledTimes(batches);
+    expect(send).not.toHaveBeenCalled();
+    expect(app.db.query("SELECT 1 FROM talk_authorization LIMIT 1").get()).toBeNull();
+    await app.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 for (const selected of [chat, null]) test("installed Jobs recovers " +
   (selected ? "a lost helper answer" : "a chatless result") + " after reopening", async () => {
   const bed = await makeBed();
@@ -1911,13 +1981,23 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     const turns = again.turns()!;
     expect(host.checks).toBe(seen);
     expect(next.db.query("SELECT generation,stores FROM retention_owner WHERE user=?").get(OWNER)).toEqual(owner);
+    const prepare = spyOn(turns.authority!, "prepareHistory");
+    // Harness caches bound methods behind a proxy. Observe the published
+    // delegate on the lane so both calls and their results are counted.
+    turns.harness.talks = { ...turns.harness.talks! };
+    const batch = spyOn(turns.harness.talks, "backfill");
     const fresh = await page(next);
+    await prepare.mock.results[0]!.value;
+    const batches = batch.mock.calls.length;
+    expect(batches).toBe(sessions.length);
+    for (const result of batch.mock.results) expect(await result.value).toBe("ready");
     const [id] = sessions;
     const read = await fresh.call("GET", "/:talk", id);
     expect(read.talk.chat).toBe(targets[0]);
     expect(read.entries).toHaveLength(2);
-    expect(read.entries.find(entry => entry.kind === "user")?.text).toBe("bay");
-    expect(read.entries.find(entry => entry.kind === "agent")?.text).toBe("B");
+    expect(read.entries).toMatchObject([{ kind: "user", text: "bay" }, { kind: "agent", text: "B" }]);
+    expect(read.entries[0]!.at).toBeGreaterThan(read.entries[1]!.at);
+    expect(batch).toHaveBeenCalledTimes(batches);
     const { generation, epoch, rev } = read.talk;
     const op = crypto.randomUUID();
     const api = turns.harness.talks!;
@@ -1932,6 +2012,259 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     expect((await fresh.call("GET", "/:talk/close/:op", id, {}, undefined, op)).receipt).toEqual(closed.receipt!);
     expect(closes).toBe(1);
     await next.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test.each(["live", "reopen", "withdrawn", "receipt"])("the signed Assistant delivers its kept Task through the registered writer on %s", async mode => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const model = scriptedModel([{ pieces: [{ call: "task", args: { pieces: [{ brief: "bay", keep: true }] } }] },
+      { pieces: [{ text: "inlet" }] }, { pieces: [{ text: "coast" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+    const open = async () => {
+      const live = compose({ ...local, retention: { work: assistantWork() },
+        harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+      const app = await bed.open({ areas: live.areas, config });
+      return { app, turns: live.turns()! };
+    };
+    const { app, turns } = await open();
+    let session: string;
+    const deliveries = (app: App) => app.db.query<{ recipient: string; request: string; stage: string }, []>(
+      "SELECT recipient,request,json_extract(body,'$.status') AS stage FROM delivery ORDER BY seq").all();
+    const interrupt = new AbortController();
+    const actors = new Set<string>();
+    const received: { status: string; deliveryDigest?: string }[] = [];
+    let rows;
+    let definition: string;
+    try {
+      const { call, auth } = await page(app);
+      const decisions = spyOn(turns.env.authority!.producer!, "authorize");
+      const evidence = turns.env.evidence!;
+      const send = evidence.publish;
+      evidence.publish = async (scope, event) => {
+        const receipt = await send(scope, event);
+        if (receipt.deliveryDigest) {
+          expect(event.audience).toEqual([scope.principal]);
+          actors.add(scope.principal);
+          received.push(receipt);
+          if (received.length === 1) {
+            if (mode !== "live") interrupt.abort();
+            throw Error("lost");
+          }
+        }
+        return receipt;
+      };
+      const post = turns.authority!.post.bind(turns.authority);
+      const queued: Promise<void>[] = [];
+      spyOn(turns.authority!, "post").mockImplementation((...args) => {
+        args[4] = AbortSignal.any([args[4], interrupt.signal]);
+        const result = post(...args);
+        queued.push(result);
+        return result;
+      });
+      session = (await call("POST", "", "", {}, { chat, message: "shore" })).talk.id;
+      expect(queued).toHaveLength(1);
+      if (mode !== "live") await expect(queued[0]).rejects.toThrow();
+      else await queued[0];
+      expect(model.requests).toHaveLength(3);
+      expect(model.requests[2].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: false });
+      expect(JSON.stringify(model.requests[2].messages.at(-1))).toContain("inlet");
+      const calls = decisions.mock.calls.filter(([call]) => call.name === "task");
+      expect(calls[0][1]).toBeUndefined();
+      expect(calls[0][2]?.call).toBeTruthy();
+      expect(calls.some(([, admission]) => !!admission)).toBeTrue();
+      for (const [call, admission, proof] of calls) {
+        expect(call).toEqual(calls[0][0]);
+        expect(proof).toEqual(calls[0][2]);
+        if (admission) expect(admission.invocation).toBe(call.invocation);
+      }
+      const signed = app.db.query<{ original: string }, [string]>(
+        "SELECT original FROM talk_authorization WHERE state=?").get(mode !== "live" ? "issued" : "closed")!;
+      const { original }: { original: OriginalTalk } = JSON.parse(signed.original);
+      definition = original.request.agent.definition;
+      expect(original.request.agent.id).not.toBe(original.account.scope.principal);
+      expect(actors.size).toBe(1);
+      expect(actors.has(original.account.scope.principal)).toBeFalse();
+      expect(actors.has(original.request.agent.id)).toBeFalse();
+      expect(received.map(a => a.status)).toEqual(mode !== "live" ? ["recorded"] : ["recorded", "duplicate", "recorded", "recorded"]);
+      rows = deliveries(app);
+      expect(new Set(rows.map(row => row.recipient))).toEqual(actors);
+      expect(new Set(rows.map(row => row.request)).size).toBe(1);
+      expect(rows).toMatchObject(mode !== "live" ? [{ stage: "offered" }] : [{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: rows.length });
+      expect(app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: rows.length + 2 });
+      expect(app.db.query(`SELECT 1 FROM work_issuance WHERE body LIKE '%"args"%' OR body LIKE '%"grant"%'
+        OR body LIKE '%"bay"%'`).get()).toBeNull();
+      if (mode !== "live") await app.auth.endSession(auth.credential!.hash);
+    } finally { await app.close(); }
+    if (mode === "withdrawn") {
+      const dir = join(bed.paths.files, ".agents", definition);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "permissions.yml"), 'start:\n  "*": "no"\n');
+    }
+    const next = await open();
+    try {
+      const { call } = await page(next.app);
+      if (mode === "receipt") await next.app.writes.run(db => {
+        // Retain the real committed inbox and link but invalidate their
+        // signed packet receipt. The inbox alone cannot justify an ack.
+        expect(db.run("UPDATE work_issuance SET withdrawn='lost' WHERE entry LIKE 'event.%'").changes).toBe(1);
+      });
+      const authorizations = spyOn(next.turns.env.authority!.producer!, "authorize");
+      const starts = spyOn(next.turns.harness, "talk");
+      const evidence = next.turns.env.evidence!;
+      const publish = evidence.publish;
+      evidence.publish = async (scope, event) => {
+        const ack = await publish(scope, event);
+        if (ack.deliveryDigest) received.push(ack);
+        return ack;
+      };
+      const thread = await call("GET", "/:talk", session, { limit: 2 });
+      expect(thread.talk.id).toBe(session);
+      expect(thread.entries.filter(item => item.kind === "agent").map(item => item.text)).toEqual(["coast"]);
+      const again = await call("GET", "/:talk", session, { limit: 2 });
+      expect(again.entries).toEqual(thread.entries);
+      expect(authorizations).not.toHaveBeenCalled();
+      expect(starts).not.toHaveBeenCalled();
+      expect(model.requests).toHaveLength(3);
+      if (mode === "withdrawn" || mode === "receipt") {
+        expect(received.map(a => a.status)).toEqual(["recorded"]);
+        expect(deliveries(next.app)).toEqual(rows);
+        return;
+      }
+      expect(received.map(a => a.status)).toEqual(["recorded", "duplicate", "recorded", "recorded"]);
+      expect(received[1].deliveryDigest).toBe(received[0].deliveryDigest);
+      const after = deliveries(next.app);
+      expect(after.slice(0, rows.length)).toEqual(rows);
+      expect(after).toMatchObject([{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(new Set(after.map(row => row.recipient))).toEqual(actors);
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: 3 });
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: 5 });
+      // Inspect the new holder independently. No caller-supplied slot or
+      // material is provided to the service during settlement.
+      const issued = next.app.db.query<{ body: string }, []>(
+        "SELECT body FROM work_issuance WHERE entry='dispatch'").all();
+      expect(issued).toHaveLength(1);
+      const { dispatch, selection }: { dispatch: IssuedTask; selection: TaskSelection } = JSON.parse(issued[0].body);
+      const row = next.app.db.query<{ original: string }, []>("SELECT original FROM talk_authorization").get()!;
+      const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+      const { run, agent, scope } = original.request;
+      const address = { user: scope.user, chat: scope.chat, session: scope.session };
+      const holder = next.turns.env.authority!.seat!(address)!;
+      const generation = next.app.db.query<{ task: number }, []>(
+        "SELECT json_extract(body,'$.task') AS task FROM work_issuance WHERE entry LIKE 'launch.%'").get()!;
+      const { parent, task, slot, conversation, call: id } = dispatch;
+      const child = { scope: address, run, parent, call: id, task, slot, conversation, session: dispatch.session,
+        agent: { id: selection.agent, definition: agent.definition, parent: agent.id }, kept: true, fork: false, role: "task" as const };
+      expect(holder.work?.({ kind: "launch", child, task: generation.task })).toBe("completed");
+      expect(holder.work?.({ kind: "launch", child: { ...child, slot: slot + 1 }, task: generation.task })).toBe("unknown");
+    } finally { await next.app.close(); }
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test.each(["credential", "start"])("the installed Assistant observes its own Task slots until withdrawal of %s", async loss => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const release = Promise.withResolvers<void>();
+  const queued: Promise<void>[] = [];
+  try {
+    const parents: AssistantParent[] = [];
+    const issuer = Object.assign((...args: Parameters<typeof work>) => work(...args),
+      { observeParent: (parent: AssistantParent) => { parents.push(parent); } });
+    const pieces = [{ brief: "bay", keep: true }, { brief: "sea", keep: true }];
+    const model = scriptedModel([{ pieces: [{ call: "task", args: { pieces } }] }, { pieces: [{ text: "B" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const live = compose({ ...local, retention: { work: issuer },
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: live.areas, config });
+    try {
+      const { call, auth } = await page(app);
+      const turns = live.turns()!;
+      const lane = turns.authority!;
+      const port = turns.env.authority!.producer!;
+      const authorize = port.authorize.bind(port);
+      let admitted = 0;
+      const asked = Promise.withResolvers<ProducerCall>();
+      let observed: ReturnType<AssistantParent["current"]>;
+      spyOn(port, "authorize").mockImplementation(async (...args) => {
+        const actual = structuredClone(args[0]);
+        try {
+          const [parent] = parents;
+          observed = parent.current();
+          const { producer: { checkpoint }, original } = observed!;
+          const choice = await parent.task(actual, checkpoint);
+          expect(choice).toMatchObject({ op: actual.op, invocation: actual.invocation, digest: digest(actual),
+            slots: pieces.map((piece, slot) => ({ slot, definition: original.request.agent.definition,
+              inputDigest: digest(piece), material: { size: 3, mode: "required", unit: "bytes" } })) });
+          expect(await parent.task(actual, checkpoint)).toEqual(choice);
+          expect(await parent.task(actual, "other")).toBeUndefined();
+          const changes: JsonObject[] = [{ agent: "other" }, { keep: false }, { attach: ["other"] }, { fork: true }];
+          for (const change of changes) {
+            expect(await parent.task({ ...actual, args: { pieces: [{ ...pieces[0], ...change }] } }, checkpoint)).toBeUndefined();
+          }
+          if (loss === "start") {
+            const dir = join(bed.paths.files, ".agents", original.request.agent.definition);
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, "permissions.yml"), 'start:\n  "*": "no"\n');
+            expect(await parent.task(actual, checkpoint)).toBeUndefined();
+          }
+          asked.resolve(actual);
+        } catch (error) { asked.reject(error); }
+        await release.promise;
+        const plan = await authorize(...args);
+        if (plan) admitted++;
+        return plan;
+      });
+      const post = lane.post.bind(lane);
+      spyOn(lane, "post").mockImplementation((...args) => {
+        const result = post(...args);
+        queued.push(result);
+        return result;
+      });
+      const id = (await call("POST", "", "", {}, { chat, message: "coast" })).talk.id;
+      expect(queued).toHaveLength(1);
+      const actual = await Promise.race([asked.promise, queued[0].then(() => { throw Error("ended"); })]);
+      expect(actual).toMatchObject({ name: "task", right: "yes", requiredRight: "start", args: { pieces } });
+      expect(parents).toHaveLength(1);
+      const [parent] = parents;
+      const { original, producer, supervisor } = observed!;
+      const { checkpoint } = producer;
+      expect(original.request.scope.session).toBe(id);
+      expect(original.request.scope.principal).toBe(original.account.scope.principal);
+      expect(supervisor.principal).toBe(original.request.agent.id);
+      expect(supervisor.principal).not.toBe(original.request.scope.principal);
+      expect(supervisor.grant).not.toEqual(original.request.scope.grant);
+      // Even the same locator and input outside the active producer must fail.
+      expect(await parent.task(actual, checkpoint)).toBeUndefined();
+      if (loss === "credential") {
+        expect(parent.current()).toEqual(observed);
+        await app.auth.endSession(auth.credential!.hash);
+      }
+      expect(parent.current()).toBeUndefined();
+      expect(parent.lost.aborted).toBeTrue();
+      expect(await parent.task(actual, checkpoint)).toBeUndefined();
+      release.resolve();
+      if (loss === "credential") {
+        await expect(queued[0]).rejects.toThrow();
+        expect(model.requests).toHaveLength(1);
+      } else {
+        // Withdrawing start leaves the original page free to get a reply.
+        await queued[0];
+        expect(model.requests).toHaveLength(2);
+        expect(model.requests[1].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: true });
+      }
+      expect(admitted).toBe(0);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(queued);
+      await app.close();
+    }
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
@@ -2749,6 +3082,7 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     const prior = active ? undefined : await createRetainedThread(setup, first, auth, selected);
     if (active) await prepareRetainedOwner(setup, first, auth);
     await setup.close();
+    const parents: AssistantParent[] = [];
     const entered = Promise.withResolvers<void>();
     const model = scriptedModel([() => {
       entered.resolve();
@@ -2756,7 +3090,9 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     }], { contextWindow: 128_000, maxTokens: 4000 });
     const open = async () => {
       let turns: Turns | undefined;
-      const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
+      const retention = active ? { work: Object.assign((...args: Parameters<typeof work>) => work(...args),
+        { observeParent: (parent: AssistantParent) => { parents.push(parent); } }) }
+        : assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
       const composition = compose({ ...local, retention,
         harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
       const app = await bed.open({ areas: composition.areas, config });
@@ -2794,6 +3130,12 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     expect(original.request.run).toBe(run);
     expect(shelf).not.toBeNull();
     expect(shelf!.store === original.request.store).toBe(selected !== null);
+    if (active && selected === null) expect(parents).toHaveLength(0);
+    if (active && selected !== null) {
+      expect(parents).toHaveLength(1);
+      expect(parents[0].current()?.producer.run).toBe(run);
+      expect(parents[0].lost.aborted).toBeFalse();
+    }
     if (mode === "forced") app.builds.stopping.addEventListener("abort", () => app.builds.close(), { once: true });
     else if (!active) {
       // Finish the actual reply, then start shutdown while the writer
@@ -2813,6 +3155,10 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     const closing = app.close();
     release.resolve();
     expect(app.builds.barred).toBeTrue();
+    if (active && selected !== null) {
+      expect(parents[0].lost.aborted).toBeTrue();
+      expect(parents[0].current()).toBeUndefined();
+    }
     const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
     const [result, end, refused] = await Promise.allSettled([queued[0], closing, late]);
     expect(end.status).toBe("fulfilled");

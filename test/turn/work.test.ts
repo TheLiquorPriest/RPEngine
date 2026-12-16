@@ -51,20 +51,22 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
     if (chat && !s.chat(chat)) s.createChat({ id: chat, revision });
     let session = "thread";
     const scope: TrustedScope = { user: USER, chat, principal: "child", grant: ref("grant"),
-      host: "fixture", generation: "child-1", path: { space: "bay", branch: "west", epoch: "day", reality: "here" } };
+      host: "fixture", generation: "child-1", path: { space: "bay", branch: "west", epoch: "day", reality: "here",
+        attempt: "parent-first" } };
     if (kind === "turn") {
       const turn = s.beginTurn({ chat: "shore", kind: "new" });
       scope.path.turn = turn.id;
       session = s.openSession({ chat: "shore", turn: turn.id, scene: "scene" }).id;
       db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,'shore',?,'{}',1)", [USER, turn.id, session]);
-      db.run("INSERT INTO turn_run(user,id,turn,chat,session,kind,status,received) VALUES(?,'run',?,'shore',?,'new','running',1)",
+      db.run("INSERT INTO turn_run(user,id,trace_run,turn,chat,session,kind,status,received) VALUES(?,'run','trace',?,'shore',?,'new','running',1)",
         [USER, turn.id, session]);
       s.tieTurn(turn.id, { message: "sent", hash: "saved" });
     } else db.run("INSERT OR IGNORE INTO talk VALUES(?,?,?,1)", [USER, session, chat ?? null]);
     const writes = new WriteQueue(db, 20);
     const binding: WorkBinding = { scope, session, incarnation: "original", reader: "child", store: "seat",
       seat: kind === "turn" ? { kind: "turn", run: "run" } : { kind: "talk" },
-      origin: { assignment: "parent", piece: "route", attempt: "parent-first", session } };
+      origin: { assignment: "parent", piece: "route", attempt: "parent-first", session,
+        run: "trace", talk: kind === "turn" ? undefined : session } };
     const basis: Basis = { scope: scope.path, reads: [], sources: [], contracts: [] };
     const address = { space: "bay", owner: scope.principal, session, chat };
     const press = { op: "send", action: "steer" as const, revision: "p1", ...submission,
@@ -162,7 +164,7 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
       join: refused, detach: refused, unsubscribe: refused, resume: refused, transfer: refused, retry: refused, answer: refused,
     };
     const host: WorkHost = {
-      db, writes, harness: { work: api }, current: () => state.binding, cursorKey: new Uint8Array(32),
+      db, writes, lost: call.signal, harness: { work: api }, current: () => state.binding, cursorKey: new Uint8Array(32),
       settings: () => ({ rows: state.rows, scan: state.scan, bytes: state.bytes, inputBytes: 8192, minCheckMs: 10, maxCheckMs: 200 }),
       permit: (_, op) => op === permit.op ? permit : null,
       approved: () => state.allow, target: () => state.target,
@@ -196,7 +198,10 @@ function fixture(file = ":memory:", kind: "talk" | "turn" | "chatless" = "talk",
       },
     };
     bridge = new WorkBridge(host, binding);
-    const routes = workRoutes({ inputBytes: () => 8192, resolve: a => a === auth ? bridge : null });
+    const routes = workRoutes({ inputBytes: () => 8192, run(a, _, __, signal, call) {
+      if (a !== auth) throw Error("unexpected");
+      return call(bridge, signal);
+    } });
     new RouteTable().add("turn", routes);
     const send = () => routes[5].handle({ ...call, body: press });
     const append = (item: Delivery) => writes.run(db => evidence.append(db, {
@@ -218,7 +223,7 @@ test("backup, reordered verified events, gap repair across reopen and actual del
     const a = fixture(file, "talk", dir);
     try {
       expect(a.migrated.backup).toBeTruthy();
-      expect(a.migrated.applied.map(m => m.version)).toEqual([36, 37, 38, 39]);
+      expect(a.migrated.applied.map(m => m.version)).toEqual([36, 37, 38, 39, 40, 41, 42, 43]);
       const third = a.event("3");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("recorded");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("duplicate");

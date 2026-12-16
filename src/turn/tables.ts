@@ -18,7 +18,7 @@
 // turns he asked for (`turn_revision`). A job's whole record is one row of the store area's `job`.
 
 import { EVIDENCE_STEP } from "./evidence-tables";
-import { WORK_STEP } from "./work-tables";
+import { WORK_ISSUANCE_STEP, WORK_STEP } from "./work-tables";
 import { DEPENDENCY_STEP } from "./dependency-tables";
 import { ORIGINAL_STEP } from "./authority/original-tables";
 import { TRACE_STEP } from "./trace-tables";
@@ -981,4 +981,5 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
     name: "approval_by_job",
     sql: "CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state);",
   },
+  WORK_ISSUANCE_STEP,
 ];

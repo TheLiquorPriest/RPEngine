@@ -9,7 +9,7 @@ import { SceneDependencies } from "../dependencies";
 import { dependencyRoutes, dependencyToolCall, type DependencyBindings } from "../dependency-routes";
 import type { EvidenceService, RevisionRecord } from "../evidence";
 import { slot } from "../evidence/scope";
-import type { WorkBridge, WorkHost } from "../work";
+import type { DependencyWork, WorkBridge } from "../work";
 import {
   dependencyDigest, requireChoice, same, selected, validRef,
   type DependencyAction, type DependencyBudget, type DependencyCut, type DependencyHost, type DependencyProof, type ReceivingRequest, type ReceivingStage,
@@ -47,7 +47,7 @@ export interface DependencyLease extends Pick<DependencyHost, "evidence" | "limi
   // and approved mandate, including the consuming beat and full checkpoint.
   current(db: Database): DependencyAuthority | undefined;
   bridge: WorkBridge;
-  work: Pick<WorkHost, "current" | "producer" | "target" | "result" | "visible">;
+  work: DependencyWork;
   piece(db: Database, assignment: string, piece: string, version: string): ProducerPiece | undefined;
   // The exact event for this minimum, even after a later wire observation.
   request(db: Database, proof: DependencyProof, stage: ReceivingStage): ReceivingRequest | undefined;
@@ -63,15 +63,16 @@ function take(b: DependencyBudget, body: string | null) {
   return body;
 }
 
-function inbox(e: EvidenceService, store: string, b: DependencyBudget, position: string, byId: boolean): WorkEvent | undefined {
-  const row = e.db.query<{ body: string | null }, (number | string)[]>(`
-    SELECT CASE WHEN octet_length(body)<=? THEN body END body FROM event_inbox
+function inbox(e: EvidenceService, store: string, b: DependencyBudget, position: string, byId: boolean,
+  path = e.scope.path): WorkEvent | undefined {
+  const row = e.db.query<{ body: string | null; position: string }, (number | string)[]>(`
+    SELECT CASE WHEN octet_length(body)<=? THEN body END body,position FROM event_inbox
     WHERE user=? AND owner=? AND store=? AND generation=? AND ${byId ? "id" : "position"}=?`)
     .get(b.bytes, e.user, e.owner, store, e.scope.generation, position);
   if (!row) return;
   const event: WorkEvent = JSON.parse(take(b, row.body));
-  if ((byId ? event.id : event.seq) !== position || event.sourceStore !== store || event.generation !== e.scope.generation ||
-    !same(event.scope, e.scope.path) || !event.audience.includes(e.host.recipient)) return;
+  if (event.seq !== row.position || (byId ? event.id : event.seq) !== position || event.sourceStore !== store || event.generation !== e.scope.generation ||
+    !same(event.scope, path) || !event.audience.includes(e.host.recipient)) return;
   return event;
 }
 
@@ -90,7 +91,7 @@ function producer(lease: DependencyLease, store: string, cut: DependencyCut, cho
   const origin = inbox(e, store, b, chosen.lastSeq, false);
   if (!origin || origin.at !== chosen.changed || !same(origin.work, attempt) ||
       (origin.kind === "completed" && (!chosen.result || !origin.payloadRef || !same(chosen.result.result, origin.payloadRef))) ||
-      !same(work.producer(db, origin.id)?.event ?? null, origin) || !work.visible(db, "read", origin)) return;
+      !same(work.producer(db, store, origin.seq, origin)?.event ?? null, origin) || !work.visible(db, "read", origin)) return;
   const anchor = dependencyDigest([store, e.scope, chosen, attempt, origin.id]);
   const proof = { store, versionEvent: origin.id, anchor, submission, versionRef: chosen.detail, head, attempt, basis, started, resultHandle, minimum };
   if (!selected(proof, choice) || (chosen.rev === head.rev && !same(chosen, head))) return;
@@ -103,10 +104,10 @@ function producer(lease: DependencyLease, store: string, cut: DependencyCut, cho
   // generation have separate owners. Verify each against its own observation.
   const transition = inbox(e, store, b, status.event, true);
   if (!transition || transition.kind !== head.state || transition.rev !== status.revision ||
-      !same(transition.work, attempt) || !same(work.producer(db, transition.id)?.event ?? null, transition)) return;
+      !same(transition.work, attempt) || !same(work.producer(db, store, transition.seq, transition)?.event ?? null, transition)) return;
   const latest = inbox(e, store, b, head.lastSeq, false);
   if (!latest || latest.at !== head.changed || !same(latest.work, attempt) ||
-      !same(work.producer(db, latest.id)?.event ?? null, latest) || !work.visible(db, "read", latest)) return;
+      !same(work.producer(db, store, latest.seq, latest)?.event ?? null, latest) || !work.visible(db, "read", latest)) return;
   if (BigInt(chosen.lastSeq) > BigInt(head.lastSeq) || BigInt(transition.seq) > BigInt(head.lastSeq)) return;
   if (head.state === "completed") {
     if (!head.result || !resultHandle || !same(lease.resolve(db, cut, resultHandle) ?? null, head.result.result)
@@ -124,7 +125,7 @@ function receiving(lease: DependencyLease, store: string, cut: DependencyCut, pr
     || !same(read.work, proof.attempt) || read.reader !== cut.reader || read.incarnation !== cut.incarnation || !same(read.input, cut.input)) return;
   const d = read.delivery;
   const event = inbox(e, store, b, read.event, true);
-  const source = lease.work.producer(e.db, read.event);
+  const source = event && lease.work.producer(e.db, store, event.seq, event);
   if (!event || !lease.work.visible(e.db, "read", event) || event.at !== read.at || event.kind !== "delivery"
     || !source || !same(event, source.event) || !same(source.delivery, d)
     || !same(event.work, cut.work) || event.causeId !== d.id || event.rev !== d.source.rev || !event.payloadRef
@@ -209,9 +210,11 @@ function bind(lease: DependencyLease, locator: DependencyLocator) {
     },
     resolve: (db, cut, handle) => lease.resolve(db, cut, handle),
     disclose(db, cut, decision) {
-      if (!lease.disclose(db, cut, decision)) return false;
-      const version = lease.work.producer(db, decision.versionEvent)?.event;
-      if (!version || version.sourceStore !== decision.store || version.id !== decision.versionEvent
+      if (decision.store !== admitted.workStore || !lease.disclose(db, cut, decision)) return false;
+      const { readSources: rows, readBytes: bytes } = lease.limits();
+      const event = inbox(e, decision.store, { rows, bytes }, decision.versionEvent, true, decision.cut.scope.path);
+      const version = event && lease.work.producer(db, decision.store, event.seq, event)?.event;
+      if (!version || !same(version, event) || version.sourceStore !== decision.store || version.id !== decision.versionEvent
         || version.generation !== decision.cut.scope.generation || !same(version.scope, decision.cut.scope.path)
         || !version.audience.includes(cut.reader) || !same(version.work, decision.producer)
         || !lease.work.visible(db, "read", version)) return false;

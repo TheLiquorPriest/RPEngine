@@ -2,9 +2,10 @@
 // authenticated call chooses a bridge. Commands redeem an exact observed press.
 import type { WorkSection } from "rp-harness/contract";
 import { route, RouteError, shape, type CallAuth, type Infer } from "../app";
-import type { WorkAddress, WorkDecision } from "../shared/api/work";
-import { WorkError, type WorkBridge } from "./work";
-import { fits, requireWork } from "./work/authority";
+import type { WorkAddress, WorkDecision, WorkPress } from "../shared/api/work";
+import type { WorkBridge, WorkQuery, WorkRange } from "./work";
+import { fits, requireWork, WorkError } from "./work/authority";
+import { EvidenceError } from "./evidence/scope";
 
 const t = shape.text({ blank: false });
 const opt = shape.optional;
@@ -51,81 +52,89 @@ const decision = shape.named("WorkCommandDecision", "The disposition of a work o
   survivors: opt(shape.list(shape.object({ assignment: t, piece: opt(t), attempt: t }))),
 }));
 
+export type WorkPageRequest = WorkQuery | ({ action: "result" } & WorkRange)
+  | { action: "command"; assignment: string; press: WorkPress };
+
 export interface WorkAccess {
   inputBytes(): number;
-  resolve(auth: CallAuth, address: WorkAddress): WorkBridge | null;
+  run<T>(auth: CallAuth, address: WorkAddress, request: WorkPageRequest, signal: AbortSignal,
+    call: (bridge: WorkBridge, signal: AbortSignal) => Promise<T>): Promise<T>;
 }
 
 type Call = { user: string; auth: CallAuth; signal: AbortSignal; query: WorkAddress; params: object; body?: unknown };
 
 export function workRoutes(access: WorkAccess) {
-  async function use<T>(call: Call, handle: (bridge: WorkBridge) => Promise<T>) {
+  async function use<Q extends WorkPageRequest, T>(call: Call, request: () => Q,
+    handle: (bridge: WorkBridge, signal: AbortSignal, selected: Q) => Promise<T>) {
     const { user, auth, signal, query } = call;
     try {
       requireWork(!signal.aborted, "cancelled");
       requireWork(auth.access === "page" && user === auth.user && (auth.credential?.kind === "page" || auth.credential?.kind === "web"));
       requireWork(fits([query, call.params, call.body], access.inputBytes()), "overloaded");
       const { space, owner, session, chat } = query;
-      const bridge = access.resolve(auth, { space, owner, session, chat });
-      requireWork(bridge && bridge.matches(user, query));
-      return await handle(bridge);
+      const address = { space, owner, session, chat };
+      const selected = structuredClone(request());
+      return await access.run(auth, address, selected, signal, (bridge, live) => {
+        requireWork(bridge.matches(user, address) && !live.aborted);
+        return handle(bridge, live, selected);
+      });
     } catch (error) {
-      const code = signal.aborted ? "cancelled" : error instanceof WorkError ? error.code : "unavailable";
+      const code = signal.aborted ? "cancelled" : error instanceof WorkError || error instanceof EvidenceError ? error.code : "unavailable";
       throw new RouteError(code === "forbidden" ? 404 : code === "invalid" ? 400 :
         code === "overloaded" || code === "unavailable" ? 503 : 409, code, { code });
     }
+  }
+  function read(call: Call & { query: WorkAddress & { cursor?: string; limit?: number } }, query: () => WorkQuery) {
+    const { cursor, limit } = call.query;
+    return use(call, query, (bridge, signal, selected) => bridge.reads.page(selected, signal, cursor, limit));
   }
   const common = { access: "page", group: "live" } as const;
   return [
     route({
       ...common, method: "GET", path: "/api/v1/work", does: "Lists assignments for one session.",
       query: { ...page, revision: opt(t) }, reply: view,
-      handle: call => use(call, b => b.reads.page({ action: "list", revision: call.query.revision },
-        call.signal, call.query.cursor, call.query.limit)),
+      handle: call => read(call, () => ({ action: "list", revision: call.query.revision })),
     }),
     route({
       ...common, method: "GET", path: "/api/v1/work/:assignment", does: "Reads the pieces of an assignment.",
       query: { ...page, revision: opt(t) }, reply: view,
-      handle: call => use(call, b => b.reads.page({ action: "read", assignment: call.params.assignment, revision: call.query.revision },
-        call.signal, call.query.cursor, call.query.limit)),
+      handle: call => read(call, () => ({ action: "read", assignment: call.params.assignment, revision: call.query.revision })),
     }),
     route({
       ...common, method: "GET", path: "/api/v1/work/:assignment/details", does: "Reads a section at its assignment and item revisions.",
       query: details, reply: view,
-      handle: call => use(call, b => b.reads.page({ action: "details", section: sectionOf(call.params.assignment, call.query) },
-        call.signal, call.query.cursor, call.query.limit)),
+      handle: call => read(call, () => ({ action: "details", section: sectionOf(call.params.assignment, call.query) })),
     }),
     route({
       ...common, method: "GET", path: "/api/v1/work/:assignment/events", does: "Reads ordered events for an assignment.",
       query: { ...page, after: opt(t), check: opt(shape.yesNo()) }, reply: view,
-      handle: call => use(call, b => {
-        const { after, check, cursor, limit } = call.query;
-        return b.reads.page({ action: check ? "check" : "events", assignment: call.params.assignment,
-          after }, call.signal, cursor, limit);
-      }),
+      handle: call => read(call, () => ({ action: call.query.check ? "check" : "events",
+        assignment: call.params.assignment, after: call.query.after })),
     }),
     route({
       ...common, method: "GET", path: "/api/v1/work/:assignment/pieces/:piece/result", does: "Reads a range of one immutable result.",
       query: { ...address, revision: t, attempt: t, from: n, to: n, cursor: opt(t) },
       reply: shape.object({ revision: t, from: n, to: n, text: opt(shape.text()), provisional: shape.yesNo(),
         missing: shape.list(shape.object({ from: n, to: n })), next: opt(n), cursor: opt(t) }),
-      handle: call => use(call, b => {
+      handle: call => {
         const { revision, attempt, from, to, cursor } = call.query;
-        return b.reads.result({ ...call.params, revision, attempt, from, to }, call.signal, cursor);
-      }),
+        const range = { ...call.params, revision, attempt, from, to };
+        return use(call, () => ({ action: "result", ...range }), (b, signal) => b.reads.result(range, signal, cursor));
+      },
     }),
     route({
       ...common, method: "POST", path: "/api/v1/work/:assignment/commands", does: "Addresses one work command or rejoins its receipt.",
       query: address, body: press, reply: decision,
-      handle: call => use(call, async (b): Promise<WorkDecision> => {
-        try {
-          return await b.command(call.params.assignment, call.body, call.signal);
-        } catch (e) {
-          if (e instanceof WorkError && (e.code === "conflict" || e.code === "stale" || e.code === "cancelled"))
-            return { op: call.body.op, state: e.code };
-          throw e;
-        }
-      }),
+      handle: call => use(call, () => ({ action: "command", assignment: call.params.assignment, press: call.body }),
+        async (b, signal, selected): Promise<WorkDecision> => {
+          try {
+            return await b.command(selected.assignment, selected.press, signal);
+          } catch (e) {
+            if (e instanceof WorkError && (e.code === "conflict" || e.code === "stale" || e.code === "cancelled"))
+              return { op: selected.press.op, state: e.code };
+            throw e;
+          }
+        }),
     }),
   ] as const;
 }

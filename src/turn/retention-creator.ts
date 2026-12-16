@@ -384,19 +384,23 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
 // Explicit installation for the signed page producer. The host still
 // supplies its own registry, activity, policy and recovery ports.
 type AssistantInputs = Omit<Parameters<typeof originalAuthority>[1], "owner" | "thread">;
-export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup) => AssistantInputs, jobs = false): RetentionConnect {
+export type WorkBirth = {
+  seal(store: string, value: unknown): string | undefined;
+  file(store: string): { dev: bigint; ino: bigint; path: string } | undefined;
+};
+export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup, birth: WorkBirth) => AssistantInputs, jobs = false): RetentionConnect {
   return async (app, stop, installation) => {
     if (!app.db.query("SELECT 1 FROM retention_owner LIMIT 1").get()) {
       requireEvidence(installation, "unavailable");
       await firstOwner(app, stop, installation.check);
     }
-    const connect = createdRetention((at, owner, thread, lookup) =>
-      originalAuthority(at, { ...inputs(at, owner, lookup), owner, thread }), undefined, initializeWriter, installation?.chat, jobs);
+    const connect = createdRetention((at, owner, thread, lookup, birth) =>
+      originalAuthority(at, { ...inputs(at, owner, lookup, birth), owner, thread }), undefined, initializeWriter, installation?.chat, jobs);
     return connect(app, stop);
   };
 }
 
-export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"], lookup: OriginalLookup) => RetentionAuthority,
+export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"], lookup: OriginalLookup, birth: WorkBirth) => RetentionAuthority,
   installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"], jobs = false): RetentionConnect {
   return piRetention(async (app, signal) => {
     const source = await creator(app, signal);
@@ -422,7 +426,16 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         record,
         authority(owner) {
           physical = owner;
-          const inputs = authority(app, owner, thread, lookup);
+          const inputs = authority(app, owner, thread, lookup, {
+            seal(store, value) {
+              const birth = source.current() && source.byStore(store);
+              if (birth) return source.sign(["work", source.scope, birth, value]);
+            },
+            file(store) {
+              const birth = source.current() && source.byStore(store);
+              if (birth) return { path: fileOf(app, birth), dev: BigInt(birth.device), ino: BigInt(birth.inode) };
+            },
+          });
           return {
             ...inputs,
             ...(jobs && retainedJobs(app, source, owner, inputs, select, (...args) => {

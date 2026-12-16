@@ -29,6 +29,8 @@ const steps = [
     indexes: ["talk_authorization_op", "talk_authorization_invocation"] },
   { version: 41, tables: [], triggers: [], indexes: ["job_by_chat"] },
   { version: 42, tables: [], triggers: [], indexes: ["approval_by_job"] },
+  { version: 43, tables: ["work_issuance"], indexes: [], triggers: ["retain_work_issuance",
+    "lost_work_issuance", "immutable_work_issuance", "unique_work_issuance"] },
 ];
 
 type Layout = { version: number; state: "absent" | "partial" | "complete"; tables: string[] };
@@ -61,7 +63,7 @@ function layout(db: Database, inspect = false): Layout {
   if (!inspect && cached?.version === version) return cached;
   const recorded = db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration'").get()
     ? new Set(db.query<{ version: number }, []>(
-      "SELECT version FROM migration WHERE area='harness' AND version BETWEEN 35 AND 42").all().map(r => r.version)) : undefined;
+      "SELECT version FROM migration WHERE area='harness' AND version BETWEEN 35 AND 43").all().map(r => r.version)) : undefined;
   const result: Layout = { version, state: "absent", tables: [] };
   let ended = false;
   for (const step of steps) {
