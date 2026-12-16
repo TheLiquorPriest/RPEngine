@@ -17,6 +17,7 @@ import { recoveryActivity } from "../../src/turn/area";
 import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { gate, rigModels, scriptedModel, type Answer, type Gate } from "rp-harness/testing/rig";
+import type { reviewRoutes } from "../../src/turn/review";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import { LIVE_JOBS, type App, type Area, type LiveBatch, type RouteReply } from "../../src/app";
 import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget, type RunnerHold } from "../../src/turn/authority";
@@ -3102,7 +3103,21 @@ test("mounted Assistant holds the next admission behind its busy owner and share
 type Mounted = Awaited<ReturnType<typeof mounted>>;
 type Decision = Extract<OwnerCommand, { kind: "approval" | "answerJob" | "cancelJob" }>;
 
-async function decide(owner: Mounted, item: Original) {
+async function readQuestions({ app, auth }: Pick<Mounted, "app" | "auth">, job: string) {
+  const path = "/api/v1/jobs/:job/questions";
+  const route = app.routes.fix().get(path)?.get("GET")?.route;
+  if (!route || !("handle" in route)) throw Error("missing");
+  const value = await route.handle({ auth, user: OWNER, signal, params: { job }, query: {}, body: undefined });
+  function valid(reply: unknown): reply is RouteReply<ReturnType<typeof reviewRoutes>[3]> {
+    const problems = replyProblems(app, "GET " + path, reply);
+    expect(problems).toEqual([]);
+    return problems.length === 0;
+  }
+  if (!valid(value)) throw Error("questions");
+  return value;
+}
+
+async function decide(owner: Mounted, item: Original, observed?: ReturnType<typeof pressOf>) {
   const { app, auth } = owner;
   const action = item.live!.action;
   if (!("job" in action)) throw Error("job");
@@ -3113,7 +3128,7 @@ async function decide(owner: Mounted, item: Original) {
   if (!route || !("handle" in route)) throw Error("missing");
   const press = pressOf(item);
   const question: Record<string, string> = approval ? { question: action.id } : {};
-  const body = approval ? { press, ...action.answer } : action.kind === "answerJob"
+  const body = approval ? { press: observed ?? press, ...action.answer } : action.kind === "answerJob"
     ? { press, ...action.answer, question: action.question, questionRev: action.questionRev } : undefined;
   return route.handle({ auth, user: OWNER, signal, params: { job, ...question }, query: body ? {} : press, body });
 }
@@ -3149,7 +3164,10 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "
   const member: LiveSelection = { id: "seat", run: job, kind: "job", job, generation: account.generation,
     scope: { user: OWNER, session, chat }, agent };
   const retained = new Map<string, Original>();
-  const gatekeeper = { member, allowed: () => true };
+  let presented: ApprovalTarget | undefined;
+  let observedJob: JobView | undefined;
+  const gatekeeper = { member, allowed: () => true, current: () => true, missing: false, competing: false,
+    expired: false, changed: false };
   const question = Promise.withResolvers<ApprovalTarget>();
   const waiting = Promise.withResolvers<void>();
   const asking = Promise.withResolvers<void>();
@@ -3160,6 +3178,28 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "
   const first = await mounted(b, input => {
     issuer = liveInputs(input);
     input.catalog = (_, chat) => chat ? session : "catalog";
+    if (kind === "approval") input.live!.board = (catalog, budget) => {
+      if (gatekeeper.missing || catalog.user !== OWNER || catalog.chat !== chat || !budget.access) return;
+      return {
+        rev: "head", waitingRev: "wait", current: () => gatekeeper.current(),
+        async read(selected, run) {
+          const target = presented;
+          if (!target || run !== job || !same(scope, selected)) return;
+          const view = observedJob;
+          const row = first.app.db.query<{ asked: number }, [string, string]>(
+            "SELECT asked FROM approval WHERE user=? AND id=? AND state='waiting'").get(OWNER, target.id);
+          if (!view?.target || !row) return;
+          const at = row.asked;
+          const item = { job, at, summary: "sum", text: "roll", expires: gatekeeper.expired ? 0 : undefined,
+            target: gatekeeper.changed ? { ...target, rev: "changed" } : target };
+          return { scope, run, store, writer: "first", state: "active", members: [member], complete: true,
+            job: { target: view.target, stamp: digest(view) },
+            waiting: { rev: "wait", player: [], approvals: gatekeeper.competing ? [item, item] : [item],
+              records: [{ id: "wait", rev: "one", run, what: "job", scope: member.scope, agent, since: at,
+                reason: { on: "approval", id: target.id, call: target.callId } }] } };
+        },
+      };
+    };
     input.live!.mandate = async (user, mandate, action, press) => {
       const intent = issuer.saved.get("mandated");
       if (user === OWNER && digest(mandate) === digest(ref("allow")) && action.kind === "cancelJob" && action.job === job
@@ -3181,6 +3221,7 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "
         approval(t) {
           if (t.tool !== "roll" || t.argsDigest !== digest(args)) return false;
           first.continuation.add(session);
+          presented = t;
           question.resolve(t);
           return true;
         },
@@ -3270,6 +3311,7 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "
     if (approval) await beforeEnd(waiting.promise);
     const current = await harness.jobs.get(OWNER, job);
     if (!current) throw Error("missing");
+    observedJob = current;
     return { b, first, issue, issuer, current, approval, gatekeeper, calls, events, ended: ended.promise, release: held.open, close };
   } catch (error) {
     await close();
@@ -3292,6 +3334,7 @@ test("unpaired job record keeps each legacy aggregate trace mode separate", asyn
   const records = spyOn(turns.trace, "records");
   try {
     expect(await readJob({ app, auth }, id)).toEqual({ job, observation: null, lastCallError: null });
+    expect(await readQuestions({ app, auth }, id)).toEqual({ questions: [] });
     expect(await readJob({ app, auth }, id, { trace: "none" })).toMatchObject({ job, trace: [] });
     expect(kept).not.toHaveBeenCalled();
     expect(records).not.toHaveBeenCalled();
@@ -3679,13 +3722,21 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   const { first, issue, current, gatekeeper } = x;
   const target = x.approval!;
   const variant: Decision = { kind: "approval", target, answer: { go } };
-  const item = issue("answer", current, variant);
+  let item: Original;
   try {
     const waiting = () => first.turns.approvals.ofJob(OWNER, current.id);
     expect(waiting()).toMatchObject([{ id: target.id, state: "waiting", tool: "roll" }]);
     // A job observation cannot stand in for the independently enrolled
     // approval, even while that exact question is waiting.
     expect(target.rev).not.toBe(current.target!.rev);
+    const questions = await readQuestions(first, current.id);
+    expect(x.issuer.saved.size).toBe(0);
+    expect(questions).toMatchObject({ approval: { id: target.id, call: target.callId,
+      press: { generation: target.generation, rev: target.rev, attempt: "one", run: current.id } } });
+    item = issue("answer", current, variant);
+    const { op, ...observed } = pressOf(item);
+    expect({ id: target.id, call: target.callId, press: observed }).toEqual(questions.approval!);
+    expect(JSON.stringify(questions)).not.toContain(target.argsDigest);
     const page = await readJob(first, current.id);
     expect(page).toMatchObject({ job: { target: current.target }, observation: { press: { rev: current.target!.rev } } });
     expect(JSON.stringify(page)).not.toContain(target.argsDigest);
@@ -3701,8 +3752,9 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
     gatekeeper.allowed = () => true;
     expect(waiting()[0].state).toBe("waiting");
     expect(x.calls).toHaveLength(0);
-    const sent = await decide(first, item);
+    const sent = await decide(first, item, { ...questions.approval!.press, op });
     expect(sent).toMatchObject({ answered: true, state: "answered", receipt: { state: "effective", target: target.id } });
+    expect(await readDecision(first, item)).toMatchObject({ receipt: { op, observed: target.rev, state: "effective" } });
     expect(await decide(first, item)).toEqual(sent);
     expect((await x.ended).state).toBe("done");
     expect(waiting()).toMatchObject([{ state: "answered", answer: { go } }]);
@@ -3720,6 +3772,53 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   expect(await decide(second, item)).toMatchObject({ answered: true, receipt: { state: "effective" } });
   expect(second.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ state: "answered", answer: { go } }]);
   expect(second.model.requests).toHaveLength(0);
+});
+
+test("a helper approval needs one current waiting cut through dispatch", async () => {
+  const x = await enrolledJob("approval");
+  const { first, current, gatekeeper, issue } = x;
+  const target = x.approval!;
+  const variant: Decision = { kind: "approval", target, answer: { go: true } };
+  try {
+    const read = () => readQuestions(first, current.id);
+    const chosen = (await read()).approval!;
+    expect(chosen.id).toBe(target.id);
+    for (const key of ["expired", "missing", "changed", "competing"] as const) {
+      gatekeeper[key] = true;
+      const page = await read();
+      expect(page.questions).toMatchObject([{ id: target.id, state: "waiting" }]);
+      expect(page.approval).toBeUndefined();
+      expect(await decide(first, issue(key, current, variant), { ...chosen.press, op: key }))
+        .toMatchObject({ answered: false, receipt: { state: "refused" } });
+      gatekeeper[key] = false;
+    }
+    const { writes } = first.app;
+    const other = await writes.run(db => db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+      SELECT user,'other',chat,turn,job,agent,call,tool,lane,args,asked,state FROM approval WHERE user=? AND id=?`,
+      [OWNER, target.id]));
+    expect(other.changes).toBe(1);
+    const multiple = await read();
+    expect(multiple.questions).toHaveLength(2);
+    expect(multiple.approval).toBeUndefined();
+    await writes.run(db => db.run("UPDATE approval SET args=? WHERE user=? AND id='other'",
+      ["x".repeat(first.authority.jobReadLimits().bytes), OWNER]));
+    await expect(read()).rejects.toMatchObject({ status: 413 });
+    await writes.run(db => db.run("DELETE FROM approval WHERE user=? AND id='other'", [OWNER]));
+    const update = (agent: LiveSelection["agent"]) => writes.run(db => db.run(
+      "UPDATE approval SET agent=? WHERE user=? AND id=?", [JSON.stringify(agent), OWNER, target.id]));
+    await update({ ...gatekeeper.member.agent, definition: "another" });
+    expect((await read()).approval).toBeUndefined();
+    await update(gatekeeper.member.agent);
+    expect((await read()).approval).toEqual(chosen);
+    let checks = 0;
+    gatekeeper.current = () => ++checks <= 2;
+    expect(await decide(first, issue("withdraw", current, variant), { ...chosen.press, op: "withdraw" }))
+      .toMatchObject({ answered: false, receipt: { state: "refused" } });
+    expect(checks).toBeGreaterThan(2);
+    expect(x.calls).toHaveLength(0);
+    expect((await read()).approval).toBeUndefined();
+    expect(first.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ state: "waiting" }]);
+  } finally { await x.close(); }
 });
 
 test("replacing an enrolled actor while its approval waits cannot release the parked write", async () => {

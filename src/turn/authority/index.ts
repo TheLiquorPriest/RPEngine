@@ -11,6 +11,7 @@ import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { deferred, liveAuthority, presented } from "./live";
+import { jobApprovals } from "./job-approval";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
 import { correction, enrolled, producerPort, requestBasis } from "./producer";
@@ -28,6 +29,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const local = new AsyncLocalStorage<Operation>();
   const stop = new AbortController();
   const active = new Set<Operation>();
+  const questions = jobApprovals(app, source, active);
   source.observeTalk?.((scope, run) => {
     if (!ready || draining || active.size > source.limits().scan) return;
     const matching = [...active].filter(op => op.facts.enrollment && op.facts.run === run && sameScope(op.scope, scope));
@@ -136,7 +138,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       try {
         const op = local.getStore();
         if (!op) return false;
-        if (op.candidate) return op.authorize(candidate, phase);
+        if (op.candidate) return (phase !== "effect" || questions.allowed(op)) && op.authorize(candidate, phase);
         return !!source.activation && phase === "effect" && !draining && deferred(op, candidate);
       }
       catch { return false; }
@@ -148,9 +150,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     settled: (scope, id, how) => approvals.settled(scope, id, how),
     async asked(scope, ask) {
       const op = local.getStore();
-      presented(op, scope, ask);
+      const proof = presented(op, scope, ask);
       const immediate = await approvals.asked(scope, ask);
-      requireEvidence(immediate === undefined && op?.current(), "forbidden");
+      requireEvidence(immediate === undefined && op && op.current(), "forbidden");
+      if (proof.member.job) questions.shown.set(op, proof);
       return undefined;
     },
   };
@@ -393,6 +396,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         // check. Seal a read only after this operation pinned that grant.
         await op.held.finishTalk?.(readOp => op.checkpoint() && (readOp === undefined || !!op.dispatched(readOp)));
       }, undefined, structuredClone(auth));
+    },
+    async jobApproval(call, job) {
+      const op = local.getStore();
+      if (!op) return;
+      try { return await questions.select(op, call, job, lane.jobReadLimits()); }
+      catch { call.signal.throwIfAborted(); }
     },
     jobReadLimits() {
       const { rows, scan, bytes, preview, documentBytes } = source.limits();

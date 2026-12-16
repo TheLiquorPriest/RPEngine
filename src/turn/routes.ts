@@ -1088,7 +1088,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...boardRoutes({ db: turns.store.db, trace: turns.trace, watches: turns.harness.watches, evidence: turns.harness.evidence }, deps.board),
     ...liveRoutes(turns),
     ...rulesRoutes(turns),
-    ...reviewRoutes(turns),
+    ...reviewRoutes(turns, deps.shared),
     ...replyRoutes(turns),
   ] as const;
 }

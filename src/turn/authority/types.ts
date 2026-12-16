@@ -5,6 +5,7 @@ import type {
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
+import type { ApprovalRow } from "../approvals";
 import type { BoardLookup, BoardObserver } from "../board/observations";
 import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
 import type { SteerPress } from "../../shared/steer";
@@ -238,6 +239,10 @@ export interface LaneCalls {
 }
 
 export interface LaneAuthority extends LaneCalls {
+  jobApproval(call: SteerCall, job: string): Promise<{
+    selection: { id: string; call: string; press: Omit<SteerPress, "op" | "confirmTurn"> & { run: string; attempt: string } };
+    current(page: ApprovalRow[]): boolean;
+  } | undefined>;
   jobReadLimits(): Pick<AuthorityLimits, "rows" | "bytes" | "preview" | "documentBytes">;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];
