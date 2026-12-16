@@ -1,7 +1,7 @@
 // §5.revisions, §5.recovery. The write queue may drain on another request's
 // stack. Each instance closes over one hold and rechecks it inside the write.
 import type {
-  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyRequest, TrustedScope, WorkRef,
+  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, TrustedScope, WorkRef,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
@@ -127,7 +127,7 @@ export class Operation {
   // borrow an automatic placement in place of a dispatched tool.
   leadBinding?: string;
   draft?: Ref;
-  placement?: { request: ReplyRequest; unit: Unit; bindingRev: string };
+  placement?: { request: ReplyRequest; candidate: ReplyReleaseCandidate; unit: Unit; bindingRev: string };
   #verified = false;
 
   verifiedDraft() {

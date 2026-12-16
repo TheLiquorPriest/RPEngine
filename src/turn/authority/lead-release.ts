@@ -1,11 +1,22 @@
 // §5.contracts. The host retains the approved bytes and destination
 // independently. Only a committed release on the exact cut can place them.
 import { createHash } from "node:crypto";
-import type { AcceptedPart, Ref, ReplyRequest } from "rp-harness/contract";
+import type { AcceptedPart, Ref, ReplyReleaseCandidate, ReplyRequest } from "rp-harness/contract";
 import { digest, same } from "../evidence/scope";
 import type { Admission, Unit } from "./types";
 
-export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: string, revision: string, hash: string): Unit | undefined {
+export function automatic(a: Admission, request: ReplyRequest, candidate?: ReplyReleaseCandidate): candidate is ReplyReleaseCandidate {
+  const lead = a.enrollment?.record.lead;
+  const form = a.leadAccess?.output?.form;
+  return !!candidate && !!lead && (form === "tags" || form === "message") && request.action === "release" && request.order === 0
+    && typeof candidate.sha256 === "string" && /^[a-f0-9]{64}$/.test(candidate.sha256) && !("file" in candidate) && !("writer" in candidate)
+    && same(candidate, { form, final: true, names: [], sha256: candidate.sha256, lead: lead.conversation })
+    && request.digest === digest([form, true, [], candidate.sha256, lead.conversation, null, null]);
+}
+
+export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: string, revision: string, candidate: ReplyReleaseCandidate): Unit | undefined {
+  if (!automatic(a, request, candidate)) return;
+  const hash = candidate.sha256;
   const { agent, run, origin, scope, basis, leadAccess, enrollment } = a;
   const lead = enrollment?.record.lead;
   const output = leadAccess?.output;

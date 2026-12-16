@@ -1,11 +1,11 @@
-// A reservation and its reply are written together. Reopening may
+// A reservation precedes emission. Only local acceptance records reply bytes. Reopening may
 // authenticate the result, never claim the same destination again.
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { ProducerLeadSession, TurnRequest } from "rp-harness/contract";
 import type { App } from "../../app";
 import { digest, encode, requireEvidence } from "../evidence/scope";
-import type { LeadApproval } from "./lead-issuer";
+import type { LeadApproval, LeadOwner } from "./lead-issuer";
 import type { Catalog } from "./types";
 
 type Scope = TurnRequest["scope"];
@@ -13,7 +13,8 @@ type Seal = (value: unknown) => string;
 
 type Bound = { run: string; agent: string; session: ProducerLeadSession };
 type Entry = { approval: string; writer: string; grant: string; policy: string; input: string; submission: string;
-  bound: Bound; placement?: { receipt: string; state: "uncertain" | "placed" } };
+  bound: Bound; placement?: { receipt: string; state: "uncertain" | "placed" | "enqueued" | "buffered";
+    sha256?: string; decision?: { id: string; digest: string } } };
 
 const key = (s: Scope) => "turn.lead." + digest([s.user, s.turn]);
 
@@ -87,21 +88,22 @@ export function reservation(app: App, approval: LeadApproval, at: Catalog, seal:
       save(db, { approval: digest(approval), writer, grant: digest(at.scope), input: approval.inputDigest, submission, policy, bound });
     },
     get placement() { return entry?.placement; },
-    reserve(db: Database, receipt: string, text: string) {
-      requireEvidence(entry && !entry.placement && db.run(
-        "UPDATE turn_run SET reply=? WHERE user=? AND id=? AND trace_run=? AND reply=''",
-        [text, user, run, entry.bound.run]).changes === 1, "conflict");
-      save(db, { ...entry, placement: { receipt, state: "uncertain" } });
-      reply = text;
+    reserve(db: Database, receipt: string, sha256: string, decision?: { id: string; digest: string }) {
+      requireEvidence(entry && !entry.placement, "conflict");
+      save(db, { ...entry, placement: { receipt, sha256, decision, state: "uncertain" } });
     },
-    confirm(db: Database, receipt: string) {
-      requireEvidence(entry?.placement?.state === "uncertain" && entry.placement.receipt === receipt, "stale");
-      save(db, { ...entry, placement: { receipt, state: "placed" } });
+    confirm(db: Database, receipt: string, text: string, state: "enqueued" | "buffered") {
+      requireEvidence(entry?.placement?.state === "uncertain" && entry.placement.receipt === receipt
+        && createHash("sha256").update(text).digest("hex") === entry.placement.sha256 && db.run(
+        "UPDATE turn_run SET reply=? WHERE user=? AND id=? AND trace_run=? AND reply=''",
+        [text, user, run, entry.bound.run]).changes === 1, "stale");
+      save(db, { ...entry, placement: { ...entry.placement, state } });
+      reply = text;
     },
   };
 }
 
-export function placementStatus(app: App, approval: LeadApproval, at: Catalog, seal: Seal, limit: number) {
+export function placementStatus(app: App, approval: LeadApproval, at: Catalog, seal: Seal, limit: number, owner: LeadOwner) {
   const { scope: where, run, adapterGeneration, store, output, destination } = approval;
   const value = receipt(app, where, limit);
   if (!value || at.store !== store) return;
@@ -113,11 +115,24 @@ export function placementStatus(app: App, approval: LeadApproval, at: Catalog, s
   if (!app.db.query("SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?").get(...peer)
     || !rows.every(row => present.get(...row))) return;
   const row = app.db.query<{ reply: string }, (string | number | null)[]>(
-    `SELECT reply FROM turn_run WHERE user=? AND id=? AND turn=? AND chat=? AND session=? AND generation=? AND trace_run=?
-      AND octet_length(reply)<=? AND target IS ? AND swipe IS ? AND lv_connection IS ? AND base=?`)
+    `SELECT r.reply FROM turn_run r JOIN turn_ledger l USING(user,turn,chat,session)
+      JOIN session s ON s.user=r.user AND s.id=r.session AND s.chat=r.chat
+      WHERE r.user=? AND r.id=? AND r.turn=? AND r.chat=? AND r.session=? AND r.generation=? AND r.trace_run=?
+      AND octet_length(r.reply)<=? AND r.target IS ? AND r.swipe IS ? AND r.lv_connection IS ? AND r.base=?`)
     .get(where.user, run, where.turn, where.chat, where.session, adapterGeneration, body.bound.run, limit,
       destination.target, destination.swipe, destination.connection, destination.base);
   if (!row) return;
   if (!body.placement) return "unresolved";
-  if (createHash("sha256").update(row.reply).digest("hex") === output.sha256) return body.placement.state;
+  const { sha256, decision, state } = body.placement;
+  if ("sha256" in output) {
+    if (decision || sha256 !== undefined && output.sha256 !== sha256) return;
+  } else {
+    const current = decision && owner.decision?.(app.db, decision.id);
+    if (!sha256 || !current || !decision || current.signal.aborted || current.digest !== decision.digest) return;
+  }
+  if (state === "uncertain" && !row.reply && sha256) return state;
+  const expected = "sha256" in output ? output.sha256 : sha256;
+  if (createHash("sha256").update(row.reply).digest("hex") !== expected) return;
+  // Legacy void callbacks never proved that the sink accepted the bytes.
+  return state === "placed" ? "uncertain" : state;
 }

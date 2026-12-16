@@ -122,7 +122,8 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     const placement = use.kind === "effect" && use.action === "reply.release" && use.local
       && use.intent.kind === use.action && index === 0 && parent.placement?.unit.request.intent.op === op
       ? parent.placement : undefined;
-    const original = () => placement ? held.releaseUnit?.(app.db, structuredClone(placement.request), placement.bindingRev)
+    const original = () => placement ? held.releaseUnit?.(app.db, structuredClone(placement.request), placement.bindingRev,
+      structuredClone(placement.candidate))
       : held.unit?.(app.db, op, index);
     const binding = structuredClone(original());
     const next: Admission = { ...facts, use, binding, beats: binding?.beats, catalog: undefined };

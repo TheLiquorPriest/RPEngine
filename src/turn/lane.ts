@@ -1686,6 +1686,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   });
   const lane = new TurnLane({
     leadAnswer: options.authority?.leadIssuer?.launch,
+    firstLead: options.authority?.leadIssuer?.first,
     store,
     writes: app.writes,
     files,

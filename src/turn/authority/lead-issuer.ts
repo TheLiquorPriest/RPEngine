@@ -4,7 +4,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import type { ContractRegistration, ProducerLeadSession, Ref, TurnRequest } from "rp-harness/contract";
+import type { ContractRegistration, ProducerLeadSession, Ref, ReplyReleaseCandidate, ReplyRequest, TurnRequest } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
 import { nonblank } from "../evidence/journal";
@@ -38,18 +38,39 @@ export interface LeadApproval {
   policy: { rev: string; registry: string; registration: string };
   workflow: string;
   rights: ["read", "create", "release"];
-  output: { form: "message" | "tags"; sha256: string };
+  output: { form: "message" | "tags" } & ({ sha256: string } | { approval: "release" });
 }
+
+// This is a proposition, never a grant. The owner must independently
+// authorize it and retain the decision for every subsequent check.
+export interface LeadRelease {
+  assignment: string; policy: string; workflow: Ref; writer: string; submission: string;
+  session: ProducerLeadSession; command: ReplyRequest; candidate: ReplyReleaseCandidate; unit: Unit;
+}
+
+export interface ReleaseDecision {
+  digest: string;
+  signal: AbortSignal;
+}
+
+export type FirstAssignment = Omit<LeadApproval, "run" | "inputDigest" | "scope"> & { scope: Omit<Scope, "turn"> };
 
 export interface LeadOwner {
   turns(): Turns | undefined;
   registration(): ContractRegistration;
-  current(db: Database, scope: Scope): { auth: CallAuth; approval: LeadApproval; signal: AbortSignal } | undefined;
+  // An independently held first-turn assignment. No preceding, parked
+  // or owed work may exist in this chat for the lifetime of this claim.
+  first?(db: Database, user: string, chat: string, generation: string): {
+    assignment: FirstAssignment; idle: true; auth: CallAuth; signal: AbortSignal;
+  } | undefined;
+  approve?(db: Database, release: LeadRelease): string | undefined;
+  decision?(db: Database, id: string): ReleaseDecision | undefined;
+  current(db: Database, scope: Scope, offer?: { run: string; inputDigest: string }): { auth: CallAuth; approval: LeadApproval; signal: AbortSignal } | undefined;
 }
 
 type Active = {
   run: Run; approval: LeadApproval; valid(): boolean; closed: boolean;
-  emit(text: string): void; pending?: Held; entered?: { facts: Admission; held: Held };
+  emit: Parameters<LeadLaunch>[3]; pending?: Held; entered?: { facts: Admission; held: Held };
 };
 
 async function declaration(lane: Turns, approval: LeadApproval, space: string, limits: Admission["limits"], valid: () => boolean) {
@@ -90,27 +111,35 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     if (job && !job.closed && same(job.approval.scope, scope)) return structuredClone(job.entered?.facts.producer);
   }
 
-  function authorized(s: Scope) {
+  function authorized(s: Scope, offer?: { run: string; inputDigest: string }) {
     if (app.builds.barred || app.builds.stopping.aborted) return;
-    const value = owner.current(app.db, structuredClone(s));
-    if (sign && value && !value.signal.aborted && value.approval.policy.registration === rights
+    const value = owner.current(app.db, structuredClone(s), offer);
+    if (sign && !app.builds.barred && !app.builds.stopping.aborted && value && !value.signal.aborted && value.approval.policy.registration === rights
       && s.user === app.auth.owner && value.auth.user === s.user && authenticated(app, value.auth)
       && same(s, value.approval.scope) && same(registration, owner.registration())) return value;
   }
 
-  const launch: LeadLaunch = async (run, request, sink, emit) => {
+  const launch: LeadLaunch = (run, request, sink, emit) => answer(run, request, sink, emit);
+
+  async function answer(run: Run, request: TurnRequest, sink: Parameters<LeadLaunch>[2], emit: Active["emit"],
+    first?: (approval: LeadApproval, auth: CallAuth, lifetime: AbortSignal) => boolean) {
     const req = structuredClone(request);
     const where = req.scope;
     const lane = owner.turns();
-    const initial = authorized(where);
-    requireEvidence(lane && initial && !active.has(run) && run.traceRun === null && !run.reply && run.firstWord === null, "forbidden");
+    requireEvidence(lane && lane.runs.running(where.user, where.turn) === run && !active.has(run), "forbidden");
+    const initial = authorized(where, { run: run.id, inputDigest: digest([req]) });
+    requireEvidence(initial && !active.has(run) && run.traceRun === null && !run.reply && run.firstWord === null, "forbidden");
     const { approval, auth } = structuredClone({ approval: initial.approval, auth: initial.auth });
     const { inputDigest, output } = approval;
     requireEvidence([approval.assignment, approval.principal, approval.policy.rev, approval.workflow, approval.lead, approval.run, approval.store,
       approval.adapterGeneration, approval.attempt, approval.generation].every(nonblank)
       && same(approval.rights, ["read", "create", "release"]) && ["tags", "message"].includes(output.form)
-      && /^[a-f0-9]{64}$/.test(output.sha256) && req.kind === "new" && req.lead === approval.lead
+      && ("sha256" in output ? typeof output.sha256 === "string" && /^[a-f0-9]{64}$/.test(output.sha256)
+        && same(output, { form: output.form, sha256: output.sha256 })
+        : owner.approve && owner.decision && same(output, { form: output.form, approval: "release" }))
+      && req.kind === "new" && req.lead === approval.lead
       && Buffer.byteLength(encode(approval)) <= authority.limits().bytes && digest([req]) === inputDigest && !req.resume && registered(app, approval, null), "forbidden");
+    requireEvidence(!first || first(approval, auth, initial.signal), "forbidden");
     const abort = run.stop.signal;
     const originalApproval = encode(approval);
     const credential = encode(auth);
@@ -128,7 +157,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           && same(where, { user: run.user, chat: run.chat, session: run.session, turn: run.turn })
           && run.target === approval.destination.target && run.swipe === approval.destination.swipe
           && (run.lvConnection ?? null) === approval.destination.connection && run.base === approval.destination.base
-          && authority.live === live && live.actor === actor) return true;
+          && (!first || first(approval, auth, lifetime)) && authority.live === live && live.actor === actor) return true;
         job.closed = true;
         return false;
       },
@@ -136,22 +165,69 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     requireEvidence(job.valid(), "forbidden");
     active.set(run, job);
     try {
-      return await local.run(job, () => lane.harness.answer(req, {
+      const result = await local.run(job, () => lane.harness.answer(req, {
         progress: sink.progress.bind(sink), finish: sink.finish.bind(sink),
         // Never expose an unaccepted lastText through the legacy error path.
-        error({ text: _text, ...error }) { sink.error(error); },
+        error({ text: _text, detail: _detail, ...error }) { sink.error(error); },
         thinking: sink.thinking?.bind(sink),
         content() { throw new EvidenceError("forbidden"); },
       }, signal));
+      if (!result.error) return result;
+      const { text: _text, detail: _detail, ...error } = result.error;
+      return { ...result, error };
     } finally {
       job.closed = true;
       active.delete(run);
     }
-  };
+  }
 
   const upstream = authority.hold.bind(authority);
   const issuer: LeadIssuer = {
     fresh: true, launch,
+    first(user, chat, generation) {
+      // This installation cannot enumerate other actors via legacy Live
+      // filters. Only an exclusive first assignment can prove no prior work.
+      const { db } = app;
+      const lane = owner.turns();
+      const held = owner.first?.(db, user, chat, generation);
+      requireEvidence(lane && held?.idle === true && held.assignment.adapterGeneration === generation
+        && held.assignment.scope.user === user && held.assignment.scope.chat === chat && nonblank(held.assignment.scope.session)
+        && nonblank(held.assignment.assignment) && held.auth.user === user && user === app.auth.owner, "forbidden");
+      const { signal } = held;
+      const assignment = encode(held.assignment);
+      const identity = encode(held.auth);
+      const current = () => {
+        const now = owner.first?.(db, user, chat, generation);
+        return now?.idle === true && now.signal === signal && !signal.aborted
+          && !app.builds.barred && !app.builds.stopping.aborted && lane === owner.turns()
+          && encode(now.assignment) === assignment && encode(now.auth) === identity;
+      };
+      // Bound the job read even where unrelated chats share this user.
+      const empty = (run?: Run) => {
+        const scan = Math.min(authority.limits().scan, app.config.workers.readSources);
+        if (!Number.isSafeInteger(scan) || scan < 1) return false;
+        const jobs = db.query<{ chat: string }, [string, number]>("SELECT chat FROM job INDEXED BY job_by_start WHERE user=? LIMIT ?").all(user, scan + 1);
+        return jobs.length <= scan && !jobs.some(row => row.chat === chat)
+          && lane.runs.ofChat(user, chat).every(other => other === run)
+          && !db.query("SELECT 1 FROM turn_run WHERE user=? AND chat=? AND id IS NOT ? LIMIT 1").get(user, chat, run?.id ?? null)
+          && !db.query("SELECT 1 FROM turn_ledger WHERE user=? AND chat=? AND turn IS NOT ? LIMIT 1").get(user, chat, run?.turn ?? null)
+          && !db.query("SELECT 1 FROM turn_halted WHERE user=? AND chat=? LIMIT 1").get(user, chat);
+      };
+      const check = (): void => requireEvidence(current() && authenticated(app, held.auth) && empty(), "forbidden");
+      check();
+      const launch: LeadLaunch = (run, request, sink, emit) => {
+        let joined = false;
+        return answer(run, request, sink, emit, (a, auth, lifetime) => {
+          if (!joined) {
+            const { run: _run, inputDigest: _input, scope: { turn: _turn, ...scope }, ...plan } = a;
+            if (encode({ ...plan, scope }) !== assignment || encode(auth) !== identity || lifetime !== signal || !empty(run)) return false;
+            joined = true;
+          }
+          return current();
+        });
+      };
+      return { check, launch };
+    },
     registration: () => owner.registration(),
     connect(seal, address) {
       requireEvidence(!sign, "conflict");
@@ -177,9 +253,16 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
       && path.attempt === attempt && scope.turn === turn && scope.user === user && scope.chat === chat
       && scope.session === session && nonblank(writer) && registry.actions.includes("reply.release"), "forbidden");
     const saved = reservation(app, approval, lookup.address, seal, limits.bytes);
+    let unit: Unit | undefined;
+    let decision: { id: string; digest: string; signal: AbortSignal } | undefined;
+    function approved() {
+      if (!decision) return "sha256" in output || !unit;
+      const now = owner.decision?.(app.db, decision.id);
+      return now?.signal === decision.signal && !decision.signal.aborted && now.digest === decision.digest;
+    }
     let trace: string | null = null;
     function current() {
-      if (!stop.aborted && job.valid() && job.run.traceRun === trace && saved.current(trace)) return true;
+      if (!stop.aborted && job.valid() && job.run.traceRun === trace && saved.current(trace) && approved()) return true;
       job.closed = true;
       return false;
     }
@@ -191,7 +274,6 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     const target = { space: path.space, kind: "turn", id: turn, rev: generation, digest: inputDigest };
     const prior: Admission = { registry, limits, scope, store, root, origin, basis, actor: principal, recipient: principal,
       checkpoint: digest(["absent", path, origin]), use: { kind: "evidence", action: "record", target } };
-    let unit: Unit | undefined;
     let head: string | undefined;
     function hold(a: Admission): Held {
       let open = true;
@@ -275,10 +357,27 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
             head = read.revision;
           };
           entered.draftRevision = db => db === app.db && valid() ? head : undefined;
-          entered.releaseUnit = (db, command, bindingRev) => {
+          entered.releaseUnit = (db, command, bindingRev, candidate) => {
             if (db !== app.db || !valid() || !head) return;
-            const next = releaseUnit(a, command, bindingRev, head, output.sha256);
+            const next = releaseUnit(a, command, bindingRev, head, candidate);
             if (!next || unit && !same(next, unit)) return;
+            if ("sha256" in output) {
+              if (candidate.sha256 !== output.sha256) return;
+            } else {
+              const proposal: LeadRelease = { assignment: digest(approval), policy: policy.digest, workflow: declared.ref,
+                writer, submission, session: lead, command, candidate, unit: next };
+              const hash = digest(proposal);
+              if (!decision) {
+                const id = owner.approve?.(db, structuredClone(proposal));
+                const proof = id && nonblank(id) && Buffer.byteLength(id) <= limits.bytes && valid() && owner.decision?.(db, id);
+                if (!id || !proof || proof.digest !== hash || proof.signal.aborted) {
+                  job.closed = true;
+                  return;
+                }
+                decision = { id, signal: proof.signal, digest: hash };
+              }
+              if (decision.digest !== hash || !valid()) return;
+            }
             return unit ??= next;
           };
           entered.placeLead = async (check, part, span, text) => {
@@ -287,26 +386,27 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
             if (Buffer.byteLength(text) > limits.bytes) return "refused";
             const receipt = digest([part, span]);
             if (saved.placement) return saved.placement.receipt !== receipt ? "refused"
-              : saved.placement.state === "placed" ? "duplicate" : "uncertain";
+              : saved.placement.state === "uncertain" ? "uncertain" : "duplicate";
             const latest = await declaration(lane, approval, path.space, limits, live);
             if (!live() || !same(declared, latest)) return "refused";
             await app.writes.run(db => {
               requireEvidence(live() && !saved.placement && !job.run.reply, "stale");
-              saved.reserve(db, receipt, text);
+              saved.reserve(db, receipt, part.part.digest, decision && { id: decision.id, digest: decision.digest });
             });
             if (!live() || job.run.reply) return "uncertain";
+            let accepted;
             try {
-              await job.emit(text);
+              accepted = job.emit(text, live);
             } catch {
               return "uncertain";
-            } finally {
-              job.run.reply = text;
             }
-            if (!live()) return "uncertain";
+            if ((accepted !== "enqueued" && accepted !== "buffered") || !live()) return "uncertain";
+            const state = accepted;
             await app.writes.run(db => {
-              requireEvidence(live() && job.run.reply === text, "stale");
-              saved.confirm(db, receipt);
+              requireEvidence(live() && (!job.run.reply || job.run.reply === text), "stale");
+              saved.confirm(db, receipt, text, state);
             });
+            job.run.reply = text;
             return live() ? "placed" : "uncertain";
           };
           job.entered = { facts: a, held: entered };
@@ -336,7 +436,10 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
       const current = authorized(where);
       const at = current && resolve?.(where);
       if (!at || !sign || !current || current.approval.policy.registry !== digest(authority.registry())) return;
-      return placementStatus(app, current.approval, at, sign, authority.limits().bytes);
+      const { approval, auth } = structuredClone({ approval: current.approval, auth: current.auth });
+      const result = placementStatus(app, approval, at, sign, authority.limits().bytes, owner);
+      const now = authorized(where);
+      if (now?.signal === current.signal && same(now.approval, approval) && same(now.auth, auth)) return result;
     } catch { return; }
   }
   return { authority: installed, launch, status };

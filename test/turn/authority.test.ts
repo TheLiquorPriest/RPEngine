@@ -6,7 +6,8 @@ import type {
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
-import { issueLeads, type LeadApproval } from "../../src/turn/authority/lead-issuer";
+import { automatic } from "../../src/turn/authority/lead-release";
+import { issueLeads, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
 import * as applicationAuthority from "../../src/turn/authority";
 import type { RetentionConnect } from "../../src/turn/retention-install";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -15,7 +16,11 @@ import type { PhysicalWriter, RetentionOwner } from "../../src/turn/retention-is
 import { admitBackup, mountRetention, type RetentionRoot } from "../../src/turn/retention";
 import type { AppFile } from "../../src/app/update";
 import { recoveryActivity } from "../../src/turn/area";
-import type { Turns } from "../../src/turn/lane";
+import { StandInDb } from "../standin/db";
+import type { TaggedTurn } from "../../src/adapter/lumiverse/provider";
+import { streamedReply, wholeReply, type ReplyRun } from "../../src/adapter/lumiverse/stream";
+import { textHash } from "../../src/adapter/lumiverse/wire";
+import { MACHINE_CLOCK, type Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { gate, rigModels, scriptedModel, type Answer, type Gate } from "rp-harness/testing/rig";
 import type { talkRoutes } from "../../src/turn/talk-routes";
@@ -74,7 +79,7 @@ async function mounted(
   bed: Bed,
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
   options: {
-    generation?: string; appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
+    database?: string; generation?: string; appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
     pending?(app: App, state: WriterState, owner: RetentionOwner,
       after: Parameters<PhysicalWriter["pending"]>[1]): ReturnType<PhysicalWriter["pending"]>;
   } = {},
@@ -269,7 +274,7 @@ async function mounted(
   if (options.after) areas.push(options.after);
   const lock = retained && await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   if (lock) areas.unshift({ name: "folder", stopping: () => lock.release() });
-  const app = await bed.open({ areas, appFile: options.appFile, config: { lumiverse: { url: job?.stop ? LUMIVERSE : null, user: OWNER } } })
+  const app = await bed.open({ areas, appFile: options.appFile, config: { lumiverse: { url: job?.stop || options.database ? LUMIVERSE : null, database: options.database ?? null, user: OWNER } } })
     .catch(error => { lock?.release(); throw error; });
   const turns = composition.turns()!;
   if (!retained) await app.writes.run(db => {
@@ -464,7 +469,17 @@ for (const mode of ["release", "stale", "wrong bytes", "actor", "deny", "withdra
             },
           };
           owner.draftRevision = () => approved() ? head : undefined;
-          owner.releaseUnit = (db, request, bindingRev) => {
+          owner.releaseUnit = (db, request, bindingRev, candidate) => {
+            if (mode === "release" && !unit) {
+              expect(automatic(a, request, candidate)).toBe(true);
+              expect(automatic(a, request)).toBe(false);
+              expect(automatic(a, { ...request, order: 1 }, candidate)).toBe(false);
+              expect(automatic(a, { ...request, digest: digest("other") }, candidate)).toBe(false);
+              for (const change of [{ final: false }, { names: ["other"] }, { lead: candidate.lead + 1 },
+                { sha256: digest("other") }, { writer: 1 }, { file: { path: "other", hash: candidate.sha256 } }])
+                expect(automatic(a, request, { ...candidate, ...change })).toBe(false);
+              expect(automatic(a, request, { ...candidate, form: "message" })).toBe(false);
+            }
             const permit = leadAccess.output;
             if (!approved() || db !== first.app.db || !permit || !enrollment || !head || !request.expected
               || request.expected.id !== leadAccess.draft.target.id || request.expected.rev !== head
@@ -4250,6 +4265,24 @@ test("the registered Stop and Close target one " + phase + (chat ? " chat" : " c
   }
 });
 
+function leadStop(request: applicationAuthority.RunnerRequest, member: LiveSelection, scope: LeadApproval["scope"],
+  adapterGeneration: string, lane: boolean) {
+  const { session, turn, chat } = scope;
+  const { run, agent, scope: { generation, path: { attempt, epoch } } } = request;
+  const id = lane ? "gm" : turn;
+  const item: Original = {
+    target: { kind: lane ? "lane" : "turn", id, session, run, chat, generation, rev: run, turn },
+    control: { op: "halt", run, epoch, attempt, expectedRev: run, turn, sessionIncarnation: member.incarnation },
+    variant: lane ? { kind: "stopLane", lane: id } : { kind: "stopTurn", turn },
+    live: { scope: request.scope, writer: request.writer, store: request.store, confirmTurn: turn, adapterGeneration,
+      action: lane ? { kind: "stopLane", lane: id, chat } : { kind: "stopTurn", run },
+      view: { scope, run, generation, rev: run, what: "turn", agents: [agent], started: 1, held: false, sessions: [] },
+      head: { target: id, members: [member], run, turn, generation, epoch, attempt, rev: run,
+        sessionIncarnation: member.incarnation } },
+  };
+  return item;
+}
+
 for (const mode of ["release", "lost", "withdraw", "replace", "destination", "bytes", "drain", "early", "lane", "turn"]) test("issued lead " + mode, async () => {
   const b = await bed();
   const chat = "ship";
@@ -4339,10 +4372,11 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
   const sendAnswer = () => installed.launch(runRecord, assignment, sink, text => {
     deliveries.push(text);
     if (mode === "lost") throw Error("interrupted");
+    return "enqueued";
   });
   await expect(sendAnswer()).rejects.toThrow("forbidden");
   proof = { auth, approval, signal: withdrawal.signal };
-  await expect(installed.launch(runRecord, { ...assignment, carry: "records" }, sink, () => {})).rejects.toThrow("forbidden");
+  await expect(installed.launch(runRecord, { ...assignment, carry: "records" }, sink, () => undefined)).rejects.toThrow("forbidden");
   const answer = sendAnswer();
   let closing: Promise<void> | undefined;
   try {
@@ -4353,19 +4387,8 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
     await expect(sendAnswer()).rejects.toThrow("forbidden");
     if (mode !== "early") await Promise.race([model.received(1), ended]);
     if (active) {
-      const { run, agent, scope: { generation, path: { attempt, epoch } } } = request;
       const lane = mode === "lane";
-      const id = lane ? "gm" : turn;
-      const item: Original = {
-        target: { kind: lane ? "lane" : "turn", id, session, run, chat, generation, rev: run, turn },
-        control: { op: "halt", run, epoch, attempt, expectedRev: run, turn, sessionIncarnation: member.incarnation },
-        variant: lane ? { kind: "stopLane", lane: id } : { kind: "stopTurn", turn },
-        live: { scope: request.scope, writer: request.writer, store: request.store, confirmTurn: turn, adapterGeneration,
-          action: lane ? { kind: "stopLane", lane: id, chat } : { kind: "stopTurn", run },
-          view: { scope, run, generation, rev: run, what: "turn", agents: [agent], started: 1, held: false, sessions: [] },
-          head: { target: id, members: [member], run, turn, generation, epoch, attempt, rev: run,
-            sessionIncarnation: member.incarnation } },
-      };
+      const item = leadStop(request, member, scope, adapterGeneration, lane);
       issued.saved.set(item.control.op, item);
       const send = () => {
         if (!lane) return stopRun(first, item, "turn");
@@ -4402,8 +4425,8 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
     const reopened = await start();
     try {
       proof = { ...proof, auth: reopened.auth };
-      expect(installed.status(scope)).toBe(mode === "release" ? "placed" : "uncertain");
-      expect(reopened.turns.runs.record(OWNER, turn)?.reply).toBe("B");
+      expect(installed.status(scope)).toBe(mode === "release" ? "enqueued" : "uncertain");
+      expect(reopened.turns.runs.record(OWNER, turn)?.reply).toBe(mode === "release" ? "B" : "");
       await expect(sendAnswer()).rejects.toThrow("forbidden");
       expect(reopened.model.requests).toHaveLength(0);
       expect(deliveries).toEqual(["B"]);
@@ -4420,7 +4443,7 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
       const original = proof;
       try {
         proof = { ...proof, approval: { ...approval, adapterGeneration: next.generation!, run: next.id } };
-        const duplicate = () => installed.launch(next, assignment, sink, text => deliveries.push(text));
+        const duplicate = () => installed.launch(next, assignment, sink, text => { deliveries.push(text); return "enqueued"; });
         await expect(duplicate()).rejects.toThrow("conflict");
         if (mode === "lost") {
           await reopened.app.writes.run(db => {
@@ -4443,5 +4466,206 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
       });
       expect(installed.status(scope)).toBeUndefined();
     } finally { await reopened.app.close(); }
+  }
+});
+
+for (const mode of ["stream", "whole", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
+  const b = await bed();
+  using cleanup = new DisposableStack();
+  const source = new StandInDb();
+  cleanup.defer(() => source.close());
+  const chat = "ship";
+  source.insert("user", { id: OWNER, name: "A", username: "bay", email: "a@example.invalid" });
+  source.insert("chats", { id: chat, name: "Ship", user_id: OWNER });
+  source.insert("messages", { id: "previous", chat_id: chat, index_in_chat: 0, name: "A", content: "A", send_date: 1 });
+  const seed = await mounted(b);
+  const scene = await seed.app.writes.run(() => {
+    const store = seed.store.user(OWNER);
+    const turn = store.beginTurn({ chat, kind: "new" }).id;
+    store.record({ kind: "turn", turn }, [{ lane: "story", op: "story.write", by: "keeper",
+      value: { part: "scene", item: "sc-bay", value: { title: "Bay" } } }]);
+    const opened = store.openSession({ chat, scene: "sc-bay", turn });
+    store.tieTurn(turn, { message: "previous", hash: textHash("A"), date: 1 });
+    return opened;
+  });
+  await seed.harness.sessions.opensWith({ user: OWNER, chat, session: "thread" }, "thread");
+  const path = await seed.env.durable!.file({ user: OWNER, chat });
+  await seed.app.secrets.write("lumiverse", { user: OWNER, username: "bay", token: crypto.randomUUID(), savedAt: b.clock.now });
+  await seed.app.close();
+  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\nturn: { lead: co-gm }\n");
+  const { dev, ino } = await lstat(path, { bigint: true });
+  const session = scene.id;
+  const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
+  const generation = crypto.randomUUID();
+  const registry = { rev: "active", roles: [], predicates: [],
+    actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release"] };
+  const tag: TaggedTurn = {
+    tag: { v: 1, user: OWNER, chat, generation, kind: "new", target: { message: null, swipe: null }, speaker: { id: null, name: null },
+      connection: "dock", preset: null, persona: null, cut: { answered: false }, secrecy: { by: "rpe" }, question: null, messages: [] },
+    prompt: [{ role: "user", content: "B" }], layout: { messages: [], complete: false, blocks: [], blocksFrom: null, preset: null },
+    cut: { keep: null, byExtension: null, byRpe: 0, joining: { post: "none", collapse: false, from: "body" }, told: false, clipped: null,
+      notices: [], secrecy: { by: "rpe" }, question: null, trimmed: null, lore: null },
+    model: null, lore: [], parameters: {}, whole: mode === "whole",
+  };
+  let installed!: ReturnType<typeof issueLeads>;
+  const plan: FirstAssignment = { scope: { user: OWNER, chat, session }, principal: account.principal, assignment: "voyage",
+    lead: "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
+    store: "dock", generation: account.generation, attempt: "one", workflow: "request", rights: ["read", "create", "release"],
+    policy: { rev: "approved", registry: digest(registry), registration: digest(registration) },
+    output: { form: "tags", approval: "release" } };
+  let assignment: LeadApproval | undefined;
+  let credential: Mounted["auth"];
+  let decision: string | undefined;
+  const permission = new AbortController();
+  const ticket = crypto.randomUUID();
+  let approvals = 0;
+  let output = "";
+  let offered = 0;
+  const waiting = gate();
+  const producing = gate();
+  const stops: string[] = [];
+  let issued!: ReturnType<typeof liveInputs>;
+  let request!: applicationAuthority.RunnerRequest;
+  let member!: LiveSelection;
+  function start() {
+    return mounted(b, (input, app, turns) => {
+      issued = liveInputs(input);
+      input.registry = () => registry;
+      input.live!.actor = (actual, lead) => {
+        if (!assignment || !lead || lead.key !== session || actual.scope.turn !== assignment.scope.turn || actual.agent.definition !== assignment.lead) return;
+        request = actual;
+        const scope = assignment.scope;
+        member = { kind: "lead", scope, tag: scope.turn, id: actual.agent.id, generation: actual.scope.generation,
+          agent: actual.agent, run: actual.run, incarnation: lead.incarnation };
+        return { member: () => member, observe() { first.placed.set(session, null); return () => {}; },
+          retained(op) { const original = issued.saved.get(op); if (original) return { original }; } };
+      };
+      installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => registration,
+        first(db, user, id, adapter) {
+          if (db === app.db && user === OWNER && id === chat && generation === adapter)
+            return { idle: true, assignment: mode === "replaced" && decision ? { ...plan, workflow: "other" } : plan,
+              auth: credential, signal };
+        },
+        current(db, scope, offer) {
+          if (db !== app.db || scope.user !== OWNER || scope.chat !== chat || scope.session !== session) return;
+          if (offer && !assignment) {
+            const run = turns()?.runs.running(OWNER, scope.turn);
+            if (!run || run.id !== offer.run || run.generation !== generation || run.lead !== "co-gm") return;
+            assignment = { ...plan, scope, run: offer.run, inputDigest: offer.inputDigest };
+          }
+          if (assignment && same(assignment.scope, scope)) return { auth: credential, approval: assignment, signal };
+        },
+        approve(db, proposal) {
+          approvals++;
+          if (db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
+            || proposal.writer !== request.writer || proposal.command.run !== request.run
+            || proposal.candidate.sha256 !== new Bun.CryptoHasher("sha256").update(output).digest("hex")) return;
+          decision = digest(mode === "changed" ? { ...proposal, writer: "other" } : proposal);
+          return ticket;
+        },
+        decision(db, id) {
+          if (db === app.db && id === ticket && decision) {
+            if (mode === "withdraw" && db.query("SELECT 1 FROM kv WHERE user=? AND key=? AND value LIKE ?")
+              .get(OWNER, "turn.lead." + digest([OWNER, assignment?.scope.turn]), '%"uncertain"%')) permission.abort();
+            return { digest: decision, signal: permission.signal };
+          }
+        },
+      });
+      Object.assign(input, installed.authority);
+    }, { retained, database: source.path }, false, undefined, { answers: [() => {
+      if (!assignment || !request) throw Error("missing");
+      output = crypto.randomUUID() + "Ω";
+      const reply = replying(output, "A");
+      if (typeof reply === "function" || !("pieces" in reply)) throw Error("missing");
+      producing.open();
+      return { pieces: [{ hold: waiting }, ...reply.pieces] };
+    }], stop: async id => { stops.push(id); return true; } });
+  }
+  const first = await start();
+  credential = first.auth;
+  const meta = { id: generation, model: "A", created: 1 };
+  const done = Promise.withResolvers<void>();
+  const play: ReplyRun = async (out, abort) => {
+    try {
+      if (mode === "closed") out.finish();
+      await first.lane.play(tag, { ...out, acceptContent(text) {
+        offered++;
+        if (mode === "dropped") return;
+        const state = out.acceptContent?.(text);
+        if (mode === "lost") throw Error("interrupted");
+        return state;
+      } }, abort);
+    } finally { done.resolve(); }
+  };
+  const response = mode === "whole" ? wholeReply(play, meta, signal) :
+    Promise.resolve(streamedReply(play, meta, signal, { clock: MACHINE_CLOCK, turn: true }));
+  const bytes = response.then(r => r.text());
+  try {
+    await Promise.race([producing.opened, done.promise.then(() => { throw Error("missing"); })]);
+    if (!assignment) throw Error("missing");
+    const { scope } = assignment;
+    const run = first.turns.runs.running(OWNER, scope.turn)!;
+    expect(run.reply).toBe("");
+    expect(approvals).toBe(0);
+    expect(offered).toBe(0);
+    if (mode === "stop") {
+      const item = leadStop(request, member, scope, generation, false);
+      issued.saved.set(item.control.op, item);
+      expect(await stopRun(first, item, "turn")).toMatchObject({ receipt: { state: "effective" } });
+      expect(await stopRun(first, item, "turn")).toMatchObject({ receipt: { state: "effective" } });
+      expect(stops).toEqual([generation]);
+    }
+    waiting.open();
+    const text = await bytes;
+    await run.over;
+    expect(first.model.requests).toHaveLength(1);
+    expect(approvals).toBe(mode === "stop" ? 0 : 1);
+    const accepted = mode === "stream" || mode === "whole";
+    expect(text.split(output)).toHaveLength(accepted || mode === "lost" ? 2 : 1);
+    expect(offered).toBe(accepted || mode === "lost" || mode === "closed" || mode === "dropped" ? 1 : 0);
+    expect(run.error?.text).toBeUndefined();
+    expect(run.reply).toBe(accepted ? output : "");
+    expect(run.firstWord !== null).toBe(accepted);
+    expect(run.released !== null).toBe(accepted);
+    if (mode === "denied" || mode === "changed" || mode === "replaced" || mode === "stop") {
+      expect(installed.status(scope)).toBe("unresolved");
+      return;
+    }
+    if (mode === "withdraw") expect(permission.signal.aborted).toBe(true);
+    await first.app.close();
+    const reopened = await start();
+    try {
+      credential = reopened.auth;
+      const state = mode === "stream" ? "enqueued" : mode === "whole" ? "buffered" :
+        mode === "lost" || mode === "closed" || mode === "dropped" ? "uncertain" : "unresolved";
+      expect(installed.status(scope)).toBe(mode === "withdraw" ? undefined : state);
+      if (mode === "stream" || mode === "lost") {
+        const replay = await wholeReply((out, stop) => reopened.lane.play(tag, out, stop), meta, signal);
+        expect(replay.ok).toBe(false);
+        expect(await replay.text()).not.toContain(output);
+        expect(installed.status(scope)).toBe(state);
+      }
+      expect(reopened.turns.runs.record(OWNER, scope.turn)?.reply).toBe(accepted ? output : "");
+      expect(reopened.model.requests).toHaveLength(0);
+      expect(approvals).toBe(mode === "stop" ? 0 : 1);
+      if (accepted) {
+        const prior = decision;
+        decision = digest("other");
+        expect(installed.status(scope)).toBeUndefined();
+        decision = prior;
+        expect(installed.status(scope)).toBe(state);
+        if (mode === "stream") {
+          await reopened.app.writes.run(db => {
+            db.run("UPDATE turn_run SET reply=? WHERE user=? AND id=?", ["C", OWNER, run.id]);
+          });
+          expect(installed.status(scope)).toBeUndefined();
+        }
+        permission.abort();
+        expect(installed.status(scope)).toBeUndefined();
+      }
+    } finally { await reopened.app.close(); }
+  } finally {
+    waiting.open();
+    await first.app.close();
   }
 });

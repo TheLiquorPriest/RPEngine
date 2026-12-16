@@ -2,10 +2,11 @@
 // window. The producer owns the directory and policy, Harness owns its cuts.
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { AuthorityUse, Clock, ContractFacet, ContractFences, ContractGrant, ContractPermission, ContractRegistration, Harness,
-  Ref, ReplyPermit, ReplyRequest, ToolAdmission } from "rp-harness/contract";
+  Ref, ReplyPermit, ReplyReleaseCandidate, ReplyRequest, ToolAdmission } from "rp-harness/contract";
 import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same, sources } from "../evidence/scope";
+import { automatic } from "./lead-release";
 import { Operation } from "./operation";
 import type { Admission, LeadIssuer } from "./types";
 
@@ -91,22 +92,22 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
   const registration = structuredClone(issuer.registration());
   const installed = structuredClone(registration);
 
-  function release(op: Operation, request: ReplyRequest): ReplyPermit | undefined {
+  function release(op: Operation, request: ReplyRequest, candidate?: ReplyReleaseCandidate): ReplyPermit | undefined {
     const { agent, run, scope, leadAccess, enrollment } = op.facts;
     const output = leadAccess?.output;
     const bindingRev = op.leadBinding;
     const lead = enrollment?.record.lead;
     const head = request.expected;
-    if (!bindingRev || !lead || !output || !leadAccess || !head || !same(op.verifiedDraft(), head)
+    if (!automatic(op.facts, request, candidate) || !bindingRev || !lead || !output || !leadAccess || !head || !same(op.verifiedDraft(), head)
       || head.id !== leadAccess.draft.target.id || head.kind !== "window"
       || head.space !== scope.path.space || !nonblank(head.rev) || !nonblank(head.digest) || head.part
       || !same(request, { by: agent, run, action: "release", order: 0, expected: head, digest: request.digest })) return;
     const { key, incarnation, conversation } = lead;
     const permit = { op: output.op, sources: output.sources, release: { bindingRev,
       sessions: [{ key, incarnation, conversation }], lead: key, windows: ["reply"] } };
-    const unit = structuredClone(op.held.releaseUnit?.(app.db, structuredClone(request), bindingRev));
+    const unit = structuredClone(op.held.releaseUnit?.(app.db, structuredClone(request), bindingRev, structuredClone(candidate)));
     const hash = unit?.approval.release?.part.digest;
-    if (!unit || !hash || !/^[a-f0-9]{64}$/.test(hash)
+    if (!unit || !hash || hash !== candidate.sha256 || !/^[a-f0-9]{64}$/.test(hash)
       || digest([output.form, true, [], hash, conversation, null, null]) !== request.digest) return;
     const part = { kind: "reply-part", space: scope.path.space, id: digest([scope.path, scope.generation, head.id, 0]),
       rev: digest([request, permit]), digest: hash };
@@ -116,7 +117,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     if (!same(unit.request, { mode: "peer", action, intent }) || unit.approval.bindingRev !== bindingRev
       || !same(unit.approval.release, { part, order: 0 }) || !same(unit.policy, leadAccess.policy)
       || !same(unit.empty, output.binding.empty) || !op.current()) return;
-    const pin = { request, unit, bindingRev };
+    const pin = { request, unit, bindingRev, candidate };
     if (op.placement && !same(op.placement, pin)) return;
     op.placement ??= structuredClone(pin);
     return structuredClone(permit);
@@ -163,10 +164,10 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
         return true;
       },
       permits: (call, phase) => record && bound() && permits(op, call, phase) && valid(),
-      reply(request) {
+      reply(request, candidate) {
         if (!record || !valid()) return;
-        if (bound() && same(request, make.request)) return structuredClone(make.permit);
-        if (viewing()) return release(op, request);
+        if (candidate === undefined && bound() && same(request, make.request)) return structuredClone(make.permit);
+        if (viewing()) return release(op, request, candidate);
       },
     };
   }
