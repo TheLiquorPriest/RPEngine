@@ -116,7 +116,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   const installed = retainedAddress(app.db, input);
   function address(owner: SeatOwner) {
     const { user, chat, session } = owner;
-    const sample = installed?.({ user, chat, session });
+    const sample = installed?.address({ user, chat, session });
     const id = installed ? sample?.store : input.store({ user, chat, session });
     const writer = installed ? sample?.writer : input.seat({ user, chat, session })?.current();
     if (nonblank(id) && writer && Object.hasOwn(writer, "chat") && writer.user === owner.user
@@ -247,7 +247,44 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     active: (scope, run) => watching?.(scope, run) });
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
+  // A Job may establish a catalog before there is a first Talk. Only a
+  // complete, current set of committed Job placements proves that case.
+  function emptyTalks(scope: TrustedRunScope) {
+    if (!installed || !registration || !available()) return;
+    const { user, chat, generation } = scope;
+    const members = installed.jobsOnly(scope);
+    if (!members?.length) return;
+    const limits = input.limits();
+    const { boardReadBytes, boardReadRows } = app.config.live;
+    const pinned = (store: string, kind: "session" | "job", item: string) => app.db.query(
+      `SELECT 1 FROM evidence_retention WHERE user=? AND origin=? AND kind=? AND item=? AND destination=?
+        AND EXISTS(SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?)`
+    ).get(user, chat ?? "", kind, item, store, user, store, generation);
+    const current = () => {
+      if (!available() || installed.jobsOnly(scope) !== members ||
+        members.length > Math.min(limits.scan, boardReadRows)) return false;
+      const aggregate = catalogSeat(user, chat);
+      if (!aggregate || !same(aggregate.at.scope, scope) || !pinned(aggregate.at.store, "session", scope.session)) return false;
+      if (chat !== undefined && !app.db.query(`SELECT 1 FROM tree_chat t JOIN chat c ON c.user=t.user AND c.id=t.chat
+        WHERE t.user=? AND t.chat=? AND t.deleted IS NULL AND c.deleted IS NULL
+          AND c.source_chat IS NULL AND c.source_message IS NULL`).get(user, chat)) return false;
+      let left = Math.min(limits.bytes, boardReadBytes);
+      for (const { session, job: id } of members) {
+        const { at, writer } = locate({ user, chat, session });
+        const cut = jobCut.get(user, id, Math.min(left, limits.documentBytes));
+        if (!cut || writer !== aggregate.writer || (at.store === aggregate.at.store) !== (chat !== undefined)
+          || !pinned(at.store, "session", session) || !pinned(at.store, "job", id)
+          || !registration.verify(at.scope, JSON.parse(cut.value))) return false;
+        left -= Buffer.byteLength(cut.value);
+      }
+      return !app.db.query("SELECT 1 FROM talk INDEXED BY talk_by_opening WHERE user=? AND chat IS ? LIMIT 1")
+        .get(user, chat ?? null) && available() && installed.jobsOnly(scope) === members;
+    };
+    requireEvidence(current(), "unavailable");
+    return current;
+  }
   return {
+    emptyTalks,
     get leadIssuer() { return input.leadIssuer; },
     ...(threads && {
       activeTalks: (scope: TrustedRunScope) => available() ? activeTalks?.(scope) : undefined,

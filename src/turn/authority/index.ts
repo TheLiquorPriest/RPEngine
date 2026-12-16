@@ -437,6 +437,13 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   });
   const prepare = source.history;
   const lane: LaneAuthority = {
+    emptyTalks(scope) {
+      const op = bound(scope);
+      const { use } = op.facts;
+      requireEvidence(use.kind === "summary" && use.target.kind === "talk-heads", "forbidden");
+      const confirm = source.emptyTalks?.(scope);
+      if (confirm) return () => local.getStore() === op && op.current() && confirm();
+    },
     ...(prepare && {
       async prepareHistory() {
         const api = harness().talks;

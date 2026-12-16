@@ -41,6 +41,7 @@ export type RetentionRoot = Omit<BackupPeer, "path"> & {
   writer: RetentionWriter;
   comparison?(session: string): RetentionWriter | undefined;
   member?(session: string): boolean;
+  job?(session: string): string | undefined;
   aliases: readonly string[];
   earlier?: boolean;
   catalog?: boolean;
@@ -60,6 +61,7 @@ export interface RetentionIssuer {
   close(): Promise<void>;
 }
 
+type JobMember = { session: string; job: string };
 type Inventory = {
   store(owner: Owner): string | undefined;
   seat(owner: Owner): RetentionWriter | undefined;
@@ -68,6 +70,7 @@ type Inventory = {
 
 const mounts = new WeakMap<Database, {
   inventory: Inventory;
+  jobsOnly(owner: Owner): readonly JobMember[] | undefined;
   address(owner: Owner): { store: string; writer: NonNullable<ReturnType<RetentionWriter["current"]>> } | undefined;
   durable?: DurablePort;
   admit(): Promise<BackupAdmission>;
@@ -109,9 +112,14 @@ export function retainedAddress(db: Database, ports: Inventory) {
   const installed = () => mounts.get(db) === mount && ports.seat === mount.inventory.seat
     && ports.store === mount.inventory.store && ports.catalog === mount.inventory.catalog;
   if (!installed()) return;
-  return (owner: Owner) => {
-    const sample = installed() && mount.address(owner);
-    if (sample && installed()) return sample;
+  return {
+    address(owner: Owner) {
+      const sample = installed() && mount.address(owner);
+      if (sample && installed()) return sample;
+    },
+    jobsOnly(owner: Owner) {
+      if (installed()) return mount.jobsOnly(owner);
+    },
   };
 }
 
@@ -168,6 +176,9 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     async function load(epoch: string) {
       const seats = new Map<string, { root: RetentionRoot; writer: RetentionWriter }>();
       const catalogs = new Map<string | undefined, string>();
+      // Classify the complete membership during the existing inventory walk.
+      // A chatless catalog has separate physical roots for its members.
+      const jobs = new Map<string | undefined, JobMember[] | null>();
       const owners = new Map<string, CopyOwner>();
       const peers: BackupPeer[] = [];
       const roots = new Map<string, RetentionRoot>();
@@ -175,7 +186,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       const generations = new Map<string, Set<string>>();
       let remaining = bytes, count = 0, visited = 0;
       for await (const record of issuer.roots(structuredClone(scope), rows, bytes, stopped)) {
-        const { writer, member, comparison, ...metadata } = record;
+        const { writer, member, comparison, job, ...metadata } = record;
         complete(Array.isArray(record.aliases) && record.aliases.length + (record.history?.length ?? 0) < remaining);
         const root = { ...structuredClone(metadata), writer, member, comparison };
         const { owner, store, aliases, file, history } = root;
@@ -227,12 +238,22 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           return !failed && !!now && Object.hasOwn(now, "chat") && same(now, expected);
         }
         complete(current(session, writer, pinned));
+        if (root.earlier || history?.length || !job) jobs.set(chat, null);
         if (root.earlier) continue;
         for (const name of [session, ...aliases]) {
           if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
           complete(live() && (remaining -= 32) >= 0);
           const address = key(chat, name);
           complete(!seats.has(address));
+          if (jobs.get(chat) !== null && !(root.catalog && name === session)) {
+            const id = job?.(name);
+            const group = jobs.get(chat) ?? [];
+            if (!id || group.length >= rows) jobs.set(chat, null);
+            else {
+              group.push({ session: name, job: id });
+              jobs.set(chat, group);
+            }
+          }
           // The same signed member must witness a history opening and
           // answer the physical comparison. Never mix observer identities.
           const observer = name !== session && root.comparison ? root.comparison(name) : writer;
@@ -252,7 +273,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           } });
         }
       }
-      return { seats, owners, roots, peers, count, catalogs, earlier, generations };
+      return { seats, owners, roots, peers, count, catalogs, earlier, generations, jobs };
     }
     type View = Awaited<ReturnType<typeof load>>;
     let view = await load(revision);
@@ -552,6 +573,11 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     };
     mounts.set(db, {
       inventory: ports,
+      jobsOnly(owner) {
+        if (!opened || preparing || refreshing || builds.barred || db.inTransaction ||
+          owner.session !== view.catalogs.get(owner.chat) || !lookup(owner)?.root.catalog) return;
+        return view.jobs.get(owner.chat) ?? undefined;
+      },
       address(owner) {
         const at = view;
         const found = !refreshing && lookup(owner);
