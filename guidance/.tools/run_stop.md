@@ -1,7 +1,10 @@
 ---
-description: run_stop as the model is told it - what the tool does, and what each of its arguments is.
-doing: stopping a turn's run
+description: How to stop work at the user's request.
+doing: stopping work
 arguments:
-  turn: "The id of the turn whose run is to stop, as runs_list or turns_list gives it."
+  turn: The id of the turn whose reply the user wants to stop.
+  run: The id of one running turn, job, conversation or stretch.
+  session: The standing session's key in this chat.
+  lane: The lane name shown for the agent in runs_list.
 ---
-Stops a turn going on now, as the Stop control does: where its reply is not out Lumiverse is told first, and the generation ends as stopped, keeping what it had; the run stops where it stands, and what it recorded before stays. It says whether the turn was running. The user is asked first: say which turn, what its agents are doing and that the run ends where it stands; call this only on their yes. A job's run is stopped with owner_job_cancel, not here.
+Give exactly one of turn, run, session or lane. Tell the user which work would end and that what it already recorded stays. Stop it only with their agreement. If a turn lead is involved, confirm that turn with the user and give its id. Check what stopped and what is still at work.

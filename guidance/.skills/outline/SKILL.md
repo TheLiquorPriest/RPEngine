@@ -55,4 +55,4 @@ Read the whole outline at its current revision. Lock that revision with `artifac
 
 ## When play goes another way
 
-Someone who chose otherwise chose. Keep what happened. Record why the plan changed and amend the affected beat with `artifact_amend`, giving the lock and the reference to the reason. Review what depends on that beat. Keep the work that still stands. Lock the changed plan and bind it again after comparing the revisions. Tell the people affected which part changed and where they can pick up.
+When someone chooses a different course, keep what happened. Record why the plan changed and amend the affected beat with `artifact_amend`, giving the lock and the reference to the reason. Review what depends on that beat. Keep the work that still stands. Lock the changed plan and bind it again after comparing the revisions. Tell the people affected which part changed and where they can pick up.

@@ -1,8 +1,14 @@
 ---
-description: run_say as the model is told it - what the tool does, and what each of its arguments is.
-doing: saying a word to a turn's run
+description: How to pass the user's words to a running agent, a session or a window.
+doing: passing on the user's words
 arguments:
-  turn: "The id of the turn whose run is to hear it, as runs_list or turns_list gives it."
-  text: "What to say, in the user's own words as they gave them."
+  to: A session such as @gm or @character:Mara, or a window as # followed by its encoded name.
+  text: The user's words as they gave them.
+  urgent: Set true if the user wants the recipient to hear this before going on.
+  wake: Set true if the user wants to wake an idle session.
+  turn: The turn id. Without to, this addresses the lead of that turn.
+  run: The run id to look in for the recipient.
+  session: A standing session key. Use this in place of to for that session.
+  lane: A lane with one matching recipient. Use to as well if several agents work there.
 ---
-Says something to the lead of a turn's run while it works, as the user's own words: it reaches the lead at its next model call, and the turn's trace shows it. It says whether it was said: a turn that is not running, or empty words, are told as they are. Say only what the user asked to be said, in their words.
+Pass on only what the user asked you to say. Use at most one of turn, run, session or lane to narrow the address. If it matches more than one recipient, check runs_list and ask whom the user means. An inbox entry records delivery. It cannot tell you whether someone read the message.

@@ -688,6 +688,7 @@ export async function renderTurnStart(
     }
   }
   const settingsObj: JsonObject = {
+    ...(settings.askAtOutline ? { ask_at_outline: true } : {}),
     ...(settings.replyPartsAtOnce > 1 ? { parts_at_once: settings.replyPartsAtOnce } : {}),
     ...(settings.replyReleaseParts ? { release_parts: true } : {}),
     ...(settings.permissions.engine === "never" ? { engine_off: true } : {}),

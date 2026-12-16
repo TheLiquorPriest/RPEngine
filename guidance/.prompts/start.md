@@ -110,6 +110,9 @@ This turn is not an ordinary one:
 {{#settings}}
 
 ## The player's settings that bear on this turn
+{{#ask_at_outline}}
+- The player wants to see the locked outline in Production and answer before play.
+{{/ask_at_outline}}
 
 {{#parts_at_once}}
 - Parts of one reply may be written at once, up to {{parts_at_once}} (reply.partsAtOnce).

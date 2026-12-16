@@ -1,8 +1,11 @@
 ---
-description: run_pause as the model is told it - what the tool does, and what each of its arguments is.
-doing: holding a turn's run, or letting it go on
+description: How to hold or release one target in a chat.
+doing: changing a pause
 arguments:
-  turn: "The id of the turn whose run is to be held or let go, as runs_list or turns_list gives it."
-  resume: "True to let a run go on where the user's pause held it; left out or false, to hold it."
+  turn: The id of the turn to hold or release.
+  run: The id of one run, including a job or a conversation.
+  session: The key of a standing session in this chat.
+  lane: The lane name shown for the agent in runs_list.
+  resume: Set true to lift this pause. Leave out or set false to pause.
 ---
-Holds a turn's run before its next model call, as the Pause control does: the call in flight finishes, and Stop still stops it. With `resume` true it lets a run go on where the pause held it. It says whether anything was done: a turn that is not running, or a run that is not held, is told as it is. The user's pause is their own control of the run; use it on their word.
+Use the user's chosen target. Give exactly one of turn, run, session or lane. A call already under way can finish. A pause holds the next call. A session or lane pause also applies to later work there. Lifting one pause leaves any others in place.

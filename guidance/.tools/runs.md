@@ -1,7 +1,12 @@
 ---
-description: How the Assistant's runs tools are called - run_stop, run_pause, run_say, approval_answer, chat_settle, turn_halted and turn_go_on. The read of what is at work now (runs_list) is in the family turn-reads. It says how to call them, not when. Delete this file and an agent that finds them by search is given no such guide.
+description: How the Assistant reads and steers work on the Live page.
 ---
-The runs family is what is going on now and the user's hand on it, as the Live page and a turn's card offer it. runs_list, in the family turn-reads, gives the runs at work and the questions waiting for the user's word. run_stop ends a turn's run, which the user is asked first; run_pause holds it before its next call or lets it go on; run_say says a word to the lead of the run; approval_answer gives the user's yes or no to a write a lane set to Confirm; chat_settle does Settle now on the chat's newest turn: the keeper and the Clerk record its reply as it now reads, and nothing is written into the chat. turn_halted reads what of the chat's turns stopped before they finished and can be gone on with; turn_go_on goes on with one, as it stood or on another connection, model or effort, from an earlier point, or with more of a limit. A turn is named by its id, in the chat the tool works on. A job's run is stopped with owner_job_cancel.
+Use runs_list in turn-reads to find the work and the questions waiting on it. In a private conversation, act only on the user's express instructions. Name one target for run_pause or run_stop. Give resume as true to lift a pause. Use run_say to pass on the user's words. Check the result before reporting what changed.
+
+For a player question, use ask_answer with the run, agent and call from the same entry in asks. Give the user's exact words. An empty string means the user chose Go on. For permission to write, use approval_answer with the approval id and their yes or no.
+
+Use chat_settle to record the latest reply without writing into the chat. Check turn_halted for unfinished turns. With turn_go_on the user can continue from the break or an earlier call, choose another connection, model or effort, or add to a limit.
 
     tool_use {"name": "run_pause", "args": {"turn": "a-turn-id"}}
+    tool_use {"name": "ask_answer", "args": {"run": "a-run-id", "agent": "author-1", "call": "a-call-id", "text": "Keep the door open."}}
     tool_use {"name": "turn_go_on", "args": {"turn": "a-turn-id", "connection": "Spare"}}

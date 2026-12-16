@@ -1,5 +1,9 @@
 # Rights for the Author (`4.01.md`, section 2.5; `4.01-definitions.md`, section 5).
-# Inherits `speak`, `start`, `windows.*` and `draw: "no"` from `_all/permissions.yml`.
+# Inherits `start`, `windows.*` and `draw: "no"` from `_all/permissions.yml`.
+
+# The Author may ask the player directly while the turn waits for an answer.
+speak:
+  "@player": "yes"
 
 windows:
   # The Author owns and writes the turn's outline and the reply.

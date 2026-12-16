@@ -51,13 +51,13 @@ async function atWork() {
   };
 }
 
-test("a talk of a chat and a talk of no chat each find the five tools in the runs family", async () => {
+test("a talk of a chat and a talk of no chat each find the controls in the runs family", async () => {
   const b = await openTurnBed({ answers: [] });
   beds.push(b);
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
     expect({ name: "runs_list", family: offer.family("runs_list") }).toEqual({ name: "runs_list", family: "turn-reads" });
-    for (const name of ["run_stop", "run_pause", "run_say", "approval_answer"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "runs" });
+    for (const name of ["run_stop", "run_pause", "run_say", "ask_answer", "approval_answer"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "runs" });
   }
   const none = await talkOffer(b, TALK_OF_NONE);
   expect(linesOf(await none.call("runs_list"))).toEqual(["Nothing is going on, and no question waits for the user's word."]);
@@ -71,6 +71,9 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   const listed = await offer.call("runs_list");
   expect(listed?.error).toBeUndefined();
   expect(linesOf(listed)).toEqual(["1 run at work; 0 questions wait for the user's word."]);
+  expect(held(listed)).toMatchObject({ asks: [], items: [], sessions: expect.any(Array) });
+  expect((await offer.call("run_pause", { turn, lane: "story" }))?.error).toBeTrue();
+  expect((await offer.call("ask_answer", { run: "absent", agent: "author-1", call: "absent", text: "" }))?.error).toBeTrue();
   const runs = held(listed).runs;
   expect(runs).toEqual(JSON.parse(JSON.stringify(b.turns.harness.live.running(USER))));
   expect(Array.isArray(runs) && isObject(runs[0]) && isObject(runs[0].scope) ? runs[0].scope.turn : null).toBe(turn);
@@ -111,6 +114,26 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   const over = await offer.call("run_pause", { turn });
   expect(over?.error).toBe(true);
   expect(linesOf(over)).toEqual([`Turn ${turn} has no run going on now, so nothing was done.`]);
+}, 30_000);
+
+test("the Assistant answers only the selected open player call, including an explicit Go on", async () => {
+  const b = await openTurnBed({ answers: [
+    { pieces: [{ call: "say", id: "question", args: { to: "@player", text: "Shall I go on?", wait: true } }] },
+    replying("The light holds."),
+  ] });
+  beds.push(b);
+  b.host.send(CHAT, "I raise the lamp.");
+  const done = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  const ask = await b.until("an open player question", () =>
+    b.turns.harness.live.running(USER).flatMap(r => r.asking ?? [])[0] ?? null);
+  const target = { run: ask.run, agent: ask.agent.id, call: ask.call };
+  const listed = held(await offer.call("runs_list", { chat: CHAT }));
+  expect(listed.asks).toMatchObject([{ ...target, kind: "player" }]);
+  expect((await offer.call("ask_answer", { ...target, call: "another", text: "" }))?.error).toBeTrue();
+  expect((await offer.call("ask_answer", { ...target, text: "" }))?.error).toBeUndefined();
+  expect((await offer.call("ask_answer", { ...target, text: "Another answer" }))?.error).toBeTrue();
+  expect((await done).error).toBeNull();
 }, 30_000);
 
 test("run_stop stops a turn's run where it stands, as Stop does, and a turn that is not running is told so", async () => {

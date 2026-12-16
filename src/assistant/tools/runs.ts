@@ -1,18 +1,18 @@
-// The Assistant's `runs` family: what is going on now, and the user's hand on it, as the Live page and a turn's card offer it
-// (`src/turn/live-routes.ts`, `src/turn/routes.ts`, `src/turn/review.ts`): the runs at work with the questions waiting for the user's
-// word, a turn's run stopped, held before its next call and let go, a word said to the lead of a turn's run, the user's yes or no to a
-// write a lane set to Confirm is waiting on, and a turn that stopped before it finished read and gone on with, as the line under its
-// reply offers it. The tools call the routes' own functions (`liveOps`, `turnOps.stop`, `turnOps.halted`, `turnOps.goOn`, `reviewOps`),
-// so each does what the page's control does, as the user's own act. A job's run is stopped with owner_job_cancel.
-
-import type { Effort, JsonObject, JsonValue } from "rp-harness/contract";
+// The Assistant uses the same owner controls as Live. A command names the
+// user's selected work and, for a question, its exact agent, call and revision.
+import { RouteError } from "../../app";
+import type { SteerPress } from "../../shared/steer";
+import { livePress } from "../../turn/authority/owner";
+import { steerOps } from "../../turn/steer";
+import type { SteerAction } from "../../turn/steer-binding";
+import type { Effort, JsonObject, JsonValue, RunView } from "rp-harness/contract";
 import type { Reply } from "../../iface/kit";
 import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { JoinedTurnError } from "../../store";
 import { liveOps } from "../../turn/live-routes";
 import { reviewOps } from "../../turn/review";
 import { shouldHideFigures, stripFigures } from "../figures";
-import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { type AssistantCall, type AssistantFamily, isTalk, receipt } from "../kit";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -57,6 +57,84 @@ async function acting(call: AssistantCall, work: () => Promise<Reply>): Promise<
   }
 }
 
+const TARGETS = { turn: TEXT, run: TEXT, session: TEXT, lane: TEXT };
+const targets = ["turn", "run", "session", "lane"] as const;
+
+function privateCall(call: AssistantCall) {
+  return !call.company && isTalk(call.scope) && !call.scope.turn && call.scope.user === call.deps.app.auth.owner
+    && call.agent.definition === "assistant" && !call.signal.aborted;
+}
+
+function observe(call: AssistantCall, view: RunView): SteerPress {
+  return { op: call.callId, ...livePress(view) };
+}
+
+function runsIn(call: AssistantCall) {
+  return liveOps(call.deps.turns()).running(call.scope.user, chatOf(call)).filter(r => r.scope.user === call.scope.user);
+}
+
+function leads(call: AssistantCall, view: RunView, turn = view.scope.turn) {
+  if (!turn || turn !== view.scope.turn || view.what === "job" || view.what === "talk") return false;
+  const active = call.deps.turns().runs.running(call.scope.user, turn);
+  return active?.chat === call.chat && active.traceRun === view.run;
+}
+
+function stopRun(view: RunView): SteerAction | undefined {
+  const { run, scope, what, sessions } = view;
+  switch (what) {
+    case "turn": return { kind: "stopTurn", run };
+    case "job": return { kind: "cancelJob", job: run, run };
+    case "talk": return { kind: "stopTalk", run, session: scope.session };
+    case "stretch": return sessions.length === 1 ? { kind: "stopStretch", run, key: sessions[0].key } : undefined;
+  }
+}
+
+async function control(args: JsonObject, call: AssistantCall, stop: boolean) {
+  const named = targets.filter(k => args[k] !== undefined);
+  if (!privateCall(call)) return call.reply().line("run_private").fail();
+  if (named.length !== 1 || !text(args[named[0]])) return call.reply().line("run_target").fail();
+  const [key] = named;
+  const id = text(args[key]);
+  const chat = chatOf(call);
+  const { user } = call.scope;
+  const turns = call.deps.turns();
+  const resume = !stop && args.resume === true;
+  let action: SteerAction | undefined;
+  let press: SteerPress | undefined;
+  if (key === "turn" || key === "run") {
+    if (key === "turn") {
+      const row = turns.store.user(user).turn(id);
+      if (!row || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${id}.`);
+      if (row.joined) throw new JoinedTurnError(id, row.joined);
+    }
+    const matches = runsIn(call).filter(r => key === "run" ? r.run === id : leads(call, r, id));
+    if (matches.length !== 1) return key === "turn" ? call.reply().line("run_not_going", { turn: id })
+      .data({ chat, turn: id, ...(stop ? { stopped: false } : { done: false }) }).fail() : call.reply().line("run_missing").fail();
+    const [view] = matches;
+    press = observe(call, view);
+    action = stop ? (leads(call, view) ? { kind: "stopTurn", run: view.run } : stopRun(view)) : key === "turn" ? { kind: resume ? "letGoTurn" : "pauseTurn", chat, turn: id }
+      : { kind: resume ? "letGo" : "pause", run: id };
+    if (action?.kind === "stopTurn") press.confirmTurn = view.scope.turn;
+    if (action?.kind === "stopStretch") press.sessionIncarnation = view.sessions[0].stretch;
+  } else if (key === "session") {
+    action = { kind: stop ? "stopSession" : resume ? "letGoSession" : "pauseSession", chat, key: id };
+  } else {
+    action = { kind: stop ? "stopLane" : resume ? "letGoLane" : "pauseLane", chat, lane: id };
+  }
+  if (!action) return call.reply().line("run_missing").fail();
+  const result = await steerOps(turns).tool(user, call.signal, action, press);
+  const done = result.done === true;
+  const reply = call.reply();
+  if (key === "turn") {
+    reply.line(done ? stop ? "run_stopped" : resume ? "run_resumed" : "run_paused" : resume ? "run_not_held" : "run_not_going",
+      { turn: id }).data({ chat, turn: id, ...(stop ? { stopped: done } : { done }) }).data(plain(result));
+  } else {
+    reply.line(done ? "run_control" : "run_missing", { id, stop, resume, pause: !stop && !resume })
+      .data(plain({ chat, [key]: id, ...result }));
+  }
+  return done ? receipt(reply, { changed: [`${key}:${id}`], changes: [] }) : reply.fail();
+}
+
 export const family: AssistantFamily = {
   name: "runs",
   tools: [
@@ -77,69 +155,89 @@ export const family: AssistantFamily = {
         const questions = reviewOps(turns)
           .waiting(user)
           .filter((q) => chat === "" || q.chat === chat);
+        const sessions = runs.flatMap(r => r.sessions.map(s => ({ ...s, chat: r.scope.chat, run: r.run })));
+        const asks = runs.flatMap(r => (r.asking ?? []).filter(q => q.run === r.run && q.state === "open")
+          .map(q => ({ ...q, kind: "player", chat: r.scope.chat, agent: q.agent.id })));
+        const items = [...asks, ...questions.map(q => ({ ...q, kind: "approval" }))];
         const reply = call.reply();
-        if (runs.length === 0 && questions.length === 0) return reply.line("runs_none");
-        const held = runs.filter((r) => r.held).length;
-        const hide = await shouldHideFigures(call);
-        const runsData = hide ? stripFigures(plain(runs)) : plain(runs);
-        const questionsData = hide ? stripFigures(plain(questions)) : plain(questions);
-        return reply.line("runs_listed", { n: runs.length, one: runs.length === 1, held, anyHeld: held > 0, waiting: questions.length, oneQuestion: questions.length === 1 }).data({ runs: runsData, questions: questionsData });
+        if (runs.length === 0 && !items.length) return reply.line("runs_none").data({ runs: [], sessions: [], asks: [], questions: [], items: [] });
+        const held = runs.filter(r => r.held).length;
+        const data = plain({ runs, sessions, asks, questions, items });
+        return reply.line("runs_listed", { n: runs.length, one: runs.length === 1, held, anyHeld: held > 0,
+          waiting: items.length, oneQuestion: items.length === 1 }).data(await shouldHideFigures(call) ? stripFigures(data) : data);
       },
     },
     {
-      name: "run_stop",
-      asks: true,
-      tier: "write",
-      at: "chat",
-      properties: { turn: TEXT },
-      required: ["turn"],
-      example: { turn: "a-turn-id" },
+      name: "run_stop", asks: true, tier: "write", at: "chat",
+      properties: TARGETS, required: [], example: { turn: "a-turn-id" },
+      run: (args, call) => acting(call, () => control(args, call, true)),
+    },
+    {
+      name: "run_pause", asks: true, tier: "write", at: "chat",
+      properties: { ...TARGETS, resume: YES_NO }, required: [], example: { turn: "a-turn-id" },
+      run: (args, call) => acting(call, () => control(args, call, false)),
+    },
+    {
+      name: "run_say", asks: true, tier: "write", at: "chat",
+      properties: { ...TARGETS, to: TEXT, text: TEXT, urgent: YES_NO, wake: YES_NO },
+      required: ["text"], example: { to: "@gm", text: "Keep the scene in the lamp room." },
       async run(args, call) {
-        const chat = chatOf(call);
-        return await acting(call, async () => {
-          const turn = text(args.turn);
-          const done = await call.deps.services.turnReads?.().turns.stop(call.scope.user, chat, turn);
-          if (done === undefined) return call.reply().line("not_given").fail();
-          if (!done.stopped) return call.reply().line("run_not_going", { turn }).data({ chat, turn, stopped: false }).fail();
-          // The turn's run is told to stop; what it had recorded stays, and a turn stopped before its reply's first word is dropped.
-          return receipt(call.reply().line("run_stopped", { turn }).data({ chat, turn, stopped: true }), { changed: [`turn:${turn}`], changes: [] });
+        return acting(call, async () => {
+          if (!privateCall(call)) return call.reply().line("run_private").fail();
+          const chat = chatOf(call);
+          const named = targets.filter(k => args[k] !== undefined);
+          const words = typeof args.text === "string" ? args.text : "";
+          if (!words.trim() || named.length > 1 || named.some(k => !text(args[k]))) return call.reply().line("run_target").fail();
+          const key = named[0];
+          const id = text(args[key]);
+          let to = text(args.to);
+          let press: SteerPress | undefined;
+          let turn: string | undefined;
+          if (key === "session") {
+            if (to && to !== "@" + id) return call.reply().line("run_target").fail();
+            to = "@" + id;
+          } else if (key) {
+            const matches = runsIn(call).filter(v => key === "turn" ? leads(call, v, id)
+              : key === "run" ? v.run === id : v.agents.some(a => a.agentLane === id));
+            if (matches.length !== 1) return call.reply().line("run_missing").fail();
+            const [view] = matches;
+            if (key === "lane") {
+              const recipients = view.agents.filter(a => a.agentLane === id && (!to || to === "@" + (a.key ?? a.definition)));
+              if (recipients.length !== 1) return call.reply().line("run_target").fail();
+              to = "@" + (recipients[0].key ?? recipients[0].definition);
+            }
+            if (!to && !leads(call, view) && view.what === "stretch" && view.sessions.length === 1) to = "@" + view.sessions[0].key;
+            if (leads(call, view)) turn = view.scope.turn;
+            press = observe(call, view);
+            if (to.startsWith("@")) press.sessionIncarnation = view.sessions.find(s => s.key === to.slice(1))?.stretch;
+          }
+          const action: SteerAction | undefined = to ? { kind: "tell", chat, to, text: words,
+            urgent: args.urgent === true, wake: args.wake === true } : turn ? { kind: "sayTurn", chat, turn, text: words } : undefined;
+          if (!action) return call.reply().line("run_target").fail();
+          const result = await steerOps(call.deps.turns()).tool(call.scope.user, call.signal, action, press);
+          const reply = call.reply().line(!result.done ? "run_missing" : to ? "run_sent" : "run_said", { turn, to })
+            .data(plain({ chat, turn, to, ...result }));
+          return result.done ? receipt(reply, { changed: [turn ? "turn:" + turn : "recipient:" + to], changes: [] }) : reply.fail();
         });
       },
     },
     {
-      name: "run_pause",
-      tier: "write",
-      at: "chat",
-      properties: { turn: TEXT, resume: YES_NO },
-      required: ["turn"],
-      example: { turn: "a-turn-id" },
+      name: "ask_answer", asks: true, tier: "write", at: "chat",
+      properties: { run: TEXT, agent: TEXT, call: TEXT, text: TEXT }, required: ["run", "agent", "call", "text"],
+      example: { run: "a-run-id", agent: "author-1", call: "a-call-id", text: "Keep the door open." },
       async run(args, call) {
-        const chat = chatOf(call);
-        return await acting(call, async () => {
-          const turn = text(args.turn);
-          const resume = args.resume === true;
-          const live = liveOps(call.deps.turns());
-          const done = resume ? await live.resume(call.scope.user, chat, turn) : await live.pause(call.scope.user, chat, turn);
-          if (!done.done) return call.reply().line(resume ? "run_not_held" : "run_not_going", { turn }).data({ chat, turn, done: false }).fail();
-          return receipt(call.reply().line(resume ? "run_resumed" : "run_paused", { turn }).data({ chat, turn, done: true }), { changed: [`turn:${turn}`], changes: [] });
-        });
-      },
-    },
-    {
-      name: "run_say",
-      tier: "write",
-      at: "chat",
-      properties: { turn: TEXT, text: TEXT },
-      required: ["turn", "text"],
-      example: { turn: "a-turn-id", text: "Keep the scene in the lamp room." },
-      async run(args, call) {
-        const chat = chatOf(call);
-        return await acting(call, async () => {
-          const turn = text(args.turn);
-          const said = typeof args.text === "string" ? args.text : "";
-          const done = await liveOps(call.deps.turns()).say(call.scope.user, chat, turn, said);
-          if (!done.done) return call.reply().line("run_not_say", { turn }).data({ chat, turn, done: false }).fail();
-          return receipt(call.reply().line("run_said", { turn }).data({ chat, turn, done: true }), { changed: [`turn:${turn}`], changes: [] });
+        return acting(call, async () => {
+          if (!privateCall(call)) return call.reply().line("run_private").fail();
+          const run = text(args.run), agent = text(args.agent), id = text(args.call);
+          const views = runsIn(call).filter(r => r.run === run);
+          const asks = views.length === 1 ? views[0].asking?.filter(q => q.run === run && q.agent.id === agent && q.call === id && q.state === "open") : [];
+          if (asks?.length !== 1 || typeof args.text !== "string") return call.reply().line("ask_missing").fail();
+          const [ask] = asks;
+          const result = await steerOps(call.deps.turns()).tool(call.scope.user, call.signal,
+            { kind: "answer", run, agent, call: id, question: ask.id, text: args.text }, { ...observe(call, views[0]), rev: ask.rev });
+          const reply = call.reply().line(result.done ? "ask_sent" : "ask_missing", { agent })
+            .data(plain({ run, agent, call: id, answered: result.done, ...result }));
+          return result.done ? receipt(reply, { changed: ["ask:" + ask.id], changes: [] }) : reply.fail();
         });
       },
     },
@@ -154,9 +252,16 @@ export const family: AssistantFamily = {
           const approval = text(args.approval);
           const go = args.go === true;
           const reason = text(args.reason);
-          const done = await reviewOps(call.deps.turns()).answer(call.scope.user, approval, { go, ...(go || reason === "" ? {} : { reason }) });
+          if (!privateCall(call)) return call.reply().line("run_private").fail();
+          const turns = call.deps.turns();
+          const target = turns.store.db.query<{ chat: string; job: string | null; state: string }, [string, string]>(
+            "SELECT chat,job,state FROM approval WHERE user=? AND id=?").get(call.scope.user, approval);
+          const done = target?.state === "waiting" ? await steerOps(turns).tool(call.scope.user, call.signal, {
+            kind: "approval", id: approval, ...(target.job ? { job: target.job } : { chat: target.chat }),
+            answer: { go, ...(go || !reason ? {} : { reason }) },
+          }) : { answered: false, settled: !!target };
           const reply = call.reply();
-          if (!done.answered) return reply.line(done.state === "settled" ? "approval_settled" : "approval_unknown", { approval }).data({ approval, answered: false, state: done.state }).fail();
+          if (!done.answered) return reply.line(done.settled ? "approval_settled" : "approval_unknown", { approval }).data({ approval, answered: false, state: done.settled ? "settled" : "unknown" }).fail();
           // The answer is kept as the user gave it and reaches the agent that waits; the page has no Undo of it.
           return receipt(reply.line(go ? "approval_yes" : "approval_no", { approval }).data({ approval, answered: true, go }), { changed: [`approval:${approval}`], changes: [] });
         });

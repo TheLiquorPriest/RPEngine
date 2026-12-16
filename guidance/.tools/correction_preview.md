@@ -9,6 +9,6 @@ arguments:
 ---
 Check what depends on a recorded revision without changing the story. When the user asks about a record selected on the page, call correction_preview once with {"selected":true}. The selection belongs to this message alone. Explain what the visible links show. If the selection is unavailable, ask the user to select the record again.
 
-For a read by id, keep the same ref and rev throughout. Each page shows one focus and its path from the source. Continue only when the user asks for more.
+For a read by id, keep the same ref and rev throughout. Each page shows one focus and its path from the source. Follow the links you need to answer the user's question. Say where the record ends or where a link is missing.
 
 Separate direct uses, excerpts and things derived from them from independent support and possible matches. Check notes that could bring a disputed detail back. Report which writers are active or still owe work and what reached them. An offer alone does not show receipt. If coverage is uncertain or the walk was cut short, say what remains unknown. A correction still needs the user's instructions.
