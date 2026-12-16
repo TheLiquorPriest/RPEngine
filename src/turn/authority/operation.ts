@@ -2,7 +2,7 @@
 // stack. Each instance closes over one hold and rechecks it inside the write.
 import { isDeepStrictEqual } from "node:util";
 import type {
-  AuthorityLease, Check, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, TrustedScope, WorkRef,
+  AuthorityLease, Check, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, ToolAdmission, TrustedScope, WorkRef,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
@@ -128,6 +128,12 @@ export class Operation {
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
   readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
+  // The reader takes a private copy once per lookup. It may recheck that
+  // same admission through delivery, but a second lookup cannot reuse it.
+  #selection?: ToolAdmission;
+  claimSelection(admission: ToolAdmission) {
+    return (this.#selection ??= admission) === admission;
+  }
   // Tied to this enrollment only. A command or second producer cannot
   // borrow an automatic placement in place of a dispatched tool.
   leadBinding?: {

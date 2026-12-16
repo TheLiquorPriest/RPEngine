@@ -19,7 +19,7 @@ type Read = Pick<ProducerCall, "name" | "args" | "gateArgs" | "requiredRight" | 
   & { tier: "read"; from: "host" | "rph" };
 export type ReadTemplate = {
   id: string; family: string; call: Read;
-  correction?: { source: Ref; version: string; firstInvocation?: string; firstWriter?: string };
+  correction?: { source: Ref; version: string; selected?: true; firstInvocation?: string; firstWriter?: string };
 };
 export type OriginalTalk = Omit<Enrollment, "authorization"> & {
   account: NonNullable<ReturnType<RetentionOwner["current"]>>;
@@ -136,12 +136,13 @@ export async function registration(turns: Turns, original: Pick<OriginalTalk, "r
   const { user, chat, session } = scope;
   if (reads.length > limits.scan) return;
   if (projection?.reader !== undefined) {
-    if (!chat || !isTalk(scope) || scope.turn || reads.length !== 1 || !reads[0].correction || !approvedRead(reads[0], scope)) return;
+    if (!chat || !isTalk(scope) || scope.turn || reads.length !== 1 || !reads[0].correction?.selected
+      || projection.firstRun !== undefined || reads[0].correction.firstWriter !== undefined || !approvedRead(reads[0], scope)) return;
     const current = await previewReader(turns, { user, chat, session }, limits);
     if (current && current.version === projection.reader && same(agent, current.agent)) return current.version;
     return;
   }
-  if (await turns.talks.agent({ user, chat, session }) !== agent.definition) return;
+  if (reads.some(r => r.correction?.selected) || await turns.talks.agent({ user, chat, session }) !== agent.definition) return;
   if (chat === undefined) return reads.length ? undefined : digest([agent, scope.grant]);
   const at = { user, chat, session };
   const registry = await declaration(turns, at, agent.definition, limits, reads.some(r => r.correction));

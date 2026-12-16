@@ -283,17 +283,18 @@ function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmis
 }
 
 export function preview(call: Omit<ProducerCall, "op" | "invocation">, scope: Admission["scope"],
-  grant: Pick<CorrectionGrant, "source" | "version"> & { firstInvocation?: string }, invocation?: string) {
+  grant: Pick<CorrectionGrant, "source" | "version" | "selected"> & { firstInvocation?: string }, invocation?: string) {
   const { source, firstInvocation, version } = grant;
   const args = call.args;
   if (!scope.chat || call.name !== "correction_preview" || call.from !== "host" || call.tier !== "read"
     || call.right !== undefined || call.requiredRight !== undefined || call.permission !== undefined
     || call.permissions !== undefined || call.actions !== undefined || call.switchable !== undefined
     || source.space !== scope.path.space || ![source.id, source.kind, source.rev, source.digest, version].every(nonblank)
-    || !args || typeof args !== "object" || Array.isArray(args) || args.ref !== source.id || args.rev !== source.rev
+    || !args || typeof args !== "object" || Array.isArray(args)
     || (call.gateArgs !== undefined && !same(call.gateArgs, args))) return false;
-  return Object.keys(args).every(k => ["chat", "ref", "rev", "cursor"].includes(k))
-    && (!Object.hasOwn(args, "chat") || args.chat === scope.chat)
+  if (grant.selected) return call.parent === undefined && firstInvocation === invocation
+    && args.selected === true && Object.keys(args).length === 1;
+  return args.ref === source.id && args.rev === source.rev && Object.keys(args).every(k => ["ref", "rev", "cursor"].includes(k))
     && (Object.hasOwn(args, "cursor") ? nonblank(args.cursor) && nonblank(firstInvocation) && firstInvocation !== invocation
       : firstInvocation === invocation);
 }
@@ -303,6 +304,7 @@ export function correction(op: Operation | undefined, admission: ToolAdmission) 
   const approved = op.dispatched(admission.op);
   const grant = approved?.read?.correction;
   if (approved && grant && matches(op.facts, approved, admission) && op.current()) {
+    if (grant.selected && !op.claimSelection(admission)) return;
     return structuredClone({ ...grant, call: approved.call, checkpoint: op.facts.checkpoint });
   }
 }

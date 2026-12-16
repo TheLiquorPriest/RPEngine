@@ -2,10 +2,13 @@
 description: When to use correction_preview and what each argument means.
 doing: checking what a correction could affect
 arguments:
-  ref: Copy the evidence id from the record you want to check.
-  rev: Copy the exact revision of that record, even if a newer one exists.
-  cursor: On later pages, copy next from the preceding result. Keep the original ref and rev.
+  selected: Set this to true by itself to inspect the record the user selected with this message.
+  ref: For a record named by id, copy its evidence id. Leave this out with selected.
+  rev: Give the exact revision with ref, even if a newer revision exists.
+  cursor: When continuing a read by id, copy next from the preceding result. Keep the original ref and rev.
 ---
-Read what depends on one recorded revision in this chat. This leaves the story and all work unchanged. Each page shows one focus and its path from the source. Follow next until it is empty. Use the same source throughout.
+Check what depends on a recorded revision without changing the story. When the user asks about a record selected on the page, call correction_preview once with {"selected":true}. The selection belongs to this message alone. Explain what the visible links show. If the selection is unavailable, ask the user to select the record again.
+
+For a read by id, keep the same ref and rev throughout. Each page shows one focus and its path from the source. Continue only when the user asks for more.
 
 Separate direct uses, excerpts and things derived from them from independent support and possible matches. Check notes that could bring a disputed detail back. Report which writers are active or still owe work and what reached them. An offer alone does not show receipt. If coverage is uncertain or the walk was cut short, say what remains unknown. A correction still needs the user's instructions.

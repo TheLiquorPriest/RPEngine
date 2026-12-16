@@ -9,7 +9,7 @@
 
 import type { JsonValue } from "rp-harness/contract";
 import type { Reply } from "../../iface/kit";
-import { TEXT } from "../../iface/kit";
+import { TEXT, YES_NO } from "../../iface/kit";
 import type { CorrectionPreview } from "../../turn/correction-preview";
 import type { RevisionOps, RevisionShown } from "../../turn/revise";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
@@ -75,21 +75,32 @@ export const family: AssistantFamily = {
       name: "correction_preview",
       tier: "read",
       replay: "safe",
-      at: "chat",
-      properties: { ref: TEXT, rev: TEXT, cursor: TEXT },
-      required: ["ref", "rev"],
+      // Use the thread's chat only. Keep the original keys so the kit
+      // cannot strip a supplied chat or level before this comparison.
+      properties: { selected: YES_NO, ref: TEXT, rev: TEXT, cursor: TEXT },
+      required: [],
       example: { ref: "hint-7", rev: "2" },
       async run(args, call, origin) {
         const fail = (code: string) => call.reply().line(code).refusedWith({ code }).fail();
-        const { ref, rev, cursor } = args;
-        if (typeof ref !== "string" || typeof rev !== "string" || (cursor !== undefined && typeof cursor !== "string")
-          || Object.keys(args).some(key => !["ref", "rev", "cursor"].includes(key))) return fail("correction_invalid");
-        if (call.company || !call.deps.services.correctionPreview) return fail("correction_unavailable");
+        if (call.company || !call.scope.chat || !call.deps.services.correctionPreview) return fail("correction_unavailable");
         const { scope, agent, callId, signal } = call;
         try {
           const preview = call.deps.services.correctionPreview();
           if (!preview) return fail("correction_unavailable");
-          const page = await preview.read({ kind: "assistant", scope, agent, callId, ...origin }, chatOf(call), { ref, rev, cursor }, signal);
+          const caller = { kind: "assistant" as const, scope, agent, callId, ...origin };
+          if (Object.hasOwn(args, "selected")) {
+            if (args.selected !== true || Object.keys(args).length !== 1) return fail("correction_invalid");
+            const result = await preview.selected(caller, call.scope.chat, signal);
+            if ("code" in result) return fail(result.code);
+            const { edges, more, uncertain } = result;
+            return call.reply().line("correction_selected", {
+              n: edges.length, one: edges.length === 1, more, uncertain,
+            }).data(plain(result), { pretty: false });
+          }
+          const { ref, rev, cursor } = args;
+          if (typeof ref !== "string" || typeof rev !== "string" || (cursor !== undefined && typeof cursor !== "string")
+            || Object.keys(args).some(key => !["ref", "rev", "cursor"].includes(key))) return fail("correction_invalid");
+          const page = await preview.read(caller, call.scope.chat, { ref, rev, cursor }, signal);
           if ("code" in page) return fail(page.code);
           const { edges, uncertain } = page.items[0];
           return call.reply().line("correction_preview", {

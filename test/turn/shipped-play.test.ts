@@ -11,7 +11,7 @@
 // Every name is invented.
 
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -230,34 +230,55 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing",
     expect(page.body.entries.some(e => e.kind === "agent")).toBeTrue();
     expect(b.model.requests).toHaveLength(3);
     const selection = { id: release.id, rev: release.rev };
-    // The message can identify the detail to the reader. Only the
-    // separately selected pair can authorize the tool call.
-    const args = { ref: release.id, rev: release.rev };
-    const send = (correction = selection) => b.page("POST", thread + "/messages", { message: JSON.stringify(args), correction });
+    const send = (correction = selection) => b.page("POST", thread + "/messages", { message: "B", correction });
+    const privateValues = [reply, run.traceRun!, turn.id, ...list.body.items.flatMap(r => [r.id, r.rev])];
     if (mode === "selected") {
       expect((await send({ ...selection, rev: saved.rev })).status).toBe(404);
       expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
       expect(b.model.requests).toHaveLength(3);
-      b.model.add(call("correction_preview", args, "preview"), words("C"));
-      expect((await send()).status).toBe(202);
-      await b.until("the selected read to settle", async () => (await b.app.builds.busy()) === 0);
+      const reader = b.app.hooks.assistant.correctionPreview!()!;
+      const selected = reader.selected.bind(reader);
+      let repeat: unknown, explicit: unknown;
+      const lookup = spyOn(reader, "selected").mockImplementation(async (caller, chat, signal) => {
+        const answer = await selected(caller, chat, signal);
+        repeat = await selected(caller, chat, signal);
+        explicit = await reader.read(caller, chat, { ref: release.id, rev: release.rev }, signal);
+        return answer;
+      });
+      try {
+        b.model.add(call("correction_preview", { selected: true }, "preview"), words("C"));
+        expect((await send()).status).toBe(202);
+        await b.until("the selected read to settle", async () => (await b.app.builds.busy()) === 0);
+      } finally {
+        lookup.mockRestore();
+      }
+      expect(repeat).toEqual({ code: "correction_unavailable" });
+      expect(explicit).toEqual({ code: "correction_unavailable" });
       expect(b.model.requests).toHaveLength(5);
-      expect(reqText(b.model.requests[3])).toContain(release.id);
-      expect(reqText(b.model.requests[3])).toContain(release.rev);
+      expect(reqText(b.model.requests[3].messages.at(-1))).toContain('"B"');
       const results = toolResultsOf(b.model.requests[4]);
       expect(results).toHaveLength(1);
       expect(results[0]).toMatchObject({ tool: "correction_preview", error: false });
       const { text } = results[0];
-      expect(text).toContain(release.rev);
-      expect(text).toContain(saved.rev);
-      expect(text).toContain('"coverageUnknown":true');
-      expect(text).not.toContain(reply);
-      expect(text).not.toContain(run.traceRun!);
-      expect(text).not.toContain(turn.id);
+      expect(text).toContain(JSON.stringify({
+        source: { type: "release", unavailable: false },
+        edges: [
+          { direction: "from", type: "saved", unavailable: false, relation: "use", strength: "direct", category: "dependent" },
+          { direction: "to", type: "input", unavailable: false, relation: "use", strength: "direct", category: "dependent" },
+        ],
+        active: 0, owed: 0, coverageUnknown: true, truncated: false, uncertain: true, more: true,
+      }));
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(b.app.config.live.boardReadBytes);
       const answered = await b.page<{ entries: { kind: string; tool?: string }[] }>("GET", thread);
       expect(answered.status).toBe(200);
-      expect(answered.body.entries.some(e => e.kind === "tool" && e.tool === "correction_preview")).toBeTrue();
+      expect(answered.body.entries.filter(e => e.kind === "user")).toMatchObject([{ text: "A" }, { text: "B" }]);
+      expect(answered.body.entries.find(e => e.kind === "tool")).toMatchObject({
+        tool: "correction_preview", arguments: { selected: true },
+      });
+      for (const value of privateValues) {
+        expect(reqText(answered.body.entries)).not.toContain(value);
+        expect(reqText(b.model.requests.slice(3))).not.toContain(value);
+      }
       expect(answered.body.entries.at(-1)?.kind).toBe("agent");
       await revoke();
     }
@@ -266,6 +287,17 @@ for (const mode of ["release", "replacement", "withdraw", "sign out", "missing",
     expect((await send()).status).toBe(404);
     expect(authorizations.all(USER)).toEqual(closed);
     expect(b.model.requests).toHaveLength(mode === "selected" ? 5 : 3);
+    if (mode === "selected") {
+      b.model.add(words("D"));
+      expect((await b.page("POST", thread + "/messages", { message: "C" })).status).toBe(202);
+      await b.until("the ordinary post to settle", async () => (await b.app.builds.busy()) === 0);
+      expect(b.model.requests).toHaveLength(6);
+      const history = b.model.requests[5].messages;
+      expect(history.some(m => m.role === "toolResult" && reqText(m).includes("coverageUnknown"))).toBeTrue();
+      for (const value of privateValues) expect(reqText(history)).not.toContain(value);
+      expect(b.app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE user=? AND invocation IS NOT NULL").get(USER))
+        .toEqual({ n: 1 });
+    }
     expect(await b.page<Choices>("GET", evidence)).toEqual(list);
   }
 }));

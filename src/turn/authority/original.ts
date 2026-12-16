@@ -102,6 +102,13 @@ function template(page: TalkOrigin, read: TalkRead, id: string, view?: Projectio
   const selection = { id: source.id, rev: source.rev, continuation };
   if (!same(read, { kind: "correction", chat: page.scope.chat, selection }) ||
     !Object.keys(source).every(k => ["space", "kind", "id", "rev", "part", "digest"].includes(k))) return;
+  // An installed reader gets one first page. Seal its source separately
+  // from the literal call the writer must observe on this submission.
+  if (view.reader !== undefined) {
+    if (!view.played || first || next !== undefined) return;
+    return { id, family: "revisions", call: { name: "correction_preview", from: "host", tier: "read", args: { selected: true } },
+      correction: { source, version, selected: true } };
+  }
   return { id, family: "revisions", call: { name: "correction_preview", from: "host", tier: "read",
     args: { ref: source.id, rev: source.rev, ...(continuation && { cursor: continuation.cursor }) } },
     correction: { source, version, firstInvocation: first?.invocation,
@@ -239,7 +246,7 @@ export function originalAuthority(app: App, { correction, observeParent, played,
     if (!grant) return true;
     const { source, version, firstInvocation } = grant;
     const view = projection(request, source);
-    if (!view || !same(source, view.source) || view.version !== version
+    if (!view || !same(source, view.source) || view.version !== version || (view.reader !== undefined) !== !!grant.selected
       || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes || original.projection.reader !== view.reader
       || !readable(app.db, page, source, request.agent.id, view.bytes)) return false;
     const { firstRun } = original.projection;
