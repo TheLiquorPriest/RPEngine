@@ -1,9 +1,9 @@
 // The page owns the send. Its one optional read is independent of the
 // later tool call. Only the enrolled Harness task may consume it.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import type { Ref, TrustedRunScope } from "rp-harness/contract";
+import type { AuthorityLimits, Ref, SourceMaterial, TrustedRunScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import { removing, unplaced } from "../../app/retained";
 import { correctionVersion } from "../correction-preview";
@@ -15,11 +15,47 @@ import { registration, retentionAuthority, TALK_ROLE, type EnrollmentOwner, type
   type ReadTemplate, type RetainedTalk } from "./enrollment";
 import { threadCommands } from "./thread-commands";
 import { chatStamp, sameScope } from "./owner";
-import type { Catalog, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
+import type { Catalog, Producer, ProducerCall, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
 
 type Projection = { source: Ref; version: string; rows: number; bytes: number };
+// Observation of the signed parent only. The issuer must separately hold
+// the running call, chosen slot, material and executor before any dispatch.
+export interface AssistantParent {
+  lost: AbortSignal;
+  current(): {
+    producer: Producer; original: OriginalTalk; authorization: string; continuity: string;
+    supervisor: TrustedRunScope; declaration: string;
+  } | undefined;
+  task(call: ProducerCall, checkpoint: string): Promise<{
+    op: string; invocation: string; digest: string;
+    slots: { slot: number; definition: string; inputDigest: string; material: SourceMaterial }[];
+  } | undefined>;
+}
+
+// A bounded brief authored in this invocation can go to a kept helper
+// of the same definition. No other material or ambient read is delegated.
+function pieces(call: ProducerCall, definition: string, limits: AuthorityLimits) {
+  const { args } = call;
+  if (call.name !== "task" || call.from !== "rph" || call.tier !== "read" || call.requiredRight !== "start"
+    || call.right !== "yes" || call.parent !== undefined || call.gateArgs !== undefined || call.switchable !== undefined
+    || call.permission !== undefined || call.permissions !== undefined || call.actions !== undefined
+    || !nonblank(call.op) || !nonblank(call.invocation) || !args || typeof args !== "object" || Array.isArray(args)
+    || !Array.isArray(args.pieces) || !args.pieces.length || args.pieces.length > Math.min(limits.scan, limits.pieces)
+    || !same(args, { pieces: args.pieces }) || Buffer.byteLength(encode(call)) > Math.min(limits.bytes, limits.inputBytes)) return;
+  const slots = [];
+  for (const [slot, piece] of args.pieces.entries()) {
+    if (!piece || typeof piece !== "object" || Array.isArray(piece) || !nonblank(piece.brief)
+      || !piece.brief.isWellFormed() || !same(piece, { brief: piece.brief, keep: true,
+        ...(piece.agent !== undefined && { agent: definition }) })) return;
+    slots.push({ slot, definition, inputDigest: digest(piece), size: Buffer.byteLength(piece.brief),
+      hash: createHash("sha256").update(piece.brief).digest("hex") });
+  }
+  return slots;
+}
+
 type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt" | "threads"> & {
   thread?: ThreadOwner["open"];
+  observeParent?(parent: AssistantParent): void;
   // Independently resolve the page choice for the current recipient. Use
   // the same authority, projection stamp and limits as the held reader.
   correction?(db: Database, scope: TrustedRunScope, recipient: string, id: string, rev: string): Projection | undefined;
@@ -141,7 +177,7 @@ function closed(db: Database, page: TalkOrigin, run: string, bytes: number, cont
 
 // The private send context exists only during the installed enroll call.
 // A later locator, including a recovered call, cannot issue another original.
-export function originalAuthority(app: App, { correction, ...input }: Inputs): RetentionAuthority {
+export function originalAuthority(app: App, { correction, observeParent, ...input }: Inputs): RetentionAuthority {
   const sending = new AsyncLocalStorage<Send>();
   const { owner, turns, thread, ...ports } = input;
   const attest = owner.continuity;
@@ -240,7 +276,10 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
     const reads = approved ? [approved] : [];
     const policySet = input.registry();
     const registry = policySet.rev, registryDigest = digest(policySet);
-    const stamp = await registration(lane, { request, reads }, limits);
+    let declaration: string | undefined;
+    const observe = !read && attest && policySet.actions.includes("post") && policySet.roles.includes(TALK_ROLE)
+      ? observeParent : undefined;
+    const stamp = await registration(lane, { request, reads }, limits, observe ? value => { declaration = value; } : undefined);
     if (!stamp || !page.live() || signal.aborted || !same(account, owner.current()) || registryDigest !== digest(input.registry())
       || prior && digest([prior.saved.original, stamp]) !== prior.saved.authorization) return;
     if (prior && prior.writer !== request.writer && (!attest || attest !== owner.continuity
@@ -273,6 +312,8 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
       stale = true;
       return false;
     };
+    const releasedParent = observe && declaration ? new AbortController() : undefined;
+    let supervisorGrant: (() => Ref | undefined) | undefined;
     const actor = input.live?.actor?.(structuredClone(request));
     if (input.live && !actor) return;
     return {
@@ -307,6 +348,51 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
         }, undefined, signal);
         saved = entry;
         requireEvidence(await registered(), "stale");
+        const registeredTask = declaration;
+        if (observe && releasedParent && registeredTask && attest) {
+          const cut = attest.call(owner, request.writer, request.store);
+          const lost = AbortSignal.any([signal, app.builds.stopping, releasedParent.signal]);
+          const producer = { store: request.store, checkpoint, submission, attempt: original.origin.attempt, run };
+          // This grant identifies the enrolled lead in the roster. It is
+          // separate from the account grant and grants no start or tool use.
+          const principal = request.agent.id;
+          const grant = { space: path.space, kind: "talk-supervisor", id: submission, rev: checkpoint,
+            digest: page.seal(["supervisor", producer, principal, authorization, registeredTask, cut ?? null]) };
+          const supervisor = { ...scope, principal, grant };
+          const current = () => {
+            if (lost.aborted) return;
+            try {
+              if (cut && principal !== scope.principal && attest === owner.continuity && active() && held(app.db)?.row.state === "issued"
+                && attest.call(owner, request.writer, request.store) === cut) {
+                return structuredClone({ producer, original, authorization, continuity: cut, supervisor, declaration: registeredTask });
+              }
+            } catch { /* A lost writer cannot supply membership. */ }
+            releasedParent.abort();
+          };
+          supervisorGrant = () => current()?.supervisor.grant;
+          observe({ lost, current, async task(input, expected) {
+            if (expected !== checkpoint || !current()) return;
+            const call = structuredClone(input);
+            const selected = pieces(call, request.agent.definition, limits);
+            if (!selected) return;
+            let next: string | undefined;
+            try {
+              if (await registration(lane, original, limits, value => { next = value; }) === stamp
+                && next === registeredTask && current()) {
+                const key = digest(call);
+                const slots = selected.map(({ hash, size, ...item }) => {
+                  const source = { space: path.space, kind: "task-brief", rev: checkpoint, digest: hash,
+                    id: page.seal(["brief", producer, registeredTask, key, item]) };
+                  const material: SourceMaterial = { source, size, unit: "bytes", mode: "required" };
+                  return { ...item, material };
+                });
+                const choice = { op: call.op, invocation: call.invocation, digest: key, slots };
+                if (Buffer.byteLength(encode(choice)) <= limits.bytes && current()) return choice;
+              }
+            } catch { /* No positive observation on an incomplete read. */ }
+            releasedParent.abort();
+          } });
+        }
       },
       current(db) {
         if (!saved) return db === app.db && live() ? { original, bindings: [] } : undefined;
@@ -353,12 +439,14 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
         }, undefined, signal);
       },
       visible: (db, who, to, ref) => db === app.db && live() && sameScope(who, scope) && to === request.agent.id
-        && (same(policy, ref) || !!source && same(source, ref)),
-      external: (db, ref) => db === app.db && live() && same(policy, ref) ? "current" : "unknown",
+        && (same(policy, ref) || !!source && same(source, ref)
+          || ref.kind === "talk-supervisor" && same(supervisorGrant?.(), ref)),
+      external: (db, ref) => db === app.db && live() && (same(policy, ref)
+        || ref.kind === "talk-supervisor" && same(supervisorGrant?.(), ref)) ? "current" : "unknown",
       provenance: () => undefined,
       delivery: db => !stale && db === app.db && current(page, original, registryDigest)
         && lookup(db, page, run, limits.bytes)?.row.state === "closed",
-      release() { released = true; },
+      release() { released = true; releasedParent?.abort(); },
     };
   }
 

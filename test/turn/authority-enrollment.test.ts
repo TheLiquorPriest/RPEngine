@@ -19,7 +19,7 @@ import { assistantRetention, createRetainedThread, createdRetention, prepareReta
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
-import { originalAuthority } from "../../src/turn/authority/original";
+import { originalAuthority, type AssistantParent } from "../../src/turn/authority/original";
 import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { isRecord } from "../../src/shared/json";
 import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-reader";
@@ -574,6 +574,8 @@ test("missing, moved, withdrawn or ambiguous originals refuse the authenticated 
     o => { o.record.withdrawn = [o.submission]; },
     o => { o.registry = "old"; },
     o => { o.reads = [...o.reads, { ...stock, id: "another" }]; },
+    o => { o.reads[0].call.name = "task"; },
+    o => { o.reads[0].call.name = "sub"; },
     o => { o.reads[1].correction!.source = ref(o.request.scope.path.space, "other"); },
     o => { o.reads[1].call.gateArgs = {}; },
     o => { o.reads[1].call.requiredRight = "other"; },
@@ -1229,7 +1231,7 @@ async function installation(bed: Bed) {
     const body: unknown = await reply.json();
     if (!isRecord(body) || typeof body.session !== "string") throw Error("unavailable");
     const auth = app.auth.answer("page", body.session, "tcp")!;
-    return { call: pageRoutes({ app, auth, http: body.session }), server, headers: bearer(body.session) };
+    return { call: pageRoutes({ app, auth, http: body.session }), auth, server, headers: bearer(body.session) };
   }
   return { local, config: { lumiverse }, host, page };
 }
@@ -1755,6 +1757,109 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     expect((await fresh.call("GET", "/:talk/close/:op", id, {}, undefined, op)).receipt).toEqual(closed.receipt!);
     expect(closes).toBe(1);
     await next.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test.each(["credential", "start"])("the installed Assistant observes its own Task slots until withdrawal of %s", async loss => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const release = Promise.withResolvers<void>();
+  const queued: Promise<void>[] = [];
+  try {
+    const parents: AssistantParent[] = [];
+    const issuer = Object.assign((...args: Parameters<typeof work>) => work(...args),
+      { observeParent: (parent: AssistantParent) => { parents.push(parent); } });
+    const pieces = [{ brief: "bay", keep: true }, { brief: "sea", keep: true }];
+    const model = scriptedModel([{ pieces: [{ call: "task", args: { pieces } }] }, { pieces: [{ text: "B" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const live = compose({ ...local, retention: { work: issuer },
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: live.areas, config });
+    try {
+      const { call, auth } = await page(app);
+      const turns = live.turns()!;
+      const lane = turns.authority!;
+      const port = turns.env.authority!.producer!;
+      const authorize = port.authorize.bind(port);
+      let admitted = 0;
+      const asked = Promise.withResolvers<ProducerCall>();
+      let observed: ReturnType<AssistantParent["current"]>;
+      spyOn(port, "authorize").mockImplementation(async (...args) => {
+        const actual = structuredClone(args[0]);
+        try {
+          const [parent] = parents;
+          observed = parent.current();
+          const { producer: { checkpoint }, original } = observed!;
+          const choice = await parent.task(actual, checkpoint);
+          expect(choice).toMatchObject({ op: actual.op, invocation: actual.invocation, digest: digest(actual),
+            slots: pieces.map((piece, slot) => ({ slot, definition: original.request.agent.definition,
+              inputDigest: digest(piece), material: { size: 3, mode: "required", unit: "bytes" } })) });
+          expect(await parent.task(actual, checkpoint)).toEqual(choice);
+          expect(await parent.task(actual, "other")).toBeUndefined();
+          const changes: JsonObject[] = [{ agent: "other" }, { keep: false }, { attach: ["other"] }, { fork: true }];
+          for (const change of changes) {
+            expect(await parent.task({ ...actual, args: { pieces: [{ ...pieces[0], ...change }] } }, checkpoint)).toBeUndefined();
+          }
+          if (loss === "start") {
+            const dir = join(bed.paths.files, ".agents", original.request.agent.definition);
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, "permissions.yml"), 'start:\n  "*": "no"\n');
+            expect(await parent.task(actual, checkpoint)).toBeUndefined();
+          }
+          asked.resolve(actual);
+        } catch (error) { asked.reject(error); }
+        await release.promise;
+        const plan = await authorize(...args);
+        if (plan) admitted++;
+        return plan;
+      });
+      const post = lane.post.bind(lane);
+      spyOn(lane, "post").mockImplementation((...args) => {
+        const result = post(...args);
+        queued.push(result);
+        return result;
+      });
+      const id = (await call("POST", "", "", {}, { chat, message: "coast" })).talk.id;
+      expect(queued).toHaveLength(1);
+      const actual = await Promise.race([asked.promise, queued[0].then(() => { throw Error("ended"); })]);
+      expect(actual).toMatchObject({ name: "task", right: "yes", requiredRight: "start", args: { pieces } });
+      expect(parents).toHaveLength(1);
+      const [parent] = parents;
+      const { original, producer, supervisor } = observed!;
+      const { checkpoint } = producer;
+      expect(original.request.scope.session).toBe(id);
+      expect(original.request.scope.principal).toBe(original.account.scope.principal);
+      expect(supervisor.principal).toBe(original.request.agent.id);
+      expect(supervisor.principal).not.toBe(original.request.scope.principal);
+      expect(supervisor.grant).not.toEqual(original.request.scope.grant);
+      // Even the same locator and input outside the active producer must fail.
+      expect(await parent.task(actual, checkpoint)).toBeUndefined();
+      if (loss === "credential") {
+        expect(parent.current()).toEqual(observed);
+        await app.auth.endSession(auth.credential!.hash);
+      }
+      expect(parent.current()).toBeUndefined();
+      expect(parent.lost.aborted).toBeTrue();
+      expect(await parent.task(actual, checkpoint)).toBeUndefined();
+      release.resolve();
+      if (loss === "credential") {
+        await expect(queued[0]).rejects.toThrow();
+        expect(model.requests).toHaveLength(1);
+      } else {
+        // Withdrawing start leaves the original page free to get a reply.
+        await queued[0];
+        expect(model.requests).toHaveLength(2);
+        expect(model.requests[1].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: true });
+      }
+      expect(admitted).toBe(0);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(queued);
+      await app.close();
+    }
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
@@ -2572,6 +2677,7 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     const prior = active ? undefined : await createRetainedThread(setup, first, auth, selected);
     if (active) await prepareRetainedOwner(setup, first, auth);
     await setup.close();
+    const parents: AssistantParent[] = [];
     const entered = Promise.withResolvers<void>();
     const model = scriptedModel([() => {
       entered.resolve();
@@ -2579,7 +2685,9 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     }], { contextWindow: 128_000, maxTokens: 4000 });
     const open = async () => {
       let turns: Turns | undefined;
-      const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
+      const retention = active ? { work: Object.assign((...args: Parameters<typeof work>) => work(...args),
+        { observeParent: (parent: AssistantParent) => { parents.push(parent); } }) }
+        : assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
       const composition = compose({ ...local, retention,
         harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
       const app = await bed.open({ areas: composition.areas, config });
@@ -2617,6 +2725,12 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     expect(original.request.run).toBe(run);
     expect(shelf).not.toBeNull();
     expect(shelf!.store === original.request.store).toBe(selected !== null);
+    if (active && selected === null) expect(parents).toHaveLength(0);
+    if (active && selected !== null) {
+      expect(parents).toHaveLength(1);
+      expect(parents[0].current()?.producer.run).toBe(run);
+      expect(parents[0].lost.aborted).toBeFalse();
+    }
     if (mode === "forced") app.builds.stopping.addEventListener("abort", () => app.builds.close(), { once: true });
     else if (!active) {
       // Finish the actual reply, then start shutdown while the writer
@@ -2636,6 +2750,10 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     const closing = app.close();
     release.resolve();
     expect(app.builds.barred).toBeTrue();
+    if (active && selected !== null) {
+      expect(parents[0].lost.aborted).toBeTrue();
+      expect(parents[0].current()).toBeUndefined();
+    }
     const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
     const [result, end, refused] = await Promise.allSettled([queued[0], closing, late]);
     expect(end.status).toBe("fulfilled");

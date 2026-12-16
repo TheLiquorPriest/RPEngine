@@ -3,11 +3,12 @@
 import type { AuthorityLimits } from "rp-harness/contract";
 import { SETTINGS } from "rp-harness/helpers";
 import type { App } from "../../app/app";
-import { digest, requireEvidence } from "../evidence/scope";
+import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import { assistantRetention } from "../retention-creator";
 import { globalConfig } from "../settings";
 import { TALK_ROLE } from "./enrollment";
+import type { AssistantParent } from "./original";
 import { originalRecovery } from "./recovery";
 import type { Admission, AuthorityMount } from "./types";
 
@@ -40,10 +41,31 @@ export function serviceLimits(app: App): AuthorityLimits {
   return limits;
 }
 
-export function installedAssistant(turns: () => Turns | null, work: AuthorityMount["work"]) {
+type InstalledWork = AuthorityMount["work"] & { observeParent?(parent: AssistantParent): void };
+
+export function installedAssistant(turns: () => Turns | null, work: InstalledWork) {
   requireEvidence(typeof work === "function", "unavailable");
   return assistantRetention((app, owner, lookup) => {
     const limits = Object.freeze(serviceLimits(app));
+    const observe = work.observeParent;
+    const registered = () => work.observeParent === observe;
+    let operation: Parameters<AuthorityMount["work"]>[0] | undefined;
+    const bind: AuthorityMount["work"] = (get, ...ports) => {
+      requireEvidence(!operation, "conflict");
+      operation = get;
+      return work(get, ...ports);
+    };
+    const observeParent = observe && ((parent: AssistantParent) => {
+      observe.call(work, { ...parent, async task(call, checkpoint) {
+        const op = operation?.();
+        const held = parent.current();
+        if (!op || !held || !op.current() || !same(op.facts.producer, held.producer) ||
+          op.facts.enrollment?.authorization !== held.authorization ||
+          op.facts.actor !== held.supervisor.principal || !same(op.facts.scope, held.original.request.scope)) return;
+        const choice = await parent.task(call, checkpoint);
+        if (choice && op.current() && parent.current()) return choice;
+      } });
+    });
     const lane = () => turns() ?? undefined;
     let installed: Pick<Turns["env"], "approvals" | "switches" | "work"> | undefined;
     // The registration follows installed operations, not a login, store
@@ -52,7 +74,7 @@ export function installedAssistant(turns: () => Turns | null, work: AuthorityMou
     function registry(): Admission["registry"] {
       const at = lane();
       const authority = at?.authority;
-      requireEvidence(at && authority && at.writes === app.writes && at.env.switches === app.switches &&
+      requireEvidence(registered() && at && authority && at.writes === app.writes && at.env.switches === app.switches &&
         at.env.approvals?.permission && at.env.work && app.auth.owner === owner.current()?.scope.user, "unavailable");
       const { approvals, switches, work } = at.env;
       installed ??= { approvals, switches, work };
@@ -64,10 +86,17 @@ export function installedAssistant(turns: () => Turns | null, work: AuthorityMou
       if (authority.closeIntent && at.harness.talks?.closeThread) actions.push("closeTalk");
       if (authority.steering && at.harness.talks?.stop) actions.push("stopTalk");
       const roles = actions.includes("post") ? [TALK_ROLE] : [];
+      const assignments = work.assignments;
+      if (observe && roles.length && assignments?.child && assignments.saved &&
+        typeof assignments.member === "function" && typeof assignments.material === "function") {
+        actions.push("start");
+        roles.push("task");
+      }
       const predicates = typeof authority.beatCount === "function" ? ["beatCount"] : [];
       return { rev: digest({ actions, roles, predicates }), actions, roles, predicates };
     }
     const policy = { limits: () => limits, registry };
-    return { ...policy, turns: lane, work, ...originalRecovery(app, lookup, policy) };
+    return { ...policy, turns: lane, work: bind, observeParent,
+      ...originalRecovery(app, lookup, policy) };
   });
 }
