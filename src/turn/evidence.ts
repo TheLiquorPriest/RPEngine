@@ -89,7 +89,7 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
     return this.walk(basis, pins, new Map());
   }
 
-  private walk(basis: Basis, pins: Ref[], records: Map<string, RevisionRecord | undefined>): BasisCheck {
+  private walk(basis: Basis, pins: Ref[], records: Map<string, RevisionRecord | undefined>, comparing = false): BasisCheck {
     const witness: ReadWitness = {};
     this.check("read", this.scope, undefined, witness);
     let current = witness.refs;
@@ -134,6 +134,14 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
         changed.add(node);
         continue;
       }
+      // An explicitly selected Talk can compare the signed turn projection.
+      // The issuer validates the whole chain in that original scope. This
+      // does not permit importing the source into a write, pin or resolution.
+      const original = row.basis.scope;
+      if (comparing && !basis.scope.turn && original.turn && original.space === basis.scope.space
+        && original.branch === basis.scope.branch && original.epoch === basis.scope.epoch
+        && original.reality === basis.scope.reality && ref.kind === row.type && ["input", "release", "saved"].includes(row.type)
+        && same(this.host.external(this.db, ref), { played: original })) continue;
       // An external stamp may have gained a local row since append. Its absence
       // from the edge index says nothing about whether it is still current.
       const count = row.basis.sources.length + row.basis.contracts.length + 3 * row.basis.reads.length;
@@ -174,7 +182,7 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
 
   compare(basis: Basis): BasisCheck {
     try {
-      return this.prove(basis, []);
+      return this.walk(basis, [], new Map(), true);
     } catch (e) {
       if (e instanceof EvidenceError) return { status: e.code === "forbidden" ? "forbidden" : "unknown", cause: "unavailable" };
       throw e;

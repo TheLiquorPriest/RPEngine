@@ -29,6 +29,7 @@ type Account = { generation: string; stamp: string; stores: number };
 export type Birth = {
   store: string; session: string; chat: string | null; catalog: boolean;
   attempt: string; placement: FileEnrollment["placement"]; members: number;
+  first?: { session: string; scene: string; openedBy: string };
   device: string; inode: string; created: string; opened?: number;
 };
 type StoreRow = { store: string; device: string; inode: string; catalog: string | null; body: string; seal: string };
@@ -93,7 +94,14 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
   const key = Buffer.from(secret, "hex");
   const sign: Sign = value => createHmac("sha256", key).update(encode(value)).digest("hex");
   const generation = existing?.generation ?? randomUUID();
-  const scope = principal(user, generation, sign);
+  const scope = Object.freeze(principal(user, generation, sign));
+  Object.freeze(scope.grant);
+  // The account and generation are fixed for this creator. Pin only the
+  // expected signature, never the result of observing the live owner.
+  function inventorySeal(stamp: string, stores: number) {
+    return { stamp, stores, seal: sign(["inventory", scope, stamp, stores]) };
+  }
+  let expected = existing && inventorySeal(existing.stamp, existing.stores);
   let closed = false;
   const close = async () => { closed = true; observation?.close(); key.fill(0); };
   const valid = (observing = false) => !closed && live(observing) &&
@@ -102,8 +110,9 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     if (!valid(true)) { void close(); return; }
     const row = read.get(user);
     if (row && row.generation === generation && Number.isSafeInteger(row.stores) && row.stores >= 0 &&
-      row.seal === sign(["inventory", scope, row.stamp, row.stores])) {
-      return { scope: structuredClone(scope), stamp: row.stamp, stores: row.stores };
+      row.seal === (expected && row.stamp === expected.stamp && row.stores === expected.stores
+        ? expected.seal : inventorySeal(row.stamp, row.stores).seal)) {
+      return { scope, stamp: row.stamp, stores: row.stores };
     }
     void close();
   }
@@ -128,6 +137,19 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     "SELECT " + fields + " AND store=?").get(user, bytes, store));
   const catalog = (chat: string | null) => verify(db.query<StoreRow, [string, number, string]>(
     "SELECT " + fields + " AND catalog=?").get(user, bytes, digest(chat)));
+  // A catalog's exact signed body pins every birth field. The physical
+  // observer checks the file and live account on the same stack.
+  function signedRoot(birth: Birth) {
+    const { store, device, inode, created } = birth;
+    const path = fileOf(app, birth);
+    const body = encode(birth);
+    const seal = sign(["birth", scope, body]);
+    const catalog = digest(birth.chat);
+    const root = db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=? AND device=? AND inode=?
+      AND body=? AND seal=?`);
+    return (time: bigint) => !!current() && String(time) === created && fileOf(app, birth) === path
+      && !!root.get(user, store, catalog, device, inode, body, seal);
+  }
   function enrolled(file: FileEnrollment["file"]): FileEnrollment | undefined {
     if (!current()) return;
     const item = verify(db.query<StoreRow, [string, number, string, string]>(
@@ -136,6 +158,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     const { session, store, attempt, placement, members } = item;
     return { scope: structuredClone(scope), chat: item.chat ?? undefined, file, session, store,
       attempt, placement, members, earlier: false, history: [],
+      root: item.catalog && item.first ? signedRoot(item) : undefined,
       origin: item.catalog ? { kind: "catalog" } : reservedSeat(app, scope, sign, item, session) ?? { kind: "talk", opened: item.opened! },
       async aliases(after, size, budget, stop) {
         const items = [];
@@ -150,7 +173,9 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
           if (!row) return { items, done: true };
           requireEvidence(row.session && row.seal === sign(["alias", scope, store, row.session, row.opened]) &&
             (budget -= Buffer.byteLength(row.session) + 64) >= 0, "unavailable");
-          items.push({ session: row.session, origin: reservedSeat(app, scope, sign, item, row.session) ?? { kind: "talk" as const, opened: row.opened } });
+          items.push({ session: row.session, origin: item.first?.session === row.session
+            ? { kind: "session" as const, scene: item.first.scene, openedBy: item.first.openedBy, first: true as const }
+            : reservedSeat(app, scope, sign, item, row.session) ?? { kind: "talk" as const, opened: row.opened } });
           after = row.session;
         }
         return { items, done: false };
@@ -191,14 +216,15 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
       }
     }
     const revision = randomUUID(), stores = (at?.stores ?? 0) + added.length;
+    expected = inventorySeal(revision, stores);
     db.run(`INSERT INTO retention_owner VALUES(?,?,?,?,?) ON CONFLICT(user) DO UPDATE SET
       stamp=excluded.stamp,stores=excluded.stores,seal=excluded.seal`,
-      [user, generation, revision, stores, sign(["inventory", scope, revision, stores])]);
+      [user, generation, revision, stores, expected.seal]);
     requireEvidence(current(), "unavailable");
   }
   const initial = existing ? current() : undefined;
   requireEvidence(!existing || initial, "forbidden");
-  return { initial, current, enrolled, catalog, publish, sign, scope, byStore, close, valid };
+  return { initial, current, enrolled, catalog, publish, sign, scope, byStore, close, valid, signedRoot };
 }
 
 // Owner-only placement on the original lane before listening. This lane
@@ -276,7 +302,7 @@ export type CreatedControl = {
   thread(auth: CallAuth, chat: string | null, signal?: AbortSignal, first?: FirstTalk): ReturnType<typeof provision>;
 };
 export type Publisher = (auth: CallAuth, chat: string | null, signal?: AbortSignal,
-  job?: Parameters<typeof provision>[6], first?: FirstTalk) => ReturnType<typeof provision>;
+  job?: Parameters<typeof provision>[6], opening?: FirstTalk | Parameters<typeof provision>[7]) => ReturnType<typeof provision>;
 
 // Only a public Harness initializer may populate this reserved inode. The
 // callback has no authority over an existing store or an earlier generation.
@@ -318,11 +344,14 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
   signal: AbortSignal, initialize?: InitializeWriter, select?: Installation["chat"]): Publisher {
   const disk = owner.durable;
   requireEvidence(disk && disk === retainedDurable(app.db), "unavailable");
-  return async (credential, chat, stop = signal, job, first) => {
+  return async (credential, chat, stop = signal, job, opening) => {
+    const first = opening && "members" in opening ? opening : undefined;
+    const scene = opening && "scene" in opening ? opening : undefined;
+    requireEvidence(!opening || !job && (!!first !== !!scene), "conflict");
     const auth = structuredClone(credential);
     const cancel = AbortSignal.any([stop, signal, app.builds.stopping]);
     let selected: Awaited<ReturnType<Installation["chat"]>> | undefined;
-    const authorized = () => !cancel.aborted && (!selected || selected.current()) &&
+    const authorized = () => !cancel.aborted && (!scene || scene.current()) && (!selected || selected.current()) &&
       !removing(app.db, auth.user) && authenticated(app, auth)
       && disk === retainedDurable(app.db) && !!source.current();
     requireEvidence(authorized() && (chat === null || typeof chat === "string" && !!chat.trim()
@@ -397,7 +426,7 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
             sealed.push(() => stamp(path) === initialized && sidecars(path) === pair);
             requireEvidence(current(), "stale");
           },
-        }, source, auth, chat, held, job);
+        }, source, auth, chat, held, job, scene);
       }, authorized, unplaced ? async () => {
         requireEvidence(select && owner.placeChat, "unavailable");
         selected = await select(chat, cancel);
@@ -416,20 +445,22 @@ export type WorkBirth = {
   seal(store: string, value: unknown): string | undefined;
   file(store: string): { dev: bigint; ino: bigint; path: string } | undefined;
 };
-export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup, birth: WorkBirth) => AssistantInputs, jobs = false): RetentionConnect {
+type Play = (app: App, owner: RetentionOwner, inputs: RetentionAuthority,
+  select: Installation["chat"], publish: Publisher) => RetentionAuthority;
+export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup, birth: WorkBirth) => AssistantInputs, jobs = false, play?: Play): RetentionConnect {
   return async (app, stop, installation) => {
     if (!app.db.query("SELECT 1 FROM retention_owner LIMIT 1").get()) {
       requireEvidence(installation, "unavailable");
       await firstOwner(app, stop, installation.check);
     }
     const connect = createdRetention((at, owner, thread, lookup, birth) =>
-      originalAuthority(at, { ...inputs(at, owner, lookup, birth), owner, thread }), undefined, initializeWriter, installation?.chat, jobs);
+      originalAuthority(at, { ...inputs(at, owner, lookup, birth), owner, thread }), undefined, initializeWriter, installation?.chat, jobs, play);
     return connect(app, stop);
   };
 }
 
 export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"], lookup: OriginalLookup, birth: WorkBirth) => RetentionAuthority,
-  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"], jobs = false): RetentionConnect {
+  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"], jobs = false, play?: Play): RetentionConnect {
   return piRetention(async (app, signal) => {
     const source = await creator(app, signal);
     try {
@@ -448,21 +479,15 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
             const { user, generation } = source.scope;
             const birth = source.byStore(store);
             requireEvidence(birth?.catalog && birth.chat === chat && !reservedSeat(app, source.scope, source.sign, birth, session), "stale");
-            const body = encode(birth);
-            const seal = source.sign(["birth", source.scope, body]);
             const signed = source.sign(["alias", source.scope, store, session, opened]);
-            const catalog = digest(chat);
             const member = app.db.query(`SELECT 1 FROM retention_alias WHERE user=?1 AND store=?2 AND session=?3 AND opened=?4 AND seal=?5
               AND EXISTS(SELECT 1 FROM talk WHERE user=?1 AND id=?3 AND chat=?6 AND opened=?4)
               AND NOT EXISTS(SELECT 1 FROM session WHERE user=?1 AND id=?3)
               AND EXISTS(SELECT 1 FROM evidence_retention WHERE user=?1 AND destination=?2 AND origin=?6 AND kind='session' AND item=?3)
               AND EXISTS(SELECT 1 FROM evidence_peer WHERE user=?1 AND store=?2 AND generation=?7)`);
-            const root = app.db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=? AND device=? AND inode=?
-              AND body=? AND seal=?`);
             return {
               member: () => !!member.get(user, store, session, opened, signed, chat, generation),
-              root: (created: bigint) => String(created) === birth.created &&
-                !!root.get(user, store, catalog, birth.device, birth.inode, body, seal),
+              root: source.signedRoot(birth),
             };
           },
           continuity(store) {
@@ -475,7 +500,7 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         record,
         authority(owner) {
           physical = owner;
-          const inputs = authority(app, owner, thread, lookup, {
+          const initial = authority(app, owner, thread, lookup, {
             seal(store, value) {
               const birth = source.current() && source.byStore(store);
               if (birth) return source.sign(["work", source.scope, birth, value]);
@@ -485,12 +510,14 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
               if (birth) return { path: fileOf(app, birth), dev: BigInt(birth.device), ino: BigInt(birth.inode) };
             },
           });
+          const issue: Publisher = (...args) => {
+            requireEvidence(publish, "unavailable");
+            return publish(...args);
+          };
+          const ports = { ...initial, ...(jobs && retainedJobs(app, source, owner, initial, select, issue)) };
+          const inputs = play && select ? play(app, owner, ports, select, issue) : ports;
           return {
             ...inputs,
-            ...(jobs && retainedJobs(app, source, owner, inputs, select, (...args) => {
-              requireEvidence(publish, "unavailable");
-              return publish(...args);
-            })),
             async hold(locator, stop) {
               if (locator.kind !== "recover") return inputs.hold(locator, stop);
               const { store, op, index } = locator.key;

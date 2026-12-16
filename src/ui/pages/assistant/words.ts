@@ -25,3 +25,26 @@ export const labels = {
   more: "More work is available.", start: "Newest threads", noActivity: "Activity unknown.",
   noOther: "No other active threads on this page.", progress: "Latest activity",
 };
+
+export const records = {
+  open: "Choose a record", cancel: "Cancel", remove: "Remove", dismiss: "Continue without a record",
+  choose: "Which part of the latest saved exchange?", next: "Next relationships",
+  attach: "Use for this message", attached: "This message only", checking: "Checking the record…",
+  draft: "Write your message before choosing Use for this message.",
+  limits: "Your preview doesn’t give the Assistant access. It needed the correction_preview tool directly and separate session read access before play, and still needs both.",
+  retained: "Send rechecks your choice. The Assistant may not use it. A summary it reads can stay in the thread after access is removed.",
+  unavailable: "The requested read is unavailable. No record is attached.",
+  changed: "The selection has expired. Choose again or continue without it.",
+  uncertain: "The send couldn’t be confirmed. Check the thread before sending again. No record is attached.",
+  focus: "Relationships for", noLinks: "No links shown on this page.",
+  missing: "Record unavailable", changedSave: "The observed save differs from the released reply. What carried over is unknown.",
+  active: "Active writers seen", owed: "Writers still owed work", coverage: "Writer information is incomplete.",
+  partial: "Some relationships are uncertain.", truncated: "The relationship list was cut short.",
+  more: "This page shows only part of the record.", other: "Other record",
+  type: { input: "Player input", release: "Released reply", saved: "Observed save" },
+  relation: { use: "Uses", excerpt: "Quotes", support: "Supports", contradiction: "Contradicts",
+    derivation: "Derived from", replacement: "Replaces", possible_match: "May match" },
+  strength: { direct: "Direct link", candidate: "Possible link", independent: "Independent link", unknown: "Link uncertain" },
+  category: { dependent: "Dependency", independent: "Independent support", candidate: "Possible connection",
+    unknown: "Relationship unknown", context: "Context" },
+};

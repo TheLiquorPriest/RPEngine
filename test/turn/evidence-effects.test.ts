@@ -2469,6 +2469,10 @@ test("the page and revisions family walk the same scoped correction graph withou
     }, texts, { ...ASSISTANT_DEFAULTS });
     const tool = tools.find(item => item.name === "correction_preview")!;
     expect(tool).toMatchObject({ name: "correction_preview", tier: "read", replay: "safe", reading: true });
+    expect(tool.parameters.properties).toMatchObject({ selected: { type: "boolean" }, ref: { type: "string" },
+      rev: { type: "string" }, cursor: { type: "string" } });
+    expect(tool.parameters.properties).not.toHaveProperty("chat");
+    expect(tool.parameters.required).toBeUndefined();
     const ask = (args: JsonValue, session = "talk-desk") => tool.run(args, {
       scope: { user: USER, chat: "c", session }, agent: { id: "desk", definition: "assistant" }, run: "first",
       callId: "read", signal: new AbortController().signal, onUpdate: () => undefined,
@@ -2476,6 +2480,13 @@ test("the page and revisions family walk the same scoped correction graph withou
     const changes = () => db.query("SELECT total_changes() AS n").get();
     const before = changes();
     const args = { ref: hint.id, rev: hint.rev };
+    const invalidCalls: JsonValue[] = [{}, { selected: false }, { selected: "true" }, { selected: true, ...args },
+      { selected: true, chat: "c" }, { selected: true, level: "chat" }, { selected: true, cursor: "next" },
+      { selected: true, extra: "other" }, { ...args, chat: "c" }, { ...args, selected: false }];
+    for (const invalid of invalidCalls) {
+      expect((await ask(invalid)).details).toMatchObject({ refused: { code: "correction_invalid" } });
+    }
+    expect((await ask({ selected: true })).details).toMatchObject({ refused: { code: "correction_unavailable" } });
     const first = await read("hint");
     const reply = await ask(args);
     expect(reply.error).toBeUndefined();

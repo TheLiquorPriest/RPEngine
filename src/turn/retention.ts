@@ -171,12 +171,12 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         return false;
       }
       const now = issuer.current();
-      return now?.state === "ready" && now.revision === revision && same(now.scope, scope);
+      return now?.state === "ready" && now.revision === revision && Bun.deepEquals(now.scope, scope, true);
     }
     function inventory(account: string) {
       requireEvidence(user === account && live(), "forbidden");
       const state: InventoryState = scanned && !refreshing && !removing(db, user) && !unplaced(db, user) ? "ready" : "unresolved";
-      return { scope: structuredClone(scope), state, barred: !opened || preparing || refreshing || builds.writerBarred };
+      return { scope: { ...scope, grant: { ...grant } }, state, barred: !opened || preparing || refreshing || builds.writerBarred };
     }
     complete(live());
     const database = await databaseIdentity(paths.database);
@@ -247,8 +247,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         function current(name: string, observer: RetentionWriter, expected: typeof pinned) {
           if (!live() || revision !== epoch || (member && !member(name))) return false;
           const now = observer.current();
-          if (chat !== undefined && !same(placement.get(user, chat), placed)) failed = true;
-          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, expected);
+          if (chat !== undefined && !Bun.deepEquals(placement.get(user, chat), placed, true)) failed = true;
+          return !failed && !!now && Object.hasOwn(now, "chat") && Bun.deepEquals(now, expected, true);
         }
         complete(current(session, writer, pinned));
         if (root.earlier || history?.length || !job) jobs.set(chat, null);

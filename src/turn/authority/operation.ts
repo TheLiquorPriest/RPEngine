@@ -2,7 +2,7 @@
 // stack. Each instance closes over one hold and rechecks it inside the write.
 import { isDeepStrictEqual } from "node:util";
 import type {
-  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, TrustedScope, WorkRef,
+  AuthorityLease, Check, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, ToolAdmission, TrustedScope, WorkRef,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
@@ -128,12 +128,32 @@ export class Operation {
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
   readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
+  // The reader takes a private copy once per lookup. It may recheck that
+  // same admission through delivery, but a second lookup cannot reuse it.
+  #selection?: ToolAdmission;
+  claimSelection(admission: ToolAdmission) {
+    return (this.#selection ??= admission) === admission;
+  }
   // Tied to this enrollment only. A command or second producer cannot
   // borrow an automatic placement in place of a dispatched tool.
-  leadBinding?: string;
+  leadBinding?: {
+    revision: string;
+    declared: boolean;
+    before(action: string): Promise<Check | undefined>;
+    release?: Check;
+  };
   draft?: Ref;
   placement?: { request: ReplyRequest; candidate: ReplyReleaseCandidate; unit: Unit; bindingRev: string };
   #verified = false;
+  #contractParent?: Operation;
+
+  // The contract callbacks below re-enter this exact parent on every
+  // observation. Only the requested use changes on an ordinary child.
+  contract(app: App, clock: Clock, next: Admission, peer: ContractFences, check: () => boolean) {
+    const child = new Operation(app, clock, next, this.held, peer, () => this.open && this.current() && check(), this.retained);
+    child.#contractParent = this;
+    return child;
+  }
 
   verifiedDraft() {
     const draft = this.draft;
@@ -143,6 +163,11 @@ export class Operation {
     }
     if (this.#verified) this.#live = false;
   }
+  // Only this operation can recognize a lease it actually issued. These
+  // closures retain its original cut and lifetime, never a check result.
+  readonly #leases = new WeakMap<AuthorityLease, {
+    start: number; registered: boolean; outline: Held["outline"]; intact(): boolean; lose(): false;
+  }>();
   #step = 0;
   #live = true;
   #admitted = false;
@@ -155,17 +180,35 @@ export class Operation {
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
     private readonly check: (placing?: string, witness?: ReadWitness) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean,
-    readonly sponsor?: { parent: Operation; child?: Operation; capture?: Sponsorship }) {
+    readonly sponsor?: { parent: Operation; child?: Operation; capture?: Sponsorship },
+    private readonly prior?: { pending: Operation; check(placing?: string): boolean }) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
     this.#stopping = app.builds.stopping;
     const recovery = use.kind === "recover";
-    const provenance = held.provenance;
+    const { provenance, leadRefs, visible, external } = held;
+    const lead = !!facts.leadAccess || !!held.admitLead && !producer;
     const evidence = this.evidence = new EvidenceService({
       db: app.db, writes: app.writes, now: () => clock.now(), rows: limits.rows, bytes: limits.bytes,
       scope: this.scope, store, recipient,
-      authorize: (db, s, action, witness) => db === app.db && sameScope(s, this.scope) && this.valid(undefined, witness)
-        && (action === "recover" ? !!binding : !recovery && (action === "read" || !!producer && this.current())),
+      authorize: (db, s, action, witness) => {
+        if (db !== app.db || !Object.hasOwn(s, "chat") || !Object.hasOwn(this.scope, "chat")
+          || !(lead ? Bun.deepEquals(s, this.scope, true) : same(s, this.scope))) return false;
+        // The lead's checkpoint enters this same read authorization before
+        // walking any evidence. A draft must still be authorized before inspection.
+        if (action === "write" && facts.leadAccess && producer && !recovery && !this.draft && !binding)
+          return this.current();
+        if (!this.valid(undefined, witness)) return false;
+        if (action === "recover") return !!binding;
+        if (recovery) return false;
+        if (action === "write") return !!producer && this.current();
+        if (witness && lead && leadRefs) {
+          const refs = leadRefs(db, s, recipient, facts.beats);
+          if (!this.open || !this.#live || held.leadRefs !== leadRefs || held.visible !== visible || held.external !== external) return false;
+          witness.refs = refs;
+        }
+        return true;
+      },
       provenance: (db, s, origin) => {
         if (db !== app.db || !db.inTransaction || !sameScope(s, this.scope) || !(producer || recovery)) return;
         if (origin.table === "effect_intent" || origin.table === "effect_receipt") {
@@ -238,6 +281,13 @@ export class Operation {
     const { scope, basis, use, origin, binding } = this.facts;
     // compare() calls the same synchronous authority check before walking refs.
     if (use.kind === "recover") return this.valid();
+    // valid() crosses the parent's current() (including its evidence
+    // walk) synchronously. Never reuse it for a different cut or draft.
+    const parent = this.#contractParent?.facts;
+    if (parent && !this.draft && !binding && !this.facts.beats
+      && parent.scope === scope && parent.store === this.facts.store && parent.recipient === this.facts.recipient
+      && parent.limits === this.facts.limits && parent.origin === origin && parent.basis === basis
+      && parent.enrollment === this.facts.enrollment && parent.checkpoint === this.facts.checkpoint) return this.valid();
     const refs = [scope.grant, ...basis.sources];
     if (this.draft) {
       try {
@@ -313,15 +363,57 @@ export class Operation {
     this.#plans.set(id, { approved, step: ++this.#step, dispatched });
   }
 
-  private approvalsSince(start: number) {
-    if (start === this.#step) return true;
+  private approvalsSince(start: number, leadLease = false) {
+    if (start === this.#step) return !leadLease || this.checkpoint();
+    if (leadLease && (!this.#live || this.#closed)) return false;
+    const stepAtRead = this.#step;
+    // A lead's checkpoint already walks the registered policy proofs
+    // and workflow. Read every current approval before that final walk.
+    const covered = leadLease && [...this.facts.basis.contracts, ...this.facts.enrollment?.record.proofs ?? []];
     for (const { approved, step } of this.#plans.values()) {
       if (step <= start) continue;
-      if (!same(approved, this.held.approved?.(this.evidence.db, structuredClone(approved.call)))) return false;
-      if (approved.read && this.evidence.compare({ ...this.facts.basis,
-        sources: [approved.read.policy, ...approved.plan.approvals] }).status !== "current") return false;
+      const current = this.held.approved?.(this.evidence.db, structuredClone(approved.call));
+      if (!(this.held.outline ? Bun.deepEquals(approved, current, true) : same(approved, current))) return false;
+      if (!approved.read) continue;
+      const sources = [approved.read.policy, ...approved.plan.approvals];
+      if (covered && sources.every(ref => covered.some(item => Bun.deepEquals(ref, item, true)))) continue;
+      if (this.evidence.compare({ ...this.facts.basis, sources }).status !== "current") return false;
     }
-    return this.valid();
+    return leadLease ? this.checkpoint() && this.#step === stepAtRead : this.valid();
+  }
+
+  // Two record leases can start at different steps. The earlier cut
+  // covers their union on this one operation. Keep registered observers
+  // and non-outline approvals on their individual paths.
+  currentWith(first: AuthorityLease, second?: AuthorityLease): boolean {
+    const a = this.#leases.get(first);
+    const b = second && this.#leases.get(second);
+    if (!a || second !== undefined && (!b || first === second) || !this.facts.leadAccess || this.#stopping.aborted) return false;
+    const step = this.#step;
+    const start = Math.min(a.start, b?.start ?? a.start);
+    if (a.registered || b?.registered || start !== step && (!a.outline || a.outline !== this.held.outline || b && b.outline !== a.outline))
+      return this.current() && first.current() && (!second || second.current());
+    if (!a.intact() || b && !b.intact()) return false;
+    try {
+      if (this.approvalsSince(start, true) && step === this.#step && !this.#stopping.aborted)
+        return a.intact() && (!b || b.intact());
+    } catch { /* The oldest lease requires the complete comparison. */ }
+    // A later lease may not cover the failed approval. Its own next
+    // observation still has to verify every dependency from its cut.
+    return b && b.start < a.start ? b.lose() : a.lose();
+  }
+
+  // The entered writer's check ends by calling this exact admission,
+  // which checks the ticket and walks the pending operation in turn.
+  currentTurn(parent: Operation, check: () => boolean, pending: AuthorityLease,
+    writer: AuthorityLease, bound: AuthorityLease): boolean {
+    if (!bound || this.prior?.pending !== parent || this.prior.check !== check) return false;
+    const original = parent.#leases.get(pending);
+    const step = parent.#step;
+    if (!original || !original.intact()) return false;
+    if ((original.registered || original.start !== step) && !pending.current()) return false;
+    return this.currentWith(writer, bound) && parent.#live && parent.open && !parent.#stopping.aborted
+      && step === parent.#step && original.intact();
   }
 
   lease(key: Uint8Array, registered?: (evidence: EvidenceService) => boolean): AuthorityLease & { catalog?: Catalog } {
@@ -336,17 +428,33 @@ export class Operation {
     const snapshot = { scope: this.scope, root, store, actor: id ?? actor, run, agent: selected?.agent ?? agent,
       origin: custody?.origin ?? origin, checkpoint: custody?.checkpoint ?? checkpoint, basis, use, limits, catalog };
     const data = structuredClone(snapshot);
+    // A lead's original JSON cut has already passed the canonical
+    // comparison. Compare its complete structure on each lease check
+    // without sorting and serializing the same two trees again.
+    const lead = !!this.facts.leadAccess;
+    if (lead) requireEvidence(sameScope(data.scope, snapshot.scope) && same(data, snapshot), "forbidden");
     const cursorKey = Uint8Array.from(key);
     let live = true;
-    const current = () => {
+    const outline = !registered && lead && use.kind === "evidence" && use.action === "record" ? this.held.outline : undefined;
+    const observed = outline
+      ? () => this.approvalsSince(start, true)
+      : () => this.checkpoint() && (!registered || registered(this.evidence)) && this.approvalsSince(start);
+    const lose = (): false => { live = false; return false; };
+    const intact = () => {
       try {
-        if (live && this.checkpoint() && (!registered || registered(this.evidence)) && this.approvalsSince(start)
-          && (registered ? isDeepStrictEqual(data, snapshot) : sameScope(data.scope, snapshot.scope) && same(data, snapshot)) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
+        if (live && (registered ? isDeepStrictEqual(data, snapshot) : lead ? Bun.deepEquals(data, snapshot, true) : sameScope(data.scope, snapshot.scope) && same(data, snapshot))
+          && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }
-      return live = false;
+      return lose();
     };
-    return Object.freeze({
+    const current = () => {
+      try {
+        if (live && observed()) return intact();
+      } catch { /* Invalidated below. */ }
+      return lose();
+    };
+    const lease = Object.freeze({
       ...data, cursorKey, current,
       held: (fence: Fence) => {
         try {
@@ -361,6 +469,9 @@ export class Operation {
       },
       release() { live = false; cursorKey.fill(0); },
     });
+    if (lead || this.held.admitLead && !this.facts.producer)
+      this.#leases.set(lease, { start, registered: !!registered, outline, intact, lose });
+    return lease;
   }
 
   private matches(t: TraceTarget) {

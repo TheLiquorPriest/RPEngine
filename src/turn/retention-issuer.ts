@@ -15,7 +15,7 @@ type Page<T> = { items: readonly T[]; done: boolean };
 export type Membership =
   | { kind: "catalog" }
   | { kind: "talk"; opened: number }
-  | { kind: "session"; scene: string; openedBy: string }
+  | { kind: "session"; scene: string; openedBy: string; first?: true }
   | { kind: "job-seat"; job: string }
   | { kind: "job"; job: string; started: number; turn?: string };
 type Member = { session: string; origin: Membership };
@@ -138,7 +138,10 @@ export function placedMember(app: App, user: string, chat: string | undefined, {
   if (origin.kind === "talk") return !scene && Number.isSafeInteger(origin.opened) &&
     !!db.query("SELECT 1 FROM talk WHERE user=? AND id=? AND chat IS ? AND opened=?")
       .get(user, session, chat ?? null, origin.opened);
-  if (origin.kind === "session") return !talk && chat !== undefined && !!origin.scene && !!origin.openedBy &&
+  if (origin.kind === "session") return !talk && chat !== undefined && !!origin.openedBy &&
+    (!!origin.scene || origin.first === true && origin.scene === "" &&
+      !!db.query("SELECT 1 FROM turn WHERE user=? AND chat=? AND id=? AND kind='new' AND parent IS NULL")
+        .get(user, chat, origin.openedBy)) &&
     !!db.query("SELECT 1 FROM session WHERE user=? AND id=? AND chat=? AND scene=? AND opened_by=?")
       .get(user, session, chat, origin.scene, origin.openedBy);
   if (origin.kind === "job-seat") {
@@ -167,7 +170,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
     const now = owner.current();
     if (now && now.scope.user === auth.owner && now.scope.user === config.lumiverse.user &&
         now.revision.trim() && Number.isSafeInteger(now.stores) && now.stores >= 0 &&
-        (!account || same(now.scope, account))) {
+        (!account || Bun.deepEquals(now.scope, account, true))) {
       account ??= structuredClone(now.scope);
       return now;
     }
@@ -241,7 +244,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
         check();
         const currentWriter = () => {
           const now = proof.writer.current();
-          if (now && Object.hasOwn(now, "chat") && same(first, now)) return now;
+          if (now && Object.hasOwn(now, "chat") && Bun.deepEquals(first, now, true)) return now;
           lost = true;
         };
         requireEvidence(currentWriter(), "unresolved");

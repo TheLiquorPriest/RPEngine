@@ -2,12 +2,16 @@
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
-  ProducerLeadSession, ReplySink, ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, Delivery, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, ToolAdmission, TrustedRunScope, WorkEvent,
+  JsonObject, ProducerLeadSession, ReplySink, ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, Delivery, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, ToolAdmission, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
+import { CONFIG_DEFAULTS } from "../../src/app/config";
+import { serviceLimits } from "../../src/turn/authority/service";
 import { automatic } from "../../src/turn/authority/lead-release";
-import { issueLeads, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
+import { issueLeads, leadChoice, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
+import { originalAuthority } from "../../src/turn/authority/original";
+import type { PlayedOwner } from "../../src/turn/authority/lead-receipt";
 import * as applicationAuthority from "../../src/turn/authority";
 import type { RetentionConnect } from "../../src/turn/retention-install";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -98,19 +102,21 @@ async function mounted(
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
   options: {
     database?: string; generation?: string; appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
+    played?: PlayedOwner;
     pending?(app: App, state: WriterState, owner: RetentionOwner,
       after: Parameters<PhysicalWriter["pending"]>[1]): ReturnType<PhysicalWriter["pending"]>;
   } = {},
   tool = false,
   held?: Gate,
-  job?: { answers: Answer[]; reservations?: Map<string, string>; calls?: ProducerCall[];
+  job?: { answers: Answer[]; loads?: boolean; reservations?: Map<string, string>; calls?: ProducerCall[];
     compete?: { reserved: Gate; release: Gate }; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
   correction?: Parameters<typeof bindCorrection>[1],
 ) {
   const model = scriptedModel(job?.answers ?? (tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [...(held ? [{ hold: held }] : []), { text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }]),
-    { contextWindow: 128_000, maxTokens: 4000 });
+    { contextWindow: 128_000, maxTokens: 4000, speaks: job?.loads ? { api: "openai-completions",
+      compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true } } : undefined });
   const route: { prepare?: () => Promise<void> } = {};
   const state: WriterState & { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; closed: number; writer: string } = { barred: true, revoked: false, batches: 0,
@@ -271,6 +277,11 @@ async function mounted(
       },
       close: input.close,
     }, stop);
+    if (options.played) {
+      const { leadIssuer, limits, registry, hold, recover, work, live } = input;
+      Object.assign(input, originalAuthority(at, { owner, turns: () => composition.turns() ?? undefined,
+        played: options.played, leadIssuer, limits, registry, hold, recover, work, live }));
+    }
     return { owner, authority: input };
   };
   const composition = compose({ resumeOnStart: false, open: () => { throw Error("offline"); },
@@ -2986,6 +2997,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     id: digest([scope, intent, "post", "original"]), scope: scope.path, basis, grant: scope.grant, pinned: [] }));
   const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents, fences };
   let allowed = true;
+  let bound = false;
   const { authority, port, state } = await mounted(await bed(), input => {
     const issue = input.hold;
     input.hold = async (...args) => {
@@ -2995,7 +3007,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
       const binding = effect(true, scope.principal).admission.binding!;
       const unit = { ...binding, beats: null, request: { ...binding.request, intent: intents[0]! } };
       held.provenance = placement({ ...admitted, binding: unit });
-      held.unit = (_, op, i) => op === call.op && i === 0 ? unit : undefined;
+      held.unit = (_, op, i) => bound && op === call.op && i === 0 ? unit : undefined;
       return held;
     };
   });
@@ -3006,6 +3018,10 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     const dispatch = (await port.acquire())!;
     expect(await service.authorize(call, admission)).toEqual(plan);
     expect(dispatch.current()).toBe(true);
+    // Dispatch alone cannot settle a write without its original binding.
+    await expect(service.recover(call.op, 0, async () => true)).rejects.toThrow("unresolved");
+    bound = true;
+    await expect(service.recover(call.op, 1, async () => true)).rejects.toThrow("unresolved");
     for (const wrong of [[fences[0]!, { ...fences[1]!, index: 7 }], [fences[0]!, fences[0]!],
       [...fences].reverse(), [fences[0]!, { ...fences[1]!, id: "other" }]]) {
       expect(await service.authorize(call, { ...admission, fences: wrong })).toBeUndefined();
@@ -5484,21 +5500,29 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
   }
 });
 
-for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
+for (const mode of ["line", "standing", "standing stop", "standing scene", "scene", "production", "stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
   const b = await bed();
   using cleanup = new DisposableStack();
   const source = new StandInDb();
   cleanup.defer(() => source.close());
   const chat = "ship";
+  const playing = mode.startsWith("standing scene");
+  const limits = facts().limits;
+  if (playing) limits.scan = CONFIG_DEFAULTS.workers.readSources;
+  const history = mode === "stream" || mode === "standing";
+  const person = { id: "char-a", name: "A", user_id: OWNER };
+  const place = { title: "Bay" };
   source.insert("user", { id: OWNER, name: "A", username: "bay", email: "a@example.invalid" });
+  if (playing) source.insert("characters", person);
   source.insert("chats", { id: chat, name: "Ship", user_id: OWNER });
   source.insert("messages", { id: "previous", chat_id: chat, index_in_chat: 0, name: "A", content: "A", send_date: 1 });
   const seed = await mounted(b);
   const scene = await seed.app.writes.run(() => {
     const store = seed.store.user(OWNER);
+    if (history) seed.app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [OWNER, "talk-bay", chat, 30]);
     const turn = store.beginTurn({ chat, kind: "new" }).id;
     store.record({ kind: "turn", turn }, [{ lane: "story", op: "story.write", by: "keeper",
-      value: { part: "scene", item: "sc-bay", value: { title: "Bay" } } }]);
+      value: { part: "scene", item: "sc-bay", value: place } }]);
     const opened = store.openSession({ chat, scene: "sc-bay", turn });
     store.tieTurn(turn, { message: "previous", hash: textHash("A"), date: 1 });
     return opened;
@@ -5518,14 +5542,33 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   }
   await seed.app.close();
   const form = mode === "message" ? "message" : "tags";
-  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\nturn: { lead: co-gm }\n" +
+  const standing = mode.startsWith("standing");
+  const pending = playing || mode === "scene" || mode === "production";
+  const selected = standing || pending || mode === "line";
+  const workflow = playing ? "scene" : standing ? "line" : selected ? mode : "request";
+  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\n" + (standing ? "" : "turn: { lead: co-gm }\n") +
     (form === "message" ? "reply: { form: two-step }\n" : ""));
   const { dev, ino } = await lstat(path, { bigint: true });
   const session = scene.id;
   const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
+  if (history) {
+    const dir = join(b.paths.files, ".agents", "assistant");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "tools.yml"), 'tools:\n  correction_preview: "held"\n');
+    const root = fileEnrollment("fleet", { dev, ino }, seed.placement);
+    const members = [{ session, origin: { kind: "session" as const, scene: scene.scene, openedBy: scene.openedBy } },
+      ...["second", "thread", "talk-bay"].map(session => ({ session, origin: { kind: "talk" as const, opened: 30 } }))];
+    members.sort((a, b) => a.session < b.session ? -1 : 1);
+    retained.clear();
+    retained.set("fleet", { ...root, members: members.length + 1, async aliases() { return { items: members, done: true }; } });
+  }
   const generation = crypto.randomUUID();
-  const registry = { rev: "active", roles: [], predicates: [],
-    actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release"] };
+  const tools = structuredClone(registration);
+  if (playing) Object.assign(tools.rights, { artifact_create: "windows.outline", artifact_bind: "windows.outline",
+    artifact_lock: "windows.outline", contract_check: "windows.outline" });
+  const registry = { rev: "active", roles: selected ? ["author"] : [], predicates: selected ? ["beatCount"] : [],
+    actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release",
+      ...(selected ? ["phase.play", "table.seat", "beat.dispatch", "beat.resolve", "draft.accept", "draft.edit"] : [])] };
   const tag: TaggedTurn = {
     tag: { v: 1, user: OWNER, chat, generation, kind: "new", target: { message: null, swipe: null }, speaker: { id: null, name: null },
       connection: "dock", preset: null, persona: null, cut: { answered: false }, secrecy: { by: "rpe" }, question: null, messages: [] },
@@ -5536,11 +5579,29 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   };
   let installed!: ReturnType<typeof issueLeads>;
   const plan: FirstAssignment = { scope: { user: OWNER, chat, session }, principal: account.principal, assignment: "voyage",
-    lead: "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
-    store: "dock", generation: account.generation, attempt: "one", workflow: "request", rights: ["read", "create", "release"],
-    policy: { rev: "approved", registry: digest(registry), registration: digest(registration) },
+    lead: standing ? "author" : "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
+    store: "dock", generation: account.generation, attempt: "one", workflow, rights: ["read", "create", "release"],
+    policy: { rev: "approved", registry: digest(registry), registration: digest(tools) },
     output: { form, approval: "release" } };
+  const inventory = [
+    { kind: "place", id: "sc-bay", bytes: JSON.stringify(place) },
+    { kind: "session", id: plan.lead, bytes: JSON.stringify([session, plan.lead]) },
+    { kind: "person", id: "@character:" + person.id, bytes: JSON.stringify(person) },
+  ];
+  const refs = inventory.map(({ kind, id, bytes }) =>
+    ({ kind, id, rev: "1", digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") }));
+  if (playing) plan.outline = { window: "outline", artifact: "bay", use: "anchor", role: "author", phases: ["plan", "tell"],
+    rights: ["read", "create", "lock", "pin", "release"],
+    sources: refs };
   let assignment: LeadApproval | undefined;
+  let disclose = true;
+  const selectedCorrection = { ref: "", rev: "" };
+  let enrolled!: ProducerLeadSession;
+  const played: PlayedOwner | undefined = history ? {
+    status: scope => installed.status(scope),
+    assistant: (_, hash) => disclose && assignment && hash === digest(assignment)
+      ? { id: "assistant-1", definition: "assistant" } : undefined,
+  } : undefined;
   let credential: Mounted["auth"];
   let decision: string | undefined;
   const permission = new AbortController();
@@ -5554,20 +5615,57 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   let issued!: ReturnType<typeof liveInputs>;
   let request!: applicationAuthority.RunnerRequest;
   let member!: LiveSelection;
+  const scriptFailed = Promise.withResolvers<never>();
   function start() {
+    const steps: Answer[] = [];
+    function step(call: string, id: string, args: () => JsonObject) {
+      steps.push(() => {
+        first.continuation.add(history ? "fleet" : session);
+        expect(offered).toBe(0);
+        expect(approvals).toBe(0);
+        try {
+          return { pieces: [{ call, args: args(), id }] };
+        } catch (error) {
+          scriptFailed.reject(error);
+          throw error;
+        }
+      });
+    }
+    if (standing) step("workflow", "choice", () => {
+      const args: JsonObject = { name: workflow };
+      if (playing) args.phase = "plan";
+      return args;
+    });
+    if (playing) {
+      step("tool_search", "search", () => ({ words: "contract_check" }));
+      step("contract_check", "stale", () => ({ mode: "check", action: "reply.release", bindingRev: "earlier" }));
+    }
     return mounted(b, (input, app, turns) => {
+      if (playing) {
+        // Match the installed scan on both opens without raising the other ceilings.
+        expect(serviceLimits(app).scan).toBe(limits.scan);
+        input.limits = () => limits;
+      }
       issued = liveInputs(input);
       input.registry = () => registry;
       input.live!.actor = (actual, lead) => {
+        if (history && !lead && actual.scope.session === "talk-bay" && actual.scope.chat === chat
+          && actual.agent.definition === "assistant" && actual.store === plan.store) {
+          const { scope: { user, session, generation }, agent, run } = actual;
+          const id = crypto.randomUUID();
+          return { member: () => ({ id, kind: "talk", agent, run, scope: { user, chat, session }, generation }),
+            observe: () => () => {}, retained: () => undefined };
+        }
         if (!assignment || !lead || lead.key !== session || actual.scope.turn !== assignment.scope.turn || actual.agent.definition !== assignment.lead) return;
         request = actual;
+        enrolled = lead;
         const scope = assignment.scope;
         member = { kind: "lead", scope, tag: scope.turn, id: actual.agent.id, generation: actual.scope.generation,
-          agent: actual.agent, run: actual.run, incarnation: lead.incarnation };
-        return { member: () => member, observe() { first.placed.set(session, null); return () => {}; },
+          agent: actual.agent, run: actual.run, incarnation: (lead.standing ?? lead).incarnation };
+        return { member: () => member, observe() { first.placed.set(history ? "fleet" : session, null); return () => {}; },
           retained(op) { const original = issued.saved.get(op); if (original) return { original }; } };
       };
-      installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => registration,
+      installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => tools,
         first(db, user, id, adapter) {
           if (db === app.db && user === OWNER && id === chat && generation === adapter)
             return { idle: true, assignment: mode === "replaced" && decision ? { ...plan, workflow: "other" } : plan,
@@ -5577,16 +5675,31 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
           if (db !== app.db || scope.user !== OWNER || scope.chat !== chat || scope.session !== session) return;
           if (offer && !assignment) {
             const run = turns()?.runs.running(OWNER, scope.turn);
-            if (!run || run.id !== offer.run || run.generation !== generation || run.lead !== "co-gm") return;
+            if (!run || run.id !== offer.run || run.generation !== generation || run.lead !== plan.lead) return;
             assignment = { ...plan, scope, run: offer.run, inputDigest: offer.inputDigest };
           }
           if (assignment && same(assignment.scope, scope)) return { auth: credential, approval: assignment, signal };
         },
+        reference(db, where, recipient, source) {
+          if (db !== app.db || !assignment || !Bun.deepEquals(where, assignment.scope, true)
+            || recipient !== plan.principal && (recipient !== member.id || request.scope.path.space !== source.space)) return;
+          const i = refs.findIndex(r => r.kind === source.kind && r.id === source.id
+            && r.rev === source.rev && r.digest === source.digest);
+          if (i < 0) return;
+          return inventory[i]?.bytes;
+        },
         approve(db, proposal) {
           approvals++;
+          if (history) {
+            expect(proposal.session).toEqual(enrolled);
+            expect(proposal.candidate.lead).toBe((enrolled.standing ?? enrolled).conversation);
+          }
           if (proposal.candidate.form !== form || db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
+            || proposal.workflow.id !== workflow || selected && proposal.workflow.digest !== plan.policy.workflow
             || proposal.writer !== request.writer || proposal.command.run !== request.run
             || proposal.candidate.sha256 !== new Bun.CryptoHasher("sha256").update(output).digest("hex")) return;
+          if (mode === "line" && (!same(proposal.unit.empty, proposal.workflow) || !proposal.unit.approval.bindingRev
+            || proposal.unit.approval.checks.length || !same(proposal.unit.request.intent.basis.contracts, [proposal.workflow]))) return;
           decision = digest(mode === "changed" ? { ...proposal, writer: "other" } : proposal);
           return ticket;
         },
@@ -5599,7 +5712,9 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
         },
       });
       Object.assign(input, installed.authority);
-    }, { retained, database: source.path }, false, undefined, { answers: [() => {
+    }, { retained, database: source.path, played }, false, undefined, { loads: playing, answers: history && assignment ? [
+      () => ({ pieces: [{ call: "correction_preview", args: selectedCorrection }] }), { pieces: [{ text: "B" }] },
+    ] : [...steps, () => {
       if (!assignment || !request) throw Error("missing");
       output = crypto.randomUUID() + "Ω";
       const reply = form === "message" ? { pieces: [{ text: output }] } : replying(output, "A");
@@ -5610,6 +5725,12 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   }
   const first = await start();
   credential = first.auth;
+  if (selected) {
+    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow, session: standing ? plan.lead : undefined }, limits, () => !first.app.builds.barred);
+    expect(choice.contracts).toBeTrue();
+    plan.policy.workflow = choice.source.digest;
+    if (standing) { plan.standing = { key: plan.lead, version: choice.version }; plan.workflowTool = true; }
+  }
   const meta = { id: generation, model: "A", created: 1 };
   const blocked = mode === "prior" || mode === "parked" || mode === "ledger";
   if (mode === "ledger" || mode === "parked") await first.app.writes.run(db => {
@@ -5646,14 +5767,14 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
       expect(offered).toBe(0);
       return;
     }
-    await Promise.race([producing.opened, done.promise.then(() => { throw Error("missing"); })]);
+    await Promise.race([producing.opened, scriptFailed.promise, done.promise.then(() => { throw Error("missing"); })]);
     if (!assignment) throw Error("missing");
     const { scope } = assignment;
     const run = first.turns.runs.running(OWNER, scope.turn)!;
     expect(run.reply).toBe("");
     expect(approvals).toBe(0);
     expect(offered).toBe(0);
-    if (mode === "stop") {
+    if (mode.endsWith("stop")) {
       const item = leadStop(request, member, scope, generation, false);
       issued.saved.set(item.control.op, item);
       expect(await stopRun(first, item, "turn")).toMatchObject({ receipt: { state: "effective" } });
@@ -5663,28 +5784,79 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
     waiting.open();
     const text = await bytes;
     await run.over;
-    expect(first.model.requests).toHaveLength(1);
-    expect(approvals).toBe(mode === "stop" ? 0 : 1);
-    const accepted = mode === "stream" || mode === "whole" || mode === "message";
+    if (standing) expect(first.model.requests[1]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "workflow", isError: false });
+    if (playing) {
+      expect(first.model.requests[2]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "tool_search", isError: false });
+      expect(first.model.requests[3]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "contract_check", isError: true });
+    }
+    expect(first.model.requests).toHaveLength(playing ? 4 : standing ? 2 : 1);
+    if (pending) {
+      expect(approvals).toBe(0);
+      expect(offered).toBe(0);
+      expect(text).not.toContain(output);
+      expect(run.reply).toBe("");
+      expect(run.firstWord).toBeNull();
+      expect(installed.status(scope)).toBe("unresolved");
+      return;
+    }
+    expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
+    const accepted = mode === "standing" || mode === "stream" || mode === "whole" || mode === "message" || mode === "line";
     expect(text.split(output)).toHaveLength(accepted || mode === "lost" ? 2 : 1);
     expect(offered).toBe(accepted || mode === "lost" || mode === "closed" || mode === "dropped" ? 1 : 0);
     expect(run.error?.text).toBeUndefined();
     expect(run.reply).toBe(accepted ? output : "");
     expect(run.firstWord !== null).toBe(accepted);
     expect(run.released !== null).toBe(accepted);
-    if (mode === "denied" || mode === "changed" || mode === "replaced" || mode === "stop") {
+    if (mode === "denied" || mode === "changed" || mode === "replaced" || mode.endsWith("stop")) {
       expect(installed.status(scope)).toBe("unresolved");
       return;
     }
     if (mode === "withdraw") expect(permission.signal.aborted).toBe(true);
+    const path = "/api/v1/chats/:chat/evidence";
+    async function page(b: Mounted, impact = false) {
+      const address = path + (impact ? "/:id/impact" : "");
+      const route = b.app.routes.fix().get(address)!.get("GET")!.route;
+      if (!("handle" in route)) throw Error();
+      const reply: unknown = await route.handle({ auth: b.auth, user: OWNER, params: { chat, id: selectedCorrection.ref },
+        query: { rev: selectedCorrection.rev }, body: undefined, signal });
+      expect(replyProblems(b.app, "GET " + address, reply)).toEqual([]);
+      if (!isRecord(reply) || !Array.isArray(reply.items)) throw Error();
+      if (!impact) expect(reply.message).toBe("reply");
+      return reply.items;
+    }
+    if (history) {
+      await expect(page(first)).rejects.toMatchObject({ status: 404 });
+      const saved = standing ? output : "quay";
+      source.insert("messages", { id: "reply", chat_id: chat, index_in_chat: 1, name: "A", content: saved,
+        send_date: 2, swipes: JSON.stringify([saved]), swipe_dates: "[2]" });
+      const end = { kind: "generation-ended" as const, chat, generation, message: "reply" };
+      first.lane.changed(end);
+      await first.lane.settled();
+      const choices = await page(first);
+      expect(choices.map(c => c.type)).toEqual(["input", "release", "saved"]);
+      selectedCorrection.ref = choices[1].id;
+      selectedCorrection.rev = choices[1].rev;
+      first.lane.changed(end);
+      await first.lane.settled();
+      expect(await page(first)).toEqual(choices);
+      const [impact] = await page(first, true);
+      expect(impact.coverageUnknown).toBeTrue();
+      expect(impact.edges).toMatchObject([
+        standing ? { related: { type: "saved" }, relation: "use", category: "dependent" }
+          : { related: { type: "saved" }, relation: "replacement", category: "unknown" },
+        { related: { type: "input" }, relation: "use", category: "dependent" },
+      ]);
+      expect(JSON.stringify(impact)).not.toContain(output);
+      expect(JSON.stringify(impact)).not.toContain("quay");
+    }
     await first.app.close();
     const reopened = await start();
     try {
       credential = reopened.auth;
-      const state = mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
+      const state = mode === "standing" || mode === "line" || mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
         mode === "lost" || mode === "closed" || mode === "dropped" ? "uncertain" : "unresolved";
       expect(installed.status(scope)).toBe(mode === "withdraw" ? undefined : state);
-      if (mode === "stream" || mode === "lost") {
+      if (mode === "line" || mode === "stream" || mode === "lost") {
         const replay = await wholeReply((out, stop) => reopened.lane.play(tag, out, stop), meta, signal);
         expect(replay.ok).toBe(false);
         expect(await replay.text()).not.toContain(output);
@@ -5692,14 +5864,63 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
       }
       expect(reopened.turns.runs.record(OWNER, scope.turn)?.reply).toBe(accepted ? output : "");
       expect(reopened.model.requests).toHaveLength(0);
-      expect(approvals).toBe(mode === "stop" ? 0 : 1);
+      expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
       if (accepted) {
+        if (history) {
+          const choices = await page(reopened);
+          expect(choices[1]).toEqual({ type: "release", id: selectedCorrection.ref, rev: selectedCorrection.rev });
+          expect(enrolled.key).toBe(session);
+          if (standing) {
+            expect(enrolled.standing?.key).toBe("author");
+            expect(enrolled.standing?.conversation).not.toBe(enrolled.conversation);
+          } else expect(enrolled.standing).toBeUndefined();
+          const trace = reopened.turns.runs.record(OWNER, scope.turn)?.traceRun;
+          expect(trace).toBe(request.run);
+          const revision = reopened.app.db.query<{ body: string }, string[]>(
+            "SELECT body FROM evidence_revision WHERE user=? AND origin=? AND rev=?");
+          for (const { id, rev, type } of choices) {
+            const row = JSON.parse(revision.get(OWNER, id, rev)!.body);
+            expect(row.producer).toEqual({ assignment: plan.assignment, session, attempt: plan.attempt, run: trace,
+              conversation: String((enrolled.standing ?? enrolled).conversation) });
+            expect(row.basis.scope).toEqual(request.scope.path);
+            if (type === "release") expect(row.author).toBe(request.agent.id);
+          }
+          const send = () => reopened.authority.post(reopened.auth, "talk-bay", "bay", {
+            progress() {}, content() {}, finish() {}, error(e) { throw Error(e.code); },
+          }, signal, () => { reopened.placed.set("fleet", null); reopened.continuation.add("fleet"); },
+          { kind: "correction", chat, selection: { id: selectedCorrection.ref, rev: selectedCorrection.rev } });
+          disclose = false;
+          await expect(send()).rejects.toThrow();
+          expect(reopened.model.requests).toHaveLength(0);
+          disclose = true;
+          await send();
+          const answer = reopened.model.requests[1].messages.findLast(m => m.role === "toolResult");
+          expect(answer).toMatchObject({ isError: false });
+          expect(JSON.stringify(answer)).toContain(selectedCorrection.rev);
+          expect(JSON.stringify(answer)).not.toContain(output);
+          expect(JSON.stringify(answer)).not.toContain(request.run);
+          if (standing) {
+            await reopened.app.writes.run(db => {
+              db.run("UPDATE turn_run SET trace_run=? WHERE user=? AND id=?", [crypto.randomUUID(), OWNER, run.id]);
+            });
+            await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });
+            await reopened.app.writes.run(db => {
+              db.run("UPDATE turn_run SET trace_run=? WHERE user=? AND id=?", [request.run, OWNER, run.id]);
+            });
+          }
+        }
         const prior = decision;
         decision = digest("other");
         expect(installed.status(scope)).toBeUndefined();
+        if (history) await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });
         decision = prior;
         expect(installed.status(scope)).toBe(state);
-        if (mode === "stream") {
+        if (history) {
+          reopened.lane.changed({ kind: "message-edited", chat, message: "reply", hidden: true,
+            shown: { date: 2, hash: textHash(standing ? output : "quay") } });
+          await reopened.lane.settled();
+          await expect(page(reopened)).rejects.toMatchObject({ status: 404 });
+          await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });
           await reopened.app.writes.run(db => {
             db.run("UPDATE turn_run SET reply=? WHERE user=? AND id=?", ["C", OWNER, run.id]);
           });

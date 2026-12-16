@@ -2,7 +2,7 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyReleaseCandidate, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
+  Check, TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyReleaseCandidate, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
   AgentRef, ApprovalTarget, ArtifactRevision, AssignmentChild, AssignmentLocator, AssignmentMember, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, DeliveryPacket, EvidencePort, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, RunScope, StockTraceRecord, ToolAdmission, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
@@ -106,7 +106,7 @@ export type Enrollment = {
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string; firstWriter?: string; rows: number; bytes: number };
+export type CorrectionGrant = { source: Ref; version: string; selected?: true; firstInvocation: string; firstWriter?: string; rows: number; bytes: number };
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
 export type ApprovalPlan = {
   call: ProducerCall; plan: ProducerPlan;
@@ -146,8 +146,30 @@ export interface LeadTicket {
 }
 export type LeadLaunch = (run: Run, request: TurnRequest, sink: Omit<ReplySink, "accepted" | "content">,
   emit: (text: string, current: () => boolean) => "enqueued" | "buffered" | undefined) => ReturnType<import("rp-harness/contract").Harness["answer"]>;
+export interface FirstLead {
+  prepare?(scope: Omit<TurnRequest["scope"], "turn">): Promise<void>;
+  check(): void;
+  workflow(name: string): void;
+  launch: LeadLaunch;
+  open?(turn: string, scene: string, create: () => { id: string },
+    reserve: <T>(publish: () => Promise<T>) => Promise<T>): Promise<{ id: string }>;
+  capture?(run: Run, request: TurnRequest): void;
+  close?(): void;
+}
+export interface InstalledPlay {
+  status(scope: TurnRequest["scope"]): ReturnType<typeof import("./lead-receipt").placementStatus>;
+  idle(): boolean;
+  hold(auth: CallAuth, chat: string, signal: AbortSignal,
+    take: () => Promise<{ request: import("../requests").RequestRecord }>): Promise<{ request: import("../requests").RequestRecord }>;
+  changed(change?: import("../../adapter/lumiverse/events").ChatChange): void;
+  begin(tagged: import("../../adapter/lumiverse/provider").TaggedTurn, stop: AbortSignal): FirstLead;
+}
 export interface LeadIssuer {
-  first?(user: string, chat: string, generation: string): { check(): void; launch: LeadLaunch };
+  start?(scope: import("rp-harness/contract").Scope, reader: AgentRef, moment: import("rp-harness/contract").AttachMoment):
+    Promise<import("./lead-briefing").StartField | undefined>;
+  play?: InstalledPlay;
+  registry?(): Admission["registry"];
+  first?(user: string, chat: string, generation: string): FirstLead;
   launch?: LeadLaunch;
   connect?(seal: (value: unknown) => string, address: (s: TurnRequest["scope"]) => Catalog | undefined): void;
   fresh?: true;
@@ -165,6 +187,9 @@ export interface LeadAccess {
   // the cut, exact content hash and corresponding release unit separately.
   output?: {
     form: "message" | "tags"; op: string; sources: Ref[];
+    choose?: true;
+    window?: string;
+    // The workflow file can prove absence only after ContractsApi.resolve.
     binding: { op: string; workflow: Ref; comparison: Ref; empty: Ref };
   };
   make: { request: ReplyRequest; permit: ReplyPermit };
@@ -172,13 +197,15 @@ export interface LeadAccess {
   permissions: { call: ProducerCall; phases: ContractPermission[] }[];
 }
 export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+  outline?: import("./lead-outline").LeadOutline;
   // Independently inspected public head of the original enrolled draft.
   inspectDraft?(): Promise<void>;
   placeLead?(current: () => boolean, ...part: Parameters<NonNullable<ReplySink["accepted"]>>):
     ReturnType<NonNullable<ReplySink["accepted"]>>;
   draftRevision?(db: Database): string | undefined;
-  releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string, candidate: ReplyReleaseCandidate): Unit | undefined;
+  releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string, candidate: ReplyReleaseCandidate, check?: Check): Unit | undefined;
   admitLead?(input: ProducerTurn, signal: AbortSignal): Promise<LeadTicket | undefined>;
+  briefing?: import("./lead-briefing").LeadBriefing;
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
@@ -231,6 +258,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // the writer. A recovery hold can attest only the original journal identity.
 export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
   current(db: Database, placing?: string, witness?: ReadWitness): Admission | undefined;
+  leadRefs?(db: Database, scope: TrustedScope, recipient: string, selection: Admission["beats"]): readonly Ref[] | undefined;
   head?(): LiveObservation | undefined;
   destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
@@ -362,9 +390,10 @@ export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "se
   // Resolve through the same open writer inventory as seat(), including the
   // original root on recovery. No store allocation or guessed thread for reads.
   store(owner: SeatOwner): string | undefined;
-  writer(owner: SeatOwner): string | undefined;
+  writer(owner: SeatOwner, store?: string): string | undefined;
   catalog(user: string, chat: string | undefined): Catalog | undefined;
-  hold(locator: Lookup, signal: AbortSignal, auth?: CallAuth, definition?: (scope: RunScope) => Promise<string>): Promise<Held | undefined>;
+  hold(locator: Lookup, signal: AbortSignal, auth?: CallAuth, definition?: (scope: RunScope) => Promise<string>):
+    Promise<(Held & { readonly turnWriter?: string; readonly retainedWriter?: (owner: SeatOwner, store: string) => boolean }) | undefined>;
   // Enumerate every authenticated root and journal family under the startup
   // barrier. Empty batches are progress. A partial walk must throw.
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;

@@ -16,6 +16,7 @@ type Coverage = { active: Writer[]; owed: Writer[]; unknown: boolean };
 
 export interface CorrectionReader {
   evidence: EvidenceService;
+  selected?: CorrectionQuery;
   firstInvocation?: string;
   release?(): void;
   // Recheck the authenticated binding on every call. Change this scoped
@@ -27,10 +28,10 @@ export interface CorrectionReader {
   coverage(source: Ref, bounds: { rows: number; bytes: number }, signal: AbortSignal): Coverage | undefined;
 }
 
-type Authenticate = (caller: CorrectionCaller, chat: string, signal: AbortSignal, query: CorrectionQuery) =>
+type Authenticate = (caller: CorrectionCaller, chat: string, signal: AbortSignal, query: CorrectionQuery | null) =>
   CorrectionReader | undefined | Promise<CorrectionReader | undefined>;
-type Answer = { items: [CorrectionImpact]; next: string | null }
-  | { code: "correction_invalid" | "correction_stale" | "correction_unavailable" };
+type Failure = { code: "correction_invalid" | "correction_stale" | "correction_unavailable" };
+type Page = { items: [CorrectionImpact]; next: string | null };
 type Link = ReturnType<EvidenceService["previewCorrection"]>["items"][number];
 
 // Keep the two opaque adjacency positions and a parent edge per discovered
@@ -193,7 +194,9 @@ export class CorrectionPreview {
   readonly #pageKey = randomBytes(32);
   readonly #cursorKey?: Uint8Array;
 
-  constructor(private readonly authenticate: Authenticate, cursorKey?: Uint8Array) {
+  constructor(private readonly authenticate: Authenticate, cursorKey?: Uint8Array,
+    readonly choices?: (auth: CallAuth, chat: string, signal: AbortSignal) =>
+      { message: string; items: { type: RevisionRecord["type"]; id: string; rev: string }[] } | undefined) {
     this.#cursorKey = cursorKey;
   }
 
@@ -217,19 +220,39 @@ export class CorrectionPreview {
     } catch { return false; }
   }
 
-  async read(caller: CorrectionCaller, chat: string, query: CorrectionQuery, signal: AbortSignal): Promise<Answer> {
+  read(caller: CorrectionCaller, chat: string, query: CorrectionQuery, signal: AbortSignal): Promise<Page | Failure> {
+    if (!query) return Promise.resolve({ code: "correction_invalid" });
+    return this.#read<Page>(caller, chat, structuredClone(query), signal, (item, next) => ({ items: [item], next }));
+  }
+
+  // A thread keeps tool answers across later sends. Return only facts
+  // about visible relationships, never coordinates or a traversal handle.
+  selected(caller: Extract<CorrectionCaller, { kind: "assistant" }>, chat: string, signal: AbortSignal) {
+    return this.#read(caller, chat, null, signal, (item, next) => ({
+      source: { type: item.source.type, unavailable: item.source.unavailable },
+      edges: item.edges.map(({ direction, related, relation, strength, category }) =>
+        ({ direction, type: related.type, unavailable: related.unavailable, relation, strength, category })),
+      active: item.active.length, owed: item.owed.length, coverageUnknown: item.coverageUnknown,
+      truncated: item.truncated, uncertain: item.uncertain, more: next !== null,
+    }));
+  }
+
+  async #read<T>(caller: CorrectionCaller, chat: string, requested: CorrectionQuery | null, signal: AbortSignal,
+    project: (item: CorrectionImpact, next: string | null) => T): Promise<T | Failure> {
     let held: CorrectionReader | undefined;
     try {
       signal.throwIfAborted();
-      const reader = held = await this.authenticate(caller, chat, signal, query);
+      const reader = held = await this.authenticate(caller, chat, signal, requested);
       const user = caller.kind === "page" ? caller.auth.user : caller.scope.user;
       if (!reader || reader.evidence.user !== user || reader.evidence.scope.chat !== chat) return { code: "correction_unavailable" };
+      const query = requested ?? reader.selected;
+      requireEvidence(query && (requested === null) === !!reader.selected && (!reader.selected || query.cursor === undefined), "forbidden");
       const e = reader.evidence;
       const { ref, rev, cursor } = query;
       if ([chat, ref, rev, ...(cursor === undefined ? [] : [cursor])].some(s =>
         !s || s.length > e.host.bytes || s.trim() !== s)) return { code: "correction_invalid" };
       e.bounded(query);
-      return e.db.transaction((): Answer => {
+      return e.db.transaction((): T => {
         e.check("read", e.scope, signal);
         const version = reader.version();
         requireEvidence(version, "forbidden");
@@ -264,7 +287,7 @@ export class CorrectionPreview {
         requireEvidence(Buffer.byteLength(JSON.stringify({ items: [item], next })) + seal <= bytes, "unavailable");
         e.check("read", e.scope, signal);
         requireEvidence(reader.version() === version, "stale");
-        return { items: [item], next };
+        return project(item, next);
       })();
     } catch (error) {
       signal.throwIfAborted();

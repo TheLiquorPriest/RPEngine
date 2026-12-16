@@ -7,6 +7,7 @@ import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { contractTools } from "./contracts";
+import { checkedCut } from "./lead-outline";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
@@ -225,7 +226,11 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
     && (origin.conversation === undefined || /^[1-9][0-9]*$/.test(origin.conversation))
     && (use.target.kind === "talk" || a.deliveryProof?.lead ? origin.talk === scope.session && record.role === "lead"
       : !!origin.conversation && !origin.talk && checkpoint === a.checkpoint)
-    && record.session === session && nonblank(record.role)
+    && (record.lead?.standing ? !!a.leadAccess && record.lead.key === scope.session
+      && record.role === "stretch" && record.session === record.lead.standing.session
+      && nonblank(record.session) && agent.key === record.lead.standing.key
+      && origin.conversation === String(record.lead.standing.conversation)
+      : record.session === session && nonblank(record.role))
     && record.parts.length <= a.limits.scan && record.withdrawn.length <= a.limits.scan
     && record.withdrawn.every(nonblank) && (record.proofs?.length ?? 0) <= a.limits.scan, "forbidden");
   const ids = new Set<string>();
@@ -278,17 +283,18 @@ function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmis
 }
 
 export function preview(call: Omit<ProducerCall, "op" | "invocation">, scope: Admission["scope"],
-  grant: Pick<CorrectionGrant, "source" | "version"> & { firstInvocation?: string }, invocation?: string) {
+  grant: Pick<CorrectionGrant, "source" | "version" | "selected"> & { firstInvocation?: string }, invocation?: string) {
   const { source, firstInvocation, version } = grant;
   const args = call.args;
   if (!scope.chat || call.name !== "correction_preview" || call.from !== "host" || call.tier !== "read"
     || call.right !== undefined || call.requiredRight !== undefined || call.permission !== undefined
     || call.permissions !== undefined || call.actions !== undefined || call.switchable !== undefined
     || source.space !== scope.path.space || ![source.id, source.kind, source.rev, source.digest, version].every(nonblank)
-    || !args || typeof args !== "object" || Array.isArray(args) || args.ref !== source.id || args.rev !== source.rev
+    || !args || typeof args !== "object" || Array.isArray(args)
     || (call.gateArgs !== undefined && !same(call.gateArgs, args))) return false;
-  return Object.keys(args).every(k => ["chat", "ref", "rev", "cursor"].includes(k))
-    && (!Object.hasOwn(args, "chat") || args.chat === scope.chat)
+  if (grant.selected) return call.parent === undefined && firstInvocation === invocation
+    && args.selected === true && Object.keys(args).length === 1;
+  return args.ref === source.id && args.rev === source.rev && Object.keys(args).every(k => ["ref", "rev", "cursor"].includes(k))
     && (Object.hasOwn(args, "cursor") ? nonblank(args.cursor) && nonblank(firstInvocation) && firstInvocation !== invocation
       : firstInvocation === invocation);
 }
@@ -298,6 +304,7 @@ export function correction(op: Operation | undefined, admission: ToolAdmission) 
   const approved = op.dispatched(admission.op);
   const grant = approved?.read?.correction;
   if (approved && grant && matches(op.facts, approved, admission) && op.current()) {
+    if (grant.selected && !op.claimSelection(admission)) return;
     return structuredClone({ ...grant, call: approved.call, checkpoint: op.facts.checkpoint });
   }
 }
@@ -384,7 +391,8 @@ export function sponsorOf(app: App, operations: ReadonlySet<Operation>, facts: A
 }
 
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
-  connection: () => ContractFences | undefined, issuer?: LeadIssuer, turn?: ProducerPort["turn"]) {
+  connection: () => ContractFences | undefined, issuer?: LeadIssuer, turn?: ProducerPort["turn"],
+  choose?: (op: Operation) => Promise<void>) {
   const dispatched = new WeakMap<Operation, Map<string, ToolAdmission>>();
   function source() {
     const op = local.getStore();
@@ -402,10 +410,13 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       && use.intent.kind === use.action && index === 0 && parent.placement?.unit.request.intent.op === op
       ? parent.placement : undefined;
     const original = () => placement ? held.releaseUnit?.(app.db, structuredClone(placement.request), placement.bindingRev,
-      structuredClone(placement.candidate))
+      structuredClone(placement.candidate), structuredClone(parent.leadBinding?.release))
       : held.unit?.(app.db, op, index);
     const binding = structuredClone(original());
     const next: Admission = { ...facts, use, binding, beats: binding?.beats, catalog: undefined };
+    const outline = !binding && use.kind === "recover" && approval?.plan.units.length ? held.outline : undefined;
+    const settlement = () => !!outline && !!approval && parent.dispatched(op) === approval
+      && outline === held.outline && outline.settles(approval) && parent.current();
     if (use.kind === "effect") {
       const unit = approval?.plan.units[index];
       requireEvidence((placement ? same(binding, placement.unit) && same(binding?.request.intent, use.intent)
@@ -416,17 +427,20 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     } else if (binding) {
       validate(next, { kind: "recover", user: facts.scope.user, key: { store: facts.store, op, index } });
     } else {
-      requireEvidence(index === 0 && approval && !approval.plan.units.length, "unresolved");
+      requireEvidence(index === 0 && approval && (!approval.plan.units.length || settlement()), "unresolved");
     }
     // Only the original held owner can reconcile a reserved key. Harness
     // independently checks its durable invocation, memo and custody first.
-    const approved = () => placement ? same(binding, placement.unit)
+    const matches = placement && held.outline
+      ? (a: unknown, b: unknown) => Bun.deepEquals(a, b, true) : same;
+    const approved = () => placement ? matches(binding, placement.unit)
       : !!approval && same(approval, held.approved?.(app.db, structuredClone(approval.call)));
     const check = (placing?: string) => connection() === peer && parent.open && parent.retained()
-      && (use.kind === "recover" || approved()
+      && (use.kind === "recover" ? !outline || settlement() : approved()
         && (placing ? parent.valid(placing) : parent.current()))
-      && same(binding ?? null, original() ?? null) && parent.open && parent.retained();
-    const child = new Operation(app, clock, next, held, peer, check, parent.retained);
+      && matches(binding ?? null, original() ?? null) && parent.open && parent.retained();
+    const child = new Operation(app, clock, checkedCut(next, placement && parent.held.outline ? binding?.beats : undefined),
+      held, peer, check, parent.retained);
     try {
       requireEvidence(child.current(), "unresolved");
       const result = await local.run(child, run);
@@ -553,8 +567,10 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       const approved = op.dispatched(admission.op);
       return !!approved && matches(op.facts, approved, admission)
         && same(approved, op.held.approved?.(app.db, structuredClone(approved.call)))
-        && !!op.facts.leadAccess?.permissions.some(p => same(p.call, approved.call) && p.phases.includes(phase));
-    }),
+        && (op.facts.leadAccess?.output?.choose && approved.call.name === "workflow" && !!approved.read
+          || !!op.held.outline?.calls.has(admission.op)
+          || !!op.facts.leadAccess?.permissions.some(p => same(p.call, approved.call) && p.phases.includes(phase)));
+    }, choose),
     capture() {
       const parent = source();
       if (!parent) return;
@@ -579,16 +595,31 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     record() {
       const current = local.getStore();
       if (current?.facts.deliveryProof?.child && current.current()) return structuredClone(current.facts.enrollment?.record);
-      const op = source();
-      const record = op?.facts.enrollment?.record;
+      // A nested contract or effect rechecks the original submission
+      // while the child lease is current. This supplies its observation
+      // only. Authorization still requires the record operation itself.
+      const use = current?.facts.use;
+      const nested = current?.held.briefing && (use?.kind === "artifact" || use?.kind === "effect");
+      const op = nested ? current : source();
+      if (nested && !op?.current()) return;
+      const original = op?.facts.enrollment?.record;
+      const briefing = op?.held.briefing;
+      const record = original && briefing ? { ...original, briefing: briefing.record() } : original;
       const head = op?.verifiedDraft();
       if (!head || !record) return structuredClone(record);
-      if (!op?.current() || (record.proofs?.length ?? 0) >= op.facts.limits.scan) return;
-      return structuredClone({ ...record, proofs: [...record.proofs ?? [], head] });
+      if (!op?.current()) return;
+      // The release cut verifies both windows through the original
+      // producer record. Only include the checked, bound parts at tell.
+      const cut = op.held.outline?.releaseProofs(op.leadBinding?.release);
+      const proofs = [...record.proofs ?? [], head, ...cut ?? []];
+      if (proofs.length > op.facts.limits.scan) return;
+      return structuredClone({ ...record, proofs });
     },
     async authorize(call, original, proof) {
       const op = source();
       if (!op || !nonblank(call.name) || !nonblank(call.op) || !nonblank(call.invocation)) return;
+      const briefing = op.held.briefing;
+      if (briefing && !briefing.compare(proof?.briefing)) return;
       op.evidence.bounded(call);
       call = structuredClone(call);
       if (original) {
@@ -610,6 +641,30 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!approved || task && approved.task?.call !== proof?.call || !same(approved.call, call) || !op.current()) return;
       op.evidence.bounded(approved);
       const { plan, read } = approved;
+      if (call.parent && op.held.outline) {
+        const carrier = Array.from(op.held.outline.calls.values()).find(p => p.call.invocation === call.parent);
+        if (!carrier || !op.dispatched(carrier.call.op)) return;
+      }
+      if (op.leadBinding && call.from === "rph" && read) {
+        // These tools run in the read tier, but their corresponding draft
+        // and release operations still belong to the selected workflow.
+        const action = call.name === "write_reply" ? "draft.accept" : call.name === "reply_edit" ? "draft.edit"
+          : call.name === "reply_release" ? "reply.release" : undefined;
+        if (action) {
+          const check = await op.leadBinding.before(action);
+          if (!op.current() || check && check.status !== "satisfied") return;
+        }
+      }
+      if (op.leadBinding && call.name === "workflow") {
+        const args = call.args;
+        if (!read || !args || typeof args !== "object" || Array.isArray(args)
+          || args.name !== undefined && args.name !== op.facts.leadAccess?.output?.binding.workflow.id) return;
+        if (args.phase !== undefined) {
+          if (typeof args.phase !== "string" || !nonblank(args.phase) || args.phase !== args.phase.trim()) return;
+          const check = await op.leadBinding.before("phase." + args.phase);
+          if (!op.current() || check && check.status !== "satisfied") return;
+        }
+      }
       if (call.name === "correction_preview" && (!read?.correction || plan.units.length)) return;
       const refs = [...plan.approvals];
       if (approved.task) {
@@ -638,7 +693,13 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         if (!op.facts.registry.actions.includes(unit.action) || call.actions && !call.actions.includes(unit.action)
           || unit.target.space !== op.scope.path.space
           || unit.bindingRev && typeof unit.local !== "boolean") return;
+        if (op.leadBinding) {
+          if (unit.bindingRev !== undefined && unit.bindingRev !== op.leadBinding.revision) return;
+          const check = await op.leadBinding.before(unit.action);
+          if (!op.current() || check && (check.status !== "satisfied" || unit.bindingRev !== check.bindingRev)) return;
+        }
       }
+      if (op.leadBinding && !same(approved, op.held.approved?.(app.db, structuredClone(call)))) return;
       if (refs.length && op.evidence.compare({ ...op.facts.basis, sources: refs }).status !== "current") return;
       if (!op.current()) return;
       const prior = op.approval(call.op);
@@ -655,6 +716,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         receipts.set(call.op, structuredClone(original));
         dispatched.set(op, receipts);
       }
+      if (briefing !== op.held.briefing || briefing && !briefing.compare(proof?.briefing)) return;
       op.pin(approved, !!original);
       return structuredClone(plan);
     },

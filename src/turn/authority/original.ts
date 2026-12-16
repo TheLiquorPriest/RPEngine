@@ -14,10 +14,11 @@ import type { RetentionAuthority } from "../retention-install";
 import { registration, retentionAuthority, TALK_ROLE, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
 import { threadCommands } from "./thread-commands";
+import { bindPlayed, hasPlayed, playedView, type PlayedOwner } from "./lead-receipt";
 import { chatStamp, sameScope } from "./owner";
 import type { Catalog, Producer, ProducerCall, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
 
-type Projection = { source: Ref; version: string; rows: number; bytes: number };
+type Projection = { source: Ref; version: string; rows: number; bytes: number; played?: TrustedRunScope["path"]; reader?: string };
 // Observation of the signed parent only. The issuer must separately hold
 // the running call, chosen slot, material and executor before any dispatch.
 export interface AssistantParent {
@@ -56,6 +57,7 @@ function pieces(call: ProducerCall, definition: string, limits: AuthorityLimits)
 type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt" | "threads"> & {
   thread?: ThreadOwner["open"];
   observeParent?(parent: AssistantParent): void;
+  played?: PlayedOwner;
   // Independently resolve the page choice for the current recipient. Use
   // the same authority, projection stamp and limits as the held reader.
   correction?(db: Database, scope: TrustedRunScope, recipient: string, id: string, rev: string): Projection | undefined;
@@ -100,6 +102,13 @@ function template(page: TalkOrigin, read: TalkRead, id: string, view?: Projectio
   const selection = { id: source.id, rev: source.rev, continuation };
   if (!same(read, { kind: "correction", chat: page.scope.chat, selection }) ||
     !Object.keys(source).every(k => ["space", "kind", "id", "rev", "part", "digest"].includes(k))) return;
+  // An installed reader gets one first page. Seal its source separately
+  // from the literal call the writer must observe on this submission.
+  if (view.reader !== undefined) {
+    if (!view.played || first || next !== undefined) return;
+    return { id, family: "revisions", call: { name: "correction_preview", from: "host", tier: "read", args: { selected: true } },
+      correction: { source, version, selected: true } };
+  }
   return { id, family: "revisions", call: { name: "correction_preview", from: "host", tier: "read",
     args: { ref: source.id, rev: source.rev, ...(continuation && { cursor: continuation.cursor }) } },
     correction: { source, version, firstInvocation: first?.invocation,
@@ -177,7 +186,11 @@ function closed(db: Database, page: TalkOrigin, run: string, bytes: number, cont
 
 // The private send context exists only during the installed enroll call.
 // A later locator, including a recovered call, cannot issue another original.
-export function originalAuthority(app: App, { correction, observeParent, ...input }: Inputs): RetentionAuthority {
+export function originalAuthority(app: App, { correction, observeParent, played, ...input }: Inputs): RetentionAuthority {
+  if (played) {
+    requireEvidence(!correction && input.leadIssuer, "conflict");
+    bindPlayed(app, played, input.limits);
+  }
   const sending = new AsyncLocalStorage<Send>();
   const { owner, turns, thread, ...ports } = input;
   const attest = owner.continuity;
@@ -187,7 +200,8 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
     const { scope, agent } = request;
     if (!scope.chat || !nonblank(id) || id.trim() !== id || !nonblank(rev) || rev.trim() !== rev
       || !app.hooks.assistant.correctionPreview?.()) return;
-    const view = correction?.(app.db, structuredClone(scope), agent.id, id, rev);
+    const view = hasPlayed(app) ? playedView(app, scope, request.store, { agent })?.projection(id, rev)
+      : correction?.(app.db, structuredClone(scope), agent.id, id, rev);
     const limits = input.limits();
     if (view && Number.isSafeInteger(view.rows) && view.rows > 0 && view.rows <= Math.min(limits.rows, limits.scan)
       && Number.isSafeInteger(view.bytes) && view.bytes > 0 && view.bytes <= limits.bytes
@@ -232,8 +246,8 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
     if (!grant) return true;
     const { source, version, firstInvocation } = grant;
     const view = projection(request, source);
-    if (!view || !same(source, view.source) || view.version !== version
-      || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes
+    if (!view || !same(source, view.source) || view.version !== version || (view.reader !== undefined) !== !!grant.selected
+      || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes || original.projection.reader !== view.reader
       || !readable(app.db, page, source, request.agent.id, view.bytes)) return false;
     const { firstRun } = original.projection;
     if (!firstRun) return firstInvocation === undefined && grant.firstWriter === undefined;
@@ -279,7 +293,8 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
     let declaration: string | undefined;
     const observe = !read && attest && policySet.actions.includes("post") && policySet.roles.includes(TALK_ROLE)
       ? observeParent : undefined;
-    const stamp = await registration(lane, { request, reads }, limits, observe ? value => { declaration = value; } : undefined);
+    const selected = view && { rows: view.rows, bytes: view.bytes, reader: view.reader, firstRun: continuation?.run };
+    const stamp = await registration(lane, { request, reads, projection: selected }, limits, observe ? value => { declaration = value; } : undefined);
     if (!stamp || !page.live() || signal.aborted || !same(account, owner.current()) || registryDigest !== digest(input.registry())
       || prior && digest([prior.saved.original, stamp]) !== prior.saved.authorization) return;
     if (prior && prior.writer !== request.writer && (!attest || attest !== owner.continuity
@@ -291,7 +306,7 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
     const continuity = view && !prior ? attest?.call(owner, request.writer, request.store) : undefined;
     if (view && !prior && attest && (!continuity || attest !== owner.continuity)) return;
     const original: OriginalTalk = { request, account, registry, policy, reads, submission,
-      ...(view && { projection: { rows: view.rows, bytes: view.bytes, firstRun: continuation?.run, continuity } }),
+      ...(selected && { projection: { ...selected, continuity } }),
       checkpoint: page.seal([submission, assignment, request.inputDigest, policy]),
       origin: { assignment, attempt: path.attempt, session, talk: session, run },
       basis: { scope: path, reads: [], sources: [], contracts: [] },
@@ -444,8 +459,12 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
       visible: (db, who, to, ref) => db === app.db && live() && sameScope(who, scope) && to === request.agent.id
         && (same(policy, ref) || !!source && same(source, ref)
           || ref.kind === "talk-supervisor" && same(supervisorGrant?.(), ref)),
-      external: (db, ref) => db === app.db && live() && (same(policy, ref)
-        || ref.kind === "talk-supervisor" && same(supervisorGrant?.(), ref)) ? "current" : "unknown",
+      external(db, ref) {
+        if (db !== app.db || !live()) return "unknown";
+        if (same(policy, ref) || ref.kind === "talk-supervisor" && same(supervisorGrant?.(), ref)) return "current";
+        if (hasPlayed(app) && view?.played && source && same(source, ref)) return { played: view.played };
+        return "unknown";
+      },
       provenance: () => undefined,
       delivery: db => !stale && db === app.db && current(page, original, registryDigest)
         && lookup(db, page, run, limits.bytes)?.row.state === "closed",

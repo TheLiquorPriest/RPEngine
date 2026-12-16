@@ -11,8 +11,8 @@
 // Every name is invented.
 
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { describe, expect, spyOn, test } from "bun:test";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
@@ -35,6 +35,9 @@ import { storySliceOf } from "../../src/story/fold";
 import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
 import { CHATS_FOLDER, TreeChats, turnFolderName } from "../../src/tree";
+import { leadChoice } from "../../src/turn/authority/lead-issuer";
+import { digest } from "../../src/turn/evidence/scope";
+import type { CorrectionImpact } from "../../src/turn/evidence-routes";
 import { SESSION_DATABASE } from "../../src/tree/session-database";
 import { REAL_CLOCK } from "../ext/rig";
 import { world } from "../iface/rig";
@@ -42,7 +45,7 @@ import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
 import { ADMIN, installRpe } from "../standin/install";
 import { StandIn } from "../standin/lumiverse";
-import { AUTHOR_WINDOW, CHARACTER, CHAT, CONNECTION, GREETING, type Logged, openTurnBed, playsWorld, PRESET, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+import { AUTHOR_WINDOW, CHARACTER, CHAT, CONNECTION, GREETING, type Logged, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 async function runWithBed(run: (bed: (options: TurnBedOptions) => Promise<TurnBed>) => Promise<void>): Promise<void> {
   const owned: TurnBed[] = [];
@@ -77,6 +80,317 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
       : [],
   );
 }
+
+// Only the request and returned tool results feed the next call. The
+// application verifies placement independently of this scripted provider.
+function sceneSteps(): Answer[] {
+  let resolved: { workflow: JsonObject; definitions: { definition: JsonObject }[]; contractDigest: string };
+  let created: { rev: string; digest: string; parts: JsonObject[]; definition: JsonObject };
+  let pending: string;
+  let artifact: string;
+  let role: string;
+  let use: string;
+  let refs: JsonObject[];
+  function result(req: RecordedRequest, id: string) {
+    const msg = req.messages.find(m => m.role === "toolResult" && m.toolCallId === id);
+    if (msg?.role !== "toolResult" || msg.content[0]?.type !== "text") throw Error(id);
+    expect(msg.toolName).toBe("tool_use");
+    expect(msg.isError).toBeFalse();
+    const text = msg.content[0].text;
+    return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  }
+  return [
+    req => {
+      const input = req.messages.flatMap(m => m.role !== "user" ? [] :
+        typeof m.content === "string" ? [m.content] : m.content.flatMap(c => c.type === "text" ? [c.text] : [])).join("\n");
+      expect(input).toContain("A Ω");
+      refs = input.split("\n").filter(line => line.startsWith("{") && line.includes('"space":')).map(line => JSON.parse(line));
+      expect(refs.map(r => r.kind)).toEqual(["place", "session", "person"]);
+      for (const ref of refs) expect(Object.keys(ref).sort()).toEqual(["digest", "id", "kind", "rev", "space"]);
+      return call("workflow", { name: "scene", phase: "plan" }, "choice");
+    },
+    () => call("tool_search", { words: "contract_check artifact_create artifact_lock artifact_bind" }, "search"),
+    () => call("tool_use", { name: "contract_check", args: { mode: "resolve", name: "scene" } }, "resolve"),
+    req => {
+      resolved = result(req, "resolve");
+      return call("tool_use", { name: "contract_check", args: { mode: "bindings", limit: 1 } }, "bindings");
+    },
+    req => {
+      const book = result(req, "bindings");
+      expect(book.items[0]).toMatchObject({ state: "pending", workflow: resolved.workflow, use: { id: "anchor" } });
+      pending = book.bindingRev;
+      const selected = book.items[0].use;
+      artifact = selected.window;
+      role = selected.role;
+      use = selected.id;
+      const [place, teller, who] = refs;
+      if (!place || !teller || !who || !artifact || !role) throw Error("missing");
+      const beat = { mode: "told", people: [who], place, teller };
+      return call("tool_use", { name: "artifact_create", args: { artifact, definition: resolved.definitions[0]!.definition, parts: [
+        { key: "end", value: "C", sources: [place] },
+        { key: "b01", value: { ...beat, purpose: "A", carries: "B" }, sources: [who] },
+        { key: "b02", value: { ...beat, purpose: "B", carries: "C", depends: ["b01"] }, sources: [who] },
+      ] } }, "create");
+    },
+    req => {
+      created = result(req, "create").revision;
+      expect(created.rev).toBeTruthy();
+      expect(created.digest).toBeTruthy();
+      expect(created.parts.map(p => p.part)).toEqual(["end", "b01", "b02"]);
+      return call("tool_use", { name: "artifact_lock", args: { artifact, definition: created.definition,
+        expectedRev: created.rev, parts: created.parts, role } }, "lock");
+    },
+    req => {
+      expect(result(req, "lock").attestation).toMatchObject({ kind: "lock", artifact: { rev: created.rev, digest: created.digest } });
+      return call("tool_use", { name: "artifact_bind", args: { artifact, definition: created.definition,
+        expectedRev: created.rev, digest: created.digest, bindingRev: pending, workflow: resolved.workflow,
+        contractDigest: resolved.contractDigest, use } }, "bind");
+    },
+    req => {
+      const row = result(req, "bind").affected[0];
+      expect(row).toMatchObject({ state: "bound", artifact: { rev: created.rev, digest: created.digest } });
+      expect(row.rev).not.toBe(pending);
+      return call("workflow", { phase: "tell" }, "tell");
+    },
+  ];
+}
+
+for (const mode of ["release", "replacement", "withdraw", "sign out", "scene", "missing", "selected", "withdraw read"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
+  let reply = "";
+  let ended: number | undefined;
+  const scene = mode === "scene" || mode === "missing";
+  const choice = scene ? "scene" : "line";
+  const steps = scene ? sceneSteps() : [call("workflow", { name: choice }, "choice")];
+  const b = await bed({ installed: true, allRules: true, answers: [
+    ...steps,
+    async (req, info) => {
+      expect(toolResultsOf(req)[0]).toMatchObject({ tool: "workflow", error: false });
+      if (mode === "sign out") ended = (await b.page("POST", "/api/v1/signin/end", {})).status;
+      if (mode === "withdraw read") await revoke();
+      reply = crypto.randomUUID();
+      const next = replying(reply);
+      return typeof next === "function" ? next(req, info) : next;
+    },
+  ] });
+  // Configure the real Assistant through the Agents page. The shipped
+  // session read right stays independent of holding the named tool.
+  const key = "/api/v1/agents/assistant/key";
+  async function hold() {
+    expect((await b.page("PUT", key, {
+      level: "global", file: "tools", key: "tools.correction_preview", value: "held",
+    })).status).toBe(200);
+  }
+  async function revoke() {
+    expect((await b.page("PUT", key, {
+      level: "global", file: "permissions", key: "sessions.read", value: "no",
+    })).status).toBe(200);
+  }
+  const eligible = mode === "selected" || mode === "withdraw read";
+  if (eligible || mode === "replacement") await hold();
+  if (mode === "replacement") await revoke();
+  const evidence = `/api/v1/chats/${CHAT}/evidence`;
+  type Choices = { message: string; items: { id: string; rev: string; type: string }[] };
+  const replacement = mode === "replacement" ? crypto.randomUUID() : undefined;
+  if (replacement) b.host.regexScripts = [{ find: "^.+$", replace: replacement }];
+  let beforeSave: number | undefined;
+  if (mode === "release") {
+    const origin = new URL(b.listening.url).origin;
+    const pass = b.host.servers.get(origin)!;
+    b.host.servers.set(origin, async request => {
+      const response = await pass(request);
+      if (new URL(request.url).pathname.endsWith("/chat/completions")) {
+        // Hold only the external consumer, after the complete stream and
+        // before the adapter saves it or sends generation-ended.
+        await response.clone().text();
+        beforeSave = (await b.page("GET", evidence)).status;
+      }
+      return response;
+    });
+  }
+  const depth = await b.page<{ request: { id: string } }>("POST", `/api/v1/chats/${CHAT}/requests`, { kind: "depth", choice });
+  expect(depth.status).toBe(200);
+  if (mode === "scene") {
+    const started = await b.page<{ answer: string }>("POST", "/api/v1/worlds/import", { file: world() });
+    expect(started.status).toBe(202);
+    const imported = await b.until("import", async () => {
+      const result = await b.page<{ world: { id: string } }>("GET", "/api/v1/answers/" + started.body.answer);
+      return result.status === 202 ? undefined : result;
+    });
+    expect(imported.status).toBe(200);
+    const attached = await b.page("POST", `/api/v1/worlds/${imported.body.world.id}/attach`, { chat: CHAT });
+    expect(attached.body).toMatchObject({ attached: true });
+  }
+  if (mode === "withdraw") {
+    const removed = await b.page("DELETE", `/api/v1/chats/${CHAT}/requests/${depth.body.request.id}`);
+    expect(removed.body).toEqual({ withdrawn: true });
+  }
+  b.host.send(CHAT, scene ? "A Ω" : "A");
+  const result = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  if (mode === "withdraw" || mode === "missing") {
+    expect(result.error).not.toBeNull();
+    expect(b.requests).toHaveLength(0);
+    expect(b.model.requests).toHaveLength(0);
+    return;
+  }
+  expect(reply).not.toBe("");
+  expect(b.requests).toHaveLength(1);
+  expect(b.requests[0]?.lead).toBe("author");
+  expect(toolResultsOf(b.model.requests[1])[0]).toMatchObject({ tool: "workflow", error: false });
+  const scope = b.requests[0].scope;
+  const shown = () => b.host.chats.get(CHAT)?.messages.filter(m => m.content === (replacement ?? reply)).length;
+  if (mode === "sign out") {
+    expect(ended).toBe(204);
+    expect(result.error).not.toBeNull();
+    expect(JSON.stringify(result)).not.toContain(reply);
+    expect(shown()).toBe(0);
+    expect(b.turns.playOwner?.status(scope)).toBeUndefined();
+    return;
+  }
+  expect(result.error).toBeNull();
+  if (mode === "release") expect(beforeSave).toBe(404);
+  expect(result.reply?.content).toBe(reply);
+  const turn = await settledTurn(b, result.generationId!);
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
+  expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
+  expect(shown()).toBe(1);
+  expect(b.model.requests).toHaveLength(steps.length + 1);
+  if (scene) expect(b.host.chats.get(CHAT)?.messages.find(m => m.id === result.messageId)?.content).toBe(reply);
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)?.status).toBe("released");
+  const list = await b.page<Choices>("GET", evidence);
+  expect(list.status).toBe(200);
+  expect(list.body.message).toBe(result.messageId!);
+  expect(list.body.items.map(r => r.type)).toEqual(["input", "release", "saved"]);
+  const [, release, saved] = list.body.items;
+  const impact = `${evidence}/${release.id}/impact?rev=${release.rev}`;
+  expect((await b.page("GET", impact.replace(CHAT, "other"))).status).toBe(404);
+  expect((await b.page("GET", impact.replace(release.rev, saved.rev))).status).toBe(404);
+  await b.restart();
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
+  expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
+  expect(shown()).toBe(1);
+  expect(b.model.requests).toHaveLength(steps.length + 1);
+  if (scene) expect(b.host.chats.get(CHAT)?.messages.find(m => m.id === result.messageId)?.content).toBe(reply);
+  expect(await b.page<Choices>("GET", evidence)).toEqual(list);
+  const preview = await b.page<{ items: CorrectionImpact[] }>("GET", impact);
+  expect(preview.status).toBe(200);
+  expect(preview.body.items[0]).toMatchObject({ coverageUnknown: true,
+    source: { type: "release", ref: { id: release.id, rev: release.rev } },
+    edges: [
+      { related: { type: "saved", ref: { id: saved.id, rev: saved.rev } },
+        relation: replacement ? "replacement" : "use", strength: replacement ? "unknown" : "direct" },
+      { related: { type: "input" }, relation: "use" },
+    ] });
+  const run = b.turns.runs.byGeneration(USER, result.generationId!)!;
+  expect(run.traceRun).toBeTruthy();
+  const receipt = b.app.db.query<{ root: number; actor: number; key: string }, string[]>(`
+    SELECT json_extract(value,'$.body.bound.session.conversation') AS root,
+      json_extract(value,'$.body.bound.session.standing.conversation') AS actor,
+      json_extract(value,'$.body.bound.session.standing.key') AS key
+    FROM kv WHERE user=? AND key=?`).get(USER, "turn.lead." + digest([USER, turn.id]))!;
+  expect(receipt.key).toBe("author");
+  expect(receipt.actor).toBeGreaterThan(0);
+  expect(receipt.actor).not.toBe(receipt.root);
+  const revision = b.app.db.query<{ body: string }, string[]>(
+    "SELECT body FROM evidence_revision WHERE user=? AND origin=? AND rev=?");
+  for (const item of [release, saved]) {
+    const row = JSON.parse(revision.get(USER, item.id, item.rev)!.body);
+    const bytes = item === saved && replacement ? replacement : reply;
+    expect(row.material.source.digest).toBe(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+    expect(row.producer).toMatchObject({ assignment: depth.body.request.id, session: scope.session,
+      run: run.traceRun, conversation: String(receipt.actor) });
+    expect(row.basis.scope.turn).toBe(scope.turn);
+    expect(row.audience).toHaveLength(eligible ? 2 : 1);
+    expect(JSON.stringify(preview.body)).not.toContain(bytes);
+  }
+  if (!replacement && !scene) {
+    // Holding it later cannot add an audience to an earlier assignment.
+    if (mode === "release") await hold();
+    b.model.add(words("A"));
+    const opened = await b.page<{ talk: { id: string } }>("POST", "/api/v1/talks", { chat: CHAT, message: "A" });
+    expect(opened.status).toBe(200);
+    const thread = "/api/v1/talks/" + opened.body.talk.id;
+    await b.model.received(3);
+    // The answer can be visible before the signed operation has closed.
+    await b.until("the opening post to settle", async () => (await b.app.builds.busy()) === 0);
+    const authorizations = b.app.db.query("SELECT state FROM talk_authorization WHERE user=? LIMIT 3");
+    expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
+    const page = await b.page<{ talk: { run: string | null }; entries: { kind: string }[] }>("GET", thread);
+    expect(page.status).toBe(200);
+    expect(page.body.talk.run).toBeNull();
+    expect(page.body.entries.some(e => e.kind === "agent")).toBeTrue();
+    expect(b.model.requests).toHaveLength(3);
+    const selection = { id: release.id, rev: release.rev };
+    const send = (correction = selection) => b.page("POST", thread + "/messages", { message: "B", correction });
+    const privateValues = [reply, run.traceRun!, turn.id, ...list.body.items.flatMap(r => [r.id, r.rev])];
+    if (mode === "selected") {
+      expect((await send({ ...selection, rev: saved.rev })).status).toBe(404);
+      expect(authorizations.all(USER)).toEqual([{ state: "closed" }]);
+      expect(b.model.requests).toHaveLength(3);
+      const reader = b.app.hooks.assistant.correctionPreview!()!;
+      const selected = reader.selected.bind(reader);
+      let repeat: unknown, explicit: unknown;
+      const lookup = spyOn(reader, "selected").mockImplementation(async (caller, chat, signal) => {
+        const answer = await selected(caller, chat, signal);
+        repeat = await selected(caller, chat, signal);
+        explicit = await reader.read(caller, chat, { ref: release.id, rev: release.rev }, signal);
+        return answer;
+      });
+      try {
+        b.model.add(call("correction_preview", { selected: true }, "preview"), words("C"));
+        expect((await send()).status).toBe(202);
+        await b.until("the selected read to settle", async () => (await b.app.builds.busy()) === 0);
+      } finally {
+        lookup.mockRestore();
+      }
+      expect(repeat).toEqual({ code: "correction_unavailable" });
+      expect(explicit).toEqual({ code: "correction_unavailable" });
+      expect(b.model.requests).toHaveLength(5);
+      expect(reqText(b.model.requests[3].messages.at(-1))).toContain('"B"');
+      const results = toolResultsOf(b.model.requests[4]);
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ tool: "correction_preview", error: false });
+      const { text } = results[0];
+      expect(text).toContain(JSON.stringify({
+        source: { type: "release", unavailable: false },
+        edges: [
+          { direction: "from", type: "saved", unavailable: false, relation: "use", strength: "direct", category: "dependent" },
+          { direction: "to", type: "input", unavailable: false, relation: "use", strength: "direct", category: "dependent" },
+        ],
+        active: 0, owed: 0, coverageUnknown: true, truncated: false, uncertain: true, more: true,
+      }));
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(b.app.config.live.boardReadBytes);
+      const answered = await b.page<{ entries: { kind: string; tool?: string }[] }>("GET", thread);
+      expect(answered.status).toBe(200);
+      expect(answered.body.entries.filter(e => e.kind === "user")).toMatchObject([{ text: "A" }, { text: "B" }]);
+      expect(answered.body.entries.find(e => e.kind === "tool")).toMatchObject({
+        tool: "correction_preview", arguments: { selected: true },
+      });
+      for (const value of privateValues) {
+        expect(reqText(answered.body.entries)).not.toContain(value);
+        expect(reqText(b.model.requests.slice(3))).not.toContain(value);
+      }
+      expect(answered.body.entries.at(-1)?.kind).toBe("agent");
+      await revoke();
+    }
+    const closed = authorizations.all(USER);
+    expect(closed).toEqual(mode === "selected" ? [{ state: "closed" }, { state: "closed" }] : [{ state: "closed" }]);
+    expect((await send()).status).toBe(404);
+    expect(authorizations.all(USER)).toEqual(closed);
+    expect(b.model.requests).toHaveLength(mode === "selected" ? 5 : 3);
+    if (mode === "selected") {
+      b.model.add(words("D"));
+      expect((await b.page("POST", thread + "/messages", { message: "C" })).status).toBe(202);
+      await b.until("the ordinary post to settle", async () => (await b.app.builds.busy()) === 0);
+      expect(b.model.requests).toHaveLength(6);
+      const history = b.model.requests[5].messages;
+      expect(history.some(m => m.role === "toolResult" && reqText(m).includes("coverageUnknown"))).toBeTrue();
+      for (const value of privateValues) expect(reqText(history)).not.toContain(value);
+      expect(b.app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE user=? AND invocation IS NOT NULL").get(USER))
+        .toEqual({ n: 1 });
+    }
+    expect(await b.page<Choices>("GET", evidence)).toEqual(list);
+  }
+}));
 
 async function waitOwedLanded(b: TurnBed, agents: readonly string[], turnId?: string): Promise<void> {
   await b.until(`owed jobs (${agents.join(", ")}) to finish and land`, async () => {
@@ -227,6 +541,8 @@ async function openGracefulShippedBed(options: { answers: Answer[]; global?: str
 
 describe("shipped folder definitions rig play (4.76 Done when)", () => {
   test("plays a `scene` turn on the shipped folder definitions: reply released by Author, owed work begun and closed for keeper and clerk, zero generalRuns", () => runWithBed(async (bed) => {
+    const calls: { tool: string; error: boolean }[] = [];
+    let early: string[] = [];
     let authorStep = 0;
     let gmStep = 0;
     let narratorStep = 0;
@@ -258,6 +574,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           clerkStep += 1;
           return words("Clerk reconciled the scene turn's world record.");
         }
+        calls.push(...toolResultsOf(req));
         // Standing Author on shipped folder definition:
         authorStep += 1;
         if (authorStep === 1) {
@@ -273,6 +590,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           return call("write_reply", { part: "p1", brief: "Write Wren unlatching the unlocked quay gate at low tide." }, "wr-scene-1");
         }
         if (authorStep === 3) {
+          early = b.turns.runs.ofChat(USER, CHAT).map(run => run.reply);
           return {
             pieces: [
               { call: "reply_release", args: {}, id: "rel-scene-1" },
@@ -319,6 +637,32 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     expect(led.owed.find((o) => o.item === "story")?.status).toBe("closed");
     expect(led.owed.find((o) => o.item === "cast")?.status).toBe("closed");
     expect(led.owed.find((o) => o.item === "engine")?.status).toBe("closed");
+
+    expect(early).toEqual([""]);
+    expect(gen.reply?.content.split("Cold salt spray")).toHaveLength(2);
+    for (const tool of ["workflow", "write_reply", "reply_release"]) {
+      expect(calls.filter(c => c.tool === tool).map(c => c.error)).toEqual([false]);
+    }
+    // Inspect the same choice through the issuer's file reader. A nearer
+    // source with identical bytes must still invalidate the earlier pin.
+    const request = b.requests.find(item => item.scope.turn === turn.id)!;
+    const { scope, lead, purpose } = request;
+    const limits = { nodes: 1000, scan: 120, documentBytes: 262144 };
+    const read = (session?: string) => leadChoice(b.turns, scope, { lead, session, purpose, workflow: "scene" },
+      limits, () => !b.app.builds.barred);
+    await expect(read()).rejects.toMatchObject({ code: "forbidden" });
+    const original = await read(lead);
+    expect(original.workflowTool).toBeTrue();
+    expect(original.contracts).toBeTrue();
+    expect(original.actor.key).toBe(lead);
+    const dir = join(b.app.paths.files, ".workflows");
+    await mkdir(dir, { recursive: true });
+    const file = await b.turns.files.readBytes(scope, "@shipped/workflows/scene.md", { offset: 0, length: limits.documentBytes });
+    if (file.status !== "bytes") throw Error(file.status);
+    await writeFile(join(dir, "scene.md"), file.data);
+    const changed = await read(lead);
+    expect(changed.source.rev).toBe(original.source.rev);
+    expect(changed.source.digest).not.toBe(original.source.digest);
 
     // Zero runs fell back to unsectioned general keys!
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);

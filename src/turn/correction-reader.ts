@@ -5,6 +5,8 @@ import type { AuthorityLease, Basis, Ref, TrustedRunScope } from "rp-harness/con
 import type { App } from "../app";
 import type { AuthoritySource, ProducerCall } from "./authority";
 import { authenticated, chatStamp, sameScope } from "./authority/owner";
+import { previewReader } from "./authority/enrollment";
+import { hasPlayed, playedView } from "./authority/lead-receipt";
 import { CorrectionPreview, correctionVersion, type CorrectionCaller, type CorrectionQuery, type CorrectionReader } from "./correction-preview";
 import { nonblank } from "./evidence/journal";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
@@ -57,15 +59,16 @@ function invocation(lease: AuthorityLease | undefined, caller: Extract<Correctio
 export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySource) {
   const acquire = readers.get(app);
   readers.set(app, null);
-  if (!acquire || !authority) return;
-  return new CorrectionPreview(async (input, chat, signal, query) => {
+  const played = hasPlayed(app);
+  if ((!acquire && !played) || !authority) return;
+  requireEvidence(!played || !acquire, "conflict");
+  return new CorrectionPreview(async (input, chat, signal, requested) => {
     const lane = turns.authority;
     if (!lane || app.builds.barred) return;
     const limits = structuredClone(authority.limits());
-    requireEvidence([chat, query.ref, query.rev].every(s => s && s.length <= limits.inputBytes && s.trim() === s)
-      && (query.cursor?.length ?? 0) <= limits.bytes && Buffer.byteLength(encode(query)) <= limits.bytes, "invalid");
-    const request = structuredClone({ caller: input, chat, query });
-    const { caller } = request;
+    const caller = structuredClone(input);
+    const selected = requested === null;
+    if (selected && (!played || caller.kind !== "assistant")) return;
     const user = caller.kind === "page" ? caller.auth.user : caller.scope.user;
     const stop = AbortSignal.any([signal, app.builds.stopping]);
     const lease = caller.kind === "assistant" ? await turns.env.authority?.acquire() : undefined;
@@ -91,9 +94,17 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       const dispatched = () => caller.kind === "assistant" && caller.admission
         ? lane.correction?.(caller.admission) : undefined;
       const grant = dispatched();
+      // Only the signed dispatch can supply this first page. Keep the
+      // observed tool call unchanged through every recheck.
+      if (selected) requireEvidence(grant?.selected && same(grant.call.args, { selected: true })
+        && grant.firstInvocation === grant.call.invocation && grant.firstWriter === undefined, "forbidden");
+      const query: CorrectionQuery | undefined = requested ?? (grant?.selected && { ref: grant.source.id, rev: grant.source.rev });
+      requireEvidence(query && [chat, query.ref, query.rev].every(s => s && s.length <= limits.inputBytes && s.trim() === s)
+        && (query.cursor?.length ?? 0) <= limits.bytes && Buffer.byteLength(encode(query)) <= limits.bytes, "invalid");
+      const request = { caller, chat, query };
       if (caller.kind === "assistant") {
         requireEvidence(grant && grant.checkpoint === lease?.checkpoint && grant.source.id === query.ref
-          && grant.source.rev === query.rev && (same(grant.call.args, query) || same(grant.call.args, { ...query, chat })), "forbidden");
+          && grant.source.rev === query.rev && !!grant.selected === selected && (selected || same(grant.call.args, query)), "forbidden");
       }
       function live() {
         requireEvidence(!stop.aborted && !app.builds.barred && !authority?.inventory(user).barred && same(account, lane?.current())
@@ -107,7 +118,33 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
         }
       }
       live();
-      const pin = held = await acquire(structuredClone(request), stop);
+      if (played) {
+        const select = () => playedView(app, scope, store, caller);
+        const view = select();
+        requireEvidence(view && writer && (caller.kind === "page" || !!view.reader === selected), "forbidden");
+        if (caller.kind === "assistant" && view.reader) {
+          const current = await previewReader(turns, { user, chat, session: scope.session }, limits);
+          live();
+          requireEvidence(current && current.version === view.reader && same(current.agent, caller.agent), "forbidden");
+        }
+        let open = true;
+        held = {
+          evidence: view.read(() => open && !stop.aborted),
+          current(db) {
+            if (!open || db !== app.db) return;
+            const now = select()?.projection(query.ref, query.rev);
+            if (now && now.version === view.version) return {
+              request, scope, store, writer, recipient, source: now.source, version: now.version,
+              basis: lease?.basis ?? { scope: scope.path, reads: [], contracts: [], sources: [] },
+              call: grant?.call, checkpoint: grant?.checkpoint, firstInvocation: grant?.firstInvocation,
+              firstWriter: grant?.firstWriter,
+            };
+          },
+          coverage: () => undefined,
+          release() { open = false; },
+        };
+      } else if (acquire) held = await acquire(structuredClone(request), stop);
+      const pin = held;
       live();
       requireEvidence(pin, "forbidden");
       const e = pin.evidence;
@@ -122,7 +159,7 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       const { call, firstInvocation, firstWriter, checkpoint, basis } = approved;
       if (grant) {
         requireEvidence((firstWriter === undefined || !!query.cursor && nonblank(firstWriter))
-          && same(grant, { call, firstInvocation, firstWriter, checkpoint, source: approved.source, version: approved.version,
+          && same(grant, { call, firstInvocation, firstWriter, checkpoint, ...(selected && { selected: true }), source: approved.source, version: approved.version,
             rows: e.host.rows, bytes: e.host.bytes })
           && same(basis, lease?.basis), "forbidden");
       } else requireEvidence(call === undefined && firstInvocation === undefined && firstWriter === undefined, "forbidden");
@@ -133,6 +170,7 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       const source = structuredClone(approved.source);
       return {
         evidence: e,
+        selected: selected ? query : undefined,
         firstInvocation,
         version() {
           live();
@@ -153,5 +191,22 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       release();
       throw error;
     }
-  }, authority.cursorKey);
+  }, authority.cursorKey, played ? (auth, chat, signal) => {
+    const { user } = auth;
+    const lane = turns.authority;
+    if (!lane || signal.aborted || app.builds.barred || !authenticated(app, auth)) return;
+    const account = lane.current();
+    const selected = authority.catalog(user, chat);
+    if (!selected || !account || account.user !== user || selected.scope.chat !== chat
+      || selected.scope.principal !== account.principal || selected.scope.generation !== account.generation
+      || selected.scope.host !== account.host) return;
+    const { scope, store, root } = selected;
+    const seat = { user, chat, session: root };
+    const writer = authority.writer(seat);
+    const view = writer && playedView(app, scope, store, { auth });
+    if (!view || signal.aborted || app.builds.barred || !authenticated(app, auth)
+      || !same(account, lane.current()) || !same(selected, authority.catalog(user, chat))
+      || writer !== authority.writer(seat)) return;
+    return { message: view.message, items: view.rows.map(({ type, material: { source: { id, rev } } }) => ({ type, id, rev })) };
+  } : undefined);
 }

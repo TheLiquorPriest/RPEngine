@@ -648,6 +648,7 @@ test("a scheduled preview rejects premature and substituted reads and a second s
     expect(await reader.read(caller, chat, args, signal)).toEqual(refused);
     const plan = await authorize(call, admission, proof);
     expect(plan).toBeDefined();
+    expect(await reader.selected(caller, chat, signal)).toEqual(refused);
     for (const change of [{ approvals: [] }, { invocation: "other" }, { op: "other" }]) {
       expect(await reader.read({ ...caller, admission: { ...admission, ...change } }, chat, args, signal)).toEqual(refused);
     }
@@ -917,6 +918,7 @@ test("only the registered preview under its exact dispatched read can reach the 
         { op: actual.op }, { invocation: actual.invocation }, { from: "rph" }, { tier: "write" },
         { name: "other" }, { right: "yes" }, { requiredRight: "other" }, { permissions: {} }, { actions: [] },
         { gateArgs: {} }, { args: { ...args, chat: "other" } }, { args: { ...args, into: "other" } },
+        { args: { selected: true } }, { args: { ...args, selected: true } },
         { args: { ...args, ref: "other" } }, { args: { ...args, rev: "old" } }, { parent: "other" },
       ];
       for (const change of changes) expect(await authorize({ ...call, ...change })).toBeUndefined();

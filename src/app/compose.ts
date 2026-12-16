@@ -498,7 +498,17 @@ export function compose(options: ComposeOptions = {}): Composition {
             at === app() && lane === made() && host === door.lumiverse();
         };
         if (!current()) throw new Error("forbidden");
-        return { current, async place() {
+        // The sign-in check has its own deadline. A played turn instead
+        // follows the lifetime of the selected account and socket.
+        const identity = host.session.state();
+        const attached = () => {
+          const now = host.session.state();
+          return !stop.aborted && !at.builds.stopping.aborted && identity.state === "signed-in"
+            && now.state === "signed-in" && now.signedInAt === identity.signedInAt && now.user === user
+            && host.events.open && at.auth.owner === user && at.config.lumiverse.user === user
+            && at === app() && lane === made() && host === door.lumiverse();
+        };
+        return { current, attached, async place() {
           if (!current()) throw new Error("forbidden");
           await lane.place(user, id);
           if (!current()) throw new Error("stale");

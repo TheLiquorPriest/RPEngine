@@ -390,6 +390,7 @@ export class Runs {
   constructor(
     private readonly db: Database,
     private readonly writes: Writes,
+    private readonly observed?: (db: Database, run: RunRecord) => void,
   ) {}
 
   /** How many runs are going on now: what is held in memory of runs, the rest being in the database. */
@@ -402,6 +403,9 @@ export class Runs {
    * whatever copy is written after it.
    */
   put(into: Database, r: RunRecord): void {
+    const settling = this.observed && r.kind === "new" && r.settled !== null && r.traceRun && into.query(
+      "SELECT 1 FROM turn_run WHERE user=? AND id=? AND settled IS NULL AND generation=? AND trace_run=?"
+    ).get(r.user, r.id, r.generation, r.traceRun);
     into.run(
       `INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record, lv_connection)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -449,6 +453,7 @@ export class Runs {
         r.lvConnection ?? null,
       ],
     );
+    if (settling) this.observed?.(into, r);
     const { usage } = r;
     if (usage === null) return;
     into.run(

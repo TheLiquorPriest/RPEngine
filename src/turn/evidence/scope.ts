@@ -73,7 +73,7 @@ export type ReadWitness = { refs?: readonly Ref[] };
 
 export interface EvidenceHost {
   db: Database;
-  writes: WriteQueue;
+  writes: Pick<WriteQueue, "run">;
   scope: TrustedScope;
   recipient: string;
   // Bounds are supplied from the host's settings. A proof over budget is unknown.
@@ -96,7 +96,7 @@ export interface EvidenceHost {
   producer(db: Database, event: WorkEvent): boolean;
   intake(db: Database, event: WorkEvent): undefined;
   // Verify non-local stamps, including immutable contract snapshots and external reads.
-  external(db: Database, ref: Ref): "current" | "changed" | "unknown";
+  external(db: Database, ref: Ref): "current" | "changed" | "unknown" | { played: Basis["scope"] };
 }
 
 // Charge a whole operation, including nested reads. Select body columns with

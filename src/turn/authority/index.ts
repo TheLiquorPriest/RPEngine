@@ -118,11 +118,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   }
 
   const issuer = source.leadIssuer;
-  type TurnStamp = { original: string; pending?: string };
+  type TurnStamp = { original: string; pending?: string; writer: string; retainedWriter?: (owner: SeatOwner, store: string) => boolean };
   const stamps = new WeakMap<Operation, TurnStamp>();
+  const bind = (op: Operation, chosen = false) => bindReply(app, clock, local, op, () => peer, harness(), chosen);
   const handoff = issuer?.fresh && freshTurn(local, (producer, signal, check, play, pending) =>
     run({ kind: "producer", user: user(), producer }, signal, play, undefined, undefined, { check, pending }),
-    op => bindReply(app, clock, local, op, () => peer, harness()));
+    bind);
   // TurnEvents keeps the lead's intent before placement. Pin only that
   // exact change for the pending assignment and its entered producer.
   if (handoff) {
@@ -142,7 +143,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       } finally { delete stamp.pending; }
     };
   }
-  const { producer, child, dispatch } = producerPort(app, clock, local, () => peer, issuer, handoff);
+  const { producer, child, dispatch } = producerPort(app, clock, local, () => peer, issuer, handoff, op => bind(op, true));
   const jobs = source.jobs?.port((...args) => lane.produce(...args));
   const port = {
     producer: { ...producer,
@@ -256,6 +257,17 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     async resolve(scope, refs, recipient) {
       const op = bound(scope);
       requireEvidence(op.facts.use.kind !== "recover" && op.facts.recipient === recipient, "forbidden");
+      const outline = op.held.outline;
+      if (outline?.materials.length && op.facts.use.kind === "evidence" && op.facts.use.action === "record"
+        && Bun.deepEquals(refs, op.facts.basis.sources, true)) {
+        // bound() has just proved the whole enrolled cut for this recipient.
+        // Only external references come from this issuer. A local revision
+        // may carry stricter material requirements and cannot be replaced.
+        requireEvidence(op.facts.enrollment && same(outline.materials.map(m => m.source), refs)
+          && refs.every(ref => !op.evidence.readable(ref, recipient)) && op.current(), "forbidden");
+        op.evidence.bounded(outline.materials, refs.length);
+        return { status: "resolved", sources: structuredClone(outline.materials) };
+      }
       return op.evidence.resolve(scope, refs, recipient);
     },
     async publish(scope, event) {
@@ -300,6 +312,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     const backfill = history?.backfill;
     requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
     let stored = false;
+    // A fresh turn and its enrolled producer compare the complete
+    // installation captured at startup on every observation.
+    const matches = locator.kind === "turn" || prior
+      ? (a: unknown, b: unknown) => Bun.deepEquals(a, b, true) : same;
     const allowed = (placing?: string) => {
       if (app.builds.stopping.aborted && (!stored || app.builds.writerBarred)) return false;
       if (!(recovery ? starting : ready) || handle !== peer
@@ -316,7 +332,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           "SELECT source FROM evidence_unplaced WHERE user=? LIMIT 2").all(locator.user);
         if (rows.length !== 1 || rows[0]?.source !== placing) return false;
       }
-      return same(installation, inventory.scope) && inventory.barred === recovery
+      return matches(installation, inventory.scope) && inventory.barred === recovery
         && inventory.scope.user === locator.user && inventory.scope.host === env.id;
     };
     requireEvidence(allowed(), "forbidden");
@@ -351,26 +367,41 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const sponsor = sponsorOf(app, active, facts);
         const stamp = facts.deliveryProof?.child || facts.assignment?.member ? structuredClone(facts) : digest(facts);
         const registration = env.authority?.producer?.contractTools?.registration;
+        const lead = facts.leadAccess && structuredClone(facts);
+        const turn = locator.kind === "turn" && held.turnWriter !== undefined && structuredClone(facts);
+        if (turn) requireEvidence(held.turnWriter === owner, "stale");
+        if (lead) requireEvidence(registration && issuer && leadCurrent(lead, issuer, registration), "forbidden");
         const original = recovery ? undefined : chatStamp(store, facts.scope);
         const stampOfTurn: TurnStamp | undefined = prior ? stamps.get(prior.pending) :
-          locator.kind === "turn" && original ? { original } : undefined;
-        if (prior) requireEvidence(stampOfTurn && stampOfTurn.original === original, "stale");
+          locator.kind === "turn" && original ? { original, writer: owner, retainedWriter: held.retainedWriter } : undefined;
+        if (prior) {
+          const pending = prior.pending.facts;
+          requireEvidence(lead && stampOfTurn?.original === original && stampOfTurn?.writer === owner
+            && facts.root === pending.root && facts.store === pending.store && !facts.catalog
+            && sameScope(facts.scope, { ...pending.scope, grant: facts.scope.grant }), "stale");
+        }
         const check = (placing?: string, witness?: ReadWitness) => {
-          if (!allowed(placing) || prior && !prior.check(placing) || !deliveryCurrent(app, facts, held) ||
+          if (!allowed(placing) || !deliveryCurrent(app, facts, held) ||
             sponsor && (!(sponsor.child ?? sponsor.parent).current() || sponsor.current && !sponsor.current())) return false;
           if (locator.kind === "turn" && (!issuer?.fresh || source.leadIssuer !== issuer || !registration
-            || !same(registration, issuer.registration()))) return false;
+            || !Bun.deepEquals(registration, issuer.registration(), true))) return false;
           const pageRead: ReadWitness | undefined = locator.kind === "page" ? {} : undefined;
           const now = held.current(app.db, placing, pageRead);
-          if (!now || (typeof stamp === "string" ? !sameScope(facts.scope, now.scope) || digest(now) !== stamp
-            : !isDeepStrictEqual(now, stamp)) || !address(resolver, now)
-            || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
-          if (now.leadAccess && (!registration || !issuer || issuer !== source.leadIssuer || !leadCurrent(now, issuer, registration)
-            || !same(held.liveActor?.member(), now.leadAccess.member))) return false;
+          const originalFacts = lead || turn;
+          if (!now || (originalFacts ? !Bun.deepEquals(now, originalFacts, true)
+            || !Bun.deepEquals(facts, originalFacts, true) : typeof stamp === "string"
+            ? !sameScope(facts.scope, now.scope) || digest(now) !== stamp : !isDeepStrictEqual(now, stamp))
+            || !prior && !turn && (!address(resolver, now) || writer(now) !== owner)
+            || now.catalog && writer(now.catalog) !== aggregate) return false;
+          if (now.leadAccess && (!registration || !issuer || issuer !== source.leadIssuer || !lead
+            || !Bun.deepEquals(now.leadAccess.registration, registration, true)
+            || !Bun.deepEquals(registration, issuer.registration(), true)
+            || !Bun.deepEquals(issuer.original(now.leadAccess.member.scope), now.producer, true)
+            || !Bun.deepEquals(held.liveActor?.member(), now.leadAccess.member, true))) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             const issued = now.assignment?.member ? now.assignment.issuer : now.deliveryProof?.launch?.issuer;
-            if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
+            if (!matches(now.registry, (turn || lead) && issuer?.registry ? issuer.registry() : source.registry()) || !matches(now.limits, source.limits())
               || account.host !== env.id || account.user !== now.scope.user
               || (issued ? !same(issued, account) : account.principal !== now.scope.principal)
               || account.generation !== now.scope.generation) return false;
@@ -390,16 +421,26 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
               || held.external(app.db, c.grant) !== "current")) return false;
           }
           if (recovery) return true;
+          // Both holds address the same registered writer and chat. Check
+          // the pending operation last on every call, including placement.
+          // It resolves that writer and chat stamp again on this stack.
+          if (prior) return prior.check(placing);
           const nowStamp = chatStamp(store, facts.scope);
           return stampOfTurn ? nowStamp === stampOfTurn.original || nowStamp === stampOfTurn.pending : nowStamp === original;
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
         if (page && !("control" in page)) readDestination(facts, page.target);
-        const retained = () => !app.builds.stopping.aborted && peer === handle && writer(facts) === owner && address(resolver, facts)
-          && same(installation, resolver.inventory(locator.user).scope);
+        const retainedWriter = prior && stampOfTurn?.retainedWriter;
+        const currentWriter = () => {
+          if (!lead) return writer(facts) === owner && address(resolver, facts);
+          const at = { user: facts.scope.user, chat: facts.scope.chat, session: facts.root };
+          return retainedWriter ? retainedWriter(at, facts.store) : resolver.writer(at, facts.store) === owner;
+        };
+        const retained = () => !app.builds.stopping.aborted && peer === handle && currentWriter()
+          && matches(installation, resolver.inventory(locator.user).scope);
         const deliver = () => !draining && allowed() && retained()
           && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;
-        op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver, sponsor);
+        op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver, sponsor, prior);
         requireEvidence(op.current(), "forbidden");
         if (stampOfTurn) stamps.set(op, stampOfTurn);
         active.add(op);

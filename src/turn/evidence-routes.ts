@@ -5,11 +5,12 @@ import type { CorrectionPreview } from "./correction-preview";
 
 const text = shape.text({ blank: false });
 const reference = shape.object({ kind: text, id: text, rev: text, part: shape.optional(text) });
+const revisionType = shape.oneOf("input", "lineage", "attempt", "take", "draft", "edit", "rationale", "release", "saved",
+    "action", "intent", "observation", "interpretation", "commitment", "proposal", "simulation",
+    "collection", "predicate", "visibility", "note", "summary", "unknown");
 const node = shape.object({
   ref: reference,
-  type: shape.oneOf("input", "lineage", "attempt", "take", "draft", "edit", "rationale", "release", "saved",
-    "action", "intent", "observation", "interpretation", "commitment", "proposal", "simulation",
-    "collection", "predicate", "visibility", "note", "summary", "unknown"),
+  type: revisionType,
   unavailable: shape.yesNo(),
 });
 const writer = shape.object({
@@ -49,5 +50,19 @@ export function evidenceRoutes(preview: CorrectionPreview | undefined) {
         return page;
       },
     }),
-  ];
+    route({
+      method: "GET", path: "/api/v1/chats/:chat/evidence",
+      access: "page", group: "turns", does: "correction_preview",
+      reply: shape.object({ message: text, items: shape.list(shape.object({ type: revisionType, id: text, rev: text })) }),
+      async handle({ auth, user, params, signal }) {
+        if (auth.user === user && auth.access === "page") {
+          try {
+            const choices = preview?.choices?.(auth, params.chat, signal);
+            if (choices) return choices;
+          } catch { signal.throwIfAborted(); }
+        }
+        throw new RouteError(404, "correction_unavailable");
+      },
+    }),
+  ] as const;
 }
