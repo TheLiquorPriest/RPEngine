@@ -16,6 +16,7 @@ import { compose } from "../../src/app/compose";
 import { lineLog, openApp } from "../../src/app";
 import { makeBed, writeConfig } from "../app/helpers";
 import type { Admission } from "../../src/turn/authority";
+import { originalRecovery } from "../../src/turn/authority/recovery";
 import { digest, same } from "../../src/turn/evidence/scope";
 import type { RetentionOwner } from "../../src/turn/retention-issuer";
 import { physicalOwner, type FileEnrollment, type OriginalApproval } from "../../src/turn/retention-physical";
@@ -1370,7 +1371,16 @@ test.each(["held", "issued"])("installed Pi inspection requires the original app
       },
     };
   };
-  const connect = issued ? createdRetention((_, owner) => authority(owner), value => { control = value; }) : piRetention(async app => ({
+  const connect = issued ? createdRetention((app, owner, _thread, lookup) => {
+    const input = authority(owner);
+    if (!settle) return input;
+    // On cold recovery only the signed writer has the original approval.
+    const recovery = originalRecovery(app, lookup, input);
+    return { ...input, ...recovery, async hold(locator, signal) {
+      if (locator.kind === "recover") attempts.push(JSON.stringify([locator.key.store, locator.key.op, locator.key.index]));
+      return recovery.hold(locator, signal);
+    } };
+  }, value => { control = value; }) : piRetention(async app => ({
     account: auth => auth === app.auth ? account : undefined,
     inventory: {
       current: () => ({ scope: account, stamp: account.generation, stores: files.length }),
@@ -1531,6 +1541,8 @@ test.each(["held", "issued"])("installed Pi inspection requires the original app
           return old.body;
         } finally { db.close(); }
       };
+      active = undefined;
+      approval = undefined;
       settle = true;
       for (const part of ["receipt", "decision"] as const) {
         const saved = alter(part, "{}");

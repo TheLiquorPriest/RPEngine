@@ -28,7 +28,6 @@ import { digest, same } from "../../src/turn/evidence/scope";
 import type { Turns } from "../../src/turn/lane";
 import type { RetentionAuthority, RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
 import type { RetentionOwner } from "../../src/turn/retention-issuer";
-import { isRecord } from "../../src/shared/json";
 import { oneUser, signInTo } from "../../src/app/commands/sign-in";
 import { loadConfig } from "../../src/app/config";
 import { bearer, cliIo, LUMIVERSE, makeBed, OWNER, type Bed } from "../app/helpers";
@@ -46,6 +45,14 @@ const stock: ReadTemplate = { id: "steps", family: "todo",
 const tool = { name: "correction_preview", family: "revisions" };
 const catalog = "fleet";
 
+// The unmounted Work domain cannot authorize a call in these page fixtures.
+const work: RetentionAuthority["work"] = current => ({
+  authorize: async () => ({ allowed: false, reason: "forbidden" }),
+  resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+  checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
+  record: (s, event) => current()!.evidence.publish(s, event),
+});
+
 function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, policy: () => boolean): Omit<EnrollmentOwner, "retain"> {
   return {
     owner, turns,
@@ -53,12 +60,7 @@ function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, 
       documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
     registry: () => ({ rev: "list", actions: policy() ? ["post"] : [], roles: [], predicates: [] }),
     hold: async () => undefined, recover: async () => "unresolved",
-    work: current => ({
-      authorize: async () => ({ allowed: false, reason: "forbidden" }),
-      resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
-      checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
-      record: (s, event) => current()!.evidence.publish(s, event),
-    }),
+    work,
   };
 }
 
@@ -1640,8 +1642,7 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
   const { config, local, host, page } = await installation(bed);
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   try {
-    let turns: Turns | undefined;
-    const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
+    const retention = { work };
     host.owner = "other";
     await expect(bed.open({ areas: compose({ ...local, retention }).areas, config })).rejects.toThrow("forbidden");
     expect(host.checks).toBe(1);
@@ -1651,8 +1652,7 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     const live = compose({ ...local, retention,
       harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
     const app = await bed.open({ areas: live.areas, config });
-    turns = live.turns()!;
-    const lane = turns.authority!;
+    const lane = live.turns()!.authority!;
     expect(host.checks).toBe(2);
     const { call, server } = await page(app);
     expect(app.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 0 });
@@ -1690,6 +1690,12 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
       return original;
     });
     expect(sends.map(send => send.request.scope.session)).toEqual(sessions);
+    expect(sends[0].registry).toMatch(/^[0-9a-f]{64}$/);
+    expect(sends[1].registry).toBe(sends[0].registry);
+    for (const send of sends) {
+      expect(send.policy.rev).toBe(send.registry);
+      expect(send.reads).toHaveLength(0);
+    }
     expect(sends[0].request.writer).toBe(sends[1].request.writer);
     expect(sends[0].origin.attempt === sends[1].origin.attempt).toBe(targets[0] === targets[1]);
     expect(sends[0].request.store === sends[1].request.store).toBe(!targets.includes(null));
@@ -1725,7 +1731,7 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     const again = compose({ ...local, retention });
     const seen = host.checks;
     const next = await bed.open({ areas: again.areas, config });
-    turns = again.turns()!;
+    const turns = again.turns()!;
     expect(host.checks).toBe(seen);
     expect(next.db.query("SELECT generation,stores FROM retention_owner WHERE user=?").get(OWNER)).toEqual(owner);
     const fresh = await page(next);

@@ -47,7 +47,8 @@ import { treeArea } from "../tree/area";
 import { isRecord } from "../shared/json";
 import { SIGN_IN_PART } from "./command-routes";
 import { retainedBackup } from "./retained";
-import { retentionArea, type RetentionConnect } from "../turn/retention-install";
+import { installedAssistant } from "../turn/authority/service";
+import { retentionArea, type RetentionAuthority, type RetentionConnect } from "../turn/retention-install";
 import { admitBackup, backupOwner } from "../turn/retention";
 import { carryMovedNames, carryReportOf, carryScope, FileVersions, folderSettingsStore, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, readMovedNames, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
@@ -67,7 +68,7 @@ import { type LevelFound, writeSetting } from "./settings-routes";
 
 export interface ComposeOptions {
   /** Authenticated storage and operation owners, installed before the lane opens. */
-  retention?: RetentionConnect;
+  retention?: RetentionConnect | Pick<RetentionAuthority, "work">;
   /** Lumiverse's network as the door reaches it: the machine's when absent. */
   fetch?: AdapterDeps["fetch"];
   open?: AdapterDeps["open"];
@@ -129,7 +130,9 @@ export function compose(options: ComposeOptions = {}): Composition {
   const reader = treeReader({ files: () => app().paths.files, folders: (user, chat) => made().chats.folders(user, chat), log: () => app().log, known: () => app().settings });
   const request: AdapterDeps["fetch"] = options.fetch ?? ((url, init) => fetch(url, init));
   const clock = options.clock ?? MACHINE_CLOCK;
-  const retention = options.retention;
+  const retention = typeof options.retention === "object"
+    ? installedAssistant(() => turn.turns(), options.retention.work)
+    : options.retention;
   const door = doorArea({
     fetch: request,
     open: options.open ?? bunSocket,
