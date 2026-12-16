@@ -219,16 +219,25 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       if (!found) return;
       const at = lease, address = key(owner.chat, owner.session);
       const store = found.root.store;
+      let active = true;
       function bound() {
+        if (!active) return;
+        // A missing sample, including one during replacement, retires
+        // this observer even if the same name appears again.
+        active = false;
         if (at !== lease || refreshing) return;
         const next = view.seats.get(address);
-        if (next?.root.store === store) return next.writer;
+        if (next?.root.store !== store) return;
+        const identity = next.writer.current();
+        if (!identity) return;
+        active = true;
+        return { identity, writer: next.writer };
       }
       return {
-        current: () => bound()?.current(),
-        check: task => bound()?.check(task) ?? "unknown",
-        until: task => bound()?.until?.(task),
-        interrupted: run => bound()?.interrupted(run) === true,
+        current: () => bound()?.identity,
+        check: task => bound()?.writer.check(task) ?? "unknown",
+        until: task => bound()?.writer.until?.(task),
+        interrupted: run => bound()?.writer.interrupted(run) === true,
       };
     }
 
@@ -362,6 +371,13 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           }
         }
         for await (const batch of walk(changed, rows, stopped)) complete(batch.length === 0);
+        // The pending walk can outlive an old observer even when its
+        // replacement still proves the same physical identity.
+        for (const [id, old] of view.roots) {
+          if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
+          complete(heldRoot(old) && same(old.writer.current(), changed.roots.get(id)?.writer.current()));
+        }
+        complete(held() && live() && (!authorized || authorized()));
         if (!authorized) lease = Symbol();
         issuer.refreshed?.();
         view = changed;
