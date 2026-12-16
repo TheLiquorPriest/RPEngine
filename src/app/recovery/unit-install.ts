@@ -1,6 +1,6 @@
 // §4.6 and §15.3. Install, migration and Update share one transition under
 // the caller's operation lock. Only a verified boot may retire its journal.
-import type { Cutover } from "../../migrate/cutover";
+import type { Cutover } from "./cutover";
 import { lstatSync, renameSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";

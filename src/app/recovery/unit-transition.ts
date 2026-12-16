@@ -1,7 +1,7 @@
 // §4.6, 5.resiliency. Keep every displaced generation until the new process
 // proves readiness. The journal precedes both renames and the unit change.
 // The manager's independent pre-start step can unwind a dead writer.
-import { forget, type Cutover } from "../../migrate/cutover";
+import { forget, type Cutover } from "./cutover";
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appCopyPlaces, BEFORE_START, checkedTree, LEGACY_START } from "../app-copy";

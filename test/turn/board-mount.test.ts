@@ -2,7 +2,7 @@
 import { expect, spyOn, test } from "bun:test";
 import type { LiveSelection, StockTraceRecord, StreamPiece, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
-import { bodyProblem, readQuery, RouteError } from "../../src/app/routes";
+import { bodyProblem, readQuery, RouteError, shape } from "../../src/app/routes";
 import { createClient, replyOf } from "../../src/ui/client";
 import { browserDeps, readBatch, type LiveUpdate, type Road } from "../../src/ui/roads";
 import { createStore } from "../../src/ui/store";
@@ -256,7 +256,7 @@ function pageClient(m: Pick<Mounted, "app" | "token">, credential = m.token.toke
       const [, , , resource, id, field] = url.pathname.split("/");
       const receipt = resource === "live" && id === "receipts";
       const key = receipt ? "op" : resource === "talks" ? "talk" : resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
-      const direct = ["/api/v1/talks", "/api/v1/settings/values", paths.reader, paths.jobs].includes(url.pathname);
+      const direct = ["/api/v1/talks", "/api/v1/settings/values", "/api/v1/service", paths.reader, paths.jobs].includes(url.pathname);
       const pattern = direct ? url.pathname : receipt ? "/api/v1/live/receipts/:op"
         : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
       if (method !== "GET" && !(method === "POST" && (resource === "runs" && (field === "pause" || field === "resume" || field === "stop")
@@ -267,7 +267,9 @@ function pageClient(m: Pick<Mounted, "app" | "token">, credential = m.token.toke
       if (!param && !direct || !route || "raw" in route || route.access !== "page") throw Error("missing route");
       const body: unknown = raw === undefined ? undefined : JSON.parse(raw);
       if (route.body && bodyProblem(route.body, body)) throw Error("invalid body");
-      const parsed = readQuery(route.query ?? {}, url.searchParams, pattern);
+      // The server adds the page size to paged routes before decoding the first page.
+      const fields = route.paged ? { ...route.query, limit: shape.optional(shape.whole({ least: 1 })) } : route.query;
+      const parsed = readQuery(fields ?? {}, url.searchParams, pattern);
       if (!parsed.ok) throw Error(parsed.why);
       try {
         const result = await route.handle({ auth: account, user: account.user, params: !direct && param ? { [key]: decodeURIComponent(param) } : {},
@@ -598,11 +600,13 @@ for (const loss of ["point", "page", "turn"] as const) test("the board reader re
   }
 });
 
-test("an unpaired mount starts with board reads unavailable", async () => {
+test("an ordinary mount serves the owner's board and denies a non-page reader", async () => {
   const m = await fixture(false);
   try {
-    await expect(m.read("jobs")).rejects.toMatchObject({ status: 503 });
-    await expect(m.read("reader")).rejects.toMatchObject({ status: 503 });
+    expect(await m.read("jobs")).toMatchObject({ runs: [], rows: [] });
+    expect(await m.read("reader")).toMatchObject({ user: OWNER, chat: null });
+    for (const key of ["jobs", "reader"] as const)
+      await expect(m.read(key, undefined, { ...m.auth, listener: "command" })).rejects.toMatchObject({ status: 403 });
   }
   finally { await m.close(); }
 });
@@ -633,8 +637,11 @@ test("only the original producer can put a lifecycle into the mounted board cut"
       expect(index.snapshot({ ...scope, generation: "another" }).next()).toEqual({ reason: "unknown" });
       send(1, start);
       send(2, { kind: "paused", call: 1 });
+      expect(cut.current()).toBeFalse();
+      const paused = index.snapshot(scope);
+      expect(paused.next()).toMatchObject({ view: { run, generation } });
       send(1, start);
-      expect(cut.current()).toBeTrue();
+      expect(paused.current()).toBeTrue();
       expect(accounted.mock.calls).toHaveLength(2);
       // No committed head on this fixture seat. Even an admitted hint has
       // no public labels before a scoped durable read succeeds.
@@ -644,7 +651,7 @@ test("only the original producer can put a lifecycle into the mounted board cut"
       const pending = m.read("chat");
       send(3, ended);
       await expect(pending).rejects.toMatchObject({ status: 409 });
-      expect(cut.current()).toBeFalse();
+      expect(paused.current()).toBeFalse();
       send(4, { kind: "resumed", call: 1, ms: 1 });
       send(5, start);
       expect(index.snapshot(scope).next()).toEqual({ reason: "unknown" });
@@ -2089,7 +2096,7 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
         if (url.pathname === "/api/v1/talks/" + alone.session) opened.resolve();
         if (url.pathname === paths.reader && url.searchParams.get("session") === alone.session && url.searchParams.get("run") === route.get().at?.[2])
           (returning ? renewed : initial).resolve();
-        if (url.pathname.endsWith("/board")) (returning ? settled : visible).resolve(result);
+        if (route.get().page === "live" && url.pathname.endsWith("/board")) (returning ? settled : visible).resolve(result);
         if (url.pathname.endsWith("/stop")) {
           stopped.resolve(result);
           if (isRecord(result) && result.receipt) throw new RouteError(503, "unavailable");
@@ -2110,6 +2117,8 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
         await flush();
         const link = button(words.live);
         if (!link) throw Error("missing link");
+        // The Assistant already reads this run's board for its waiting items.
+        const liveStart = road.calls.length;
         await act(() => link.click());
         const { at } = router.route.get();
         expect(router.route.get()).toMatchObject({ page: "live", chat: null });
@@ -2122,7 +2131,7 @@ test("signed Live recovers the Stop receipt for one of two enrolled Assistant th
           source: "live", agents: [{ definition: "assistant" }] }], choices: [{ kind: "talk" }], gaps: [] });
         expect([...road.following.keys()]).toEqual([LIVE_JOBS]);
         expect(road.calls.filter(u => u.pathname === paths.jobs)).toHaveLength(1);
-        const requests = () => road.calls.filter(u => u.pathname === "/api/v1/runs/" + talk.run + "/board");
+        const requests = () => road.calls.slice(liveStart).filter(u => u.pathname === "/api/v1/runs/" + talk.run + "/board");
         expect(requests()).toHaveLength(1);
         await expect(readBoardReader(client, { chat: null, talk: { ...talk, run: other.run } }, signal))
           .rejects.toMatchObject({ status: 503 });

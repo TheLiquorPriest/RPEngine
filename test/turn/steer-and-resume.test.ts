@@ -61,8 +61,9 @@ function controls(b: TurnBed, turn?: string, run = "r1", session = "s1") {
     },
   };
   const cancellations = new Map<string, import("../../src/turn/authority").CancelAdapter>();
-  const authority: LaneCalls = {
+  const authority: LaneCalls & Pick<import("../../src/turn/authority").LaneAuthority, "jobReadLimits"> = {
     steering,
+    jobReadLimits: () => ({ rows: 100, bytes: choice.bytes!, preview: 1024, documentBytes: choice.bytes! }),
     async command(auth, target, control, variant, signal, invoke) {
       expect(calls.at(-1)?.auth).toBe(auth);
       expect(calls.at(-1)?.signal).toBe(signal);
@@ -120,7 +121,9 @@ test("turn speech and standing aliases select one observed destination, never a 
   const text = "Keep it brief.";
   expect((await b.page("POST", `/api/v1/chats/${CHAT}/turns/no-such-turn/say`, { text })).status).toBe(404);
   expect((await b.page("POST", path, { text: " " })).body).toEqual({ done: false });
-  expect((await b.page("POST", path, { text })).status).toBe(503);
+  const idle = await b.page("POST", path, { text });
+  expect(idle.status).toBe(200);
+  expect(idle.body).toMatchObject({ done: false });
   const { state, choice, effects, press } = controls(b, turn);
   choice.observed.sessionIncarnation = "inc1";
   choice.lead = { key: "author", standing: true };
@@ -275,8 +278,9 @@ test("the original turn Stop pins the confirmed observation through page dispatc
       attempts.push(trace);
       return original(user, id, trace);
     };
-    // Before activation a guarded request must never reach the compatibility path.
-    expect((await stop("inactive")).status).toBe(503);
+    // A press with a different generation cannot stop the owner's current lead.
+    expect((await stop("inactive")).status).toBe(409);
+    expect(attempts).toEqual([]);
     expect((await b.page("POST", path + "?op=partial")).status).toBe(400);
     const legacy = b.turns.lane.stop;
     const options: unknown[] = [];
