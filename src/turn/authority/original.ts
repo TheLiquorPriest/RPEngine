@@ -58,8 +58,10 @@ function template(page: TalkOrigin, read: TalkRead, id: string, view?: Projectio
   }
   if (read.kind !== "correction" || !view) return;
   const { source, version } = view;
-  const continuation = read.continuation && { run: read.continuation.run, cursor: read.continuation.cursor };
-  if (!same(read, { kind: "correction", source, continuation }) ||
+  const next = read.selection.continuation;
+  const continuation = next && { run: next.run, cursor: next.cursor };
+  const selection = { id: source.id, rev: source.rev, continuation };
+  if (!same(read, { kind: "correction", chat: page.scope.chat, selection }) ||
     !Object.keys(source).every(k => ["space", "kind", "id", "rev", "part", "digest"].includes(k))) return;
   return { id, family: "revisions", call: { name: "correction_preview", from: "host", tier: "read",
     args: { ref: source.id, rev: source.rev, ...(continuation && { cursor: continuation.cursor }) } },
@@ -133,13 +135,18 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
   const { owner, turns, thread, ...ports } = input;
   const commands = threadCommands(app, input, retain);
 
-  function projection(request: RunnerRequest, source: Ref) {
+  function projection(request: RunnerRequest, { id, rev }: Pick<Ref, "id" | "rev">) {
     const { scope, agent } = request;
-    const view = correction?.(app.db, structuredClone(scope), agent.id, source.id, source.rev);
+    if (!scope.chat || !nonblank(id) || id.trim() !== id || !nonblank(rev) || rev.trim() !== rev
+      || !app.hooks.assistant.correctionPreview?.()) return;
+    const view = correction?.(app.db, structuredClone(scope), agent.id, id, rev);
     const limits = input.limits();
     if (view && Number.isSafeInteger(view.rows) && view.rows > 0 && view.rows <= Math.min(limits.rows, limits.scan)
       && Number.isSafeInteger(view.bytes) && view.bytes > 0 && view.bytes <= limits.bytes
-      && nonblank(view.version) && Buffer.byteLength(view.version) <= limits.inputBytes && same(source, view.source)) return view;
+      && nonblank(view.version) && Buffer.byteLength(view.version) <= limits.inputBytes
+      && view.source.space === scope.path.space && view.source.id === id && view.source.rev === rev
+      && nonblank(view.source.kind) && nonblank(view.source.digest) && (view.source.part === undefined || nonblank(view.source.part))
+      && Buffer.byteLength(encode(view.source)) <= Math.min(limits.inputBytes, view.bytes)) return view;
   }
 
   // Read only the signed first operation. A continuation never becomes a
@@ -166,8 +173,9 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
     if (!grant) return true;
     const { source, version, firstInvocation } = grant;
     const view = projection(request, source);
-    if (!view || view.version !== version || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes
-      || !readable(app.db, page, source, request.agent.id, input.limits().bytes)) return false;
+    if (!view || !same(source, view.source) || view.version !== version
+      || original.projection?.rows !== view.rows || original.projection.bytes !== view.bytes
+      || !readable(app.db, page, source, request.agent.id, view.bytes)) return false;
     const { firstRun } = original.projection;
     if (!firstRun) return firstInvocation === undefined;
     const prior = first(page, firstRun, request, source, version);
@@ -185,8 +193,9 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
     const { user, session, path } = scope;
     const limits = structuredClone(input.limits());
     if (!page.live() || signal.aborted || !path.attempt || read && Buffer.byteLength(encode(read)) > limits.inputBytes) return;
-    const choice = read?.kind === "correction" ? read : undefined;
-    const view = choice?.source && structuredClone(projection(request, choice.source));
+    if (read?.kind === "correction" && (!scope.chat || read.chat !== scope.chat)) return;
+    const choice = read?.kind === "correction" ? read.selection : undefined;
+    const view = choice && structuredClone(projection(request, choice));
     const continuation = choice?.continuation;
     const prior = continuation && view && first(page, continuation.run, request, view.source, view.version);
     if (continuation !== undefined && (!prior || !view || !nonblank(continuation?.cursor)

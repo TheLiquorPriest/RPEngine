@@ -5,7 +5,7 @@ import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
-import type { RouteReply } from "../../src/app";
+import { problemsOf, type RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import type { App } from "../../src/app";
 import type { CallAuth } from "../../src/app/routes";
@@ -37,7 +37,7 @@ const stock: ReadTemplate = { id: "steps", family: "todo",
 const tool = { name: "correction_preview", family: "revisions" };
 const catalog = "fleet";
 
-async function fixture(preview = false, production = false, page?: "chat" | "chatless", held?: Gate) {
+async function existingThread() {
   const bed = await makeBed();
   beds.push(bed);
   const config = { lumiverse: { url: null, user: OWNER } };
@@ -51,6 +51,11 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
     db.run("INSERT INTO talk VALUES(?,?,?,1)", [OWNER, session, chat]);
   });
   await base.harness.sessions.opensWith({ user: OWNER, chat, session }, chat);
+  return { bed, initial, base, folder, config, offline };
+}
+
+async function fixture(preview = false, production = false, page?: "chat" | "chatless", held?: Gate) {
+  const { bed, initial, base, folder, config, offline } = await existingThread();
   const alone = new Map<string, { dev: bigint; ino: bigint }>();
   async function reserve(lane: Turns, id: string) {
     const file = await lane.env.durable!.file({ user: OWNER, session: id });
@@ -102,20 +107,21 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
   };
   const state: { missing: boolean; revoked: boolean; follow: boolean; releases: number; registered: boolean;
     policy: boolean; conflict: boolean; interrupted: string; change(original: OriginalTalk): void; intervene(): void; visible: boolean; version: string;
+    role?: string; projection?: { rows?: number; bytes?: number; version?: string; source?: Ref };
     causal: "current" | "unknown" | "changed"; afterBind(): Promise<void> } = {
     missing: false, revoked: false, follow: false, releases: 0, registered: true, policy: true, conflict: false, interrupted: "",
     change: (_original: OriginalTalk) => {}, intervene: () => {}, visible: true, version: "visible",
     causal: "current", afterBind: async () => {} };
   let scope: TrustedRunScope, saved: OriginalTalk | undefined, issuer: RetentionAuthority;
-  const first: { call: string; args: JsonObject } = production && !preview ? { call: "tool_search", args: { guide: "todo" } }
-    : preview ? { call: tool.name, args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
+  const first: { call: string; args: JsonObject; id?: string } = production && !preview ? { call: "tool_search", args: { guide: "todo" } }
+    : preview ? { call: tool.name, id: "preview", args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
   const next: JsonObject = {};
-  const finish = { pieces: [{ text: "B" }] };
+  const finish = { pieces: [...(held ? [{ hold: held }] : []), { text: "B" }] };
   const continuation = () => ({ pieces: [{ call: tool.name, args: next, id: "continuation" }] });
   const waiting = gate();
   const model = scriptedModel(preview ? [{ pieces: [first] }, finish, continuation, finish] : page ? [
     { pieces: [{ text: "A" }] }, { pieces: [{ hold: waiting }, { text: "B" }] }, { pieces: [{ text: "C" }] },
-  ] : [{ pieces: [first] }, { pieces: [...(held ? [{ hold: held }] : []), { text: "B" }] }],
+  ] : [{ pieces: [first] }, finish],
     { contextWindow: 128_000, maxTokens: 4000 });
   let turns: Turns | undefined;
   let installation: RetentionControl;
@@ -183,7 +189,8 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
       owner, turns: () => turns,
       limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30,
         documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
-      registry: () => ({ rev: "list", actions: !production || state.policy ? ["post"] : [], roles: [], predicates: [] }),
+      registry: () => ({ rev: "list", actions: !production || state.policy ? ["post"] : [],
+        roles: state.role ? [state.role] : [], predicates: [] }),
       hold: async () => undefined, recover: async () => "unresolved",
       work: current => ({
         authorize: async () => ({ allowed: false, reason: "forbidden" }),
@@ -197,8 +204,8 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
       correction(db, who, recipient, id, rev) {
         const source = ref(scope.path.space, "log");
         if (db === app.db && same(who, scope) && recipient === agent.id && id === source.id && rev === source.rev
-          && state.visible && !state.revoked && state.causal === "current") {
-          return { source, version: state.version, rows: 50, bytes: 65536 };
+          && state.visible && !state.revoked && state.policy && state.causal === "current") {
+          return { source, version: state.version, rows: 50, bytes: 65536, ...state.projection };
         }
       },
       original: async () => state.conflict ? "ambiguous" : undefined,
@@ -245,7 +252,7 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
         const request: RunnerRequest = { scope, root: session, store, writer, run, agent,
           inputDigest: digest([session, run, agent.definition, "bay", null]) };
         const original: OriginalTalk = saved ?? {
-          request, policy, registry: "list", account, submission: "entry", checkpoint: "receipt",
+          request, policy, registry: "list", account, submission: "entry", checkpoint: "receipt", projection: { rows: 50, bytes: 65536 },
           origin: { attempt, assignment: "ship", session, talk: session, run },
           basis: basis(scope),
           record: { role: "lead", session, parts: [], withdrawn: [], proofs: [source] },
@@ -293,16 +300,16 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
     const auth = app.auth.answer("page", token.token, "tcp")!;
     const completions: Promise<void>[] = [];
     const receipts: string[] = [];
-    if (page) {
+    if (page || preview && production) {
       const post = lane.post.bind(lane);
       spyOn(lane, "post").mockImplementation((who, id, text, sink, stop, stored, read) => {
-        expect(read).toBeUndefined();
+        if (!preview) expect(read).toBeUndefined();
         const result = post(who, id, text, sink, stop, () => {
           receipts.push(id);
           placed = true;
           task = undefined;
           stored?.();
-        });
+        }, read);
         completions.push(result);
         return result;
       });
@@ -345,18 +352,13 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
       if (!held || e.code !== "closed") throw Error(JSON.stringify(e));
     },
   }, signal, () => { placed = true; task = undefined; }, read);
-  function more(run: string, cursor: string) {
-    Object.assign(next, { ref: source.id, rev: source.rev, cursor });
-    placed = false;
-    return send("inlet", { kind: "correction", source, continuation: { run, cursor } });
-  }
   const resume = () => issuer.enroll!(structuredClone(saved!.request), signal);
   async function reopen() {
-    await app.close();
+    await mountedApp.close();
     turns = undefined;
     return open();
   }
-  return { ...firstOpen, model, bindings, scope, state, send, resume, reopen, presses, selections, waiting, page: impactPage, more, source };
+  return { ...firstOpen, model, bindings, scope, state, send, resume, reopen, presses, selections, waiting, page: impactPage, next, source };
 }
 
 test("the installed writer holds the original Assistant grant across the real stock task and re-entry", async () => {
@@ -561,17 +563,83 @@ test("missing, moved, withdrawn or ambiguous originals refuse the authenticated 
   expect(state.releases).toBe(invalid.length + 2);
 });
 
+test("a correction selection never enters an unpaired message", async () => {
+  const { initial: app } = await existingThread();
+  const token = await app.auth.mintSession("web shell");
+  const auth = app.auth.answer("page", token.token, "tcp")!;
+  const call = pageRoutes({ app, auth });
+  await expect(call("POST", "/:talk/messages", session, {}, {
+    message: "bay", correction: { id: "log", rev: "1" },
+  })).rejects.toThrow("correction_unavailable");
+  expect(app.db.query("SELECT run FROM talk_authorization").get()).toBeNull();
+  await app.close();
+});
+
+test("a scheduled preview rejects premature and substituted reads and a second selection while busy", async () => {
+  const held = gate();
+  const b = await fixture(true, true, undefined, held);
+  const { app, port, received, model, receipts, completions } = b;
+  const reader = app.hooks.assistant.correctionPreview!()!;
+  const authorize = port.authorize.bind(port);
+  const correction = { id: "log", rev: "1" };
+  const args = { ref: correction.id, rev: correction.rev };
+  const submit = () => pageRoutes(b)("POST", "/:talk/messages", session, {}, { message: "bay", correction });
+  let checked = false;
+  spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+    if (!admission) return authorize(call, admission, proof);
+    const caller = { kind: "assistant", scope: { user: OWNER, chat, session }, agent, run: admission.work.run,
+      callId: "preview", admission } satisfies Parameters<typeof reader.read>[0];
+    const refused = { code: "correction_unavailable" } satisfies Awaited<ReturnType<typeof reader.read>>;
+    expect(await reader.read(caller, chat, args, signal)).toEqual(refused);
+    const plan = await authorize(call, admission, proof);
+    expect(plan).toBeDefined();
+    for (const change of [{ approvals: [] }, { invocation: "other" }, { op: "other" }]) {
+      expect(await reader.read({ ...caller, admission: { ...admission, ...change } }, chat, args, signal)).toEqual(refused);
+    }
+    expect(await reader.read(caller, chat, { ...args, rev: "other" }, signal)).toEqual(refused);
+    expect(received).toHaveLength(0);
+    checked = true;
+    return plan;
+  });
+  try {
+    await submit();
+    await Promise.race([model.received(2), completions[0].then(() => { throw Error("ended"); })]);
+    expect(checked).toBeTrue();
+    expect(received).toHaveLength(1);
+    await expect(submit()).rejects.toThrow();
+    expect(receipts).toEqual([session]);
+    expect(app.db.query("SELECT run FROM talk_authorization").all()).toHaveLength(1);
+  } finally {
+    held.open();
+    await completions[0];
+  }
+});
+
 test("a scheduled host preview receives only the approved source and the original task", async () => {
-  const { app, auth, lane, send, source, received, model, scope, reads, page, more, reopen, state } = await fixture(true, true);
-  const choice = { kind: "correction", source } satisfies TalkRead;
-  for (const change of [{ rev: "other" }, { digest: digest("other") }, { part: "other" }, { space: "other" }]) {
-    await expect(send("bay", { ...choice, source: { ...source, ...change } })).rejects.toThrow();
+  const b = await fixture(true, true);
+  const { app, auth, lane, source, received, model, scope, reads, page, next, reopen, state } = b;
+  const choice = { id: source.id, rev: source.rev };
+  const send = (correction: unknown) => pageRoutes(b)("POST", "/:talk/messages", session, {}, { message: "bay", correction });
+  for (const change of [{ id: "other" }, { rev: "other" }, { digest: "other" }, { part: "other" }, { space: "other" },
+    { source }, { grant: scope.grant }, { invocation: "task" }, { agent }, { proof: source }, { id: "x".repeat(4097) }]) {
+    await expect(send({ ...choice, ...change })).rejects.toThrow();
   }
   state.visible = false;
-  await expect(send("bay", choice)).rejects.toThrow();
+  await expect(send(choice)).rejects.toThrow();
   state.visible = true;
+  state.revoked = true;
+  await expect(send(choice)).rejects.toThrow();
+  state.revoked = false;
+  for (const projection of [{ source: { ...source, digest: "other" } }, { source: { ...source, id: "note" } },
+    { rows: 0 }, { rows: 51 }, { bytes: 1 }, { bytes: 65537 }, { version: "x".repeat(4097) }]) {
+    state.projection = projection;
+    await expect(send(choice)).rejects.toThrow();
+  }
+  state.projection = undefined;
   expect(app.db.query("SELECT run FROM talk_authorization").get()).toBeNull();
-  await send("bay", choice);
+  const posted = await send(choice);
+  await b.completions.at(-1);
+  expect(b.receipts).toEqual([session]);
   const projected = await reads.mock.results[0]?.value;
   expect(projected).toMatchObject({ items: [{ edges: [{ id: "derived", category: "dependent" }] }] });
   expect(received).toHaveLength(1);
@@ -581,7 +649,7 @@ test("a scheduled host preview receives only the approved source and the origina
   await expect(page(projected.next)).rejects.toThrow("correction_stale");
   expect((await page(head.next)).items).toMatchObject([{ path: ["derived"] }]);
   expect(model.requests).toHaveLength(2);
-  const closed = (run: string) => {
+  const closed = (app: App, run: string) => {
     const entry = app.db.query<{ original: string; binding: string; state: string }, [string, string]>(
       "SELECT original,binding,state FROM talk_authorization WHERE user=? AND run=?").get(OWNER, run)!;
     expect(entry.state).toBe("closed");
@@ -594,10 +662,25 @@ test("a scheduled host preview receives only the approved source and the origina
   };
   const [attempt, selected, query] = reads.mock.calls[0];
   if (attempt.kind !== "assistant" || !attempt.admission || !attempt.run) throw Error();
-  const { original: initial, key: memo } = closed(attempt.run);
+  expect(posted.talk).toMatchObject({ id: session, chat });
+  const { run } = await pageRoutes(b)("GET", "/:talk/work", session);
+  expect(run).toBe(attempt.run);
+  if (!run) throw Error();
+  const { entries, talk, pageGeneration } = await pageRoutes(b)("GET", "/:talk", session);
+  const resultEntry = entries.find(e => e.kind === "tool" && e.tool === tool.name);
+  if (resultEntry?.kind !== "tool" || !resultEntry.sizes?.answer) throw Error();
+  const range = await pageRoutes(b)("GET", "/:talk/entries/:entry/range", session, {
+    field: "answer", revision: resultEntry.revision, generation: pageGeneration, epoch: talk.epoch,
+    from: 0, to: resultEntry.sizes.answer,
+  }, undefined, "", signal, resultEntry.id);
+  expect(range.missing).toEqual([]);
+  const cursor = range.text?.match(/"next":"([A-Za-z0-9_-]+)"/)?.[1];
+  expect(cursor === projected.next).toBeTrue();
+  if (!cursor) throw Error();
+  const { original: initial, key: memo } = closed(app, attempt.run);
   expect(await lane.receipt!(auth, memo, "verify", signal)).toBeTrue();
   expect(received[0]).toEqual({
-    source: ref(scope.path.space, "log"), version: "visible", firstInvocation: memo.invocation,
+    source: ref(scope.path.space, "log"), version: "visible", firstInvocation: memo.invocation, rows: 50, bytes: 65536,
     checkpoint: memo.checkpoint, call: { name: tool.name, tier: "read", from: "host",
       args: { ref: "log", rev: "1" }, invocation: memo.invocation, op: memo.op },
   });
@@ -608,13 +691,16 @@ test("a scheduled host preview receives only the approved source and the origina
   expect(attempt.admission.invocation).toBe(memo.invocation);
   expect(await app.hooks.assistant.correctionPreview!()!.read(attempt, selected, query, signal))
     .toEqual({ code: "correction_unavailable" });
-  const continuation = { run: memo.run, cursor: projected.next };
-  const token = await app.auth.mintSession("web shell");
-  const other = app.auth.answer("page", token.token, "tcp")!;
-  await expect(send("inlet", { ...choice, continuation }, other)).rejects.toThrow();
-  await expect(send("inlet", { ...choice, source: { ...source, digest: "other" }, continuation })).rejects.toThrow();
+  const continuation = { run, cursor };
+  const resumed = await reopen();
+  const submit = (correction: unknown, caller = auth) => pageRoutes({ app: resumed.app, auth: caller })(
+    "POST", "/:talk/messages", session, {}, { message: "inlet", correction });
+  const more = (run: string, cursor: string) => submit({ ...choice, continuation: { run, cursor } });
+  expect(await resumed.lane.receipt!(auth, memo, "verify", signal)).toBeTrue();
+  await expect(submit({ ...choice, continuation }, resumed.auth)).rejects.toThrow();
+  await expect(submit({ ...choice, rev: "other", continuation })).rejects.toThrow();
   const substitution = { ...continuation, firstInvocation: memo.invocation };
-  await expect(send("inlet", { ...choice, continuation: substitution })).rejects.toThrow();
+  await expect(submit({ ...choice, continuation: substitution })).rejects.toThrow();
   await expect(more(memo.run, projected.next + "A")).rejects.toThrow();
   await expect(more(memo.run, head.next)).rejects.toThrow();
   await expect(more("other", projected.next)).rejects.toThrow();
@@ -627,11 +713,23 @@ test("a scheduled host preview receives only the approved source and the origina
   state.version = "moved";
   await expect(more(memo.run, projected.next)).rejects.toThrow();
   state.version = "visible";
+  state.projection = { rows: 49 };
+  await expect(more(run, cursor)).rejects.toThrow();
+  state.projection = undefined;
+  state.role = "other";
+  await expect(more(run, cursor)).rejects.toThrow();
+  state.role = undefined;
   expect(model.requests).toHaveLength(2);
-  await more(memo.run, projected.next);
-  const follow = reads.mock.calls.at(-1)?.[0];
+  expect(resumed.receipts).toHaveLength(0);
+  Object.assign(next, { ref: choice.id, rev: choice.rev, cursor });
+  const continued = await submit({ ...choice, continuation });
+  await resumed.completions.at(-1);
+  expect(resumed.receipts).toEqual([session]);
+  const follow = resumed.reads.mock.calls.at(-1)?.[0];
   if (follow?.kind !== "assistant" || !follow.run) throw Error();
-  const { original, key: second } = closed(follow.run);
+  expect(continued.talk).toMatchObject({ id: session, chat });
+  expect((await pageRoutes({ app: resumed.app, auth })("GET", "/:talk/work", session)).run).toBe(follow.run);
+  const { original, key: second } = closed(resumed.app, follow.run);
   expect(second.run).not.toBe(memo.run);
   expect(second.op).not.toBe(memo.op);
   expect(original.policy).not.toEqual(initial.policy);
@@ -643,7 +741,7 @@ test("a scheduled host preview receives only the approved source and the origina
   expect(second.invocation).not.toBe(memo.invocation);
   expect(second.checkpoint).not.toBe(memo.checkpoint);
   expect(received[1]?.firstInvocation).toBe(memo.invocation);
-  expect(await reads.mock.results.at(-1)?.value).toMatchObject({ items: [{ path: ["derived"] }], next: null });
+  expect(await resumed.reads.mock.results.at(-1)?.value).toMatchObject({ items: [{ path: ["derived"] }], next: null });
   const result = model.requests[3].messages.findLast(message => message.role === "toolResult");
   expect(result).toMatchObject({ isError: false });
   expect(JSON.stringify(result)).not.toMatch(/checkpoint|firstInvocation|digest|collection|recipient/);
@@ -658,16 +756,16 @@ test("a scheduled host preview receives only the approved source and the origina
   expect(await after.lane.receipt!(auth, memo, "verify", signal)).toBeFalse();
   expect(await after.lane.receipt!(auth, second, "verify", signal)).toBeFalse();
   state.visible = true;
-  await expect(after.lane.post(auth, session, "inlet", {
-    progress() {}, content() {}, finish() {}, error() { throw Error(); },
-  }, signal, undefined, { ...choice, continuation })).rejects.toThrow();
   expect(await after.lane.receipt!(auth, memo, "withdraw", signal)).toBeTrue();
   expect(await after.lane.receipt!(auth, second, "verify", signal)).toBeFalse();
+  await expect(pageRoutes({ app: after.app, auth })("POST", "/:talk/messages", session, {},
+    { message: "inlet", correction: { ...choice, continuation } })).rejects.toThrow();
   expect(model.requests).toHaveLength(4);
 });
 
 test("a scheduled preview without the authenticated page choice gets no read", async () => {
-  const { app, send, reads, received, state, port, model } = await fixture(true, true);
+  const b = await fixture(true, true);
+  const { app, reads, received, state, port, model } = b;
   const authorize = port.authorize.bind(port);
   const attempts: unknown[] = [];
   spyOn(port, "authorize").mockImplementation(async (call, admission) => {
@@ -676,12 +774,25 @@ test("a scheduled preview without the authenticated page choice gets no read", a
     state.follow = true;
     return plan;
   });
-  await send();
+  await pageRoutes(b)("POST", "/:talk/messages", session, {}, { message: "bay" });
+  await b.completions.at(-1);
   expect(attempts).toEqual([[tool.name, undefined]]);
   expect(model.requests[1].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: true });
   expect(reads.mock.calls).toHaveLength(0);
   expect(received).toHaveLength(0);
   expect(app.db.query("SELECT run FROM talk_authorization WHERE invocation IS NOT NULL").get()).toBeNull();
+});
+
+test("a scheduled preview loses its signed source before disclosure", async () => {
+  const b = await fixture(true, true);
+  const { state, reads, received, completions, app } = b;
+  state.intervene = () => { state.version = "moved"; };
+  await pageRoutes(b)("POST", "/:talk/messages", session, {}, { message: "bay", correction: { id: "log", rev: "1" } });
+  await expect(completions[0]).rejects.toThrow();
+  expect(received[0]?.version).toBe("visible");
+  expect(state.version).toBe("moved");
+  expect(await reads.mock.results[0]?.value).toEqual({ code: "correction_unavailable" });
+  expect(app.db.query("SELECT state FROM talk_authorization WHERE user=?").get(OWNER)).toEqual({ state: "dispatched" });
 });
 
 test("a scheduled preview cannot substitute a newer reader version", async () => {
@@ -762,7 +873,7 @@ test("only the registered preview under its exact dispatched read can reach the 
       expect(await authorize(call, original)).toEqual(expected);
       expect(lane.correction?.({ ...original, invocation: "other" })).toBeUndefined();
       expect(lane.correction?.(original)).toEqual({ call, checkpoint: lease.checkpoint, source: expected.approvals[1],
-        version: "visible", firstInvocation: call.invocation });
+        version: "visible", firstInvocation: call.invocation, rows: 50, bytes: 65536 });
       expect(lease.current()).toBeTrue();
       dispatched = original;
       checked = true;
@@ -833,7 +944,7 @@ test("the authenticated send seals its exact registered read and rechecks it aft
   });
   const message = "bay-sample";
   await expect(send(message, { kind: "guide", tool: "missing_tool" })).rejects.toThrow();
-  await expect(send(message, { kind: "correction", source: ref("other", "missing") })).rejects.toThrow();
+  await expect(send(message, { kind: "correction", chat, selection: { id: "missing", rev: "1" } })).rejects.toThrow();
   expect(app.db.query("SELECT run FROM talk_authorization").get()).toBeNull();
   await send(message, { kind: "guide", tool: "todo" });
   expect(observed).toBeTrue();
@@ -916,11 +1027,12 @@ function pageRoutes({ app, auth }: Pick<Awaited<ReturnType<typeof fixture>>, "ap
   const routes = app.routes.fix();
   type Paths = ReturnType<typeof talkRoutes>;
   return async function call<S extends string>(method: "GET" | "POST", suffix: S, talk: string, query = {}, body?: unknown,
-    op = "", stop = signal) {
+    op = "", stop = signal, entry = "") {
     const path = "/api/v1/talks" + suffix;
     const route = routes.get(path)?.get(method)?.route;
     if (!route || !("handle" in route)) throw Error("missing");
-    const reply = await route.handle({ params: { talk, op }, query, body, user: OWNER, auth, signal: stop });
+    if (route.body && problemsOf(route.body, body).length) throw Error("invalid");
+    const reply = await route.handle({ params: { talk, op, entry }, query, body, user: OWNER, auth, signal: stop });
     type Reply = RouteReply<S extends "" ? Paths[1] : Extract<Paths[number], { path: `/api/v1/talks${S}` }>>;
     function valid(value: unknown): value is Reply {
       const problems = replyProblems(app, method + " " + path, value);
@@ -942,6 +1054,9 @@ for (const root of ["chat", "chatless"] as const) test("the retained page authen
     const opened = await call("POST", "", "", {}, { chat: selected, message: "bay" });
     const id = opened.talk.id;
     await completions[0];
+    if (!selected) await expect(call("POST", "/:talk/messages", id, {}, {
+      message: "bay", correction: { id: "log", rev: "1" },
+    })).rejects.toThrow("correction_unavailable");
     expect(opened.talk).toMatchObject({ chat: selected, first: "bay" });
     if (root === "chatless") expect(retainedLink(app.db, OWNER, "session", "catalog")).toBeTrue();
     expect(app.db.query("SELECT state FROM talk_authorization WHERE user=?").get(OWNER)).toEqual({ state: "closed" });

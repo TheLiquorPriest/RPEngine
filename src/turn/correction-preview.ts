@@ -1,6 +1,6 @@
 // §5.revisions. Only the authenticated adapter resolves an opaque id to a
 // revision, a reader and an indexed view of that reader's writer coverage.
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import type { AgentRef, Basis, Delivery, Ref, ToolCtx, TrustedRunScope } from "rp-harness/contract";
 import type { CallAuth } from "../app/routes";
 import type { EvidenceService, RevisionRecord } from "./evidence";
@@ -190,9 +190,18 @@ function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, vie
 }
 
 export class CorrectionPreview {
-  private readonly key = randomBytes(32);
+  readonly #pageKey = randomBytes(32);
+  readonly #cursorKey?: Uint8Array;
 
-  constructor(private readonly authenticate: Authenticate) {}
+  constructor(private readonly authenticate: Authenticate, cursorKey?: Uint8Array) {
+    this.#cursorKey = cursorKey;
+  }
+
+  // Only a signed Talk position needs to survive a writer reopen. Use a
+  // separate domain of the mounted authority key and keep GET pages local.
+  #toolKey() {
+    return createHmac("sha256", this.#cursorKey ?? this.#pageKey).update("correction_preview").digest();
+  }
 
   // Check a requested position before signing a new Talk. The tool still
   // opens it again under the newly dispatched reader's own live projection.
@@ -204,7 +213,7 @@ export class CorrectionPreview {
       if (!chat || scope.turn) return false;
       const binding = bindingFor({ kind: "assistant", scope: { user, chat, session }, agent }, first, scope,
         { recipient: agent.id, store, rows, bytes }, source, version);
-      return resume(this.key, binding, cursor).queue.length > 0;
+      return resume(this.#toolKey(), binding, cursor).queue.length > 0;
     } catch { return false; }
   }
 
@@ -233,7 +242,8 @@ export class CorrectionPreview {
         const root = view.node(source);
         const { bytes } = e.host;
         const binding = bindingFor(caller, reader.firstInvocation, e.scope, e.host, source, version);
-        const walk: Walk = cursor ? resume(this.key, binding, cursor) : {
+        const key = caller.kind === "page" ? this.#pageKey : this.#toolKey();
+        const walk: Walk = cursor ? resume(key, binding, cursor) : {
           queue: [{ index: 0, ref: source }], seen: [{ hash: digest(source), parent: -1, edge: "" }], truncated: false,
         };
         const firstNew = walk.seen.length;
@@ -249,7 +259,7 @@ export class CorrectionPreview {
           size -= Buffer.byteLength(JSON.stringify(walk.queue.pop())) + Buffer.byteLength(JSON.stringify(walk.seen.pop())) + 2;
           item.truncated = item.uncertain = walk.truncated = true;
         }
-        const next = walk.queue.length ? position(this.key, binding, walk) : null;
+        const next = walk.queue.length ? position(key, binding, walk) : null;
         const seal = next ? Math.ceil(next.length / 3) + 44 : 0;
         requireEvidence(Buffer.byteLength(JSON.stringify({ items: [item], next })) + seal <= bytes, "unavailable");
         e.check("read", e.scope, signal);

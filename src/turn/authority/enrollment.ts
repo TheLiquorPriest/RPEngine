@@ -225,7 +225,9 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
             const memo = bound.get(template.id);
             if (!memo || memo.op !== call.op || memo.invocation !== call.invocation) return;
             const { requiredRight, right } = template.call;
-            const correction = template.correction && { ...template.correction,
+            const { projection } = original;
+            if (template.correction && !projection) return;
+            const correction = template.correction && projection && { ...template.correction, rows: projection.rows, bytes: projection.bytes,
               firstInvocation: template.correction.firstInvocation ?? memo.invocation };
             return structuredClone({ call: { ...template.call, op: memo.op, invocation: memo.invocation },
               plan: { units: [], approvals: correction ? [policy, correction.source] : [policy] },

@@ -56,9 +56,10 @@ function invocation(lease: AuthorityLease | undefined, caller: Extract<Correctio
 export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySource) {
   const acquire = readers.get(app);
   readers.set(app, null);
+  if (!acquire || !authority) return;
   return new CorrectionPreview(async (input, chat, signal, query) => {
     const lane = turns.authority;
-    if (!acquire || !authority || !lane || app.builds.barred) return;
+    if (!lane || app.builds.barred) return;
     const limits = structuredClone(authority.limits());
     requireEvidence([chat, query.ref, query.rev].every(s => s && s.length <= limits.inputBytes && s.trim() === s)
       && (query.cursor?.length ?? 0) <= limits.bytes && Buffer.byteLength(encode(query)) <= limits.bytes, "invalid");
@@ -119,7 +120,8 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
         && approved.source.id === query.ref && approved.source.rev === query.rev, "forbidden");
       const { call, firstInvocation, checkpoint, basis } = approved;
       if (grant) {
-        requireEvidence(same(grant, { call, firstInvocation, checkpoint, source: approved.source, version: approved.version })
+        requireEvidence(same(grant, { call, firstInvocation, checkpoint, source: approved.source, version: approved.version,
+          rows: e.host.rows, bytes: e.host.bytes })
           && same(basis, lease?.basis), "forbidden");
       } else requireEvidence(call === undefined && firstInvocation === undefined, "forbidden");
       const original = digest(approved);
@@ -133,7 +135,8 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
         version() {
           live();
           const now = pin.current(app.db);
-          requireEvidence(now && digest(now) === original && pin.evidence === e, "forbidden");
+          requireEvidence(now && digest(now) === original && pin.evidence === e
+            && (!grant || grant.rows === e.host.rows && grant.bytes === e.host.bytes), "forbidden");
           // The producer revalidates the original basis on dispatch lookup.
           // A page has its own visibility and collection witnesses.
           if (!grant) requireEvidence(e.compare(now.basis).status === "current", "forbidden");
@@ -148,5 +151,5 @@ export function mountCorrection(app: App, turns: Turns, authority?: AuthoritySou
       release();
       throw error;
     }
-  });
+  }, authority.cursorKey);
 }

@@ -32,14 +32,14 @@ const impact = shape.object({
 });
 export type CorrectionImpact = Infer<typeof impact>;
 
-export function evidenceRoutes(preview: CorrectionPreview) {
+export function evidenceRoutes(preview: CorrectionPreview | undefined) {
   return [
     route({
       method: "GET", path: "/api/v1/chats/:chat/evidence/:id/impact",
       access: "page", group: "turns", does: "correction_preview",
       query: { rev: text }, paged: { filtered: true }, reply: shape.page(impact),
       async handle({ auth, user, params, query, signal }) {
-        if (auth.user !== user || auth.access !== "page") throw new RouteError(404, "correction_unavailable");
+        if (!preview || auth.user !== user || auth.access !== "page") throw new RouteError(404, "correction_unavailable");
         const page = await preview.read({ kind: "page", auth }, params.chat,
           { ref: params.id, rev: query.rev, cursor: query.after }, signal);
         if ("code" in page) {
