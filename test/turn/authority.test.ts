@@ -6,6 +6,8 @@ import type {
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
+import { CONFIG_DEFAULTS } from "../../src/app/config";
+import { serviceLimits } from "../../src/turn/authority/service";
 import { automatic } from "../../src/turn/authority/lead-release";
 import { issueLeads, leadChoice, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
 import * as applicationAuthority from "../../src/turn/authority";
@@ -5498,6 +5500,8 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "stan
   const chat = "ship";
   const playing = mode.startsWith("standing scene");
   const telling = mode === "standing scene release";
+  const limits = facts().limits;
+  if (playing) limits.scan = CONFIG_DEFAULTS.workers.readSources;
   const person = { id: "char-a", name: "A", user_id: OWNER };
   const place = { title: "Bay" };
   source.insert("user", { id: OWNER, name: "A", username: "bay", email: "a@example.invalid" });
@@ -5690,6 +5694,11 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "stan
       });
     }
     return mounted(b, (input, app, turns) => {
+      if (playing) {
+        // Match the installed scan on both opens without raising the other ceilings.
+        expect(serviceLimits(app).scan).toBe(limits.scan);
+        input.limits = () => limits;
+      }
       issued = liveInputs(input);
       input.registry = () => registry;
       input.live!.actor = (actual, lead) => {
@@ -5769,7 +5778,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "stan
   const first = await start();
   credential = first.auth;
   if (selected) {
-    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow, session: standing ? plan.lead : undefined }, facts().limits, () => !first.app.builds.barred);
+    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow, session: standing ? plan.lead : undefined }, limits, () => !first.app.builds.barred);
     expect(choice.contracts).toBeTrue();
     plan.policy.workflow = choice.source.digest;
     if (standing) { plan.standing = { key: plan.lead, version: choice.version }; plan.workflowTool = true; }
