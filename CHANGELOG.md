@@ -2,6 +2,18 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.04 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- Remote recovery now recognizes the installed extension when Lumiverse adds cache keys and asset paths to its manifest response. This fixes “Cannot verify the installed manifest.” during setup and lets the monitor verify the extension after an update.
+
+### To know before you update
+
+If setup failed with that message, retry `rpe allow --recovery` from the updated extension with the same service name, account and data folder.
+
 ## 3.2.2.5.03 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.

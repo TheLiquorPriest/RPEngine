@@ -1,6 +1,9 @@
-// The authenticated manifest response adds these two bundle cache hints.
-// Keep every installed field, including nested names and declared entry points.
+// 5.resiliency. Ignore only Lumiverse's top-level HOST_RESERVED_MANIFEST_FIELDS.
+// Keep nested names and the extension's declared entry points.
 export function installedFields(value: Record<string, unknown>) {
-  const { frontend_cache_key, frontend_widget_cache_key, ...installed } = value;
+  const {
+    frontend_cache_key, frontend_widget_cache_key, frontend_assets_cache_key,
+    frontend_assets_entry, frontend_assets_widget_entry, ...installed
+  } = value;
   return installed;
 }

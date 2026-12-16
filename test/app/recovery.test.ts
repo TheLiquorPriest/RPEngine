@@ -285,6 +285,19 @@ test("Down rejects replacement of the selected approval or unit before it gets t
   } finally { fake.mockRestore(); }
 });
 
+// Lumiverse appends these fields to the installed manifest when available.
+function hostFields() {
+  return {
+    frontend_cache_key: newId(), frontend_widget_cache_key: newId(), frontend_assets_cache_key: newId(),
+    frontend_assets_entry: "dist/frontend.js", frontend_assets_widget_entry: "dist/widget.js",
+  };
+}
+
+const manifestChanges = [
+  { unexpected: true }, { frontend_assets_extra: true }, { permissions: [] }, { version: "other" }, { rpeRecovery: [] },
+  { entry_frontend_widget: "different" }, { metadata: { frontend_cache_key: "nested" } },
+];
+
 test("the authenticated account, installation ownership, status and grants must agree", async () => {
   const config = bed.config();
   const user = config.lumiverse.user!;
@@ -301,13 +314,16 @@ test("the authenticated account, installation ownership, status and grants must 
     url.endsWith("/manifest") ? live : { extensions: entries }) };
   const check = () => installation(bed.paths, config, io, user, disk);
   expect((await check()).installation).toBe("fixture");
-  for (const change of [{ unexpected: true }, { permissions: [] }, { version: "other" }, { rpeRecovery: [] },
-    { entry_frontend_widget: "different" }, { metadata: { frontend_cache_key: "nested" } }]) {
-    live = { ...disk, frontend_cache_key: "one", ...change };
-    await expect(check()).rejects.toThrow();
-  }
   live = { ...disk, frontend_cache_key: "one", frontend_widget_cache_key: "two" };
   expect((await check()).installation).toBe("fixture");
+  for (const change of manifestChanges) {
+    live = { ...disk, ...hostFields(), ...change };
+    await expect(check()).rejects.toThrow("Cannot verify the installed manifest.");
+  }
+  live = { ...disk, ...hostFields() };
+  expect((await check()).installation).toBe("fixture");
+  expect(manifestShape(live)).toBe(manifestShape(disk));
+  expect(manifestShape({ ...live, frontend_assets_extra: true })).not.toBe(manifestShape(disk));
   live = { ...disk, frontend_widget_cache_key: "three" };
   expect(await check()).toEqual({ base: config.lumiverse.url!, user, scope: "user", installation: "fixture" });
   account = "second";
@@ -1080,10 +1096,8 @@ test("verified source and runtime transitions preserve independent consent, two 
   journal.close();
   let instance = newId();
   const refresh = (c: Consent, hash: string, valid = true, fields: object = {}) => exclusive(c.data, "pin", async () =>
-    refreshPin(c, bed.root, hash, { ...JSON.parse(await readFile(file, "utf8")),
-      frontend_cache_key: newId(), frontend_widget_cache_key: newId(), ...fields }, () => valid, instance));
-  for (const change of [{ unexpected: true }, { permissions: [] }, { version: "other" }, { rpeRecovery: [] },
-    { entry_frontend_widget: "different" }, { metadata: { frontend_cache_key: "nested" } }]) {
+    refreshPin(c, bed.root, hash, { ...JSON.parse(await readFile(file, "utf8")), ...hostFields(), ...fields }, () => valid, instance));
+  for (const change of manifestChanges) {
     await expect(refresh(first, original, true, change)).rejects.toThrow();
   }
   await refresh(first, original);
