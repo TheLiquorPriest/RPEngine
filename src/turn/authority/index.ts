@@ -210,10 +210,11 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     },
   } satisfies AuthorityPort & { seat(owner: SeatOwner): ReturnType<typeof observer> };
   env.authority = port;
+  const controls = source.activation && liveAuthority(source, () => local.getStore(), cursorKey,
+    () => ready && !draining && !stop.signal.aborted && !app.builds.barred && !!installation
+      && same(installation, source.inventory(user()).scope), questions);
   env.owner = {
-    live: source.activation && liveAuthority(source, () => local.getStore(), cursorKey,
-      () => ready && !draining && !stop.signal.aborted && !app.builds.barred && !!installation
-        && same(installation, source.inventory(user()).scope), questions),
+    live: controls?.live,
     async authorize(candidate, phase) {
       try {
         const op = local.getStore();
@@ -243,6 +244,11 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       outbox = handle;
     },
     async validate(scope, basis) {
+      const child = controls?.attaching(scope);
+      if (child) {
+        requireEvidence(same(child.facts.basis, basis), "forbidden");
+        return child.evidence.validate(scope, basis);
+      }
       const op = bound(scope);
       requireEvidence(op.facts.use.kind !== "recover" && requestBasis(op.facts, basis), "forbidden");
       return op.evidence.validate(scope, basis);
