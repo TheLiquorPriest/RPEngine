@@ -94,6 +94,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
   incarnation?: string;
   catalog?: Catalog;
   commandDigest?: string;
+  receiptOnly?: boolean;
   live?: LiveRecord;
   producer?: Producer;
   enrollment?: Enrollment;
@@ -120,6 +121,7 @@ type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
 export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
 export type Original = {
   target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
+  lookup?: string;
   close?: { scope: TrustedRunScope; store: string; writer: string; opened: number; catalog?: Catalog & { writer: string } };
 };
 export type CloseIntent = (call: SteerCall, op: string, close?: CloseSelection) => Promise<Original | undefined>;
@@ -142,6 +144,7 @@ export interface LiveRecord {
 }
 export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "external">> {
   current(): Original | undefined;
+  prior?: { writer: string; witness: string };
   // Independently observed current selection. A retained receipt needs
   // only current(), including its original immutable selection.
   head?(): LiveObservation | undefined;

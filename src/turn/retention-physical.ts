@@ -52,6 +52,7 @@ export interface CreatorInventory {
   // A missing or unverifiable original cannot be replaced by a file lookup.
   current(): { scope: HostUserScope; stamp: string; stores: number } | undefined;
   enrolled(file: FileId): FileEnrollment | undefined;
+  continuity?(store: string): string | undefined;
   original(store: string, op: string, index: number): OriginalApproval | undefined;
   close(): Promise<void>;
 }
@@ -147,6 +148,10 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
     }
     return {
       current, durable: disk,
+      ...(inventory.continuity && {
+        continuity: (lease: string, store: string) => opened && !builds.barred && lease === writer && current()
+          ? inventory.continuity?.(store) : undefined,
+      }),
       issuingWriter: () => opened && builds.barred && current() ? writer : undefined,
       opened() {
         requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");

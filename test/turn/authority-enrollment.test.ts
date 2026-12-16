@@ -1,7 +1,7 @@
 // §5.revisions. The app and Harness own the lane, page, operation and seat.
 // The disposable writer holds the submission and templates before the tool runs.
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
@@ -867,18 +867,19 @@ for (const selected of [chat, null]) test("an interrupted first page cannot sign
   }
 });
 
-for (const root of ["chat", "chatless"] as const) test("a signed " + root + " page recovers only the original lost Close on the held writer", async () => {
+for (const root of ["chat", "chatless"] as const) test("a signed " + root + " page recovers only the original lost Close across writers", async () => {
   const bed = await makeBed();
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   try {
     const { setup, first, auth, config, local } = await initialOwner(bed);
     const model = scriptedModel([{ pieces: [{ text: "B" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+    let approved = true;
     const open = async () => {
       let turns: Turns | undefined;
       let physical: RetentionOwner | undefined;
       const retention = createdRetention((app, owner, thread) => {
         physical = owner;
-        return originalAuthority(app, { ...authorityInputs(owner, () => turns, () => true), thread });
+        return originalAuthority(app, { ...authorityInputs(owner, () => turns, () => approved), thread });
       });
       const composition = compose({ ...local, retention,
         harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
@@ -986,14 +987,38 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     expect(cold.writer).not.toBe(prior.writer);
     expect(cold.account!.revision).not.toBe(prior.account!.revision);
     expect(after.lane.current()).toEqual(prior.account!.scope);
-    // Neither the signed lookup nor the first cold head read can authorize
-    // execution of a press belonging to the previous physical lease.
-    await expect(after.lane.closeIntent!({ user: OWNER, auth: after.auth, signal }, close.op)).rejects.toThrow("stale");
-    expect(after.lane.current()).toBeDefined();
+    const intent = (auth: typeof current) => after.lane.closeIntent!({ user: OWNER, auth, signal }, close.op);
+    await expect(intent(current)).rejects.toThrow("stale");
+    await expect(intent({ ...after.auth, user: "other" })).rejects.toThrow("forbidden");
+    approved = false;
+    await expect(intent(after.auth)).rejects.toThrow("stale");
+    approved = true;
+    const renewed = (await intent(after.auth))!;
+    expect(renewed.close!.writer).toBe(cold.writer!);
+    expect(renewed.close!.scope).toEqual(signed!.close!.scope);
+    if (root === "chatless") expect(renewed.close!.catalog!.writer).toBe(cold.writer!);
+    const { target: destination, control, variant } = renewed;
+    let admitted = false;
+    await expect(after.lane.command(after.auth, destination, control, variant, signal, async () => {
+      admitted = true;
+    }, digest(signed))).rejects.toThrow();
+    expect(admitted).toBeFalse();
+    await expect(after.lane.command(after.auth, destination, { ...control, attempt: "other" }, variant,
+      signal, async () => { admitted = true; }, digest(renewed))).rejects.toThrow();
+    await expect(after.lane.command(after.auth, { ...destination, generation: "other" }, control, variant,
+      signal, async () => { admitted = true; }, digest(renewed))).rejects.toThrow();
+    expect(admitted).toBeFalse();
+    await after.lane.command(after.auth, destination, control, variant, signal, async scope => {
+      const candidate = { scope, control, variant, argsDigest: digest({ scope, control, variant }) };
+      const owner = after.turns.env.owner!;
+      expect(await owner.authorize(candidate, "admission")).toBeTrue();
+      expect(await owner.authorize(candidate, "effect")).toBeFalse();
+    }, digest(renewed));
     const again = pageRoutes(after);
-    await expect(again("GET", "/:talk/close/:op", id, {}, undefined, close.op)).rejects.toThrow("stale");
-    expect(after.lane.current()).toEqual(prior.account!.scope);
-    await expect(again("POST", "/:talk/close", id, close)).rejects.toThrow("stale");
+    const reopened = after.turns.harness.talks!;
+    after.turns.harness.talks = { ...reopened, async closeThread() { writes++; throw Error("duplicate"); } };
+    await expect(pageRoutes({ app: after.app, auth: current })("GET", "/:talk/close/:op", id, {}, undefined, close.op))
+      .rejects.toThrow("stale");
     const thread = await again("GET", "/:talk", id, { limit: 1 });
     expect(thread.talk).toMatchObject({ id, generation, epoch, state: "closed" });
     expect(thread.entries).toHaveLength(1);
@@ -1011,6 +1036,20 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     expect(events).toMatchObject({ run, generation, more: true });
     expect(events.items).toHaveLength(1);
     expect(events.items[0]!.kind).toBe("run_started");
+
+    expect(await after.cut()).toEqual(cold);
+    // Harness reads the receipt on the command seat. Its first opening
+    // may create a WAL, but the other files and the repeat stay untouched.
+    expect((await again("GET", "/:talk/close/:op", id, {}, undefined, close.op)).receipt).toEqual(receipt.receipt);
+    const inspected = await after.cut();
+    expect(inspected.writer).toBe(cold.writer);
+    expect(inspected.account).toEqual(cold.account);
+    for (const [store, stamp] of cold.files) {
+      if (store !== renewed.close!.store) expect(inspected.files.get(store)).toBe(stamp);
+      else expect(inspected.files.get(store)!.split("/")[0]).toBe(stamp.split("/")[0]);
+    }
+    expect((await again("POST", "/:talk/close", id, close)).receipt).toEqual(receipt.receipt);
+    expect(writes).toBe(1);
 
     // Losing permission after admission must suppress even a completed
     // cold read. Neither a cancelled request nor a logout retires the owner.
@@ -1034,14 +1073,20 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     expect(read).toBeTrue();
     await expect(again("GET", "/:talk", id, { limit: 1 })).rejects.toThrow();
     expect(seat.interrupted(run)).toBeFalse();
-    expect(await after.cut()).toEqual(cold);
+    expect(await after.cut()).toEqual(inspected);
     const archive = await after.app.hooks.assistant.backups!().make();
     const entries = await new Bun.Archive(await readFile(archive.path)).files();
     expect([...entries.keys()].filter(key => key.endsWith("/rph.sqlite"))).toHaveLength(3);
-    expect(await after.cut()).toEqual(cold);
+    expect(await after.cut()).toEqual(inspected);
     expect(after.app.db.query("SELECT COUNT(*) AS n FROM talk_authorization").get()).toEqual({ n: 2 });
     expect(model.requests).toHaveLength(1);
+    const file = await after.turns.env.durable!.file(root === "chat" ? { user: OWNER, chat } : { user: OWNER, session: id });
     await after.app.close();
+    // Even byte-identical content under the same name has a different birth.
+    const displaced = join(bed.paths.root, "displaced");
+    await rename(file, displaced);
+    await writeFile(file, await readFile(displaced), { flag: "wx" });
+    await expect(open()).rejects.toThrow();
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
@@ -1285,5 +1330,93 @@ test.each(["bound", "dispatched"])("normal shutdown bars dispatch during the ori
     resume.resolve();
     held.open();
     await Promise.allSettled([post, app.close()]);
+  }
+});
+
+test.each(["chat", "chatless", "forced"])("a signed shutdown retains only the admitted checkpoint (%s)", async mode => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const held = gate();
+  const release = Promise.withResolvers<void>();
+  try {
+    const { setup, first, auth, config, local } = await initialOwner(bed);
+    const selected = mode === "chatless" ? null : chat;
+    const { session: id } = await createRetainedThread(setup, first, auth, selected);
+    await setup.close();
+    const entered = Promise.withResolvers<void>();
+    const model = scriptedModel([() => {
+      entered.resolve();
+      return { pieces: [{ hold: held }, { text: "B" }] };
+    }], { contextWindow: 128_000, maxTokens: 4000 });
+    const open = async () => {
+      let turns: Turns | undefined;
+      const retention = createdRetention((app, owner, thread) =>
+        originalAuthority(app, { ...authorityInputs(owner, () => turns, () => true), thread }));
+      const composition = compose({ ...local, retention,
+        harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+      const app = await bed.open({ areas: composition.areas, config });
+      turns = composition.turns()!;
+      const token = await app.auth.mintSession("web shell");
+      return { app, auth: app.auth.answer("page", token.token, "tcp")!, turns, lane: turns.authority! };
+    };
+    const before = await open();
+    const { app, lane } = before;
+    const call = pageRoutes(before);
+    const post = lane.post.bind(lane);
+    const queued: Promise<void>[] = [];
+    let placed = 0;
+    spyOn(lane, "post").mockImplementation((who, session, text, sink, stop, stored, read) => {
+      const result = post(who, session, text, sink, stop, () => { placed++; stored?.(); }, read);
+      queued.push(result);
+      return result;
+    });
+    await call("POST", "/:talk/messages", id, {}, { message: "bay" });
+    await Promise.race([entered.promise, queued[0].then(() => { throw Error("ended"); })]);
+    const row = app.db.query<{ run: string; original: string }, [string]>(
+      "SELECT run,original FROM talk_authorization WHERE user=?").get(OWNER)!;
+    const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+    const { run } = row;
+    const { generation } = original.request.scope;
+    if (mode === "forced") app.builds.stopping.addEventListener("abort", () => app.builds.close(), { once: true });
+    else {
+      // Finish the actual reply, then start shutdown while the writer
+      // is still checking the role for its final signed transaction.
+      const checking = Promise.withResolvers<void>();
+      const talks = before.turns.talks;
+      const agent = talks.agent.bind(talks);
+      spyOn(talks, "agent").mockImplementation(async (...args) => {
+        const result = await agent(...args);
+        checking.resolve();
+        await release.promise;
+        return result;
+      });
+      held.open();
+      await Promise.race([checking.promise, queued[0].then(() => { throw Error("ended"); })]);
+    }
+    const closing = app.close();
+    release.resolve();
+    expect(app.builds.barred).toBeTrue();
+    const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
+    const [result, end, refused] = await Promise.allSettled([queued[0], closing, late]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused.status).toBe("rejected");
+    expect(placed).toBe(1);
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    if (mode === "forced") expect(result.status).toBe("rejected");
+    else if (result.status === "rejected") throw result.reason;
+    const after = await open();
+    try {
+      expect(after.app.db.query("SELECT run,state FROM talk_authorization WHERE user=? LIMIT 2").all(OWNER))
+        .toEqual([{ run, state: mode === "forced" ? "issued" : "closed" }]);
+      const trace = await after.lane.read(after.auth, { kind: "run", id: run, session: id, chat: selected, run, generation,
+        depth: "summary", operation: "trace-page" }, signal, scope => after.turns.harness.watches.tracePage!({ scope, run, generation }, {}));
+      expect(trace.items.length).toBeGreaterThan(0);
+      expect(trace.items.some(item => item.kind === "run_ended")).toBe(mode !== "forced");
+      expect(model.requests).toHaveLength(1);
+    } finally { await after.app.close(); }
+  } finally {
+    held.open();
+    release.resolve();
+    try { await bed.remove(); } finally { lock.release(); }
   }
 });

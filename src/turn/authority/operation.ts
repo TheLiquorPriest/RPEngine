@@ -242,7 +242,7 @@ export class Operation {
       || !this.current()) return false;
     if (phase === "admission") this.#admitted = true;
     if (phase === "effect") {
-      if (!this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
+      if (this.facts.receiptOnly || !this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
       this.#effect = true;
       return this.current();
     }
