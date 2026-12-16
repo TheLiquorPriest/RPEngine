@@ -8,6 +8,7 @@ import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
 import { liveTrace } from "../../app/live";
 import type { Store } from "../../store";
+import { boardGroup } from "../board/active";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { bindReply, leadCurrent } from "./contracts";
@@ -30,17 +31,37 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const local = new AsyncLocalStorage<Operation>();
   const stop = new AbortController();
   const active = new Set<Operation>();
+  // Index only enrolled producer holds. Reads and command leases for
+  // the same run must never become additional members.
+  const talks = new Map<string, Set<Operation>>();
+  const counts = new Map<string, number>();
+  function track(op: Operation) {
+    if (!source.observeTalk || !op.facts.enrollment || !op.facts.run) return;
+    const group = boardGroup(op.scope);
+    const key = digest([op.scope, op.facts.run]);
+    const set = talks.get(key) ?? new Set<Operation>();
+    talks.set(key, set.add(op));
+    counts.set(group, (counts.get(group) ?? 0) + 1);
+    return () => {
+      set.delete(op);
+      if (!set.size) talks.delete(key);
+      const left = counts.get(group)! - 1;
+      if (left) counts.set(group, left);
+      else counts.delete(group);
+    };
+  }
   source.observeTalk?.((scope, run) => {
-    if (!ready || draining || active.size > source.limits().scan) return;
-    const matching = [...active].filter(op => op.facts.enrollment && op.facts.run === run && sameScope(op.scope, scope));
+    if (!ready || draining) return;
+    const matching = talks.get(digest([scope, run]));
+    if (matching?.size !== 1) return;
     const [op] = matching;
-    if (matching.length !== 1 || !op?.current()) return;
+    if (!sameScope(op.scope, scope) || !op.current()) return;
     const { actor, basis, checkpoint, origin, agent } = op.facts;
     const member = op.held.liveActor?.member();
     if (!member || !same(member.agent, agent) || member.kind !== "talk" || member.run !== run
       || "root" in origin || !op.current()) return;
     return structuredClone({ member, custody: { actor, basis, checkpoint, origin } });
-  });
+  }, stop.signal, scope => counts.get(boardGroup(scope)) ?? 0);
   const legacy = env.trace;
   let peer: ContractFences | undefined;
   requireEvidence(env.durable && !env.durable.readOnly && source.cursorKey.length >= 32, "unavailable");
@@ -251,6 +272,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const held = await resolver.hold(structuredClone(locator), AbortSignal.any(interrupts), auth, definition);
       requireEvidence(held, "forbidden");
       let op: Operation | undefined;
+      let untrack: (() => void) | undefined;
       let completed = false;
       try {
         requireEvidence(!draining && (recovery || !app.builds.barred) && allowed(), "forbidden");
@@ -304,6 +326,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         requireEvidence(op.current(), "forbidden");
         if (stampOfTurn) stamps.set(op, stampOfTurn);
         active.add(op);
+        untrack = track(op);
         const result = await local.run(op, call, op, () => {
           requireEvidence(pending && !stored && op?.current(), "stale");
           stored = true;
@@ -313,6 +336,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         return result;
       } finally {
         if (op) {
+          untrack?.();
           active.delete(op);
           op.close(completed);
         }

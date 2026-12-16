@@ -29,9 +29,9 @@ interface Entry {
   next?: Entry;
   previous?: Entry;
 }
-interface Chain { first?: Entry; last?: Entry; revision: number }
+interface Chain { first?: Entry; last?: Entry; count: number; revision: number }
 
-function group(scope: TrustedRunScope) {
+export function boardGroup(scope: TrustedRunScope) {
   const { host, principal, user, chat, generation, path } = scope;
   return digest([host, principal, user, chat ?? null, generation, path.space, path.branch, path.epoch]);
 }
@@ -63,6 +63,7 @@ export function activeIndex(capacity: number) {
       if (entry.next) entry.next.previous = entry.previous;
       else list.last = entry.previous;
       entries.delete(key);
+      list.count--;
       list.revision = ++revision;
     }
     // A late start or run-level resume cannot undo a terminal observation.
@@ -83,10 +84,10 @@ export function activeIndex(capacity: number) {
     if (owner.facts.run !== run || !run || !scope.session || scope.user !== trusted.user || scope.chat !== trusted.chat
       || scope.session !== trusted.session || scope.turn !== trusted.turn || generation !== trusted.generation
       || !same(path, trusted.path)) return;
-    const lane = group(trusted);
+    const lane = boardGroup(trusted);
     const key = keyOf(lane, scope, run);
     if (retired.has(key)) return;
-    const list: Chain = lists.get(lane) ?? { revision: 0 };
+    const list: Chain = lists.get(lane) ?? { revision: 0, count: 0 };
     const entry = entries.get(key);
     const lose = () => {
       remove(list, key);
@@ -112,7 +113,8 @@ export function activeIndex(capacity: number) {
     if (entry) {
       entry.high = seq;
       if (event.kind === "call_started" || event.kind === "call_ended" || event.kind === "call_failed"
-        || event.kind === "agent_ended") entry.version++;
+        || event.kind === "waiting" || event.kind === "paused" || event.kind === "resumed" || event.kind === "player_answered"
+        || event.kind === "approval_asked" || event.kind === "approval_answered" || event.kind === "agent_ended") entry.version++;
       if (event.kind === "agent_started" && event.operation === "lead" && item.agent) {
         if (entry.lead && entry.lead !== item.agent.id) return lose();
         entry.lead = item.agent.id;
@@ -127,7 +129,7 @@ export function activeIndex(capacity: number) {
       }
     }
     if (event.kind !== "run_started" && !(event.kind === "resumed" && "run" in event)) return;
-    if (scope.chat === undefined && event.run !== "job") return;
+    if (scope.chat === undefined && event.run !== "job" && event.run !== "talk") return;
     if (entry) {
       if (entry.view.what !== event.run || entry.owner.deref() !== owner) return lose();
       entry.chosen = undefined;
@@ -143,13 +145,14 @@ export function activeIndex(capacity: number) {
     if (list.last) list.last.next = added;
     else list.first = added;
     list.last = added;
+    list.count++;
     lists.set(lane, list);
     entries.set(key, added);
     list.revision = ++revision;
   }
 
   function snapshot(account: TrustedRunScope, target?: Pick<Hint, "scope" | "run">) {
-    const lane = group(account);
+    const lane = boardGroup(account);
     // A change to another run must not invalidate an exact page or field.
     const focus = target && keyOf(lane, target.scope, target.run);
     const position = () => focus ? entries.get(focus)?.stamp ?? "" : [lists.get(lane)?.revision ?? 0, cut || lost.has(lane)].join("/");
@@ -160,6 +163,7 @@ export function activeIndex(capacity: number) {
     }
     return {
       revision: rev,
+      count: lists.get(lane)?.count ?? 0,
       current: () => !closed && rev === position() && [...held].every(([entry, v]) => entry.version === v && current(entry)),
       next(after?: string) {
         requireEvidence(!focus && !closed && rev === position(), "stale");
@@ -175,7 +179,7 @@ export function activeIndex(capacity: number) {
         return { key: entry.key, view: entry.view };
       },
       get(scope: TrustedRunScope, run: string) {
-        if (closed || rev !== position() || group(scope) !== lane) return;
+        if (closed || rev !== position() || boardGroup(scope) !== lane) return;
         const key = keyOf(lane, scope, run);
         if (focus && focus !== key) return;
         const entry = entries.get(key);

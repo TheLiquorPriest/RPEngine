@@ -14,7 +14,9 @@ import { Steering } from "../../src/ui/board/steer";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { handTimers } from "../ui/kept/bed";
-import { openPage } from "../ui/kept/dom";
+import { openPage, PageElement } from "../ui/kept/dom";
+import { PageFor } from "../../src/ui/frame";
+import { commandWords } from "../../src/ui/board/command-words";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import { readBoardReader, useReaderBoard } from "../../src/ui/board/reader";
 import { menuOf } from "../../src/ui/board/command-menu";
@@ -23,6 +25,10 @@ import type { BoardWatch } from "../../src/ui/board/watch";
 import { isRecord } from "../../src/shared/json";
 import { boardLifecycle } from "../../src/turn/board/active";
 import type { App } from "../../src/app";
+import { takeFolderLock } from "../../src/app/data-folder";
+import { assistantRetention, createRetainedThread } from "../../src/turn/retention-creator";
+import { signedLive } from "../../src/turn/authority/signed-live";
+import type { Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { bindAuthority, type Admission, type AuthorityMount, type Original } from "../../src/turn/authority";
 import type { RunObservation } from "../../src/turn/board/observations";
@@ -43,6 +49,9 @@ const paths = {
   whole: "/api/v1/runs/:run/whole", range: "/api/v1/runs/:run/range", stream: "/api/v1/runs/:run/stream",
 };
 
+const boardLimits = () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30, documentBytes: 262144,
+  pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 });
+
 async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tiny = false, configure?: (input: AuthorityMount) => void) {
   const bed = existing ?? await makeBed();
   const hold = gate();
@@ -58,8 +67,7 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
   let currentFacts: () => Admission | undefined;
   let lookup: string | undefined;
   const input: AuthorityMount = {
-    limits: () => ({ rows: 50, bytes: 65536, scan: 120, preview: 64, chunk: 100, nodes: 1000, depth: 30, documentBytes: 262144,
-      pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
+    limits: boardLimits,
     registry: () => ({ rev: "list", actions: [], roles: [], predicates: [] }),
     catalog: (_, id) => id === chat ? "fleet" : id === undefined ? "catalog" : undefined,
     store: o => o.user === OWNER && roots.has(o.session) && roots.get(o.session) === o.chat ? o.chat ? "dock" : "store-" + o.session : undefined,
@@ -230,11 +238,12 @@ async function selectedTurn(m: Mounted) {
 
 // In-process transport only. Use the page credential, declared query decoder,
 // mounted handlers, live hub and client parser without opening a listener.
-function pageClient(m: Mounted, credential = m.token.token) {
+function pageClient(m: Pick<Mounted, "app" | "token">, credential = m.token.token) {
   const routes = m.app.routes.fix();
   const calls: URL[] = [];
   const following = new Map<string, () => void>();
   let deliver: ((update: LiveUpdate) => void) | undefined;
+  let interrupted = false;
   let intercept: ((url: URL, result: unknown) => Promise<void>) | undefined;
   const road: Road = {
     kind: "direct",
@@ -245,9 +254,10 @@ function pageClient(m: Mounted, credential = m.token.token) {
       if (!account) return { status: 401, text: "" };
       const [, , , resource, id, field] = url.pathname.split("/");
       const receipt = resource === "live" && id === "receipts";
-      const key = receipt ? "op" : resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
-      const pattern = url.pathname === paths.reader ? paths.reader : receipt ? "/api/v1/live/receipts/:op" : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
-      if (method !== "GET" && !(method === "POST" && resource === "runs" && (field === "pause" || field === "resume")))
+      const key = receipt ? "op" : resource === "talks" ? "talk" : resource === "jobs" ? "job" : resource === "chats" ? "chat" : "run";
+      const pattern = url.pathname === paths.reader || url.pathname === paths.jobs ? url.pathname : receipt ? "/api/v1/live/receipts/:op" : "/api/v1/" + resource + "/:" + key + (field ? "/" + field : "");
+      if (method !== "GET" && !(method === "POST" && (resource === "runs" && (field === "pause" || field === "resume" || field === "stop")
+        || resource === "talks" && field === "messages")))
         throw Error("unexpected write");
       const route = routes.get(pattern)?.get(method)?.route;
       const param = receipt ? field : id;
@@ -272,7 +282,7 @@ function pageClient(m: Mounted, credential = m.token.token) {
       const link = m.app.live.follow(chat, { take(_, message) {
         const batch = readBatch(JSON.parse(message));
         if (!batch) throw Error("invalid batch");
-        deliver?.({ type: "events", ...batch });
+        if (!interrupted) deliver?.({ type: "events", ...batch });
         return true;
       } });
       following.set(chat, () => link.stop());
@@ -289,6 +299,7 @@ function pageClient(m: Mounted, credential = m.token.token) {
     },
   });
   return { client, calls, timers, following, receive: (update: LiveUpdate) => deliver?.(update),
+    interrupt(value: boolean) { interrupted = value; },
     hold(next?: (url: URL, result: unknown) => Promise<void>) { intercept = next; } };
 }
 
@@ -1987,5 +1998,182 @@ test("a replaced enrolled attempt never borrows the first stream's committed pre
     port.record = record;
     port.stream = stream;
     await m.close();
+  }
+});
+
+test("signed Live recovers the Stop receipt for one of two enrolled Assistant threads", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const hold = gate();
+  const queued: Promise<void>[] = [];
+  try {
+    const config = { lumiverse: { url: null, user: OWNER } };
+    const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
+    const seed = compose(local);
+    const setup = await bed.open({ areas: seed.areas, config });
+    const first = seed.turns()!;
+    await first.chats.place(OWNER, chat, { character: null, chat: { name: chat } });
+    await setup.writes.run(() => first.store.user(OWNER).createChat({ id: chat }));
+    const auth = setup.auth.answer("page", (await setup.auth.mintSession("web shell")).token, "tcp")!;
+    const shared = await createRetainedThread(setup, first, auth, chat);
+    const alone = await createRetainedThread(setup, first, auth, null);
+    await setup.close();
+
+    const model = scriptedModel([{ pieces: [{ hold }, { text: "1" }] }, { pieces: [{ hold }, { text: "2" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    let turns: Turns | undefined;
+    const retention = assistantRetention((app, owner) => ({
+      limits: boardLimits, turns: () => turns, live: signedLive(app, owner, () => turns, boardLimits),
+      registry: () => ({ rev: "list", actions: ["post"], roles: [], predicates: [] }),
+      hold: async () => undefined, recover: async () => "unresolved",
+      work: current => ({
+        authorize: async () => ({ allowed: false, reason: "forbidden" }),
+        resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+        checkBasis: (scope, basis) => current()!.evidence.validate(scope, basis),
+        record: (scope, event) => current()!.evidence.publish(scope, event),
+      }),
+    }));
+    const live = compose({ ...local, retention,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: live.areas, config });
+    turns = live.turns()!;
+    const lane = turns.authority!;
+    const post = lane.post.bind(lane);
+    spyOn(lane, "post").mockImplementation((...args) => {
+      const result = post(...args);
+      queued.push(result);
+      return result;
+    });
+    const token = await app.auth.mintSession("web shell");
+    const road = pageClient({ app, token });
+    const { client } = road;
+    const signal = new AbortController().signal;
+    try {
+      const board = async () => replyOf(await client.call("GET /api/v1/chats/:chat/board", { chat }, { query: {} }));
+      expect(await board()).toMatchObject({ runs: [], gaps: [] });
+      const send = async (talk: string, n: number) => {
+        await client.call("POST /api/v1/talks/:talk/messages", { talk }, { body: { message }, singleAttempt: true });
+        await Promise.race([model.received(n), queued[n - 1].then(() => { throw Error("ended"); })]);
+      };
+      await send(shared.session, 1);
+      await send(alone.session, 2);
+      // A send acknowledges storage. Read the running thread after the
+      // scripted request has actually begun.
+      const separate = async () => (await client.call("GET /api/v1/talks/:talk", { talk: alone.session },
+        { query: { limit: 1 } })).talk;
+      const other = await separate();
+      if (!other.run) throw Error("missing");
+      const privatePage = replyOf(await client.call("GET /api/v1/runs/:run/board", { run: other.run },
+        { query: { session: alone.session }, signal }));
+      expect(privatePage).toMatchObject({ runs: [{ scope: { session: alone.session }, what: "talk", state: "active",
+        source: "live", agents: [{ definition: "assistant" }] }], choices: [{ kind: "talk" }], gaps: [] });
+      const target = privatePage.runs[0];
+      expect(target.activity?.waiting).toBeUndefined();
+      expect(await readBoardReader(client, { chat: null, target }, signal)).toMatchObject({ access: privatePage.access });
+      await expect(readBoardReader(client, { chat, target: { ...target, scope: { user: OWNER, chat, session: shared.session } } },
+        signal)).rejects.toMatchObject({ status: 503 });
+      expect(await client.call("GET /api/v1/jobs/board", {}, { query: {} })).toMatchObject({ runs: [], gaps: [] });
+
+      const dom = openPage();
+      const rect = PageElement.prototype.getBoundingClientRect;
+      const root = document.createElement("div");
+      document.body.append(root);
+      PageElement.prototype.getBoundingClientRect = function () { return { ...rect.call(this), width: 1200 }; };
+      const timers = handTimers();
+      timers.advance(app.now());
+      const router: UiApp = { timers, client, shell: "web", route: createStore({ page: "live", chat }),
+        go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+      // Attaching the follow while the initial read is outstanding replaces that first cut.
+      let pages = 0;
+      const visible = Promise.withResolvers<unknown>();
+      const refreshed = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<unknown>();
+      const stopped = Promise.withResolvers<unknown>();
+      const recovered = Promise.withResolvers<unknown>();
+      road.hold(async (url, result) => {
+        if (url.pathname.endsWith("/board")) {
+          if (++pages === 2) visible.resolve(result);
+          if (pages === 3) refreshed.resolve();
+          if (pages === 4) settled.resolve(result);
+        }
+        if (url.pathname.endsWith("/stop")) {
+          stopped.resolve(result);
+          if (isRecord(result) && result.receipt) throw new RouteError(503, "unavailable");
+        }
+        if (url.pathname.includes("/receipts/")) recovered.resolve(result);
+      });
+      const flush = async () => {
+        await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+        await act(() => timers.advance(100));
+      };
+      const button = (text: string) => dom.document.querySelectorAll("button").find(b => b.textContent === text);
+      try {
+        await act(() => render(h(AppContext.Provider, { value: router }, h(PageFor, { route: router.route.get() })), root));
+        const page = await visible.promise;
+        await flush();
+        expect(page).toMatchObject({ runs: [{ scope: { session: shared.session }, what: "talk", state: "active",
+          source: "live", agents: [{ definition: "assistant" }] }], choices: [{ kind: "talk" }], gaps: [] });
+        expect(road.following.size).toBe(1);
+        const stop = button(commandWords.stop);
+        if (!stop || stop.disabled) throw Error("missing");
+        await act(() => stop.click());
+        expect(dom.document.querySelector(".rpe-command-panel")?.textContent).toContain(shared.session);
+        // Lose the terminal events and reply on this one road. The
+        // returning reader can rediscover the result only by receipt.
+        road.interrupt(true);
+        await act(() => button(commandWords.confirmKey)!.click());
+        const result = await stopped.promise;
+        await flush();
+        expect(result).toMatchObject({ receipt: { state: "effective", requested: "stopTalk", target: shared.session } });
+        await queued[0];
+        expect(hold.isOpen).toBeFalse();
+        road.interrupt(false);
+        await act(() => road.receive({ type: "reset", chat }));
+        await refreshed.promise;
+        await flush();
+        await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+        expect(road.calls.filter(u => u.pathname.includes("/receipts/"))).toHaveLength(1);
+        if (!isRecord(result) || !isRecord(result.receipt) || typeof result.receipt.op !== "string") throw Error("missing");
+        expect(await recovered.promise).toMatchObject({ receipt: result.receipt });
+        expect(await settled.promise).toMatchObject({ runs: [], gaps: [] });
+        await flush();
+        expect(root.textContent).toContain(commandWords.effective);
+        expect(road.calls.filter(u => u.pathname.endsWith("/stop"))).toHaveLength(1);
+        const call = { auth: app.auth.answer("page", token.token, "tcp")!, user: OWNER, signal };
+        const original = await lane.steering!.original(call, result.receipt.op);
+        if (original?.variant.kind !== "stopTalk") throw Error("missing");
+        const { run, generation, session, rev } = original.variant;
+        const { epoch, attempt } = original.control;
+        expect(session).toBe(shared.session);
+        const ended = replyOf(await client.call("GET /api/v1/runs/:run/board", { run },
+          { query: { chat, session, generation }, signal }));
+        expect(ended.runs).toMatchObject([{ state: "ended", run, generation }]);
+        expect(ended.rows.filter(row => row.kind === "run_ended")).toMatchObject([{ lifecycle: { status: "stopped" } }]);
+        const op = crypto.randomUUID();
+        await expect(lane.steering!.choice(call, { kind: "stopTalk", run, session }, op,
+          { run, chat, generation, epoch, attempt, rev, op })).rejects.toThrow("stale");
+        expect(await lane.steering!.original(call, op)).toBeUndefined();
+        expect((await separate()).run).toBe(other.run);
+      } finally {
+        await act(() => render(null, root));
+        PageElement.prototype.getBoundingClientRect = rect;
+        dom.close();
+      }
+      expect(road.following.size).toBe(0);
+      const viewer = app.auth.answer("page", token.token, "tcp")!;
+      const activation = await lane.read(viewer, { kind: "talk", operation: "talk-head", depth: "summary",
+        session: shared.session, id: shared.session, chat }, signal, async at => turns?.env.owner?.live?.activation(at));
+      expect(activation?.signal.aborted).toBeFalse();
+      await app.auth.endSession(viewer.credential!.hash);
+      await expect(readBoardReader(client, { chat }, signal)).rejects.toMatchObject({ status: 401 });
+      const closing = app.close();
+      expect(activation?.signal.aborted).toBeTrue();
+      await closing;
+      expect(hold.isOpen).toBeFalse();
+    } finally { road.client.close(); }
+  } finally {
+    hold.open();
+    await Promise.allSettled(queued);
+    try { await bed.remove(); } finally { lock.release(); }
   }
 });

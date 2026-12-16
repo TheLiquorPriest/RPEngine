@@ -46,7 +46,7 @@ export async function takeAuthority(app: App, store: Store) {
 function readUse(scope: TrustedRunScope, target: ReadTarget): AuthorityUse {
   const { operation: kind, field } = target;
   const entry = kind === "talk-entry";
-  const id = entry ? target.entry : kind === "talk-heads" ? scope.path.branch : target.id;
+  const id = entry ? target.entry : kind === "talk-heads" || kind === "waits" ? scope.path.branch : target.id;
   const rev = entry ? target.rev : kind === "talk-heads" ? scope.path.epoch :
     target.kind === "run" && kind !== "run-heads" ? target.generation : scope.generation;
   requireEvidence(nonblank(id) && nonblank(rev), "forbidden");
@@ -193,6 +193,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       return { ...proof, catalog: { ...root, writer: other } };
   }
   let watching: ObserveTalk | undefined;
+  let activeTalks: AuthoritySource["activeTalks"];
   threads?.connect({ current: currentThread, seal: value => sign(["thread-command", owner, value]),
     active: (scope, run) => watching?.(scope, run) });
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
@@ -200,9 +201,15 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   return {
     get leadIssuer() { return input.leadIssuer; },
     ...(threads && {
-      observeTalk(read: ObserveTalk) {
+      activeTalks: (scope: TrustedRunScope) => available() ? activeTalks?.(scope) : undefined,
+      observeTalk(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number) {
         requireEvidence(!watching, "conflict");
         watching = read;
+        const attached = live?.observeTalk?.(read, stop);
+        if (attached) activeTalks = scope => {
+          const held = count(scope);
+          if (!stop.aborted && !input.leadIssuer && held === attached(scope)) return held;
+        };
       },
       openThread: async (auth: CallAuth, chat: string | null, signal: AbortSignal) => {
         const valid = () => available() && !signal.aborted && authenticated(app, auth);
@@ -257,7 +264,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     writer: owner => address(owner)?.writer, store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
     work: current => input.work(current), open: () => input.open(),
-    async close() { watching = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
+    async close() { watching = undefined; activeTalks = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
     async hold(locator, signal, auth, definition) {
       if (locator.kind === "turn") {
         const { user, chat, session, turn } = locator.scope;
