@@ -14,7 +14,7 @@ import type { CallAuth } from "../../app/routes";
 import type { EvidenceService } from "../evidence";
 import type { EffectService } from "../effects";
 import type { Approval, Request } from "../evidence/journal";
-import type { EvidenceHost } from "../evidence/scope";
+import type { EvidenceHost, ReadWitness } from "../evidence/scope";
 
 export type Destination = {
   chat: string | null; session?: string; turn?: string; run?: string; generation?: string;
@@ -160,7 +160,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // Read the original immutable operation and current grant/path/dependencies under
 // the writer. A recovery hold can attest only the original journal identity.
 export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
-  current(db: Database): Admission | undefined;
+  current(db: Database, witness?: ReadWitness): Admission | undefined;
   head?(): LiveObservation | undefined;
   destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;

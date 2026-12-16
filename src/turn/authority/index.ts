@@ -10,7 +10,7 @@ import { liveTrace } from "../../app/live";
 import type { Store } from "../../store";
 import { boardGroup } from "../board/active";
 import { nonblank } from "../evidence/journal";
-import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
+import { digest, EvidenceError, type ReadWitness, requireEvidence, same } from "../evidence/scope";
 import { bindReply, leadCurrent } from "./contracts";
 import { deferred, liveAuthority, presented } from "./live";
 import { freshTurn } from "./lead";
@@ -292,11 +292,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const stampOfTurn: TurnStamp | undefined = prior ? stamps.get(prior.pending) :
           locator.kind === "turn" && original ? { original } : undefined;
         if (prior) requireEvidence(stampOfTurn && stampOfTurn.original === original, "stale");
-        const check = (placing?: string) => {
+        const check = (placing?: string, witness?: ReadWitness) => {
           if (!allowed(placing) || prior && !prior.check(placing)) return false;
           if (locator.kind === "turn" && (!issuer?.fresh || source.leadIssuer !== issuer || !registration
             || !same(registration, issuer.registration()))) return false;
-          const now = held.current(app.db);
+          const pageRead: ReadWitness | undefined = locator.kind === "page" ? {} : undefined;
+          const now = held.current(app.db, pageRead);
           if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
           if (now.leadAccess && (!registration || !issuer || issuer !== source.leadIssuer || !leadCurrent(now, issuer, registration)
@@ -309,9 +310,18 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             if (page?.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
           }
           const c = now.catalog?.scope;
-          if (now.catalog && !catalog(resolver, now.catalog)) return false;
-          if (c && (!Object.hasOwn(c, "chat") || !held.visible(app.db, c, now.recipient, c.grant)
-            || held.external(app.db, c.grant) !== "current")) return false;
+          if (pageRead?.refs) {
+            // The signed reader resolved the catalog independently of the
+            // thread in this admission. Both writer ids matched above.
+            if (now.live?.action.kind !== "stopTalk" || !auth || !authenticated(app, auth) || signal.aborted
+              || now.recipient !== now.scope.principal || c && (!Object.hasOwn(c, "chat") || c.user !== locator.user
+                || c.principal !== now.recipient || !pageRead.refs.some(ref => same(ref, c.grant)))) return false;
+            if (witness) witness.refs = pageRead.refs;
+          } else {
+            if (now.catalog && !catalog(resolver, now.catalog)) return false;
+            if (c && (!Object.hasOwn(c, "chat") || !held.visible(app.db, c, now.recipient, c.grant)
+              || held.external(app.db, c.grant) !== "current")) return false;
+          }
           if (recovery) return true;
           const nowStamp = chatStamp(store, facts.scope);
           return stampOfTurn ? nowStamp === stampOfTurn.original || nowStamp === stampOfTurn.pending : nowStamp === original;

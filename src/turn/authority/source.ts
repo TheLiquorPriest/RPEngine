@@ -7,6 +7,7 @@ import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
+import { retainedAddress } from "../retention";
 import { waitingApproval } from "../steer";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
@@ -100,10 +101,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return view;
   }
 
+  const installed = retainedAddress(app.db, input);
   function address(owner: SeatOwner) {
     const { user, chat, session } = owner;
-    const id = input.store({ user, chat, session });
-    const writer = input.seat({ user, chat, session })?.current();
+    const sample = installed?.({ user, chat, session });
+    const id = installed ? sample?.store : input.store({ user, chat, session });
+    const writer = installed ? sample?.writer : input.seat({ user, chat, session })?.current();
     if (nonblank(id) && writer && Object.hasOwn(writer, "chat") && writer.user === owner.user
       && writer.chat === owner.chat && writer.session === owner.session && writer.store === id
       && nonblank(writer.writer) && writer.generation === inventory(owner.user).scope.generation) return writer;
@@ -504,17 +507,31 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         }
       }
       const provenance = runner?.provenance;
+      function pageRefs(now: Admission) {
+        const refs = [now.scope.grant];
+        if ("root" in now.origin) refs.push(now.origin.root);
+        if (now.catalog) refs.push(now.catalog.scope.grant);
+        return refs;
+      }
       function known(ref: Ref) {
         if (request) return !closed && !signal.aborted && !!auth && authenticated(app, auth)
           && approved.some(grant => same(grant, ref));
         const now = current();
-        return !!now && (same(now.scope.grant, ref) || "root" in now.origin && same(now.origin.root, ref)
-          || !!now.catalog && same(now.catalog.scope.grant, ref));
+        return !!now && pageRefs(now).some(item => same(item, ref));
       }
       return {
-        current: () => {
+        current: (db, witness) => {
           const now = current();
-          if (now && (!initial || initial === digest(now))) return now;
+          if (!now || initial && initial !== digest(now)) return;
+          // The signed Stop reader just checked both placements, the sealed
+          // original and its owner. These are the same exact refs admitted
+          // by visible and external below, for this principal alone.
+          if (witness && installed && readStop) {
+            if (db !== app.db || closed || signal.aborted || !authenticated(app, auth)
+              || now.scope.user !== user || now.scope.principal !== now.recipient) return;
+            witness.refs = pageRefs(now);
+          }
+          return now;
         },
         liveActor: runner?.liveActor,
         head() {
