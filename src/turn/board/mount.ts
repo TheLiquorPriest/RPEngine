@@ -3,7 +3,7 @@
 import { createHmac } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { LiveSelector, TrustedRunScope } from "rp-harness/contract";
-import type { App } from "../../app";
+import type { App, CallAuth } from "../../app";
 import { JoinedTurnError } from "../../store";
 import type { AuthoritySource, SeatOwner } from "../authority";
 import { authenticated } from "../authority/owner";
@@ -11,7 +11,7 @@ import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import { adapterActivity } from "./activity";
 import { boardLifecycle } from "./active";
-import type { BoardBinding, BoardProjection, BoardSelection } from "./binding";
+import type { BoardBinding, BoardProjection, BoardSelection, PageReader } from "./binding";
 import { controls, idleChoices } from "./choices";
 import { exact } from "./inventory";
 
@@ -78,37 +78,100 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
   const index = turns.trace[boardLifecycle];
   requireEvidence(index, "unavailable");
   const db = app.db;
+  // Keep the caller's lifetime independent of discovery, trace and controls.
+  // A range repair may name another seat under this same catalog reader.
+  const catalog = (auth: CallAuth, q: BoardSelection, signal: AbortSignal) => {
+    const admitted = () => {
+      if (signal.aborted || app.builds.stopping.aborted || app.builds.barred || auth.user !== user
+        || !authenticated(app, auth) || !same(owner, lane.current())) return false;
+      const view = source.inventory(user);
+      return !view.barred && view.state === "ready" && same(owner, view.scope) && same(ceiling, source.limits());
+    };
+    requireEvidence(admitted(), "forbidden");
+    const account = source.catalog(user, q.chat ?? undefined);
+    requireEvidence(account && account.scope.user === user && account.scope.chat === (q.chat ?? undefined)
+      && account.scope.generation === owner.generation && account.scope.principal === owner.principal
+      && account.scope.host === owner.host, "unavailable");
+    const { path } = account.scope;
+    const writer = (seat: SeatOwner) => {
+      const store = source.store(seat);
+      const writer = source.writer(seat);
+      requireEvidence(store && writer, "forbidden");
+      return digest([store, writer]);
+    };
+    const root = { user, chat: account.scope.chat, session: account.root };
+    requireEvidence(account.root === account.scope.session && account.store === source.store(root), "forbidden");
+    const held = writer(root);
+    const selected = selection(db, user, q);
+    const live = () => {
+      const pin = source.activation?.(account.scope);
+      return pin && !pin.signal.aborted && pin.lifetime.trim() ? pin : undefined;
+    };
+    const activation = live();
+    const access = createHmac("sha256", source.cursorKey)
+      .update(digest(["board", auth.credential?.hash, account, held, activation?.lifetime ?? null])).digest("hex");
+    const current = () => {
+      if (!admitted() || !same(account, source.catalog(user, root.chat)) || held !== writer(root)
+        || !same(selected, selection(db, user, q))) return false;
+      const now = live();
+      return now?.signal === activation?.signal && now?.lifetime === activation?.lifetime;
+    };
+    return { account, root, selected, held, writer, activation, access, current,
+      path: selected.turn ? { ...path, turn: selected.turn } : path };
+  };
   return {
     limits, authority: lane,
+    async reader(auth, q, signal) {
+      const pin = catalog(auth, q, signal);
+      const { activation, access, path } = pin;
+      requireEvidence(auth.credential && activation, "forbidden");
+      const { space, branch, epoch, reality, scene, input, attempt, take } = path;
+      const scope = { space, branch, epoch, reality, scene, input, turn: path.turn, attempt, take };
+      const valid = () => !activation.signal.aborted && pin.current();
+      const value: PageReader = { user, chat: q.chat, access, scope, expires: auth.credential.until ?? undefined };
+      const { run, session, generation, chat, turn } = q;
+      if (run === undefined) return { value, current: valid };
+      requireEvidence(session && generation === owner.generation, "forbidden");
+      // Verify one exact current head under an independent page operation.
+      // Thread ownership alone cannot prove that this run belongs to it.
+      const seat = { user, chat: chat ?? undefined, session };
+      const writer = pin.writer(seat);
+      const held = () => valid() && writer === pin.writer(seat);
+      const current = await lane.read(auth, { kind: "run", operation: "run-heads", depth: "summary",
+        id: run, run, session, chat, turn, generation }, signal, async scope => {
+        requireEvidence(held() && scope.session === session && scope.turn === turn && scope.user === user
+          && scope.chat === seat.chat && scope.generation === generation && scope.path.space === path.space
+          && scope.path.branch === path.branch && scope.path.epoch === path.epoch, "forbidden");
+        const what = kind(db, scope, run, limits.boardReadBytes);
+        requireEvidence(what && (chat !== null || what === "job"), "forbidden");
+        const address = source.activation?.(scope);
+        requireEvidence(address && address.lifetime.trim() && !address.signal.aborted, "forbidden");
+        const heads = await turns.harness.watches.runHeads?.(scope, run, {
+          limit: 1, scan: 1, bytes: limits.boardReadBytes, signal,
+        });
+        signal.throwIfAborted();
+        const head = heads?.items[0];
+        requireEvidence(heads && !heads.unavailable && !heads.gaps.length && heads.items.length === 1
+          && same(heads.scope, scope.path) && heads.epoch === path.epoch && heads.generation === generation
+          && head?.run === run && head.generation === generation
+          && (head.state === "active" || head.state === "parked" && what === "talk"), "forbidden");
+        return () => {
+          const now = source.activation?.(scope);
+          return held() && !address.signal.aborted && now?.signal === address.signal && now.lifetime === address.lifetime;
+        };
+      });
+      value.target = { run, generation, session };
+      return { value, current };
+    },
     async snapshot(auth, q, signal) {
-      const admitted = () => {
-        if (signal.aborted || app.builds.stopping.aborted || app.builds.barred || auth.user !== user
-          || !authenticated(app, auth) || !same(owner, lane.current())) return false;
-        const view = source.inventory(user);
-        return !view.barred && view.state === "ready" && same(owner, view.scope) && same(ceiling, source.limits());
-      };
-      requireEvidence(admitted(), "forbidden");
-      const account = source.catalog(user, q.chat ?? undefined);
-      requireEvidence(account && account.scope.user === user && account.scope.chat === (q.chat ?? undefined)
-        && account.scope.generation === owner.generation && account.scope.principal === owner.principal
-        && account.scope.host === owner.host, "unavailable");
-      const { path } = account.scope;
-      const writer = (seat: SeatOwner) => {
-        const store = source.store(seat);
-        const writer = source.writer(seat);
-        requireEvidence(store && writer, "forbidden");
-        return digest([store, writer]);
-      };
-      const root = { user, chat: account.scope.chat, session: account.root };
-      const held = writer(root);
-      const selected = selection(db, user, q);
+      const pin = catalog(auth, q, signal);
+      const { account, selected, held, writer, root, access, path } = pin;
       const active = q.generation && q.generation !== owner.generation ? undefined
         : index.snapshot(account.scope, q.run ? exact(user, q) : undefined);
       const latest = () => q.run ? null : db.query<{ id: string; started: number }, [string]>(`
         SELECT id,started FROM job INDEXED BY job_by_start WHERE user=? AND started IS NOT NULL
         ORDER BY started DESC,id DESC LIMIT 1`).get(user);
       const job = latest();
-      const access = createHmac("sha256", source.cursorKey).update(digest(["board", auth.credential?.hash, account, held])).digest("hex");
       const checks: (() => boolean)[] = [];
       // Match the issuer's current activation and address lifetime, including
       // idle sessions. A replacement with the same name is a different cut.
@@ -149,14 +212,13 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
         return value;
       };
       const check = () => {
-        if (!admitted() || !same(account, source.catalog(user, root.chat)) || held !== writer(root)
-          || !same(selected, selection(db, user, q)) || !same(job, latest()) || active && !active.current()) return false;
+        if (!pin.current() || !same(job, latest()) || active && !active.current()) return false;
         if (app.now() >= expires || board && !board.current() || !checks.every(valid => valid())) return false;
         for (const { seat, stamp } of seats.values()) if (writer(seat) !== stamp) return false;
         return true;
       };
       return {
-        path: selected.turn ? { ...path, turn: selected.turn } : path, access, idle, asOf: cut, turn: selected.turn, waitingRev, current: check,
+        path, access, idle, asOf: cut, turn: selected.turn, waitingRev, current: check,
         callerGeneration: async () => owner.generation,
         writerRev: scope => stamp({ user, chat: scope.chat, session: scope.session }),
         active: async after => active?.next(after) ?? null,
