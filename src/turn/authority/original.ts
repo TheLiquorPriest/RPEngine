@@ -22,7 +22,7 @@ type Projection = { source: Ref; version: string; rows: number; bytes: number };
 // the running call, chosen slot, material and executor before any dispatch.
 export interface AssistantParent {
   lost: AbortSignal;
-  current(): {
+  current(placing?: string): {
     producer: Producer; original: OriginalTalk; authorization: string; continuity: string;
     supervisor: TrustedRunScope; declaration: string;
   } | undefined;
@@ -128,9 +128,9 @@ function signature(page: TalkOrigin, run: string, original: string, state: State
   return page.seal([run, original, state, binding]);
 }
 
-function lookup(db: Database, page: TalkOrigin, run: string, bytes: number, continuation = false) {
+function lookup(db: Database, page: TalkOrigin, run: string, bytes: number, continuation = false, placing?: string) {
   const { user, chat, session, generation } = page.scope;
-  if (!page.live() || removing(db, user) || unplaced(db, user)) return;
+  if (!page.live(placing) || removing(db, user) || !placing && unplaced(db, user)) return;
   const row = db.query<Row, [string, string, number]>(
     `SELECT original,state,op,invocation,binding,seal FROM talk_authorization WHERE user=?1 AND run=?2
       AND octet_length(original)+coalesce(octet_length(binding),0)+coalesce(octet_length(op),0)
@@ -222,10 +222,10 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
     return { saved, invocation: memo.invocation, writer: original.request.writer, seal: entry.row.seal };
   }
 
-  function current(page: TalkOrigin, original: OriginalTalk, registryDigest: string, held?: ReturnType<typeof first>) {
+  function current(page: TalkOrigin, original: OriginalTalk, registryDigest: string, held?: ReturnType<typeof first>, placing?: string) {
     const { request, account, registry, reads } = original;
     const now = input.registry();
-    if (!page.live() || !same(account, owner.current()) || registry !== now.rev || digest(now) !== registryDigest
+    if (!page.live(placing) || !same(account, owner.current()) || registry !== now.rev || digest(now) !== registryDigest
       || !same(request.scope, page.scope) || request.writer !== page.writer || request.store !== page.store
       || request.root !== page.root) return false;
     const grant = reads[0]?.correction;
@@ -297,14 +297,14 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
       basis: { scope: path, reads: [], sources: [], contracts: [] },
       record: { role: TALK_ROLE, session, withdrawn: [], parts: [], proofs: source ? [source] : [] } };
     let released = false, stale = false, saved: Saved | undefined;
-    const live = () => !released && !stale && !signal.aborted && turns() === lane && same(limits, input.limits())
-      && current(page, original, registryDigest, prior);
+    const live = (placing?: string) => !released && !stale && !signal.aborted && turns() === lane && same(limits, input.limits())
+      && current(page, original, registryDigest, prior, placing);
     // A stored original remains evidence for its own checkpoint. It
     // cannot open an actor, bind a task or authorize dispatch during drain.
     const active = () => !app.builds.barred && live();
-    const held = (db: Database) => {
-      if (!saved || db !== app.db || !live()) return;
-      const found = lookup(db, page, run, limits.bytes);
+    const held = (db: Database, placing?: string) => {
+      if (!saved || db !== app.db || !live(placing)) return;
+      const found = lookup(db, page, run, limits.bytes, false, placing);
       if (found && found.row.original === encode(saved) && found.row.state !== "withdrawn") return found;
     };
     const registered = async () => {
@@ -349,7 +349,7 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
         saved = entry;
         requireEvidence(await registered(), "stale");
         const registeredTask = declaration;
-        if (observe && releasedParent && registeredTask && attest) {
+        if (observe && releasedParent && registeredTask && attest && scope.chat !== undefined) {
           const cut = attest.call(owner, request.writer, request.store);
           const lost = AbortSignal.any([signal, app.builds.stopping, releasedParent.signal]);
           const producer = { store: request.store, checkpoint, submission, attempt: original.origin.attempt, run };
@@ -359,10 +359,10 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
           const grant = { space: path.space, kind: "talk-supervisor", id: submission, rev: checkpoint,
             digest: page.seal(["supervisor", producer, principal, authorization, registeredTask, cut ?? null]) };
           const supervisor = { ...scope, principal, grant };
-          const current = () => {
+          const current = (placing?: string) => {
             if (lost.aborted) return;
             try {
-              if (cut && principal !== scope.principal && attest === owner.continuity && active() && held(app.db)?.row.state === "issued"
+              if (cut && principal !== scope.principal && attest === owner.continuity && !app.builds.barred && held(app.db, placing)?.row.state === "issued"
                 && attest.call(owner, request.writer, request.store) === cut) {
                 return structuredClone({ producer, original, authorization, continuity: cut, supervisor, declaration: registeredTask });
               }
@@ -401,6 +401,9 @@ export function originalAuthority(app: App, { correction, observeParent, ...inpu
       },
       // For this policy, visible and external both require the same live
       // origin as current. Independent evidence reads still check it afresh.
+      currentTask(this: RetainedTalk, db, who, to, ref) {
+        if (!reads.length && sameScope(who, scope) && to === request.agent.id && same(policy, ref)) return this.current(db);
+      },
       currentCorrection(this: RetainedTalk, db, who, to, ref) {
         if (source && sameScope(who, scope) && to === request.agent.id && same(policy, ref)) return this.current(db);
       },

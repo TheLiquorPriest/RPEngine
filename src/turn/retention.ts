@@ -13,15 +13,33 @@ import { requireEvidence, same, type EvidenceHost } from "./evidence/scope";
 type Installation = Pick<App, "db" | "writes" | "config" | "paths" | "auth" | "builds" | "now">;
 type Owner = { user: string; chat: string | undefined; session: string };
 export type RetentionWriter = Omit<NonNullable<ReturnType<NonNullable<AuthorityPort["seat"]>>>, "current"> & {
+  reporter?: import("./authority/types").Writer["reporter"];
   current(): (Owner & { store: string; generation: string; writer: string; attempt?: string }) | undefined;
 };
 type Recovery = { store: string; op: string; index: number };
 type Provenance = EvidenceHost["provenance"];
 type CopyOwner = ReturnType<typeof storeOwner>;
 
+export function workObserver(writer: RetentionWriter, current: () => boolean) {
+  const { work, reporter } = writer;
+  const result: Pick<RetentionWriter, "work" | "reporter"> = {};
+  if (work) result.work = query => {
+    if (!current() || work !== writer.work) return "unknown";
+    const state = work.call(writer, query);
+    return current() && work === writer.work ? state : "unknown";
+  };
+  if (reporter) result.reporter = locator => {
+    if (!current() || reporter !== writer.reporter) return;
+    const key = reporter.call(writer, locator);
+    if (current() && reporter === writer.reporter) return key;
+  };
+  return result;
+}
+
 export type RetentionRoot = Omit<BackupPeer, "path"> & {
   owner: Owner;
   writer: RetentionWriter;
+  comparison?(session: string): RetentionWriter | undefined;
   member?(session: string): boolean;
   aliases: readonly string[];
   earlier?: boolean;
@@ -135,9 +153,9 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       const generations = new Map<string, Set<string>>();
       let remaining = bytes, count = 0, visited = 0;
       for await (const record of issuer.roots(structuredClone(scope), rows, bytes, stopped)) {
-        const { writer, member, ...metadata } = record;
+        const { writer, member, comparison, ...metadata } = record;
         complete(Array.isArray(record.aliases) && record.aliases.length + (record.history?.length ?? 0) < remaining);
-        const root = { ...structuredClone(metadata), writer, member };
+        const root = { ...structuredClone(metadata), writer, member, comparison };
         const { owner, store, aliases, file, history } = root;
         const { chat, session } = owner;
         complete(live() && Object.hasOwn(owner, "chat") && owner.user === user && root.generation === generation);
@@ -193,6 +211,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           complete(live() && (remaining -= 32) >= 0);
           const address = key(chat, name);
           complete(!seats.has(address));
+          const comparison = root.comparison ? root.comparison(name) : writer;
+          requireEvidence(comparison, "unavailable");
           seats.set(address, { root, writer: {
             current: () => current(name) ? { ...pinned, session: name } : undefined,
             check(task) {
@@ -200,6 +220,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
               const state = writer.check(task);
               return current(name) ? state : "unknown";
             },
+            ...workObserver(comparison, () => current(name)),
             until: task => current(name) ? writer.until?.(task) : undefined,
             interrupted: run => current(name) && writer.interrupted(run) === true && current(name),
           } });
@@ -234,6 +255,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         return { identity, writer: next.writer };
       }
       return {
+        ...workObserver(found.writer, () => bound()?.writer === found.writer),
         current: () => bound()?.identity,
         check: task => bound()?.writer.check(task) ?? "unknown",
         until: task => bound()?.writer.until?.(task),

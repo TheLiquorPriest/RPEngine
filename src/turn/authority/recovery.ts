@@ -109,8 +109,27 @@ export function observer(owner: SeatOwner, writer: Writer, ready: () => boolean)
     } catch { /* Unknown. */ }
     return "unknown";
   }
+  const { work, reporter } = writer;
+  const compare: Pick<Writer, "work" | "reporter"> = {};
+  if (work) compare.work = query => {
+    try {
+      if (current() && writer.work === work) {
+        const result = work.call(writer, query);
+        if (current() && writer.work === work && (result === "live" || result === "completed")) return result;
+      }
+    } catch { /* Missing or replaced holder. */ }
+    return "unknown";
+  };
+  if (reporter) compare.reporter = locator => {
+    try {
+      if (current() && writer.reporter === reporter) {
+        const result = reporter.call(writer, locator);
+        if (current() && writer.reporter === reporter && result?.task === locator.task) return result;
+      }
+    } catch { /* Missing or replaced holder. */ }
+  };
   return {
-    check,
+    ...compare, check,
     until(key: TaskKey) {
       try {
         const pending = check(key) === "held" ? writer.until?.(key) : undefined;

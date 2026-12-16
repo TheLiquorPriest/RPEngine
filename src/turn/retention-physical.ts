@@ -264,16 +264,39 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           const identity = observed.writer.current();
           requireEvidence(!cancel.aborted && held() && barred() && identity && Object.hasOwn(identity, "chat") &&
             same(identity, { ...owner, store, writer, generation: scope.generation, ...attemptId }), "unavailable");
-          active.add(() => { released = true; observed.close(); });
+          const aliases = new Map<string, ObservedWriter>();
+          active.add(() => {
+            released = true;
+            for (const alias of aliases.values()) alias.close();
+            observed.close();
+          });
           let count = 1;
           return {
             writer: observed.writer, file, catalog, history, origin,
+            comparison: observed.writer.work ? name => name === session ? observed.writer : aliases.get(name)?.writer : undefined,
             async aliases(after, rows, bytes, signal) {
               requireEvidence(held() && barred(), "unresolved");
               const page = await enrollment.aliases(after, rows, bytes, signal);
               count += page.items.length;
               requireEvidence(!signal.aborted && held() && barred() && count <= members &&
                 (!page.done || count === members), "unresolved");
+              // A chat has one physical writer but the committed launch
+              // and outbox bind the signed Talk alias, never its catalog.
+              if (observed.writer.work) for (const item of page.items) {
+                const name = item.session;
+                requireEvidence(chat && !earlier && name !== session && !aliases.has(name) &&
+                  placedMember(app, user, chat, item, false), "unavailable");
+                const alias = await observe(disk, {
+                  current() {
+                    const state = hold.current();
+                    if (state && placedMember(app, user, chat, item, false)) return { ...state, session: name };
+                  },
+                  original: () => undefined,
+                }, cancel);
+                aliases.set(name, alias);
+                requireEvidence(held() && barred() && !signal.aborted && alias.writer.work &&
+                  same(alias.writer.current(), { ...identity, session: name }), "stale");
+              }
               return page;
             },
             async pending(generation, after, rows, bytes, signal) {

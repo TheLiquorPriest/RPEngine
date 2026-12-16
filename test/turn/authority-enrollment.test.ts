@@ -16,6 +16,7 @@ import { storeStamp } from "../../src/app/retained-backup";
 import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { assistantRetention, createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
+import { assistantWork } from "../../src/turn/work";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
@@ -1757,6 +1758,93 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     expect((await fresh.call("GET", "/:talk/close/:op", id, {}, undefined, op)).receipt).toEqual(closed.receipt!);
     expect(closes).toBe(1);
     await next.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test("the signed Assistant delivers its kept Task through the registered writer", async () => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const model = scriptedModel([{ pieces: [{ call: "task", args: { pieces: [{ brief: "bay", keep: true }] } }] },
+      { pieces: [{ text: "inlet" }] }, { pieces: [{ text: "coast" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+    const open = async () => {
+      const live = compose({ ...local, retention: { work: assistantWork() },
+        harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+      const app = await bed.open({ areas: live.areas, config });
+      return { app, turns: live.turns()! };
+    };
+    const { app, turns } = await open();
+    let session: string;
+    const deliveries = (app: App) => app.db.query<{ recipient: string; request: string; stage: string }, []>(
+      "SELECT recipient,request,json_extract(body,'$.status') AS stage FROM delivery ORDER BY seq").all();
+    let rows;
+    try {
+      const { call } = await page(app);
+      const decisions = spyOn(turns.env.authority!.producer!, "authorize");
+      const evidence = turns.env.evidence!;
+      const send = evidence.publish;
+      const actors = new Set<string>();
+      const received: { status: string; deliveryDigest?: string }[] = [];
+      evidence.publish = async (scope, event) => {
+        const receipt = await send(scope, event);
+        if (receipt.deliveryDigest) {
+          expect(event.audience).toEqual([scope.principal]);
+          actors.add(scope.principal);
+          received.push(receipt);
+          if (received.length === 1) throw Error("lost");
+        }
+        return receipt;
+      };
+      const post = turns.authority!.post.bind(turns.authority);
+      const queued: Promise<void>[] = [];
+      spyOn(turns.authority!, "post").mockImplementation((...args) => {
+        const result = post(...args);
+        queued.push(result);
+        return result;
+      });
+      session = (await call("POST", "", "", {}, { chat, message: "shore" })).talk.id;
+      expect(queued).toHaveLength(1);
+      await queued[0];
+      expect(model.requests).toHaveLength(3);
+      expect(model.requests[2].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: false });
+      expect(JSON.stringify(model.requests[2].messages.at(-1))).toContain("inlet");
+      const calls = decisions.mock.calls.filter(([call]) => call.name === "task");
+      expect(calls[0][1]).toBeUndefined();
+      expect(calls[0][2]?.call).toBeTruthy();
+      expect(calls.some(([, admission]) => !!admission)).toBeTrue();
+      for (const [call, admission, proof] of calls) {
+        expect(call).toEqual(calls[0][0]);
+        expect(proof).toEqual(calls[0][2]);
+        if (admission) expect(admission.invocation).toBe(call.invocation);
+      }
+      const signed = app.db.query<{ original: string }, []>(
+        "SELECT original FROM talk_authorization WHERE state='closed'").get()!;
+      const { original }: { original: OriginalTalk } = JSON.parse(signed.original);
+      expect(original.request.agent.id).not.toBe(original.account.scope.principal);
+      expect(actors.size).toBe(1);
+      expect(actors.has(original.account.scope.principal)).toBeFalse();
+      expect(actors.has(original.request.agent.id)).toBeFalse();
+      expect(received.map(a => a.status)).toEqual(["recorded", "duplicate", "recorded", "recorded"]);
+      expect(received[1].deliveryDigest).toBe(received[0].deliveryDigest);
+      rows = deliveries(app);
+      expect(new Set(rows.map(row => row.recipient))).toEqual(actors);
+      expect(new Set(rows.map(row => row.request)).size).toBe(1);
+      expect(rows).toMatchObject([{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: rows.length });
+      expect(app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: rows.length + 2 });
+    } finally { await app.close(); }
+    const next = await open();
+    try {
+      const { call } = await page(next.app);
+      const thread = await call("GET", "/:talk", session, { limit: 2 });
+      expect(thread.talk.id).toBe(session);
+      expect(thread.entries.filter(item => item.kind === "agent").map(item => item.text)).toEqual(["coast"]);
+      expect(deliveries(next.app)).toEqual(rows);
+      expect(model.requests).toHaveLength(3);
+    } finally { await next.app.close(); }
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }

@@ -72,6 +72,8 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
     const placed = operation.facts.assignment;
     const phase = placed && active();
     requireWork(file && file.writer === (placed?.writer ?? enrollment?.request.writer) && file.store === store);
+    if (capture && !placed && source.enrollTask && enrollment?.authorization && !scope.turn && !operation.facts.agent?.job)
+      await source.enrollTask(operation, structuredClone(input));
     let captured: ReturnType<WorkCurrent>;
     const dispatch = operation.child(structuredClone(input), () => {
       const now = physical(source, owner, file.path);
@@ -196,6 +198,17 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
       const request = operation?.facts.deliveryProof;
       if (operation && request) {
         const { actor, agent, use, producer, limits } = operation.facts;
+        if (source.enrollTask && request.child && !request.launch && !request.admission &&
+          use.kind === "evidence" && use.action === "coverage" && producer && !by && agent &&
+          (id === actor || id === agent.parent)) {
+          const route = source.enrollment(producer, id);
+          const identity = source.member(producer, id);
+          if (route && identity && fits([route, identity], limits.inputBytes) && identity.recipient === id &&
+            identity.generation === operation.facts.scope.generation && same(identity.agent, route.agent) &&
+            same(identity.grant, id === actor ? operation.facts.scope.grant : route.scope.grant) &&
+            route.scope.principal === id && operation.current()) return structuredClone(route);
+          return;
+        }
         const member = request.admission?.member ?? request.launch?.member;
         if (by || !agent || !producer || !member || use.kind !== "evidence" ||
           member.supervisor.principal !== agent.parent || !same(agent, member.agent)) return;

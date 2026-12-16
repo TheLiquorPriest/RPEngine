@@ -119,13 +119,15 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       } finally { delete stamp.pending; }
     };
   }
-  const { producer, child } = producerPort(app, clock, local, () => peer, issuer, handoff);
+  const { producer, child, dispatch } = producerPort(app, clock, local, () => peer, issuer, handoff);
   const port = {
     producer,
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey, op.facts.deliveryProof && op.facts.use.kind === "evidence"
-        && op.facts.use.action !== "record" ? evidence => local.getStore() === op && checkDelivery?.(evidence) === true : undefined);
+        && op.facts.use.action !== "record" ? evidence => local.getStore() === op &&
+          (source.tasks && op.facts.deliveryProof?.child && !op.facts.deliveryProof.admission
+            ? source.tasks.inspect(op.facts) : checkDelivery?.(evidence) === true) : undefined);
     },
     inventory(scope) {
       if (stop.signal.aborted) return "closed";
@@ -164,7 +166,15 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             const tasks = request.launch
               ? new Set([request.launch.task, ...(request.placements ?? []).map(p => p.admission.locator.generationTask)])
               : new Set([(operation.continuation?.[0].admission ?? request.admission)?.locator.generationTask]);
-            return { ...watch, check(key) {
+            const compare = watch.work;
+            return { ...watch, work: compare && (query => {
+              if (local.getStore() !== operation || !operation.current()) return "unknown";
+              const task = query.kind === "task" ? query.key.task : query.kind === "delivery" ? query.packet.task :
+                query.kind === "placement" ? query.locator.generationTask : query.task;
+              if (!task || !tasks.has(task)) return "unknown";
+              const state = compare(query);
+              return operation.current() ? state : "unknown";
+            }), check(key) {
               if (local.getStore() === operation && key.kind === "generation" && key.conversation === member.conversation &&
                 !tasks.has(key.task)) return "unknown";
               return watch.check(key);
@@ -307,7 +317,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             sponsor && (!(sponsor.child ?? sponsor.parent).current() || sponsor.current && !sponsor.current())) return false;
           if (locator.kind === "turn" && (!issuer?.fresh || source.leadIssuer !== issuer || !registration
             || !same(registration, issuer.registration()))) return false;
-          const now = held.current(app.db);
+          const now = held.current(app.db, placing);
           if (!now || (typeof stamp === "string" ? !sameScope(facts.scope, now.scope) || digest(now) !== stamp
             : !isDeepStrictEqual(now, stamp)) || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
@@ -367,7 +377,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   env.work = source.work(() => {
     const op = local.getStore();
     if (!op?.facts.producer || op.facts.use.kind === "recover" || !op.current()) return;
-    return { child, sponsorship: structuredClone(op.sponsor?.capture), facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
+    return { child, dispatched: id => dispatch(op, id), sponsorship: structuredClone(op.sponsor?.capture),
+      facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
   }, (publish, check) => {
     requireEvidence(!publishDelivery, "conflict");
     publishDelivery = publish;
@@ -483,6 +494,29 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             stored?.();
           } });
         requireEvidence(placed, "unavailable");
+        if (source.tasks && op.children.size) {
+          const tasks = source.tasks;
+          requireEvidence(outbox && peer && op.current(), "forbidden");
+          for (const child of op.children.values()) {
+            const pin = child.facts.deliveryProof?.child;
+            if (!pin) continue;
+            requireEvidence(tasks.saved(pin), "forbidden");
+            const { scope, actor, origin } = child.facts;
+            const facts = { ...child.facts, use: { kind: "evidence", action: "coverage",
+              target: { space: scope.path.space, kind: "coverage", id: actor, rev: scope.generation,
+                digest: digest(["coverage", actor, [origin, actor, null]]) } } } satisfies typeof child.facts;
+            // The first pending read discovers the generation. It cannot
+            // publish, and only the original saved child can inspect it.
+            const probe = new Operation(app, clock, facts, child.held, peer,
+              () => child.current() && tasks.inspect(facts), child.retained);
+            try {
+              const head: DeliveryOutbox = outbox;
+              const packet = await local.run(probe, () => head.pending(scope, signal));
+              requireEvidence(probe.current() && head === outbox, "stale");
+              if (packet) await tasks.deliver(auth, pin, packet, child.evidence.path, signal);
+            } finally { probe.close(); }
+          }
+        }
         // A dispatch attempt is durable before its last authorization
         // check. Seal a read only after this operation pinned that grant.
         await op.held.finishTalk?.(readOp => op.checkpoint() && (readOp === undefined || !!op.dispatched(readOp)));
@@ -595,6 +629,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       return outbox.flush(scope, signal);
     },
   };
+  source.tasks?.connect(deliveries);
   function enrolledAnswer(answer: Harness["answer"]): Harness["answer"] {
     return async (request, sink, signal) => {
       const req = structuredClone(request);

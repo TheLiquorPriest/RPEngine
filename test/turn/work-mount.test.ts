@@ -1531,11 +1531,6 @@ async function keptChild(reopenLaunch: boolean, round = false, separate = false)
       await expect(route()).rejects.toThrow();
       pin.approval.call.invocation = prior;
       expect(await route()).toEqual(owner);
-      // This Harness pin does not seal a Talk launch with its original
-      // operation. Its unsealed replay requires the supervisor invocation.
-      await expect(pending(f)).rejects.toThrow("forbidden");
-      expect(f.app.db.query("SELECT 1 FROM delivery").get()).toBeNull();
-      return;
     }
     const firstPacket = await pending(f);
     if (!firstPacket) throw Error("missing");
@@ -1588,6 +1583,10 @@ async function keptChild(reopenLaunch: boolean, round = false, separate = false)
       expect(await flush(f, packet)).toBe(1);
     }
     expect(await pending(f)).toBeUndefined();
+    if (separate) {
+      expect(f.app.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 3 });
+      return;
+    }
     const text = (id: string, value: string) => ({ name: id, text: value,
       source: ref(id, createHash("sha256").update(value).digest("hex")) });
     const brief = text("parcel", "123");

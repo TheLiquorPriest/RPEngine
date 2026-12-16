@@ -26,7 +26,10 @@ import {
 } from "./authority";
 import type { WorkJournal } from "./issuance";
 
-type Operation = { sponsorship?: Sponsorship; child: ChildCapture; facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean };
+type Operation = {
+  dispatched?(id: string): { approval: import("../authority").ApprovalPlan; receipt: string } | undefined;
+  sponsorship?: Sponsorship; child: ChildCapture; facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean;
+};
 export type WorkCurrent = () => Operation | undefined;
 type Queue = { writer: string; generation: string; task: TaskKey };
 type Page = { auth: CallAuth; address: WorkAddress; request: WorkPageRequest; signal: AbortSignal;
@@ -62,6 +65,7 @@ export interface WorkMount extends Pick<AuthoritySource, "inventory"> {
   cursorKey: Uint8Array;
   seat(owner: SeatOwner): Writer | undefined;
   file(owner: SeatOwner): { path: string; dev: bigint; ino: bigint; store: string; writer: string; generation: string } | undefined;
+  enrollTask?(parent: Operation, child: import("rp-harness/contract").AssignmentChild): Promise<void>;
   scheduled(locator: AssignmentLocator): Producer | undefined;
   secondary(producer: Producer, scope: TrustedScope, action: WorkAction): Producer | undefined;
   invocation(producer: Producer, action: WorkAction, writing: boolean, hash: string): Ref | undefined;
@@ -243,10 +247,24 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page, journ
   const group = request || assignment?.member;
   const watch = observer(owner, writer, group ? () => !signal.aborted && !app.builds.barred : live);
   const placed = assignment?.placement;
-  const witnessed = (key: TaskKey) => history ? history.witnessed(key) : watch?.check(key) === "owned";
+  const witnessed = (key: TaskKey) => {
+    if (history) return history.witnessed(key);
+    if (!watch?.work || key.kind === "listen") return watch?.check(key) === "owned";
+    const state = watch.work({ kind: "task", key: { ...key, kind: key.kind } });
+    return state === "live" || !!request && state === "completed";
+  };
+  const placementHeld = (proof: NonNullable<Admission["assignment"]>, previous?: ChildPlacement["previous"]) => {
+    const { member, locator, work, placement } = proof;
+    if (!placement?.generationTask) return false;
+    if (history || !watch?.work) return witnessed({ kind: "generation", task: placement.generationTask, conversation: placement.conversation });
+    if (!member) return false;
+    const state = watch.work({ kind: "placement", locator, member, work, previous });
+    return state === "live" || !!request && state === "completed";
+  };
   const taskHeld = (q: Queue) => q.writer === queue.writer && q.generation === queue.generation &&
-    witnessed(q.task) && (!phase?.input || !!placed?.generationTask &&
-      witnessed({ kind: "generation", task: placed.generationTask, conversation: placed.conversation }));
+    (!phase || !watch?.reporter || same(watch.reporter(phase), queue.task)) &&
+    witnessed(q.task) && (!phase?.input || !!placed && !!assignment &&
+      placementHeld(assignment, op.sponsorship?.placements[0]?.previous));
   const owned = (q: Queue) => group ? live() && taskHeld(q) && live() : taskHeld(q);
   requireWork(owned(queue));
   const verified = (...refs: Ref[]) => refs.every(ref => fits(ref, limits.inputBytes) && ref.space === scope.path.space &&
@@ -298,7 +316,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page, journ
         placed.checkpoint !== locator.checkpoint || placed.submission !== placement.submission ||
         placed.run !== producer.run || placed.store !== store || placed.attempt !== producer.attempt ||
         !execution || execution.lost.aborted || (bytes -= Buffer.byteLength(JSON.stringify(execution.record))) < 0 ||
-        !taskHeld(execution.record.queue) || !witnessed({ kind: "generation", task, conversation: member.conversation }) ||
+        !taskHeld(execution.record.queue) || !placementHeld(admission, item.previous) ||
         !target || target.executor !== actor || target.current?.attempt !== work.attempt ||
         target.current?.submission !== placement.submission || target.current?.generation !== scope.generation ||
         target.current?.piece !== work.piece) return false;

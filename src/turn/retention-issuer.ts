@@ -7,7 +7,7 @@ import type { App } from "../app/app";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
 import { requireEvidence, same } from "./evidence/scope";
-import type { RetentionIssuer, RetentionRoot, RetentionWriter } from "./retention";
+import { workObserver, type RetentionIssuer, type RetentionRoot, type RetentionWriter } from "./retention";
 
 export type Location = { chat: string; session?: string } | { chat: undefined; session: string };
 type Memo = { op: string; index: number };
@@ -21,6 +21,7 @@ type Member = { session: string; origin: Membership };
 
 export interface PhysicalWriter {
   writer: RetentionWriter;
+  comparison?(session: string): RetentionWriter | undefined;
   file: RetentionRoot["file"];
   history: readonly string[];
   catalog: boolean;
@@ -236,13 +237,14 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
         };
         requireEvidence(currentWriter(), "unresolved");
         const writer: RetentionWriter = {
+          ...workObserver(proof.writer, () => !!currentWriter()),
           current: currentWriter,
           check: task => proof.writer.check(task),
           interrupted: run => proof.writer.interrupted(run),
           until: task => proof.writer.until?.(task),
         };
         records.set(writer, proof);
-        yield { owner: root, writer, store: first.store, generation: first.generation, history: proof.history, file,
+        yield { owner: root, writer, comparison: proof.comparison, store: first.store, generation: first.generation, history: proof.history, file,
           aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog, member };
       }
       check();

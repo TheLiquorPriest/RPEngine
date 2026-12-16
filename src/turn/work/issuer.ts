@@ -4,11 +4,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "bun:sqlite";
 import type {
-  AssignmentChild, AssignmentLocator, AssignmentMember, DeliveryOutbox, DeliveryPacket, Harness,
-  TrustedRunScope, WorkRef,
+  AssignmentLocator, AssignmentMember, DeliveryOutbox, DeliveryPacket, Harness, TrustedRunScope, WorkRef, WriterWork,
 } from "rp-harness/contract";
 import type { App, CallAuth } from "../../app";
-import type { Admission, ApprovalPlan, AuthorityMount, ChildHold, ChildPlacement, ChildProof, Enrollment, Held, Producer, SeatOwner, TaskKey } from "../authority";
+import type { Admission, ApprovalPlan, AuthorityMount, ChildHold, ChildPlacement, ChildProof, Enrollment, Held, Producer, SeatOwner, Writer } from "../authority";
 import { authenticated } from "../authority/owner";
 import { placedEnrollment } from "../authority/producer";
 import { digest, same } from "../evidence/scope";
@@ -16,12 +15,6 @@ import { physical } from "./assignments";
 import { fits, requireWork } from "./authority";
 import { workJournal, type Dispatch, type IssuedTask, type WorkSeal, type WorkSelection } from "./issuance";
 import { mountWork, type HistoricalWork, type WorkMount, type WorkRecord } from "./mount";
-
-type Comparison =
-  | { kind: "task"; key: TaskKey & { kind: "generation" | "reporter" } }
-  | { kind: "launch"; child: AssignmentChild; task: number; input?: number }
-  | { kind: "placement"; locator: AssignmentLocator; member: AssignmentMember; work: WorkRef; previous?: AssignmentLocator }
-  | { kind: "delivery"; scope: TrustedRunScope; packet: DeliveryPacket };
 
 export interface WorkService extends WorkSeal {
   // Resolve the signed parent dispatch at today's lease. The original policy
@@ -37,10 +30,10 @@ export interface WorkService extends WorkSeal {
     intake: Held["intake"];
     incarnation: string;
     lost: AbortSignal;
-    current(): boolean;
+    current(placing?: string): boolean;
     release(): void;
   } | undefined;
-  compare(seat: SeatOwner, writer: string, query: Comparison): "live" | "completed" | "unknown";
+  compare(seat: SeatOwner, writer: string, query: WriterWork, held: Writer): "live" | "completed" | "unknown";
   outbox(): DeliveryOutbox;
   evidence(): NonNullable<Harness["evidence"]>;
 }
@@ -159,7 +152,7 @@ export function registerWork(app: App, source: WorkMount, authority: Pick<Author
         queue: { ...queue, task: { kind: "generation", task: generationTask, conversation: member.conversation } },
         publication: packet ? { event: packet.event, delivery: packet.delivery } : null };
       const tasks = new Map<number, { record: WorkRecord; locator: AssignmentLocator }>();
-      const checks: Comparison[] = [{ kind: "launch", child: launch, task: saved.task, input: !admission ? packet?.input : undefined }];
+      const checks: WriterWork[] = [{ kind: "launch", child: launch, task: saved.task, input: !admission ? packet?.input : undefined }];
       if (packet) checks.push({ kind: "delivery", scope, packet });
       for (const [i, item] of (placements ?? []).entries()) {
         const { admission: proof, previous } = item;
@@ -179,15 +172,16 @@ export function registerWork(app: App, source: WorkMount, authority: Pick<Author
           permit: null, deliveryStore: null, publication: null,
         } });
       }
+      const writerSeat = source.seat(seat);
       const lease = () => {
-        const now = source.seat(seat)?.current();
+        const now = writerSeat?.current();
         return !!now && now.writer === writer && now.store === store && now.user === user &&
           now.generation === queue.generation && now.session === session && Object.hasOwn(now, "chat") && now.chat === chat &&
-          service.continuity(writer, store) === cut && !lost.aborted && !signal.aborted && original.current();
+          service.continuity(writer, store) === cut && !lost.aborted && !signal.aborted;
       };
-      const matches = (query: Comparison) => {
-        if (!lease()) return false;
-        const state = service.compare({ ...seat }, writer, structuredClone(query));
+      const matches = (query: WriterWork) => {
+        if (!writerSeat || !lease()) return false;
+        const state = service.compare({ ...seat }, writer, structuredClone(query), writerSeat);
         return (state === "live" || state === "completed") && lease();
       };
       const identity = (p: Producer, who: string, current: TrustedRunScope, agent?: AssignmentMember["agent"]) => {
@@ -197,7 +191,8 @@ export function registerWork(app: App, source: WorkMount, authority: Pick<Author
       };
       const supervisor = member.supervisor.principal;
       const rootMember = supervisor !== issuer.principal ? structuredClone(source.enrollment(producer, supervisor)) : undefined;
-      const valid = () => authenticated(app, auth) && journal.active(db, pin) && checks.every(matches) &&
+      const valid = (placing?: string) => authenticated(app, auth) && journal.active(db, pin) && original.current(placing) &&
+        checks.every(matches) && original.current(placing) &&
         !!identity(producer, actor, scope, agent) && (supervisor === issuer.principal ||
           !!rootMember && isDeepStrictEqual(source.enrollment(producer, supervisor), rootMember) &&
           !!identity(producer, supervisor, member.supervisor, rootMember.agent)) &&
@@ -235,7 +230,7 @@ export function registerWork(app: App, source: WorkMount, authority: Pick<Author
         },
       };
       const held: Held = {
-        current: d => d === db && valid() ? facts : undefined,
+        current: (d, placing) => d === db && valid(placing) ? facts : undefined,
         child: (d, invocation, slot, ids) => d === db && invocation === dispatch.invocation && slot === dispatch.slot &&
           ids.parent === dispatch.parent && ids.task === dispatch.task && ids.conversation === dispatch.conversation ? child : undefined,
         approved: (d, call) => d === db && isDeepStrictEqual(call, pin.approval.call)
@@ -255,7 +250,7 @@ export function registerWork(app: App, source: WorkMount, authority: Pick<Author
   }
 
   return {
-    ...mounted, hold, withdraw: journal.withdraw,
+    ...mounted, hold, journal, withdraw: journal.withdraw,
     resume(auth: CallAuth, selection: WorkSelection, signal: AbortSignal) {
       requireWork(fits(selection, source.limits().inputBytes));
       const key = structuredClone(selection);

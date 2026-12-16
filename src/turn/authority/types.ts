@@ -39,7 +39,7 @@ export type TalkReceipt = { session: string; chat: string | null; run: string; o
 export type TalkOrigin = Catalog & {
   catalog?: Catalog;
   writer: string;
-  live(): boolean;
+  live(placing?: string): boolean;
   seal(value: unknown): string;
   verifyClosedCorrection(writer: string, run: string, original: string, binding: string, seal: string): boolean;
 };
@@ -83,7 +83,10 @@ export type AssignmentProof = {
     generationTask?: number;
   };
 };
+type ObservedWriter = Awaited<ReturnType<typeof import("rp-harness").observeWriter>>["writer"];
 export interface Writer {
+  work?: ObservedWriter["work"];
+  reporter?: ObservedWriter["reporter"];
   current(): (SeatOwner & { generation: string; store: string; writer: string; attempt?: string }) | undefined;
   check(key: TaskKey): "unknown" | "held" | "owned";
   until?(key: TaskKey): Promise<void> | undefined;
@@ -178,7 +181,8 @@ export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   child?(db: Database, invocation: string, slot: number, ids: Pick<AssignmentChild, "parent" | "task" | "conversation">): ChildHold | undefined;
   dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
   finishTalk?(live: (readOp?: string) => boolean): Promise<void>;
-  prepareTask?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean, observedCall: string): Promise<boolean>;
+  prepareTask?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean,
+    proof: NonNullable<Parameters<ProducerPort["authorize"]>[2]>): Promise<boolean>;
   prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
@@ -222,7 +226,7 @@ export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor
 // Read the original immutable operation and current grant/path/dependencies under
 // the writer. A recovery hold can attest only the original journal identity.
 export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
-  current(db: Database): Admission | undefined;
+  current(db: Database, placing?: string): Admission | undefined;
   head?(): LiveObservation | undefined;
   destination(db: Database, intent: EffectIntent): Ref | undefined;
   release(): void;
@@ -288,6 +292,8 @@ export interface LiveInputs {
 export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
 
 export interface AuthorityMount {
+  taskProvenance?: import("../retention-install").RetentionControl["provenance"];
+  installTasks?(mount: AuthorityMount, cursorKey: Uint8Array): import("../work/assistant").TaskIssuer;
   leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
@@ -300,7 +306,7 @@ export interface AuthorityMount {
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
   recover(scope: TrustedRunScope, key: Recovery, settle: (id: number) => Promise<void>): Promise<"settled" | "unresolved">;
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
-  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; sponsorship?: Sponsorship; current(): boolean } | undefined,
+  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; dispatched?(id: string): { approval: ApprovalPlan; receipt: string } | undefined; sponsorship?: Sponsorship; current(): boolean } | undefined,
     connect: (publish: EvidencePort["publish"], current: (evidence: EvidenceService) => boolean) => void): WorkPort;
   // The destination retains the independently observed press and revision.
   threads?: ThreadOwner;
@@ -316,6 +322,7 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  tasks?: import("../work/assistant").TaskIssuer;
   observeTalk?(read: ObserveTalk): void;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];

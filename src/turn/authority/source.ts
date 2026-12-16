@@ -67,6 +67,7 @@ function command(scope: TrustedRunScope, { target, control, variant }: Original)
 function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buffer, owner: string): AuthoritySource {
   const sign = (value: unknown) => createHmac("sha256", key).update(encode(value)).digest("hex");
   const cursorKey = Buffer.from(sign("cursor"), "hex");
+  const tasks = input.installTasks?.(input, cursorKey);
   const thread = app.db.query<{ chat: string | null; opened: number }, [string, string]>(
     "SELECT chat, opened FROM talk WHERE user=? AND id=?");
   const placement = app.db.query<{ character: string; folder: string }, [string, string]>(
@@ -148,12 +149,21 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     requireEvidence(chat !== undefined || aggregate && catalogWriter && aggregate.store !== at.store, "forbidden");
     return {
       ...structuredClone(at), writer, catalog: aggregate,
-      live() {
+      live(placing?: string) {
         // Receipts and unstored posts lose their signal at the admission
         // barrier. Only the stored post keeps its signal until withdrawal.
         if (signal.aborted || app.builds.writerBarred || !authenticated(app, auth)) return false;
         const view = inventory(user);
-        if (view.state !== "ready" || view.barred || !same(thread.get(user, session), { chat: chat ?? null, opened })) return false;
+        if (placing) {
+          // Only the Task's own synchronous retention step can see one
+          // outstanding marker on this writer.
+          if (!tasks || !seat || !app.db.inTransaction || view.state !== "unresolved" ||
+            !["event_inbox", "delivery"].includes(placing)) return false;
+          const rows = app.db.query<{ source: string }, [string]>(
+            "SELECT source FROM evidence_unplaced WHERE user=? LIMIT 2").all(user);
+          if (rows.length !== 1 || rows[0]?.source !== placing) return false;
+        } else if (view.state !== "ready") return false;
+        if (view.barred || !same(thread.get(user, session), { chat: chat ?? null, opened })) return false;
         if (seat) {
           const held = selectedWriter(seat, at, writer);
           return !!held && same(at, resolve({ user, chat, session }, undefined, held, view.scope));
@@ -253,7 +263,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       if (!same(plain, at.scope)) return;
       return live.activation(structuredClone(scope), structuredClone(selector));
     }),
-    cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
+    tasks, cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
     writer: owner => address(owner)?.writer, store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
     work: (current, connect) => input.work(current, connect), open: () => input.open(),
@@ -275,6 +285,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
             && same(target, resolve(owner, turn))) return a;
         } };
       }
+      if (locator.kind === "producer" && tasks) return tasks.hold(locator, signal);
       if (locator.kind === "recover" || locator.kind === "producer") return input.hold(locator, signal);
       const { user } = locator;
       requireEvidence(auth && authenticated(app, auth) && auth.credential, "forbidden");
@@ -446,7 +457,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const pinned = request;
         const acquire = async () => input.enroll?.(structuredClone(pinned), signal);
         if (post.read && !input.submit) return;
-        if (post.read?.kind === "correction") {
+        if (post.read?.kind === "correction" || tasks && !post.read && chat !== undefined) {
           seat = input.seat({ user, chat, session });
           if (!seat) return;
         }
@@ -464,6 +475,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
             await runner.issue(checked.checkpoint, checked.enrollment.authorization);
             requireEvidence(same(checked, current()), "stale");
           }
+          if (tasks && checked.producer && checked.enrollment)
+            runner = tasks.runner(runner, checked.producer, checked.enrollment);
           approved = structuredClone([checked.scope.grant, ...checked.catalog ? [checked.catalog.scope.grant] : []]);
         } catch (error) {
           runner.release();

@@ -484,9 +484,12 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     validate(next, { kind: "producer", user, producer });
     enrolled(next, request.writer, launch.session);
     const retained = () => connection() === peer && parent.open && parent.retained() && physical();
+    // parent.current() checks the enrolled policy along with its other
+    // record proofs. Only additional approval references need a second walk.
+    const extra = approval.plan.approvals.filter(ref => !enrollment.record.proofs?.some(pin => same(pin, ref)));
     const check = () => retained() && parent.current() && isDeepStrictEqual(proof, issuer.current(app.db)) &&
       isDeepStrictEqual(approval, held.approved?.(app.db, structuredClone(call))) &&
-      (!approval.plan.approvals.length || parent.evidence.compare({ ...facts.basis, sources: approval.plan.approvals }).status === "current");
+      (!extra.length || parent.evidence.compare({ ...facts.basis, sources: extra }).status === "current");
     requireEvidence(check(), "forbidden");
     const placements = placed && chain(app, issuer, placed, limits);
     if (placements) {
@@ -569,7 +572,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     },
     record() {
       const current = local.getStore();
-      if (current?.facts.deliveryProof?.admission && current.current()) return structuredClone(current.facts.enrollment?.record);
+      if (current?.facts.deliveryProof?.child && current.current()) return structuredClone(current.facts.enrollment?.record);
       const op = source();
       const record = op?.facts.enrollment?.record;
       const head = op?.verifiedDraft();
@@ -577,7 +580,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!op?.current() || (record.proofs?.length ?? 0) >= op.facts.limits.scan) return;
       return structuredClone({ ...record, proofs: [...record.proofs ?? [], head] });
     },
-    async authorize(call, original) {
+    async authorize(call, original, proof) {
       const op = source();
       if (!op || !nonblank(call.name) || !nonblank(call.op) || !nonblank(call.invocation)) return;
       op.evidence.bounded(call);
@@ -588,11 +591,17 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       }
       // Installed Tasks require the verified call from the writer on both
       // decisions. A read approval or an argument cannot supply it.
-      if (call.name === "task" && (op.held.prepareTask || op.held.prepareRead || op.held.dispatchTalk)) return;
-      if (op.held.prepareRead && (!await op.held.prepareRead(structuredClone(call), op.facts.checkpoint, !!original, () => op.current())
+      const task = call.name === "task" && (op.held.prepareTask || op.held.prepareRead || op.held.dispatchTalk);
+      if (task) {
+        if (!op.held.prepareTask || !proof || !nonblank(proof.call) || !nonblank(proof.identity) || !nonblank(proof.argsDigest)) return;
+        const prior = op.approval(call.op);
+        if (original && (!prior || prior.task?.call !== proof.call || !matches(op.facts, prior, original))) return;
+        if (!await op.held.prepareTask(structuredClone(call), op.facts.checkpoint, !!original, () => op.current(), structuredClone(proof))
+          || !op.current()) return;
+      } else if (op.held.prepareRead && (!await op.held.prepareRead(structuredClone(call), op.facts.checkpoint, !!original, () => op.current())
         || !op.current())) return;
       const approved = structuredClone(op.held.approved?.(app.db, structuredClone(call)));
-      if (!approved || !same(approved.call, call) || !op.current()) return;
+      if (!approved || task && approved.task?.call !== proof?.call || !same(approved.call, call) || !op.current()) return;
       op.evidence.bounded(approved);
       const { plan, read } = approved;
       if (call.name === "correction_preview" && (!read?.correction || plan.units.length)) return;
@@ -678,5 +687,11 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       return answer;
     },
   };
-  return { producer, child };
+  function dispatch(operation: Operation, id: string) {
+    const approval = operation.dispatched(id);
+    const receipt = dispatched.get(operation)?.get(id);
+    if (approval?.task && receipt && matches(operation.facts, approval, receipt))
+      return { approval: structuredClone(approval), receipt: digest(receipt) };
+  }
+  return { producer, child, dispatch };
 }

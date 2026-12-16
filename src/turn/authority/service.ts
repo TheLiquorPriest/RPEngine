@@ -6,6 +6,7 @@ import type { App } from "../../app/app";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import { assistantRetention } from "../retention-creator";
+import { installAssistantWork } from "../work/assistant";
 import { globalConfig } from "../settings";
 import { TALK_ROLE } from "./enrollment";
 import type { AssistantParent } from "./original";
@@ -45,7 +46,7 @@ type InstalledWork = AuthorityMount["work"] & { observeParent?(parent: Assistant
 
 export function installedAssistant(turns: () => Turns | null, work: InstalledWork) {
   requireEvidence(typeof work === "function", "unavailable");
-  return assistantRetention((app, owner, lookup) => {
+  return assistantRetention((app, owner, lookup, birth) => {
     const limits = Object.freeze(serviceLimits(app));
     const observe = work.observeParent;
     const registered = () => work.observeParent === observe;
@@ -96,7 +97,8 @@ export function installedAssistant(turns: () => Turns | null, work: InstalledWor
       return { rev: digest({ actions, roles, predicates }), actions, roles, predicates };
     }
     const policy = { limits: () => limits, registry };
-    return { ...policy, turns: lane, work: bind, observeParent,
+    const installTasks = installAssistantWork(work, app, owner, birth, lane);
+    return { ...policy, turns: lane, work: bind, observeParent, installTasks,
       ...originalRecovery(app, lookup, policy) };
   });
 }
