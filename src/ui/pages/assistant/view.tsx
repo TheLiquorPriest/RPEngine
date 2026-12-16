@@ -8,7 +8,8 @@
 
 import type { Ask as TalkAsk, Saved as TalkEntryShown, Head as TalkShown, Field, Question } from "./wire";
 import { approvalOf, canAnswer, children, currentWork, stopTarget } from "./proof";
-import { labels } from "./words";
+import { labels, records } from "./words";
+import { canSelect, type RecordAction, type Selection } from "./selection";
 import { Badge, Banner, Button, Disclosure, Empty, IconButton, PageHeader, Pre, Section } from "../../../frontend/components";
 import { words as liveWords } from "../../board/desktop-words";
 import { Icon } from "../../icons";
@@ -46,6 +47,7 @@ export interface AssistantViewProps {
   onLive?(session: string, run: string, generation: string): void;
   onStart(): void;
   onSend(): void;
+  onRecord?(action: RecordAction, before?: Selection): void;
   onMore(list: ListName): void;
   onEarlier(): void;
   wide?: boolean;
@@ -509,9 +511,61 @@ function whileBusyWords(whileBusy: AssistantViewProps["whileBusy"]): string {
   return whileBusy === "follow-up" ? "Sent now, it waits until it has finished what it is doing" : "Sent now, it joins the work under way";
 }
 
+function RecordChoice({ shown, starting, draft, offline, onRecord }: AssistantViewProps) {
+  const pick = shown.selection;
+  if (!onRecord || starting || !shown.thread || shown.thread.recent || shown.history) return null;
+  const cancel = () => onRecord("cancel", pick);
+  if (!pick) return !offline && canSelect(shown) ?
+    <div data-record-open><Button size="sm" onClick={() => onRecord("open")}>{records.open}</Button></div> : null;
+  const name = (type: string) => type === "input" || type === "release" || type === "saved" ? records.type[type] : records.other;
+  return <div class="lre-stack" data-record-picker role="region" aria-label={records.open} tabIndex={-1}
+    style={{ maxHeight: "min(32vh, 18rem)", overflowY: "auto", minWidth: 0 }}
+    onKeyDown={event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
+      }
+    }}>
+    <div class="lre-spread">
+      <strong class="rpe-line" role="status">{pick.kind === "loading" ? labels.pending :
+        pick.kind === "checking" ? records.checking :
+        pick.kind === "problem" ? records[pick.reason] :
+        pick.kind === "attached" ? [records.attached, records.type[pick.type]].join(" · ") :
+        pick.kind === "preview" ? records.type[pick.type] : records.choose}</strong>
+      <Button size="sm" onClick={cancel}>{pick.kind === "attached" ? records.remove :
+        pick.kind === "problem" ? records.dismiss : records.cancel}</Button>
+    </div>
+    {pick.kind === "choices" && <div class="lre-inline">
+      {pick.types.map(type => <Button key={type} onClick={() => onRecord(type, pick)}>{records.type[type]}</Button>)}
+    </div>}
+    {pick.kind === "preview" && <>
+      <strong>{records.focus} · {name(pick.focus)}</strong>
+      {pick.missing && <p class="rpe-line">{records.missing}</p>}
+      {pick.links.length ? <ul class="lre-stack">{pick.links.map((link, i) => {
+        const [source, result] = link.direction === "from" ? [pick.focus, link.type] : [link.type, pick.focus];
+        return <li class="rpe-line" key={i}>
+          {[name(result), records.relation[link.relation], name(source)].join(" · ")}
+          <div class="rpe-meta">{[records.strength[link.strength], records.category[link.category],
+            link.unavailable && records.missing].filter(Boolean).join(" · ")}</div>
+          {source === "release" && result === "saved" && link.relation === "replacement" && records.changedSave}
+        </li>;
+      })}</ul> : <p>{records.noLinks}</p>}
+      <div class="rpe-meta">{records.active} · {pick.active} · {records.owed} · {pick.owed}</div>
+      <p class="rpe-line">{[pick.unknown && records.coverage, pick.uncertain && records.partial,
+        pick.truncated && records.truncated, pick.more && records.more].filter(Boolean).join(" ")}</p>
+      {pick.more && <Button onClick={() => onRecord("next", pick)}>{records.next}</Button>}
+      <p class="rpe-line">{records.limits} {records.retained}</p>
+      {!draft.trim() && <span class="rpe-meta">{records.draft}</span>}
+      <Button variant="primary" disabled={!draft.trim()} onClick={() => onRecord("attach", pick)}>{records.attach}</Button>
+    </>}
+  </div>;
+}
+
 function Composer(props: AssistantViewProps & { working: boolean; label: string }) {
   const { shown } = props;
-  const disabled = props.draft.trim() === "" || !!props.offline || !!shown.thread?.stale || !!shown.thread?.loading || !!shown.thread?.problem;
+  const disabled = (!!shown.selection && shown.selection.kind !== "attached") ||
+    props.draft.trim() === "" || !!props.offline || !!shown.thread?.stale || !!shown.thread?.loading || !!shown.thread?.problem;
   const sendable = !disabled && !shown.sending;
   const send = () => {
     if (sendable) props.onSend();
@@ -546,6 +600,7 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
         </fieldset>
       ) : null}
       {shown.sendProblem === null ? null : <p class="lre-neg rpe-line">{`Not sent: ${shown.sendProblem} Your words are still here to send again.`}</p>}
+      <RecordChoice {...props} />
       <div class="rpe-talk-box">
         <textarea
           class="lre-input rpe-talk-input"

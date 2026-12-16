@@ -12,6 +12,7 @@ import { commands, type Outcome } from "./commands";
 import type { UiApp } from "../../app";
 import { PAGE_DEFAULTS } from "../../../shared/page-settings";
 import { approvalOf, canAnswer, complete, currentWork, recent, samePage, sameThread, stopTarget, usable, waiting, type Waiting } from "./proof";
+import { recordPicker, type RecordAction, type Selection } from "./selection";
 import { labels } from "./words";
 import { advanceWork, emptyWork } from "../../../shared/talk-work";
 import { type RpeClient, RpeError, replyOf } from "../../client";
@@ -73,6 +74,7 @@ export interface ThreadShown {
 
 export interface AssistantShown {
   history?: History;
+  selection?: Selection;
   chat: string | null;
   lists: Readonly<Record<ListName, ListShown>>;
   /** The thread open, by its id; null where none is. */
@@ -104,8 +106,10 @@ export interface Desk {
   more(list: ListName): void;
   /** Starts a thread of the chat (`inChat`) or of no chat with its first message; `opened` hears its id. */
   start(message: string, inChat: boolean, opened: (id: string) => void): void;
+  record(action: RecordAction, before?: Selection): void;
+  changedDraft(): void;
   /** Sends a message to the open thread: a run of its own, or, while it works, into that work; `sent` hears that RPE took it. */
-  say(message: string, sent: () => void): void;
+  say(message: string, sent: () => void, selection?: Selection): void;
   refresh(): void;
   newest(list: ListName): void;
   range(source: TalkEntryShown, field: Field, next?: boolean): void;
@@ -151,10 +155,12 @@ export function openDesk(
   const waitingForRun = () => !!opening?.talk && !opening.projecting && opening.talk.id === shown.open;
   let alive = true;
   let shown: AssistantShown = { chat, lists: { chat: chat === null ? { ...NO_LIST, loading: false } : NO_LIST, none: NO_LIST }, open: null, thread: null, unavailable: null, sending: false, sendProblem: null };
+  let sendingRecord = false;
+  const picker = recordPicker(client, () => shown, selection => publish({ ...shown, selection }), limit);
   let folding = false, redraw = false;
   const publish = (next: AssistantShown): void => {
     if (!alive) return;
-    shown = next;
+    shown = picker.reconcile(next);
     if (cadence && folding) redraw = true;
     else onChange(shown);
   };
@@ -170,6 +176,7 @@ export function openDesk(
   const eligible = () => shell?.shell === "web" && shell.client.state.get().phase === "direct" &&
     (shell.webSession?.get()?.ends ?? 0) > now() && !hidden && alive;
   const leave = () => {
+    picker.invalidate();
     inspection?.abort();
     inspection = undefined;
     if (shown.history) publish({ ...shown, history: undefined });
@@ -678,6 +685,7 @@ export function openDesk(
   const heard = (events: readonly LiveEvent[], missed: boolean, channel?: string): void => {
     if (!alive || hidden) return;
     if (missed && (!channel || channel === opening?.channel)) opening = undefined;
+    if (missed && (!channel || channel === chat)) picker.invalidate();
     if (missed && shell) {
       invalidate();
       listsDue.add("chat");
@@ -711,6 +719,9 @@ export function openDesk(
       if (channel && event.chat !== channel) continue;
       if (event.chat !== chat && event.chat !== LIVE_JOBS) continue;
       if (event.kind === "trace" && (event.data.scope.chat ?? LIVE_JOBS) !== event.chat) continue;
+      if (shown.selection && event.chat === chat && (event.kind === "released" || event.kind === "history_hide" ||
+          event.kind === "state" || event.kind === "talk" && event.data.talk === shown.open ||
+          event.kind === "trace" && event.data.scope.session === shown.open)) picker.invalidate();
       if (opening && !opening.projecting && event.chat === opening.channel && event.kind === "trace") {
         const { scope, run, generation, path, parent, event: what } = event.data;
         const end = what.kind === "run_ended";
@@ -889,9 +900,12 @@ export function openDesk(
     startingOn = null;
     opening = undefined;
     if (!shown.sending && !shown.thread?.busy.length) return;
+    const selected = sendingRecord;
+    sendingRecord = false;
     const uncertain = "The connection changed. Check the thread before trying again.";
     publish({
-      ...shown, sending: false, sendProblem: shown.sending ? uncertain : shown.sendProblem,
+      ...shown, sending: false, sendProblem: shown.sending && !selected ? uncertain : shown.sendProblem,
+      selection: selected ? { kind: "problem", reason: "uncertain" } : shown.selection,
       thread: shown.thread?.busy.length ? { ...shown.thread, busy: [], said: uncertain } : shown.thread,
     });
   };
@@ -1007,6 +1021,7 @@ export function openDesk(
   let expiry: unknown;
   const changedSession = () => {
     if (!shell) return;
+    if (sendingRecord) interruptWrites();
     cancelLists();
     invalidate();
     shell.timers.clearTimeout(expiry);
@@ -1123,6 +1138,7 @@ export function openDesk(
       if (!id || opening?.talk?.id !== id) opening = undefined;
       if (!alive || (id === shown.open && startingOn === null)) return;
       startingOn = null;
+      sendingRecord = false;
       cancelReads();
       writes.abort();
       writes = new AbortController();
@@ -1217,25 +1233,47 @@ export function openDesk(
         },
       );
     },
-    say(message, sent) {
+    record(action, before) {
+      if (!alive || hidden || action !== "cancel" && opening) return;
+      picker.act(action, before);
+    },
+    changedDraft() {
+      if (shown.selection?.kind === "attached" || shown.selection?.kind === "checking") picker.invalidate();
+    },
+    say(message, sent, selection) {
       const thread = shown.thread;
       if (!alive || hidden || shown.sending || thread === null || thread.problem || thread.stale || thread.loading) return;
       const id = thread.talk.id;
+      if (shown.selection !== selection) return;
       const working = !thread.recent && atWork(thread.talk);
-      publish({ ...shown, sending: true, sendProblem: null });
-      finish(client.call("POST /api/v1/talks/:talk/messages", { talk: id }, { signal: writes.signal, singleAttempt: true, body: { message } }),
-        (reply) => {
-          publish({ ...shown, sending: false });
-          sent();
-          setThread(id, (t) => ({ ...t, said: working ? "Sent while it works: it joins the work going on, as the setting talk.whileBusy says." : null }));
-          if (!thread.recent && shown.thread?.talk === thread.talk && sameThread(thread.talk, reply.talk)) standing(reply.talk);
-          readThread();
-        },
-        (error: unknown) => {
-          failed(error);
-          publish({ ...shown, sending: false, sendProblem: errorWords(error) });
-        },
-      );
+      const send = (correction?: { id: string; rev: string }) => {
+        sendingRecord = !!correction;
+        publish({ ...shown, selection: undefined, sending: true, sendProblem: null });
+        finish(client.call("POST /api/v1/talks/:talk/messages", { talk: id }, {
+          signal: writes.signal, singleAttempt: true, body: correction ? { message, correction } : { message },
+        }),
+          (reply) => {
+            sendingRecord = false;
+            publish({ ...shown, sending: false });
+            sent();
+            setThread(id, (t) => ({ ...t, said: working ? "Sent while it works: it joins the work going on, as the setting talk.whileBusy says." : null }));
+            if (!thread.recent && shown.thread?.talk === thread.talk && sameThread(thread.talk, reply.talk)) standing(reply.talk);
+            readThread();
+          },
+          (error: unknown) => {
+            sendingRecord = false;
+            if (correction) {
+              const refused = error instanceof RpeError && [400, 401, 403, 404, 409, 410, 422].includes(error.status);
+              publish({ ...shown, sending: false, selection: { kind: "problem", reason: refused ? "unavailable" : "uncertain" } });
+              return;
+            }
+            failed(error);
+            publish({ ...shown, sending: false, sendProblem: errorWords(error) });
+          },
+        );
+      };
+      if (selection) void picker.check(selection, send);
+      else send();
     },
     stop(observed) {
       const t = shown.thread;
@@ -1384,6 +1422,7 @@ export function openDesk(
     heard,
     dispose() {
       alive = false;
+      picker.clear();
       opening = undefined;
       inspection?.abort();
       seals = new WeakMap();

@@ -11,13 +11,16 @@ import { AppContext, type Route, type UiApp } from "../../src/ui/app";
 import { PageFor } from "../../src/ui/frame";
 import { createStore } from "../../src/ui/store";
 import { createUiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
-import { hashOf, routeOfHash } from "../../src/ui/web";
+import { browserDeps } from "../../src/ui/roads";
+import { createSessions } from "../../src/ui/web-signin";
+import { button } from "./kept/play/mount";
+import { hashOf, routeOfHash, storedTokens } from "../../src/ui/web";
 import { handTimers } from "./kept/bed";
 import { openPage, PageEvent } from "./kept/dom";
-import { LIVE_JOBS, type LiveEvent } from "../../src/shared/api";
+import { LIVE_JOBS, type ApiRoutes, type LiveEvent } from "../../src/shared/api";
 import type { Saved as TalkEntryShown, Page as TalkRead, Head as TalkShown, Work as TalkWork } from "../../src/ui/pages/assistant/wire";
 import { advanceWork, emptyWork as blankWork } from "../../src/shared/talk-work";
-import { createClient, type LiveListener, RpeError } from "../../src/ui/client";
+import { createClient, webConnector, type LiveListener, RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, type Desk, openDesk } from "../../src/ui/pages/assistant/desk";
 import { answerParts, changeRows, type Tool, NO_TAIL } from "../../src/ui/pages/assistant/model";
@@ -89,7 +92,7 @@ interface TestDesk {
   reset(): void;
 }
 
-function desk(page?: Document | (EventTarget & { hidden: boolean })): TestDesk {
+function desk(page?: Document | (EventTarget & { hidden: boolean }), shell?: Parameters<typeof openDesk>[5]): TestDesk {
   const { client, asked } = askingClient();
   let shown: AssistantShown | null = null;
   let live: LiveListener;
@@ -99,7 +102,7 @@ function desk(page?: Document | (EventTarget & { hidden: boolean })): TestDesk {
       if (channel === CHAT) live = listener;
       return () => {};
     },
-  }, CHAT, (next) => (shown = next), undefined, page);
+  }, CHAT, (next) => (shown = next), undefined, page, shell);
   const now = (): AssistantShown => {
     if (shown === null) throw new Error("The desk showed nothing yet.");
     return shown;
@@ -714,6 +717,336 @@ describe("bounded Assistant observations", () => {
     expect(t.now().lists.chat.items).toEqual([]);
     t.d.dispose();
   });
+});
+
+describe("one record for one Assistant message", () => {
+  const list = "GET /api/v1/chats/:chat/evidence";
+  const impact = list + "/:id/impact";
+  const post = "POST /api/v1/talks/:talk/messages";
+  const ref = { id: "private-row", rev: "private-version" };
+  const choices = { message: "private-message", items: [{ type: "release", ...ref }] };
+  const source = { ref, type: "release", unavailable: false };
+  const item = {
+    source, focus: source, active: [], owed: [], coverageUnknown: true, truncated: true, uncertain: true,
+    edges: [
+      { direction: "from", related: { type: "saved" }, relation: "replacement", strength: "unknown", category: "unknown" },
+      { direction: "to", related: { type: "input" }, relation: "use", strength: "direct", category: "dependent" },
+      { direction: "from", related: { type: "note" }, relation: "possible_match", strength: "candidate", category: "candidate" },
+    ],
+  };
+  const page = { items: [item], next: "private-continuation" };
+  const idle = async () => opened(false, { ...emptyWork("prior"), ended: true });
+  const preview = async (t: TestDesk) => {
+    t.d.record("open");
+    t.ask(list).answer(choices);
+    await settle();
+    t.d.record("release", t.now().selection);
+    t.ask(impact).answer(page);
+    await settle();
+  };
+  const attach = async (t: TestDesk) => {
+    await preview(t);
+    t.d.record("attach", t.now().selection);
+    expect(t.now().selection).toEqual({ kind: "attached", type: "release" });
+  };
+  const posts = (t: TestDesk) => t.asked.filter(a => a.key === post);
+
+  test("a compact page separates possible links, changed saves and unknown coverage without leaking the cursor", async () => {
+    const t = await idle();
+    expect(t.asked.some(r => r.key.startsWith(list))).toBeFalse();
+    await preview(t);
+    for (const wide of [true, false]) {
+      const v = view(t.now(), { wide, touch: !wide, onRecord() {} });
+      for (const label of ["Possible link", "Direct link", "differs", "cut short", "Writer information is incomplete",
+        "separate session read access", "after access is removed"]) expect(v.text).toContain(label);
+      expect(v.text).not.toContain("private-");
+    }
+    expect(JSON.stringify(t.now().selection)).not.toContain("private-");
+    expect(t.ask(impact).query).toEqual({ rev: ref.rev });
+    const first = t.now().selection;
+    t.d.record("next", first);
+    t.d.record("next", first);
+    expect(t.asked.filter(r => r.key === impact)).toHaveLength(2);
+    expect(t.ask(impact).query).toEqual({ rev: ref.rev, cursor: page.next });
+    t.ask(impact).answer({ items: [{ ...item, source: { ...source, ref: { ...ref, rev: "changed" } } }], next: null });
+    await settle();
+    expect(t.now().selection).toMatchObject({ kind: "problem" });
+    t.d.record("attach", first);
+    t.d.say("A", () => {});
+    expect(posts(t)).toHaveLength(0);
+    t.d.dispose();
+  });
+
+  test("a changed message, revision or draft blocks Send, including its stale handler", async () => {
+    for (const fresh of [{ ...choices, message: "another" },
+      { ...choices, items: [{ ...choices.items[0], rev: "new" }] }, choices]) {
+      const t = await idle();
+      await attach(t);
+      const selected = t.now().selection;
+      t.d.say("A", () => {}, selected);
+      if (fresh === choices) t.d.changedDraft();
+      t.ask(list).answer(fresh);
+      await settle();
+      expect(t.now().selection).toMatchObject({ kind: "problem" });
+      t.d.say("A", () => {}, selected);
+      t.d.say("B", () => {});
+      expect(posts(t)).toHaveLength(0);
+      t.d.dispose();
+    }
+  });
+
+  test("a lost selected post stays uncertain and never sends again by itself", async () => {
+    const t = await idle();
+    await attach(t);
+    const selected = t.now().selection;
+    t.d.say("  A  ", () => {}, selected);
+    t.d.say("  A  ", () => {}, selected);
+    t.ask(list).answer(choices);
+    await settle();
+    expect(t.ask(post).body).toEqual({ message: "  A  ", correction: ref });
+    t.ask(post).fail(Error("private-response"));
+    await settle();
+    expect(t.now().selection).toEqual({ kind: "problem", reason: "uncertain" });
+    expect(t.now().sendProblem).toBeNull();
+    t.d.say("A", () => {}, selected);
+    expect(posts(t)).toHaveLength(1);
+    t.d.record("cancel", t.now().selection);
+    t.d.say("B", () => {});
+    expect(t.ask(post).body).toEqual({ message: "B" });
+    t.d.dispose();
+  });
+
+  test("renewal and sign-out cancel a selected send before the last read returns", async () => {
+    const timers = handTimers();
+    const client = createClient({
+      timers, settings: createUiSettings(null), canSwitch: false, missing: createStore(null), close() {},
+      async connect() { throw Error("unexpected connection"); },
+    });
+    const route = createStore<Route>({ page: "assistant", chat: CHAT });
+    const webSession = createStore<{ ends: number } | null>({ ends: Date.now() + 60000 });
+    const t = desk(undefined, { shell: "web", client, timers, route, webSession });
+    try {
+      t.d.open("talk-1");
+      t.ask(detail).answer({ talk: talk(), entries: ENTRIES, ...cut });
+      t.ask(WORK).answer({ ...emptyWork("prior"), ended: true });
+      await settle();
+      for (const lifetime of [{ ends: Date.now() + 60000 }, null]) {
+        await attach(t);
+        t.d.say("A", () => {}, t.now().selection);
+        const check = t.ask(list);
+        webSession.set(lifetime);
+        check.answer(choices);
+        await settle();
+        expect(posts(t)).toHaveLength(0);
+        expect(t.now().selection).toMatchObject({ kind: "problem" });
+        t.d.record("cancel", t.now().selection);
+      }
+    } finally {
+      t.d.dispose();
+      client.close();
+    }
+  });
+
+  test("only the signed idle thread here can choose, and changing the page cancels its read", async () => {
+    const t = desk();
+    t.d.record("open");
+    for (const head of [talk({ chat: null }), talk({ chat: "elsewhere" }), talk({ run: "busy" })]) {
+      t.d.open(null);
+      t.d.open(head.id);
+      t.ask(detail).answer({ talk: head, entries: ENTRIES, ...cut });
+      t.ask(WORK).answer({ ...emptyWork("prior"), ended: true });
+      await settle();
+      t.d.record("open");
+    }
+    expect(t.asked.some(r => r.key === list)).toBeFalse();
+    t.d.dispose();
+    const stored = await opened(false, emptyWork(null), [ENTRIES[0]]);
+    stored.d.record("open");
+    expect(stored.asked.some(r => r.key === list)).toBeFalse();
+    stored.d.dispose();
+    const late = await idle();
+    late.d.record("open");
+    late.d.open(null);
+    late.ask(list).answer(choices);
+    await settle();
+    expect(late.now().selection).toBeUndefined();
+    late.d.dispose();
+    const next = await idle();
+    await attach(next);
+    next.d.heard([{ chat: CHAT, kind: "state", key: "state", at: 1, seq: 1, data: {} }], false);
+    expect(next.now().selection).toMatchObject({ kind: "problem" });
+    next.d.dispose();
+  });
+});
+
+test("the installed Assistant page requests a selected Line once, then sends ordinary words after withdrawal", async () => {
+  const { openTurnBed, replying, settledTurn, CHAT: chat, CONNECTION, PRESET, USER } = await import("../turn/bed");
+  const reply = crypto.randomUUID();
+  const b = await openTurnBed({ installed: true, allRules: true, answers: [
+    { pieces: [{ call: "workflow", args: { name: "line" }, id: "choice" }] }, replying(reply),
+    { pieces: [{ text: "A" }] },
+  ] });
+  try {
+    const key = "/api/v1/agents/assistant/key";
+    // Configure before play through the real Agents route. Existing
+    // sessions.read is separate and gets withdrawn below.
+    expect((await b.page("PUT", key, { level: "global", file: "tools", key: "tools.correction_preview", value: "held" })).status).toBe(200);
+    expect((await b.page("POST", `/api/v1/chats/${chat}/requests`, { kind: "depth", choice: "line" })).status).toBe(200);
+    b.host.send(chat, "A");
+    const result = await b.host.generate({ chat, connection: CONNECTION, preset: PRESET });
+    expect(result.error).toBeNull();
+    const turn = await settledTurn(b, result.generationId!);
+    await b.restart();
+    const opened = await b.page<{ talk: { id: string } }>("POST", "/api/v1/talks", { chat, message: "A" });
+    expect(opened.status).toBe(200);
+    await b.model.received(3);
+    const idle = () => b.until("the signed operation to settle", async () => (await b.app.builds.busy()) === 0);
+    await idle();
+    const id = opened.body.talk.id;
+    const api = "/api/v1/talks/" + id;
+    const base = b.listening.loopback;
+    const deps = browserDeps();
+    const timers = { ...deps.timers, now: b.app.now };
+    const tokens = storedTokens(null);
+    const settings = createUiSettings(null);
+    const posts: { status: number; body: unknown }[] = [];
+    const reads: URL[] = [];
+    let catalog: ApiRoutes["GET /api/v1/chats/:chat/evidence"]["reply"] | undefined;
+    const client = createClient(webConnector(base, tokens, {
+      ...deps, timers, async fetch(url, init) {
+        const request = new URL(url);
+        const response = await fetch(url, { ...init, cache: "no-store" });
+        if (request.pathname.includes("/evidence")) {
+          reads.push(request);
+          if (request.pathname.endsWith("/evidence") && response.ok) catalog = await response.clone().json();
+        }
+        if (request.pathname === api + "/messages")
+          posts.push({ status: response.status, body: JSON.parse(String(init.body)) });
+        return response;
+      },
+    }, settings));
+    const sessions = createSessions(base, tokens, null, { ...deps, timers }, settings, () => client.reconnect());
+    const route = createStore<Route>({ page: "assistant", chat, at: [id] });
+    const app: UiApp = {
+      shell: "web", route, timers, webSession: sessions.lifetime, client,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { route.set(next); draw(); },
+    };
+    function draw() {
+      render(h(AppContext.Provider, { value: app, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: route.get() }) }) }), document.body);
+    }
+    const dom = openPage();
+    const root = dom.document.body;
+    const click = async (label: string) => { await act(() => button(root, label).click()); };
+    const wait = async (label: string) => {
+      await b.until(label, () => root.querySelectorAll("button").some(el => el.textContent === label && !el.disabled));
+      await act(settle);
+    };
+    const write = async (value: string) => {
+      const box = root.querySelector("[data-talk-composer] textarea")!;
+      box.value = value;
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+    };
+    const submit = () => act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+    const choose = async () => {
+      await click("Choose a record");
+      await wait("Released reply");
+      await click("Released reply");
+      await wait("Use for this message");
+    };
+    try {
+      await sessions.withAccount("marlow", "brass and lamp oil");
+      client.reconnect();
+      await act(draw);
+      await wait("Choose a record");
+      expect(reads).toHaveLength(0);
+      const message = "  B\nB  ";
+      await write(message);
+      await choose();
+      expect(reads).toHaveLength(2);
+      const choices = catalog!;
+      expect(choices.message).toBe(result.messageId!);
+      expect(choices.items.map(item => item.type)).toEqual(["input", "release", "saved"]);
+      const { id: source, rev } = choices.items[1];
+      const coordinates = [reply, turn.id, choices.message, ...choices.items.flatMap(item => [item.id, item.rev])];
+      const panel = () => root.querySelector("[data-record-picker]")!;
+      expect(dom.document.activeElement).toBe(panel());
+      expect(panel().textContent).toContain("Observed save");
+      expect(panel().textContent).toContain("Direct link");
+      expect(panel().textContent).toContain("Writer information is incomplete.");
+      for (const value of coordinates) expect(panel().textContent + hashOf(route.get())).not.toContain(value);
+      await click("Next relationships");
+      await wait("Use for this message");
+      expect(reads).toHaveLength(3);
+      expect(reads[2].searchParams.get("cursor")).toBeTruthy();
+      expect(reads[2].searchParams.get("rev")).toBe(rev);
+      await click("Use for this message");
+      expect(panel().textContent).toContain("This message only · Released reply");
+      await click("Remove");
+      expect(dom.document.activeElement).toBe(button(root, "Choose a record"));
+      expect(posts).toHaveLength(0);
+      await choose();
+      await click("Use for this message");
+      b.model.add({ pieces: [{ call: "correction_preview", args: { selected: true }, id: "preview" }] },
+        { pieces: [{ text: "C" }] });
+      await submit();
+      await b.until("selected post", () => posts.length > 0);
+      expect(posts).toEqual([{ status: 202, body: { message, correction: { id: source, rev } } }]);
+      await act(settle);
+      expect(panel()).toBeNull();
+      expect(root.querySelector("[data-talk-composer] textarea")!.value).toBe("");
+      await act(() => root.querySelectorAll("button").find(el => el.getAttribute("aria-label") === "Back to the threads")!.click());
+      await idle();
+      expect(b.model.requests).toHaveLength(5);
+      const returned = b.model.requests[4].messages.findLast(m => m.role === "toolResult");
+      if (returned?.role !== "toolResult") throw Error("no result");
+      expect(returned.toolName).toBe("correction_preview");
+      expect(returned.isError).toBeFalse();
+      expect(returned.content.flatMap(c => c.type === "text" ? [c.text] : []).join("")).toContain(JSON.stringify({
+        source: { type: "release", unavailable: false },
+        edges: [
+          { direction: "from", type: "saved", unavailable: false, relation: "use", strength: "direct", category: "dependent" },
+          { direction: "to", type: "input", unavailable: false, relation: "use", strength: "direct", category: "dependent" },
+        ],
+        active: 0, owed: 0, coverageUnknown: true, truncated: false, uncertain: true, more: true,
+      }));
+      await act(() => root.querySelector(`[data-talk="${id}"] button`)!.click());
+      await wait("Choose a record");
+      expect(panel()).toBeNull();
+      const stored = await b.page<ApiRoutes["GET /api/v1/talks/:talk"]["reply"]>("GET", api);
+      expect(stored.body.entries.filter(e => e.kind === "user")).toMatchObject([{ text: "A" }, { text: message }]);
+      expect(stored.body.entries.find(e => e.kind === "tool")).toMatchObject({ arguments: { selected: true } });
+      expect((await b.page("PUT", key, { level: "global", file: "permissions", key: "sessions.read", value: "no" })).status).toBe(200);
+      await write("D");
+      await choose();
+      await click("Use for this message");
+      await submit();
+      await wait("Continue without a record");
+      expect(posts[1]).toEqual({ status: 404, body: { message: "D", correction: { id: source, rev } } });
+      expect(panel().textContent).toContain("requested read is unavailable");
+      expect(b.model.requests).toHaveLength(5);
+      await click("Continue without a record");
+      b.model.add({ pieces: [{ text: "E" }] });
+      await submit();
+      await b.until("ordinary post", () => posts.length === 3);
+      expect(posts[2]).toEqual({ status: 202, body: { message: "D" } });
+      await act(() => render(null, document.body));
+      await idle();
+      expect(b.model.requests).toHaveLength(6);
+      expect(b.model.requests[5].messages.some(m => m.role === "toolResult" && JSON.stringify(m).includes("coverageUnknown"))).toBeTrue();
+      expect(b.app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE user=? AND invocation IS NOT NULL").get(USER))
+        .toEqual({ n: 1 });
+      for (const value of coordinates) expect(JSON.stringify([stored.body.entries, b.model.requests.slice(3)])).not.toContain(value);
+    } finally {
+      await act(() => render(null, document.body));
+      sessions.stop();
+      client.close();
+      dom.close();
+    }
+  } finally {
+    await b.close();
+  }
 });
 
 describe("the first signed Assistant work read", () => {

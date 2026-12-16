@@ -147,6 +147,22 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     landed.current = null;
     desk.current?.address(open);
   }, [open, chat, starting]);
+  const priorPick = useRef(shown.selection);
+  useLayoutEffect(() => {
+    const was = priorPick.current;
+    const pick = priorPick.current = shown.selection;
+    if (pick?.kind === "loading" || pick?.kind === "checking" ||
+        pick?.kind === "problem" && pick.reason === "changed") return;
+    const node = holder.current;
+    if (pick) {
+      const panel = node?.querySelector<HTMLElement>("[data-record-picker]");
+      if (panel) {
+        panel.scrollTop = 0;
+        panel.focus({ preventScroll: true });
+        panel.scrollIntoView({ block: "nearest" });
+      }
+    } else if (was && !shown.sending) node?.querySelector<HTMLElement>("[data-record-open] button")?.focus();
+  }, [shown.selection]);
   const priorOpening = useRef<string | null>(null);
   useLayoutEffect(() => {
     const panel = holder.current?.querySelector<HTMLElement>("[data-local-history]");
@@ -312,6 +328,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     app.go({ page: "assistant", chat, at: to === null ? [] : [to] });
   };
   const write = (text: string): void => {
+    if (text !== draft) desk.current?.changedDraft();
     setDraft(text);
     // A thread's draft is kept with the list it is in, once the thread is read, so it goes when the thread is no longer listed.
     const thread = shown.thread?.talk;
@@ -378,9 +395,10 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
           if (open === session) app.go({ page: "live", chat: null, at: ["talk", session, run, generation] });
         }}
         onStart={() => go(NEW)}
+        onRecord={(action, before) => desk.current?.record(action, before)}
         onSend={() => {
-          const text = draft.trim();
-          if (text === "") return;
+          const text = shown.selection ? draft : draft.trim();
+          if (!text.trim()) return;
           // Kept until RPE took it, so a message refused is still there to send again.
           const from = key;
           const taken = (): void => {
@@ -397,7 +415,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
               taken();
               if (shownKey.current === from) go(id);
             });
-          else desk.current?.say(text, taken);
+          else desk.current?.say(text, taken, shown.selection);
         }}
         onMore={(list) => desk.current?.more(list)}
         onEarlier={() => {
