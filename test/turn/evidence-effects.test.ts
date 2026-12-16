@@ -1377,7 +1377,13 @@ test.each(["held", "issued"])("installed Pi inspection requires the original app
         expect(aloneCatalog.chat).toBeUndefined();
         await expect(control!.thread(auth, "elsewhere")).rejects.toThrow();
         await expect(createRetainedThread(app, turns, auth, chat)).rejects.toThrow();
-        const extra = await control!.thread(auth, chat);
+        await expect(control!.thread(auth, null)).rejects.toThrow("unavailable");
+        const backup = await admitBackup(app);
+        try { await expect(control!.thread(auth, chat)).rejects.toThrow(); }
+        finally { backup.release(); }
+        const adding = control!.thread(auth, chat);
+        await expect(control!.thread(auth, chat)).rejects.toThrow("conflict");
+        const extra = await adding;
         expect(extra.store).toBe(store);
         expect((await read(extra.session, chat)).session).toBe(extra.session);
         Object.assign(signed, await read(session, chat));

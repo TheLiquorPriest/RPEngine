@@ -3,7 +3,8 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { HostUserScope } from "rp-harness/contract";
+import { observeWriter, type WriterHold } from "rp-harness";
+import type { DurablePort, HostUserScope } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { removing, retainedBackup } from "../app/retained";
 import type { CallAuth } from "../app/routes";
@@ -12,8 +13,9 @@ import { SESSION_DATABASE } from "../tree/session-database";
 import { authenticated } from "./authority/owner";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
-import { alias, provision } from "./retention-create";
-import { piRetention, type RetentionAuthority, type RetentionConnect } from "./retention-install";
+import { placed, provision } from "./retention-create";
+import { piRetention, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
+import { retainedDurable } from "./retention";
 import { locations, type RetentionOwner } from "./retention-issuer";
 import { approvals } from "./retention-original";
 import type { FileEnrollment } from "./retention-physical";
@@ -173,39 +175,147 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
   return { initial, current, enrolled, catalog, publish, sign, scope, byStore, close, valid };
 }
 
-// Owner-only placement on the original lane before listening. On this
-// Harness pin a protected lane cannot initialize an empty chatless store.
-// Reopen through createdRetention for guarded admission and later aliases.
+// Owner-only placement on the original lane before listening. This lane
+// can watch a new empty store. A protected lane needs a held initializer.
 const creating = new WeakSet<App>();
-export async function createRetainedThread(app: App, turns: Turns, credential: CallAuth, chat: string | null) {
-  requireEvidence(!creating.has(app), "conflict");
-  creating.add(app);
-  try { return await setup(app, turns, credential, chat); }
-  finally { creating.delete(app); }
-}
-
-async function setup(app: App, turns: Turns, credential: CallAuth, chat: string | null) {
+async function setup<T>(app: App, turns: Turns, credential: CallAuth,
+  install: (owner: Creator, auth: CallAuth, allowed: () => boolean) => Promise<T>) {
   const auth = structuredClone(credential);
   const allowed = () => !turns.authority && !turns.env.authority && turns.writes === app.writes &&
     app.listening() === null && app.builds.inventoryStartup === "open" && authenticated(app, auth);
   requireEvidence(allowed(), "forbidden");
-  const owner = await creator(app, app.builds.stopping, auth);
-  try { return await provision(app, turns, owner, auth, chat, allowed); }
-  finally { await owner.close(); }
+  requireEvidence(!creating.has(app), "conflict");
+  creating.add(app);
+  try {
+    const owner = await creator(app, app.builds.stopping, auth);
+    try { return await install(owner, auth, allowed); }
+    finally { await owner.close(); }
+  } finally { creating.delete(app); }
+}
+
+// Opt in before the first thread without adopting any prior membership.
+export function prepareRetainedOwner(app: App, turns: Turns, credential: CallAuth) {
+  return setup(app, turns, credential, (owner, _, allowed) => app.writes.run(db => {
+    requireEvidence(allowed() && !owner.initial && !retainedBackup(db, owner.scope.user), "conflict");
+    for (const table of ["talk", "session", "job"]) {
+      requireEvidence(!db.query(`SELECT 1 FROM ${table} LIMIT 1`).get(), "unavailable");
+    }
+    owner.publish(undefined, []);
+  }));
+}
+
+export function createRetainedThread(app: App, turns: Turns, credential: CallAuth, chat: string | null) {
+  return setup(app, turns, credential, (owner, auth, allowed) => {
+    const disk = turns.env.durable;
+    requireEvidence(disk, "unavailable");
+    return provision(app, {
+      disk,
+      async initialize(item) {
+        const subscription = await turns.harness.watches.watchTaskGraph({
+          user: owner.scope.user, chat: item.chat ?? undefined, session: item.session,
+        }, () => {});
+        await subscription.stop();
+      },
+    }, owner, auth, chat, allowed);
+  });
 }
 
 // Private composition seam. The destination still owns policy, runner
 // enrollment, provenance and settlement. No page can supply these inputs.
 export type CreatedControl = {
-  thread(auth: CallAuth, chat: string): ReturnType<typeof alias>;
+  thread(auth: CallAuth, chat: string | null, signal?: AbortSignal): ReturnType<typeof provision>;
 };
 
-export function createdRetention(authority: (app: App, owner: RetentionOwner) => RetentionAuthority,
-  installed?: (control: CreatedControl) => void): RetentionConnect {
+// Only a public Harness initializer may populate this reserved inode. The
+// callback has no authority over an existing store or an earlier generation.
+export type InitializeWriter = (port: DurablePort, hold: Pick<WriterHold, "current">, signal: AbortSignal) => Promise<void>;
+
+// Reconcile the physical cut before committing a new membership. A file
+// absent from the old proof must be one of the exact new reservations.
+async function verifyFiles(app: App, source: Creator, added: readonly Birth[], signal: AbortSignal, held: () => boolean) {
+  const { readBytes, readSources } = app.config.workers;
+  const prior = source.current();
+  requireEvidence(prior && held(), "stale");
+  let remaining = prior.stores;
+  const pending = new Set(added);
+  for await (const { file, location } of locations(app, source.scope.user, readSources, readBytes, signal)) {
+    const fresh = added.find(item => item.device === String(file.dev) && item.inode === String(file.ino));
+    if (fresh) {
+      requireEvidence(pending.delete(fresh) && (fresh.chat ?? undefined) === location.chat &&
+        (fresh.chat === null ? fresh.session === location.session : location.session === undefined), "conflict");
+    } else {
+      const known = source.enrolled(file);
+      requireEvidence(known && --remaining >= 0 && known.chat === location.chat &&
+        (known.chat === undefined ? known.session === location.session : location.session === undefined), "conflict");
+    }
+  }
+  requireEvidence(!pending.size && !remaining && held() && same(source.current(), prior), "stale");
+}
+
+function publisher(app: App, source: Creator, owner: RetentionOwner, control: RetentionControl,
+  signal: AbortSignal, initialize?: InitializeWriter): CreatedControl["thread"] {
+  const disk = owner.durable;
+  requireEvidence(disk && disk === retainedDurable(app.db), "unavailable");
+  return async (credential, chat, stop = signal) => {
+    const auth = structuredClone(credential);
+    const cancel = AbortSignal.any([stop, signal, app.builds.stopping]);
+    const authorized = () => !cancel.aborted && !removing(app.db, auth.user) && authenticated(app, auth)
+      && disk === retainedDurable(app.db) && !!source.current();
+    requireEvidence(authorized() && (chat === null || typeof chat === "string" && !!chat.trim()
+      && chat.isWellFormed() && !chat.includes("\0") && Buffer.byteLength(chat) <= app.config.workers.readBytes), "forbidden");
+    placed(app, chat);
+    requireEvidence(!creating.has(app), "conflict");
+    requireEvidence(initialize || chat !== null && source.catalog(chat), "unavailable");
+    creating.add(app);
+    try {
+      let result: Awaited<ReturnType<typeof provision>> | undefined;
+      await control.refresh(async (barred, publish) => {
+        const writer = owner.issuingWriter?.();
+        requireEvidence(writer && authorized(), "stale");
+        const held = () => barred() && authorized() && owner.issuingWriter?.() === writer;
+        result = await provision(app, {
+          disk,
+          publish,
+          verify: added => verifyFiles(app, source, added, cancel, held),
+          async initialize(item, current) {
+            requireEvidence(initialize && held(), "unavailable");
+            const { session, store, attempt, device, inode } = item;
+            const reservation: WriterHold = {
+              current: () => current() ? {
+                scope: structuredClone(source.scope), chat: item.chat ?? undefined, session, store, writer,
+                attempt, history: [], earlier: false, barred: true, file: { dev: BigInt(device), ino: BigInt(inode) },
+              } : undefined,
+              original: () => undefined,
+            };
+            await initialize(disk, { current: reservation.current }, cancel);
+            // An initializer cannot attest its own work. Check the unopened
+            // file with the installed observer before signing any membership.
+            const observed = await observeWriter(disk, reservation, cancel);
+            try {
+              const page = await observed.pending(source.scope.generation, undefined, 1, app.config.workers.readBytes, cancel);
+              requireEvidence(page.done && !page.items.length && observed.writer.current(), "unresolved");
+            } finally { observed.close(); }
+          },
+        }, source, auth, chat, held);
+      }, authorized);
+      requireEvidence(result && authorized(), "stale");
+      return result;
+    } finally { creating.delete(app); }
+  };
+}
+
+export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"]) => RetentionAuthority,
+  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter): RetentionConnect {
   return piRetention(async (app, signal) => {
     const source = await creator(app, signal);
     try {
       const { lookup, record } = approvals(app, source);
+      let physical: RetentionOwner | undefined;
+      let publish: CreatedControl["thread"] | undefined;
+      const thread: CreatedControl["thread"] = (auth, chat, stop) => {
+        requireEvidence(publish, "unavailable");
+        return publish(auth, chat, stop);
+      };
       return {
         account: auth => app.auth === auth ? source.current()?.scope : undefined,
         inventory: {
@@ -214,7 +324,8 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner) =>
         },
         record,
         authority(owner) {
-          const inputs = authority(app, owner);
+          physical = owner;
+          const inputs = authority(app, owner, thread);
           return {
             ...inputs,
             async hold(locator, stop) {
@@ -246,18 +357,9 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner) =>
           };
         },
         installed(control) {
-          installed?.({
-            async thread(credential, chat) {
-              const auth = structuredClone(credential);
-              requireEvidence(source.current() && chat && authenticated(app, auth) && source.catalog(chat), "forbidden");
-              let result: Awaited<ReturnType<typeof alias>> | undefined;
-              await control.refresh(async () => {
-                result = await alias(app, source, auth, chat, () => app.builds.barred);
-              });
-              requireEvidence(result, "unavailable");
-              return result;
-            },
-          });
+          requireEvidence(physical, "unavailable");
+          publish = publisher(app, source, physical, control, signal, initialize);
+          installed?.({ thread });
         },
       };
     } catch (error) {

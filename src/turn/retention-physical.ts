@@ -147,6 +147,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
     }
     return {
       current, durable: disk,
+      issuingWriter: () => opened && builds.barred && current() ? writer : undefined,
       opened() {
         requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");
         opened = true;

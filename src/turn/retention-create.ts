@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { join, relative } from "node:path";
+import type { DurablePort } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { OWNER_ONLY_FILE, OWNER_ONLY_FOLDER } from "../app/disk";
 import type { CallAuth } from "../app/routes";
@@ -12,10 +13,9 @@ import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
 import { authenticated } from "./authority/owner";
 import { requireEvidence, same } from "./evidence/scope";
-import type { Turns } from "./lane";
 import type { Birth, Creator } from "./retention-creator";
 
-function placed(app: App, chat: string | null) {
+export function placed(app: App, chat: string | null) {
   if (chat === null) return null;
   const part = (s: string) => s && s !== "." && s !== ".." && !/[\\/\0]/.test(s);
   const row = app.db.query<NonNullable<Birth["placement"]>, [string, string, number]>(`
@@ -27,7 +27,14 @@ function placed(app: App, chat: string | null) {
   return row;
 }
 
-async function fresh(app: App, turns: Turns, owner: Creator, chat: string | null,
+type Prepare = {
+  disk: DurablePort;
+  initialize(item: Birth, current: () => boolean): Promise<void>;
+  verify?(added: readonly Birth[]): Promise<void>;
+  publish?(): void;
+};
+
+async function fresh(app: App, prepare: Prepare, owner: Creator, allowed: () => boolean, chat: string | null,
   session: string, attempt: string, opened?: number): Promise<Birth> {
   const { user } = owner.scope;
   const placement = placed(app, chat);
@@ -35,67 +42,63 @@ async function fresh(app: App, turns: Turns, owner: Creator, chat: string | null
   const folder = placement ? join(root, CHATS_FOLDER, placement.character, placement.folder)
     : join(root, JOBS_FOLDER, SESSIONS_FOLDER, session);
   const path = join(folder, SESSION_DATABASE);
-  const disk = turns.env.durable;
+  const { disk } = prepare;
   requireEvidence(disk && !disk.readOnly && path === await disk.file(chat === null ? { user, session } : { user, chat }), "forbidden");
-  requireEvidence(lstatSync(root).isDirectory(), "conflict");
+  requireEvidence(allowed() && lstatSync(root).isDirectory(), "conflict");
   const base = realpathSync(root);
   let parent = root;
   for (const part of relative(root, folder).split("/")) {
+    requireEvidence(allowed(), "stale");
     parent = join(parent, part);
     if (!lstatSync(parent, { throwIfNoEntry: false })) await mkdir(parent, { mode: OWNER_ONLY_FOLDER });
     requireEvidence(lstatSync(parent).isDirectory() && realpathSync(parent) === join(base, relative(root, parent)), "conflict");
   }
-  requireEvidence(owner.valid() && ["", "-wal", "-shm", "-journal"].every(ext =>
+  requireEvidence(allowed() && owner.valid() && ["", "-wal", "-shm", "-journal"].every(ext =>
     !lstatSync(path + ext, { throwIfNoEntry: false })), "conflict");
   // Reserve the exact inode before Harness initializes it. A failed or
   // interrupted creation leaves an unissued file that cannot be adopted.
   const claim = await open(path, "wx", OWNER_ONLY_FILE);
   const original = await claim.stat({ bigint: true }).finally(() => claim.close());
-  const check = () => {
-    const now = lstatSync(path, { bigint: true });
-    requireEvidence(owner.valid() && now.isFile() && now.nlink === 1n && now.dev === original.dev && now.birthtimeNs === original.birthtimeNs &&
-      now.ino === original.ino && realpathSync(path) === join(base, relative(root, path)) &&
-      same(placement, placed(app, chat)), "stale");
+  let held = true;
+  const current = () => {
+    if (!held) return false;
+    try {
+      const now = lstatSync(path, { bigint: true });
+      if (allowed() && owner.valid() && now.isFile() && now.nlink === 1n && now.dev === original.dev &&
+          now.birthtimeNs === original.birthtimeNs && now.ino === original.ino &&
+          realpathSync(path) === join(base, relative(root, path)) && same(placement, placed(app, chat))) return true;
+    } catch { /* A missing placement permanently ends this reservation. */ }
+    held = false;
+    return false;
   };
-  check();
-  const subscription = await turns.harness.watches.watchTaskGraph({ user, chat: chat ?? undefined, session }, () => {});
-  await subscription.stop();
-  check();
-  requireEvidence(lstatSync(path).size > 0, "unavailable");
-  return { store: randomUUID(), session, chat, catalog: opened === undefined, attempt, placement, members: 1,
+  const item = { store: randomUUID(), session, chat, catalog: opened === undefined, attempt, placement, members: 1,
     device: String(original.dev), inode: String(original.ino), created: String(original.birthtimeNs), opened };
+  try {
+    requireEvidence(current() && lstatSync(path).size === 0, "conflict");
+    await prepare.initialize(structuredClone(item), current);
+    requireEvidence(current() && lstatSync(path).size > 0, "unavailable");
+    return item;
+  } finally { held = false; }
 }
 
-export async function alias(app: App, owner: Creator, auth: CallAuth, chat: string,
-  current: () => boolean) {
-  const at = owner.current();
-  const catalog = owner.catalog(chat);
-  const { user } = owner.scope;
-  const session = TALK_SESSION + randomUUID();
-  requireEvidence(current() && authenticated(app, auth) && at && catalog && catalog.chat === chat, "forbidden");
-  await app.writes.run(db => {
-    requireEvidence(current() && authenticated(app, auth) && same(placed(app, chat), catalog.placement), "stale");
-    const opened = app.now();
-    db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [user, session, chat, opened]);
-    owner.publish(at, [], { catalog, session, opened });
-  });
-  return { session, store: catalog.store, attempt: catalog.attempt };
-}
-
-export async function provision(app: App, turns: Turns, owner: Creator, auth: CallAuth, chat: string | null,
+export async function provision(app: App, prepare: Prepare, owner: Creator, auth: CallAuth, chat: string | null,
   allowed: () => boolean) {
   const { user } = owner.scope;
   const existing = owner.catalog(chat);
-  if (existing && chat !== null) return await alias(app, owner, auth, chat, allowed);
-  const at = owner.initial;
+  requireEvidence(!existing || existing.chat === chat && existing.catalog, "conflict");
+  const at = owner.initial && owner.current();
+  requireEvidence(allowed() && authenticated(app, auth) && (!owner.initial || at), "stale");
   const attempt = existing?.attempt ?? randomUUID(), session = TALK_SESSION + randomUUID();
   const opened = app.now();
-  const catalog = existing ?? await fresh(app, turns, owner, chat, randomUUID(), attempt);
+  const catalog = existing ?? await fresh(app, prepare, owner, allowed, chat, randomUUID(), attempt);
   const added = existing ? [] : [catalog];
-  const thread = chat === null ? await fresh(app, turns, owner, chat, session, attempt, opened) : undefined;
+  const thread = chat === null ? await fresh(app, prepare, owner, allowed, chat, session, attempt, opened) : undefined;
   if (thread) added.push(thread);
+  await prepare.verify?.(added);
+  prepare.publish?.();
   await app.writes.run(db => {
-    requireEvidence(allowed() && owner.valid() && same(placed(app, chat), catalog.placement), "stale");
+    requireEvidence(allowed() && authenticated(app, auth) && owner.valid() && same(placed(app, chat), catalog.placement)
+      && same(owner.catalog(chat), existing), "stale");
     db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [user, session, chat, opened]);
     owner.publish(at, added, thread ? undefined : { catalog, session, opened });
   });
