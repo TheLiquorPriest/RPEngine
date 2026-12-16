@@ -1,10 +1,15 @@
 // Live §5.1, §5.6. A bounded page of visible choices, never an owner credential.
-import type { Effort } from "../../shared/api";
-import type { BoardRead, BoardRun } from "../../shared/board";
-import type { BoardHead } from "./model";
+import type { BoardChoice, BoardDecision, BoardImpact, BoardModel, BoardPath, BoardPress } from "../../shared/board";
 import type { SteerPress } from "../../shared/steer";
+import type { BoardWatch, Selection } from "./watch";
 
-export type Observation = Omit<SteerPress, "op" | "confirmTurn">;
+export type Observation = BoardPress;
+export type RunOn = BoardModel;
+export type Impact = BoardImpact;
+export type Decision = BoardDecision;
+type Stop = Extract<BoardChoice, { kind: "turn" | "talk" }>;
+export type Choice = Exclude<BoardChoice, Stop> | (Stop & ({ kind: "turn" } | { kind: "talk"; session: string }));
+
 export interface Focus {
   run: string;
   generation: string;
@@ -13,56 +18,22 @@ export interface Focus {
   lane?: string;
   window?: string;
 }
-export interface RunOn {
-  connection?: string;
-  model?: string;
-  effort?: Effort;
-}
 
-// Stop needs complete, current membership, including proof of no affected lead.
-export interface Impact {
-  affected: readonly string[];
-  survivors: readonly string[];
-  lead: { run: string; turn: string } | null;
-}
-type Hold = { held?: boolean; stop?: Impact };
-export type Choice = { press: Observation; expires?: number } & (
-  | { kind: "session"; key: string; idle: boolean; lead?: boolean } & Hold
-  | { kind: "window"; name: string }
-  | { kind: "lane"; lane: string } & Hold
-  | { kind: "agent"; agent: string; retry?: "now" | "again"; change?: boolean;
-      current?: RunOn; pending?: RunOn; applied?: RunOn; character?: string }
-  | { kind: "job"; job: string; stop?: Impact }
-  | { kind: "talk"; session: string; stop: Impact }
-  | { kind: "turn"; stop: Impact }
-  | { kind: "stretch"; key: string; stop: Impact }
-  | { kind: "lead"; agent: string }
-);
-
-export type Decision = {
-  press: Observation;
-  id: string;
-  at: number;
+/** One authenticated page lifetime. A road reconnect is not a new grant. */
+export interface CommandGrant {
+  user: string;
+  chat: string | null;
+  access: string;
+  scope: BoardPath;
+  signal: AbortSignal;
   expires?: number;
-  text: string;
-} & (
-  | { kind: "player"; agent: string; call: string; attach?: readonly string[] }
-  | { kind: "approval"; agent: string; call: string; tool: string; lane: string; args: string; job?: string }
-  | { kind: "threshold"; job: string; questionRev: string; spent: number; threshold: number }
-);
+}
 
 export interface CommandSource {
-  chat: string | null;
-  /** Stable only for one authenticated reader, grant, space, branch and epoch. */
-  access: string;
-  heads: readonly (BoardRun & Partial<Pick<BoardHead, "active" | "commands">>)[];
-  gaps?: BoardRead["gaps"];
-  stale: boolean;
-  waitingRev: BoardRead["waitingRev"];
-  choices?: readonly Choice[];
-  waiting?: { rev: string; items: readonly Decision[] };
+  watch: Pick<BoardWatch, "model" | "stale" | "loading" | "problem" | "refresh">;
+  selection: Selection;
+  grant: CommandGrant | null;
   attachment?(item: Extract<Decision, { kind: "player" }>, ref: string): void;
-  refresh(): void;
 }
 
 type Post<K extends string, P, B = object> = [key: `POST /api/v1/${K}`, params: P,

@@ -1,9 +1,10 @@
 // Live §5.1, §5.6. Resolve against the displayed cut. Never use a row,
 // a display timestamp or a session name as evidence of a current execution.
 import { commandWords as words } from "./command-words";
-import type { BoardCommand } from "./model";
-import type { BoardRun } from "../../shared/board";
-import type { Choice, CommandSource, Decision, Focus, Observation } from "./command-types";
+import { samePath, sourceId } from "./read";
+import type { ControlSource } from "./command-source";
+import type { BoardChoice, BoardRun } from "../../shared/board";
+import type { Choice, Decision, Focus, Observation } from "./command-types";
 
 type Run = { kind: "run"; press: Observation; held: boolean };
 export type Target = Choice | Decision | Run;
@@ -30,11 +31,19 @@ export function address(t: Target) {
     default: return t.kind + " " + t.press.run;
   }
 }
+// Check duplicates before discarding stale or invalid variants. A second
+// revision of the same slot is not permission to pick the first one.
+function slot(t: BoardChoice | Target) {
+  const key = "id" in t ? t.id : "key" in t ? t.key : t.kind === "agent" ? t.agent :
+    t.kind === "window" ? t.name : t.kind === "lane" ? t.lane : null;
+  return JSON.stringify([t.press.run, t.press.generation, t.kind, key]);
+}
+
 export function identity(t: Target) {
   const p = t.press;
-  return JSON.stringify([p.chat, p.epoch, p.generation, p.run, p.turn, p.attempt, p.sessionIncarnation,
-    p.rev, t.kind, address(t), t.kind === "talk" ? t.session : null, "job" in t ? t.job : null, "id" in t ? t.id : null, "key" in t ? t.key : null,
-    "questionRev" in t ? t.questionRev : null, "call" in t ? [t.agent, t.call] : null]);
+  return JSON.stringify([slot(t), p.chat, p.epoch, p.turn, p.attempt, p.sessionIncarnation, p.rev,
+    t.kind === "talk" ? t.session : null, "job" in t ? t.job : null, "agent" in t ? t.agent : null,
+    "questionRev" in t ? t.questionRev : null, "call" in t ? t.call : null]);
 }
 
 function matches(h: BoardRun, p: Observation) {
@@ -42,93 +51,139 @@ function matches(h: BoardRun, p: Observation) {
     h.scope.turn === p.turn && h.path.turn === p.turn;
 }
 
-function valid(t: Choice, head: BoardRun) {
+const present = (s?: string) => typeof s === "string" && !!s.trim();
+
+function member(h: BoardRun, agent: string, p: Observation, choices: readonly BoardChoice[]) {
+  const actor = one(h.agents?.filter(a => a.id === agent) ?? []);
+  if (!actor || !present(agent)) return false;
+  if (!actor.key) return true;
+  if (!present(p.sessionIncarnation)) return false;
+  // The issuer may not offer a standing control for this member. If it
+  // does, both observations must identify the very same incarnation.
+  const sessions = choices.filter(c => c.kind === "session" && !c.idle && c.key === actor.key &&
+    c.press.run === p.run && c.press.generation === p.generation);
+  return !sessions.length || one(sessions)?.press.sessionIncarnation === p.sessionIncarnation;
+}
+
+function choice(t: BoardChoice, h: BoardRun, all: readonly BoardChoice[]): Choice | undefined {
   const p = t.press;
-  // Retry and Runs on repeat the enrolled actor's observed attempt digest.
-  // All other presses repeat the writer's path attempt (authority/owner).
-  if (t.kind !== "agent" && p.attempt !== head.path.attempt) return false;
+  if (t.kind !== "agent" && p.attempt !== h.path.attempt) return;
+  if (t.kind === "talk") {
+    if (h.what !== "talk" || p.turn !== undefined || p.sessionIncarnation !== undefined) return;
+    const target = { ...t, kind: t.kind, session: h.scope.session };
+    return safeStop(target) ? target : undefined;
+  }
+  if (h.state !== "active") return;
+  if (t.kind === "turn") {
+    const target = { ...t, kind: t.kind };
+    return p.chat && p.turn && h.what === "turn" && safeStop(target) ? target : undefined;
+  }
   switch (t.kind) {
-    case "session": return !!p.chat && !!p.sessionIncarnation?.trim() && !!t.key.trim() && t.key !== "player";
-    case "lane": return !!p.chat && !!t.lane.trim();
-    case "window": return !!p.chat && !t.name.startsWith("@") && !!t.name.trim() && t.name.isWellFormed();
-    case "lead": return !p.sessionIncarnation && !!p.chat && !!p.turn && head.what === "turn" && !!one(head.agents?.filter(a => a.id === t.agent) ?? []);
-    case "agent": return !!head.path.attempt && !!p.attempt && /^[0-9a-f]{64}$/.test(p.attempt) && !!one(head.agents?.filter(a => a.id === t.agent) ?? []);
-    case "turn": return !!p.chat && !!p.turn && head.what === "turn";
-    case "talk": return head.what === "talk" && !p.turn && t.session === head.scope.session;
-    case "job": return head.what === "job" && !!t.job.trim();
-    case "stretch": return !!p.chat && head.what === "stretch" && !!p.sessionIncarnation && !!one(head.sessions?.filter(s => s.key === t.key) ?? []);
+    case "session": case "stretch": {
+      if (!p.chat || !present(p.sessionIncarnation) || !present(t.key) || t.key === "player") return;
+      const work = one(h.sessions?.filter(s => s.key === t.key) ?? []);
+      if (!work || !present(work.agent)) return;
+      if (t.kind === "stretch") return h.what === "stretch" && safeStop(t) ? t : undefined;
+      if (t.idle || t.stop && (!!t.lead !== !!t.stop.lead || !safeStop(t))) return;
+      if (t.stop?.lead) {
+        const turn = one(all.filter(c => c.kind === "turn" && c.press.run === p.run && c.press.generation === p.generation));
+        if (!turn || turn.kind !== "turn" || turn.press.rev !== p.rev || turn.press.sessionIncarnation !== p.sessionIncarnation ||
+            !matches(h, turn.press) || turn.press.attempt !== p.attempt || JSON.stringify(t.stop) !== JSON.stringify(turn.stop)) return;
+      }
+      return t;
+    }
+    case "lane": return p.chat && present(t.lane) && (!t.stop || safeStop(t)) ? t : undefined;
+    case "window": return p.chat && present(t.name) && !t.name.startsWith("@") && t.name.isWellFormed() ? t : undefined;
+    case "lead": return !p.sessionIncarnation && p.chat && p.turn && h.what === "turn" &&
+      one(h.agents?.filter(a => a.id === t.agent) ?? []) ? t : undefined;
+    case "agent": return typeof p.attempt === "string" && p.attempt !== h.path.attempt && /^[0-9a-f]{64}$/.test(p.attempt)
+      && member(h, t.agent, p, all) && (t.retry !== "now" || h.held === false)
+      && (t.retry !== "again" || present(p.sessionIncarnation)) ? t : undefined;
+    case "job": return h.what === "job" && t.job === h.run ? t : undefined;
   }
 }
 
-function observed(h: BoardRun, rev: string): Observation {
-  return { chat: h.scope.chat ?? null, run: h.run, generation: h.generation, rev,
-    epoch: h.path.epoch, turn: h.scope.turn, attempt: h.path.attempt };
+function decision(d: Decision, h: BoardRun, all: readonly BoardChoice[]) {
+  if (h.state !== "active" || !present(d.id) || !Number.isSafeInteger(d.at) || d.press.attempt !== h.path.attempt ||
+      !Number.isFinite(new Date(d.at).getTime()) || typeof d.text !== "string") return false;
+  if (d.kind === "threshold") {
+    const job = one(all.filter(t => t.kind === "job" && t.job === d.job && t.press.run === h.run));
+    return h.what === "job" && d.job === h.run && present(d.questionRev) && job && matches(h, job.press)
+      && job.press.chat === d.press.chat && job.press.rev === d.press.rev && job.press.attempt === d.press.attempt;
+  }
+  if (!present(d.call) || !member(h, d.agent, d.press, all)) return false;
+  if (d.kind === "approval") return (h.what === "job" ? d.job === h.run : !d.job && !!d.press.chat)
+    && present(d.tool) && present(d.lane) && typeof d.args === "string";
+  const q = one(h.asking?.filter(a => a.id === d.id) ?? []);
+  return q && q.agent.id === d.agent && q.call === d.call && q.rev === d.press.rev && q.at === d.at &&
+    q.size === d.text.length && (q.preview === undefined || d.text.startsWith(q.preview)) &&
+    JSON.stringify(q.attach) === JSON.stringify(d.attach) && (!d.attach || d.attach.every(present) && new Set(d.attach).size === d.attach.length);
 }
 
-export function menuOf(s: CommandSource, now: number) {
-  const available = !s.stale && !!s.access && !s.gaps?.length;
-  const heads = (available ? s.heads : []).filter(h => h.active !== false && h.source === "live" && h.state === "active" &&
-    h.ended === undefined && !!h.run.trim() && !!h.generation.trim() && !!h.path.epoch.trim() && !!h.scope.session.trim() &&
-    h.path.turn === h.scope.turn &&
-    (h.scope.chat ?? null) === s.chat && (s.chat !== null || (h.what === "job" && !h.scope.turn)))
+export function menuOf(s: ControlSource, now: number, blocked = false) {
+  const page = !blocked && s.current(now) ? s.page : undefined;
+  const byRun = new Map<string, BoardRun | undefined>();
+  const key = (r: BoardRun) => JSON.stringify([r.run, r.generation]);
+  for (const r of page?.runs ?? []) byRun.set(key(r), byRun.has(key(r)) ? undefined : r);
+  const heads = (page ? s.board.heads : []).filter(h => h.source === "live" && h.ended === undefined &&
+    (h.active && h.state === "active" || !h.active && h.state === "parked" && h.what === "talk") &&
+    present(h.run) && present(h.generation) && present(h.scope.session) && present(h.path.attempt) &&
+    h.path.turn === h.scope.turn && (s.chat !== null || (h.what === "job" && !h.scope.turn)) &&
+    byRun.has(key(h)))
+    .filter(h => {
+      const r = byRun.get(key(h));
+      return r && sourceId(r) === h.id && samePath(r.path, h.path) && r.liveRev === h.liveRev &&
+        r.source === h.source && r.state === h.state && r.ended === h.ended && r.what === h.what;
+    })
     .map(h => ({ ...h, scope: { ...h.scope }, path: { ...h.path } }));
+  const visible = new Map(heads.map(h => [key(h), h]));
   const head = (p: Observation) => {
-    const h = one(heads.filter(h => h.run === p.run && h.generation === p.generation));
+    const h = visible.get(JSON.stringify([p.run, p.generation]));
     return h && matches(h, p) ? h : undefined;
   };
-  const fresh = (t: Choice | Decision) => t.press.chat === s.chat && !!t.press.rev?.trim() &&
-    (t.expires === undefined || now < t.expires);
-  const choices = (available ? s.choices ?? [] : []).filter(t => {
-    if (!fresh(t)) return false;
-    const h = head(t.press);
-    if (h) return valid(t, h);
-    // A standing inbox can exist without a run. It needs its own generation.
-    return t.kind === "session" && t.idle && !!s.chat && t.press.run === undefined &&
-      !t.press.turn && !t.press.attempt && !!t.press.epoch && !!t.press.generation && !!t.press.sessionIncarnation?.trim() && !!t.key.trim() && t.key !== "player";
-  }).map(t => structuredClone(t));
-  const runs: Run[] = [];
-  const decisions: Decision[] = [];
-  const waiting = s.waiting?.rev.trim() && s.waiting.rev === s.waitingRev ? s.waiting.items : undefined;
-  for (const h of heads) {
-    if (!h.liveRev?.trim() || head(observed(h, h.liveRev)) !== h) continue;
-    const held = h.holds?.includes("run");
-    const admitted = (p: Observation, match: (c: BoardCommand) => boolean) =>
-      !h.commands || !!one(h.commands.filter(c => match(c) && matches(h, c.press) && c.press.chat === p.chat &&
-        c.press.attempt === p.attempt && c.press.rev === p.rev && c.press.sessionIncarnation === p.sessionIncarnation));
-    const run = observed(h, h.liveRev);
-    if (held !== undefined && admitted(run, c => c.kind === "run" && c.action === (held ? "resume" : "pause"))) {
-      runs.push({ kind: "run", press: run, held });
-    }
-    if (!s.waitingRev?.trim()) continue;
-    for (const q of h.asking ?? []) {
-      if (!q.rev || !q.id || !q.agent.id || !q.call || !one(h.asking?.filter(a => a.id === q.id) ?? [])) continue;
-      const press = observed(h, q.rev);
-      if (!admitted(press, c => c.kind === "answer" && c.question === q.id && c.agent === q.agent.id && c.call === q.call)) continue;
-      if (s.waiting) {
-        const item = one(waiting?.filter(i => i.kind === "player" && i.id === q.id && i.agent === q.agent.id &&
-          i.call === q.call && i.press.rev === q.rev && i.press.attempt === press.attempt && head(i.press) === h) ?? []);
-        if (item && fresh(item) && item.text.length === q.size) decisions.push(structuredClone(item));
-      } else if (q.preview !== undefined && q.size === q.preview.length) {
-        decisions.push({ kind: "player", id: q.id, press, at: q.at, agent: q.agent.id, call: q.call, text: q.preview, attach: q.attach });
-      }
-    }
+  const fresh = (t: BoardChoice | Decision) => t.press.chat === s.chat && t.press.epoch === page?.epoch &&
+    present(t.press.rev) && present(t.press.generation) && (t.press.sessionIncarnation === undefined || present(t.press.sessionIncarnation)) &&
+    (t.expires === undefined || Number.isSafeInteger(t.expires) && now < t.expires);
+  const offered = page?.choices ?? [];
+  const waiting = page?.waiting?.items ?? [];
+  const counts = new Map<string, number>();
+  for (const item of [...offered, ...waiting]) {
+    const key = slot(item);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  for (const d of waiting ?? []) {
-    if (!fresh(d) || !d.id || d.kind === "player") continue;
+  const choices: Choice[] = [];
+  const eligible = offered.filter(t => counts.get(slot(t)) === 1 && fresh(t));
+  for (const t of eligible) {
+    const { press: p } = t;
+    if (t.kind === "session" && t.idle) {
+      if (s.chat && p.run === undefined && p.turn === undefined && p.attempt === undefined && present(p.sessionIncarnation)
+        && present(t.key) && t.key !== "player" && !t.stop && !t.lead) choices.push(structuredClone(t));
+      continue;
+    }
+    const h = head(p);
+    const valid = h && choice(t, h, eligible);
+    if (valid) choices.push(structuredClone(valid));
+  }
+  const runs: Run[] = [];
+  for (const h of heads) {
+    // Run hold has no BoardChoice variant. Its authenticated projection is
+    // the exact liveRev + holds pair and the corresponding folded command.
+    if (!h.active || !present(h.liveRev) || !h.holds || h.held !== !!h.holds.length ||
+      !choices.some(t => matches(h, t.press))) continue;
+    const held = h.holds.includes("run");
+    const command = one(h.commands.filter(c => c.kind === "run" && c.action === (held ? "resume" : "pause")));
+    if (command && command.press.rev === h.liveRev && matches(h, command.press) && command.press.chat === s.chat &&
+      command.press.attempt === h.path.attempt) runs.push({ kind: "run", press: { ...command.press }, held });
+  }
+  const decisions: Decision[] = [];
+  for (const d of waiting) {
+    if (counts.get(slot(d)) !== 1 || !fresh(d)) continue;
     const h = head(d.press);
-    if (!h || h.path.attempt !== d.press.attempt || (d.job ? h.what !== "job" : !s.chat || h.what === "job")) continue;
-    if (d.kind === "approval" ? d.agent && d.call && d.tool && d.lane : d.job && d.questionRev) decisions.push(structuredClone(d));
+    if (h && decision(d, h, choices)) decisions.push(structuredClone(d));
   }
   decisions.sort((a, b) => a.at - b.at);
   const all: Target[] = [...choices, ...decisions, ...runs];
-  // Conflicting revisions, incarnations or question metadata for one
-  // destination are ambiguous even if a picker retained one particular id.
-  const slot = (t: Target) => JSON.stringify([t.press.run, t.press.generation, t.kind, "id" in t ? t.id : address(t)]);
-  const unique = new Map<string, Target | undefined>();
-  for (const t of all) {
-    const key = slot(t);
-    unique.set(key, unique.has(key) ? undefined : t);
-  }
+  const unique = new Map(all.map(t => [slot(t), t]));
   const recipients = choices.filter((t): t is Recipient => t.kind === "session" || t.kind === "window"
     || t.kind === "job" || t.kind === "lead");
   const same = (t: Target, f: Focus | null) => !f || (t.press.run === f.run && t.press.generation === f.generation);
@@ -169,8 +224,11 @@ export function menuOf(s: CommandSource, now: number) {
 
 export function safeStop(t: StopTarget) {
   const impact = t.stop;
-  if (!impact?.affected.length || !impact.survivors || !t.press.run) return false;
+  if (!impact?.affected?.length || !impact.survivors || !t.press.run) return false;
+  const members = [...impact.affected, ...impact.survivors];
+  if (!members.every(present) || new Set(members).size !== members.length) return false;
+  if (t.kind === "talk" || t.kind === "job") return impact.lead === null && !impact.survivors.length &&
+    impact.affected.length === 1 && impact.affected[0] === (t.kind === "talk" ? t.session : t.job);
   if (impact.lead === null) return t.kind !== "turn" && !(t.kind === "session" && t.lead);
-  return !!impact.lead && !!t.press.turn && impact.lead.turn === t.press.turn && impact.lead.run === t.press.run &&
-    t.kind !== "talk" && t.kind !== "job";
+  return !!impact.lead && !!t.press.turn && impact.lead.turn === t.press.turn && impact.lead.run === t.press.run;
 }
