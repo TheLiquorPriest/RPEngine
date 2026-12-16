@@ -7,16 +7,19 @@ import type { Database } from "bun:sqlite";
 import type { ContractRegistration, ProducerLeadSession, Ref, ReplyReleaseCandidate, ReplyRequest, SourceMaterial, TurnRequest } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
+import { isRecord } from "../../shared/json";
+import { LeadBriefing } from "./lead-briefing";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import type { RetentionAuthority } from "../retention-install";
+import { turnSettings } from "../settings";
 import type { Run } from "../runs";
 import { placementStatus, registered, reservation } from "./lead-receipt";
 import { LeadOutline, type OutlineGrant } from "./lead-outline";
 import { matchesRelease, releaseUnit } from "./lead-release";
 import { authenticated } from "./owner";
-import type { Admission, Catalog, Held, LeadIssuer, LeadLaunch, ProducerCall, RunnerRequest, Unit } from "./types";
+import type { Admission, Catalog, Held, LeadIssuer, LeadLaunch, ProducerCall, Unit } from "./types";
 
 type Scope = TurnRequest["scope"];
 type Turn = Extract<Parameters<RetentionAuthority["hold"]>[0], { kind: "turn" }>;
@@ -36,7 +39,7 @@ export interface LeadApproval {
   attempt: string;
   inputDigest: string;
   lead: string;
-  policy: { rev: string; registry: string; registration: string; workflow?: string };
+  policy: { rev: string; registry: string; registration: string; workflow?: string; settings?: string };
   // A standing assignment pins the session definition, independently
   // of the transient turn ID, producer and conversation opened by Pi.
   standing?: { key: string; version: string };
@@ -64,6 +67,7 @@ export type FirstAssignment = Omit<LeadApproval, "run" | "inputDigest" | "scope"
 export interface LeadOwner {
   turns(): Turns | undefined;
   registration(): ContractRegistration;
+  registry?(outline?: OutlineGrant): Admission["registry"];
   // An independently held first-turn assignment. No preceding, parked
   // or owed work may exist in this chat for the lifetime of this claim.
   first?(db: Database, user: string, chat: string, generation: string): {
@@ -71,12 +75,8 @@ export interface LeadOwner {
   } | undefined;
   reference?(db: Database, request: Scope,
     recipient: string, source: Ref): string | undefined;
-  // A separate observation of the handles actually received in the
-  // registered conversation. Neither the inventory nor tool args prove it.
-  received?(db: Database, run: string, actor: string): {
-    request: RunnerRequest; lead: ProducerLeadSession; handles: OutlineGrant["sources"];
-  } | undefined;
   approve?(db: Database, release: LeadRelease): string | undefined;
+  retain?(db: Database, id: string): void;
   decision?(db: Database, id: string): ReleaseDecision | undefined;
   current(db: Database, scope: Scope, offer?: { run: string; inputDigest: string }): { auth: CallAuth; approval: LeadApproval; signal: AbortSignal } | undefined;
 }
@@ -111,19 +111,53 @@ export async function leadChoice(lane: Turns, scope: Omit<Scope, "turn"> & { tur
   const file = await lane.env.files.readBytes(scope, entry.path, { offset: 0, length: limits.documentBytes });
   requireEvidence(valid() && file.status === "bytes" && file.path === entry.path && file.size === file.data.length
     && file.size <= limits.documentBytes && createHash("sha256").update(file.data).digest("hex") === file.hash, "unresolved");
-  return { source: { kind: "workflow", id: workflow, rev: file.hash,
+  // Provision only a single current, conditional turn window. Harness
+  // must still resolve its actual schema and check the locked revision.
+  const contracts = entry.header.contracts;
+  const uses = isRecord(contracts) && contracts.version === 1 && contracts.uses;
+  const use = Array.isArray(uses) && uses.length === 1 && uses[0];
+  const [plan, tell] = entry.phases;
+  let outline: Omit<OutlineGrant, "sources"> | undefined;
+  if (isRecord(use) && use.scope === "turn" && use.role === lead && use.require === "locked" && use.fresh === "current"
+    && same(use.when, { field: "beatCount", op: "gt", value: 1 }) && nonblank(use.id) && nonblank(use.window)
+    && plan?.skills?.includes(use.window) && tell && Array.isArray(use.before) && use.before.every(nonblank)
+    && use.before.includes("reply.release")) {
+    const rows = actor.sources?.filter(s => s.key === "windows." + use.window && !s.heldBy);
+    if (rows?.length === 1 && rows[0].level === "shipped" && rows[0].value === "write")
+      outline = { artifact: use.window, window: use.window, use: use.id, role: lead, before: use.before,
+        phases: [plan.name, tell.name], rights: ["read", "create", "lock", "pin", "release"], input: true };
+  }
+  return { outline, source: { kind: "workflow", id: workflow, rev: file.hash,
     digest: digest({ path: entry.path, level: entry.level, hash: file.hash }) },
     release: actor.sources?.some(s => s.key === "reply.release" && s.value === "yes"),
     writable: actor.sources?.filter(s => s.key.startsWith("windows.") && s.value === "write").map(s => s.key.slice(8)),
+    connection: actor.runsOn.connection && { id: actor.runsOn.connection.id, name: actor.runsOn.connection.name },
+    shipped: entry.level === "shipped" && actor.level === "shipped" && !!entry.when
+      && ["reply.release", "windows.reply"].every(key => {
+        const rows = actor.sources?.filter(source => source.key === key && !source.heldBy);
+        return rows?.length === 1 && rows[0].level === "shipped" && rows[0].value === (key === "reply.release" ? "yes" : "write");
+      }),
+    empty: same(entry.header.contracts, { version: 1, definitions: {}, uses: [] }),
     contracts: Object.hasOwn(entry.header, "contracts"), version: digest(actor),
     phases: entry.phases.map(p => p.name), workflowTool: actor.tools.includes("workflow"),
     actor: { definition: actor.name, key: session ?? actor.name,
       agentLane: actor.lane === "none" ? undefined : actor.lane, tier: actor.tier === "none" ? undefined : actor.tier } };
 }
 
+export async function directSettings(lane: Turns, scope: Omit<Scope, "turn">, lead: string,
+  choice: Awaited<ReturnType<typeof leadChoice>>, valid: () => boolean) {
+  const { connection } = choice;
+  const settings = await turnSettings(lane.files, scope, lane.env.log);
+  const form = (connection ? settings.replyForms[connection.id] ?? settings.replyForms[connection.name] : undefined) ?? settings.replyForm;
+  requireEvidence(valid() && lead === settings.lead && form === "tags" && choice.shipped && (choice.empty || choice.outline)
+    && choice.workflowTool && choice.release && choice.writable?.includes("reply"), "forbidden");
+  return digest([lead, connection ?? null, form, choice]);
+}
+
 async function declaration(lane: Turns, job: Active, space: string, limits: Admission["limits"], valid: () => boolean) {
   const { scope, lead, workflow, standing, workflowTool, policy } = job.approval;
   const { source, ...choice } = await leadChoice(lane, scope, { lead, workflow, session: standing?.key, purpose: job.purpose }, limits, valid);
+  if (policy.settings) requireEvidence(policy.settings === await directSettings(lane, scope, lead, { source, ...choice }, valid), "stale");
   requireEvidence(valid() && (!standing || standing.version === choice.version)
     && (!workflowTool || workflowTool === true && choice.workflowTool), "forbidden");
   requireEvidence(policy.workflow === source.digest || !standing && !workflowTool && !choice.contracts && policy.workflow === undefined, "stale");
@@ -151,13 +185,14 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
   const actor = authority.live.actor;
   const live = authority.live;
   const rights = digest(registration);
+  const registryForLead = (outline = local.getStore()?.approval.outline) => owner.registry ? owner.registry(outline) : authority.registry();
   let sign: Seal | undefined;
   let resolve: ((scope: Scope) => Catalog | undefined) | undefined;
 
   function original(scope: Scope) {
     const run = owner.turns()?.runs.running(scope.user, scope.turn);
     const job = run && active.get(run);
-    if (job && !job.closed && same(job.approval.scope, scope)) return structuredClone(job.entered?.facts.producer);
+    if (job && !job.closed && Bun.deepEquals(job.approval.scope, scope, true)) return structuredClone(job.entered?.facts.producer);
   }
 
   function authorized(s: Scope, offer?: { run: string; inputDigest: string }) {
@@ -232,7 +267,18 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
 
   const upstream = authority.hold.bind(authority);
   const issuer: LeadIssuer = {
-    fresh: true, launch,
+    fresh: true, launch, registry: registryForLead,
+    async start(at, reader, moment) {
+      const lane = owner.turns();
+      const turn = at.turn;
+      if (!lane || !turn) return;
+      const run = lane.runs.running(at.user, turn);
+      const job = run && active.get(run);
+      const held = job?.entered?.held;
+      if (!job || !held?.briefing) return;
+      return held.briefing.field(at, reader, moment, () => job.valid() && !!held.current(app.db),
+        () => lane.harness.sessions.stretches(at.user, at.chat, turn));
+    },
     first(user, chat, generation) {
       // This installation cannot enumerate other actors via legacy Live
       // filters. Only an exclusive first assignment can prove no prior work.
@@ -291,7 +337,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     const { assignment, scope: where, attempt, inputDigest, output } = approval;
     const { user, session, chat, turn } = where;
     const limits = structuredClone(authority.limits());
-    const registry = structuredClone(authority.registry());
+    const registry = structuredClone(registryForLead(approval.outline));
     const seal = sign;
     const lane = owner.turns();
     requireEvidence(seal && lane && job.valid() && !stop.aborted && !job.pending && same(lookup.scope, where)
@@ -301,7 +347,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
       && scope.session === session && nonblank(writer) && registry.actions.includes("reply.release"), "forbidden");
     const saved = reservation(app, approval, lookup.address, seal, limits.bytes);
     let unit: Unit | undefined;
-    let decision: { id: string; digest: string; signal: AbortSignal } | undefined;
+    let decision: { id: string; digest: string; signal: AbortSignal; proposal: LeadRelease } | undefined;
     function approved() {
       if (!decision) return "sha256" in output || !unit;
       const now = owner.decision?.(app.db, decision.id);
@@ -342,31 +388,30 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     const prior: Admission = { registry, limits, scope, store, root, origin, basis, actor: principal, recipient: principal,
       checkpoint: digest(["absent", path, origin]), use: { kind: "evidence", action: "record", target } };
     let outline: LeadOutline | undefined;
+    // Only pass immutable scalar address fields to the owner's repeated
+    // reads. Each observation must supply and prove the bytes again.
+    const address = Object.freeze({ user, chat, session, turn });
     const read = owner.reference;
-    const received = owner.received;
+    // Only scalar reference fields are exposed. As with the address,
+    // freeze the issued value, then ask for its current bytes each time.
+    const requested = references.map(r => Object.freeze({ ...r }));
     function available(recipient: string, into?: SourceMaterial[]) {
-      for (const source of references) {
-        const bytes = read?.call(owner, app.db, structuredClone(where), recipient, structuredClone(source));
-        if (read !== owner.reference || !nonblank(bytes) || !bytes.isWellFormed() || Buffer.byteLength(bytes) > limits.documentBytes
-          || createHash("sha256").update(bytes).digest("hex") !== source.digest) return false;
-        into?.push({ source, mode: "reference", size: Buffer.byteLength(bytes), unit: "bytes" });
+      for (const source of requested) {
+        const bytes = read?.call(owner, app.db, address, recipient, source);
+        if (read !== owner.reference || !nonblank(bytes) || !bytes.isWellFormed()) return false;
+        const size = Buffer.byteLength(bytes);
+        if (size > limits.documentBytes || Bun.SHA256.hash(bytes, "hex") !== source.digest) return false;
+        into?.push({ source, mode: "reference", size, unit: "bytes" });
       }
       return true;
     }
-    let usingInputs = false;
-    if (sources.length) requireEvidence(received && available(principal) && current(), "forbidden");
+    if (sources.length) requireEvidence(available(principal) && current(), "forbidden");
     let head: string | undefined;
     function hold(a: Admission): Held {
       let open = true;
       const requiresInventory = !!grant && (!!a.enrollment || sources.length > 0);
       const live = (db: Database) => {
         if (db !== app.db || !open || requiresInventory && !available(a.recipient)) return false;
-        if (usingInputs && a.enrollment) {
-          const { request, record } = a.enrollment;
-          const seen = received?.call(owner, db, request.run, a.recipient);
-          if (!seen || received !== owner.received || !Bun.deepEquals(seen.request, request, true)
-            || !Bun.deepEquals(seen.lead, record.lead, true) || !Bun.deepEquals(seen.handles, grant?.sources, true)) return false;
-        }
         return current();
       };
       // Evidence authorizes the complete synchronous walk before looking up
@@ -375,7 +420,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
         && !job.run.stop.signal.aborted && !app.builds.barred && !app.builds.stopping.aborted && approved();
       const inventory = [scope.grant, declared.ref, ...sources, ...a.enrollment?.record.proofs ?? []];
       const known = (r: Ref) => inventory.some(item => Bun.deepEquals(item, r, true))
-        || !!unit?.approval.release && same(unit.approval.release.part, r)
+        || !!unit?.approval.release && Bun.deepEquals(unit.approval.release.part, r, true)
         || !!a.leadAccess && !!outline?.known(r)
         || !!head && r.kind === "window" && r.space === path.space && r.id === a.leadAccess?.draft.target.id
           && r.rev === head && !r.part;
@@ -450,6 +495,8 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
               digest: digest([path, grant.artifact, principal, grant.role, scope.grant.rev]) };
             requireEvidence(a.leadAccess && a.enrollment, "forbidden");
             a.leadAccess.role = { name: grant.role, proof: role };
+            a.leadAccess.reads.push({ kind: "detail", field: "head", target: { space: path.space, kind: "window-call",
+              id: grant.window, rev: generation, digest: digest(["head", grant.window, {}]) } });
             a.enrollment.record = { ...a.enrollment.record, proofs: [membership, policy, role, ...(sources.length ? [] : references)] };
             outline = new LeadOutline(grant, a, a.leadAccess, materials);
           }
@@ -463,17 +510,14 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           const entered = hold(a);
           entered.liveActor = liveActor;
           entered.outline = outline;
+          if (sources.length) entered.briefing = new LeadBriefing(request, lead, sources);
           if (outline) requireEvidence(available(agent.id) && valid(), "stale");
           if (approval.workflowTool) {
             entered.prepareRead = async (call, stamp, _dispatch, live) => {
               if (stamp !== checkpoint) return false;
               if (!selectedWorkflow(call, declared)) {
                 if (!outline) return false;
-                if (call.tier === "write") {
-                  if (!sources.length || !received) return false;
-                  usingInputs = true;
-                  if (!live()) return false;
-                }
+                if (call.tier === "write" && (!entered.briefing?.received || !live())) return false;
                 if (!outline.prepare(call)) return false;
               }
               return live() && valid() && same(declared, await declaration(lane, job, path.space, limits, valid)) && live() && valid();
@@ -484,7 +528,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
                 return { call, read: { policy }, plan: { approvals: [policy, declared.ref], units: [] } };
               }
               const plan = outline?.calls.get(call.op);
-              if (plan && same(call, plan.call)) return plan;
+              if (plan && Bun.deepEquals(call, plan.call, true)) return plan;
             };
           }
           entered.inspectDraft = async () => {
@@ -498,10 +542,21 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           entered.draftRevision = db => db === app.db && valid() ? head : undefined;
           entered.releaseUnit = (db, command, bindingRev, candidate, check) => {
             if (db !== app.db || !valid() || !head) return;
-            if (outline && (outline.phase !== outline.grant.phases[1] || !outline.content
-              || outline.content.chosen.bindingRev !== bindingRev || !same(check, outline.check))) return;
+            if (outline && (!entered.briefing?.received || outline.phase !== outline.grant.phases[1] || !outline.content
+              || outline.content.chosen.bindingRev !== bindingRev || !Bun.deepEquals(check, outline.check, true))) return;
+            // Recheck the entire signed preimage against its private copy.
+            // valid() rereads the assignment and the independent decision,
+            // including its original digest and withdrawal signal.
+            if (decision && outline) {
+              if (!unit || unit.approval.bindingRev !== bindingRev || command.expected?.rev !== head
+                || !Bun.deepEquals(unit.beats, outline.content, true)
+                || !Bun.deepEquals(unit.approval.checks, [check], true)) return;
+              const proposal: LeadRelease = { assignment: assignmentDigest, policy: policy.digest, workflow: declared.ref,
+                writer, submission, session: lead, command, candidate, unit };
+              return Bun.deepEquals(proposal, decision.proposal, true) && valid() ? unit : undefined;
+            }
             const next = releaseUnit({ ...a, beats: outline?.content ?? a.beats }, command, bindingRev, head, candidate, check);
-            if (!next || unit && !same(next, unit)) return;
+            if (!next || unit && !Bun.deepEquals(next, unit, true)) return;
             if ("sha256" in output) {
               if (candidate.sha256 !== output.sha256) return;
             } else {
@@ -515,14 +570,14 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
                   job.closed = true;
                   return;
                 }
-                decision = { id, signal: proof.signal, digest: hash };
+                decision = { id, signal: proof.signal, digest: hash, proposal: structuredClone(proposal) };
               }
               if (decision.digest !== hash || !valid()) return;
             }
             return unit ??= next;
           };
           entered.placeLead = async (check, part, span, text) => {
-            const live = () => check() && valid();
+            const live = () => (!outline || !!entered.briefing?.received) && check() && valid();
             if (!live() || !unit || !matchesRelease(a, unit, part, text) || !same(span, { from: 0, to: text.length })) return "refused";
             if (Buffer.byteLength(text) > limits.bytes) return "refused";
             const receipt = digest([part, span]);
@@ -532,6 +587,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
             if (!live() || !same(declared, latest)) return "refused";
             await app.writes.run(db => {
               requireEvidence(live() && !saved.placement && !job.run.reply, "stale");
+              if (decision) owner.retain?.(db, decision.id);
               saved.reserve(db, receipt, part.part.digest, decision && { id: decision.id, digest: decision.digest });
             });
             if (!live() || job.run.reply) return "uncertain";
@@ -576,7 +632,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     try {
       const current = authorized(where);
       const at = current && resolve?.(where);
-      if (!at || !sign || !current || current.approval.policy.registry !== digest(authority.registry())) return;
+      if (!at || !sign || !current || current.approval.policy.registry !== digest(registryForLead(current.approval.outline))) return;
       const { approval, auth } = structuredClone({ approval: current.approval, auth: current.auth });
       const result = placementStatus(app, approval, at, sign, authority.limits().bytes, owner);
       const now = authorized(where);

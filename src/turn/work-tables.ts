@@ -35,3 +35,38 @@ BEGIN
 END;
 `,
 };
+
+// Signed dispatch and placement references. Withdrawal is permanent. No
+// reusable rights, source material, tool arguments or outbox bodies live here.
+export const WORK_ISSUANCE_STEP: TableStep = {
+  version: 43,
+  name: "Supervised work issuance and withdrawal",
+  sql: `
+CREATE TABLE work_issuance (
+  user TEXT NOT NULL, store TEXT NOT NULL, child TEXT NOT NULL, entry TEXT NOT NULL,
+  body TEXT NOT NULL, seal TEXT NOT NULL, withdrawn TEXT,
+  PRIMARY KEY(user,store,child,entry)
+);
+CREATE TRIGGER unique_work_issuance BEFORE INSERT ON work_issuance
+WHEN NEW.withdrawn IS NOT NULL OR EXISTS(SELECT 1 FROM work_issuance
+  WHERE user=NEW.user AND store=NEW.store AND child=NEW.child AND entry=NEW.entry)
+BEGIN
+  SELECT RAISE(ABORT,'conflict');
+END;
+CREATE TRIGGER immutable_work_issuance BEFORE UPDATE ON work_issuance
+WHEN OLD.withdrawn IS NOT NULL OR NEW.withdrawn IS NULL OR NEW.rowid<>OLD.rowid
+  OR NEW.user<>OLD.user OR NEW.store<>OLD.store OR NEW.child<>OLD.child
+  OR NEW.entry<>OLD.entry OR NEW.body<>OLD.body OR NEW.seal<>OLD.seal
+BEGIN
+  SELECT RAISE(ABORT,'conflict');
+END;
+CREATE TRIGGER retain_work_issuance AFTER INSERT ON work_issuance
+BEGIN
+  INSERT INTO evidence_unplaced VALUES(NEW.user,'work_issuance',NEW.rowid);
+END;
+CREATE TRIGGER lost_work_issuance AFTER DELETE ON work_issuance
+BEGIN
+  INSERT OR IGNORE INTO evidence_unplaced VALUES(OLD.user,'work_issuance',OLD.rowid);
+END;
+`,
+};

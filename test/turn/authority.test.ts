@@ -6,6 +6,8 @@ import type {
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
+import { CONFIG_DEFAULTS } from "../../src/app/config";
+import { serviceLimits } from "../../src/turn/authority/service";
 import { automatic } from "../../src/turn/authority/lead-release";
 import { issueLeads, leadChoice, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
 import { originalAuthority } from "../../src/turn/authority/original";
@@ -25,6 +27,7 @@ import { textHash } from "../../src/adapter/lumiverse/wire";
 import { MACHINE_CLOCK, type Turns } from "../../src/turn/lane";
 import { compose } from "../../src/app/compose";
 import { gate, rigModels, scriptedModel, type Answer, type Gate } from "rp-harness/testing/rig";
+import type { reviewRoutes } from "../../src/turn/review";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import { LIVE_JOBS, type App, type Area, type LiveBatch, type RouteReply } from "../../src/app";
 import { bindAuthority, type Admission, type ApprovalPlan, type AuthorityMount, type Held, type Original, type Producer, type ProducerCall, type ReadTarget, type RunnerHold } from "../../src/turn/authority";
@@ -34,9 +37,22 @@ import { observer } from "../../src/turn/authority/recovery";
 import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-reader";
 import { EvidenceService } from "../../src/turn/evidence";
 import { family } from "../../src/assistant/tools/revisions";
-import { isRecord } from "../../src/shared/json";
 import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import { entry as jobsPage } from "../../src/ui/pages/jobs";
+import { openPage, PageEvent } from "../ui/kept/dom";
+import { isRecord } from "../../src/shared/json";
+import { bodyProblem, readQuery, RouteError, shape } from "../../src/app/routes";
+import { createClient } from "../../src/ui/client";
+import { browserDeps, type Road } from "../../src/ui/roads";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings } from "../../src/ui/ui-settings";
+import { readRecord, watchJob, type JobWatched } from "../../src/ui/job-watch";
+import { jobStands } from "../../src/ui/pages/jobs/follow";
+import { readJobs, type JobsShown } from "../../src/ui/pages/jobs/inventory";
 import { replyProblems } from "../app/call";
 import { replying } from "./bed";
 import { LUMIVERSE, makeBed, OWNER, type Bed } from "../app/helpers";
@@ -92,7 +108,8 @@ async function mounted(
   } = {},
   tool = false,
   held?: Gate,
-  job?: { answers: Answer[]; loads?: boolean; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
+  job?: { answers: Answer[]; loads?: boolean; reservations?: Map<string, string>; calls?: ProducerCall[];
+    compete?: { reserved: Gate; release: Gate }; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
   correction?: Parameters<typeof bindCorrection>[1],
 ) {
   const model = scriptedModel(job?.answers ?? (tool ? [
@@ -195,6 +212,33 @@ async function mounted(
         release() {},
       };
     },
+  };
+  const reservations = job?.reservations;
+  if (reservations) input.reserveJob = async (owner, run, stop, previous) => {
+    if (roots.has(owner.session) !== !!previous || reservations.has(run) || stop.aborted) return;
+    const { session, chat } = owner;
+    roots.set(session, chat);
+    reservations.set(run, session);
+    if (job?.compete && !job.compete.reserved.isOpen) {
+      job.compete.reserved.open();
+      await job.compete.release.opened;
+    }
+    let committed = false;
+    const current = () => !stop.aborted && !state.revoked && reservations.get(run) === session;
+    return {
+      current,
+      placed(input) {
+        if (!current() || committed || input.run !== run || input.scope.session !== session || input.scope.chat !== chat) return false;
+        if (previous && (previous.placement.task === input.task || previous.placement.conversation === input.conversation
+          || previous.target.job !== run || !same(previous.placement.scope, input.scope))) return false;
+        committed = true;
+        placed.set(session, null);
+        continuation.add(session);
+        return true;
+      },
+      approved(_, call) { job?.calls?.push(call); return undefined; },
+      release() { if (!committed && !previous) roots.delete(session); reservations.delete(run); },
+    };
   };
   if (correction) roots.set("talk-preview", "ship");
   const retained = options.retained;
@@ -1448,9 +1492,9 @@ test("the installed writer guards independent runner holds on chat and chatless 
   let current: Parameters<AuthorityMount["work"]>[0];
   const first = await mounted(b, input => {
     const work = input.work;
-    input.work = read => {
+    input.work = (read, connect) => {
       current = read;
-      return work(read);
+      return work(read, connect);
     };
     const issue = input.enroll!;
     input.enroll = async (request, signal) => {
@@ -2953,6 +2997,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     id: digest([scope, intent, "post", "original"]), scope: scope.path, basis, grant: scope.grant, pinned: [] }));
   const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents, fences };
   let allowed = true;
+  let bound = false;
   const { authority, port, state } = await mounted(await bed(), input => {
     const issue = input.hold;
     input.hold = async (...args) => {
@@ -2962,7 +3007,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
       const binding = effect(true, scope.principal).admission.binding!;
       const unit = { ...binding, beats: null, request: { ...binding.request, intent: intents[0]! } };
       held.provenance = placement({ ...admitted, binding: unit });
-      held.unit = (_, op, i) => op === call.op && i === 0 ? unit : undefined;
+      held.unit = (_, op, i) => bound && op === call.op && i === 0 ? unit : undefined;
       return held;
     };
   });
@@ -2973,6 +3018,10 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     const dispatch = (await port.acquire())!;
     expect(await service.authorize(call, admission)).toEqual(plan);
     expect(dispatch.current()).toBe(true);
+    // Dispatch alone cannot settle a write without its original binding.
+    await expect(service.recover(call.op, 0, async () => true)).rejects.toThrow("unresolved");
+    bound = true;
+    await expect(service.recover(call.op, 1, async () => true)).rejects.toThrow("unresolved");
     for (const wrong of [[fences[0]!, { ...fences[1]!, index: 7 }], [fences[0]!, fences[0]!],
       [...fences].reverse(), [fences[0]!, { ...fences[1]!, id: "other" }]]) {
       expect(await service.authorize(call, { ...admission, fences: wrong })).toBeUndefined();
@@ -3827,7 +3876,36 @@ test("mounted Assistant holds the next admission behind its busy owner and share
 type Mounted = Awaited<ReturnType<typeof mounted>>;
 type Decision = Extract<OwnerCommand, { kind: "approval" | "answerJob" | "cancelJob" }>;
 
-async function decide(owner: Mounted, item: Original) {
+async function busyQuestions({ app, authority }: Mounted, chat: string, job: string) {
+  const { rows } = authority.jobReadLimits();
+  await app.writes.run(db => {
+    db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=?)
+      INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+      SELECT ?, 'sibling-'||i, ?, NULL, 'sibling-'||i, '{}','other','move','assistant','{}',i,'waiting' FROM n`,
+      [rows, OWNER, chat]);
+    db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+      VALUES('other','elsewhere',?,NULL,?,'{}','other','move','assistant','{}',1,'waiting'),
+        (?,'another-chat','other',NULL,?,'{}','other','move','assistant','{}',1,'waiting'),
+        (?,'another-turn',?,'old',?,'{}','other','move','assistant','{}',1,'waiting')`,
+      [chat, job, OWNER, job, OWNER, chat, job]);
+  });
+}
+
+async function readQuestions({ app, auth }: Pick<Mounted, "app" | "auth">, job: string) {
+  const path = "/api/v1/jobs/:job/questions";
+  const route = app.routes.fix().get(path)?.get("GET")?.route;
+  if (!route || !("handle" in route)) throw Error("missing");
+  const value = await route.handle({ auth, user: OWNER, signal, params: { job }, query: {}, body: undefined });
+  function valid(reply: unknown): reply is RouteReply<ReturnType<typeof reviewRoutes>[3]> {
+    const problems = replyProblems(app, "GET " + path, reply);
+    expect(problems).toEqual([]);
+    return problems.length === 0;
+  }
+  if (!valid(value)) throw Error("questions");
+  return value;
+}
+
+async function decide(owner: Mounted, item: Original, observed?: ReturnType<typeof pressOf>) {
   const { app, auth } = owner;
   const action = item.live!.action;
   if (!("job" in action)) throw Error("job");
@@ -3838,13 +3916,22 @@ async function decide(owner: Mounted, item: Original) {
   if (!route || !("handle" in route)) throw Error("missing");
   const press = pressOf(item);
   const question: Record<string, string> = approval ? { question: action.id } : {};
-  const body = approval ? { press, ...action.answer } : action.kind === "answerJob"
+  const body = approval ? { press: observed ?? press, ...action.answer } : action.kind === "answerJob"
     ? { press, ...action.answer, question: action.question, questionRev: action.questionRev } : undefined;
   return route.handle({ auth, user: OWNER, signal, params: { job, ...question }, query: body ? {} : press, body });
 }
 
-async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
-  const b = await bed();
+async function readJob({ app, auth }: Pick<Mounted, "app" | "auth">, job: string, query: Record<string, string> = {}, abort = signal) {
+  const path = "/api/v1/jobs/:job" + (query.trace ? "" : "/record");
+  const route = app.routes.fix().get(path)?.get("GET")?.route;
+  if (!route || !("handle" in route)) throw Error("missing");
+  const value = await route.handle({ auth, user: OWNER, signal: abort, params: { job }, query, body: undefined });
+  expect(replyProblems(app, "GET " + path, value)).toEqual([]);
+  return value;
+}
+
+async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "failed", resume?: Bed) {
+  const b = resume ?? await bed();
   const held = gate();
   const job = "haul";
   const session = "journey";
@@ -3857,14 +3944,18 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
     await mkdir(b.paths.files, { recursive: true });
     await writeFile(b.paths.globalConfig, "permissions:\n  engine: confirm\n");
   }
-  const answers: Answer[] = [kind === "approval" ? { pieces: [{ call: "roll", args, id: "write" }] }
+  const answers: Answer[] = [kind === "failed" ? { pieces: [{ hold: held }], end: { error: resume ? "401: second refusal" : "400: scripted refusal" } }
+    : kind === "approval" ? { pieces: [{ call: "roll", args, id: "write" }] }
     : kind === "answer" ? { pieces: [{ call: "todo", args: { items: [] } }], usage: { input: 1000, output: 100 } }
     : { pieces: [{ hold: held }, { text: "A" }] }, { pieces: [{ text: "B" }] }];
-  const ids = [session, job];
+  const ids = resume ? [] : [session, job];
   const member: LiveSelection = { id: "seat", run: job, kind: "job", job, generation: account.generation,
     scope: { user: OWNER, session, chat }, agent };
   const retained = new Map<string, Original>();
-  const gatekeeper = { member, allowed: () => true };
+  let presented: ApprovalTarget | undefined;
+  let observedJob: JobView | undefined;
+  const gatekeeper = { member, allowed: () => true, current: () => true, missing: false, competing: false,
+    expired: false, changed: false };
   const question = Promise.withResolvers<ApprovalTarget>();
   const waiting = Promise.withResolvers<void>();
   const asking = Promise.withResolvers<void>();
@@ -3875,6 +3966,28 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
   const first = await mounted(b, input => {
     issuer = liveInputs(input);
     input.catalog = (_, chat) => chat ? session : "catalog";
+    if (kind === "approval") input.live!.board = (catalog, budget) => {
+      if (gatekeeper.missing || catalog.user !== OWNER || catalog.chat !== chat || !budget.access) return;
+      return {
+        rev: "head", waitingRev: "wait", current: () => gatekeeper.current(),
+        async read(selected, run) {
+          const target = presented;
+          if (!target || run !== job || !same(scope, selected)) return;
+          const view = observedJob;
+          const row = first.app.db.query<{ asked: number }, [string, string]>(
+            "SELECT asked FROM approval WHERE user=? AND id=? AND state='waiting'").get(OWNER, target.id);
+          if (!view?.target || !row) return;
+          const at = row.asked;
+          const item = { job, at, summary: "sum", text: "roll", expires: gatekeeper.expired ? 0 : undefined,
+            target: gatekeeper.changed ? { ...target, rev: "changed" } : target };
+          return { scope, run, store, writer: "first", state: "active", members: [member], complete: true,
+            job: { target: view.target, stamp: digest(view) },
+            waiting: { rev: "wait", player: [], approvals: gatekeeper.competing ? [item, item] : [item],
+              records: [{ id: "wait", rev: "one", run, what: "job", scope: member.scope, agent, since: at,
+                reason: { on: "approval", id: target.id, call: target.callId } }] } };
+        },
+      };
+    };
     input.live!.mandate = async (user, mandate, action, press) => {
       const intent = issuer.saved.get("mandated");
       if (user === OWNER && digest(mandate) === digest(ref("allow")) && action.kind === "cancelJob" && action.job === job
@@ -3896,6 +4009,7 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
         approval(t) {
           if (t.tool !== "roll" || t.argsDigest !== digest(args)) return false;
           first.continuation.add(session);
+          presented = t;
           question.resolve(t);
           return true;
         },
@@ -3941,7 +4055,7 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
   const started = Promise.withResolvers<JobView>();
   const finish = Promise.withResolvers<void>();
   const producing = authority.produce(p, signal, async () => {
-    const view = await harness.jobs.start({ user: OWNER, chat }, start);
+    const view = await (resume ? harness.jobs.resume(OWNER, job) : harness.jobs.start({ user: OWNER, chat }, start));
     if ("refused" in view) throw Error("job");
     started.resolve(view);
     await finish.promise;
@@ -3979,18 +4093,362 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
     function beforeEnd<T>(ready: Promise<T>) {
       return Promise.race([ready, ended.promise.then(view => { throw Error(view.state); })]);
     }
-    if (kind === "cancel") await beforeEnd(first.model.received(1));
+    if (kind === "cancel" || kind === "failed") await beforeEnd(first.model.received(1));
     if (kind === "answer") await beforeEnd(asking.promise);
     const approval = kind === "approval" ? await beforeEnd(question.promise) : undefined;
     if (approval) await beforeEnd(waiting.promise);
     const current = await harness.jobs.get(OWNER, job);
     if (!current) throw Error("missing");
-    return { b, first, issue, issuer, current, approval, gatekeeper, calls, events, ended: ended.promise, close };
+    observedJob = current;
+    return { b, first, issue, issuer, current, approval, gatekeeper, calls, events, ended: ended.promise, release: held.open, close };
   } catch (error) {
     await close();
     throw error;
   }
 }
+
+test("unpaired job record keeps each legacy aggregate trace mode separate", async () => {
+  const composition = compose({ seat: false, resumeOnStart: false, fetch: async () => { throw Error("offline"); } });
+  const app = await (await bed()).open({ areas: composition.areas, config: { lumiverse: { url: null, user: OWNER } } });
+  const token = await app.auth.mintSession("web shell");
+  const auth = app.auth.answer("page", token.token, "tcp")!;
+  const turns = composition.turns()!;
+  const id = "haul";
+  const scope = { user: OWNER, session: "solo" };
+  const job: JobView = { scope, id, started: 30, startedBy: "user", state: "done", ended: 32,
+    agent: "keeper", brief: "A", usage: { input: 70, output: 12, calls: 1, cacheRead: 0, cacheWrite: 0 } };
+  await turns.env.store.jobs.set(scope, job);
+  const kept = spyOn(turns.trace, "kept");
+  const records = spyOn(turns.trace, "records");
+  try {
+    expect(await readJob({ app, auth }, id)).toEqual({ job, observation: null, lastCallError: null });
+    const { client } = await registeredJobsClient(app);
+    try {
+      expect(await readRecord(client, id, signal, scope)).toEqual({ job, observation: undefined, error: null });
+    } finally { client.close(); }
+    expect(await readQuestions({ app, auth }, id)).toEqual({ questions: [] });
+    expect(await readJob({ app, auth }, id, { trace: "none" })).toMatchObject({ job, trace: [] });
+    expect(kept).not.toHaveBeenCalled();
+    expect(records).not.toHaveBeenCalled();
+    await readJob({ app, auth }, id, { trace: "line" });
+    expect(kept).toHaveBeenCalledTimes(1);
+    expect(records).not.toHaveBeenCalled();
+    await readJob({ app, auth }, id, { trace: "all" });
+    expect(records).toHaveBeenCalledTimes(1);
+  } finally { kept.mockRestore(); records.mockRestore(); await app.close(); }
+});
+
+test("installed job record gates the legacy aggregate without accessing unscoped watches", async () => {
+  const x = await enrolledJob("cancel");
+  const { first, current } = x;
+  const { live, usage, jobs } = first.harness;
+  const probes = [spyOn(live, "waiting"), spyOn(live, "running"), spyOn(usage, "run"),
+    spyOn(first.turns.trace, "kept"), spyOn(first.turns.trace, "records"), spyOn(jobs, "get"), spyOn(jobs, "list")];
+  try {
+    const { id, scope, target } = current;
+    const query = { session: scope.session, chat: "ship", generation: target!.generation, rev: target!.rev };
+    expect(await readJob(first, id, query)).toMatchObject({ job: current, observation: { job: id, scope,
+      press: { chat: "ship", generation: query.generation, rev: query.rev, run: id, attempt: "one", epoch: expect.any(String) } } });
+    for (const [key, value] of Object.entries({ chat: "another", session: "thread", turn: "other", generation: "old", rev: "stale" }))
+      await expect(readJob(first, id, { ...query, [key]: value })).rejects.toMatchObject({ status: 409 });
+    await expect(readJob(first, "missing")).rejects.toMatchObject({ status: 404 });
+    for (const trace of ["all", "line"])
+      await expect(readJob(first, id, { trace })).rejects.toMatchObject({ status: 503 });
+    expect(await readJob(first, current.id, { trace: "none" })).toMatchObject({
+      job: { state: "running", target: current.target }, usage: null, trace: [], windows: [],
+    });
+    for (const probe of probes) expect(probe).not.toHaveBeenCalled();
+    const cancelled = new AbortController();
+    const interrupted = readJob(first, id, {}, cancelled.signal);
+    cancelled.abort(new Error("cancelled"));
+    await expect(interrupted).rejects.toThrow("cancelled");
+    x.issuer.lifetime.abort();
+    expect(await readJob(first, id)).toMatchObject({ job: current, observation: null });
+    const revoked = readJob(first, id);
+    first.state.barred = true;
+    await expect(revoked).rejects.toMatchObject({ status: 403 });
+    first.state.barred = false;
+  } finally {
+    for (const probe of probes) probe.mockRestore();
+    await x.close();
+  }
+});
+
+test("installed job record observes queued and held revisions without inventing a run", async () => {
+  const x = await enrolledJob("queued");
+  const { first, current } = x;
+  try {
+    const { id, scope, target } = current;
+    const expected = (rev: string) => ({ job: id, scope,
+      press: { chat: "ship", generation: account.generation, rev, epoch: expect.any(String), attempt: "one" } });
+    expect(await readJob(first, id)).toEqual({ job: current, observation: expected(target!.rev), lastCallError: null });
+    await expect(first.harness.jobs.hold(OWNER, id)).rejects.toThrow("forbidden");
+    // The protected pause is a cause hold. Exercise an independently
+    // stored held record without changing the live queue or its writer.
+    const job = "parked";
+    const held: JobView = { ...current, id: job, state: "held", target: { job, generation: account.generation, run: null, rev: "later" } };
+    await first.env.store.jobs.set(scope, held);
+    await expect(readJob(first, job, { rev: target!.rev })).rejects.toMatchObject({ status: 409 });
+    expect(await readJob(first, job)).toEqual({ job: held, observation: { ...expected("later"), job }, lastCallError: null });
+    expect(first.model.requests).toHaveLength(0);
+  } finally { await x.close(); }
+});
+
+test("installed job record recovers a failed job without inferring its last error", async () => {
+  const x = await enrolledJob("failed");
+  const { first, current } = x;
+  const legacy = spyOn(first.env.trace, "event");
+  try {
+    x.release();
+    const done = await x.ended;
+    expect(done.state).toBe("failed");
+    expect(await first.harness.jobs.get(OWNER, current.id)).toMatchObject(done);
+    expect(legacy.mock.calls.some(([r]) => r.run === current.id && r.event.kind === "call_ended" && r.event.error)).toBeFalse();
+    const heads = await first.authority.read(first.auth, { chat: "ship", session: current.scope.session,
+      kind: "run", operation: "run-heads", depth: "summary", run: current.id, id: current.id,
+      generation: account.generation }, signal, scope => first.harness.watches.runHeads!(scope, current.id, { limit: 1, signal }));
+    expect(heads.items).toMatchObject([{ state: "ended" }]);
+    expect(await readJob(first, current.id)).toMatchObject({ job: done, observation: null, lastCallError: "invalid" });
+  } finally { legacy.mockRestore(); await x.close(); }
+  const second = await mounted(x.b, input => {
+    const limits = input.limits();
+    input.limits = () => ({ ...limits, rows: 10, bytes: 8192, scan: 50, preview: 10, documentBytes: 8192 });
+  }, { generation: "later" });
+  const done = await x.ended;
+  const query = { generation: account.generation, session: current.scope.session, chat: "ship", rev: done.target!.rev };
+  const original = second.harness.watches;
+  const watches = { ...original };
+  second.harness.watches = watches;
+  const trace = original.tracePage!;
+  const heads = original.runHeads!;
+  const marks: number[] = [];
+  let bytes = 0;
+  let rows = 0;
+  watches.tracePage = async (target, request) => {
+    const page = await trace(target, request);
+    marks.push(request.at!);
+    bytes += request.bytes!;
+    rows += request.scan!;
+    expect(target).toMatchObject({ generation: account.generation, run: done.id, scope: { generation: "later" } });
+    expect(request).toMatchObject({ limit: 1, scan: 1, fields: "summary", seqs: [request.at],
+      after: request.at! - 1, agent: "assistant-1" });
+    return page;
+  };
+  watches.runHeads = async (scope, run, request) => {
+    bytes += request.bytes!;
+    rows += request.scan!;
+    return heads(scope, run, request);
+  };
+  const unknown = { job: done, observation: null, lastCallError: null };
+  const read = () => readJob(second, current.id, query);
+  try {
+    expect(await read()).toEqual({ ...unknown, lastCallError: "invalid" });
+    expect(marks).toHaveLength(2);
+    expect(marks[1]).toBeGreaterThan(marks[0]!);
+    expect(bytes).toBeLessThanOrEqual(8192);
+    expect(rows + 4).toBe(10);
+    await expect(readJob(second, current.id, { ...query, generation: "later" })).rejects.toMatchObject({ status: 409 });
+    watches.runHeads = heads;
+
+    const store = second.env.store;
+    const key = "jobs/spent/haul";
+    const spent = await store.get(done.scope, key);
+    if (!spent || typeof spent !== "object" || Array.isArray(spent)) throw Error("missing spend");
+    const proof = spent.failedCall;
+    if (!proof || typeof proof !== "object" || Array.isArray(proof)) throw Error("missing proof");
+    expect(digest(proof)).toBe(done.target!.rev);
+    expect(proof).toMatchObject({ ended: { seq: marks[0] }, failed: { seq: marks[1] } });
+    const jobBytes = Buffer.byteLength(JSON.stringify(await store.jobs.get(done.scope, done.id)));
+    const wire = Buffer.byteLength(JSON.stringify([done.id, query]))
+      + Buffer.byteLength(JSON.stringify({ ...unknown, lastCallError: "invalid" }));
+    expect(bytes + wire + 2 * jobBytes + Buffer.byteLength(JSON.stringify(spent))).toBeLessThanOrEqual(8192);
+    await store.delete(done.scope, key);
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, { ...spent, failedCall: { ...proof, execution: digest("other") } });
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, { ...spent, failedCall: { ...proof, error: "scripted refusal" } });
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, { ...spent, extra: "🌊".repeat(2048) });
+    expect(await read()).toEqual(unknown);
+    expect(marks).toHaveLength(2);
+    await store.set(done.scope, key, spent);
+
+    watches.runHeads = async (scope, run, request) => {
+      const page = await heads(scope, run, request);
+      page.items[0]!.rev = digest("superseded");
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    expect(marks).toHaveLength(2);
+    watches.runHeads = heads;
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      page.items[0]!.attempt = 2;
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      if (request.at === marks[1]) page.items[0]!.detail!.digest = digest("other");
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      if (request.at === marks[1]) page.asOf = "superseded";
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => ({ ...await trace(target, request), unavailable: "forbidden" });
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      if (request.at === marks[1]) await store.delete(done.scope, key);
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, spent);
+
+    // Follow the retained execution through a new reader after SQLite
+    // reopen. Losing its proof removes the error without losing spend.
+    watches.tracePage = trace;
+    const { client, records } = await registeredJobsClient(second.app);
+    const loaded = Promise.withResolvers<JobWatched>();
+    const seen: JobWatched[] = [];
+    const follow = watchJob(client, { id: done.id, chat: "ship" }, view => {
+      seen.push(view);
+      if (view.problem) loaded.reject(Error(view.problem));
+      if (view.job && view.current()) loaded.resolve(view);
+    });
+    try {
+      const selected = await loaded.promise;
+      expect(selected).toMatchObject({ job: done, spent: done.usage, error: "invalid", observation: undefined });
+      expect(jobStands(selected)).toContain("invalid");
+      await store.delete(done.scope, key);
+      await follow.refresh();
+      expect(records.at(-1)).toEqual({ session: current.scope.session, generation: account.generation, chat: "ship" });
+      expect(seen.at(-1)).toMatchObject({ job: done, spent: done.usage, error: null });
+      expect(jobStands(seen.at(-1) ?? null)).not.toContain("invalid");
+      await store.set(done.scope, key, spent);
+      await follow.refresh();
+      expect(seen.at(-1)?.error).toBe("invalid");
+      second.state.barred = true;
+      await follow.refresh();
+      expect(seen.at(-1)).toMatchObject({ job: null, spent: null, error: null });
+      expect(selected.lifetime.aborted).toBeTrue();
+    } finally {
+      second.state.barred = false;
+      follow();
+      client.close();
+    }
+
+    const stop = new AbortController();
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      stop.abort();
+      return page;
+    };
+    await expect(readJob(second, current.id, query, stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      await second.app.auth.endSession(second.auth.credential!.hash);
+      return page;
+    };
+    await expect(read()).rejects.toMatchObject({ status: 409 });
+    await expect(read()).rejects.toMatchObject({ status: 403 });
+    expect(second.model.requests).toHaveLength(0);
+  } finally {
+    second.harness.watches = original;
+    await second.app.close();
+  }
+});
+
+test("installed job record rejects old evidence after the same job resumes on a replacement seat", async () => {
+  const x = await enrolledJob("failed");
+  const key = "jobs/spent/haul";
+  const user = { user: OWNER };
+  x.release();
+  const old = await x.ended;
+  const spent = await x.first.env.store.get(user, key).finally(x.close);
+  if (!spent) throw Error("missing spend");
+
+  const replacement = await bed();
+  const opened = await mounted(replacement);
+  try {
+    await opened.env.store.jobs.set(old.scope, old);
+    await opened.env.store.set(user, key, spent);
+    expect(await readJob(opened, old.id)).toEqual({ job: old, observation: null, lastCallError: null });
+  } finally { await opened.app.close(); }
+  const next = await enrolledJob("failed", replacement);
+  const { first } = next;
+  try {
+    next.release();
+    const latest = await next.ended;
+    expect(latest).toMatchObject({ id: old.id, scope: old.scope, state: "failed" });
+    expect(latest.target?.generation).toBe(old.target?.generation);
+    expect(latest.target?.rev).not.toBe(old.target?.rev);
+    expect(await readJob(first, latest.id)).toEqual({ job: latest, observation: null, lastCallError: "key" });
+    await expect(readJob(first, old.id, { rev: old.target!.rev })).rejects.toMatchObject({ status: 409 });
+    await first.env.store.set(user, key, spent);
+    expect(await readJob(first, latest.id)).toEqual({ job: latest, observation: null, lastCallError: null });
+    await first.env.store.jobs.set(old.scope, old);
+    expect(await readJob(first, old.id)).toEqual({ job: old, observation: null, lastCallError: null });
+  } finally { await next.close(); }
+});
+
+test("installed job record bounds a chatless point read and refuses swapped or conflicting evidence", async () => {
+  const first = await mounted(await bed(), input => { liveInputs(input); });
+  const { app, env } = first;
+  const scope = { user: OWNER, session: "solo" };
+  const job = "haul";
+  const target = { job, generation: account.generation, run: job, rev: "current" };
+  const view: JobView = { scope, id: job, started: 30, startedBy: "user", state: "failed", ended: 32,
+    agent: "keeper", brief: "A", usage: { input: 70, output: 12, calls: 1, cacheRead: 0, cacheWrite: 0 },
+    report: "a different call", target };
+  const stored = { ...view, transcript: "private", memberIds: ["crew"], carried: true };
+  const write = (value: JobView) => env.store.jobs.set(scope, value);
+  const query = { session: scope.session, rev: target.rev, generation: target.generation };
+  await write(stored);
+  await busyQuestions(first, "", job);
+  await first.turns.approvals.asked(scope, { id: "held", callId: "one", at: 31, lane: "assistant",
+    agent: { id: "keeper", definition: "keeper", job }, tool: "owner_job_cancel", args: { job: "another" } });
+  const visible = await readQuestions(first, job);
+  expect(visible.questions.map(q => q.id)).toEqual(["held"]);
+  expect(visible.approval).toBeUndefined();
+  await first.turns.approvals.settled(scope, "held", { takenDown: "ended" });
+  expect((await readQuestions(first, job)).questions).toMatchObject([{ id: "held", state: "taken_down" }]);
+  const reads = spyOn(app.db, "query");
+  try {
+    const answer = await readJob(first, job, query);
+    expect(answer).toEqual({ job: view, observation: null, lastCallError: null });
+    const sql = reads.mock.calls.find(([sql]) => sql.includes("CASE WHEN octet_length(value)<=?1 THEN value"))?.[0];
+    if (!sql) throw Error("missing bounded query");
+    const plan = app.db.query<{ detail: string }, [number, string, string]>("EXPLAIN QUERY PLAN " + sql)
+      .all(app.config.live.boardReadBytes, OWNER, job);
+    expect(plan.map(r => r.detail)).toEqual([expect.stringContaining("SEARCH job USING INDEX")]);
+  } finally { reads.mockRestore(); }
+  await expect(readJob(first, job, { ...query, chat: "ship" })).rejects.toMatchObject({ status: 409 });
+  await expect(readJob({ app, auth: { ...first.auth, credential: null } }, job)).rejects.toMatchObject({ status: 403 });
+  const pending = readJob(first, job, query);
+  const replacement = { ...view, target: { ...target, generation: "other" }, usage: { ...view.usage, input: 6 } };
+  await write(replacement);
+  await expect(pending).rejects.toMatchObject({ status: 409 });
+  await expect(readJob(first, job, query)).rejects.toMatchObject({ status: 409 });
+  expect(await readJob(first, job, { ...query, generation: "other" })).toEqual({
+    job: replacement, observation: null, lastCallError: null,
+  });
+  await write({ ...view, state: "asking", ended: undefined, asks: { at: 7, tokens: 8,
+    target: { ...target, rev: "wrong", question: "first", questionRev: "second" } } });
+  await expect(readJob(first, job)).rejects.toMatchObject({ status: 409 });
+  const turn = await app.writes.run(() => first.store.user(OWNER).beginTurn({ chat: "ship", kind: "normal" }).id);
+  const chat = { session: "journey", chat: "ship", turn };
+  const historical = { ...view, scope: { user: OWNER, ...chat } };
+  await env.store.jobs.set(historical.scope, historical);
+  expect(await readJob(first, job, chat)).toEqual({ job: historical, observation: null, lastCallError: null });
+  await expect(readJob(first, job, query)).rejects.toMatchObject({ status: 409 });
+  await write({ ...view, report: "🌊".repeat(app.config.live.boardReadBytes / 4) });
+  await expect(readJob(first, job)).rejects.toMatchObject({ status: 413 });
+});
 
 async function readDecision(owner: Mounted, item: Original) {
   const route = owner.app.routes.fix().get("/api/v1/live/receipts/:op")?.get("GET")?.route;
@@ -4008,6 +4466,292 @@ async function reopened(b: Bed, item: Original) {
   issuer.saved.set(item.control.op, item);
   return owner;
 }
+
+async function registeredJobsClient(app: App, cancel?: (op: string, query: Record<string, unknown>) => void,
+  helper?: { select(job: string, id: string, body: unknown): void; shown(): void; lose: boolean }) {
+  const routes = app.routes.fix();
+  const token = await app.auth.mintSession("web shell");
+  const records: Record<string, unknown>[] = [];
+  const reads: string[] = [];
+  const road: Road = {
+    kind: "direct", async follow() {}, async unfollow() {}, close() {},
+    onLive: () => () => {},
+    async request(method, path, body, credential) {
+      const auth = app.auth.answer("page", credential, "tcp");
+      if (!auth) return { status: 401, text: "" };
+      const url = new URL(path, "https://fixture.invalid");
+      const [, , , resource, id, field, question, decision] = url.pathname.split("/");
+      const receipt = resource === "live" && id === "receipts";
+      const answer = field === "questions" && question && decision === "answer";
+      // Leave unrelated settings, start and work panes offline.
+      if (!receipt && (resource !== "jobs" || id === "switches")) return { status: 503, text: "" };
+      const pattern = receipt ? "/api/v1/live/receipts/:op" : answer ? "/api/v1/jobs/:job/questions/:question/answer"
+        : "/api/v1/jobs" + (field ? "/:job/" + field : "");
+      if (method !== "GET" && method !== "POST") throw Error("method");
+      const route = routes.get(pattern)?.get(method)?.route;
+      if (!route || "raw" in route || route.access !== "page") throw Error("route");
+      const value: unknown = body === undefined ? undefined : JSON.parse(body);
+      if (route.body ? bodyProblem(route.body, value) : value !== undefined) throw Error("body");
+      const query = readQuery(!field ? { ...route.query, limit: shape.whole({ least: 1 }) } : route.query ?? {}, url.searchParams, pattern);
+      if (!query.ok) throw Error(query.why);
+      const params: Record<string, string> = receipt ? { op: field } : id ? { job: id } : {};
+      if (method === "POST" && answer && helper) {
+        params.question = decodeURIComponent(question);
+        helper.select(id, params.question, value);
+      } else if (method === "POST") {
+        if (!cancel || field !== "cancel" || typeof query.value.op !== "string") throw Error("unexpected");
+        cancel(query.value.op, query.value);
+      } else if (field === "record") records.push(query.value);
+      if (receipt) reads.push(field);
+      try {
+        const reply = await route.handle({ auth, user: auth.user, signal, params, query: query.value, body: value });
+        if (method === "GET" && field === "questions") helper?.shown();
+        if (method === "POST") {
+          expect(reply).toMatchObject({ ...(answer ? { answered: true } : { done: true }), receipt: { state: "effective" } });
+          if (!answer || helper?.lose) throw Error("lost");
+        }
+        return { status: 200, text: JSON.stringify(reply) };
+      } catch (e) {
+        if (!(e instanceof RouteError)) throw e;
+        return { status: e.status, text: JSON.stringify({ error: e.message }) };
+      }
+    },
+  };
+  const client = createClient({
+    timers: browserDeps().timers, missing: createStore(null), canSwitch: false, settings: createUiSettings(null), close() {},
+    async connect() {
+      return { state: { phase: "direct", address: "fixture" }, credential: { token: () => token.token,
+        async renew() { return false; } }, road };
+    },
+  });
+  return { client, records, reads };
+}
+
+test("a chatless Jobs start places its own generated seat outside the account catalog", async () => {
+  const reservations = new Map<string, string>();
+  const first = await mounted(await bed(), input => {
+    input.live = { activation: () => ({ lifetime: "tide", signal }) };
+    delete input.original;
+  }, {}, false, undefined, { reservations, answers: [{ pieces: [{ text: "B" }] }] });
+  try {
+    const start = first.app.routes.fix().get("/api/v1/jobs")?.get("POST")?.route;
+    if (!start || !("handle" in start)) throw Error("start");
+    const ended = Promise.withResolvers<JobView>();
+    first.turns.onJob(job => { if (job.ended !== undefined) ended.resolve(job); });
+    const request = { auth: first.auth, user: OWNER, signal, params: {}, query: {}, body: { definition: "co-gm", brief: "A" } };
+    await expect(start.handle({ ...request, auth: { ...first.auth, credential: null } })).rejects.toThrow();
+    expect(reservations.size).toBe(0);
+    const started = await start.handle(request);
+    const job = await ended.promise;
+    expect(started).toMatchObject({ job: { id: job.id, scope: job.scope } });
+    expect(job.scope.chat).toBeUndefined();
+    expect(job.scope.session).not.toBe("catalog");
+    expect(job.state).toBe("done");
+    expect(first.model.requests).toHaveLength(1);
+    expect(await readJob(first, job.id)).toMatchObject({ job: { scope: job.scope, state: "done" } });
+  } finally {
+    await first.app.close();
+    expect(reservations.size).toBe(0);
+  }
+});
+
+for (const go of [true, false]) test("the Jobs entry answers the enrolled helper and retains go=" + go + " across visits", async () => {
+  const b = await bed();
+  await mkdir(b.paths.files, { recursive: true });
+  await writeFile(b.paths.globalConfig, "permissions:\n  engine: confirm\n");
+  const reservations = new Map<string, string>();
+  const compete = go ? { reserved: gate(), release: gate() } : undefined;
+  const calls: ProducerCall[] = [];
+  const first = await mounted(b, input => {
+    const lifetime = new AbortController();
+    input.live = { activation: () => ({ lifetime: "tide", signal: lifetime.signal }) };
+    delete input.original;
+  }, {}, false, undefined, { reservations, calls, compete, answers: [
+    ...go ? [{ pieces: [], end: { error: "400: scripted refusal" } }] : [],
+    { pieces: [{ call: "roll", args: { sum: "2+2" }, id: "write" }] }, { pieces: [{ text: "B" }] },
+  ] });
+  const start = first.app.routes.fix().get("/api/v1/chats/:chat/jobs")?.get("POST")?.route;
+  if (!start || !("handle" in start)) throw Error("start");
+  const queued = Promise.withResolvers<JobView>();
+  let ended = Promise.withResolvers<JobView>();
+  first.turns.onJob(view => {
+    queued.resolve(view);
+    if (view.ended !== undefined) ended.resolve(view);
+  });
+  const waitingFor = Promise.withResolvers<void>();
+  const updates = first.app.live.follow(LIVE_JOBS, { take() {
+    if (first.app.db.query("SELECT 1 FROM approval WHERE user=? AND state='waiting'").get(OWNER)) waitingFor.resolve();
+    return true;
+  } });
+  const launch = async (signal: AbortSignal) => start.handle({ auth: first.auth, user: OWNER, signal,
+    params: { chat: "ship" }, query: {}, body: { definition: "co-gm", brief: "A" } });
+  const cancel = new AbortController();
+  const other = compete && launch(cancel.signal);
+  if (compete) await compete.reserved.opened;
+  const started = await launch(signal);
+  const current = await queued.promise;
+  expect(started).toMatchObject({ job: { id: current.id } });
+  if (compete) {
+    expect([...reservations].some(([id, session]) => id !== current.id && session !== current.scope.session)).toBeTrue();
+    cancel.abort();
+    compete.release.open();
+    await expect(other).rejects.toThrow();
+    const failed = await ended.promise;
+    expect(failed.state).toBe("failed");
+    expect(first.model.requests).toHaveLength(1);
+    expect((await first.harness.jobs.get(OWNER, current.id))?.target).toEqual(failed.target);
+    const resume = first.app.routes.fix().get("/api/v1/jobs/:job/resume")?.get("POST")?.route;
+    if (!resume || !("handle" in resume)) throw Error("resume");
+    ended = Promise.withResolvers<JobView>();
+    expect(await resume.handle({ auth: first.auth, user: OWNER, signal, params: { job: current.id }, query: {}, body: {} }))
+      .toMatchObject({ job: { id: current.id, scope: current.scope } });
+  }
+  expect(reservations.get(current.id)).toBe(current.scope.session);
+  await Promise.race([waitingFor.promise, ended.promise.then(() => { throw Error("no wait"); })]);
+  updates.stop();
+  const [target] = first.turns.approvals.ofJob(OWNER, current.id);
+  expect(target.state).toBe("waiting");
+  await busyQuestions(first, "ship", current.id);
+  if (go) await first.app.writes.run(db => db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+    VALUES(?,'expired','ship',NULL,?,'{}','old','roll','engine',json_quote(printf('%.*c',?,'a')),1,'taken_down')`,
+    [OWNER, current.id, first.authority.jobReadLimits().bytes]));
+  const writes: string[] = [];
+  const answer: Extract<Decision, { kind: "approval" }>["answer"] = go ? { go: true } : { go: false, reason: "low tide" };
+  const lost = Promise.withResolvers<void>();
+  let questions = Promise.withResolvers<void>();
+  let count = 0;
+  const { client, reads } = await registeredJobsClient(first.app, undefined, {
+    lose: !go,
+    shown() {
+      count++;
+      // Let the client parse the registered reply and the page render it.
+      const { resolve } = questions;
+      setImmediate(() => resolve());
+    },
+    select(job, id, body) {
+      if (!isRecord(body) || !isRecord(body.press) || typeof body.press.op !== "string") throw Error("press");
+      expect([job, id]).toEqual([current.id, target.id]);
+      writes.push(body.press.op);
+      expect(body).toMatchObject({ ...answer, press: { run: current.id, generation: account.generation } });
+    },
+  });
+  const off = client.state.subscribe(state => {
+    if (state.phase === "failed") lost.resolve();
+  });
+  const dom = openPage();
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const route = { page: "jobs", at: [current.id] };
+  const app: UiApp = { client, timers: browserDeps().timers, shell: go ? "web" : "drawer", route: createStore(route),
+    go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+  const visit = () => act(() => {
+    if (jobsPage.needsChat) throw Error("chat required");
+    render(h(AppContext.Provider, { value: app }, jobsPage.render(route)), root);
+  });
+  const row = () => dom.document.querySelector("[data-question]");
+  try {
+    await visit();
+    await questions.promise;
+    const waiting = row();
+    if (!waiting) throw Error("waiting");
+    expect(waiting.getAttribute("data-question")).toBe(target.id);
+    expect(waiting.textContent).toContain(target.tool);
+    expect(waiting.textContent).toContain("2+2");
+    expect(!!root.querySelector("[data-history-omitted]")).toBe(go);
+    expect(count).toBe(1);
+    expect(calls).toHaveLength(0);
+    if (!go) {
+      const input = waiting.querySelector("input");
+      if (!input) throw Error("reason");
+      await act(() => { input.value = " low tide "; input.dispatchEvent(new PageEvent("input")); });
+    }
+    const button = waiting.querySelectorAll("button").find(b => b.textContent === (go ? "Go ahead" : "Don't"));
+    if (!button) throw Error("decision");
+    questions = Promise.withResolvers<void>();
+    await act(() => button.click());
+    if (!go) {
+      await lost.promise;
+      await ended.promise;
+      await act(() => client.reconnect());
+    }
+    await questions.promise;
+    expect((await ended.promise).state).toBe("done");
+    expect(row()?.getAttribute("data-question-state")).toBe("answered");
+    expect(row()?.querySelector("button")).toBeNull();
+    if (!go) {
+      expect(root.querySelector("[data-receipt]")).toBeTruthy();
+      expect(row()?.textContent).toContain("low tide");
+    }
+    expect(count).toBe(2);
+    await act(() => render(null, root));
+    questions = Promise.withResolvers<void>();
+    await visit();
+    await questions.promise;
+    expect(row()?.getAttribute("data-question-state")).toBe("answered");
+    expect(row()?.querySelector("button")).toBeNull();
+    if (!go) expect(row()?.textContent).toContain("low tide");
+    expect(!!root.querySelector("[data-history-omitted]")).toBe(go);
+    expect(first.turns.approvals.ofJob(OWNER, current.id).filter(q => q.id === target.id))
+      .toMatchObject([{ id: target.id, state: "answered", answer }]);
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual(go ? [] : writes);
+    expect(calls).toHaveLength(go ? 1 : 0);
+  } finally {
+    await act(() => render(null, root));
+    dom.close();
+    off();
+    client.close();
+    await first.app.close();
+    expect(reservations.size).toBe(0);
+  }
+});
+
+test("the registered Jobs reader recovers a lost enrolled cancellation by its original receipt", async () => {
+  const x = await enrolledJob("queued");
+  const { first, current } = x;
+  const { app } = first;
+  const writes: string[] = [];
+  const { client, reads } = await registeredJobsClient(app, (op, query) => {
+    if (!current.target) throw Error("missing target");
+    writes.push(op);
+    // Bind the operation at the enrolled writer using its own target.
+    const original = x.issue(op, current, { kind: "cancelJob", target: current.target });
+    expect(query).toEqual(pressOf(original));
+  });
+  const loaded = Promise.withResolvers<JobsShown>();
+  const lost = Promise.withResolvers<JobsShown>();
+  const recovered = Promise.withResolvers<JobsShown>();
+  const reader = readJobs(client, "ship", shown => {
+    if (shown.problem) loaded.reject(Error(shown.problem));
+    if (!shown.jobs && !shown.loading) lost.reject(Error("lost selection"));
+    if (shown.jobs) loaded.resolve(shown);
+    if (shown.cancelled?.refused) {
+      if (reads.length) recovered.reject(Error(shown.cancelled.refused));
+      else lost.resolve(shown);
+    }
+    if (shown.cancelled?.refused === null && shown.jobs?.[0]?.state === "cancelled") recovered.resolve(shown);
+  });
+  try {
+    expect((await loaded.promise).jobs?.[0]?.state).toBe("queued");
+    await expect(readRecord(client, current.id, signal, current.scope, "previous")).rejects.toMatchObject({ status: 409 });
+    reader.cancel(current.id);
+    expect((await lost.promise).cancelled?.refused).toContain("lost");
+    expect((await first.harness.jobs.get(OWNER, current.id))?.state).toBe("cancelled");
+    client.reconnect();
+    expect((await recovered.promise).cancelled).toEqual({ job: current.id, refused: null });
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual(writes);
+    expect(x.events.filter(v => v.state === "cancelled")).toHaveLength(1);
+    expect(first.model.requests).toHaveLength(0);
+    first.state.barred = true;
+    await expect(readRecord(client, current.id, signal)).rejects.toMatchObject({ status: 403 });
+  } finally {
+    first.state.barred = false;
+    reader.stop();
+    client.close();
+    await x.close();
+  }
+});
 
 test("a queued cancellation lost after the job write confirms its one transition on reopen", async () => {
   const x = await enrolledJob("queued");
@@ -4074,6 +4818,10 @@ test("a waiting job resumes once on the original question and revision", async (
     expect(await decide(first, issue("replaced", current, variant))).toMatchObject({ receipt: { state: "refused" } });
     issuer.policy.head = original => original.live?.head;
     expect((await first.harness.jobs.get(OWNER, current.id))?.asks?.target).toEqual(target);
+    expect(await readJob(first, current.id)).toMatchObject({
+      job: { target: current.target, asks: { target }, usage: { input: 1000, output: 100 } },
+      observation: { press: { rev: target.rev, run: target.run, generation: target.generation } },
+    });
     expect(first.model.requests).toHaveLength(1);
     const result = await decide(first, item);
     expect(result).toMatchObject({ done: true, receipt: { state: "effective", requested: "answerJob", observed: target.rev } });
@@ -4093,10 +4841,36 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   const { first, issue, current, gatekeeper } = x;
   const target = x.approval!;
   const variant: Decision = { kind: "approval", target, answer: { go } };
-  const item = issue("answer", current, variant);
+  let item: Original;
   try {
-    const waiting = () => first.turns.approvals.ofJob(OWNER, current.id);
+    const waiting = () => first.turns.approvals.ofJob(OWNER, current.id).filter(row => row.id === target.id);
     expect(waiting()).toMatchObject([{ id: target.id, state: "waiting", tool: "roll" }]);
+    // A job observation cannot stand in for the independently enrolled
+    // approval, even while that exact question is waiting.
+    expect(target.rev).not.toBe(current.target!.rev);
+    await busyQuestions(first, "ship", current.id);
+    if (go) {
+      await first.app.writes.run(db => db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=?)
+        INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+        SELECT ?, 'past-'||i, 'ship', NULL, ?, '{}','old','roll','engine','{}',i,'waiting' FROM n`,
+        [first.authority.jobReadLimits().rows, OWNER, current.id]));
+      await expect(readQuestions(first, current.id)).rejects.toMatchObject({ status: 413 });
+      await first.app.writes.run(db => db.run(
+        "UPDATE approval SET state='taken_down' WHERE user=? AND job=? AND id LIKE 'past-%'", [OWNER, current.id]));
+    }
+    const questions = await readQuestions(first, current.id);
+    expect(questions.questions.map(q => q.id)).toEqual([target.id]);
+    expect(questions.historyOmitted).toBe(go ? true : undefined);
+    expect(x.issuer.saved.size).toBe(0);
+    expect(questions).toMatchObject({ approval: { id: target.id, call: target.callId,
+      press: { generation: target.generation, rev: target.rev, attempt: "one", run: current.id } } });
+    item = issue("answer", current, variant);
+    const { op, ...observed } = pressOf(item);
+    expect({ id: target.id, call: target.callId, press: observed }).toEqual(questions.approval!);
+    expect(JSON.stringify(questions)).not.toContain(target.argsDigest);
+    const page = await readJob(first, current.id);
+    expect(page).toMatchObject({ job: { target: current.target }, observation: { press: { rev: current.target!.rev } } });
+    expect(JSON.stringify(page)).not.toContain(target.argsDigest);
     expect(await first.harness.approvals.answer(OWNER, target.id, { go })).toMatchObject({ answered: false });
     const stale = issue("changed", current, { ...variant, target: { ...target, argsDigest: digest({ sum: "1" }) } });
     await expect(decide(first, stale)).rejects.toThrow("stale");
@@ -4109,8 +4883,9 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
     gatekeeper.allowed = () => true;
     expect(waiting()[0].state).toBe("waiting");
     expect(x.calls).toHaveLength(0);
-    const sent = await decide(first, item);
+    const sent = await decide(first, item, { ...questions.approval!.press, op });
     expect(sent).toMatchObject({ answered: true, state: "answered", receipt: { state: "effective", target: target.id } });
+    expect(await readDecision(first, item)).toMatchObject({ receipt: { op, observed: target.rev, state: "effective" } });
     expect(await decide(first, item)).toEqual(sent);
     expect((await x.ended).state).toBe("done");
     expect(waiting()).toMatchObject([{ state: "answered", answer: { go } }]);
@@ -4126,8 +4901,64 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   const second = await reopened(x.b, item);
   expect(await readDecision(second, item)).toMatchObject({ receipt: { target: target.id, state: "effective" } });
   expect(await decide(second, item)).toMatchObject({ answered: true, receipt: { state: "effective" } });
-  expect(second.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ state: "answered", answer: { go } }]);
+  const history = second.turns.approvals.ofJob(OWNER, current.id).filter(row => row.chat === "ship" && row.turn === null);
+  expect(history.filter(row => row.id === target.id)).toMatchObject([{ state: "answered", answer: { go } }]);
+  expect(history).toHaveLength(go ? second.authority.jobReadLimits().rows + 2 : 1);
   expect(second.model.requests).toHaveLength(0);
+});
+
+test("a helper approval needs one current waiting cut through dispatch", async () => {
+  const x = await enrolledJob("approval");
+  const { first, current, gatekeeper, issue } = x;
+  const target = x.approval!;
+  const variant: Decision = { kind: "approval", target, answer: { go: true } };
+  try {
+    const read = () => readQuestions(first, current.id);
+    const chosen = (await read()).approval!;
+    expect(chosen.id).toBe(target.id);
+    for (const key of ["expired", "missing", "changed", "competing"] as const) {
+      gatekeeper[key] = true;
+      const page = await read();
+      expect(page.questions).toMatchObject([{ id: target.id, state: "waiting" }]);
+      expect(page.approval).toBeUndefined();
+      expect(await decide(first, issue(key, current, variant), { ...chosen.press, op: key }))
+        .toMatchObject({ answered: false, receipt: { state: "refused" } });
+      gatekeeper[key] = false;
+    }
+    const { writes } = first.app;
+    const other = await writes.run(db => db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+      SELECT user,'other',chat,turn,job,agent,call,tool,lane,args,asked,state FROM approval WHERE user=? AND id=?`,
+      [OWNER, target.id]));
+    expect(other.changes).toBe(1);
+    const multiple = await read();
+    expect(multiple.questions).toHaveLength(2);
+    expect(multiple.approval).toBeUndefined();
+    await writes.run(db => db.run("UPDATE approval SET args=? WHERE user=? AND id='other'",
+      ["x".repeat(first.authority.jobReadLimits().bytes), OWNER]));
+    await expect(read()).rejects.toMatchObject({ status: 413 });
+    await writes.run(db => db.run("DELETE FROM approval WHERE user=? AND id='other'", [OWNER]));
+    const update = (agent: LiveSelection["agent"]) => writes.run(db => db.run(
+      "UPDATE approval SET agent=? WHERE user=? AND id=?", [JSON.stringify(agent), OWNER, target.id]));
+    await update({ ...gatekeeper.member.agent, definition: "another" });
+    expect((await read()).approval).toBeUndefined();
+    await update(gatekeeper.member.agent);
+    expect((await read()).approval).toEqual(chosen);
+    let retained = 0;
+    gatekeeper.allowed = () => { retained++; return true; };
+    gatekeeper.current = () => retained < 2;
+    expect(await decide(first, issue("late-withdrawal", current, variant)))
+      .toMatchObject({ answered: false, receipt: { state: "refused" } });
+    expect(retained).toBe(2);
+    gatekeeper.allowed = () => true;
+    let checks = 0;
+    gatekeeper.current = () => ++checks <= 2;
+    expect(await decide(first, issue("withdraw", current, variant), { ...chosen.press, op: "withdraw" }))
+      .toMatchObject({ answered: false, receipt: { state: "refused" } });
+    expect(checks).toBeGreaterThan(2);
+    expect(x.calls).toHaveLength(0);
+    expect((await read()).approval).toBeUndefined();
+    expect(first.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ state: "waiting" }]);
+  } finally { await x.close(); }
 });
 
 test("replacing an enrolled actor while its approval waits cannot release the parked write", async () => {
@@ -4317,7 +5148,7 @@ test("the registered Stop and Close target one " + phase + (chat ? " chat" : " c
       const pending = await receipt(call);
       expect(pending.receipt.state).toBe("pending");
       expect((await head()).result.view.state).toBe("closed");
-      expect((await call("GET", "", "", { chat: "none" })).items[0]?.state).toBe("open");
+      expect((await call("GET", "", "", { chat: "none" })).items[0]).toMatchObject({ state: "open" });
       await owner.app.close();
       owner = await open();
       issuer.saved.set(close.control.op, close);
@@ -4438,7 +5269,8 @@ test("the registered Stop and Close target one " + phase + (chat ? " chat" : " c
     const listed = await reopened("GET", "", "", { chat: chat ?? "none" });
     const listedHead = listed.items.find(row => row.id === session);
     expect(listedHead).toMatchObject({ state: "closed", run: null, rev: (await head()).result.rev });
-    expect(listedHead?.stoppable).toBeUndefined();
+    if (!listedHead || "kind" in listedHead) throw Error("missing");
+    expect(listedHead.stoppable).toBeUndefined();
     expect(await readDecision(owner, item)).toMatchObject({ receipt: { state: "effective", target: session } });
     expect(await stopRun(owner, item, "talk")).toEqual(sent);
     const history = await owner.authority.read(owner.auth, { kind: "run", id: run, chat, session, run, generation,
@@ -4674,7 +5506,9 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   const source = new StandInDb();
   cleanup.defer(() => source.close());
   const chat = "ship";
-  const playing = mode === "standing scene";
+  const playing = mode.startsWith("standing scene");
+  const limits = facts().limits;
+  if (playing) limits.scan = CONFIG_DEFAULTS.workers.readSources;
   const history = mode === "stream" || mode === "standing";
   const person = { id: "char-a", name: "A", user_id: OWNER };
   const place = { title: "Bay" };
@@ -4754,10 +5588,11 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
     { kind: "session", id: plan.lead, bytes: JSON.stringify([session, plan.lead]) },
     { kind: "person", id: "@character:" + person.id, bytes: JSON.stringify(person) },
   ];
+  const refs = inventory.map(({ kind, id, bytes }) =>
+    ({ kind, id, rev: "1", digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") }));
   if (playing) plan.outline = { window: "outline", artifact: "bay", use: "anchor", role: "author", phases: ["plan", "tell"],
     rights: ["read", "create", "lock", "pin", "release"],
-    sources: inventory.map(({ kind, id, bytes }) =>
-      ({ kind, id, rev: "1", digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") })) };
+    sources: refs };
   let assignment: LeadApproval | undefined;
   let disclose = true;
   const selectedCorrection = { ref: "", rev: "" };
@@ -4780,6 +5615,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   let issued!: ReturnType<typeof liveInputs>;
   let request!: applicationAuthority.RunnerRequest;
   let member!: LiveSelection;
+  const scriptFailed = Promise.withResolvers<never>();
   function start() {
     const steps: Answer[] = [];
     function step(call: string, id: string, args: () => JsonObject) {
@@ -4787,7 +5623,12 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
         first.continuation.add(history ? "fleet" : session);
         expect(offered).toBe(0);
         expect(approvals).toBe(0);
-        return { pieces: [{ call, args: args(), id }] };
+        try {
+          return { pieces: [{ call, args: args(), id }] };
+        } catch (error) {
+          scriptFailed.reject(error);
+          throw error;
+        }
       });
     }
     if (standing) step("workflow", "choice", () => {
@@ -4800,6 +5641,11 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
       step("contract_check", "stale", () => ({ mode: "check", action: "reply.release", bindingRev: "earlier" }));
     }
     return mounted(b, (input, app, turns) => {
+      if (playing) {
+        // Match the installed scan on both opens without raising the other ceilings.
+        expect(serviceLimits(app).scan).toBe(limits.scan);
+        input.limits = () => limits;
+      }
       issued = liveInputs(input);
       input.registry = () => registry;
       input.live!.actor = (actual, lead) => {
@@ -4835,10 +5681,12 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
           if (assignment && same(assignment.scope, scope)) return { auth: credential, approval: assignment, signal };
         },
         reference(db, where, recipient, source) {
-          if (db === app.db && recipient === member.id && same(where, member.scope)
-            && plan.outline?.sources.some(r => same({ ...r, space: request.scope.path.space }, source))) {
-            return inventory.find(item => item.kind === source.kind && item.id === source.id)?.bytes;
-          }
+          if (db !== app.db || !assignment || !Bun.deepEquals(where, assignment.scope, true)
+            || recipient !== plan.principal && (recipient !== member.id || request.scope.path.space !== source.space)) return;
+          const i = refs.findIndex(r => r.kind === source.kind && r.id === source.id
+            && r.rev === source.rev && r.digest === source.digest);
+          if (i < 0) return;
+          return inventory[i]?.bytes;
         },
         approve(db, proposal) {
           approvals++;
@@ -4878,7 +5726,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   const first = await start();
   credential = first.auth;
   if (selected) {
-    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow, session: standing ? plan.lead : undefined }, facts().limits, () => !first.app.builds.barred);
+    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow, session: standing ? plan.lead : undefined }, limits, () => !first.app.builds.barred);
     expect(choice.contracts).toBeTrue();
     plan.policy.workflow = choice.source.digest;
     if (standing) { plan.standing = { key: plan.lead, version: choice.version }; plan.workflowTool = true; }
@@ -4919,7 +5767,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
       expect(offered).toBe(0);
       return;
     }
-    await Promise.race([producing.opened, done.promise.then(() => { throw Error("missing"); })]);
+    await Promise.race([producing.opened, scriptFailed.promise, done.promise.then(() => { throw Error("missing"); })]);
     if (!assignment) throw Error("missing");
     const { scope } = assignment;
     const run = first.turns.runs.running(OWNER, scope.turn)!;

@@ -40,6 +40,15 @@ export class OwnJobs {
   /** The sessions a start of his claimed before RPH told of their job (`reaches`), until their rows are written. */
   readonly #claimed = new Set<string>();
   readonly #expected: Expected[] = [];
+  readonly #assigned = new Map<string, { run: string; agent: string; chat?: string; current(): boolean }>();
+
+  assign(scope: { user: string; session: string; chat: string | undefined }, run: string, agent: string, current: () => boolean) {
+    const key = `${scope.user}\u0000${scope.session}`;
+    if (this.#assigned.has(key) || this.#known.has(key)) throw new Error("conflict");
+    const entry = { run, agent, chat: scope.chat, current };
+    this.#assigned.set(key, entry);
+    return () => { if (this.#assigned.get(key) === entry) this.#assigned.delete(key); };
+  }
 
   constructor(deps: OwnJobsDeps) {
     this.#d = deps;
@@ -63,11 +72,14 @@ export class OwnJobs {
   told(view: JobView): void {
     const key = `${view.scope.user}\u0000${view.scope.session}`;
     const own = view.startedBy === "user" && view.scope.turn === undefined;
+    const assignment = this.#assigned.get(key);
+    if (assignment && (!own || !assignment.current() || assignment.run !== view.id
+      || assignment.agent !== view.agent || assignment.chat !== view.scope.chat)) return;
     const known = this.#known.get(key);
     if (known !== undefined && known.job !== "") return;
     this.#known.set(key, { own, job: view.id });
     if (!own) return;
-    if (!this.#claimed.delete(key) && this.#claim(view.scope.user, view.scope.chat ?? null, view.agent) === undefined) return;
+    if (!assignment && !this.#claimed.delete(key) && this.#claim(view.scope.user, view.scope.chat ?? null, view.agent) === undefined) return;
     const { user, session } = view.scope;
     this.#d.writes
       .run((db) => db.run("INSERT OR IGNORE INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, 1, ?)", [user, session, view.id, this.#d.now()]), "keeping a job of yours")
@@ -89,6 +101,8 @@ export class OwnJobs {
   async reaches(scope: RunScope): Promise<boolean> {
     if (scope.turn !== undefined) return false;
     const key = `${scope.user}\u0000${scope.session}`;
+    const assigned = this.#assigned.get(key);
+    if (assigned) return assigned.chat === scope.chat && assigned.current();
     const known = this.#known.get(key);
     if (known !== undefined) return known.own;
     if (this.#d.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM own_job WHERE user = ? AND session = ?").get(scope.user, scope.session)?.n === 1) return true;

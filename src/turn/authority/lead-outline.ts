@@ -12,6 +12,7 @@ export interface OutlineGrant {
   use: string;
   role: string;
   phases: [string, string];
+  before?: string[];
   rights: ("read" | "create" | "lock" | "pin" | "release" | "revise" | "amend")[];
   sources: Omit<Ref, "space">[];
   // An inventory alone permits no part writes. Pin the input set before
@@ -53,8 +54,10 @@ export class LeadOutline {
   lock?: Ref;
   phase?: string;
   check?: Check;
+  private inspection?: Ref;
   readonly calls = new Map<string, ApprovalPlan>();
   readonly writes = new Map<string, Edit>();
+  private readonly receipts = new Map<string, Ref>();
   private readonly heads = new Map<string, Ref>();
   private readonly changes = new Map<string, { digest: string; sources: Ref[] }>();
 
@@ -68,7 +71,7 @@ export class LeadOutline {
     const [use] = effective.uses;
     requireEvidence(use && effective.uses.length === 1 && use.window === grant.window && use.role === grant.role
       && use.id === grant.use && use.scope === "turn" && use.require === "locked" && use.fresh === "current"
-      && use.before.includes("reply.release") && use.when?.field === "beatCount"
+      && (!grant.before || same(use.before, grant.before)) && use.before.includes("reply.release") && use.when?.field === "beatCount"
       && use.when.op === "gt" && typeof use.when.value === "number"
       && a.registry.predicates.includes(use.when.field) && a.agent?.key, "unresolved");
     const id = use.definition.split("@")[0]!;
@@ -90,7 +93,7 @@ export class LeadOutline {
   known(ref: Ref) {
     const { content } = this;
     return [this.entry?.definition?.ref, content?.chosen.artifact, content?.window?.head, ...content?.revision.parts ?? [],
-      ...Array.from(this.calls.values(), c => c.plan.units[0]?.target)].some(r => r && same(r, ref));
+      ...Array.from(this.calls.values(), c => c.plan.units[0]?.target)].some(r => r && Bun.deepEquals(r, ref, true));
   }
 
   field(row: Parameters<ContractGrant["field"]>[1]) {
@@ -109,6 +112,31 @@ export class LeadOutline {
       return same(this.heads.get(row.rev), row);
     }
     return row.kind === "window-part" && nonblank(row.part);
+  }
+
+  // A lock advances the inspection head without changing the content
+  // head. Pin the exact public head read after the binding check.
+  inspect(revision: string, bindingRev: string) {
+    const head = this.heads.get(revision);
+    requireEvidence(head && this.content?.chosen.bindingRev === bindingRev && this.revision === bindingRev
+      && (!this.inspection || same(this.inspection, head)), "stale");
+    this.inspection = head;
+  }
+
+  releaseProofs(check?: Check) {
+    const { content, inspection } = this;
+    if (!inspection || !content || this.phase !== this.grant.phases[1] || !this.entry?.rights.includes("read")
+      || check?.status !== "satisfied" || check.action !== "reply.release" || check.bindingRev !== content.chosen.bindingRev
+      || check.bindingRev !== this.revision || !Bun.deepEquals(check, this.check, true)) return;
+    return [inspection, ...content.revision.parts];
+  }
+
+  releaseField(row: Parameters<ContractGrant["field"]>[1], beats: BeatProof) {
+    if (!this.content?.chosen.bindingRev || !Bun.deepEquals(this.content, beats, true)) return false;
+    if (!("section" in row) && row.kind === "window") return same(this.inspection, row);
+    if ("section" in row && row.section !== "parts" && row.section !== "history") return false;
+    const ref = "section" in row ? row.detail : row;
+    return this.field(row) && beats.revision.parts.some(part => same(part, ref));
   }
 
   witness(proof: Parameters<NonNullable<ContractGrant["witness"]>>[1]) {
@@ -218,7 +246,18 @@ export class LeadOutline {
         && row.contractDigest === this.resolution?.digest && nonblank(row.rev) && this.content, "stale");
       this.revision = this.content.chosen.bindingRev = row.rev;
     }
+    this.receipts.set(edit.call.op, structuredClone(target));
     this.writes.delete(digest(artifactCall(a, edit.action, [edit.input])));
+  }
+
+  // Harness settles local writes under the originating producer. It
+  // independently checks the Pi operation, custody and stored receipt.
+  settles(approval: ApprovalPlan) {
+    const { call, plan } = approval;
+    const [unit] = plan.units;
+    const target = this.receipts.get(call.op);
+    return !!target && !!unit && plan.units.length === 1 && unit.bindingRev === undefined
+      && unit.local === undefined && Bun.deepEquals(unit.target, target, true) && Bun.deepEquals(this.calls.get(call.op), approval, true);
   }
 
   private edit(call: ProducerCall, args: Record<string, JsonValue>): Edit | undefined {

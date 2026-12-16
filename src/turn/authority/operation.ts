@@ -1,5 +1,6 @@
 // §5.revisions, §5.recovery. The write queue may drain on another request's
 // stack. Each instance closes over one hold and rechecks it inside the write.
+import { isDeepStrictEqual } from "node:util";
 import type {
   AuthorityLease, Check, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, TrustedScope, WorkRef,
 } from "rp-harness/contract";
@@ -7,10 +8,10 @@ import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
 import type { Entry } from "../evidence/journal";
 import { EvidenceService } from "../evidence";
-import { digest, requireEvidence, same } from "../evidence/scope";
+import { digest, type ReadWitness, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, ApprovalPlan, CancelAdapter, Catalog, Held, ProducerPort, TraceTarget, Unit } from "./types";
+import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, Held, ProducerPort, Sponsorship, TraceTarget, Unit } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -120,6 +121,10 @@ export class Operation {
   readonly evidence: EvidenceService;
   readonly effects: Effects;
   readonly scope;
+  readonly children = new Map<string, Operation>();
+  // A completed handover changes which generation can record. It never
+  // changes this operation's identity, original admission or read set.
+  continuation?: readonly ChildPlacement[];
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
   readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
@@ -163,7 +168,8 @@ export class Operation {
   get open() { return !this.#closed; }
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
-    private readonly check: (placing?: string) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
+    private readonly check: (placing?: string, witness?: ReadWitness) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean,
+    readonly sponsor?: { parent: Operation; child?: Operation; capture?: Sponsorship }) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
     this.#stopping = app.builds.stopping;
@@ -172,7 +178,7 @@ export class Operation {
     const evidence = this.evidence = new EvidenceService({
       db: app.db, writes: app.writes, now: () => clock.now(), rows: limits.rows, bytes: limits.bytes,
       scope: this.scope, store, recipient,
-      authorize: (db, s, action) => db === app.db && sameScope(s, this.scope) && this.valid()
+      authorize: (db, s, action, witness) => db === app.db && sameScope(s, this.scope) && this.valid(undefined, witness)
         && (action === "recover" ? !!binding : !recovery && (action === "read" || !!producer && this.current())),
       provenance: (db, s, origin) => {
         if (db !== app.db || !db.inTransaction || !sameScope(s, this.scope) || !(producer || recovery)) return;
@@ -203,7 +209,7 @@ export class Operation {
       external: (db, ref) => held.external(db, ref),
       attest: (db, r) => !!producer && held.attest(db, r),
       observed: (db, r) => !!producer && held.observed(db, r),
-      producer: (_, event) => use.kind === "evidence" && use.action === "publish" && event.sourceStore === store
+      producer: (_, event) => !facts.deliveryProof && use.kind === "evidence" && use.action === "publish" && event.sourceStore === store
         && event.id === use.target.id && event.rev === use.target.rev && same(event.work, facts.origin)
         && event.audience.includes(recipient) && digest(event) === facts.eventDigest,
       intake: (db, event) => held.intake(db, event),
@@ -228,9 +234,9 @@ export class Operation {
     }
   }
 
-  valid(placing?: string): boolean {
+  valid(placing?: string, witness?: ReadWitness): boolean {
     try {
-      if (this.#live && this.check(placing) && !this.#closed) return true;
+      if (this.#live && this.check(placing, witness) && !this.#closed) return true;
     } catch { /* Lost or unreadable authority is terminal for this operation. */ }
     return this.#live = false;
   }
@@ -328,18 +334,26 @@ export class Operation {
     this.#plans.set(id, { approved, step: ++this.#step, dispatched });
   }
 
-  private approvalsSince(start: number) {
-    if (start === this.#step) return true;
+  private approvalsSince(start: number, leadLease = false) {
+    if (start === this.#step) return !leadLease || this.checkpoint();
+    if (leadLease && (!this.#live || this.#closed)) return false;
+    const stepAtRead = this.#step;
+    // A lead's checkpoint already walks the registered policy proofs
+    // and workflow. Read every current approval before that final walk.
+    const covered = leadLease && [...this.facts.basis.contracts, ...this.facts.enrollment?.record.proofs ?? []];
     for (const { approved, step } of this.#plans.values()) {
       if (step <= start) continue;
-      if (!same(approved, this.held.approved?.(this.evidence.db, structuredClone(approved.call)))) return false;
-      if (approved.read && this.evidence.compare({ ...this.facts.basis,
-        sources: [approved.read.policy, ...approved.plan.approvals] }).status !== "current") return false;
+      const current = this.held.approved?.(this.evidence.db, structuredClone(approved.call));
+      if (!(this.held.outline ? Bun.deepEquals(approved, current, true) : same(approved, current))) return false;
+      if (!approved.read) continue;
+      const sources = [approved.read.policy, ...approved.plan.approvals];
+      if (covered && sources.every(ref => covered.some(item => Bun.deepEquals(ref, item, true)))) continue;
+      if (this.evidence.compare({ ...this.facts.basis, sources }).status !== "current") return false;
     }
-    return this.valid();
+    return leadLease ? this.checkpoint() && this.#step === stepAtRead : this.valid();
   }
 
-  lease(key: Uint8Array): AuthorityLease & { catalog?: Catalog } {
+  lease(key: Uint8Array, registered?: (evidence: EvidenceService) => boolean): AuthorityLease & { catalog?: Catalog } {
     const { root, store, actor, run, agent, origin, checkpoint, basis, use, limits, catalog, binding } = this.facts;
     const start = this.#step;
     // Authentication remains the principal's. Only the addressed runner
@@ -351,12 +365,21 @@ export class Operation {
     const snapshot = { scope: this.scope, root, store, actor: id ?? actor, run, agent: selected?.agent ?? agent,
       origin: custody?.origin ?? origin, checkpoint: custody?.checkpoint ?? checkpoint, basis, use, limits, catalog };
     const data = structuredClone(snapshot);
+    // A lead's original JSON cut has already passed the canonical
+    // comparison. Compare its complete structure on each lease check
+    // without sorting and serializing the same two trees again.
+    const lead = !!this.facts.leadAccess;
+    if (lead) requireEvidence(sameScope(data.scope, snapshot.scope) && same(data, snapshot), "forbidden");
     const cursorKey = Uint8Array.from(key);
     let live = true;
+    const observed = !registered && lead && this.held.outline && use.kind === "evidence" && use.action === "record"
+      ? () => this.approvalsSince(start, true)
+      : () => this.checkpoint() && (!registered || registered(this.evidence)) && this.approvalsSince(start);
     const current = () => {
       try {
-        if (live && this.checkpoint() && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
-          && same(data, snapshot) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
+        if (live && observed()
+          && (registered ? isDeepStrictEqual(data, snapshot) : lead ? Bun.deepEquals(data, snapshot, true) : sameScope(data.scope, snapshot.scope) && same(data, snapshot))
+          && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }
       return live = false;
@@ -409,6 +432,8 @@ export class Operation {
     this.#completed = completed && this.#live;
     this.#closed = true;
     this.#live = false;
+    for (const child of this.children.values()) child.close();
+    this.children.clear();
     this.#plans.clear();
     this.effects.disconnect();
   }

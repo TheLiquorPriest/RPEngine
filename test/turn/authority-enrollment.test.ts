@@ -3,10 +3,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { ApiRoutes } from "../../src/shared/api";
 import { initializeWriter } from "rp-harness";
-import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
+import type { JobView, HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
-import { problemsOf, type RouteReply } from "../../src/app";
+import { LIVE_JOBS, problemsOf, type RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import type { App } from "../../src/app";
 import type { CallAuth } from "../../src/app/routes";
@@ -16,19 +18,45 @@ import { storeStamp } from "../../src/app/retained-backup";
 import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { assistantRetention, createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
+import { assistantWork } from "../../src/turn/work";
+import type { IssuedTask, TaskSelection } from "../../src/turn/work/issuance";
+import { SecretsFile } from "../../src/app/secrets";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
-import { originalAuthority } from "../../src/turn/authority/original";
+import { originalAuthority, type AssistantParent } from "../../src/turn/authority/original";
 import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { isRecord } from "../../src/shared/json";
+import { createClient, webConnector } from "../../src/ui/client";
+import { browserDeps } from "../../src/ui/roads";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
+import { PageFor } from "../../src/ui/frame";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
+import { storedTokens } from "../../src/ui/web";
+import { createSessions } from "../../src/ui/web-signin";
+import { settle } from "../ui/asking";
+import { openPage, PageEvent } from "../ui/kept/dom";
+import { button, until } from "../ui/kept/play/mount";
+import { watchChat } from "../../src/ui/live-watch";
+import type { BoardRow } from "../../src/shared/board";
+import type { BoardWatch } from "../../src/ui/board/watch";
+import { readBoardReader } from "../../src/ui/board/reader";
+import { commandSource } from "../../src/ui/board/command-source";
+import { menuOf } from "../../src/ui/board/command-menu";
+import { dispatch } from "../../src/ui/board/command-wire";
+import { steerCall } from "../../src/ui/board/command-client";
 import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-reader";
 import { EvidenceService } from "../../src/turn/evidence";
 import { digest, same } from "../../src/turn/evidence/scope";
 import type { Turns } from "../../src/turn/lane";
 import type { RetentionAuthority, RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
 import type { RetentionOwner } from "../../src/turn/retention-issuer";
-import { bearer, makeBed, OWNER, type Bed } from "../app/helpers";
+import { oneUser, signInTo } from "../../src/app/commands/sign-in";
+import { loadConfig } from "../../src/app/config";
+import { bearer, cliIo, LUMIVERSE, makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
 afterEach(async () => { for (const bed of beds.splice(0)) await bed.remove(); });
@@ -43,6 +71,14 @@ const stock: ReadTemplate = { id: "steps", family: "todo",
 const tool = { name: "correction_preview", family: "revisions" };
 const catalog = "fleet";
 
+// The unmounted Work domain cannot authorize a call in these page fixtures.
+const work: RetentionAuthority["work"] = current => ({
+  authorize: async () => ({ allowed: false, reason: "forbidden" }),
+  resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+  checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
+  record: (s, event) => current()!.evidence.publish(s, event),
+});
+
 function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, policy: () => boolean): Omit<EnrollmentOwner, "retain"> {
   return {
     owner, turns,
@@ -50,12 +86,7 @@ function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, 
       documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
     registry: () => ({ rev: "list", actions: policy() ? ["post"] : [], roles: [], predicates: [] }),
     hold: async () => undefined, recover: async () => "unresolved",
-    work: current => ({
-      authorize: async () => ({ allowed: false, reason: "forbidden" }),
-      resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
-      checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
-      record: (s, event) => current()!.evidence.publish(s, event),
-    }),
+    work,
   };
 }
 
@@ -569,6 +600,8 @@ test("missing, moved, withdrawn or ambiguous originals refuse the authenticated 
     o => { o.record.withdrawn = [o.submission]; },
     o => { o.registry = "old"; },
     o => { o.reads = [...o.reads, { ...stock, id: "another" }]; },
+    o => { o.reads[0].call.name = "task"; },
+    o => { o.reads[0].call.name = "sub"; },
     o => { o.reads[1].correction!.source = ref(o.request.scope.path.space, "other"); },
     o => { o.reads[1].call.gateArgs = {}; },
     o => { o.reads[1].call.requiredRight = "other"; },
@@ -1185,6 +1218,414 @@ function pageRoutes({ app, auth, http }: Pick<Awaited<ReturnType<typeof fixture>
   };
 }
 
+// Exercise the saved installation, not a page minted on an earlier lane.
+async function installation(bed: Bed) {
+  const io = cliIo({ secret: "bay" });
+  const token = crypto.randomUUID();
+  const user = { id: OWNER, username: "port" };
+  const blank = bed.config({ lumiverse: { url: null, user: null } });
+  io.fetch = async (url, init) => {
+    if (url !== LUMIVERSE + "/api/auth/sign-in/username" || init?.method !== "POST") throw Error("offline");
+    return Response.json({ token, user });
+  };
+  await signInTo(LUMIVERSE, user.username, {}, { paths: bed.paths, config: blank, io, version: "1.0.0", what: "rpe up" },
+    oneUser(bed.paths, blank));
+  const { lumiverse } = await loadConfig(bed.paths, {});
+  expect(lumiverse.user).toBe(OWNER);
+  const host = {
+    checks: 0, owner: OWNER, onCheck: async () => {},
+    async fetch(url: string, init: RequestInit) {
+      if (new Headers(init.headers).get("authorization") !== "Bearer " + token) throw Error("offline");
+      if (url === LUMIVERSE + "/api/auth/get-session") {
+        host.checks++;
+        await host.onCheck?.();
+        return Response.json({ user: { ...user, id: host.owner } });
+      }
+      if (url === LUMIVERSE + "/api/v1/chats/another?messages=false")
+        return Response.json({ id: "another", user_id: "other", name: "another", metadata: {}, updated_at: bed.clock.now });
+      if (url === LUMIVERSE + "/api/v1/chats/" + chat + "?messages=false")
+        return Response.json({ id: chat, user_id: OWNER, name: chat, metadata: {}, updated_at: bed.clock.now });
+      return Response.json(null, { status: 404 });
+    },
+  };
+  const local = { fetch: host.fetch, open: () => ({ send() {}, close() {} }) };
+  async function page(app: Awaited<ReturnType<Bed["open"]>>, listening?: Awaited<ReturnType<App["start"]>>) {
+    const server = listening ?? app.listening() ?? await app.start();
+    const reply = await fetch(server.loopback + "/api/v1/signin/lumiverse", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: token }),
+    });
+    expect(reply.status).toBe(200);
+    const body: unknown = await reply.json();
+    if (!isRecord(body) || typeof body.session !== "string") throw Error("unavailable");
+    const auth = app.auth.answer("page", body.session, "tcp")!;
+    return { call: pageRoutes({ app, auth, http: body.session }), auth, server, headers: bearer(body.session), token: body.session };
+  }
+  return { local, config: { lumiverse }, host, page };
+}
+
+test("normal Assistant startup preserves unsigned history without enrolling it on upgrade", async () => {
+  const bed = await makeBed();
+  const { config, local, host, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const model = scriptedModel([{ pieces: [{ text: "B" }] }, { pieces: [{ text: "C" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const first = compose({ ...local,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: first.areas, config });
+    const { call, headers: before } = await page(app);
+    const turns = first.turns()!;
+    const posted = spyOn(turns.harness, "talk");
+    const ids: string[] = [];
+    const displayed: ApiRoutes["POST /api/v1/talks/:talk/earlier"]["reply"][] = [];
+    for (const selected of [chat, null]) {
+      const opened = await call("POST", "", "", {}, { chat: selected, message: "bay" });
+      ids.push(opened.talk.id);
+      await posted.mock.results.at(-1)?.value;
+      const read = await call("GET", "/:talk", opened.talk.id);
+      expect(read.entries.map(entry => entry.kind)).toEqual(["user", "agent"]);
+      const [question, answer] = read.entries;
+      if (question?.kind !== "user" || answer?.kind !== "agent") throw Error("missing");
+      displayed.push({ kind: "unverified", exchanges: [{ question: question.text, answer: answer.text }] });
+      expect(read.source).toBe("recent");
+      expect(read.unavailable).toBe("unknown");
+    }
+    expect(displayed).toEqual([
+      { kind: "unverified", exchanges: [{ question: "bay", answer: "B" }] },
+      { kind: "unverified", exchanges: [{ question: "bay", answer: "C" }] },
+    ]);
+    expect(model.requests).toHaveLength(2);
+    expect(retainedBackup(app.db, OWNER)).toBeFalse();
+    await app.close();
+    const checks = host.checks;
+    const guarded = compose({ ...local, retention: assistantRetention(() => { throw Error("unexpected"); }) });
+    await expect(bed.open({ areas: guarded.areas, config })).rejects.toThrow("unavailable");
+    expect(host.checks).toBe(checks);
+    const returned = compose(local);
+    const next = await bed.open({ areas: returned.areas, config, version: "1.0.1" });
+    const fresh = await page(next);
+    expect(await next.secrets.read("turn.authority")).toBeNull();
+    expect(next.db.query("SELECT 1 FROM retention_owner").get()).toBeNull();
+    const lane = returned.turns()!;
+    lane.harness.talks = { ...lane.harness.talks! };
+    const liveRead = spyOn(lane.harness.talks, "read");
+    const restarted = spyOn(lane.harness, "talk");
+    const renewed = await fetch(fresh.server.loopback + "/api/v1/signin/session", {
+      method: "POST", headers: { ...fresh.headers, "content-type": "application/json" }, body: "{}",
+    });
+    const token: unknown = await renewed.json();
+    if (!isRecord(token) || typeof token.session !== "string") throw Error("missing");
+    const localSession = await next.auth.mintSession("web shell");
+    for (const headers of [before, bearer(token.session), bearer(localSession.token)]) {
+      const response = await fetch(fresh.server.loopback + "/api/v1/talks?chat=none", { headers });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ items: [{ kind: "earlier", selection: null }] });
+    }
+    const observations = [];
+    for (const [index, id] of ids.entries()) {
+      const selected = index === 0 ? chat : null;
+      const listed = await fresh.call("GET", "", "", { chat: selected ?? "none" });
+      const earlier = listed.items[0];
+      if (!earlier || !("kind" in earlier) || !earlier.selection) throw Error("missing");
+      expect(earlier).toEqual({ kind: "earlier", id, opened: expect.any(Number), chat: selected, selection: expect.any(String) });
+      const file = await lane.env.durable!.file(selected ? { user: OWNER, chat: selected } : { user: OWNER, session: id });
+      const sample = async () => {
+        const { dev, ino, size, ctimeNs } = await lstat(file, { bigint: true });
+        return { dev, ino, size, ctimeNs };
+      };
+      const stored = await sample();
+      const choice = { chat: selected, selection: earlier.selection, custody: true };
+      const view = () => fresh.call("POST", "/:talk/earlier", id, {}, choice);
+      const client = createClient(webConnector(fresh.server.loopback, {
+        get: () => fresh.headers.authorization.slice(7), set: () => {},
+      }, browserDeps()));
+      try {
+        client.connect();
+        const page = await client.call("GET /api/v1/talks", {}, { query: { chat: selected ?? "none" } });
+        expect(page).toEqual(listed);
+        const target = page.items[0];
+        if (!target || !("kind" in target) || !target.selection) throw Error("missing");
+        const result = await client.call("POST /api/v1/talks/:talk/earlier", { talk: target.id },
+          { body: { chat: target.chat, selection: target.selection, custody: true } });
+        observations.push(result);
+        expect(replyProblems(next, "POST /api/v1/talks/:talk/earlier", result)).toEqual([]);
+        await expect(client.call("GET /api/v1/talks/:talk", { talk: id }, { singleAttempt: true })).rejects.toMatchObject({ status: 503 });
+      } finally { client.close(); }
+      expect(await sample()).toEqual(stored);
+      const carried = await fetch(fresh.server.loopback + "/api/v1/talks/" + id + "/earlier", {
+        method: "POST", headers: { ...before, "content-type": "application/json" }, body: JSON.stringify(choice),
+      });
+      expect(carried.status).toBe(200);
+      expect(await carried.json()).toEqual({ kind: "unavailable" });
+      expect(await fresh.call("POST", "/:talk/earlier", ids[1 - index]!, {}, choice)).toEqual({ kind: "unavailable" });
+      host.owner = "other";
+      expect(await view()).toEqual({ kind: "unavailable" });
+      host.owner = OWNER;
+      await next.writes.run(db => db.run("UPDATE call SET cut_short=1 WHERE user=? AND chat IS ?", [OWNER, selected]));
+      expect(await view()).toEqual({ kind: "unavailable" });
+      await next.writes.run(db => db.run("UPDATE call SET cut_short=0 WHERE user=? AND chat IS ?", [OWNER, selected]));
+      await next.writes.run(db => db.run("UPDATE talk SET opened=opened+1 WHERE user=? AND id=?", [OWNER, id]));
+      expect(await view()).toEqual({ kind: "unavailable" });
+      await next.writes.run(db => db.run("UPDATE talk SET opened=opened-1 WHERE user=? AND id=?", [OWNER, id]));
+      expect(await sample()).toEqual(stored);
+      expect(liveRead).not.toHaveBeenCalled();
+      expect(restarted).not.toHaveBeenCalled();
+      let moved = false;
+      host.onCheck = async () => {
+        host.onCheck = async () => {};
+        await rename(file, file + ".moved");
+        moved = true;
+      };
+      try {
+        expect(await view()).toEqual({ kind: "unavailable" });
+        expect(moved).toBeTrue();
+      } finally {
+        if (moved) await rename(file + ".moved", file);
+      }
+      expect(next.db.query("SELECT 1 FROM talk WHERE user=? AND id=?").get(OWNER, id)).toBeTruthy();
+      const response = await fetch(fresh.server.loopback + "/api/v1/talks/" + id, { headers: fresh.headers });
+      expect(response.status).toBe(503);
+      await response.arrayBuffer();
+      const closed = await fresh.call("POST", "/:talk/close", id);
+      expect(closed.talk.state).toBe("closed");
+      expect(closed.receipt).toBeUndefined();
+    }
+    liveRead.mockRestore();
+    await next.auth.endSession(fresh.auth.credential!.hash);
+    const retired = await fetch(fresh.server.loopback + "/api/v1/talks?chat=none", { headers: fresh.headers });
+    expect(retired.ok).toBeFalse();
+    await retired.arrayBuffer();
+    expect((await next.hooks.assistant.backups!().make()).path).toBeTruthy();
+    await next.close();
+
+    // An independent, ordinary open must be excluded even after cancellation
+    // has answered the page, until the worker has actually exited.
+    const peer = scriptedModel([{ pieces: [{ text: "First reply" }] }, { pieces: [{ text: "Second reply" }] },
+      { pieces: [{ text: "Third reply" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const accountSession = crypto.randomUUID();
+    const again = compose({ ...local,
+      harness: { models: { models: () => rigModels([peer]), agentModel: async () => peer.agentModel("off") } },
+      async fetch(url, init) {
+        if (url === LUMIVERSE + "/api/auth/sign-in/username" && init.method === "POST") {
+          expect(JSON.parse(String(init.body))).toEqual({ username: "port", password: "bay" });
+          return Response.json({ token: accountSession, user: { id: OWNER, username: "port" } });
+        }
+        if (url === LUMIVERSE + "/api/auth/sign-out" && init.method === "POST" &&
+            new Headers(init.headers).get("authorization") === "Bearer " + accountSession) return Response.json({});
+        return local.fetch(url, init);
+      },
+    });
+    const last = await bed.open({ areas: again.areas, config, version: "1.0.1" });
+    const guest = await page(last);
+    const item = (await guest.call("GET", "", "", { chat: "none" })).items[0];
+    if (!item || !("kind" in item) || !item.selection) throw Error("missing");
+    const open = () => again.turns()!.harness.talks!.read({ user: OWNER, session: item.id });
+    const view = () => guest.call("POST", "/:talk/earlier", item.id, {}, {
+      selection: item.selection, chat: null, custody: true,
+    });
+    let held = false;
+    host.onCheck = async () => {
+      host.onCheck = async () => {};
+      await expect(open()).rejects.toMatchObject({ code: "seat_held" });
+      held = true;
+    };
+    const overlap = await view();
+    expect(held).toBeTrue();
+    const revoked = await page(last);
+    const choice = (await revoked.call("GET", "", "", { chat: "none" })).items[0];
+    if (!choice || !("kind" in choice) || !choice.selection) throw Error("missing");
+    expect(choice.selection).not.toBe(item.selection);
+    let checksBeforeLogout = 0;
+    host.onCheck = async () => {
+      if (++checksBeforeLogout === 2) await last.auth.endSession(revoked.auth.credential!.hash);
+    };
+    expect(await revoked.call("POST", "/:talk/earlier", item.id, {}, {
+      selection: choice.selection, chat: null, custody: true,
+    })).toEqual({ kind: "unavailable" });
+    expect(last.auth.holdOf(revoked.auth.credential!.hash)).toBeFalse();
+    let checksBeforeDelivery = 0;
+    host.onCheck = async () => {
+      if (++checksBeforeDelivery === 2)
+        await last.writes.run(db => db.run("UPDATE call SET output=output+1 WHERE user=? AND chat IS NULL", [OWNER]));
+    };
+    expect(await view()).toEqual({ kind: "unavailable" });
+    host.onCheck = async () => {};
+    if (checksBeforeDelivery === 2)
+      await last.writes.run(db => db.run("UPDATE call SET output=output-1 WHERE user=? AND chat IS NULL", [OWNER]));
+    // Run the registered page through the reopened service with its own web
+    // account, HTTP transport and live socket. Keep the earlier file closed.
+    const harness = again.turns()!.harness;
+    const sends = spyOn(harness, "talk");
+    bed.clock.now++;
+    const sibling = await guest.call("POST", "", "", {}, { chat: null, message: "current" });
+    await sends.mock.results.at(-1)?.value;
+    const current = sibling.talk.id;
+    const inspected = spyOn(again.turns()!.talks.recent!, "inspect");
+    const browser = browserDeps();
+    const timers = { ...browser.timers, now: last.now };
+    const tokens = storedTokens(null);
+    const settings = createUiSettings(null);
+    let catalogReady = Promise.withResolvers<void>();
+    const requested: string[] = [];
+    let lists = 0;
+    const client = createClient(webConnector(guest.server.loopback, tokens, {
+      ...browser, timers, async fetch(url, init) {
+        const path = new URL(url).pathname;
+        requested.push(init.method + " " + path);
+        const reply = await browser.fetch(url, init);
+        // Wait for the catalog read after the subscription was acknowledged.
+        if (path === "/api/v1/talks" && ++lists === 2) catalogReady.resolve();
+        return reply;
+      },
+    }, settings));
+    const sessions = createSessions(guest.server.loopback, tokens, null, { ...browser, timers }, settings, () => client.reconnect());
+    const route = createStore<Route>({ page: "assistant", chat: null });
+    const shell: UiApp = {
+      shell: "web", route, timers, webSession: sessions.lifetime, client,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { route.set(next); draw(); },
+    };
+    function draw() {
+      render(h(AppContext.Provider, { value: shell, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: route.get() }) }) }), document.body);
+    }
+    const dom = openPage();
+    const root = dom.document.body;
+    const row = () => root.querySelector(`[data-opening="${item.id}"] button`)!;
+    const words = () => root.querySelectorAll("[data-local-history] article p").map(p => p.textContent);
+    async function choose() {
+      const count = inspected.mock.calls.length;
+      await act(() => row().click());
+      expect(root.textContent).toContain("Unverified local history");
+      expect(root.querySelector("[data-talk-composer]")).toBeNull();
+      const check = root.querySelector("[data-local-history] input")!;
+      expect(check.checked).toBeFalse();
+      check.checked = true;
+      await act(() => { check.dispatchEvent(new PageEvent("change")); });
+      expect(inspected).toHaveBeenCalledTimes(count);
+      await act(() => button(root, "View exchange").click());
+      await until("the selected exchange", () => words().length === 2);
+      expect(words()).toEqual(["bay", "C"]);
+      expect(inspected).toHaveBeenCalledTimes(count + 1);
+    }
+    const finished = Promise.withResolvers<void>();
+    let stop: (() => void) | undefined;
+    try {
+      await sessions.withAccount("port", "bay");
+      expect(sessions.lifetime.get()?.ends).toBeGreaterThan(last.now());
+      client.reconnect();
+      await until("the web connection", () => client.state.get().phase === "direct");
+      await act(draw);
+      await catalogReady.promise;
+      await until("the earlier opening", () => !!row() && !row().disabled);
+      expect(client.subscriptions?.get()).toBe("attached");
+      expect(root.querySelectorAll("[data-talks] li").map(li => li.getAttribute("data-talk") ?? li.getAttribute("data-opening")))
+        .toEqual([current, item.id]);
+      expect(row().textContent).toContain("#2");
+      expect(inspected).not.toHaveBeenCalled();
+      await choose();
+      expect(requested.filter(path => path.includes("/talks/"))).toEqual(["POST /api/v1/talks/" + item.id + "/earlier"]);
+      expect(sends).toHaveBeenCalledTimes(1);
+      expect(peer.requests).toHaveLength(1);
+      expect(last.db.query("SELECT 1 FROM retention_owner").get()).toBeNull();
+      expect(await last.secrets.read("turn.authority")).toBeNull();
+      stop = client.follow(LIVE_JOBS, {
+        reset() {}, refused() { finished.reject(Error("refused")); },
+        events(events) {
+          if (events.some(e => e.kind === "talk" && e.data.talk === current && e.data.say === "finish")) finished.resolve();
+        },
+      });
+      // Another page continues the other thread while the owner reads.
+      await guest.call("POST", "/:talk/messages", current, {}, { message: "second" });
+      await sends.mock.results.at(-1)?.value;
+      await finished.promise;
+      await act(settle);
+      expect(words()).toEqual(["bay", "C"]);
+      expect(inspected).toHaveBeenCalledTimes(1);
+      await act(() => button(root, "Back to threads").click());
+      expect(dom.document.activeElement).toBe(row());
+      expect(words()).toEqual([]);
+      await choose();
+      stop();
+      await act(() => sessions.signOut());
+      expect(words()).toEqual([]);
+      expect(sessions.lifetime.get()).toBeNull();
+      expect(tokens.get()).toBeNull();
+      expect(peer.requests).toHaveLength(2);
+      expect(sends).toHaveBeenCalledTimes(2);
+      expect(retainedBackup(last.db, OWNER)).toBeFalse();
+      await act(() => render(null, document.body));
+      lists = 0;
+      catalogReady = Promise.withResolvers<void>();
+      await sessions.withAccount("port", "bay");
+      client.reconnect();
+      await until("the new account connection", () => client.state.get().phase === "direct");
+      await act(draw);
+      await catalogReady.promise;
+      const recent = () => root.querySelector(`[data-talk="${current}"] button`);
+      await until("the current thread", () => !!recent());
+      await act(() => recent()!.click());
+      await until("the recent reply", () => root.textContent.includes("Second reply"));
+      expect(root.textContent).toContain("Recent messages only. Some history may be missing.");
+      const box = root.querySelector("[data-talk-composer] textarea")!;
+      expect(box.value).toBe("");
+      box.value = "third";
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+      await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+      await until("the ordinary send", () => sends.mock.calls.length === 3);
+      await sends.mock.results.at(-1)?.value;
+      await until("the new reply", () => root.textContent.includes("Third reply"));
+      expect(requested.filter(path => path.endsWith("/messages"))).toEqual(["POST /api/v1/talks/" + current + "/messages"]);
+      expect(peer.requests).toHaveLength(3);
+      expect(inspected).toHaveBeenCalledTimes(2);
+      expect(requested.filter(path => path.includes(item.id))).toEqual(Array(2).fill("POST /api/v1/talks/" + item.id + "/earlier"));
+    } finally {
+      stop?.();
+      await act(() => render(null, document.body));
+      sessions.stop();
+      client.close();
+      dom.close();
+      inspected.mockRestore();
+      sends.mockRestore();
+    }
+
+    const finish = gate();
+    const post = Worker.prototype.postMessage;
+    const terminate = Worker.prototype.terminate;
+    let reading: Worker | undefined, closing: Promise<void> | undefined;
+    const dispatch = spyOn(Worker.prototype, "postMessage").mockImplementation(function(this: Worker, value, transfer) {
+      post.call(this, value, transfer);
+      if (isRecord(value) && value.task === "earlierTalk") {
+        reading = this;
+        queueMicrotask(() => { closing = last.workers.close(); });
+      }
+    });
+    const ending = spyOn(Worker.prototype, "terminate").mockImplementation(async function(this: Worker) {
+      if (this === reading) await finish.opened;
+      return terminate.call(this);
+    });
+    try {
+      expect(await view()).toEqual({ kind: "unavailable" });
+      expect(closing).toBeDefined();
+      await expect(open()).rejects.toMatchObject({ code: "seat_held" });
+    } finally {
+      finish.open();
+      await closing;
+      ending.mockRestore();
+      dispatch.mockRestore();
+    }
+    expect((await open()).entries).toHaveLength(2);
+    await last.close();
+    expect(observations).toEqual(displayed);
+    expect(overlap).toEqual(observations[1]);
+    expect(checksBeforeLogout).toBe(2);
+    expect(checksBeforeDelivery).toBe(2);
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 async function initialOwner(bed: Bed) {
   const config = { lumiverse: { url: null, user: OWNER } };
   const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
@@ -1197,6 +1638,238 @@ async function initialOwner(bed: Bed) {
   const auth = setup.auth.answer("page", token.token, "tcp")!;
   return { setup, first, auth, config, local };
 }
+
+test.each(["replacement", "change", "deletion", "missing"])("the installed owner loses file continuity after %s", async fault => {
+  const bed = await makeBed();
+  const { config, local } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const live = compose({ ...local, retention: { work: assistantWork() } });
+    const app = await bed.open({ areas: live.areas, config });
+    const lane = live.turns()!.authority!;
+    const owner = lane.current();
+    expect(owner).toBeDefined();
+    const { secrets } = app;
+    await Promise.all([secrets.write("first", true), secrets.write("second", true)]);
+    expect(await secrets.read("first")).toBeTrue();
+    expect(await secrets.read("second")).toBeTrue();
+    expect((await lstat(secrets.path)).mode & 0o777).toBe(0o600);
+    expect(lane.current()).toEqual(owner);
+    if (fault === "replacement") {
+      // Another instance rewriting identical bytes cannot advance the original observation.
+      const other = new SecretsFile(secrets.path);
+      const original = await lstat(secrets.path);
+      await other.write("second", true);
+      expect((await lstat(secrets.path)).ino).not.toBe(original.ino);
+    } else if (fault === "missing") {
+      await rename(secrets.path, secrets.path + ".moved");
+      await expect(secrets.write("second", null)).rejects.toThrow();
+    } else {
+      await secrets.write("turn.authority", fault === "change" ? "0".repeat(64) : null);
+    }
+    // A later ordinary update must not bridge the missed predecessor.
+    if (fault !== "missing") await secrets.write("first", null);
+    expect(lane.current()).toBeUndefined();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test("the first signed catalog withholds an unplaced thread and rejects a retired page", async () => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const live = compose({ ...local, retention: { work: assistantWork() } });
+    const app = await bed.open({ areas: live.areas, config });
+    const { auth, call } = await page(app);
+    const read = pageRoutes({ app, auth });
+    await expect(read("GET", "", "", { chat: "none", after: "old" })).rejects.toThrow("stale");
+    await expect(call("GET", "", "", { chat })).rejects.toThrow("forbidden");
+    await app.auth.endSession(auth.credential!.hash);
+    await expect(read("GET", "", "", { chat: "none" })).rejects.toThrow("forbidden");
+
+    // The signed store count still says zero. The opening has no catalog
+    // or backing file, even after the next completed physical walk.
+    await app.writes.run(db => db.run("INSERT INTO talk VALUES(?,?,NULL,1)", [OWNER, "lost"]));
+    await app.close();
+    const again = compose({ ...local, retention: { work: assistantWork() } });
+    const next = await bed.open({ areas: again.areas, config });
+    const fresh = await page(next);
+    expect(again.turns()!.authority!.current()).toBeDefined();
+    await expect(fresh.call("GET", "", "", { chat: "none" })).rejects.toThrow("forbidden");
+    expect(next.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 0 });
+    expect(next.db.query("SELECT id FROM talk").get()).toEqual({ id: "lost" });
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test("the signed Assistant page stops its first silent request and shows the receipt on return", async () => {
+  const bed = await makeBed();
+  const { config, local } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  beds.push(bed);
+  const held = gate();
+  try {
+    const arrived = Promise.withResolvers<void>();
+    const model = scriptedModel([() => {
+      arrived.resolve();
+      return { pieces: [{ hold: held }, { text: "late coast" }] };
+    }], { contextWindow: 128_000, maxTokens: 4000 });
+    const account = crypto.randomUUID();
+    let signedOut = false;
+    const live = compose({ ...local, retention: { work: assistantWork() },
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } },
+      async fetch(url, init) {
+        if (url === LUMIVERSE + "/api/auth/sign-in/username" && init.method === "POST") {
+          expect(JSON.parse(String(init.body))).toEqual({ username: "port", password: "bay" });
+          return Response.json({ token: account, user: { id: OWNER, username: "port" } });
+        }
+        if (url === LUMIVERSE + "/api/auth/sign-out" && init.method === "POST" &&
+            new Headers(init.headers).get("authorization") === "Bearer " + account) {
+          signedOut = true;
+          return Response.json({});
+        }
+        return local.fetch(url, init);
+      },
+    });
+    const app = await bed.open({ areas: live.areas, config });
+    const server = await app.start();
+    const lane = live.turns()!.authority!;
+    const owner = lane.current();
+    expect(owner).toBeDefined();
+    const browser = browserDeps();
+    const timers = { ...browser.timers, now: app.now };
+    const tokens = storedTokens(null);
+    const settings = createUiSettings(null);
+    // Observe only requests the page issues. No extra head or command reads.
+    const posts: URL[] = [];
+    const catalog = Promise.withResolvers<void>();
+    const active = Promise.withResolvers<Record<string, unknown>>();
+    const stopped = Promise.withResolvers<void>();
+    const effective = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<void>();
+    const lists: unknown[] = [];
+    let returning = false;
+    const client = createClient(webConnector(server.loopback, tokens, {
+      ...browser, timers, async fetch(url, init) {
+        const request = new URL(url);
+        const { pathname } = request;
+        const back = returning;
+        if (init.method === "POST") posts.push(request);
+        const reply = await fetch(url, { ...init, cache: "no-store" });
+        if (pathname === "/api/v1/talks") {
+          if (init.method === "GET" && lists.length < 2) {
+            lists.push({ chat: request.searchParams.get("chat"), status: reply.status, page: await reply.clone().json() });
+            if (lists.length === 2) catalog.resolve();
+          }
+          if (init.method === "POST" && !reply.ok) active.reject(Error("opening " + reply.status));
+        } else if (/^\/api\/v1\/talks\/[^/]+$/.test(pathname)) {
+          const page: unknown = await reply.clone().json();
+          if (back && !reply.ok) returned.reject(Error("return " + reply.status));
+          else if (back) returned.resolve();
+          else if (isRecord(page) && isRecord(page.talk)) {
+            if (isRecord(page.talk.stoppable)) active.resolve(page.talk.stoppable);
+            else if (posts.length === 2 && page.talk.run === null) stopped.resolve();
+          }
+        } else if (pathname.endsWith("/stop") || pathname.includes("/live/receipts/")) {
+          if (reply.ok) {
+            const value: unknown = await reply.clone().json();
+            if (!isRecord(value) || !isRecord(value.receipt) || value.receipt.state !== "effective")
+              effective.reject(Error("ineffective command"));
+            else if (!pathname.endsWith("/stop") || isRecord(value.talk) && value.talk.rev === request.searchParams.get("rev"))
+              effective.resolve();
+          } else if (!pathname.endsWith("/stop")) effective.reject(Error("receipt " + reply.status));
+        }
+        return reply;
+      },
+    }, settings));
+    const sessions = createSessions(server.loopback, tokens, null, { ...browser, timers }, settings, () => client.reconnect());
+    const route = createStore<Route>({ page: "assistant", chat: null });
+    const shell: UiApp = {
+      shell: "web", route, timers, webSession: sessions.lifetime, client,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { route.set(next); draw(); },
+    };
+    function draw() {
+      render(h(AppContext.Provider, { value: shell, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: route.get() }) }) }), document.body);
+    }
+    const dom = openPage();
+    const root = dom.document.body;
+    try {
+      await sessions.withAccount("port", "bay");
+      expect(sessions.lifetime.get()?.ends).toBeGreaterThan(app.now());
+      expect(lane.current()).toEqual(owner);
+      client.reconnect();
+      await settle();
+      expect(client.state.get().phase).toBe("direct");
+      await act(draw);
+      await catalog.promise;
+      await act(settle);
+      expect(lists).toEqual(Array(2).fill({ chat: "none", status: 200, page: { items: [], next: null } }));
+      expect(app.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 0 });
+      for (const table of ["talk", "job", "retention_store", "retention_alias", "evidence_peer", "talk_authorization"]) {
+        expect(app.db.query(`SELECT 1 FROM ${table} LIMIT 1`).get()).toBeNull();
+      }
+      expect(client.subscriptions?.get()).toBe("attached");
+      expect(lane.current()).toEqual(owner);
+      expect(root.querySelector("[data-talk]")).toBeNull();
+      await act(() => button(root, "New thread").click());
+      const box = root.querySelector("[data-talk-composer] textarea")!;
+      box.value = "shore";
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+      await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+      const [target] = await Promise.all([active.promise, arrived.promise]);
+      await act(settle);
+      const id = route.get().at?.[0]!;
+      expect(route.get()).toMatchObject({ page: "assistant", chat: null });
+      expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
+      expect(model.requests[0]!.pushed).toEqual([]);
+      expect(held.isOpen).toBeFalse();
+      await act(() => button(root, "Stop").click());
+      await effective.promise;
+      await stopped.promise;
+      held.open();
+      await act(settle);
+      const op = posts[1]!.searchParams.get("op");
+      if (!op) throw Error("missing operation");
+      expect(Object.fromEntries(posts[1]!.searchParams)).toEqual({ ...target, op });
+      const receipt = () => root.querySelector(`[data-receipt="${op}"]`)?.textContent;
+      const outcome = receipt();
+      expect(outcome).toContain("stopTalk");
+      expect(outcome).toContain("effective");
+      expect(root.textContent).not.toContain("late coast");
+      await act(() => root.querySelectorAll("button").find(b => b.getAttribute("aria-label") === "Back to the threads")!.click());
+      expect(receipt()).toBeUndefined();
+      returning = true;
+      await act(() => root.querySelector(`[data-talk="${id}"] button`)!.click());
+      await returned.promise;
+      await act(settle);
+      expect(receipt()).toBe(outcome);
+      expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
+      expect(root.textContent).not.toContain("late coast");
+      expect(root.querySelectorAll("button").some(b => b.textContent === "Stop")).toBeFalse();
+      expect(posts.map(url => url.pathname)).toEqual(["/api/v1/talks", "/api/v1/talks/" + id + "/stop"]);
+      expect(model.requests).toHaveLength(1);
+      expect(model.requests[0]!.pushed).toEqual([]);
+      await act(() => sessions.signOut());
+      expect(signedOut).toBeTrue();
+      expect(tokens.get()).toBeNull();
+      expect(sessions.lifetime.get()).toBeNull();
+      expect(lane.current()).toEqual(owner);
+    } finally {
+      held.open();
+      await act(() => render(null, document.body));
+      sessions.stop();
+      client.close();
+      dom.close();
+    }
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
 
 async function servingThread(bed: Bed, mode?: "deferred" | "job", fresh = false) {
   const { setup, first, auth, config, local } = await initialOwner(bed);
@@ -1538,26 +2211,420 @@ for (const fault of faults) test("an interrupted first page cannot sign a root a
   }
 });
 
+for (const root of [chat, null]) test("the installed history pass restores a pre-index " +
+  (root ? "chat" : "chatless") + " thread before paging", async () => {
+  const bed = await makeBed();
+  const { local, config, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    // The creator had already enrolled this exact file and thread before
+    // its first ordinary send. No owner is added to an existing history.
+    const model = scriptedModel([{ pieces: [{ text: "B" }] }, { pieces: [{ text: "C" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const seed = compose({ ...local, resumeOnStart: false,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const first = await bed.open({ areas: seed.areas, config });
+    const initial = seed.turns()!;
+    if (root) {
+      await initial.chats.place(OWNER, root, { character: null, chat: { name: root } });
+      await first.writes.run(() => initial.store.user(OWNER).createChat({ id: root }));
+    }
+    const token = await first.auth.mintSession("web shell");
+    const original = first.auth.answer("page", token.token, "tcp")!;
+    const { session: id } = await createRetainedThread(first, initial, original, root);
+    const sent = spyOn(initial.harness, "talk");
+    for (const message of ["bay", "sea"]) {
+      await initial.talks.send(initial.talks.scopeOf(OWNER, id)!, message);
+      await sent.mock.results.at(-1)?.value;
+    }
+    expect(model.requests).toHaveLength(2);
+    await first.close();
+
+    const live = compose({ ...local, retention: { work } });
+    const app = await bed.open({ areas: live.areas, config, version: "1.0.1" });
+    const turns = live.turns()!;
+    const prepare = spyOn(turns.authority!, "prepareHistory");
+    // Harness caches bound methods behind a proxy. Observe the published
+    // delegate on the lane so both calls and their results are counted.
+    turns.harness.talks = { ...turns.harness.talks! };
+    const batch = spyOn(turns.harness.talks, "backfill");
+    const send = spyOn(turns.harness, "talk");
+    const login = await app.auth.mintSession("web shell");
+    const auth = app.auth.answer("page", login.token, "tcp")!;
+    await expect(pageRoutes({ app, auth })("GET", "/:talk", id)).rejects.toThrow("unknown");
+    // Before indexing, the separate chatless aggregate has no mirror yet.
+    await expect(pageRoutes({ app, auth })("GET", "", "", { chat: root ?? "none" }))
+      .rejects.toThrow(root ? "unknown" : "unavailable");
+    expect(batch).not.toHaveBeenCalled();
+    const fresh = await page(app);
+    expect(await fresh.call("POST", "/:talk/earlier", id, {}, { chat: root, selection: "other", custody: true }))
+      .toEqual({ kind: "unavailable" });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await prepare.mock.results[0]!.value;
+    const batches = batch.mock.calls.length;
+    expect(batches).toBeGreaterThan(0);
+    expect(await batch.mock.results.at(-1)!.value).toBe("ready");
+    const latest = await fresh.call("GET", "/:talk", id, { limit: 2 });
+    expect(latest.entries).toMatchObject([{ kind: "user", text: "sea" }, { kind: "agent", text: "C" }]);
+    expect(latest.before).toBeString();
+    const older = await fresh.call("GET", "/:talk", id, { before: latest.before, limit: 2 });
+    expect(older.entries).toMatchObject([{ kind: "user", text: "bay" }, { kind: "agent", text: "B" }]);
+    expect(older.entries[0]!.at).toBeGreaterThan(older.entries[1]!.at);
+    expect(older.asOf).toBe(latest.asOf);
+    expect(older.before).toBeNull();
+    expect((await fresh.call("GET", "/:talk", id)).entries).toEqual([...older.entries, ...latest.entries]);
+    expect(batch).toHaveBeenCalledTimes(batches);
+    expect(send).not.toHaveBeenCalled();
+    expect(app.db.query("SELECT 1 FROM talk_authorization LIMIT 1").get()).toBeNull();
+    await app.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+for (const selected of [chat, null]) test("installed Jobs recovers " +
+  (selected ? "a lost helper answer" : "a chatless result") + " after reopening", () => installedJobs(selected));
+
+test("a waiting Job keeps its question while the same owner uses a kept Assistant Task", () => installedJobs(chat, "task"));
+test("a waiting Job survives loss of the page opening the first Assistant thread", () => installedJobs(chat, "loss"));
+
+async function installedJobs(selected: string | null, opening?: "task" | "loss") {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    await mkdir(bed.paths.files, { recursive: true });
+    await writeFile(bed.paths.globalConfig, "permissions:\n  engine: confirm\n");
+    const model = scriptedModel([
+      { pieces: [{ call: "roll", args: { sum: "2+2" }, id: "write" }] },
+      ...opening === "task" ? [
+        { pieces: [{ call: "task", args: { pieces: [{ brief: "bay", keep: true }] } }] },
+        { pieces: [{ text: "inlet" }] }, { pieces: [{ text: "coast" }] },
+      ] : [],
+      { pieces: [{ text: "B" }] },
+    ], { contextWindow: 128_000, maxTokens: 4000 });
+    const retention = { work: opening ? assistantWork() : work };
+    const harness = { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } };
+    const live = compose({ ...local, retention, harness });
+    const app = await bed.open({ areas: live.areas, config });
+    const start = await page(app);
+    async function request({ server, headers }: typeof start, path: string, value?: unknown, signal?: AbortSignal) {
+      const response = await fetch(server.loopback + "/api/v1/" + path, {
+        method: value ? "POST" : "GET", headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(value), signal,
+      });
+      const result: unknown = await response.json();
+      if (!response.ok || !isRecord(result)) throw Error(path + " " + JSON.stringify(result));
+      return result;
+    }
+    const ended = Promise.withResolvers<JobView>();
+    live.turns()!.onJob(view => { if (view.ended !== undefined) ended.resolve(view); });
+    const waiting = Promise.withResolvers<void>();
+    const updates = app.live.follow(LIVE_JOBS, { take() {
+      if (app.db.query("SELECT 1 FROM approval WHERE user=? AND state='waiting'").get(OWNER)) waiting.resolve();
+      return true;
+    } });
+    const controller = new AbortController();
+    const path = selected ? "chats/" + selected + "/jobs" : "jobs";
+    const { job } = await request(start, path, { definition: "co-gm", brief: "A" }, controller.signal);
+    controller.abort();
+    if (!isRecord(job) || typeof job.id !== "string") throw Error("missing job");
+    const id = job.id;
+    const route = "jobs/" + id;
+    const op = crypto.randomUUID();
+    const decision = { go: false, reason: "low tide" };
+    let question: string | undefined;
+    let generation: string | undefined;
+    let observed: string | undefined;
+    let pending: BoardRow["kind"][] = [];
+    let dropped = 0;
+    function noTalk({ db }: App) {
+      expect(db.query("SELECT 1 FROM talk WHERE user=? AND chat IS ?").get(OWNER, selected)).toBeNull();
+      noTalkGrant(db);
+    }
+    function noTalkGrant(db: App["db"]) {
+      // The shared authorization table may contain only the job's own records.
+      expect(db.query(`SELECT 1 FROM talk_authorization WHERE user=? AND
+        substr(run,1,instr(run,':')) NOT IN ('job-seat:', 'job-placement:', 'job-press:', 'job-ended:')`).get(OWNER)).toBeNull();
+    }
+    async function board(reader: typeof start, chat: string) {
+      const deps = browserDeps();
+      const client = createClient(webConnector(reader.server.loopback, { get: () => reader.token, set() {} }, {
+        ...deps, async fetch(url, init) {
+          const reply = await fetch(url, init);
+          if (reply.ok && init.method === "POST" && url.endsWith("/questions/" + question + "/answer")) {
+            await reply.body?.cancel();
+            dropped++;
+            throw Error("lost answer");
+          }
+          return reply;
+        },
+      }));
+      const ready = Promise.withResolvers<BoardWatch>();
+      let continued = false;
+      const stop = watchChat(client, chat, deps.timers, watch => {
+        if (watch.loading) return;
+        if (watch.problem) ready.reject(Error(watch.problem));
+        else if (!watch.stale && watch.model.board) {
+          if (watch.model.board.more) {
+            continued = true;
+            watch.next();
+          } else ready.resolve(watch);
+        }
+      }, () => ({ renderMs: 1, keepRuns: 4, keepFailures: 3 }));
+      const close = () => { stop(); client.close(); };
+      try {
+        const selection = { chat };
+        const grant = { ...await readBoardReader(client, selection, signal), signal };
+        const source = commandSource({ selection, watch: await ready.promise, grant }, app.now());
+        const cut = source.page;
+        if (!cut) throw Error("missing board");
+        expect(cut.more).toBeFalse();
+        expect(cut.gaps).toEqual([]);
+        expect(cut.rows.map(row => row.seq)).toEqual(cut.rows.map((_, n) => n + 1));
+        expect(cut.watermarks).toMatchObject([{ run: id, high: cut.rows.length, through: cut.rows.length }]);
+        return { client, source, cut, continued, close };
+      } catch (error) { close(); throw error; }
+    }
+    if (selected) {
+      await Promise.race([waiting.promise, ended.promise.then(view => { throw Error(view.state); })]);
+      const reader = await page(app, start.server);
+      const { approval, questions } = await request(reader, route + "/questions");
+      if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
+      question = approval.id;
+      expect(questions).toMatchObject([{ id: question, state: "waiting" }]);
+      if (opening) {
+        updates.stop();
+        expect(await reader.call("GET", "", "", { chat: selected })).toEqual({ items: [], next: null });
+        noTalk(app);
+        const posted = spyOn(live.turns()!.authority!, "post");
+        async function decide(returning: typeof reader, crossed?: string) {
+          const client = createClient(webConnector(returning.server.loopback, { get: () => returning.token, set() {} }, browserDeps()));
+          try {
+            const current = await client.call("GET /api/v1/jobs/:job/questions", { job: id });
+            expect(current).toMatchObject({ questions, approval });
+            if (!current.approval) throw Error("missing approval");
+            const target = current.approval;
+            const answer = (job: string, op: string) => client.call("POST /api/v1/jobs/:job/questions/:question/answer",
+              { job, question: target.id }, { singleAttempt: true, body: { ...decision, press: { ...target.press, op } } });
+            if (crossed) await expect(answer(crossed, crypto.randomUUID())).rejects.toThrow();
+            expect(await answer(id, op)).toMatchObject({ answered: true, receipt: { op, state: "effective", target: question } });
+          } finally { client.close(); }
+          expect((await ended.promise).state).toBe("done");
+          await live.turns()!.harness.jobs.get(OWNER, id);
+        }
+        if (opening === "loss") {
+          const other = await page(app);
+          const seat = (session: string) => live.turns()!.env.authority!.seat!({ user: OWNER, chat: selected, session });
+          const jobSession = app.db.query<{ session: string }, [string, string]>(
+            "SELECT json_extract(value,'$.scope.session') AS session FROM job WHERE user=? AND id=?").get(OWNER, id)!.session;
+          const held = live.turns()!.authority!.current();
+          expect(held).toBeDefined();
+          const open = (auth: CallAuth, stop = signal) =>
+            pageRoutes({ app, auth })("POST", "", "", {}, { chat: selected, message: "shore" }, "", stop);
+          const cut = () => app.db.query<{ additions: number; changed: number }, []>(
+            "SELECT additions,changed FROM temp.retention_stamp").get()!;
+          const before = cut();
+          const abort = new AbortController();
+          const run = app.writes.run.bind(app.writes);
+          const queue = spyOn(app.writes, "run").mockImplementationOnce((write, label, stop) => run(db => {
+            const value = write(db);
+            expect(db.query("SELECT 1 FROM talk WHERE user=?").get(OWNER)).not.toBeNull();
+            abort.abort(Error("cancel opening"));
+            return value;
+          }, label, stop));
+          const [first, competing] = await Promise.allSettled([open(reader.auth, abort.signal), open(other.auth)]);
+          expect(first.status === "rejected" && first.reason).toBe(abort.signal.reason);
+          expect(competing.status === "rejected" && competing.reason).toMatchObject({ status: 503, message: "unavailable" });
+          expect(queue).toHaveBeenCalledTimes(1);
+          expect(cut()).toEqual(before);
+          noTalk(app);
+          expect(seat(jobSession)).toBeDefined();
+
+          // Queue the real logout immediately behind the append. Let both
+          // writes finish before resuming the opener even across a drain slice.
+          let logout: Promise<void>;
+          queue.mockImplementationOnce(async (write, label, stop) => {
+            const result = await run(write, label, stop);
+            await logout;
+            return result;
+          });
+          const lost = open(reader.auth);
+          logout = app.auth.endSession(reader.auth.credential!.hash);
+          await expect(lost).rejects.toThrow("stale");
+          queue.mockRestore();
+          expect(app.auth.pageUser(reader.token)).toBeNull();
+          const talks = app.db.query<{ id: string }, [string, string]>(
+            "SELECT id FROM talk WHERE user=? AND chat=?").all(OWNER, selected);
+          expect(talks).toHaveLength(1);
+          expect(cut()).toEqual({ additions: before.additions + 3, changed: 0 });
+          expect(live.turns()!.authority!.current()).toEqual(held);
+          expect(seat(talks[0]!.id)).toBeDefined();
+          expect(seat(jobSession)).toBeDefined();
+          noTalkGrant(app.db);
+          expect(posted).not.toHaveBeenCalled();
+          expect(model.requests).toHaveLength(1);
+          const fresh = await page(app);
+          await decide(fresh);
+          expect(await request(fresh, route + "/questions")).toMatchObject({
+            questions: [{ id: question, state: "answered", answer: decision }],
+          });
+          expect(app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+          expect(posted).not.toHaveBeenCalled();
+          expect(model.requests).toHaveLength(2);
+          await app.close();
+          return;
+        }
+        const { talk } = await reader.call("POST", "", "", {}, { chat: selected, message: "shore" });
+        expect(posted).toHaveBeenCalledTimes(1);
+        await posted.mock.results[0]!.value;
+        expect(model.requests).toHaveLength(4);
+        expect(app.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 3 });
+        const old = live.turns()!.env.authority!.seat!({ user: OWNER, chat: selected, session: talk.id })!;
+        const task = app.db.query<{ task: number; conversation: number }, []>(
+          `SELECT json_extract(l.body,'$.task') AS task,json_extract(d.body,'$.dispatch.conversation') AS conversation
+            FROM work_issuance l JOIN work_issuance d ON d.user=l.user AND d.store=l.store AND l.entry='launch.'||d.child
+            WHERE d.entry='dispatch'`).get()!;
+        const key = { kind: "generation" as const, ...task };
+        expect(old.work?.({ kind: "task", key })).toBe("completed");
+
+        async function thread(page: typeof reader) {
+          const list = await page.call("GET", "", "", { chat: selected });
+          expect(list).toMatchObject({ items: [{ id: talk.id, chat: selected }], next: null });
+          const detail = await page.call("GET", "/:talk", talk.id);
+          expect(detail.talk.id).toBe(talk.id);
+          expect(detail.entries.filter(e => e.kind === "agent").map(e => e.text)).toEqual(["coast"]);
+          return detail.entries;
+        }
+        const returning = await page(app);
+        const entries = await thread(returning);
+        await decide(returning, talk.id);
+        await app.close();
+        const again = compose({ ...local, retention: { work: assistantWork() }, harness });
+        const next = await bed.open({ areas: again.areas, config });
+        const later = await page(next);
+        expect(old.work?.({ kind: "task", key })).toBe("unknown");
+        expect(await thread(later)).toEqual(entries);
+        expect(next.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 3 });
+        expect(await request(later, route + "/record")).toMatchObject({ job: { id, state: "done", report: "B" } });
+        expect(await request(later, route + "/questions")).toMatchObject({
+          questions: [{ id: question, state: "answered", answer: decision }],
+        });
+        expect(next.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+        expect(model.requests).toHaveLength(5);
+        await next.close();
+        return;
+      }
+      const { client, source, cut, continued, close } = await board(reader, selected);
+      try {
+        expect(continued).toBeTrue();
+        pending = cut.rows.map(row => row.kind);
+        expect(pending.slice(0, 3)).toEqual(["run_started", "agent_started", "rule_fired"]);
+        expect(pending.slice(-2)).toEqual(["tool_started", "approval_asked"]);
+        expect(source.page?.runs).toMatchObject([{ what: "job", run: id, source: "live",
+          activity: { waiting: { count: 1 } } }]);
+        const menu = menuOf(source, app.now());
+        expect(menu.choices).toEqual([]);
+        expect(menu.decisions).toMatchObject([{ kind: "approval", job: id, id: approval.id, call: approval.call, press: approval.press }]);
+        const [target] = menu.decisions;
+        if (target?.kind !== "approval") throw Error("missing control");
+        generation = target.press.generation;
+        observed = target.press.rev;
+        expect(cut.rows.every(r => r.run === id && r.generation === generation)).toBeTrue();
+        // This installed catalog has one placed Job and no Assistant member.
+        expect(await client.call("GET /api/v1/talks", {}, { query: { chat: selected } }))
+          .toEqual({ items: [], next: null });
+        noTalk(app);
+        await expect(dispatch(steerCall(client), { kind: "approval", target, ...decision }, op, signal)).rejects.toThrow();
+        expect(dropped).toBe(1);
+        const session = source.page?.runs[0]?.scope.session;
+        if (!session) throw Error("missing session");
+        await expect(request(reader, "runs/" + id + "/stop", {
+          kind: "talk", session, press: { ...target.press, op },
+        })).rejects.toThrow();
+        expect(app.db.query("SELECT 1 FROM talk_authorization WHERE run LIKE 'press:%'").get()).toBeNull();
+        noTalk(app);
+      } finally { close(); }
+    }
+    updates.stop();
+    expect((await ended.promise).state).toBe("done");
+    expect(model.requests).toHaveLength(2);
+    await live.turns()!.harness.jobs.get(OWNER, job.id);
+    expect(app.db.query("SELECT count(*) AS n FROM talk").get()).toEqual({ n: 0 });
+    expect(app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-ended:%'").get()).toEqual({ n: 1 });
+    await app.close();
+    const again = compose({ ...local, retention });
+    const next = await bed.open({ areas: again.areas, config });
+    const later = await page(next);
+    const catalog = selected ?? "none";
+    const listing = () => later.call("GET", "", "", { chat: catalog });
+    const turns = again.turns()!;
+    turns.harness.talks = { ...turns.harness.talks! };
+    const heads = spyOn(turns.harness.talks, "heads");
+    const backfill = spyOn(turns.harness.talks, "backfill");
+    expect(await listing()).toEqual({ items: [], next: null });
+    await expect(later.call("GET", "", "", { chat: selected ? "none" : chat })).rejects.toThrow();
+    await expect(pageRoutes({ app: next, auth: later.auth })("GET", "", "", { chat: catalog, after: "old" }))
+      .rejects.toThrow("stale");
+    expect(heads).not.toHaveBeenCalled();
+    expect(backfill).not.toHaveBeenCalled();
+    noTalk(next);
+    if (selected) {
+      const { client, cut, close } = await board(later, selected);
+      try {
+        expect(await client.call("GET /api/v1/live/receipts/:op", { op }, { singleAttempt: true })).toMatchObject({
+          receipt: { op, state: "effective", requested: "approval", observed, generation, target: question },
+        });
+        expect(cut.runs).toMatchObject([{ what: "job", run: id, generation, source: "history", state: "ended" }]);
+        expect(cut.waiting?.items).toEqual([]);
+        expect(cut.rows.map(row => row.kind).slice(0, pending.length)).toEqual(pending);
+        expect(cut.rows.filter(row => row.kind === "approval_answered")).toHaveLength(1);
+        expect(cut.rows.at(-1)?.kind).toBe("run_ended");
+      } finally { close(); }
+      expect(next.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+      noTalk(next);
+    }
+    expect(await request(later, route + "/record")).toMatchObject({ job: { id, state: "done", report: "B" } });
+    expect(await request(later, route + "/questions")).toMatchObject({
+      questions: selected ? [{ id: question, state: "answered", answer: decision }] : [],
+    });
+    // Change the signed terminal report between the two membership samples.
+    const limit = turns.talks.threadLimit.bind(turns.talks);
+    const changed = spyOn(turns.talks, "threadLimit").mockImplementationOnce(async scope => {
+      const result = await limit(scope);
+      await next.writes.run(db => db.run("UPDATE job SET value=json_set(value,'$.report','other') WHERE user=? AND id=?", [OWNER, id]));
+      return result;
+    });
+    await expect(listing()).rejects.toThrow("stale");
+    expect(changed).toHaveBeenCalledTimes(1);
+    await expect(listing()).rejects.toThrow("unavailable");
+    expect(heads).not.toHaveBeenCalled();
+    await expect(request(later, route + "/record")).rejects.toThrow("forbidden");
+    await next.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+}
+
 for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a serving page issues " +
   targets.map(id => id ? "chat" : "chatless").join(" then ") + " over HTTP", async () => {
   const bed = await makeBed();
+  const { config, local, host, page } = await installation(bed);
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   try {
-    const { setup, first, auth, config, local } = await initialOwner(bed);
-    await prepareRetainedOwner(setup, first, auth);
-    await setup.close();
-    let turns: Turns | undefined;
-    const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
+    const retention = { work };
+    host.owner = "other";
+    await expect(bed.open({ areas: compose({ ...local, retention }).areas, config })).rejects.toThrow("forbidden");
+    expect(host.checks).toBe(1);
+    host.owner = OWNER;
     const model = scriptedModel([{ pieces: [{ text: "B" }] }, { pieces: [{ text: "C" }] }],
       { contextWindow: 128_000, maxTokens: 4000 });
     const live = compose({ ...local, retention,
       harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
     const app = await bed.open({ areas: live.areas, config });
-    turns = live.turns()!;
-    const lane = turns.authority!;
-    const server = await app.start();
-    const token = await app.auth.mintSession("web shell");
-    const call = pageRoutes({ app, auth: app.auth.answer("page", token.token, "tcp")!, http: token.token });
+    const lane = live.turns()!.authority!;
+    expect(host.checks).toBe(2);
+    const { call, server } = await page(app);
     expect(app.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 0 });
     const queued: Promise<void>[] = [];
     const post = lane.post.bind(lane);
@@ -1566,6 +2633,13 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
       queued.push(result);
       return result;
     });
+    if (targets[0]) {
+      await expect(call("POST", "", "", {}, { chat: "another", message: "bay" })).rejects.toThrow();
+      expect(app.db.query("SELECT 1 FROM tree_chat").get()).toBeNull();
+      expect(app.db.query("SELECT 1 FROM retention_store").get()).toBeNull();
+      expect(app.builds.barred).toBeFalse();
+      expect(queued).toHaveLength(0);
+    }
     const sessions: string[] = [];
     for (const selected of targets) {
       const opened = await call("POST", "", "", {}, { chat: selected, message: sessions.length ? "sea" : "bay" });
@@ -1586,6 +2660,12 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
       return original;
     });
     expect(sends.map(send => send.request.scope.session)).toEqual(sessions);
+    expect(sends[0].registry).toMatch(/^[0-9a-f]{64}$/);
+    expect(sends[1].registry).toBe(sends[0].registry);
+    for (const send of sends) {
+      expect(send.policy.rev).toBe(send.registry);
+      expect(send.reads).toHaveLength(0);
+    }
     expect(sends[0].request.writer).toBe(sends[1].request.writer);
     expect(sends[0].origin.attempt === sends[1].origin.attempt).toBe(targets[0] === targets[1]);
     expect(sends[0].request.store === sends[1].request.store).toBe(!targets.includes(null));
@@ -1612,8 +2692,302 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     const archive = await app.hooks.assistant.backups!().make();
     const entries = await new Bun.Archive(await readFile(archive.path)).files();
     expect([...entries.keys()].filter(key => key.endsWith("/rph.sqlite"))).toHaveLength(stores.size);
+    const owner = app.db.query("SELECT generation,stores FROM retention_owner WHERE user=?").get(OWNER);
+    expect(owner).toMatchObject({ stores: stores.size });
     await app.close();
     expect(lane.current()).toBeUndefined();
+    if (targets[0] !== targets[1]) return;
+    await expect(bed.open({ areas: compose(local).areas, config })).rejects.toThrow("unavailable");
+    const again = compose({ ...local, retention });
+    const seen = host.checks;
+    const next = await bed.open({ areas: again.areas, config });
+    const turns = again.turns()!;
+    expect(host.checks).toBe(seen);
+    expect(next.db.query("SELECT generation,stores FROM retention_owner WHERE user=?").get(OWNER)).toEqual(owner);
+    const prepare = spyOn(turns.authority!, "prepareHistory");
+    // Harness caches bound methods behind a proxy. Observe the published
+    // delegate on the lane so both calls and their results are counted.
+    turns.harness.talks = { ...turns.harness.talks! };
+    const batch = spyOn(turns.harness.talks, "backfill");
+    const fresh = await page(next);
+    await prepare.mock.results[0]!.value;
+    const batches = batch.mock.calls.length;
+    expect(batches).toBe(sessions.length);
+    for (const result of batch.mock.results) expect(await result.value).toBe("ready");
+    const [id] = sessions;
+    const read = await fresh.call("GET", "/:talk", id);
+    expect(read.talk.chat).toBe(targets[0]);
+    expect(read.entries).toHaveLength(2);
+    expect(read.entries).toMatchObject([{ kind: "user", text: "bay" }, { kind: "agent", text: "B" }]);
+    expect(read.entries[0]!.at).toBeGreaterThan(read.entries[1]!.at);
+    expect(batch).toHaveBeenCalledTimes(batches);
+    const { generation, epoch, rev } = read.talk;
+    const op = crypto.randomUUID();
+    const api = turns.harness.talks!;
+    let closes = 0;
+    turns.harness.talks = { ...api, async closeThread(...args) {
+      closes++;
+      return api.closeThread!(...args);
+    } };
+    const closed = await fresh.call("POST", "/:talk/close", id, { generation, epoch, rev, op });
+    expect(closed.talk.state).toBe("closed");
+    expect(closed.receipt?.state).toBe("effective");
+    expect((await fresh.call("GET", "/:talk/close/:op", id, {}, undefined, op)).receipt).toEqual(closed.receipt!);
+    expect(closes).toBe(1);
+    await next.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test.each(["live", "reopen", "withdrawn", "receipt"])("the signed Assistant delivers its kept Task through the registered writer on %s", async mode => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const model = scriptedModel([{ pieces: [{ call: "task", args: { pieces: [{ brief: "bay", keep: true }] } }] },
+      { pieces: [{ text: "inlet" }] }, { pieces: [{ text: "coast" }] }], { contextWindow: 128_000, maxTokens: 4000 });
+    const open = async () => {
+      const live = compose({ ...local, retention: { work: assistantWork() },
+        harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+      const app = await bed.open({ areas: live.areas, config });
+      return { app, turns: live.turns()! };
+    };
+    const { app, turns } = await open();
+    let session: string;
+    const deliveries = (app: App) => app.db.query<{ recipient: string; request: string; stage: string }, []>(
+      "SELECT recipient,request,json_extract(body,'$.status') AS stage FROM delivery ORDER BY seq").all();
+    const interrupt = new AbortController();
+    const actors = new Set<string>();
+    const received: { status: string; deliveryDigest?: string }[] = [];
+    let rows;
+    let definition: string;
+    try {
+      const { call, auth } = await page(app);
+      const decisions = spyOn(turns.env.authority!.producer!, "authorize");
+      const evidence = turns.env.evidence!;
+      const send = evidence.publish;
+      evidence.publish = async (scope, event) => {
+        const receipt = await send(scope, event);
+        if (receipt.deliveryDigest) {
+          expect(event.audience).toEqual([scope.principal]);
+          actors.add(scope.principal);
+          received.push(receipt);
+          if (received.length === 1) {
+            if (mode !== "live") interrupt.abort();
+            throw Error("lost");
+          }
+        }
+        return receipt;
+      };
+      const post = turns.authority!.post.bind(turns.authority);
+      const queued: Promise<void>[] = [];
+      spyOn(turns.authority!, "post").mockImplementation((...args) => {
+        args[4] = AbortSignal.any([args[4], interrupt.signal]);
+        const result = post(...args);
+        queued.push(result);
+        return result;
+      });
+      session = (await call("POST", "", "", {}, { chat, message: "shore" })).talk.id;
+      expect(queued).toHaveLength(1);
+      if (mode !== "live") await expect(queued[0]).rejects.toThrow();
+      else await queued[0];
+      expect(model.requests).toHaveLength(3);
+      expect(model.requests[2].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: false });
+      expect(JSON.stringify(model.requests[2].messages.at(-1))).toContain("inlet");
+      const calls = decisions.mock.calls.filter(([call]) => call.name === "task");
+      expect(calls[0][1]).toBeUndefined();
+      expect(calls[0][2]?.call).toBeTruthy();
+      expect(calls.some(([, admission]) => !!admission)).toBeTrue();
+      for (const [call, admission, proof] of calls) {
+        expect(call).toEqual(calls[0][0]);
+        expect(proof).toEqual(calls[0][2]);
+        if (admission) expect(admission.invocation).toBe(call.invocation);
+      }
+      const signed = app.db.query<{ original: string }, [string]>(
+        "SELECT original FROM talk_authorization WHERE state=?").get(mode !== "live" ? "issued" : "closed")!;
+      const { original }: { original: OriginalTalk } = JSON.parse(signed.original);
+      definition = original.request.agent.definition;
+      expect(original.request.agent.id).not.toBe(original.account.scope.principal);
+      expect(actors.size).toBe(1);
+      expect(actors.has(original.account.scope.principal)).toBeFalse();
+      expect(actors.has(original.request.agent.id)).toBeFalse();
+      expect(received.map(a => a.status)).toEqual(mode !== "live" ? ["recorded"] : ["recorded", "duplicate", "recorded", "recorded"]);
+      rows = deliveries(app);
+      expect(new Set(rows.map(row => row.recipient))).toEqual(actors);
+      expect(new Set(rows.map(row => row.request)).size).toBe(1);
+      expect(rows).toMatchObject(mode !== "live" ? [{ stage: "offered" }] : [{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: rows.length });
+      expect(app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: rows.length + 2 });
+      expect(app.db.query(`SELECT 1 FROM work_issuance WHERE body LIKE '%"args"%' OR body LIKE '%"grant"%'
+        OR body LIKE '%"bay"%'`).get()).toBeNull();
+      if (mode !== "live") await app.auth.endSession(auth.credential!.hash);
+    } finally { await app.close(); }
+    if (mode === "withdrawn") {
+      const dir = join(bed.paths.files, ".agents", definition);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "permissions.yml"), 'start:\n  "*": "no"\n');
+    }
+    const next = await open();
+    try {
+      const { call } = await page(next.app);
+      if (mode === "receipt") await next.app.writes.run(db => {
+        // Retain the real committed inbox and link but invalidate their
+        // signed packet receipt. The inbox alone cannot justify an ack.
+        expect(db.run("UPDATE work_issuance SET withdrawn='lost' WHERE entry LIKE 'event.%'").changes).toBe(1);
+      });
+      const authorizations = spyOn(next.turns.env.authority!.producer!, "authorize");
+      const starts = spyOn(next.turns.harness, "talk");
+      const evidence = next.turns.env.evidence!;
+      const publish = evidence.publish;
+      evidence.publish = async (scope, event) => {
+        const ack = await publish(scope, event);
+        if (ack.deliveryDigest) received.push(ack);
+        return ack;
+      };
+      const thread = await call("GET", "/:talk", session, { limit: 2 });
+      expect(thread.talk.id).toBe(session);
+      expect(thread.entries.filter(item => item.kind === "agent").map(item => item.text)).toEqual(["coast"]);
+      const again = await call("GET", "/:talk", session, { limit: 2 });
+      expect(again.entries).toEqual(thread.entries);
+      expect(authorizations).not.toHaveBeenCalled();
+      expect(starts).not.toHaveBeenCalled();
+      expect(model.requests).toHaveLength(3);
+      if (mode === "withdrawn" || mode === "receipt") {
+        expect(received.map(a => a.status)).toEqual(["recorded"]);
+        expect(deliveries(next.app)).toEqual(rows);
+        return;
+      }
+      expect(received.map(a => a.status)).toEqual(["recorded", "duplicate", "recorded", "recorded"]);
+      expect(received[1].deliveryDigest).toBe(received[0].deliveryDigest);
+      const after = deliveries(next.app);
+      expect(after.slice(0, rows.length)).toEqual(rows);
+      expect(after).toMatchObject([{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(new Set(after.map(row => row.recipient))).toEqual(actors);
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: 3 });
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: 5 });
+      // Inspect the new holder independently. No caller-supplied slot or
+      // material is provided to the service during settlement.
+      const issued = next.app.db.query<{ body: string }, []>(
+        "SELECT body FROM work_issuance WHERE entry='dispatch'").all();
+      expect(issued).toHaveLength(1);
+      const { dispatch, selection }: { dispatch: IssuedTask; selection: TaskSelection } = JSON.parse(issued[0].body);
+      const row = next.app.db.query<{ original: string }, []>("SELECT original FROM talk_authorization").get()!;
+      const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+      const { run, agent, scope } = original.request;
+      const address = { user: scope.user, chat: scope.chat, session: scope.session };
+      const holder = next.turns.env.authority!.seat!(address)!;
+      const generation = next.app.db.query<{ task: number }, []>(
+        "SELECT json_extract(body,'$.task') AS task FROM work_issuance WHERE entry LIKE 'launch.%'").get()!;
+      const { parent, task, slot, conversation, call: id } = dispatch;
+      const child = { scope: address, run, parent, call: id, task, slot, conversation, session: dispatch.session,
+        agent: { id: selection.agent, definition: agent.definition, parent: agent.id }, kept: true, fork: false, role: "task" as const };
+      expect(holder.work?.({ kind: "launch", child, task: generation.task })).toBe("completed");
+      expect(holder.work?.({ kind: "launch", child: { ...child, slot: slot + 1 }, task: generation.task })).toBe("unknown");
+    } finally { await next.app.close(); }
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test.each(["credential", "start"])("the installed Assistant observes its own Task slots until withdrawal of %s", async loss => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const release = Promise.withResolvers<void>();
+  const queued: Promise<void>[] = [];
+  try {
+    const parents: AssistantParent[] = [];
+    const issuer = Object.assign((...args: Parameters<typeof work>) => work(...args),
+      { observeParent: (parent: AssistantParent) => { parents.push(parent); } });
+    const pieces = [{ brief: "bay", keep: true }, { brief: "sea", keep: true }];
+    const model = scriptedModel([{ pieces: [{ call: "task", args: { pieces } }] }, { pieces: [{ text: "B" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const live = compose({ ...local, retention: { work: issuer },
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: live.areas, config });
+    try {
+      const { call, auth } = await page(app);
+      const turns = live.turns()!;
+      const lane = turns.authority!;
+      const port = turns.env.authority!.producer!;
+      const authorize = port.authorize.bind(port);
+      let admitted = 0;
+      const asked = Promise.withResolvers<ProducerCall>();
+      let observed: ReturnType<AssistantParent["current"]>;
+      spyOn(port, "authorize").mockImplementation(async (...args) => {
+        const actual = structuredClone(args[0]);
+        try {
+          const [parent] = parents;
+          observed = parent.current();
+          const { producer: { checkpoint }, original } = observed!;
+          const choice = await parent.task(actual, checkpoint);
+          expect(choice).toMatchObject({ op: actual.op, invocation: actual.invocation, digest: digest(actual),
+            slots: pieces.map((piece, slot) => ({ slot, definition: original.request.agent.definition,
+              inputDigest: digest(piece), material: { size: 3, mode: "required", unit: "bytes" } })) });
+          expect(await parent.task(actual, checkpoint)).toEqual(choice);
+          expect(await parent.task(actual, "other")).toBeUndefined();
+          const changes: JsonObject[] = [{ agent: "other" }, { keep: false }, { attach: ["other"] }, { fork: true }];
+          for (const change of changes) {
+            expect(await parent.task({ ...actual, args: { pieces: [{ ...pieces[0], ...change }] } }, checkpoint)).toBeUndefined();
+          }
+          if (loss === "start") {
+            const dir = join(bed.paths.files, ".agents", original.request.agent.definition);
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, "permissions.yml"), 'start:\n  "*": "no"\n');
+            expect(await parent.task(actual, checkpoint)).toBeUndefined();
+          }
+          asked.resolve(actual);
+        } catch (error) { asked.reject(error); }
+        await release.promise;
+        const plan = await authorize(...args);
+        if (plan) admitted++;
+        return plan;
+      });
+      const post = lane.post.bind(lane);
+      spyOn(lane, "post").mockImplementation((...args) => {
+        const result = post(...args);
+        queued.push(result);
+        return result;
+      });
+      const id = (await call("POST", "", "", {}, { chat, message: "coast" })).talk.id;
+      expect(queued).toHaveLength(1);
+      const actual = await Promise.race([asked.promise, queued[0].then(() => { throw Error("ended"); })]);
+      expect(actual).toMatchObject({ name: "task", right: "yes", requiredRight: "start", args: { pieces } });
+      expect(parents).toHaveLength(1);
+      const [parent] = parents;
+      const { original, producer, supervisor } = observed!;
+      const { checkpoint } = producer;
+      expect(original.request.scope.session).toBe(id);
+      expect(original.request.scope.principal).toBe(original.account.scope.principal);
+      expect(supervisor.principal).toBe(original.request.agent.id);
+      expect(supervisor.principal).not.toBe(original.request.scope.principal);
+      expect(supervisor.grant).not.toEqual(original.request.scope.grant);
+      // Even the same locator and input outside the active producer must fail.
+      expect(await parent.task(actual, checkpoint)).toBeUndefined();
+      if (loss === "credential") {
+        expect(parent.current()).toEqual(observed);
+        await app.auth.endSession(auth.credential!.hash);
+      }
+      expect(parent.current()).toBeUndefined();
+      expect(parent.lost.aborted).toBeTrue();
+      expect(await parent.task(actual, checkpoint)).toBeUndefined();
+      release.resolve();
+      if (loss === "credential") {
+        await expect(queued[0]).rejects.toThrow();
+        expect(model.requests).toHaveLength(1);
+      } else {
+        // Withdrawing start leaves the original page free to get a reply.
+        await queued[0];
+        expect(model.requests).toHaveLength(2);
+        expect(model.requests[1].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: true });
+      }
+      expect(admitted).toBe(0);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(queued);
+      await app.close();
+    }
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
@@ -2431,6 +3805,7 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     const prior = active ? undefined : await createRetainedThread(setup, first, auth, selected);
     if (active) await prepareRetainedOwner(setup, first, auth);
     await setup.close();
+    const parents: AssistantParent[] = [];
     const entered = Promise.withResolvers<void>();
     const model = scriptedModel([() => {
       entered.resolve();
@@ -2438,7 +3813,9 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     }], { contextWindow: 128_000, maxTokens: 4000 });
     const open = async () => {
       let turns: Turns | undefined;
-      const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
+      const retention = active ? { work: Object.assign((...args: Parameters<typeof work>) => work(...args),
+        { observeParent: (parent: AssistantParent) => { parents.push(parent); } }) }
+        : assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
       const composition = compose({ ...local, retention,
         harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
       const app = await bed.open({ areas: composition.areas, config });
@@ -2476,6 +3853,12 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     expect(original.request.run).toBe(run);
     expect(shelf).not.toBeNull();
     expect(shelf!.store === original.request.store).toBe(selected !== null);
+    if (active && selected === null) expect(parents).toHaveLength(0);
+    if (active && selected !== null) {
+      expect(parents).toHaveLength(1);
+      expect(parents[0].current()?.producer.run).toBe(run);
+      expect(parents[0].lost.aborted).toBeFalse();
+    }
     if (mode === "forced") app.builds.stopping.addEventListener("abort", () => app.builds.close(), { once: true });
     else if (!active) {
       // Finish the actual reply, then start shutdown while the writer
@@ -2495,6 +3878,10 @@ test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a s
     const closing = app.close();
     release.resolve();
     expect(app.builds.barred).toBeTrue();
+    if (active && selected !== null) {
+      expect(parents[0].lost.aborted).toBeTrue();
+      expect(parents[0].current()).toBeUndefined();
+    }
     const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
     const [result, end, refused] = await Promise.allSettled([queued[0], closing, late]);
     expect(end.status).toBe("fulfilled");

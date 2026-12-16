@@ -391,6 +391,7 @@ export interface TurnsOptions {
 
 /** Everything the turn lane made, for the composition and the routes. */
 export interface Turns {
+  playOwner?: import("./authority").InstalledPlay;
   authority?: LaneAuthority;
   talkRead?: TalkReadBinding;
   lane: TurnLane;
@@ -740,7 +741,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
   });
   // RPH's small durable state, which also keeps an indexing job's plan with the job (plan 3.2 §7.5).
-  const durable = kvStore(app.db, app.writes);
+  const durable = kvStore(app.db, app.writes, options.authority?.jobs?.commit);
   // The index's readable file is written at the top of the chat's folder, worded by the lore's lines in force for the chat.
   const loreIndex = new LoreIndex({
     lore,
@@ -1165,9 +1166,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return result;
   };
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
+  const ordinaryFiles = sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) });
   const talks: Talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log,
     now: () => clock.now(), harness: () => harness, place, authority: () => authority?.lane,
-    recent: !options.authority && options.seat !== false ? new RecentTalks(app) : undefined });
+    recent: !options.authority && options.seat !== false ? new RecentTalks(app, ordinaryFiles) : undefined });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
@@ -1200,7 +1202,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
     noteTellingWriter: (user, turn, agent) => ledger.noteTellingWriter(user, turn, agent),
-    turnStart: (scope, agent, moment, guidance) =>
+    turnStart: (scope, agent, moment, guidance, fromDefinition) =>
       renderTurnStart(
         {
           store,
@@ -1209,6 +1211,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           facts,
           ledger,
           starts,
+          issue: fromDefinition ? options.authority?.leadIssuer?.start : undefined,
           harness: () => harness,
           kept: (at) => trace.kept(at),
           now: () => clock.now(),
@@ -1572,6 +1575,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       },
       // RPH's first word of a job comes as it is queued, before its run builds its tools: a job of his own is known from it (`OwnJobs.told`).
       job: async (scope, job) => {
+        options.authority?.jobs?.told(job);
         ownJobs.told(job);
         const at = joined(scope);
         ledger.onJob(at, job);
@@ -1606,7 +1610,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     clock,
     // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).
-    ...(options.seat === false ? {} : { durable: retainedDurable(app.db) ?? sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
+    ...(options.seat === false ? {} : { durable: retainedDurable(app.db) ?? ordinaryFiles }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),
@@ -1684,6 +1688,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const lane = new TurnLane({
     leadAnswer: options.authority?.leadIssuer?.launch,
     firstLead: options.authority?.leadIssuer?.first,
+    playOwner: options.authority?.leadIssuer?.play,
     store,
     writes: app.writes,
     files,
@@ -1799,6 +1804,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { playOwner: options.authority?.leadIssuer?.play, authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

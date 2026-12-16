@@ -216,7 +216,7 @@ function WebShell(props: { sessions: Sessions }) {
           </Button>
         ) : null}
       </header>
-      <main class="rpe-web-main">
+      <main class="rpe-web-main" data-page={route.page}>
         {state.phase === "signed-out" ? (
           <SignIn
             error={state.error}
@@ -262,6 +262,7 @@ export function startWeb(root: HTMLElement, options: WebOptions): () => void {
   window.addEventListener("hashchange", onHash);
   const app: UiApp = {
     shell: "web",
+    webSession: sessions.lifetime,
     client,
     route,
     timers: deps.timers,

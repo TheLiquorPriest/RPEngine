@@ -28,7 +28,8 @@ export type ShownSwipe = LvMessage["shown"];
 
 export type ChatChange =
   /** A generation began in the chat, on the model Lumiverse names: Lumiverse's own writes to the chat's messages for it come until its end is told. */
-  | { kind: "generation-started"; chat: string; generation: string; model: string | null }
+  | { kind: "generation-started"; chat: string; generation: string; model: string | null;
+      staged?: { message: string; swipe: number } }
   /** A generation is over. `message`: the message it saved to; null when it saved none (it failed before writing, or the event did not say). */
   | { kind: "generation-ended"; chat: string; generation: string; message: string | null; error?: string; stopped?: true }
   /** A message's text, its hidden mark or its `extra` changed in the swipe it shows: its hidden mark and that swipe, as they are now. */
@@ -89,7 +90,9 @@ export function changeOf(event: string, payload: unknown): ChatChange | null {
     case "GENERATION_STARTED": {
       const chat = str(payload.chatId);
       const generation = str(payload.generationId);
-      return chat === null || generation === null ? null : { kind: "generation-started", chat, generation, model: str(payload.model) };
+      return chat === null || generation === null ? null : { kind: "generation-started", chat, generation, model: str(payload.model),
+        ...(payload.generationType === "normal" && typeof payload.targetMessageId === "string" && payload.targetSwipeId === 0 &&
+          { staged: { message: payload.targetMessageId, swipe: payload.targetSwipeId } }) };
     }
     case "MESSAGE_EDITED": {
       const chat = str(payload.chatId) ?? str(message?.chat_id);

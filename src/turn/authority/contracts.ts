@@ -127,6 +127,15 @@ export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage
       const check = await call("check", [origin, action, revision], () => api.check(scope, origin, action, revision));
       requireEvidence(same(check.work, origin) && check.action === action && check.bindingRev === revision, "stale");
       if (check.status === "satisfied") requireEvidence(same(check.source, workflow) && !check.missing.length, "unresolved");
+      if (outline && action === "reply.release" && check.status === "satisfied") {
+        const name = outline.grant.window;
+        requireEvidence(scope.chat && outline.entry?.rights.includes("read") && parent.current(), "forbidden");
+        const inspected = await harness.windows.head?.({ ...scope, chat: scope.chat }, name);
+        requireEvidence(parent.current() && this.revision === revision && inspected && !("unavailable" in inspected)
+          && inspected.name === name && inspected.life === "turn" && inspected.generation === scope.generation
+          && same(inspected.scope, scope.path), "stale");
+        outline.inspect(inspected.revision, revision);
+      }
       return check;
     },
   };
@@ -169,7 +178,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
       || (check ? unit.empty || !same(unit.approval.checks, [check]) : !same(unit.empty, output.binding.empty))
       || !op.current()) return;
     const pin = { request, unit, bindingRev, candidate };
-    if (op.placement && !same(op.placement, pin)) return;
+    if (op.placement && !Bun.deepEquals(op.placement, pin, true)) return;
     op.placement ??= structuredClone(pin);
     return structuredClone(permit);
   }
@@ -201,7 +210,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     const viewing = () => {
       const child = local.getStore();
       return bound() || !!(record && op.placement && child && child.held === op.held && child.facts.use.kind === "effect"
-        && same(child.facts.binding, op.placement.unit) && child.current() && valid());
+        && Bun.deepEquals(child.facts.binding, op.placement.unit, true) && child.current() && valid());
     };
     const accessGrant: ContractGrant = {
       ...grant, current: valid,
@@ -214,7 +223,13 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
       pin: (t, ref, fence) => !!placing && bound() && same(t, entry?.target) && same(ref, a.beats?.window?.head)
         && use.kind === "effect" && fence === digest([scope, use.intent, use.action, use.bindingRev]),
       field(t, row) {
-        if (entry && same(t, entry.target)) return bound() && outline?.field(row) === true;
+        if (entry && same(t, entry.target)) {
+          if (local.getStore() === op) return bound() && outline?.field(row) === true;
+          // The release writer takes its window cut through the original
+          // record grant while the exact reply effect is entered.
+          const beats = op.placement?.unit.beats;
+          return !!beats && entry.rights.includes("read") && viewing() && outline?.releaseField(row, beats) === true;
+        }
         if (!viewing() || !same(t, draft.target) || !draft.rights.includes("read")) return false;
         if ("section" in row) return row.section === "members" && draft.members.some(m => same({ section: "members", ...m }, row));
         // The local window writer verifies membership and the committed cut.
@@ -289,8 +304,9 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
         space: scope.path.space, kind: "artifact-call", id: action, rev: scope.generation,
         digest: digest([action, ...args]), part: access.role?.name,
       })) || use.kind === "detail" && use.field === "head"
-        && same(use.target, { space: parent.scope.path.space, kind: "window-call", id: access.draft.target.name,
-          rev: parent.scope.generation, digest: digest(["head", access.draft.target.name, {}]) })
+        && (use.target.id === access.draft.target.name || use.target.id === outline?.entry?.target.name && outline.entry.rights.includes("read"))
+        && same(use.target, { space: parent.scope.path.space, kind: "window-call", id: use.target.id,
+          rev: parent.scope.generation, digest: digest(["head", use.target.id, {}]) })
         && access.reads.some(read => same(read, use)), "forbidden");
       const child = parent.contract(app, clock, checkedCut({ ...parent.facts, use: structuredClone(use) },
         action === "check" && outline?.content?.chosen.bindingRev ? outline.content : undefined),

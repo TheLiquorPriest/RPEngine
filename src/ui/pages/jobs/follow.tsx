@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { JobRow, JobState } from "../../../shared/api";
 import { Button } from "../../../frontend/components";
 import { useApp } from "../../app";
-import { type JobRef, jobEnded, type JobWatched, watchJob } from "../../job-watch";
+import { type JobRef, jobEnded, jobTarget, type JobWatched, watchJob } from "../../job-watch";
 import { counted, limitCount, limitName, tokenWords, usageCostWords } from "../../words";
 import { logAt } from "../runtime/logs";
 
@@ -15,7 +15,9 @@ export type { JobRef } from "../../job-watch";
 /** Follows `ref`, null while none is started; `onEnded` is told once, with the job's row as it ended (also for a job already ended when first heard of). */
 export function useJobFollow(ref: JobRef | null, onEnded?: (job: JobRow) => void): JobWatched | null {
   const app = useApp();
-  const [watched, setWatched] = useState<JobWatched | null>(null);
+  const generation = jobTarget(ref?.view)?.generation;
+  const selection = JSON.stringify([ref?.id, ref?.chat, generation]);
+  const [watched, setWatched] = useState<{ selection: string; next: JobWatched } | null>(null);
   const told = useRef<string | null>(null);
   const latest = useRef(onEnded);
   latest.current = onEnded;
@@ -24,14 +26,14 @@ export function useJobFollow(ref: JobRef | null, onEnded?: (job: JobRow) => void
     if (ref === null) return;
     told.current = null;
     return watchJob(app.client, ref, (next) => {
-      setWatched(next);
+      setWatched({ selection, next });
       if (next.job !== null && jobEnded(next.job.state) && told.current !== ref.id) {
         told.current = ref.id;
         latest.current?.(next.job);
       }
     });
-  }, [ref?.id, ref?.chat]);
-  return watched;
+  }, [app.client, selection]);
+  return watched?.selection === selection ? watched.next : null;
 }
 
 /** How a job stands, after its name in a sentence. */
@@ -70,7 +72,7 @@ export function JobFollowLine(props: JobFollowProps & { watched: JobWatched | nu
   const app = useApp();
   const { chat, id } = props.job;
   const { watched } = props;
-  const job = watched?.job ?? props.job.view ?? null;
+  const job = watched ? watched.job : props.job.view ?? null;
   const ended = job !== null && jobEnded(job.state);
   const spent = watched?.spent ?? null;
   return (

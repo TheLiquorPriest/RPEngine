@@ -42,6 +42,7 @@ import { reviseRoutes } from "./revise-routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
+import { assigningJob } from "./retention-job";
 import { RETENTION_MIGRATIONS } from "./retention-tables";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
@@ -91,7 +92,12 @@ export function bindHostActivity(turns: ActivityHost, current: () => HostUserSco
     }
     const result = activity.call(harness, now);
     if (!installed(host, owner)) return "unknown";
-    if (result.state === "busy") return "busy";
+    if (result.state === "busy") {
+      // Harness charges the exact pending owner start before assignJob.
+      // Only that admission can be present while it reserves its own seat.
+      return app && assigningJob(app.db) && result.uncheckpointed === 1
+        && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "busy";
+    }
     return result.state === "idle" && result.uncheckpointed === 0 && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "unknown";
   };
   bindings.set(harness, read);
@@ -196,6 +202,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
   const told = new Map<string, Promise<void>>();
   const talks = new Set<Promise<void>>();
   let finishing: Promise<void> | undefined;
+  let history: Promise<void> | undefined;
   const changed = (change: ChatChange): void => {
     // Settlement and edits remain ordered during a provisional hold. Either
     // invalidates the sample, even when its write settles before the count.
@@ -495,7 +502,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
           at.builds.counts(async () => (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
         }
         const pending = () => {
-          const known = runs.going + Number(lane.generating) + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
+          const known = runs.going + lane.activity + told.size + talks.size + (finishing === undefined ? 0 : 1);
           if (known) return known;
           if (!installed) return harness.live.running(owner()).length;
           // Recheck after the barred snapshot as well. Never redirect a
@@ -551,6 +558,9 @@ export function turnArea(takes: TurnTakes): TurnArea {
     // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
     started: () => {
       preparer?.start();
+      history = turns?.authority?.prepareHistory?.().catch(() => {
+        // A withdrawn installation leaves the original history untouched.
+      }).finally(() => { history = undefined; });
       finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
@@ -559,7 +569,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         await closeLane();
       } finally {
         if (turns?.authority) app?.builds.withdraw();
-        await Promise.allSettled([finishing, ...told.values(), ...talks]);
+        await Promise.allSettled([finishing, history, ...told.values(), ...talks]);
         await turns?.lane.wound();
       }
     },

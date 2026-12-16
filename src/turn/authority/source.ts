@@ -7,22 +7,34 @@ import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
+import { retainedAddress } from "../retention";
 import { waitingApproval } from "../steer";
+import { historyHold, historyPass } from "./history";
+import { jobOwner } from "./job-owner";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
-import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
+import { stopReader } from "./thread-commands";
+import type { Admission, AuthorityMount, AuthoritySource, Catalog, Held, JobObserver, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
 
-const installations = new WeakMap<App, AuthorityMount | null>();
+type Turn = Extract<Parameters<AuthorityMount["hold"]>[0], { kind: "turn" }>;
+type TurnHold = (lookup: Turn, signal: AbortSignal) => Promise<{
+  held: Held;
+  sampleWriter: Writer["current"];
+  observe(db: App["db"]): { facts: Admission; writer: NonNullable<ReturnType<Writer["current"]>> } | undefined;
+} | undefined>;
+type Installation = { input: AuthorityMount; turnHold?: TurnHold };
+const installations = new WeakMap<App, Installation | null>();
 
-export function bindAuthority(app: App, inputs: AuthorityMount) {
-  requireEvidence(inputs && !installations.has(app), "conflict");
-  installations.set(app, inputs);
+export function bindAuthority(app: App, input: AuthorityMount, turnHold?: TurnHold) {
+  requireEvidence(input && !installations.has(app), "conflict");
+  installations.set(app, { input, turnHold });
 }
 
 export async function takeAuthority(app: App, store: Store) {
-  const input = installations.get(app);
+  const installation = installations.get(app);
   installations.set(app, null);
-  if (!input) return;
+  if (!installation) return;
+  const { input, turnHold } = installation;
   try {
     const user = app.config.lumiverse.user;
     requireEvidence(nonblank(user) && input.inventory(user).barred && [
@@ -36,7 +48,7 @@ export async function takeAuthority(app: App, store: Store) {
       await app.secrets.write(part, key);
     }
     requireEvidence(typeof key === "string" && /^[a-f0-9]{64}$/.test(key), "unavailable");
-    return authoritySource(app, store, input, Buffer.from(key, "hex"), user);
+    return authoritySource(app, store, input, Buffer.from(key, "hex"), user, turnHold);
   } catch (error) {
     await input.close();
     throw error;
@@ -46,7 +58,7 @@ export async function takeAuthority(app: App, store: Store) {
 function readUse(scope: TrustedRunScope, target: ReadTarget): AuthorityUse {
   const { operation: kind, field } = target;
   const entry = kind === "talk-entry";
-  const id = entry ? target.entry : kind === "talk-heads" ? scope.path.branch : target.id;
+  const id = entry ? target.entry : kind === "talk-heads" || kind === "waits" ? scope.path.branch : target.id;
   const rev = entry ? target.rev : kind === "talk-heads" ? scope.path.epoch :
     target.kind === "run" && kind !== "run-heads" ? target.generation : scope.generation;
   requireEvidence(nonblank(id) && nonblank(rev), "forbidden");
@@ -64,9 +76,19 @@ function command(scope: TrustedRunScope, { target, control, variant }: Original)
   return { use, commandDigest, incarnation: control.sessionIncarnation };
 }
 
-function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buffer, owner: string): AuthoritySource {
+function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buffer, owner: string, turnHold?: TurnHold): AuthoritySource {
   const sign = (value: unknown) => createHmac("sha256", key).update(encode(value)).digest("hex");
   const cursorKey = Buffer.from(sign("cursor"), "hex");
+  const tasks = input.installTasks?.(input, cursorKey, (auth, scope, store, signal) => {
+    const { user, chat, session } = scope;
+    if (!chat || user !== owner || !authenticated(app, auth)) return;
+    const row = thread.get(user, session);
+    const seat = input.seat({ user, chat, session });
+    const current = seat?.current();
+    if (!row || row.chat !== chat || !seat || !current || current.store !== store) return;
+    const page = origin(auth, { scope, store, root: session }, row.opened, current.writer, signal, seat);
+    if (page.live()) return { scope: page.scope, live: page.live, writer: page.writer };
+  });
   const thread = app.db.query<{ chat: string | null; opened: number }, [string, string]>(
     "SELECT chat, opened FROM talk WHERE user=? AND id=?");
   const placement = app.db.query<{ character: string; folder: string }, [string, string]>(
@@ -99,10 +121,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return view;
   }
 
+  const installed = retainedAddress(app.db, input);
   function address(owner: SeatOwner) {
     const { user, chat, session } = owner;
-    const id = input.store({ user, chat, session });
-    const writer = input.seat({ user, chat, session })?.current();
+    const sample = installed?.address({ user, chat, session });
+    const id = installed ? sample?.store : input.store({ user, chat, session });
+    const writer = installed ? sample?.writer : input.seat({ user, chat, session })?.current();
     if (nonblank(id) && writer && Object.hasOwn(writer, "chat") && writer.user === owner.user
       && writer.chat === owner.chat && writer.session === owner.session && writer.store === id
       && nonblank(writer.writer) && writer.generation === inventory(owner.user).scope.generation) return writer;
@@ -127,9 +151,21 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return { scope, root: session, store: writer.store };
   }
 
-  function catalog(user: string, chat: string | undefined) {
+  // Pair the path and writer from one physical sample. A chatless
+  // thread and its catalog always require separate samples.
+  function locate(owner: SeatOwner) {
+    const held = address(owner);
+    requireEvidence(held, "forbidden");
+    return { at: resolve(owner, undefined, held), writer: held.writer };
+  }
+
+  function catalogSeat(user: string, chat: string | undefined) {
     const session = input.catalog(user, chat);
-    if (session && !thread.get(user, session)) return resolve({ user, chat, session });
+    if (session && !thread.get(user, session)) return locate({ user, chat, session });
+  }
+
+  function catalog(user: string, chat: string | undefined) {
+    return catalogSeat(user, chat)?.at;
   }
 
   function selectedWriter(seat: Writer, { scope, store }: Catalog, writer: string) {
@@ -143,23 +179,32 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     const { scope: { user, chat, session } } = at;
     requireEvidence(auth.credential, "forbidden");
     const credential = sign(["credential", auth.credential.hash]);
-    const aggregate = chat === undefined ? catalog(user, undefined) : undefined;
-    const catalogWriter = aggregate && address(aggregate.scope)?.writer;
-    requireEvidence(chat !== undefined || aggregate && catalogWriter && aggregate.store !== at.store, "forbidden");
+    const root = chat === undefined ? catalogSeat(user, undefined) : undefined;
+    const aggregate = root?.at;
+    requireEvidence(chat !== undefined || aggregate && aggregate.store !== at.store, "forbidden");
     return {
       ...structuredClone(at), writer, catalog: aggregate,
-      live() {
+      live(placing?: string) {
         // Receipts and unstored posts lose their signal at the admission
         // barrier. Only the stored post keeps its signal until withdrawal.
         if (signal.aborted || app.builds.writerBarred || !authenticated(app, auth)) return false;
         const view = inventory(user);
-        if (view.state !== "ready" || view.barred || !same(thread.get(user, session), { chat: chat ?? null, opened })) return false;
+        if (placing) {
+          // Only the Task's own synchronous retention step can see one
+          // outstanding marker on this writer.
+          if (!tasks || !seat || !app.db.inTransaction || view.state !== "unresolved" ||
+            !["event_inbox", "delivery"].includes(placing)) return false;
+          const rows = app.db.query<{ source: string }, [string]>(
+            "SELECT source FROM evidence_unplaced WHERE user=? LIMIT 2").all(user);
+          if (rows.length !== 1 || rows[0]?.source !== placing) return false;
+        } else if (view.state !== "ready") return false;
+        if (view.barred || !same(thread.get(user, session), { chat: chat ?? null, opened })) return false;
         if (seat) {
           const held = selectedWriter(seat, at, writer);
           return !!held && same(at, resolve({ user, chat, session }, undefined, held, view.scope));
         }
-        return same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer
-          && (!aggregate || same(aggregate, catalog(user, undefined)) && address(aggregate.scope)?.writer === catalogWriter);
+        const now = locate({ user, chat, session });
+        return now.writer === writer && same(now.at, at) && (!root || same(root, catalogSeat(user, undefined)));
       },
       seal: (value: unknown) => sign(["talk", credential, opened, writer, at, value]),
       verifyClosedCorrection(previous: string, run: string, original: string, binding: string, seal: string) {
@@ -169,45 +214,110 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   }
 
   const live = input.live;
-  const issue = input.original;
+  const other = input.original;
+  const reserve = input.reserveJob;
   const threads = input.threads;
+  const registration = input.jobRegistration;
   const available = () => {
     const view = inventory(owner);
-    return threads === input.threads && live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
+    return registration === input.jobRegistration && threads === input.threads && live === input.live && other === input.original
+      && reserve === input.reserveJob && !app.builds.barred && !app.builds.stopping.aborted
       && !view.barred && view.state === "ready";
   };
+  const jobs = live && reserve && jobOwner(app, store, input, reserve, catalog, resolve, available, sign);
+  const issue: AuthorityMount["original"] = jobs ? async (call, op) => {
+    const action = call.selection?.action;
+    const approval = action?.kind === "approval" && "job" in action;
+    const job = jobs.owns(op);
+    const thread = threads?.owns?.(call.user, op);
+    if (job && thread || thread && approval || job && (call.close || action && !approval)) return "ambiguous";
+    if (job || approval) return jobs.original(call, op);
+    if (registration && !call.close && (action ? action.kind !== "stopTalk" : !thread)) return;
+    return other?.call(input, call, op);
+  } : other;
   input.leadIssuer?.connect?.(value => sign(["lead", owner, value]), ({ user, chat, session, turn }) =>
     user === owner && available() ? resolve({ user, chat, session }, turn) : undefined);
   function currentThread(session: string) {
     const row = thread.get(owner, session);
     if (!row || !available()) return;
     const chat = row.chat ?? undefined;
-    const at = resolve({ user: owner, chat, session });
-    const writer = address(at.scope)?.writer;
-    if (!writer || !at.scope.path.attempt) return;
+    const { at, writer } = locate({ user: owner, chat, session });
+    if (!at.scope.path.attempt) return;
     const proof = { scope: at.scope, store: at.store, writer, opened: row.opened };
     if (chat !== undefined) return proof;
-    const root = catalog(owner, undefined);
-    const other = root && address(root.scope)?.writer;
-    if (root && other && root.store !== at.store && root.root !== session)
-      return { ...proof, catalog: { ...root, writer: other } };
+    const root = catalogSeat(owner, undefined);
+    if (root && root.at.store !== at.store && root.at.root !== session)
+      return { ...proof, catalog: { ...root.at, writer: root.writer } };
   }
   let watching: ObserveTalk | undefined;
-  threads?.connect({ current: currentThread, seal: value => sign(["thread-command", owner, value]),
+  let activeTalks: AuthoritySource["activeTalks"];
+  threads?.connect({ current: currentThread, jobPress: jobs?.owns, seal: value => sign(["thread-command", owner, value]),
     active: (scope, run) => watching?.(scope, run) });
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
+  // A Job may establish a catalog before there is a first Talk. Only a
+  // complete, current set of committed Job placements proves that case.
+  function emptyTalks(scope: TrustedRunScope, opening = false) {
+    if (!installed || !registration || !available()) return;
+    const { user, chat, generation } = scope;
+    const members = installed.jobsOnly(scope);
+    if (!members?.length) return;
+    const limits = input.limits();
+    const { boardReadBytes, boardReadRows } = app.config.live;
+    const pinned = (store: string, kind: "session" | "job", item: string) => app.db.query(
+      `SELECT 1 FROM evidence_retention WHERE user=? AND origin=? AND kind=? AND item=? AND destination=?
+        AND EXISTS(SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?)`
+    ).get(user, chat ?? "", kind, item, store, user, store, generation);
+    const current = (placed?: string) => {
+      const held = () => installed.jobsOnly(scope, opening ? members : undefined) === members;
+      if (!available() || !held() ||
+        members.length > Math.min(limits.scan, boardReadRows)) return false;
+      const aggregate = catalogSeat(user, chat);
+      if (!aggregate || !same(aggregate.at.scope, scope) || !pinned(aggregate.at.store, "session", scope.session)) return false;
+      if (chat !== undefined && !app.db.query(`SELECT 1 FROM tree_chat t JOIN chat c ON c.user=t.user AND c.id=t.chat
+        WHERE t.user=? AND t.chat=? AND t.deleted IS NULL AND c.deleted IS NULL
+          AND c.source_chat IS NULL AND c.source_message IS NULL`).get(user, chat)) return false;
+      let left = Math.min(limits.bytes, boardReadBytes);
+      for (const { session, job: id } of members) {
+        const { at, writer } = locate({ user, chat, session });
+        const cut = jobCut.get(user, id, Math.min(left, limits.documentBytes));
+        if (!cut || writer !== aggregate.writer || (at.store === aggregate.at.store) !== (chat !== undefined)
+          || !pinned(at.store, "session", session) || !pinned(at.store, "job", id)
+          || !registration.verify(at.scope, JSON.parse(cut.value))) return false;
+        left -= Buffer.byteLength(cut.value);
+      }
+      const talks = app.db.query<{ id: string }, [string, string | null]>(
+        "SELECT id FROM talk INDEXED BY talk_by_opening WHERE user=? AND chat IS ? LIMIT 2").all(user, chat ?? null);
+      return (opening && placed ? talks.length === 1 && talks[0]?.id === placed : !talks.length) && available() && held();
+    };
+    requireEvidence(current(), "unavailable");
+    return current;
+  }
   return {
+    emptyTalks,
     get leadIssuer() { return input.leadIssuer; },
     ...(threads && {
-      observeTalk(read: ObserveTalk) {
+      firstCatalog(auth: CallAuth) {
+        return !!registration && auth.user === owner && installed?.pristine(owner) === true
+          && threads.issued?.(auth) === true && available();
+      },
+      activeTalks: (scope: TrustedRunScope) => available() ? activeTalks?.(scope) : undefined,
+      observeTalk(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number, jobBoard: JobObserver) {
         requireEvidence(!watching, "conflict");
         watching = read;
+        const attached = live?.observeTalk?.(read, stop, jobs && jobBoard);
+        if (attached) activeTalks = scope => {
+          const held = count(scope);
+          if (!stop.aborted && (!input.leadIssuer || input.leadIssuer.play?.idle()) && held === attached(scope)) return held;
+        };
       },
       openThread: async (auth: CallAuth, chat: string | null, signal: AbortSignal) => {
         const valid = () => available() && !signal.aborted && authenticated(app, auth);
         requireEvidence(valid(), "forbidden");
-        const made = await threads.open(structuredClone(auth), chat, signal);
+        const root = chat && registration && installed && catalog(owner, chat);
+        const empty = root && emptyTalks(root.scope, true);
+        const first = empty ? { page: () => valid() && threads.issued?.(auth) === true, members: empty } : undefined;
+        const made = await threads.open(structuredClone(auth), chat, signal, first);
         const now = currentThread(made.session);
         requireEvidence(valid() && now && (now.scope.chat ?? null) === chat && now.store === made.store
           && now.scope.path.attempt === made.attempt, "stale");
@@ -220,18 +330,16 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       const { session } = key, { user } = auth;
       const row = thread.get(user, session);
       if (!row || row.chat !== key.chat) return false;
-      const at = resolve({ user, chat: row.chat ?? undefined, session });
-      const writer = address(at.scope)?.writer;
-      if (!writer) return false;
+      const { at, writer } = locate({ user, chat: row.chat ?? undefined, session });
       const ticket = origin(auth, at, row.opened, writer, signal);
       return ticket.live() && await input.receipt(ticket, key, action, signal) && !app.builds.barred && ticket.live();
     },
-    steering: live && steering(app, input, available),
+    jobs, steering: live && steering(app, input, available, issue),
     async closeIntent(call, op, close) {
       const { user, auth, signal } = call;
       const valid = () => !signal.aborted && available() && user === auth.user && authenticated(app, auth);
       requireEvidence(valid() && nonblank(op), "forbidden");
-      const held = await input.original?.({ user, auth: structuredClone(auth), signal, close: structuredClone(close) }, op);
+      const held = await issue?.call(input, { user, auth: structuredClone(auth), signal, close: structuredClone(close) }, op);
       requireEvidence(held !== "ambiguous", "conflict");
       if (!held) {
         requireEvidence(valid(), "forbidden");
@@ -253,16 +361,22 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       if (!same(plain, at.scope)) return;
       return live.activation(structuredClone(scope), structuredClone(selector));
     }),
-    cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
+    history: input.history && threads && historyPass(app, owner, available),
+    tasks, cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
     writer(owner, store) {
       const now = address(owner);
       if (now && (store === undefined || store === now.store)) return now.writer;
     },
     store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
-    work: current => input.work(current), open: () => input.open(),
-    async close() { watching = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
+    work: (current, connect) => input.work(current, connect), open: () => input.open(),
+    async close() { watching = undefined; activeTalks = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
     async hold(locator, signal, auth, definition) {
+      if (locator.kind === "history") {
+        if (threads && !auth && locator.user === owner && available())
+          return historyHold(app, input, currentThread, sign, locator.session, signal);
+        return;
+      }
       if (locator.kind === "turn") {
         const { user, chat, session, turn } = locator.scope;
         requireEvidence(user === locator.user && chat && turn && available(), "forbidden");
@@ -270,29 +384,42 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const writer = address(owner);
         requireEvidence(writer?.attempt, "forbidden");
         const target = resolve(owner, turn, writer);
-        const held = await input.hold({ ...locator, address: structuredClone(target), writer: writer.writer }, signal);
+        const lookup = { ...locator, address: structuredClone(target), writer: writer.writer };
+        const guarded = turnHold && await turnHold(lookup, signal);
+        const held = turnHold ? guarded?.held : await input.hold(lookup, signal);
         if (!held) return;
         const read = held.current;
-        // Observe the signed turn and its writer together. The application
-        // read may re-enter, so take this sample after it on every call.
-        return { ...held, turnWriter: writer.writer, current(db) {
-          const a = read.call(held, db);
+        // The retained guard samples its bound seat after the issuer read.
+        // A miss must never fall back to a new lease at the same address.
+        // The producer also checks retention independently, on both sides
+        // of placement lookups. Never carry the earlier sample into it.
+        const retainedWriter = guarded && ((at: SeatOwner, store: string) => store === target.store
+          && Bun.deepEquals(at, owner, true) && Bun.deepEquals(writer, guarded.sampleWriter(), true));
+        return { ...held, turnWriter: writer.writer, retainedWriter, current(db) {
+          const sample = guarded?.observe(db);
+          const a = guarded ? sample?.facts : read.call(held, db);
           if (!a || a.root !== session || a.store !== target.store || !Bun.deepEquals(a.scope, target.scope, true)) return;
-          const observed = address(owner);
+          const observed = guarded ? sample?.writer : address(owner);
           if (observed && Bun.deepEquals(writer, observed, true)
             && Bun.deepEquals(target, resolve(owner, turn, observed), true)) return a;
         } };
       }
+      if (locator.kind === "producer" && jobs) {
+        const held = jobs.hold(locator.producer);
+        if (held) return held;
+      }
+      if (locator.kind === "producer" && tasks) return tasks.hold(locator, signal);
       if (locator.kind === "recover" || locator.kind === "producer") return input.hold(locator, signal);
       const { user } = locator;
       requireEvidence(auth && authenticated(app, auth) && auth.credential, "forbidden");
       const credential = sign(["credential", auth.credential.hash]);
       const op = locator.kind === "page" ? locator.op : undefined;
-      if (op) requireEvidence(issue === input.original, "forbidden");
-      const match = op ? await input.original?.({ user, auth: structuredClone(auth), signal }, op) : undefined;
+      if (op) requireEvidence(other === input.original, "forbidden");
+      const match = op ? await issue?.call(input, { user, auth: structuredClone(auth), signal }, op) : undefined;
       requireEvidence(match !== "ambiguous", "conflict");
       const press = match;
       const read = press?.current;
+      const readStop = press && stopReader(press, currentThread);
       const witness = locator.kind === "page" ? locator.witness : undefined;
       const post = locator.kind === "post" ? locator : undefined;
       const target = locator.kind === "page" ? locator.target : undefined;
@@ -309,12 +436,15 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       let verified = false;
       function current(): Admission | undefined {
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
-        if (press && (issue !== input.original || press.current !== read)) return;
-        const original = press?.current();
+        if (press && (other !== input.original || press.current !== read)) return;
+        const sample = readStop?.();
+        const original = readStop ? sample?.original : press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         const closing = original?.variant.kind === "closeTalk";
         const prior = press?.prior;
-        if (!!prior !== !!original?.lookup || prior && !closing) return;
+        const jobReceipt = prior && original?.variant.kind === "approval" && original.live?.action.kind === "approval"
+          && "job" in original.live.action && jobs?.owns(original.control.op) && prior.writer === original.live.writer;
+        if (!!prior !== !!original?.lookup || prior && !closing && !jobReceipt) return;
         if (closing) {
           if (original.live || !original.close || !available() || !witness || witness !== digest(original)) return;
         } else if (original?.close || witness !== undefined && (!live || !original?.live)
@@ -329,19 +459,32 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           if (digest(original) !== witness) return;
         }
         let selected: Catalog | undefined;
-        let observed: ReturnType<typeof address>;
+        let observed: { writer: string } | undefined;
         let record: unknown;
         const jobId = original?.live
           ? "job" in original.live.action ? original.live.action.job : original.live.view?.what === "job" ? target?.run : undefined
           : target?.run;
         const saved = jobId && job.get(user, jobId, input.limits().documentBytes);
         if (original?.live && jobId && !saved) return;
-        if (saved && target) {
+        if (sample) {
+          // currentThread already checked availability, the exact thread
+          // row and both physical seats in this synchronous Stop read.
+          const { scope, store, opened } = sample.place;
+          if (original?.variant.kind !== "stopTalk" || scope.user !== user || scope.session !== target?.session
+            || (scope.chat ?? null) !== target.chat) return;
+          selected = { scope, store, root: scope.session };
+          observed = sample.place;
+          record = { chat: scope.chat ?? null, opened };
+        } else if (saved && target) {
           const chat = saved.chat || undefined;
           if (!nonblank(saved.session) || !Number.isSafeInteger(saved.started) || saved.turn !== (target.turn ?? null)
             || saved.chat !== (target.chat ?? "") || !chat && saved.turn !== null || target.session !== saved.session) return;
           record = saved;
           selected = resolve({ user, chat, session: saved.session }, saved.turn ?? undefined);
+          if (input.jobRegistration) {
+            const cut = jobCut.get(user, saved.id, input.limits().documentBytes);
+            if (!cut || !input.jobRegistration.verify(selected.scope, JSON.parse(cut.value))) return;
+          }
         } else if (target?.kind === "talks") {
           selected = catalog(user, target.chat ?? undefined);
           record = selected?.scope.grant;
@@ -369,20 +512,28 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const row = thread.get(user, session);
           if (!row || target && row.chat !== target.chat) return;
           record = row;
+          const owner = { user, chat: row.chat ?? undefined, session };
           if (seat) {
-            observed = request && selectedWriter(seat, request, request.writer);
-            if (!observed || observed.chat !== row.chat || observed.session !== session) return;
-          }
-          selected = resolve({ user, chat: row.chat ?? undefined, session }, undefined, observed);
+            const pinned = request && selectedWriter(seat, request, request.writer);
+            if (!pinned || pinned.chat !== row.chat || pinned.session !== session) return;
+            observed = pinned;
+            selected = resolve(owner, undefined, pinned);
+          } else if (post || !original && (target?.kind === "talk" || target?.kind === "run")) {
+            const here = locate(owner);
+            observed = here;
+            selected = here.at;
+          } else selected = resolve(owner);
         }
         if (!selected || !record) return;
         const { scope } = selected;
         const writer = observed ?? address(scope);
         if (!writer) return;
-        if (original?.live && (!same(original.live.scope, scope) || original.live.writer !== writer.writer
+        if (original?.live && (!same(original.live.scope, scope) || !jobReceipt && original.live.writer !== writer.writer
           || original.live.store !== selected.store)) return;
         const threadCommand = closing || original?.variant.kind === "stopTalk";
-        const aggregate = threadCommand && scope.chat === undefined ? catalog(user, undefined) : undefined;
+        const rootSeat = sample?.place.catalog;
+        const aggregate = rootSeat ? { scope: rootSeat.scope, store: rootSeat.store, root: rootSeat.root }
+          : !sample && threadCommand && scope.chat === undefined ? catalog(user, undefined) : undefined;
         if (threadCommand && (scope.chat === undefined && !aggregate || scope.turn || target?.kind !== "talk"
           || target.session !== scope.session || target.id !== scope.session)) return;
         if (closing) {
@@ -402,7 +553,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const principal = scope.principal;
         // Only the receipt uses the prior writer's custody. The page
         // witness and destination above always belong to the live lease.
-        const identity = closing ? prior?.witness ?? witness : credential;
+        const identity = prior?.witness ?? (closing ? witness : credential);
         const root = { space: scope.path.space, kind: "page", id: scope.session, rev: scope.generation,
           digest: sign([identity, scope.grant, record, prior?.writer ?? writer.writer, run ?? null]) };
         const common = { ...selected, recipient: principal, actor: principal, origin: { root }, run,
@@ -439,14 +590,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const row = thread.get(user, post.session);
         if (!row || !definition) return;
         opened = row.opened;
-        const at = resolve({ user, chat: row.chat ?? undefined, session: post.session });
+        const { at, writer } = locate({ user, chat: row.chat ?? undefined, session: post.session });
         const { chat, session } = at.scope;
         const selection: RunScope = { user, chat, session };
-        const writer = address(at.scope)?.writer;
         lead = await definition(selection);
-        if (!writer || !at.scope.path.attempt || !authenticated(app, auth) || signal.aborted
-          || !same(row, thread.get(user, session)) || !same(at, resolve({ user, chat, session }))
-          || address(at.scope)?.writer !== writer) return;
+        if (!at.scope.path.attempt || !authenticated(app, auth) || signal.aborted
+          || !same(row, thread.get(user, session)) || !same({ at, writer }, locate({ user, chat, session }))) return;
         const agent = input.lead?.(structuredClone(at.scope), lead);
         if (!agent || agent.definition !== lead) return;
         request = structuredClone({ ...at, writer, run: post.run, agent,
@@ -454,7 +603,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const pinned = request;
         const acquire = async () => input.enroll?.(structuredClone(pinned), signal);
         if (post.read && !input.submit) return;
-        if (post.read?.kind === "correction") {
+        if (post.read?.kind === "correction" || tasks && !post.read && chat !== undefined) {
           seat = input.seat({ user, chat, session });
           if (!seat) return;
         }
@@ -472,6 +621,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
             await runner.issue(checked.checkpoint, checked.enrollment.authorization);
             requireEvidence(same(checked, current()), "stale");
           }
+          if (tasks && checked.producer && checked.enrollment)
+            runner = tasks.runner(runner, checked.producer, checked.enrollment);
           approved = structuredClone([checked.scope.grant, ...checked.catalog ? [checked.catalog.scope.grant] : []]);
         } catch (error) {
           runner.release();
@@ -479,18 +630,33 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         }
       }
       const provenance = runner?.provenance;
+      function pageRefs(now: Admission) {
+        const refs = [now.scope.grant];
+        if ("root" in now.origin) refs.push(now.origin.root);
+        if (now.catalog) refs.push(now.catalog.scope.grant);
+        return refs;
+      }
       function known(ref: Ref) {
         if (request) return !closed && !signal.aborted && !!auth && authenticated(app, auth)
           && approved.some(grant => same(grant, ref));
         const now = current();
-        return !!now && (same(now.scope.grant, ref) || "root" in now.origin && same(now.origin.root, ref)
-          || !!now.catalog && same(now.catalog.scope.grant, ref));
+        return !!now && pageRefs(now).some(item => same(item, ref));
       }
       return {
-        current: () => {
+        current: (db, _placing, witness) => {
           const now = current();
-          if (now && (!initial || initial === digest(now))) return now;
+          if (!now || initial && initial !== digest(now)) return;
+          // The signed Stop reader just checked both placements, the sealed
+          // original and its owner. These are the same exact refs admitted
+          // by visible and external below, for this principal alone.
+          if (witness && installed && readStop) {
+            if (db !== app.db || closed || signal.aborted || !authenticated(app, auth)
+              || now.scope.user !== user || now.scope.principal !== now.recipient) return;
+            witness.refs = pageRefs(now);
+          }
+          return now;
         },
+        child: (db, invocation, slot, ids) => runner?.child?.(db, invocation, slot, ids),
         liveActor: runner?.liveActor,
         head() {
           const record = current()?.live;
@@ -513,6 +679,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         },
         ...(runner?.dispatchTalk && { dispatchTalk: runner.dispatchTalk.bind(runner) }),
         ...(runner?.finishTalk && { finishTalk: runner.finishTalk.bind(runner) }),
+        ...(runner?.prepareTask && { prepareTask: runner.prepareTask.bind(runner) }),
         ...(runner?.prepareRead && { prepareRead: runner.prepareRead.bind(runner) }),
         approved: (db, call) => runner?.approved?.(db, call),
         unit: (db, op, index) => runner?.unit?.(db, op, index),

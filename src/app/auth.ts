@@ -186,7 +186,7 @@ interface TokenRow {
 
 // The observer belongs to one Auth mount and its writer. Keep a salted
 // fingerprint only for the lifetime of the corresponding page_token row.
-type PageIssues = { db: Database; salt: string; ready: boolean };
+type PageIssues = { db: Database; salt: string; ready: boolean; verifiedOnly: boolean };
 const issues = new WeakMap<Auth, PageIssues>();
 
 function issueProof(mount: PageIssues, hash: string, user: string, by: string, made: number, expires: number) {
@@ -206,8 +206,8 @@ function recordIssue(mount: PageIssues, page: PageToken, by: TokenMaker, made: n
     SELECT rowid, ? FROM main.page_token WHERE hash = ?`, [issueProof(mount, hash, page.user, by, made, page.expires), hash]);
 }
 
-export function observePageIssues(auth: Auth, db: Database) {
-  const current: PageIssues = { db, salt: randomBytes(32).toString("hex"), ready: false };
+export function observePageIssues(auth: Auth, db: Database, verifiedOnly = false) {
+  const current: PageIssues = { db, salt: randomBytes(32).toString("hex"), ready: false, verifiedOnly };
   issues.set(auth, current);
   return (credential: CallCredential, now: number) => {
     if (credential.kind !== "page" || issues.get(auth) !== current || !current.ready) return false;
@@ -263,7 +263,7 @@ export class Auth {
     return this.deps.writes.run((db) => insertKey(db, this.deps.owner, kind, this.deps.now(), undefined, this.deps.webKeyMs), `a new ${kind} key`);
   }
 
-  private async mint(by: TokenMaker, ttl: number, label: string): Promise<PageToken> {
+  private async mint(by: TokenMaker, ttl: number, label: string, verified?: PageIssues): Promise<PageToken> {
     const mount = issues.get(this);
     const { owner } = this.deps;
     const { page, observed } = await this.deps.writes.run(db => {
@@ -271,7 +271,8 @@ export class Auth {
       const page = insertPageToken(db, owner, by, ttl, made);
       // Never carry a queued mint over to a replacement mount. The proof
       // commits or rolls back with the token, including the first temp DDL.
-      const observed = db === mount?.db && db === this.deps.db && issues.get(this) === mount && owner === this.owner ? mount : undefined;
+      const observed = db === mount?.db && db === this.deps.db && issues.get(this) === mount && owner === this.owner
+        && (!mount.verifiedOnly || mount === verified) ? mount : undefined;
       if (observed) recordIssue(observed, page, by, made);
       return { page, observed };
     }, label);
@@ -288,6 +289,13 @@ export class Auth {
   /** A session for `client` (a page token of the user this RPE belongs to, held `sessionMs`), which the printed web token or a Lumiverse sign-in is traded for. It says who asked for it. */
   async mintSession(client: Client): Promise<PageToken> {
     return this.mint(client, this.deps.sessionMs, "a session");
+  }
+
+  // Capture the observer before the remote owner check. A local exchange,
+  // renewal or a check begun on a different mount cannot issue this proof.
+  verifyingSession(client: Client) {
+    const mount = issues.get(this);
+    return () => this.mint(client, this.deps.sessionMs, "a session", mount);
   }
 
   /** Ends the session by its hash: it opens nothing from now on. */

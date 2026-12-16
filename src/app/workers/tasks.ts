@@ -47,6 +47,8 @@ async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
 }
 
 export const TASKS = {
+  earlierTalk: async (input: import("../../turn/earlier-observation").Observation) =>
+    (await import("../../turn/earlier-observation")).observe(input),
   loreRead: async (packet: Packet<LoreReadInput>): Promise<ReadResult<LoreEntry[]>> =>
     loreSnapshot(packet, (await import("../../lore/port")).projectLore),
   loreSearch: async (packet: Packet<LoreSearchInput>): Promise<ReadResult<SearchOutput>> =>

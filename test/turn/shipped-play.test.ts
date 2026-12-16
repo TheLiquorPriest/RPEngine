@@ -43,7 +43,7 @@ import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
 import { ADMIN, installRpe } from "../standin/install";
 import { StandIn } from "../standin/lumiverse";
-import { AUTHOR_WINDOW, CHARACTER, CHAT, CONNECTION, GREETING, type Logged, openTurnBed, playsWorld, PRESET, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+import { AUTHOR_WINDOW, CHARACTER, CHAT, CONNECTION, GREETING, type Logged, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 async function runWithBed(run: (bed: (options: TurnBedOptions) => Promise<TurnBed>) => Promise<void>): Promise<void> {
   const owned: TurnBed[] = [];
@@ -78,6 +78,62 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
       : [],
   );
 }
+
+for (const mode of ["release", "withdraw", "sign out", "missing"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
+  let reply = "";
+  let ended: number | undefined;
+  const b = await bed({ installed: true, allRules: true, answers: [
+    call("workflow", { name: "line" }, "choice"),
+    async (req, info) => {
+      if (mode === "sign out") ended = (await b.page("POST", "/api/v1/signin/end", {})).status;
+      reply = crypto.randomUUID();
+      const next = replying(reply);
+      return typeof next === "function" ? next(req, info) : next;
+    },
+  ] });
+  const choice = mode === "missing" ? "scene" : "line";
+  const depth = await b.page<{ request: { id: string } }>("POST", `/api/v1/chats/${CHAT}/requests`, { kind: "depth", choice });
+  expect(depth.status).toBe(200);
+  if (mode === "withdraw") {
+    const removed = await b.page("DELETE", `/api/v1/chats/${CHAT}/requests/${depth.body.request.id}`);
+    expect(removed.body).toEqual({ withdrawn: true });
+  }
+  b.host.send(CHAT, "A");
+  const result = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  if (mode === "withdraw" || mode === "missing") {
+    expect(result.error).not.toBeNull();
+    expect(b.requests).toHaveLength(0);
+    expect(b.model.requests).toHaveLength(0);
+    return;
+  }
+  expect(reply).not.toBe("");
+  expect(b.requests).toHaveLength(1);
+  expect(b.requests[0]?.lead).toBe("author");
+  expect(toolResultsOf(b.model.requests[1])[0]).toMatchObject({ tool: "workflow", error: false });
+  const scope = b.requests[0].scope;
+  const shown = () => b.host.chats.get(CHAT)?.messages.filter(m => m.content === reply).length;
+  if (mode === "sign out") {
+    expect(ended).toBe(204);
+    expect(result.error).not.toBeNull();
+    expect(JSON.stringify(result)).not.toContain(reply);
+    expect(shown()).toBe(0);
+    expect(b.turns.playOwner?.status(scope)).toBeUndefined();
+    return;
+  }
+  expect(result.error).toBeNull();
+  expect(result.reply?.content).toBe(reply);
+  const turn = await settledTurn(b, result.generationId!);
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
+  expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
+  expect(shown()).toBe(1);
+  expect(b.model.requests).toHaveLength(2);
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)?.status).toBe("released");
+  await b.restart();
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
+  expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
+  expect(shown()).toBe(1);
+  expect(b.model.requests).toHaveLength(2);
+}));
 
 async function waitOwedLanded(b: TurnBed, agents: readonly string[], turnId?: string): Promise<void> {
   await b.until(`owed jobs (${agents.join(", ")}) to finish and land`, async () => {

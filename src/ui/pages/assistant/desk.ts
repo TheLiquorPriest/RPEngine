@@ -6,18 +6,29 @@
 // tool beginning or ending reads the entries again, and a run beginning, ending or picking up after a restart reads the lists again,
 // so a thread opened before a restart is shown at work again once its run shows live. Nothing polls.
 
-import { LIVE_JOBS, type LiveEvent, type TalkEntryShown, type TalkShown, type TalkWork, type TraceRecord } from "../../../shared/api";
+import { LIVE_JOBS, type LiveEvent, type ServiceMemory, type TraceRecord } from "../../../shared/api";
+import type { Saved as TalkEntryShown, Head as TalkShown, Work as TalkWork, Page, Field, Part, Question, Ask, StopTarget, Receipt, Locator, Inspection } from "./wire";
+import { commands, type Outcome } from "./commands";
+import type { UiApp } from "../../app";
+import { PAGE_DEFAULTS } from "../../../shared/page-settings";
+import { approvalOf, canAnswer, complete, currentWork, recent, samePage, sameThread, stopTarget, usable, waiting, type Waiting } from "./proof";
+import { labels } from "./words";
 import { advanceWork, emptyWork } from "../../../shared/talk-work";
-import { type RpeClient, RpeError } from "../../client";
+import { type RpeClient, RpeError, replyOf } from "../../client";
 import type { Timers } from "../../roads";
 import { errorWords } from "../../words";
-import { applyPiece, atWork, CHANGE_ROWS, changeRows, movesEntries, NO_TAIL, projected, readableAnswer, type Tail, talkPiece, talkRecord, type Tool, turnsRun, withTalk } from "./model";
+import { applyPiece, LIVE_CHARS, atWork, CHANGE_ROWS, changeRows, movesEntries, NO_TAIL, projected, readableAnswer, type Tail, talkPiece, talkRecord, type Tool, turnsRun, withTalk } from "./model";
 
 /** One list of threads: of the chat (`chat`) or of no chat (`none`). */
 export type ListName = "chat" | "none";
 
+export type Earlier = Omit<Locator, "selection"> & { eligible: boolean };
+export type History = { row: Earlier; position: number; custody: boolean; loading: boolean; result?: Inspection };
+
 export interface ListShown {
-  items: readonly TalkShown[];
+  offset?: number;
+  displaced?: boolean;
+  items: readonly (TalkShown | Earlier)[];
   next: string | null;
   loading: boolean;
   problem: string | null;
@@ -30,6 +41,16 @@ const NO_LIST: ListShown = { items: [], next: null, loading: true, problem: null
 
 export interface ThreadShown {
   talk: TalkShown;
+  recent?: boolean;
+  pageGeneration?: string;
+  asOf?: string;
+  displaced?: boolean;
+  limit?: number;
+  checked?: number;
+  board?: Waiting;
+  memory?: ServiceMemory["service"];
+  part?: { source: TalkEntryShown; field: Field; value?: Part; loading: boolean; problem?: string };
+  receipts?: readonly Outcome[];
   entries: readonly TalkEntryShown[];
   /** Where the earlier entries end, while there are earlier ones. */
   before: string | null;
@@ -51,6 +72,7 @@ export interface ThreadShown {
 }
 
 export interface AssistantShown {
+  history?: History;
   chat: string | null;
   lists: Readonly<Record<ListName, ListShown>>;
   /** The thread open, by its id; null where none is. */
@@ -67,6 +89,13 @@ export interface AssistantShown {
 export type DeskClient = Pick<RpeClient, "call"> & Partial<Pick<RpeClient, "follow">>;
 
 export interface Desk {
+  /** A URL is only a request to find a current catalog item. */
+  address(id: string | null): void;
+  choose(row: Earlier): void;
+  custody(row: Earlier, kept: boolean): void;
+  inspect(row: Earlier): void;
+  position(row: Earlier, at: number): void;
+  leave(): void;
   /** Opens a thread by its id (null: none, the lists alone). */
   open(id: string | null): void;
   /** Reads the thread's earlier entries. */
@@ -77,12 +106,18 @@ export interface Desk {
   start(message: string, inChat: boolean, opened: (id: string) => void): void;
   /** Sends a message to the open thread: a run of its own, or, while it works, into that work; `sent` hears that RPE took it. */
   say(message: string, sent: () => void): void;
-  stop(): void;
+  refresh(): void;
+  newest(list: ListName): void;
+  range(source: TalkEntryShown, field: Field, next?: boolean): void;
+  dismiss(): void;
+  stop(observed?: StopTarget): void;
+  respond(question: Question, text: string): void;
+  check(op: string): void;
   close(): void;
   changes(page: Tool, back?: boolean): void;
   undo(change: number, page: Tool): void;
   /** His word on an identified approval in the open thread. */
-  answer(approval: string, go: boolean): void;
+  answer(approval: string, go: boolean, observed?: Ask): void;
   /** The live socket's events, as a follow hears them (a test gives them by hand). */
   heard(events: readonly LiveEvent[], missed: boolean): void;
   dispose(): void;
@@ -97,24 +132,73 @@ export function openDesk(
   client: DeskClient,
   chat: string | null,
   onChange: (shown: AssistantShown) => void,
-  cadence?: { timers: Timers; redrawMs(): number },
+  cadence?: { timers: Timers; redrawMs(): number; rows?(): number },
   page: Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> = globalThis.document,
+  shell?: Pick<UiApp, "webSession" | "shell" | "route" | "client" | "timers">,
 ): Desk {
+  const rows = () => Math.max(1, cadence?.rows?.() ?? PAGE_DEFAULTS.boardRows);
+  const limit = () => Math.min(REPLAY_ROWS, rows());
+  const now = () => cadence?.timers.now() ?? Date.now();
   let hidden = page?.hidden === true;
   let reads = new AbortController();
   let writes = new AbortController();
   let startingOn: string | null = null;
   let alive = true;
   let shown: AssistantShown = { chat, lists: { chat: chat === null ? { ...NO_LIST, loading: false } : NO_LIST, none: NO_LIST }, open: null, thread: null, unavailable: null, sending: false, sendProblem: null };
+  let folding = false, redraw = false;
   const publish = (next: AssistantShown): void => {
     if (!alive) return;
     shown = next;
-    onChange(shown);
+    if (cadence && folding) redraw = true;
+    else onChange(shown);
   };
   const setThread = (id: string, change: (thread: ThreadShown) => ThreadShown): void => {
     if (shown.thread === null || shown.thread.talk.id !== id) return;
     publish({ ...shown, thread: change(shown.thread) });
   };
+  // The seal lives only alongside the exact visible catalog row. It cannot be
+  // copied into a thread, URL, reply, draft or retry queue.
+  let seals = new WeakMap<Earlier, string>();
+  let inspection: AbortController | undefined;
+  let address: string | null = null;
+  const eligible = () => shell?.shell === "web" && shell.client.state.get().phase === "direct" &&
+    (shell.webSession?.get()?.ends ?? 0) > now() && !hidden && alive;
+  const leave = () => {
+    inspection?.abort();
+    inspection = undefined;
+    if (shown.history) publish({ ...shown, history: undefined });
+  };
+  const located = (row: Earlier) => {
+    const list = shown.lists[row.chat === null ? "none" : "chat"];
+    return alive && !hidden && !list.problem && !list.loading && list.items.includes(row);
+  };
+  const disabledList = (list: ListShown): ListShown => ({
+    ...list, items: list.items.map(row => "kind" in row ? { ...row, eligible: false } : row),
+  });
+  const invalidate = () => {
+    leave();
+    seals = new WeakMap();
+    publish({ ...shown, lists: { chat: disabledList(shown.lists.chat), none: disabledList(shown.lists.none) } });
+  };
+  const denied = (error: unknown) => error instanceof RpeError && [401, 403, 404].includes(error.status);
+  function revoke(channel: string) {
+    leave();
+    const name = channel === LIVE_JOBS ? "none" : "chat";
+    listing.get(name)?.abort();
+    listing.delete(name);
+    dirty.delete(name);
+    const t = shown.thread;
+    if (t && (!t.talk.agent || (t.talk.chat ?? LIVE_JOBS) === channel)) {
+      cancelReads();
+      controls.forget(t.talk.id);
+      interruptWrites();
+      gap = null;
+      savedAfter = null;
+      pending = [];
+      publish({ ...shown, thread: null, open: null, unavailable: labels.denied });
+    }
+    publish({ ...shown, lists: { ...shown.lists, [name]: { ...NO_LIST, loading: false, problem: labels.denied } } });
+  }
   const failed = (error: unknown): boolean => {
     const words = unavailableOf(error);
     if (words !== null) publish({ ...shown, unavailable: words });
@@ -123,18 +207,26 @@ export function openDesk(
   /** A thread as it now stands, in its list and as the open one. */
   const standing = (talk: TalkShown): void => {
     const open = shown.thread;
-    if (open && open.talk.id === talk.id && (open.talk.state !== talk.state || open.talk.run !== talk.run)) {
+    if (open && open.talk.id === talk.id && (open.talk.state !== talk.state || open.talk.run !== talk.run || open.talk.rev !== talk.rev || open.talk.generation !== talk.generation)) {
       cancelChanges();
       cancelEarlier();
+      cancelPart();
+      cancelBoard();
       revision++;
-      setThread(talk.id, (t) => ({ ...t, drill: undefined }));
+      setThread(talk.id, (t) => ({ ...t, board: undefined, drill: undefined, part: undefined }));
     }
     const list: ListName = talk.chat === null ? "none" : "chat";
-    const lists = talk.chat === null || talk.chat === chat ? { ...shown.lists, [list]: { ...shown.lists[list], items: withTalk(shown.lists[list].items, talk) } } : shown.lists;
+    const items = withTalk(shown.lists[list].items, talk);
+    const lists = talk.chat === null || talk.chat === chat ? { ...shown.lists, [list]: { ...shown.lists[list], items: items.slice(0, rows()), displaced: shown.lists[list].displaced || items.length > rows() } } : shown.lists;
     publish({ ...shown, lists, thread: shown.thread?.talk.id === talk.id ? { ...shown.thread, talk } : shown.thread });
   };
 
   const beforeOf = new WeakMap<TalkEntryShown, string>();
+  let rangeRequest: AbortController | undefined;
+  const cancelPart = () => {
+    rangeRequest?.abort();
+    rangeRequest = undefined;
+  };
   let continuation: AbortController | undefined;
   const cancelChanges = () => {
     continuation?.abort();
@@ -143,7 +235,7 @@ export function openDesk(
   const sourceOf = (thread: ThreadShown, page: Tool) => {
     const source = thread.drill?.page === page ? thread.drill.source : page;
     if (!alive || hidden || thread.stale || thread.talk.state !== "open" || thread.problem ||
-        !thread.entries.includes(source) || (thread.drill?.source === source && thread.drill.page !== page)) return;
+        !thread.pageGeneration || !thread.asOf || !source.revision || !thread.entries.includes(source) || (thread.drill?.source === source && thread.drill.page !== page)) return;
     return source;
   };
   const pendingTool = (e: Tool): Tool => ({ ...e, changeState: "pending", changes: [], undone: [], worded: [], changeNext: undefined });
@@ -180,16 +272,35 @@ export function openDesk(
       if (dirty.delete(list)) readList(list, null);
     };
     publish({ ...shown, lists: { ...shown.lists, [list]: { ...shown.lists[list], loading: true } } });
-    client.call("GET /api/v1/talks", {}, { signal: mine.signal, query: { chat: of, ...(after === null ? {} : { cursor: after }) } }).then(
+    const size = limit();
+    client.call("GET /api/v1/talks", {}, { signal: mine.signal, query: { chat: of, limit: size, ...(after === null ? {} : { cursor: after }) } }).then(
       (page) => {
         if (mine.signal.aborted) return;
         if (dirty.has(list)) return finished();
-        const items = after === null ? page.items : [...shown.lists[list].items, ...page.items.filter((t) => !shown.lists[list].items.some((s) => s.id === t.id))];
-        publish({ ...shown, unavailable: null, lists: { ...shown.lists, [list]: { items, next: page.next, loading: false, problem: null } } });
+        if (page.items.length > size || page.items.some(t => t.chat !== (list === "chat" ? chat : null)) || (after && page.next === after)) {
+          revoke(of === "none" ? LIVE_JOBS : of);
+          return;
+        }
+        const selected = shown.history?.row;
+        if (after === null && selected && selected.chat === (list === "chat" ? chat : null)) leave();
+        const incoming = page.items.map(item => {
+          if (!("kind" in item)) return item;
+          const { selection, ...opening } = item;
+          const row: Earlier = { ...opening, eligible: !!selection && eligible() };
+          if (selection && row.eligible) seals.set(row, selection);
+          return row;
+        });
+        const previous = shown.lists[list];
+        const items = after === null ? incoming : [...previous.items, ...incoming.filter(t => !previous.items.some(s => s.id === t.id))];
+        const offset = (after === null ? 0 : previous.offset ?? 0) + Math.max(0, items.length - rows());
+        if (incoming.some(t => "kind" in t && t.id === shown.open)) desk.open(null);
+        publish({ ...shown, unavailable: null, lists: { ...shown.lists, [list]: { offset, displaced: items.length > rows() || (after !== null && shown.lists[list].displaced), items: items.slice(-rows()), next: page.next, loading: false, problem: null } } });
         finished();
+        if (address && !shown.open && incoming.some(t => t.id === address && !("kind" in t))) desk.open(address);
       },
       (error: unknown) => {
         if (mine.signal.aborted) return;
+        if (denied(error)) return revoke(of === "none" ? LIVE_JOBS : of);
         failed(error);
         publish({ ...shown, lists: { ...shown.lists, [list]: { ...shown.lists[list], loading: false, problem: errorWords(error) } } });
         finished();
@@ -217,6 +328,10 @@ export function openDesk(
   // Pieces carry the thread id, not the run. Its parent starts are the live boundaries; an old
   // start replayed after a reset must not take the stream back.
   const pastRuns = new Set<string>();
+  function remember(run: string) {
+    if (pastRuns.size >= REPLAY_ROWS) pastRuns.delete(pastRuns.values().next().value!);
+    pastRuns.add(run);
+  }
   // Content identifies the thread, not the run. Across a loss, show the new suffix
   // alone until a fresh work cursor proves no parent boundary could have intervened.
   let loss = 0;
@@ -226,20 +341,24 @@ export function openDesk(
     if (candidate === null) {
       loss++;
       cancelChanges();
-      setThread(t.talk.id, (current) => ({ ...current, stale: true, drill: undefined, undone: {}, tail: { ...current.tail, incomplete: true } }));
+      cancelPart();
+      cancelBoard();
+      setThread(t.talk.id, (current) => ({ ...current, stale: true, memory: undefined, board: undefined, part: undefined, drill: undefined, undone: {}, tail: { ...current.tail, incomplete: true } }));
     }
   };
   const advanceRun = (t: ThreadShown, run: string): ThreadShown => {
     cancelEarlier();
     cancelChanges();
-    if (t.talk.run !== null) pastRuns.add(t.talk.run);
-    if (t.work.run !== null && t.work.run !== run) pastRuns.add(t.work.run);
+    cancelPart();
+    cancelBoard();
+    if (t.talk.run !== null) remember(t.talk.run);
+    if (t.work.run !== null && t.work.run !== run) remember(t.work.run);
     const candidate = gap?.candidate?.run === run ? gap.candidate : null;
     const received = gap ? gap.prefix !== null : t.loading;
     const tail = { ...(received ? t.tail : NO_TAIL), incomplete: !(candidate && gap?.sawStart) };
     gap = null;
     savedAfter = null;
-    return { ...t, drill: undefined, stale: true, undone: {}, talk: { ...t.talk, run }, work: candidate ?? t.work, tail };
+    return { ...t, board: undefined, part: undefined, drill: undefined, stale: true, undone: {}, talk: { ...t.talk, stoppable: undefined, run }, work: candidate ?? t.work, tail };
   };
   // Only a read begun after the parent handed off to its tools or finished can replace its live words.
   // An older read can contain a different answer with exactly the same words.
@@ -259,8 +378,9 @@ export function openDesk(
     const mine = ++reading;
     const issued = revision;
     const atLoss = loss;
-    client.call("GET /api/v1/talks/:talk", { talk: id }, { signal: reads.signal }).then(
-      (read) => {
+    const size = limit();
+    client.call("GET /api/v1/talks/:talk", { talk: id }, { signal: reads.signal, query: { limit: size } }).then(
+      (read: Page) => {
         if (mine !== reading) return;
         readingNow = false;
         const current = shown.thread?.talk.run;
@@ -270,15 +390,47 @@ export function openDesk(
           if (!entriesDue && (issued === revision || shown.thread?.talk.state !== "closed")) readThread();
           return;
         }
-        if (read.talk.id !== id || (thread.talk.agent && (thread.talk.chat !== read.talk.chat || thread.talk.opened !== read.talk.opened))) {
-          cancelChanges();
-          setThread(id, (t) => ({ ...t, stale: true, loading: false, drill: undefined, problem: "Thread changed. Reopen it." }));
+        if (read.talk.id !== id || (read.talk.chat !== null && read.talk.chat !== chat) ||
+            (thread.talk.agent && !sameThread(thread.talk, read.talk)) || read.unavailable === "forbidden") {
+          revoke(thread.talk.chat ?? LIVE_JOBS);
           return;
         }
+        if (recent(thread, read, size)) {
+          cancelChanges();
+          cancelPart();
+          cancelBoard();
+          gap = null;
+          pending = [];
+          savedAfter = null;
+          const talk = { ...read.talk, run: null };
+          setThread(id, t => ({ ...t, talk, recent: true, limit: size, loading: false, stale: false, problem: null,
+            entries: read.entries, before: read.before, displaced: false, tail: NO_TAIL,
+            work: emptyWork(null), workProblem: null, board: undefined, part: undefined, drill: undefined }));
+          standing(talk);
+          if (readAgain) readThread();
+          return;
+        }
+        if (thread.recent || !usable(read, size)) {
+          if (deferred) { deferred = undefined; during = null; }
+          separate(thread, null);
+          setThread(id, t => ({ ...t, loading: false, problem: read.unavailable ?? labels.gap }));
+          return;
+        }
+        cancelPart();
         setThread(id, (t) => {
+          const replaced = t.pageGeneration && (t.pageGeneration !== read.pageGeneration ||
+            t.talk.generation !== read.talk.generation || t.talk.epoch !== read.talk.epoch);
+          if (replaced) {
+            gap = null;
+            savedAfter = null;
+            pastRuns.clear();
+            pending = [];
+            cancelBoard();
+            t = { ...t, tail: { ...NO_TAIL, incomplete: true }, work: emptyWork(null), board: undefined };
+          }
           // A reset reads committed entries, not the streaming answer. Keep its known words until it commits.
           const first = t.entries.findIndex((entry) => entry.id === read.entries[0]?.id);
-          const retain = read.before !== null && first > 0;
+          const retain = !!read.next && first > 0 && samePage(t, read) && size === t.limit && first + read.entries.length <= rows() && !t.displaced;
           cancelChanges();
           const latest = entriesOf(read.entries);
           const prefix = retain ? t.entries.slice(0, first) : [];
@@ -286,19 +438,19 @@ export function openDesk(
           // gap, retain readable history but require a new projection for it.
           const history = prefix.map((e): TalkEntryShown => {
             if (e.kind !== "tool") return e;
-            const before = beforeOf.get(e) ?? read.before!;
+            const before = beforeOf.get(e) ?? read.next!;
             const kept: Tool = t.stale || t.talk.run !== read.talk.run || e.changes.some((id) => t.undone[id])
               ? pendingTool(e) : e;
             beforeOf.set(kept, before);
             return kept;
           });
-          const entries = entriesOf(history, read.before ?? undefined, latest).concat(latest);
+          const entries = entriesOf(history, read.next, latest).concat(latest);
           if (read.talk.run !== null && read.talk.run !== t.talk.run) {
             t = advanceRun(t, read.talk.run);
           }
           let tail = t.tail;
           if (!atWork(read.talk) || (savedAfter !== null && mine > savedAfter)) {
-            if (read.talk.run === null && t.talk.run !== null) pastRuns.add(t.talk.run);
+            if (read.talk.run === null && t.talk.run !== null) remember(t.talk.run);
             gap = null;
             tail = { ...NO_TAIL, error: tail.error };
             savedAfter = null;
@@ -309,9 +461,26 @@ export function openDesk(
             gap.prefix = tail.content;
             tail = { ...NO_TAIL, incomplete: true };
           }
-          return { ...t, stale: false, drill: undefined, undone: {}, talk: read.talk, entries, before: retain ? t.before : read.before, loading: false, problem: null, tail };
+          const missing = !!read.gaps?.length;
+          return { ...t, stale: missing, displaced: false, checked: now(), limit: size,
+            pageGeneration: read.pageGeneration, asOf: read.asOf, part: undefined,
+            board: !missing && samePage(t, read) ? t.board : undefined,
+            drill: undefined, undone: {}, talk: read.talk, entries, before: retain ? t.before : read.next ?? null,
+            loading: false, problem: missing ? labels.gap : null, tail };
         });
         standing(read.talk);
+        const heldWork = deferred;
+        deferred = undefined;
+        heldWork?.();
+        if (address && !thread.talk.generation) {
+          readWork();
+          readHealth();
+        } else if (!heldWork && during === null && thread.pageGeneration &&
+            (thread.talk.generation !== read.talk.generation || thread.talk.epoch !== read.talk.epoch || thread.pageGeneration !== read.pageGeneration)) readWork();
+        if (shown.thread) {
+          controls.restore(shown.thread, writes.signal);
+          if (!shown.thread.board && !board && during === null && currentWork(shown.thread)) readBoard();
+        }
         if (pending.length > 0) {
           const held = pending;
           pending = [];
@@ -326,16 +495,56 @@ export function openDesk(
           if (!entriesDue && (issued === revision || shown.thread?.talk.state !== "closed")) readThread();
           return;
         }
+        if (denied(error)) return revoke(thread.talk.chat ?? LIVE_JOBS);
         failed(error);
+        if (deferred) { deferred = undefined; during = null; }
+        separate(thread, null);
         setThread(id, (t) => ({ ...t, loading: false, problem: errorWords(error) }));
         if (readAgain) readThread();
       },
     );
   };
   // Follow before reading. A live result can beat the read; replay those records over its cursor, not over the displayed result.
+  let deferred: (() => void) | undefined;
+  let board: AbortController | undefined;
+  const cancelBoard = () => {
+    board?.abort();
+    board = undefined;
+  };
+  const readBoard = () => {
+    cancelBoard();
+    const t = shown.thread;
+    if (!t || !currentWork(t) || !t.talk.run || !t.talk.generation) return;
+    const { run, generation, chat, id } = t.talk;
+    const mine = board = new AbortController();
+    const query = { session: id, ...(chat === null ? {} : { chat }), generation, from: t.work.seq + 1 };
+    client.call("GET /api/v1/runs/:run/board", { run }, { signal: mine.signal, query }).then(replyOf).then(page => {
+      if (board !== mine) return;
+      board = undefined;
+      setThread(id, current => {
+        if (current.work !== t.work || current.talk.rev !== t.talk.rev) return current;
+        const matched = waiting(current, page, rows());
+        return { ...current, board: matched && { run, generation, asking: matched.asking, waits: matched.waits } };
+      });
+    }, () => { if (board === mine) board = undefined; });
+  };
+  let health: AbortController | undefined;
+  const readHealth = () => {
+    if (shown.thread?.recent || health || !shown.open || hidden) return;
+    const id = shown.open;
+    const mine = health = new AbortController();
+    client.call("GET /api/v1/service", {}, { signal: mine.signal }).then(service => {
+      if (health !== mine) return;
+      health = undefined;
+      setThread(id, t => ({ ...t, memory: service.memory?.service ?? null }));
+    }, () => { if (health === mine) health = undefined; });
+  };
+  const fits = (work: TalkWork) => work.agents.length + work.asks.length +
+    work.agents.reduce((n, a) => n + a.tools.length, 0) <= rows();
   let during: TraceRecord[] | null = null;
   let workAgain = false;
   const readWork = (): void => {
+    if (shown.thread?.recent || (address && !shown.thread?.talk.generation)) return;
     const id = shown.open;
     if (id === null || hidden || !alive) return;
     workDue = false;
@@ -348,24 +557,38 @@ export function openDesk(
     const buffer: TraceRecord[] = [];
     const atLoss = loss;
     const run = shown.thread?.talk.run;
+    const issuedHead = shown.thread?.talk;
     during = buffer;
     client.call("GET /api/v1/talks/:talk/work", { talk: id }, { signal: reads.signal }).then(
-      (snapshot) => {
+      function accept(snapshot: TalkWork) {
         if (during !== buffer) return;
+        if (shown.thread?.loading && readingNow && loss === atLoss) {
+          deferred = () => accept(snapshot);
+          return;
+        }
         during = null;
         if (atLoss !== loss) {
           if (!workDue) readWork();
           return;
         }
-        if (snapshot.unavailable) {
-          setThread(id, (t) => t.talk.run !== run ? t : { ...t, workProblem: "Activity unavailable." });
+        const head = shown.thread?.talk;
+        if (issuedHead?.generation && (head?.epoch !== issuedHead.epoch || head?.generation !== issuedHead.generation)) {
+          readWork();
+          return;
+        }
+        if (snapshot.reason === "forbidden") return revoke(head?.chat ?? LIVE_JOBS);
+        if (snapshot.unavailable || !fits(snapshot) || snapshot.gaps?.length ||
+            (head?.run && snapshot.run !== head.run && !shown.thread?.stale && head.run === run) ||
+            (snapshot.high !== undefined && snapshot.high !== snapshot.seq) ||
+            (snapshot.run !== null && (!snapshot.generation || snapshot.generation !== head?.generation))) {
+          setThread(id, (t) => t.talk.run !== run ? t : { ...t, board: undefined, workProblem: snapshot.reason ?? labels.unavailable });
           if (workAgain) readWork();
           return;
         }
         const clockOffset = snapshot.now === undefined ? 0 : snapshot.now - Date.now();
         let work = snapshot;
         for (const record of buffer.sort((a, b) => a.seq - b.seq)) {
-          if (record.run !== work.run || record.seq <= work.seq) continue;
+          if (record.run !== work.run || record.generation !== work.generation || record.seq <= work.seq) continue;
           if (record.seq !== work.seq + 1) {
             workAgain = true;
             break;
@@ -373,7 +596,7 @@ export function openDesk(
           work = advanceWork(work, record);
         }
         setThread(id, (t) => {
-          if (t.work.run === work.run && t.work.seq > work.seq) return t;
+          if (!fits(work) || t.work.run === work.run && t.work.generation === work.generation && t.work.seq > work.seq) return t;
           if (t.talk.run !== work.run) {
             // The thread read can report idle before the final work of the run we were showing arrives.
             const finishedHere = t.talk.run === null && work.ended && work.run === run && t.work.run === run;
@@ -388,15 +611,16 @@ export function openDesk(
             // Compare the cursor before folding records received since the read. Times and
             // even whole answers can be identical in two consecutive calls.
             const { before, prefix } = gap;
-            const same = snapshot.run === before.run && snapshot.seq === before.seq &&
+            const same = snapshot.run === before.run && snapshot.generation === before.generation && snapshot.seq === before.seq &&
               before.agents.some((a) => a.parent === null && a.model !== null);
-            if (same && prefix !== null) t = { ...t, tail: { ...t.tail, content: prefix + t.tail.content } };
+            if (same && prefix !== null) t = { ...t, tail: { ...t.tail, content: (prefix + t.tail.content).slice(-LIVE_CHARS) } };
             if (!same && prefix === null && !work.ended && savedAfter === null) t = { ...t, tail: { ...NO_TAIL, incomplete: true } };
             gap = null;
           }
-          return { ...t, work, clockOffset, workProblem: null };
+          return { ...t, board: undefined, work, clockOffset, workProblem: null };
         });
         if (workAgain) readWork();
+        else readBoard();
       },
       (error: unknown) => {
         if (during !== buffer) return;
@@ -405,7 +629,8 @@ export function openDesk(
           if (!workDue) readWork();
           return;
         }
-        setThread(id, (t) => ({ ...t, workProblem: errorWords(error) }));
+        if (denied(error)) return revoke(shown.thread?.talk.chat ?? LIVE_JOBS);
+        setThread(id, (t) => ({ ...t, board: undefined, workProblem: errorWords(error) }));
         if (workAgain) readWork();
       },
     );
@@ -418,6 +643,10 @@ export function openDesk(
   let entriesDue = false, workDue = false;
   const flush = () => {
     timer = null;
+    if (redraw) {
+      redraw = false;
+      onChange(shown);
+    }
     const entries = entriesDue, work = workDue;
     entriesDue = workDue = false;
     for (const list of listsDue) readList(list, null);
@@ -427,6 +656,25 @@ export function openDesk(
   };
   const heard = (events: readonly LiveEvent[], missed: boolean, channel?: string): void => {
     if (!alive || hidden) return;
+    if (missed && shell) {
+      invalidate();
+      listsDue.add("chat");
+      listsDue.add("none");
+    }
+    const selected = shown.history?.row;
+    if (selected && (missed || events.some(event => {
+      if (channel && event.chat !== channel) return false;
+      if (event.kind !== "talk" && !(event.kind === "trace" && turnsRun(event.data))) return false;
+      // A chat shares its file. Threads outside chat have separate files
+      // even though they all use the same live channel.
+      const session = event.kind === "talk" ? event.data.talk : event.data.scope.session;
+      if (session === selected.id) return true;
+      return event.chat === (selected.chat ?? LIVE_JOBS) && (selected.chat !== null || !session);
+    }))) leave();
+    if (address && missed && shown.thread && (!channel || channel === (shown.thread.talk.chat ?? LIVE_JOBS))) {
+      desk.open(null);
+    }
+    folding = true;
     const scope = shown.thread?.talk;
     const matches = (source: string) => !scope?.agent || source === (scope.chat ?? LIVE_JOBS);
     const relevant = !channel || matches(channel);
@@ -453,14 +701,21 @@ export function openDesk(
       }
       const open = matches(event.chat) ? shown.thread : null;
       const piece = open === null ? null : talkPiece(event, open.talk.id);
+      if (open?.recent || (address && open?.loading && !open.talk.generation)) {
+        if (piece?.say === "finish" || piece?.say === "error") entries = true;
+        if (event.kind === "trace" && turnsRun(event.data)) lists = true;
+        continue;
+      }
       if (open !== null && piece !== null) {
+        if ((piece.agent && piece.agent !== open.talk.agent) || (piece.generation && piece.generation !== open.talk.generation) ||
+            (piece.epoch && piece.epoch !== open.talk.epoch) || (piece.run && piece.run !== open.talk.run)) continue;
         if (piece.say !== "thinking") setThread(open.talk.id, (t) => {
           if (piece.say === "content") {
             savedAfter = null;
             if (gap?.split) {
               // A second loss can precede both reads. Only the uninterrupted suffix
               // is safe to show; the earlier fragments still need the same cursor.
-              gap.prefix = (gap.prefix ?? "") + t.tail.content;
+              gap.prefix = ((gap.prefix ?? "") + t.tail.content).slice(-LIVE_CHARS);
               gap.split = false;
               t = { ...t, tail: { ...NO_TAIL, incomplete: true } };
             }
@@ -473,13 +728,30 @@ export function openDesk(
         }
         continue;
       }
-      if (event.kind === "state" && open !== null && (during !== null || open.work.asks.some((a) => a.answer === null))) refresh = true;
-      const record = talkRecord(event);
+      if (event.kind === "state" && open?.talk.run) {
+        refresh = true;
+        cancelBoard();
+        if (open.board || open.work.asks.some(a => a.approval)) setThread(open.talk.id, t => ({ ...t, board: undefined,
+          work: { ...t.work, asks: t.work.asks.map(a => ({ ...a, approval: null })) } }));
+      }
+      const record = event.kind === "trace" && event.data.scope.session === open?.talk.id ? event.data : talkRecord(event);
       if (record === null) continue;
-      if (turnsRun(record)) lists = true;
+      if (turnsRun(record)) {
+        if (shown.history?.row.chat === null && event.chat === LIVE_JOBS) {
+          // An independent thread changed. Offer the newest list without
+          // replacing the selected window while the owner reads it.
+          const { lists } = shown;
+          if (!lists.none.displaced) publish({ ...shown, lists: { ...lists, none: { ...lists.none, displaced: true } } });
+        } else lists = true;
+      }
       if (open !== null && record.scope.session === open.talk.id) {
+        if (record.scope.turn || !record.generation || record.generation !== open.talk.generation ||
+            (record.path && record.path.epoch !== open.talk.epoch)) {
+          entries = refresh = true;
+          continue;
+        }
         if (turnsRun(record) || (record.parent === undefined && movesEntries(record))) entries = true;
-        if (record.event.kind === "approval_asked" || record.event.kind === "resumed") refresh = true;
+        if (movesEntries(record) || turnsRun(record) || open.board) refresh = true;
         // Keep at most one projection page of replay. Overflow requires a newer snapshot.
         if (during && record.seq > open.work.seq && record.run === open.work.run) {
           if (during.length < REPLAY_ROWS) during.push(record);
@@ -489,7 +761,7 @@ export function openDesk(
         if (record.run !== open.talk.run) {
           if (pastRuns.has(record.run)) continue;
           if (gap !== null && gap.candidate?.run === record.run) {
-            if (record.seq > gap.candidate.seq + 1) gap.candidate = null;
+            if (record.seq > gap.candidate.seq + 1 || !fits(gap.candidate)) gap.candidate = null;
             else if (record.seq > gap.candidate.seq) {
               if (record.parent === undefined && record.event.kind === "call_started") gap.sawStart = gap.prefix === null;
               gap.candidate = advanceWork(gap.candidate, record);
@@ -504,14 +776,14 @@ export function openDesk(
             if (open.talk.run !== null && record.run !== work.run && !work.ended && savedAfter === null) {
               // The reconnect's first work read may already have settled on the old run.
               // Keep this possible successor separate until a read confirms its identity.
-              separate(open, advanceWork(emptyWork(record.run), record));
+              separate(open, { ...advanceWork(emptyWork(record.run), record), generation: record.generation });
               continue;
             }
             setThread(open.talk.id, (t) => advanceRun(t, record.run));
           } else if (record.run !== work.run) continue;
         }
         if (record.run !== work.run) {
-          work = emptyWork(record.run);
+          work = { ...emptyWork(record.run), generation: record.generation };
           refresh = true;
         }
         if (record.seq > work.seq + 1) {
@@ -529,7 +801,10 @@ export function openDesk(
           }
         }
         const next = advanceWork(work, record);
-        if (next !== open.work) setThread(open.talk.id, (t) => ({ ...t, work: next }));
+        if (!fits(next)) {
+          if (!open.workProblem) setThread(open.talk.id, t => ({ ...t, board: undefined, workProblem: labels.more }));
+          refresh = true;
+        } else if (next !== open.work) setThread(open.talk.id, (t) => ({ ...t, board: undefined, work: next }));
       }
     }
     if (lists) {
@@ -540,16 +815,22 @@ export function openDesk(
       cancelChanges();
       setThread(scope.id, (t) => ({ ...t, drill: undefined }));
     }
+    folding = false;
     entriesDue ||= entries;
     workDue ||= refresh;
     if (!cadence) flush();
-    else if (timer === null && (listsDue.size || entriesDue || workDue)) timer = cadence.timers.setTimeout(flush, cadence.redrawMs());
+    else if (timer === null && (listsDue.size || entriesDue || workDue || redraw)) timer = cadence.timers.setTimeout(flush, cadence.redrawMs());
   };
 
   const cancelReads = () => {
     pending = [];
     cancelChanges();
     cancelEarlier();
+    cancelBoard();
+    cancelPart();
+    deferred = undefined;
+    health?.abort();
+    health = undefined;
     reads.abort();
     reads = new AbortController();
     reading++;
@@ -609,8 +890,8 @@ export function openDesk(
           const talk = shown.thread?.talk;
           const relevant = !talk?.agent || channel === (talk.chat ?? LIVE_JOBS);
           if (talk && relevant) {
-            reads.abort();
-            reads = new AbortController();
+            cancelReads();
+            if (!address) readHealth();
           }
           if (startingOn === null ? relevant : startingOn === channel) interruptWrites();
           const name = channel === LIVE_JOBS ? "none" : "chat";
@@ -619,7 +900,7 @@ export function openDesk(
           dirty.delete(name);
           heard([], true, channel);
         },
-        refused: () => undefined,
+        refused: () => { if (mine === subscription) revoke(channel); },
       }));
     }
   };
@@ -630,6 +911,7 @@ export function openDesk(
     if (timer !== null) cadence?.timers.clearTimeout(timer);
     timer = null;
     listsDue.clear();
+    redraw = false;
     cancelLists();
     cancelReads();
   };
@@ -637,18 +919,15 @@ export function openDesk(
     if (hidden === page.hidden) return;
     hidden = page.hidden;
     if (hidden) {
+      invalidate();
       pause();
       interruptWrites();
     } else {
       follow();
+      if (!address) readHealth();
       heard([], true);
     }
   };
-  page?.addEventListener("visibilitychange", visibility);
-  if (!hidden) {
-    follow();
-    readLists();
-  }
 
   // A late acknowledgement belongs only to the opening that issued the command.
   const finish = <T>(answer: Promise<T>, accepted: (reply: T) => void, failed: (error: unknown) => void) => {
@@ -666,8 +945,132 @@ export function openDesk(
       setThread(id, (t) => ({ ...t, ...update(t), busy: t.busy.filter((action) => !keys.includes(action)) }));
   };
 
-  return {
+  const controls = commands(client, () => shown.thread, setThread, () => {
+    readThread();
+    readWork();
+  });
+  const expire = (t: ThreadShown, reason: string) => {
+    separate(t, null);
+    setThread(t.talk.id, current => ({ ...current, before: null, problem: reason }));
+  };
+  const readFailure = (t: ThreadShown, error: unknown) => {
+    if (denied(error)) revoke(t.talk.chat ?? LIVE_JOBS);
+    else if (error instanceof RpeError && [409, 410].includes(error.status)) expire(t, labels.expired);
+    else return false;
+    return true;
+  };
+  let expiry: unknown;
+  const changedSession = () => {
+    if (!shell) return;
+    cancelLists();
+    invalidate();
+    shell.timers.clearTimeout(expiry);
+    const session = shell.webSession?.get();
+    if (!session || session.ends <= now()) return;
+    expiry = shell.timers.setTimeout(changedSession, Math.min(2147483647, session.ends - now()));
+    if (eligible()) readLists();
+  };
+  const clearOnLoss = () => {
+    cancelLists();
+    invalidate();
+    if (shown.open) desk.open(null);
+  };
+  const cleanup: (() => void)[] = [];
+  const desk: Desk = {
+    leave,
+    address(id) {
+      leave();
+      address = id;
+      const listed = [...shown.lists.chat.items, ...shown.lists.none.items].find(t => t.id === id);
+      desk.open(listed && !("kind" in listed) ? id : null);
+    },
+    choose(row) {
+      if (!located(row)) return;
+      address = null;
+      desk.open(null);
+      leave();
+      publish({ ...shown, history: { row, position: 0, custody: false, loading: false } });
+    },
+    custody(row, kept) {
+      const history = shown.history;
+      if (history?.row !== row || !located(row) || !eligible() || !seals.has(row)) return;
+      if (!kept && (history.loading || history.result)) return leave();
+      publish({ ...shown, history: { ...history, custody: kept } });
+    },
+    position(row, at) {
+      const h = shown.history;
+      if (h?.row === row && h.result?.kind === "unverified" && eligible() && h.result.exchanges[at])
+        publish({ ...shown, history: { ...h, position: at } });
+    },
+    inspect(row) {
+      const history = shown.history;
+      const selection = seals.get(row);
+      if (!history?.custody || history.row !== row || history.result || inspection ||
+          !selection || !eligible() || !located(row)) return;
+      const mine = inspection = new AbortController();
+      publish({ ...shown, history: { ...history, loading: true } });
+      const finish = (result: Inspection) => {
+        if (inspection !== mine || mine.signal.aborted) return;
+        inspection = undefined;
+        if (shown.history?.row !== row || !eligible() || !located(row)) return leave();
+        publish({ ...shown, history: { row, position: 0, custody: true, result, loading: false } });
+      };
+      client.call("POST /api/v1/talks/:talk/earlier", { talk: row.id }, {
+        body: { chat: row.chat, selection, custody: true }, singleAttempt: true, signal: mine.signal,
+      }).then(result => finish(result?.kind === "unverified" && Array.isArray(result.exchanges) && result.exchanges.length &&
+        result.exchanges.every(pair => pair && typeof pair.question === "string" && typeof pair.answer === "string")
+        ? result : { kind: "unavailable" }), () => finish({ kind: "unavailable" }));
+    },
+    refresh() {
+      if (!alive || hidden) return;
+      leave();
+      readThread();
+      readWork();
+      readHealth();
+      readLists();
+    },
+    check(op) {
+      if (alive && !hidden) controls.check(op, writes.signal);
+    },
+    newest(list) { leave(); readList(list, null); },
+    dismiss() {
+      cancelPart();
+      if (shown.open) setThread(shown.open, t => ({ ...t, part: undefined }));
+    },
+    range(source, field, next) {
+      const t = shown.thread;
+      const to = source.sizes?.[field];
+      if (!alive || hidden || !t || t.stale || t.problem || !t.entries.includes(source) ||
+          !source.revision || !t.pageGeneration || !t.talk.epoch || !to || !Number.isSafeInteger(to) || to < 1 ||
+          (source.kind === "tool" ? field === "text" : field !== "text")) return;
+      const prior = t.part;
+      if (next && (prior?.source !== source || prior.field !== field || !prior.value?.next || !prior.value.cursor)) return;
+      const from = next ? prior!.value!.next! : 0;
+      const query = { field, revision: source.revision, generation: t.pageGeneration, epoch: t.talk.epoch,
+        from, to, ...(next ? { after: prior!.value!.cursor } : {}) };
+      cancelPart();
+      const mine = rangeRequest = new AbortController();
+      const talk = t.talk.id;
+      setThread(talk, t => ({ ...t, part: { source, field, loading: true } }));
+      const finish = (value?: Part, problem?: string) => {
+        if (mine !== rangeRequest) return;
+        rangeRequest = undefined;
+        setThread(talk, current => current.part?.source === source && current.entries.includes(source) ?
+          { ...current, part: { source, field, value, problem, loading: false } } : current);
+      };
+      client.call("GET /api/v1/talks/:talk/entries/:entry/range", { talk, entry: source.id }, { query, signal: mine.signal }).then(
+        part => {
+          if (rangeRequest !== mine) return;
+          if (part.unavailable === "forbidden") return revoke(t.talk.chat ?? LIVE_JOBS);
+          if (part.unavailable === "expired") return expire(t, labels.expired);
+          if (!complete(part, query)) return finish(undefined, labels.missing);
+          finish(part);
+        },
+        error => { if (mine === rangeRequest && !readFailure(t, error)) finish(undefined, labels.missing); },
+      );
+    },
     open(id) {
+      leave();
       // Both the new-thread form and the list have no id. Leaving that form
       // dismisses its outstanding callback without discarding the draft.
       if (!alive || (id === shown.open && startingOn === null)) return;
@@ -683,15 +1086,20 @@ export function openDesk(
         return;
       }
       const known = [...shown.lists.chat.items, ...shown.lists.none.items].find((t) => t.id === id);
+      if (known && "kind" in known) {
+        publish({ ...shown, open: null, thread: null, sending: false, sendProblem: null });
+        return;
+      }
       const talk: TalkShown = known ?? { id, chat: null, agent: "", opened: 0, last: 0, state: "open", run: null, first: "" };
       // Until a live parent call starts, a first fragment may be missing its prefix.
       publish({ ...shown, sending: false, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: { ...NO_TAIL, incomplete: true }, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: [], said: null } });
       readThread();
       readWork();
+      if (!address || talk.generation) readHealth();
     },
     earlier() {
       const thread = shown.thread;
-      if (!alive || hidden || readingNow || entriesDue || earlier || !thread?.before) return;
+      if (!alive || hidden || readingNow || entriesDue || earlier || !thread?.before || !thread.limit || thread.stale || thread.problem) return;
       const { id, run } = thread.talk;
       const before = thread.before;
       const mine = new AbortController();
@@ -701,25 +1109,43 @@ export function openDesk(
         earlier = null;
         return shown.thread?.talk.run === run && shown.thread.before === before;
       };
-      client.call("GET /api/v1/talks/:talk", { talk: id }, { query: { before }, signal: mine.signal }).then(
-        (read) => {
-          if (!current() || read.talk.id !== id || read.talk.run !== run || read.talk.chat !== thread.talk.chat) return;
-          setThread(id, (t) => {
-            const known = new Set(t.entries.map((entry) => entry.id));
-            return { ...t, entries: [...entriesOf(read.entries.filter((e) => !known.has(e.id)), before, t.entries), ...t.entries], before: read.before };
+      const query = { after: before, limit: thread.limit };
+      client.call("GET /api/v1/talks/:talk", { talk: id }, { query, signal: mine.signal }).then(
+        (read: Page) => {
+          if (!current()) return;
+          if (read.unavailable === "forbidden") return revoke(thread.talk.chat ?? LIVE_JOBS);
+          if (thread.recent && recent(thread, read, query.limit) && sameThread(thread.talk, read.talk) &&
+              read.before !== before && shown.thread?.recent) {
+            setThread(id, t => {
+              const known = new Set(t.entries.map(e => e.id));
+              const entries = [...read.entries.filter(e => !known.has(e.id)), ...t.entries];
+              return { ...t, entries: entries.slice(0, rows()), displaced: t.displaced || entries.length > rows(), before: read.before };
+            });
+            return;
+          }
+          if (!samePage(thread, read) || !usable(read, query.limit) || read.next === before ||
+              !shown.thread || !samePage(shown.thread, read)) return expire(thread, labels.expired);
+          cancelChanges();
+          cancelPart();
+          setThread(id, t => {
+            const known = new Set(t.entries.map(entry => entry.id));
+            const entries = [...entriesOf(read.entries.filter(e => !known.has(e.id)), before, t.entries), ...t.entries];
+            return { ...t, entries: entries.slice(0, rows()), displaced: t.displaced || entries.length > rows(),
+              before: read.next ?? null, drill: undefined, part: undefined };
           });
         },
         (error: unknown) => {
-          if (current()) setThread(id, (t) => ({ ...t, said: errorWords(error) }));
+          if (current() && !readFailure(thread, error)) setThread(id, t => ({ ...t, said: errorWords(error) }));
         },
       );
     },
     more(list) {
+      leave();
       const next = shown.lists[list].next;
       if (next !== null) readList(list, next);
     },
     start(message, inChat, opened) {
-      if (!alive || shown.sending) return;
+      if (shown.history || !alive || hidden || shown.sending) return;
       startingOn = inChat && chat !== null ? chat : LIVE_JOBS;
       publish({ ...shown, sending: true, sendProblem: null });
       finish(client.call("POST /api/v1/talks", {}, { signal: writes.signal, singleAttempt: true, body: { chat: inChat ? chat : null, message } }),
@@ -738,16 +1164,16 @@ export function openDesk(
     },
     say(message, sent) {
       const thread = shown.thread;
-      if (!alive || shown.sending || thread === null) return;
+      if (!alive || hidden || shown.sending || thread === null || thread.problem || thread.stale || thread.loading) return;
       const id = thread.talk.id;
-      const working = atWork(thread.talk);
+      const working = !thread.recent && atWork(thread.talk);
       publish({ ...shown, sending: true, sendProblem: null });
       finish(client.call("POST /api/v1/talks/:talk/messages", { talk: id }, { signal: writes.signal, singleAttempt: true, body: { message } }),
         (reply) => {
           publish({ ...shown, sending: false });
           sent();
           setThread(id, (t) => ({ ...t, said: working ? "Sent while it works: it joins the work going on, as the setting talk.whileBusy says." : null }));
-          if (shown.thread?.talk.run === thread.talk.run) standing(reply.talk);
+          if (!thread.recent && shown.thread?.talk === thread.talk && sameThread(thread.talk, reply.talk)) standing(reply.talk);
           readThread();
         },
         (error: unknown) => {
@@ -756,29 +1182,42 @@ export function openDesk(
         },
       );
     },
-    stop() {
-      const thread = shown.thread;
-      if (!alive || thread === null || thread.busy.includes("stop")) return;
-      const id = thread.talk.id;
-      const done = begin(id, "stop");
-      finish(client.call("POST /api/v1/talks/:talk/stop", { talk: id }, { signal: writes.signal, singleAttempt: true }),
-        (reply) => {
-          done(() => ({ said: reply.stopped ? "Stopped: what it had done stays, with its Undo." : "Nothing of it was running." }));
-          if (shown.thread?.talk.run === thread.talk.run) standing(reply.talk);
-          readThread();
-        },
-        (error: unknown) => done(() => ({ said: errorWords(error) })),
-      );
+    stop(observed) {
+      const t = shown.thread;
+      const target = t && stopTarget(t);
+      if (!alive || hidden || !t || !target || (observed && target !== observed)) return;
+      const { signal } = writes;
+      controls.issue(t, "stop", "stopTalk", t.talk.id, target, signal, async ({ op }) => {
+        const { run, generation, rev, epoch } = target;
+        const r = await client.call("POST /api/v1/talks/:talk/stop", { talk: t.talk.id },
+          { query: { run, generation, rev, epoch, op }, signal, singleAttempt: true });
+        const head: TalkShown = r.talk;
+        if (r.op !== op || !sameThread(t.talk, head) || head.generation !== target.generation ||
+            head.epoch !== target.epoch || head.rev !== target.rev) return;
+        if (r.receipt?.state === r.state && (r.state === "effective") === r.stopped) return r.receipt;
+      });
     },
     close() {
       const thread = shown.thread;
-      if (!alive || thread === null || thread.busy.includes("close")) return;
+      if (!alive || hidden || thread === null || thread.problem || thread.stale || thread.loading || thread.busy.includes("close")) return;
       const id = thread.talk.id;
+      if (!thread.recent) {
+        const { generation, epoch, rev } = thread.talk;
+        if (!generation || !epoch || !rev || !thread.pageGeneration) return;
+        const { signal } = writes;
+        controls.issue(thread, "close", "closeTalk", id, { generation, epoch, rev }, signal, async ({ op }) => {
+          const result = await client.call("POST /api/v1/talks/:talk/close", { talk: id },
+            { signal, singleAttempt: true, query: { generation, epoch, rev, op } });
+          if (sameThread(thread.talk, result.talk)) return result.receipt;
+        });
+        return;
+      }
       const done = begin(id, "close");
       finish(client.call("POST /api/v1/talks/:talk/close", { talk: id }, { signal: writes.signal, singleAttempt: true }),
         (reply) => {
           done(() => ({ said: "Closed. It stays listed, and a message opens it again." }));
-          if (shown.thread?.talk.run === thread.talk.run) standing(reply.talk);
+          if (shown.thread?.talk === thread.talk && sameThread(thread.talk, reply.talk)) standing(reply.talk);
+          readThread();
         },
         (error: unknown) => done(() => ({ said: errorWords(error) })),
       );
@@ -788,7 +1227,7 @@ export function openDesk(
       if (!thread) return;
       const source = sourceOf(thread, page);
       if (!source) return;
-      const { id, run, chat, opened } = thread.talk;
+      const { id, run, chat } = thread.talk;
       if (back && thread.drill?.page === page) {
         cancelChanges();
         setThread(id, (t) => ({ ...t, drill: undefined }));
@@ -810,12 +1249,13 @@ export function openDesk(
         });
       };
       client.call("GET /api/v1/talks/:talk", { talk: id }, { signal: mine.signal, query: {
-        changeEntry: source.id, ...(before ? { before } : {}), ...(after === undefined ? {} : { changeAfter: after }),
-      } }).then((read) => {
+        changeEntry: source.id, limit: thread.limit, ...(before ? { after: before } : {}), ...(after === undefined ? {} : { changeAfter: after }),
+      } }).then((read: Page) => {
         if (mine.signal.aborted) return;
+        if (read.unavailable === "forbidden") return revoke(thread.talk.chat ?? LIVE_JOBS);
         const matches = read.entries.filter((e) => e.id === source.id);
         const next = matches[0];
-        if (read.talk.id !== id || read.talk.run !== run || read.talk.chat !== chat || read.talk.opened !== opened ||
+        if (!samePage(thread, read) || !usable(read, thread.limit!) || next?.revision !== source.revision ||
             read.talk.state !== "open" || matches.length !== 1 || next?.kind !== "tool" || next.at !== source.at ||
             next.call !== source.call || next.tool !== source.tool || next.agent.id !== source.agent.id ||
             !Array.isArray(next.changes) || (after !== undefined && (next.changeNext === after || next.changes.includes(after)))) {
@@ -826,7 +1266,7 @@ export function openDesk(
         const { changes, worded, undone, changeState, changeNext } = next;
         if (changeState === "pending") return settle(page, "Changes pending. Try again.");
         settle(projected({ ...source, changes, worded, undone, changeState, changeNext }));
-      }, (error: unknown) => settle(page, errorWords(error)));
+      }, (error: unknown) => { if (!mine.signal.aborted && !readFailure(thread, error)) settle(page, errorWords(error)); });
     },
     undo(change, page) {
       const thread = shown.thread;
@@ -861,27 +1301,58 @@ export function openDesk(
         (error: unknown) => report(`Undo not confirmed. ${errorWords(error)}`),
       );
     },
-    answer(approval, go) {
-      const thread = shown.thread;
-      if (!alive || hidden || thread === null || thread.talk.state !== "open" || thread.busy.includes(`approval:${approval}`) || thread.talk.chat === null || thread.work.ended || thread.workProblem !== null || thread.work.run !== thread.talk.run ||
-        !thread.work.asks.some((a) => a.question === approval && a.approval === approval && a.answer === null)) return;
-      const id = thread.talk.id;
-      const done = begin(id, `approval:${approval}`);
-      finish(client.call("POST /api/v1/chats/:chat/approvals/:approval/answer", { chat: thread.talk.chat, approval }, { signal: writes.signal, singleAttempt: true, body: { go } }),
-        (reply) =>
-          done((t) => ({
-            work: t.work.run !== thread.work.run ? t.work : { ...t.work, asks: t.work.asks.map((a) => (a.approval === approval && reply.state === "answered" ? { ...a, answer: { go } } : a)) },
-            said: reply.state === "answered" ? (go ? "It goes ahead." : "It does not go ahead.") : reply.state === "settled" ? "That question was settled already." : "No question of that id is waiting.",
-          })),
-        (error: unknown) => done(() => ({ said: errorWords(error) })),
-      );
+    answer(approval, go, observed) {
+      const t = shown.thread;
+      if (!alive || hidden || !t || !t.talk.chat || !t.talk.run || !t.talk.generation || !t.talk.epoch) return;
+      const ask = observed ?? t.work.asks.find(a => a.approval === approval);
+      if (!ask?.rev || approvalOf(t, ask) !== approval) return;
+      const { chat, run, generation, epoch } = t.talk;
+      const { signal } = writes;
+      controls.issue(t, `approval:${approval}`, "approval", approval,
+        { run, generation, epoch, rev: ask.rev }, signal, async press => {
+          const body = { go, press };
+          const r: { state: string; receipt?: Receipt } = await client.call("POST /api/v1/chats/:chat/approvals/:approval/answer",
+            { chat, approval }, { signal, singleAttempt: true, body });
+          return r.receipt;
+        }, go);
+    },
+    respond(question, text) {
+      const t = shown.thread;
+      if (!alive || hidden || !t || !t.talk.run || !t.talk.generation || !t.talk.epoch || !canAnswer(t, question)) return;
+      const { run, generation, epoch } = t.talk;
+      const { signal } = writes;
+      controls.issue(t, `answer:${question.id}`, "answer", question.id,
+        { run, generation, epoch, rev: question.rev }, signal, async press =>
+          (await client.call("POST /api/v1/runs/:run/agents/:agent/answer", { run, agent: question.agent.id },
+            { signal, singleAttempt: true, body: { press, question: question.id, call: question.call, text } })).receipt);
     },
     heard,
     dispose() {
       alive = false;
+      inspection?.abort();
+      seals = new WeakMap();
+      for (const off of cleanup) off();
       writes.abort();
       page?.removeEventListener("visibilitychange", visibility);
       pause();
     },
   };
+  page?.addEventListener("visibilitychange", visibility);
+  if (shell) {
+    cleanup.push(shell.route.subscribe(leave), shell.client.state.subscribe(s => {
+      if (s.phase !== "direct" && s.phase !== "relay") clearOnLoss();
+      else if (!hidden) readLists();
+    }));
+    if (shell.webSession) {
+      cleanup.push(shell.webSession.subscribe(changedSession), () => shell.timers.clearTimeout(expiry));
+      const session = shell.webSession.get();
+      if (session && session.ends > now())
+        expiry = shell.timers.setTimeout(changedSession, Math.min(2147483647, session.ends - now()));
+    }
+  }
+  if (!hidden) {
+    follow();
+    readLists();
+  }
+  return desk;
 }

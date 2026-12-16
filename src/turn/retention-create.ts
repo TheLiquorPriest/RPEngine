@@ -81,26 +81,46 @@ async function fresh(app: App, prepare: Prepare, owner: Creator, allowed: () => 
   } finally { held = false; }
 }
 
+export type SceneOpening = {
+  scene: string;
+  turn: string;
+  current(): boolean;
+  open(): { id: string };
+};
+
 export async function provision(app: App, prepare: Prepare, owner: Creator, auth: CallAuth, chat: string | null,
-  allowed: () => boolean) {
+  allowed: () => boolean, job?: { session: string; reserve(store: string): void }, scene?: SceneOpening) {
   const { user } = owner.scope;
   const existing = owner.catalog(chat);
   requireEvidence(!existing || existing.chat === chat && existing.catalog, "conflict");
   const at = owner.initial && owner.current();
   requireEvidence(allowed() && authenticated(app, auth) && (!owner.initial || at), "stale");
-  const attempt = existing?.attempt ?? randomUUID(), session = TALK_SESSION + randomUUID();
+  requireEvidence(!scene || !job && !existing && chat && scene.current(), "conflict");
+  const attempt = existing?.attempt ?? randomUUID();
+  const assigned = scene ? undefined : job?.session ?? TALK_SESSION + randomUUID();
   const opened = app.now();
   const catalog = existing ?? await fresh(app, prepare, owner, allowed, chat, randomUUID(), attempt);
   const added = existing ? [] : [catalog];
-  const thread = chat === null ? await fresh(app, prepare, owner, allowed, chat, session, attempt, opened) : undefined;
+  const thread = chat === null && assigned !== undefined ? await fresh(app, prepare, owner, allowed, chat, assigned, attempt, opened) : undefined;
   if (thread) added.push(thread);
   await prepare.verify?.(added);
   prepare.publish?.();
-  await app.writes.run(db => {
+  const session = await app.writes.run(db => {
     requireEvidence(allowed() && authenticated(app, auth) && owner.valid() && same(placed(app, chat), catalog.placement)
       && same(owner.catalog(chat), existing), "stale");
-    db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [user, session, chat, opened]);
+    let session = assigned;
+    if (scene) {
+      requireEvidence(!existing && chat && scene.current(), "stale");
+      session = scene.open().id;
+      requireEvidence(session && db.query("SELECT 1 FROM session WHERE user=? AND id=? AND chat=? AND scene=? AND opened_by=? AND closed_by IS NULL")
+        .get(user, session, chat, scene.scene, scene.turn), "conflict");
+      catalog.first = { session, scene: scene.scene, openedBy: scene.turn };
+    }
+    requireEvidence(session, "conflict");
+    if (!scene && !job) db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [user, session, chat, opened]);
     owner.publish(at, added, thread ? undefined : { catalog, session, opened });
+    job?.reserve(thread?.store ?? catalog.store);
+    return session;
   });
   return { session, store: thread?.store ?? catalog.store, attempt };
 }

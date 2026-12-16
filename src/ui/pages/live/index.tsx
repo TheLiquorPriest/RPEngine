@@ -1,15 +1,5 @@
-// Live (plan §14): watch what runs in a chat as it runs. Every run of the chat that is going on is on the
-// page at once, each by its own id (a turn, and a job that began beside it): its head (what it is, how it
-// stands, what it has spent) and Stop, what went to the chat as it streams, and
-// its intent record and the tree of its agents by lane and standing session, each with its model calls,
-// tool calls and results, its `todo` list and the rules that fired. Nothing an agent did is left out of
-// the tree. Under the runs' heads: the chat's standing sessions, how each stands and the words that wait
-// for it, with his presses on each; the shared windows the records changed; and the host's word outside
-// any agent's work. With nothing running it shows the last runs, as they ended; the runs it keeps are a
-// setting, and one let go is named with a link to its Turn page. A turn whose limit on wall time was held
-// for want of a keep-alive line says so in the notices file's words. A job is read whole when the page
-// opens, so all it did since it began is there however late the page comes. With no chat open, the page
-// watches his jobs of no chat the same way.
+// The registered page uses the shared board in page.tsx. LiveView below
+// remains a standalone presentation of the older trace projection.
 
 import type { ComponentChildren, RefObject } from "preact";
 import type { LiveRunsReply, LiveWatchSummary, RunWait, WaitView } from "../../../shared/api";
@@ -20,7 +10,7 @@ import { type Follow } from "../../live-follow";
 import { type RunNode, stopOf, type ToldRun } from "../../live-model";
 import { type FailureShown, type LetGo } from "../../live-watch";
 import { FailureLines } from "./failures";
-import { ChatLivePage, NoChatJobsLivePage } from "./ledger-live";
+import { LivePage } from "./page";
 import { OutsideRuns } from "./sessions";
 import { type NoticeLines, NO_NOTICES } from "../../notice-words";
 import { AgentTree, ReplyBox, RunHead, runTitle, STATUS_WORDS } from "../../trace-view";
@@ -246,8 +236,6 @@ export function LiveView(props: LiveViewProps) {
   );
 }
 
-export function LivePage(props: { chat: string | null }) {
-  return props.chat === null ? <NoChatJobsLivePage /> : <ChatLivePage chat={props.chat} />;
-}
+export { LivePage };
 
-export const entry: PageEntry = { id: "live", title: "Live", icon: "pulse", shells: ["web", "drawer"], needsChat: false, withChat: true, often: true, order: 20, render: (route) => <LivePage chat={route.chat ?? null} /> };
+export const entry: PageEntry = { id: "live", title: "Live", icon: "pulse", shells: ["web", "drawer"], needsChat: false, withChat: true, often: true, order: 20, render: (route) => <LivePage chat={route.chat ?? null} at={route.at} /> };

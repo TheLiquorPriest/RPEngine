@@ -67,6 +67,10 @@ type Origin =
   | { table: "effect_intent"; value: Request; pin: Fence; approval: Approval }
   | { table: "effect_receipt"; value: Request; receipt: Receipt };
 
+// Output of one read authorization, consumed only in its synchronous
+// comparison. These refs are visible and current for the exact recipient.
+export type ReadWitness = { refs?: readonly Ref[] };
+
 export interface EvidenceHost {
   db: Database;
   writes: Pick<WriteQueue, "run">;
@@ -77,7 +81,7 @@ export interface EvidenceHost {
   bytes: number;
   now(): number;
   store: string;
-  authorize(db: Database, scope: TrustedScope, action: "read" | "write" | "recover"): boolean;
+  authorize(db: Database, scope: TrustedScope, action: "read" | "write" | "recover", witness?: ReadWitness): boolean;
   visible(db: Database, scope: TrustedScope, recipient: string, ref: Ref): boolean;
   // Resolve all original locations, including fork parents and external
   // sources, from authenticated producer state in the original transaction.
@@ -146,9 +150,9 @@ export class EvidenceScope {
     this.path = digest([this.owner, path.branch, path.reality ?? null, path.epoch]);
   }
 
-  check(action: "read" | "write" | "recover", scope = this.scope, signal?: AbortSignal): void {
+  check(action: "read" | "write" | "recover", scope = this.scope, signal?: AbortSignal, witness?: ReadWitness): void {
     signal?.throwIfAborted();
-    requireEvidence(same(scope, this.scope) && this.host.authorize(this.db, this.scope, action) === true, "forbidden");
+    requireEvidence(same(scope, this.scope) && this.host.authorize(this.db, this.scope, action, witness) === true, "forbidden");
     requireEvidence(!unplaced(this.db, this.user), "unavailable");
   }
 
@@ -210,9 +214,12 @@ export class EvidenceScope {
     this.check("write", this.scope, signal);
   }
 
+  protected addressed(ref: Ref) {
+    return ref.space === this.scope.path.space && !!ref.id && !!ref.kind && !!ref.rev && !!ref.digest;
+  }
+
   visible(ref: Ref, recipient = this.host.recipient): boolean {
-    return ref.space === this.scope.path.space && !!ref.id && !!ref.kind && !!ref.rev && !!ref.digest
-      && this.host.visible(this.db, this.scope, recipient, ref) === true;
+    return this.addressed(ref) && this.host.visible(this.db, this.scope, recipient, ref) === true;
   }
 
   bounded(value: unknown, rows = 1): void {

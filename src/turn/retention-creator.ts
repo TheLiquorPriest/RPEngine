@@ -8,17 +8,20 @@ import type { DurablePort, HostUserScope } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { removing, retainedBackup } from "../app/retained";
 import type { CallAuth } from "../app/routes";
+import { TALK_SESSION } from "../assistant/kit";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
 import { originalAuthority } from "./authority/original";
 import { authenticated } from "./authority/owner";
+import type { FirstTalk } from "./authority/types";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
 import { placed, provision } from "./retention-create";
-import { piRetention, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
+import { piRetention, type CheckInstallation, type Installation, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
+import { retainedJobs, reservedSeat } from "./retention-job";
 import { retainedDurable } from "./retention";
 import { locations, type RetentionOwner } from "./retention-issuer";
-import { approvals } from "./retention-original";
+import { approvals, type OriginalLookup } from "./retention-original";
 import type { FileEnrollment } from "./retention-physical";
 import { exclusive, stamp } from "./retention-placement";
 
@@ -26,6 +29,7 @@ type Account = { generation: string; stamp: string; stores: number };
 export type Birth = {
   store: string; session: string; chat: string | null; catalog: boolean;
   attempt: string; placement: FileEnrollment["placement"]; members: number;
+  first?: { session: string; scene: string; openedBy: string };
   device: string; inode: string; created: string; opened?: number;
 };
 type StoreRow = { store: string; device: string; inode: string; catalog: string | null; body: string; seal: string };
@@ -44,18 +48,21 @@ function principal(user: string, generation: string, sign: Sign): HostUserScope 
   } };
 }
 
-async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
+async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckInstallation) {
   const { db, auth, secrets, config, builds } = app;
   const { readBytes: bytes, readSources: rows } = config.workers;
   const user = auth.owner;
   const locked = await exclusive(app.paths.root);
+  let account: Awaited<ReturnType<CheckInstallation>> | undefined;
+  const installing = typeof setup === "function";
   // Only observation of an already mounted inventory survives admission
   // closing. Setup and publication still stop at the first barrier.
   const live = (observing = false) => locked() && !signal.aborted &&
     (!builds.stopping.aborted || observing && !setup && !builds.writerBarred) &&
     app.db === db && app.auth === auth && app.secrets === secrets && app.builds === builds &&
     !!user && auth.owner === user && app.config.lumiverse.user === user &&
-    (!setup || !removing(db, user) && app.listening() === null && builds.inventoryStartup === "open" && authenticated(app, setup));
+    (!setup || !removing(db, user) && app.listening() === null && builds.inventoryStartup === "open" &&
+      (installing ? !account || account.current() : authenticated(app, setup)));
   requireEvidence(live(), "forbidden");
   const retained = retainedBackup(db, user);
   const read = db.query<Account & { seal: string }, [string]>(
@@ -66,7 +73,14 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
     for await (const _ of locations(app, user, rows, bytes, signal)) requireEvidence(false, "unavailable");
   }
   const part = "turn.authority";
+  const before = stamp(secrets.path);
   let secret = await secrets.read(part);
+  if (installing) {
+    requireEvidence(!existing && before && secret === null && live(), "unavailable");
+    empty(app, true);
+    account = await setup();
+    requireEvidence(account && live() && before === stamp(secrets.path), "stale");
+  }
   if (secret === null && !existing) {
     requireEvidence(live(), "forbidden");
     secret = randomBytes(32).toString("hex");
@@ -74,14 +88,17 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
   }
   const identity = stamp(secrets.path);
   requireEvidence(identity && live() && typeof secret === "string" && /^[a-f0-9]{64}$/.test(secret) &&
-    await secrets.read(part) === secret && identity === stamp(secrets.path), "unavailable");
+    await secrets.read(part) === secret && (!account || await account.unchanged()) &&
+    identity === stamp(secrets.path) && live(), "unavailable");
+  const observation = setup ? undefined : secrets.observe(part, identity);
   const key = Buffer.from(secret, "hex");
   const sign: Sign = value => createHmac("sha256", key).update(encode(value)).digest("hex");
   const generation = existing?.generation ?? randomUUID();
   const scope = principal(user, generation, sign);
   let closed = false;
-  const close = async () => { closed = true; key.fill(0); };
-  const valid = (observing = false) => !closed && live(observing) && stamp(secrets.path) === identity;
+  const close = async () => { closed = true; observation?.close(); key.fill(0); };
+  const valid = (observing = false) => !closed && live(observing) &&
+    (observation ? observation.current() : stamp(secrets.path) === identity);
   function current() {
     if (!valid(true)) { void close(); return; }
     const row = read.get(user);
@@ -120,7 +137,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
     const { session, store, attempt, placement, members } = item;
     return { scope: structuredClone(scope), chat: item.chat ?? undefined, file, session, store,
       attempt, placement, members, earlier: false, history: [],
-      origin: item.catalog ? { kind: "catalog" } : { kind: "talk", opened: item.opened! },
+      origin: item.catalog ? { kind: "catalog" } : reservedSeat(app, scope, sign, item, session) ?? { kind: "talk", opened: item.opened! },
       async aliases(after, size, budget, stop) {
         const items = [];
         type Row = { session: string; opened: number; seal: string };
@@ -134,7 +151,9 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
           if (!row) return { items, done: true };
           requireEvidence(row.session && row.seal === sign(["alias", scope, store, row.session, row.opened]) &&
             (budget -= Buffer.byteLength(row.session) + 64) >= 0, "unavailable");
-          items.push({ session: row.session, origin: { kind: "talk" as const, opened: row.opened } });
+          items.push({ session: row.session, origin: item.first?.session === row.session
+            ? { kind: "session" as const, scene: item.first.scene, openedBy: item.first.openedBy, first: true as const }
+            : reservedSeat(app, scope, sign, item, row.session) ?? { kind: "talk" as const, opened: row.opened } });
           after = row.session;
         }
         return { items, done: false };
@@ -142,7 +161,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
     };
   }
 
-  function publish(at: ReturnType<typeof current>, added: Birth[], alias?: { catalog: Birth; session: string; opened: number }) {
+  function publish(at: ReturnType<typeof current>, added: Birth[], alias?: { catalog: Birth; session: string; opened: number; first?: boolean }) {
     requireEvidence(db.inTransaction && !removing(db, user) && valid() && (at ? same(at, current()) : !existing && !read.get(user)), "stale");
     const save = (item: Birth, update: boolean) => {
       const body = encode(item);
@@ -167,6 +186,12 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
         [user, root.store, session, opened, sign(["alias", scope, root.store, session, opened])]);
       save({ ...root, members: root.members + 1 }, true);
       pin(root, session);
+      // A first Talk extends only the signed membership of this already
+      // mounted chat. Rotating the account stamp would break peer receipts.
+      if (alias.first) {
+        requireEvidence(at && !added.length && root.catalog && root.chat && same(current(), at), "stale");
+        return;
+      }
     }
     const revision = randomUUID(), stores = (at?.stores ?? 0) + added.length;
     db.run(`INSERT INTO retention_owner VALUES(?,?,?,?,?) ON CONFLICT(user) DO UPDATE SET
@@ -197,15 +222,39 @@ async function setup<T>(app: App, turns: Turns, credential: CallAuth,
   } finally { creating.delete(app); }
 }
 
+function empty(app: App, installing: boolean) {
+  requireEvidence(!retainedBackup(app.db, app.auth.owner), "conflict");
+  const tables = ["talk", "session", "job"];
+  // A fresh installation must not take over a previously played lane.
+  if (installing) tables.push("turn", "turn_run", "chat", "tree_chat");
+  for (const table of tables) {
+    requireEvidence(!app.db.query(`SELECT 1 FROM ${table} LIMIT 1`).get(), "unavailable");
+  }
+}
+
 // Opt in before the first thread without adopting any prior membership.
 export function prepareRetainedOwner(app: App, turns: Turns, credential: CallAuth) {
-  return setup(app, turns, credential, (owner, _, allowed) => app.writes.run(db => {
-    requireEvidence(allowed() && !owner.initial && !retainedBackup(db, owner.scope.user), "conflict");
-    for (const table of ["talk", "session", "job"]) {
-      requireEvidence(!db.query(`SELECT 1 FROM ${table} LIMIT 1`).get(), "unavailable");
-    }
+  return setup(app, turns, credential, (owner, _, allowed) => app.writes.run(() => {
+    requireEvidence(allowed() && !owner.initial, "conflict");
+    empty(app, false);
     owner.publish(undefined, []);
   }));
+}
+
+// A new install has no page yet. Authenticate the original sign-in under
+// the serving lock, before creating any proof key or opening a Pi writer.
+async function firstOwner(app: App, stop: AbortSignal, check: CheckInstallation) {
+  requireEvidence(!creating.has(app), "conflict");
+  creating.add(app);
+  try {
+    const owner = await creator(app, stop, check);
+    try {
+      await app.writes.run(() => {
+        empty(app, true);
+        owner.publish(undefined, []);
+      });
+    } finally { await owner.close(); }
+  } finally { creating.delete(app); }
 }
 
 export function createRetainedThread(app: App, turns: Turns, credential: CallAuth, chat: string | null) {
@@ -227,8 +276,10 @@ export function createRetainedThread(app: App, turns: Turns, credential: CallAut
 // Private composition seam. The destination still owns policy, runner
 // enrollment, provenance and settlement. No page can supply these inputs.
 export type CreatedControl = {
-  thread(auth: CallAuth, chat: string | null, signal?: AbortSignal): ReturnType<typeof provision>;
+  thread(auth: CallAuth, chat: string | null, signal?: AbortSignal, first?: FirstTalk): ReturnType<typeof provision>;
 };
+export type Publisher = (auth: CallAuth, chat: string | null, signal?: AbortSignal,
+  job?: Parameters<typeof provision>[6], opening?: FirstTalk | Parameters<typeof provision>[7]) => ReturnType<typeof provision>;
 
 // Only a public Harness initializer may populate this reserved inode. The
 // callback has no authority over an existing store or an earlier generation.
@@ -267,21 +318,45 @@ function sidecars(path: string) {
 }
 
 function publisher(app: App, source: Creator, owner: RetentionOwner, control: RetentionControl,
-  signal: AbortSignal, initialize?: InitializeWriter): CreatedControl["thread"] {
+  signal: AbortSignal, initialize?: InitializeWriter, select?: Installation["chat"]): Publisher {
   const disk = owner.durable;
   requireEvidence(disk && disk === retainedDurable(app.db), "unavailable");
-  return async (credential, chat, stop = signal) => {
+  return async (credential, chat, stop = signal, job, opening) => {
+    const first = opening && "members" in opening ? opening : undefined;
+    const scene = opening && "scene" in opening ? opening : undefined;
+    requireEvidence(!opening || !job && (!!first !== !!scene), "conflict");
     const auth = structuredClone(credential);
     const cancel = AbortSignal.any([stop, signal, app.builds.stopping]);
-    const authorized = () => !cancel.aborted && !removing(app.db, auth.user) && authenticated(app, auth)
+    let selected: Awaited<ReturnType<Installation["chat"]>> | undefined;
+    const authorized = () => !cancel.aborted && (!scene || scene.current()) && (!selected || selected.current()) &&
+      !removing(app.db, auth.user) && authenticated(app, auth)
       && disk === retainedDurable(app.db) && !!source.current();
     requireEvidence(authorized() && (chat === null || typeof chat === "string" && !!chat.trim()
       && chat.isWellFormed() && !chat.includes("\0") && Buffer.byteLength(chat) <= app.config.workers.readBytes), "forbidden");
-    placed(app, chat);
+    const unplaced = chat !== null && !app.db.query("SELECT 1 FROM chat WHERE user=? AND id=?").get(auth.user, chat);
+    if (!unplaced) placed(app, chat);
     requireEvidence(!creating.has(app), "conflict");
     requireEvidence(initialize || chat !== null && source.catalog(chat), "unavailable");
     creating.add(app);
     try {
+      if (first) {
+        const page = () => authorized() && first.page();
+        requireEvidence(!job && chat && !unplaced && page() && first.members(), "forbidden");
+        const at = source.current(), catalog = source.catalog(chat);
+        requireEvidence(at && catalog?.catalog && catalog.chat === chat && catalog.members > 1, "unavailable");
+        const { store, attempt } = catalog;
+        const session = TALK_SESSION + randomUUID(), opened = app.now();
+        const members = (name?: string) => !signal.aborted && disk === retainedDurable(app.db) &&
+          first.members(name) && same(at, source.current()) &&
+          same(source.catalog(chat), name ? { ...catalog, members: catalog.members + 1 } : catalog) &&
+          same(placed(app, chat), catalog.placement);
+        await control.firstTalk(chat, store, { session, origin: { kind: "talk", opened } }, { page, members }, () => {
+          app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [auth.user, session, chat, opened]);
+          source.publish(at, [], { catalog, session, opened, first: true });
+        }, cancel);
+        requireEvidence(page(), "stale");
+        return { session, store, attempt };
+      }
       let result: Awaited<ReturnType<typeof provision>> | undefined;
       await control.refresh(async (barred, publish) => {
         const writer = owner.issuingWriter?.();
@@ -291,6 +366,11 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
         const held = () => barred() && authorized() && owner.issuingWriter?.() === writer &&
           !disk.readOnly && disk.file === file && disk.earlier === earlier && disk.earlierSessions === earlierSessions &&
           sealed.every(unchanged => unchanged());
+        if (unplaced) {
+          requireEvidence(selected && owner.placeChat && held(), "stale");
+          await owner.placeChat(chat, selected.place);
+          requireEvidence(held() && placed(app, chat), "stale");
+        }
         result = await provision(app, {
           disk,
           publish,
@@ -323,8 +403,12 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
             sealed.push(() => stamp(path) === initialized && sidecars(path) === pair);
             requireEvidence(current(), "stale");
           },
-        }, source, auth, chat, held);
-      }, authorized);
+        }, source, auth, chat, held, job, scene);
+      }, authorized, unplaced ? async () => {
+        requireEvidence(select && owner.placeChat, "unavailable");
+        selected = await select(chat, cancel);
+        requireEvidence(selected.current(), "forbidden");
+      } : undefined);
       requireEvidence(result && authorized(), "stale");
       return result;
     } finally { creating.delete(app); }
@@ -334,27 +418,61 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
 // Explicit installation for the signed page producer. The host still
 // supplies its own registry, activity, policy and recovery ports.
 type AssistantInputs = Omit<Parameters<typeof originalAuthority>[1], "owner" | "thread">;
-export function assistantRetention(inputs: (app: App, owner: RetentionOwner) => AssistantInputs): RetentionConnect {
-  return createdRetention((app, owner, thread) =>
-    originalAuthority(app, { ...inputs(app, owner), owner, thread }), undefined, initializeWriter);
+export type WorkBirth = {
+  seal(store: string, value: unknown): string | undefined;
+  file(store: string): { dev: bigint; ino: bigint; path: string } | undefined;
+};
+type Play = (app: App, owner: RetentionOwner, inputs: RetentionAuthority,
+  select: Installation["chat"], publish: Publisher) => RetentionAuthority;
+export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup, birth: WorkBirth) => AssistantInputs, jobs = false, play?: Play): RetentionConnect {
+  return async (app, stop, installation) => {
+    if (!app.db.query("SELECT 1 FROM retention_owner LIMIT 1").get()) {
+      requireEvidence(installation, "unavailable");
+      await firstOwner(app, stop, installation.check);
+    }
+    const connect = createdRetention((at, owner, thread, lookup, birth) =>
+      originalAuthority(at, { ...inputs(at, owner, lookup, birth), owner, thread }), undefined, initializeWriter, installation?.chat, jobs, play);
+    return connect(app, stop);
+  };
 }
 
-export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"]) => RetentionAuthority,
-  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter): RetentionConnect {
+export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"], lookup: OriginalLookup, birth: WorkBirth) => RetentionAuthority,
+  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"], jobs = false, play?: Play): RetentionConnect {
   return piRetention(async (app, signal) => {
     const source = await creator(app, signal);
     try {
       const { lookup, record } = approvals(app, source);
       let physical: RetentionOwner | undefined;
-      let publish: CreatedControl["thread"] | undefined;
-      const thread: CreatedControl["thread"] = (auth, chat, stop) => {
+      let publish: Publisher | undefined;
+      const thread: CreatedControl["thread"] = (auth, chat, stop, first) => {
         requireEvidence(publish, "unavailable");
-        return publish(auth, chat, stop);
+        return publish(auth, chat, stop, undefined, first);
       };
       return {
         account: auth => app.auth === auth ? source.current()?.scope : undefined,
         inventory: {
           current: source.current, enrolled: source.enrolled, close: source.close,
+          signedTalk(store, chat, session, opened) {
+            const { user, generation } = source.scope;
+            const birth = source.byStore(store);
+            requireEvidence(birth?.catalog && birth.chat === chat && !reservedSeat(app, source.scope, source.sign, birth, session), "stale");
+            const body = encode(birth);
+            const seal = source.sign(["birth", source.scope, body]);
+            const signed = source.sign(["alias", source.scope, store, session, opened]);
+            const catalog = digest(chat);
+            const member = app.db.query(`SELECT 1 FROM retention_alias WHERE user=?1 AND store=?2 AND session=?3 AND opened=?4 AND seal=?5
+              AND EXISTS(SELECT 1 FROM talk WHERE user=?1 AND id=?3 AND chat=?6 AND opened=?4)
+              AND NOT EXISTS(SELECT 1 FROM session WHERE user=?1 AND id=?3)
+              AND EXISTS(SELECT 1 FROM evidence_retention WHERE user=?1 AND destination=?2 AND origin=?6 AND kind='session' AND item=?3)
+              AND EXISTS(SELECT 1 FROM evidence_peer WHERE user=?1 AND store=?2 AND generation=?7)`);
+            const root = app.db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=? AND device=? AND inode=?
+              AND body=? AND seal=?`);
+            return {
+              member: () => !!member.get(user, store, session, opened, signed, chat, generation),
+              root: (created: bigint) => String(created) === birth.created &&
+                !!root.get(user, store, catalog, birth.device, birth.inode, body, seal),
+            };
+          },
           continuity(store) {
             const cut = source.current();
             const birth = cut && source.byStore(store);
@@ -365,7 +483,22 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         record,
         authority(owner) {
           physical = owner;
-          const inputs = authority(app, owner, thread);
+          const initial = authority(app, owner, thread, lookup, {
+            seal(store, value) {
+              const birth = source.current() && source.byStore(store);
+              if (birth) return source.sign(["work", source.scope, birth, value]);
+            },
+            file(store) {
+              const birth = source.current() && source.byStore(store);
+              if (birth) return { path: fileOf(app, birth), dev: BigInt(birth.device), ino: BigInt(birth.inode) };
+            },
+          });
+          const issue: Publisher = (...args) => {
+            requireEvidence(publish, "unavailable");
+            return publish(...args);
+          };
+          const ports = { ...initial, ...(jobs && retainedJobs(app, source, owner, initial, select, issue)) };
+          const inputs = play && select ? play(app, owner, ports, select, issue) : ports;
           return {
             ...inputs,
             async hold(locator, stop) {
@@ -398,8 +531,8 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         },
         installed(control) {
           requireEvidence(physical, "unavailable");
-          publish = publisher(app, source, physical, control, signal, initialize);
-          installed?.({ thread });
+          publish = publisher(app, source, physical, control, signal, initialize, select);
+          installed?.({ thread: (auth, chat, stop) => thread(auth, chat, stop) });
         },
       };
     } catch (error) {
