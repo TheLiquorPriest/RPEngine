@@ -4,6 +4,7 @@ import { type CallAuth, type Infer, jobView, problemsOf, RouteError, runScope, s
 import { SERVER_SETTING_DEFS } from "../app/config";
 import { isRecord } from "../shared/json";
 import { EvidenceError, requireEvidence, same } from "./evidence/scope";
+import { jobFailure } from "./job-failure";
 import type { JobRoutesDeps } from "./job-routes";
 
 const id = shape.text({ blank: false });
@@ -56,13 +57,15 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
     signal.throwIfAborted();
     const owner = authority?.current();
     requireEvidence(auth.user === user && (!authority || auth.credential && owner?.user === user), "forbidden");
-    const bytes = authority ? turns.talkRead?.limits.boardReadBytes : shared().value(SERVER_SETTING_DEFS.boardReadBytes);
+    const limits = authority?.jobReadLimits();
+    const bytes = limits ? limits.bytes : shared().value(SERVER_SETTING_DEFS.boardReadBytes);
     requireEvidence(typeof bytes === "number" && bytes > 0 && Number.isSafeInteger(bytes), "unavailable");
     const bounded = (reply: Reply) => {
       if (Buffer.byteLength(JSON.stringify(reply)) > bytes) throw new RouteError(413, "oversize");
       return reply;
     };
-    if (Buffer.byteLength(JSON.stringify([id, query])) > bytes) throw new RouteError(413, "oversize");
+    const input = Buffer.byteLength(JSON.stringify([id, query]));
+    if (input > bytes) throw new RouteError(413, "oversize");
 
     // Bound the value before it crosses SQLite. The lane independently
     // validates the indexed owner, start, placement, session and turn.
@@ -72,7 +75,7 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
           json_extract(value,'$.state')=state AND json_extract(value,'$.started')=started
           AND json_extract(value,'$.scope.chat') IS nullif(chat,'') AND json_extract(value,'$.scope.turn') IS turn
         END AS matches FROM job WHERE user=?2 AND id=?3 AND value IS NOT NULL`);
-    const row = seek.get(bytes, user, id);
+    const row = seek.get(Math.min(bytes, limits?.documentBytes ?? bytes), user, id);
     if (!row) throw new RouteError(404, "absent");
     if (row.value === null) throw new RouteError(413, "oversize");
     requireEvidence(row.matches === 1, "stale");
@@ -86,6 +89,7 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
       return bounded({ job, observation: null, lastCallError: null });
     }
     requireEvidence(owner, "forbidden");
+    const size = Buffer.byteLength(row.value);
     const result = await authority.read(auth, {
       kind: "run", operation: "run-heads", depth: "summary", id, run: id, session, turn, chat: chat ?? null,
       generation: owner.generation,
@@ -93,6 +97,17 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
       requireEvidence(scope.user === user && scope.session === session && Object.hasOwn(scope, "chat")
         && scope.chat === chat && scope.turn === turn && scope.path.turn === turn && scope.generation === owner.generation, "stale");
       const active = checked(job, query);
+      if (job.state === "failed") {
+        // A missing trace cannot invalidate an independently authorized job.
+        const reply = Buffer.byteLength(JSON.stringify({ job, observation: null, lastCallError: "" }));
+        const remaining = bytes - input - 2 * size - reply;
+        try {
+          return { diagnostic: await jobFailure(turns, authority, auth, signal, scope, job, remaining) };
+        } catch {
+          signal.throwIfAborted();
+          return;
+        }
+      }
       const { target } = job;
       const { attempt, epoch } = scope.path;
       if (!active || !authority.steering || !target || target.generation !== scope.generation || !attempt) return;
@@ -103,12 +118,10 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
           ...(turn && { turn }), ...(target.run && { run: target.run }) } } };
     });
     signal.throwIfAborted();
-    const end = seek.get(bytes, user, id);
+    const end = seek.get(size, user, id);
     requireEvidence(end?.matches === 1 && end.value === row.value && same(owner, authority.current())
-      && !result?.pin.signal.aborted, "stale");
-    // The producer's legacy call events lack an authenticated execution
-    // key. Neither a report nor a nearby failure is a diagnostic.
-    return bounded({ job, observation: result?.observation ?? null, lastCallError: null });
+      && !result?.pin?.signal.aborted, "stale");
+    return bounded({ job, observation: result?.observation ?? null, lastCallError: result?.diagnostic?.() ?? null });
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof RouteError) throw error;

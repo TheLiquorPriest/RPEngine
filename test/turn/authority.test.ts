@@ -3061,8 +3061,8 @@ async function readJob({ app, auth }: Pick<Mounted, "app" | "auth">, job: string
   return value;
 }
 
-async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "failed") {
-  const b = await bed();
+async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "failed", resume?: Bed) {
+  const b = resume ?? await bed();
   const held = gate();
   const job = "haul";
   const session = "journey";
@@ -3075,11 +3075,11 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "
     await mkdir(b.paths.files, { recursive: true });
     await writeFile(b.paths.globalConfig, "permissions:\n  engine: confirm\n");
   }
-  const answers: Answer[] = [kind === "failed" ? { pieces: [{ hold: held }], end: { error: "400: scripted refusal" } }
+  const answers: Answer[] = [kind === "failed" ? { pieces: [{ hold: held }], end: { error: resume ? "401: second refusal" : "400: scripted refusal" } }
     : kind === "approval" ? { pieces: [{ call: "roll", args, id: "write" }] }
     : kind === "answer" ? { pieces: [{ call: "todo", args: { items: [] } }], usage: { input: 1000, output: 100 } }
     : { pieces: [{ hold: held }, { text: "A" }] }, { pieces: [{ text: "B" }] }];
-  const ids = [session, job];
+  const ids = resume ? [] : [session, job];
   const member: LiveSelection = { id: "seat", run: job, kind: "job", job, generation: account.generation,
     scope: { user: OWNER, session, chat }, agent };
   const retained = new Map<string, Original>();
@@ -3160,7 +3160,7 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "
   const started = Promise.withResolvers<JobView>();
   const finish = Promise.withResolvers<void>();
   const producing = authority.produce(p, signal, async () => {
-    const view = await harness.jobs.start({ user: OWNER, chat }, start);
+    const view = await (resume ? harness.jobs.resume(OWNER, job) : harness.jobs.start({ user: OWNER, chat }, start));
     if ("refused" in view) throw Error("job");
     started.resolve(view);
     await finish.promise;
@@ -3296,27 +3296,170 @@ test("installed job record observes queued and held revisions without inventing 
 test("installed job record recovers a failed job without inferring its last error", async () => {
   const x = await enrolledJob("failed");
   const { first, current } = x;
-  const recorded = spyOn(first.env.trace, "record");
   const legacy = spyOn(first.env.trace, "event");
   try {
     x.release();
     const done = await x.ended;
     expect(done.state).toBe("failed");
     expect(await first.harness.jobs.get(OWNER, current.id)).toMatchObject(done);
-    expect(legacy.mock.calls.some(([r]) => r.run === current.id && r.event.kind === "call_ended" && r.event.error)).toBeTrue();
-    expect(recorded.mock.calls.some(([record]) => record.event.kind === "call_ended")).toBeFalse();
+    expect(legacy.mock.calls.some(([r]) => r.run === current.id && r.event.kind === "call_ended" && r.event.error)).toBeFalse();
     const heads = await first.authority.read(first.auth, { chat: "ship", session: current.scope.session,
       kind: "run", operation: "run-heads", depth: "summary", run: current.id, id: current.id,
       generation: account.generation }, signal, scope => first.harness.watches.runHeads!(scope, current.id, { limit: 1, signal }));
-    expect(heads.items).toEqual([]);
-    expect(await readJob(first, current.id)).toMatchObject({ job: done, observation: null, lastCallError: null });
-  } finally { recorded.mockRestore(); legacy.mockRestore(); await x.close(); }
-  const second = await mounted(x.b, undefined, { generation: "later" });
+    expect(heads.items).toMatchObject([{ state: "ended" }]);
+    expect(await readJob(first, current.id)).toMatchObject({ job: done, observation: null, lastCallError: "invalid" });
+  } finally { legacy.mockRestore(); await x.close(); }
+  const second = await mounted(x.b, input => {
+    const limits = input.limits();
+    input.limits = () => ({ ...limits, rows: 10, bytes: 8192, scan: 50, preview: 10, documentBytes: 8192 });
+  }, { generation: "later" });
   const done = await x.ended;
   const query = { generation: account.generation, session: current.scope.session, chat: "ship", rev: done.target!.rev };
-  expect(await readJob(second, current.id, query)).toEqual({ job: done, observation: null, lastCallError: null });
-  await expect(readJob(second, current.id, { ...query, generation: "later" })).rejects.toMatchObject({ status: 409 });
-  expect(second.model.requests).toHaveLength(0);
+  const original = second.harness.watches;
+  const watches = { ...original };
+  second.harness.watches = watches;
+  const trace = original.tracePage!;
+  const heads = original.runHeads!;
+  const marks: number[] = [];
+  let bytes = 0;
+  let rows = 0;
+  watches.tracePage = async (target, request) => {
+    const page = await trace(target, request);
+    marks.push(request.at!);
+    bytes += request.bytes!;
+    rows += request.scan!;
+    expect(target).toMatchObject({ generation: account.generation, run: done.id, scope: { generation: "later" } });
+    expect(request).toMatchObject({ limit: 1, scan: 1, fields: "summary", seqs: [request.at],
+      after: request.at! - 1, agent: "assistant-1" });
+    return page;
+  };
+  watches.runHeads = async (scope, run, request) => {
+    bytes += request.bytes!;
+    rows += request.scan!;
+    return heads(scope, run, request);
+  };
+  const unknown = { job: done, observation: null, lastCallError: null };
+  const read = () => readJob(second, current.id, query);
+  try {
+    expect(await read()).toEqual({ ...unknown, lastCallError: "invalid" });
+    expect(marks).toHaveLength(2);
+    expect(marks[1]).toBeGreaterThan(marks[0]!);
+    expect(bytes).toBeLessThanOrEqual(8192);
+    expect(rows + 4).toBe(10);
+    await expect(readJob(second, current.id, { ...query, generation: "later" })).rejects.toMatchObject({ status: 409 });
+    watches.runHeads = heads;
+
+    const store = second.env.store;
+    const key = "jobs/spent/haul";
+    const spent = await store.get(done.scope, key);
+    if (!spent || typeof spent !== "object" || Array.isArray(spent)) throw Error("missing spend");
+    const proof = spent.failedCall;
+    if (!proof || typeof proof !== "object" || Array.isArray(proof)) throw Error("missing proof");
+    expect(digest(proof)).toBe(done.target!.rev);
+    expect(proof).toMatchObject({ ended: { seq: marks[0] }, failed: { seq: marks[1] } });
+    const jobBytes = Buffer.byteLength(JSON.stringify(await store.jobs.get(done.scope, done.id)));
+    const wire = Buffer.byteLength(JSON.stringify([done.id, query]))
+      + Buffer.byteLength(JSON.stringify({ ...unknown, lastCallError: "invalid" }));
+    expect(bytes + wire + 2 * jobBytes + Buffer.byteLength(JSON.stringify(spent))).toBeLessThanOrEqual(8192);
+    await store.delete(done.scope, key);
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, { ...spent, failedCall: { ...proof, execution: digest("other") } });
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, { ...spent, failedCall: { ...proof, error: "scripted refusal" } });
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, { ...spent, extra: "🌊".repeat(2048) });
+    expect(await read()).toEqual(unknown);
+    expect(marks).toHaveLength(2);
+    await store.set(done.scope, key, spent);
+
+    watches.runHeads = async (scope, run, request) => {
+      const page = await heads(scope, run, request);
+      page.items[0]!.rev = digest("superseded");
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    expect(marks).toHaveLength(2);
+    watches.runHeads = heads;
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      page.items[0]!.attempt = 2;
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      if (request.at === marks[1]) page.items[0]!.detail!.digest = digest("other");
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      if (request.at === marks[1]) page.asOf = "superseded";
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => ({ ...await trace(target, request), unavailable: "forbidden" });
+    expect(await read()).toEqual(unknown);
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      if (request.at === marks[1]) await store.delete(done.scope, key);
+      return page;
+    };
+    expect(await read()).toEqual(unknown);
+    await store.set(done.scope, key, spent);
+
+    const stop = new AbortController();
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      stop.abort();
+      return page;
+    };
+    await expect(readJob(second, current.id, query, stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+    watches.tracePage = async (target, request) => {
+      const page = await trace(target, request);
+      await second.app.auth.endSession(second.auth.credential!.hash);
+      return page;
+    };
+    await expect(read()).rejects.toMatchObject({ status: 409 });
+    await expect(read()).rejects.toMatchObject({ status: 403 });
+    expect(second.model.requests).toHaveLength(0);
+  } finally {
+    second.harness.watches = original;
+    await second.app.close();
+  }
+});
+
+test("installed job record rejects old evidence after the same job resumes on a replacement seat", async () => {
+  const x = await enrolledJob("failed");
+  const key = "jobs/spent/haul";
+  const user = { user: OWNER };
+  x.release();
+  const old = await x.ended;
+  const spent = await x.first.env.store.get(user, key).finally(x.close);
+  if (!spent) throw Error("missing spend");
+
+  const replacement = await bed();
+  const opened = await mounted(replacement);
+  try {
+    await opened.env.store.jobs.set(old.scope, old);
+    await opened.env.store.set(user, key, spent);
+    expect(await readJob(opened, old.id)).toEqual({ job: old, observation: null, lastCallError: null });
+  } finally { await opened.app.close(); }
+  const next = await enrolledJob("failed", replacement);
+  const { first } = next;
+  try {
+    next.release();
+    const latest = await next.ended;
+    expect(latest).toMatchObject({ id: old.id, scope: old.scope, state: "failed" });
+    expect(latest.target?.generation).toBe(old.target?.generation);
+    expect(latest.target?.rev).not.toBe(old.target?.rev);
+    expect(await readJob(first, latest.id)).toEqual({ job: latest, observation: null, lastCallError: "key" });
+    await expect(readJob(first, old.id, { rev: old.target!.rev })).rejects.toMatchObject({ status: 409 });
+    await first.env.store.set(user, key, spent);
+    expect(await readJob(first, latest.id)).toEqual({ job: latest, observation: null, lastCallError: null });
+    await first.env.store.jobs.set(old.scope, old);
+    expect(await readJob(first, old.id)).toEqual({ job: old, observation: null, lastCallError: null });
+  } finally { await next.close(); }
 });
 
 test("installed job record bounds a chatless point read and refuses swapped or conflicting evidence", async () => {

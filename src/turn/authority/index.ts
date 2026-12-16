@@ -376,8 +376,14 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         await op.held.finishTalk?.(() => op.current());
       }, undefined, structuredClone(auth));
     },
-    async read(auth, target, signal, call) {
-      const page = structuredClone({ auth, target });
+    jobReadLimits() {
+      const { rows, scan, bytes, preview, documentBytes } = source.limits();
+      const live = app.config.live;
+      return { rows: Math.min(rows, scan, live.boardReadRows), bytes: Math.min(bytes, live.boardReadBytes),
+        preview: Math.min(preview, live.traceShownChars), documentBytes };
+    },
+    async read(auth, target, signal, call, expectedHead) {
+      const page = structuredClone({ auth, target, expectedHead });
       const selected = page.target;
       if (selected.kind === "run" && selected.operation !== "run-heads") {
         const { chat, session, turn, run: trace, id, generation } = selected;
@@ -388,14 +394,24 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const found = await run({ kind: "page", user: user(), target: heads }, signal, async op => {
           const scope = structuredClone(op.scope);
           let cursor: string | undefined;
+          // A point read can pin a single bounded head page for this check.
+          const budget = page.expectedHead;
           let cut: string | undefined;
-          const limit = op.facts.limits.scan;
-          for (let page = 0; page < limit; page++) {
+          const limit = budget ? 1 : op.facts.limits.scan;
+          for (let index = 0; index < limit; index++) {
             signal.throwIfAborted();
-            const rows = await harness().watches.runHeads?.(scope, trace, { cursor, signal });
+            const rows = await harness().watches.runHeads?.(scope, trace, { cursor, signal,
+              ...(budget && { limit: budget.limit, scan: budget.limit, bytes: budget.bytes }) });
             requireEvidence(rows && !rows.unavailable && !rows.gaps.length, "unavailable");
             requireEvidence(op.current() && same(rows.scope, scope.path) && rows.epoch === scope.path.epoch
               && rows.generation === scope.generation && (cut === undefined || cut === rows.asOf), "stale");
+            if (budget) {
+              const matches = rows.items.filter(row => row.generation === generation);
+              const head = matches[0];
+              requireEvidence(rows.asOf && matches.length === 1 && head?.run === trace && head.state === "ended"
+                && head.high === budget.high && head.rev === budget.rev, "stale");
+              return op.facts;
+            }
             if (rows.items.some(row => row.run === trace && row.generation === generation)) return op.facts;
             requireEvidence(rows.more && rows.next && rows.next !== cursor, "unavailable");
             cut = rows.asOf;
