@@ -328,16 +328,23 @@ export class Operation {
     this.#plans.set(id, { approved, step: ++this.#step, dispatched });
   }
 
-  private approvalsSince(start: number) {
-    if (start === this.#step) return true;
+  private approvalsSince(start: number, leadLease = false) {
+    if (start === this.#step) return !leadLease || this.checkpoint();
+    if (leadLease && (!this.#live || this.#closed)) return false;
+    const stepAtRead = this.#step;
+    // A lead's checkpoint already walks the registered policy proofs
+    // and workflow. Read every current approval before that final walk.
+    const covered = leadLease && [...this.facts.basis.contracts, ...this.facts.enrollment?.record.proofs ?? []];
     for (const { approved, step } of this.#plans.values()) {
       if (step <= start) continue;
       const current = this.held.approved?.(this.evidence.db, structuredClone(approved.call));
       if (!(this.held.outline ? Bun.deepEquals(approved, current, true) : same(approved, current))) return false;
-      if (approved.read && this.evidence.compare({ ...this.facts.basis,
-        sources: [approved.read.policy, ...approved.plan.approvals] }).status !== "current") return false;
+      if (!approved.read) continue;
+      const sources = [approved.read.policy, ...approved.plan.approvals];
+      if (covered && sources.every(ref => covered.some(item => Bun.deepEquals(ref, item, true)))) continue;
+      if (this.evidence.compare({ ...this.facts.basis, sources }).status !== "current") return false;
     }
-    return this.valid();
+    return leadLease ? this.checkpoint() && this.#step === stepAtRead : this.valid();
   }
 
   lease(key: Uint8Array): AuthorityLease & { catalog?: Catalog } {
@@ -359,9 +366,12 @@ export class Operation {
     if (lead) requireEvidence(sameScope(data.scope, snapshot.scope) && same(data, snapshot), "forbidden");
     const cursorKey = Uint8Array.from(key);
     let live = true;
+    const observed = lead && this.held.outline && use.kind === "evidence" && use.action === "record"
+      ? () => this.approvalsSince(start, true)
+      : () => this.checkpoint() && this.approvalsSince(start);
     const current = () => {
       try {
-        if (live && this.checkpoint() && this.approvalsSince(start)
+        if (live && observed()
           && (lead ? Bun.deepEquals(data, snapshot, true) : sameScope(data.scope, snapshot.scope) && same(data, snapshot))
           && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;

@@ -53,6 +53,7 @@ export class LeadOutline {
   lock?: Ref;
   phase?: string;
   check?: Check;
+  private inspection?: Ref;
   readonly calls = new Map<string, ApprovalPlan>();
   readonly writes = new Map<string, Edit>();
   private readonly receipts = new Map<string, Ref>();
@@ -91,7 +92,7 @@ export class LeadOutline {
   known(ref: Ref) {
     const { content } = this;
     return [this.entry?.definition?.ref, content?.chosen.artifact, content?.window?.head, ...content?.revision.parts ?? [],
-      ...Array.from(this.calls.values(), c => c.plan.units[0]?.target)].some(r => r && same(r, ref));
+      ...Array.from(this.calls.values(), c => c.plan.units[0]?.target)].some(r => r && Bun.deepEquals(r, ref, true));
   }
 
   field(row: Parameters<ContractGrant["field"]>[1]) {
@@ -110,6 +111,31 @@ export class LeadOutline {
       return same(this.heads.get(row.rev), row);
     }
     return row.kind === "window-part" && nonblank(row.part);
+  }
+
+  // A lock advances the inspection head without changing the content
+  // head. Pin the exact public head read after the binding check.
+  inspect(revision: string, bindingRev: string) {
+    const head = this.heads.get(revision);
+    requireEvidence(head && this.content?.chosen.bindingRev === bindingRev && this.revision === bindingRev
+      && (!this.inspection || same(this.inspection, head)), "stale");
+    this.inspection = head;
+  }
+
+  releaseProofs(check?: Check) {
+    const { content, inspection } = this;
+    if (!inspection || !content || this.phase !== this.grant.phases[1] || !this.entry?.rights.includes("read")
+      || check?.status !== "satisfied" || check.action !== "reply.release" || check.bindingRev !== content.chosen.bindingRev
+      || check.bindingRev !== this.revision || !Bun.deepEquals(check, this.check, true)) return;
+    return [inspection, ...content.revision.parts];
+  }
+
+  releaseField(row: Parameters<ContractGrant["field"]>[1], beats: BeatProof) {
+    if (!this.content?.chosen.bindingRev || !Bun.deepEquals(this.content, beats, true)) return false;
+    if (!("section" in row) && row.kind === "window") return same(this.inspection, row);
+    if ("section" in row && row.section !== "parts" && row.section !== "history") return false;
+    const ref = "section" in row ? row.detail : row;
+    return this.field(row) && beats.revision.parts.some(part => same(part, ref));
   }
 
   witness(proof: Parameters<NonNullable<ContractGrant["witness"]>>[1]) {

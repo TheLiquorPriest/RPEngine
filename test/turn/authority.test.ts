@@ -4492,13 +4492,14 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
   }
 });
 
-for (const mode of ["line", "standing", "standing stop", "standing scene", "scene", "production", "stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
+for (const mode of ["line", "standing", "standing stop", "standing scene", "standing scene release", "scene", "production", "stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
   const b = await bed();
   using cleanup = new DisposableStack();
   const source = new StandInDb();
   cleanup.defer(() => source.close());
   const chat = "ship";
-  const playing = mode === "standing scene";
+  const playing = mode.startsWith("standing scene");
+  const telling = mode === "standing scene release";
   const person = { id: "char-a", name: "A", user_id: OWNER };
   const place = { title: "Bay" };
   source.insert("user", { id: OWNER, name: "A", username: "bay", email: "a@example.invalid" });
@@ -4531,7 +4532,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   await seed.app.close();
   const form = mode === "message" ? "message" : "tags";
   const standing = mode.startsWith("standing");
-  const pending = playing || mode === "scene" || mode === "production";
+  const pending = playing && !telling || mode === "scene" || mode === "production";
   const selected = standing || pending || mode === "line";
   const workflow = playing ? "scene" : standing ? "line" : selected ? mode : "request";
   await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\n" + (standing ? "" : "turn: { lead: co-gm }\n") +
@@ -4565,10 +4566,16 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
     { kind: "session", id: plan.lead, bytes: JSON.stringify([session, plan.lead]) },
     { kind: "person", id: "@character:" + person.id, bytes: JSON.stringify(person) },
   ];
+  const refs = inventory.map(({ kind, id, bytes }) =>
+    ({ kind, id, rev: "1", digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") }));
   if (playing) plan.outline = { window: "outline", artifact: "bay", use: "anchor", role: "author", phases: ["plan", "tell"],
     rights: ["read", "create", "lock", "pin", "release"],
-    sources: inventory.map(({ kind, id, bytes }) =>
-      ({ kind, id, rev: "1", digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") })) };
+    ...(telling ? { input: true } : {}), sources: refs };
+  if (telling) {
+    // The played message carries handles only. The independent issuer
+    // still has to resolve their bytes for the actual standing actor.
+    tag.prompt = [{ role: "user", content: JSON.stringify({ refs }) }];
+  }
   let assignment: LeadApproval | undefined;
   let credential: Mounted["auth"];
   let decision: string | undefined;
@@ -4583,6 +4590,21 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
   let issued!: ReturnType<typeof liveInputs>;
   let request!: applicationAuthority.RunnerRequest;
   let member!: LiveSelection;
+  const recipients = new Set<string>();
+  const scriptFailed = Promise.withResolvers<never>();
+  let opened: ProducerLeadSession | undefined;
+  function receivedHandles() {
+    const input = first.model.requests[0]!.messages.flatMap(m => m.role !== "user" ? [] :
+      typeof m.content === "string" ? [m.content] : m.content.flatMap(c => c.type === "text" ? [c.text] : [])).join("\n");
+    const handles = input.match(/\{"refs":\[.*?\]\}/u)?.[0];
+    if (!handles) throw Error("missing");
+    const data: { refs: Omit<Ref, "space">[] } = JSON.parse(handles);
+    return data.refs;
+  }
+  let resolved: { workflow: JsonObject; definitions: { definition: JsonObject }[]; contractDigest: string };
+  let created: { rev: string; digest: string; parts: JsonObject[]; definition: JsonObject };
+  let pendingRevision: string;
+  let boundRevision: string;
   function start() {
     const steps: Answer[] = [];
     function step(call: string, id: string, args: () => JsonObject) {
@@ -4590,17 +4612,84 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
         first.continuation.add(session);
         expect(offered).toBe(0);
         expect(approvals).toBe(0);
-        return { pieces: [{ call, args: args(), id }] };
+        try {
+          return { pieces: [{ call, args: args(), id }] };
+        } catch (error) {
+          scriptFailed.reject(error);
+          throw error;
+        }
       });
+    }
+    function result(id: string) {
+      const msg = first.model.requests.at(-1)!.messages.find(m => m.role === "toolResult" && m.toolCallId === id);
+      if (msg?.role !== "toolResult" || msg.content[0]?.type !== "text") throw Error("missing");
+      const text = msg.content[0].text;
+      expect(msg.toolName).toBe("tool_use");
+      expect(msg.isError).toBeFalse();
+      const start = text.indexOf("{");
+      const end = text.lastIndexOf("}");
+      if (start < 0 || end <= start) throw Error(id);
+      return JSON.parse(text.slice(start, end + 1));
     }
     if (standing) step("workflow", "choice", () => {
       const args: JsonObject = { name: workflow };
       if (playing) args.phase = "plan";
       return args;
     });
-    if (playing) {
+    if (playing && !telling) {
       step("tool_search", "search", () => ({ words: "contract_check" }));
       step("contract_check", "stale", () => ({ mode: "check", action: "reply.release", bindingRev: "earlier" }));
+    }
+    if (telling) {
+      const use = (name: string, id: string, args: () => JsonObject) =>
+        step("tool_use", id, () => ({ name, args: args() }));
+      step("tool_search", "search", () => ({ words: "contract_check artifact_create artifact_lock artifact_bind" }));
+      use("contract_check", "resolve", () => ({ mode: "resolve", name: workflow }));
+      use("contract_check", "bindings", () => {
+        resolved = result("resolve");
+        return { mode: "bindings", limit: 1 };
+      });
+      use("artifact_create", "create", () => {
+        const book = result("bindings");
+        expect(book.items[0]).toMatchObject({ state: "pending", workflow: resolved.workflow, use: { id: "anchor" } });
+        pendingRevision = book.bindingRev;
+        const definition = resolved.definitions[0]!.definition;
+        const delivered = receivedHandles();
+        const find = (kind: string) => {
+          const ref = delivered.find(r => r.kind === kind);
+          return ref && { ...ref, space: resolved.workflow.space! };
+        };
+        const location = find("place"), teller = find("session"), who = find("person");
+        if (!location || !teller || !who) throw Error("missing");
+        const beat = { mode: "told", people: [who], place: location, teller };
+        return { artifact: "bay", definition, parts: [
+          { key: "end", value: "C", sources: [location] },
+          { key: "b01", value: { ...beat, purpose: "A", carries: "B" }, sources: [who] },
+          { key: "b02", value: { ...beat, purpose: "B", carries: "C", depends: ["b01"] }, sources: [who] },
+        ] };
+      });
+      use("artifact_lock", "lock", () => {
+        expect(first.model.requests).toHaveLength(6);
+        created = result("create").revision;
+        expect(created.rev).toBeTruthy();
+        expect(created.digest).toBeTruthy();
+        expect(created.parts.map(p => p.part)).toEqual(["end", "b01", "b02"]);
+        return { artifact: "bay", definition: created.definition, expectedRev: created.rev, parts: created.parts, role: "author" };
+      });
+      use("artifact_bind", "bind", () => {
+        expect(first.model.requests).toHaveLength(7);
+        expect(result("lock").attestation).toMatchObject({ kind: "lock", artifact: { rev: created.rev, digest: created.digest } });
+        return { artifact: "bay", definition: created.definition, expectedRev: created.rev, digest: created.digest,
+          bindingRev: pendingRevision, workflow: resolved.workflow, contractDigest: resolved.contractDigest, use: "anchor" };
+      });
+      step("workflow", "tell", () => {
+        expect(first.model.requests).toHaveLength(8);
+        const row = result("bind").affected[0];
+        expect(row).toMatchObject({ state: "bound", artifact: { rev: created.rev, digest: created.digest } });
+        boundRevision = row.rev;
+        expect(boundRevision).not.toBe(pendingRevision);
+        return { phase: "tell" };
+      });
     }
     return mounted(b, (input, app, turns) => {
       issued = liveInputs(input);
@@ -4608,6 +4697,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
       input.live!.actor = (actual, lead) => {
         if (!assignment || !lead || lead.key !== session || actual.scope.turn !== assignment.scope.turn || actual.agent.definition !== assignment.lead) return;
         request = actual;
+        opened = structuredClone(lead);
         const scope = assignment.scope;
         member = { kind: "lead", scope, tag: scope.turn, id: actual.agent.id, generation: actual.scope.generation,
           agent: actual.agent, run: actual.run, incarnation: (lead.standing ?? lead).incarnation };
@@ -4630,13 +4720,24 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
           if (assignment && same(assignment.scope, scope)) return { auth: credential, approval: assignment, signal };
         },
         reference(db, where, recipient, source) {
-          if (db === app.db && recipient === member.id && same(where, member.scope)
-            && plan.outline?.sources.some(r => same({ ...r, space: request.scope.path.space }, source))) {
-            return inventory.find(item => item.kind === source.kind && item.id === source.id)?.bytes;
-          }
+          if (db !== app.db || !assignment || !Bun.deepEquals(where, assignment.scope, true)
+            || recipient !== plan.principal && (recipient !== member.id || request.scope.path.space !== source.space)) return;
+          const i = refs.findIndex(r => r.kind === source.kind && r.id === source.id
+            && r.rev === source.rev && r.digest === source.digest);
+          if (i < 0) return;
+          recipients.add(recipient);
+          return inventory[i]?.bytes;
+        },
+        received(db, run, actor) {
+          if (db !== app.db || !opened || request.run !== run || actor !== member.id || !first.model.requests.length) return;
+          return { request, lead: opened, handles: receivedHandles() };
         },
         approve(db, proposal) {
           approvals++;
+          if (telling && (!created || proposal.unit.approval.bindingRev !== boundRevision || proposal.unit.empty
+            || !same(proposal.unit.beats?.revision.parts, created.parts)
+            || proposal.unit.approval.checks[0]?.status !== "satisfied"
+            || proposal.unit.approval.checks[0]?.expected[0]?.rev !== created.rev)) return;
           if (proposal.candidate.form !== form || db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
             || proposal.workflow.id !== workflow || selected && proposal.workflow.digest !== plan.policy.workflow
             || proposal.writer !== request.writer || proposal.command.run !== request.run
@@ -4655,7 +4756,10 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
         },
       });
       Object.assign(input, installed.authority);
-    }, { retained, database: source.path }, false, undefined, { loads: playing, answers: [...steps, () => {
+    }, { retained, database: source.path }, false, undefined, { loads: playing && !telling, answers: [...steps, () => {
+      if (telling) {
+        expect(first.model.requests.at(-1)?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "workflow", isError: false });
+      }
       if (!assignment || !request) throw Error("missing");
       output = crypto.randomUUID() + "Ω";
       const reply = form === "message" ? { pieces: [{ text: output }] } : replying(output, "A");
@@ -4708,7 +4812,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
       expect(offered).toBe(0);
       return;
     }
-    await Promise.race([producing.opened, done.promise.then(() => { throw Error("missing"); })]);
+    await Promise.race([producing.opened, scriptFailed.promise, done.promise.then(() => { throw Error("missing"); })]);
     if (!assignment) throw Error("missing");
     const { scope } = assignment;
     const run = first.turns.runs.running(OWNER, scope.turn)!;
@@ -4726,11 +4830,16 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
     const text = await bytes;
     await run.over;
     if (standing) expect(first.model.requests[1]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "workflow", isError: false });
+    if (telling) {
+      expect(refs).toHaveLength(3);
+      expect(recipients).toEqual(new Set([plan.principal, member.id]));
+      expect(receivedHandles()).toEqual(refs);
+    }
     if (playing) {
       expect(first.model.requests[2]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "tool_search", isError: false });
-      expect(first.model.requests[3]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "contract_check", isError: true });
+      if (!telling) expect(first.model.requests[3]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "contract_check", isError: true });
     }
-    expect(first.model.requests).toHaveLength(playing ? 4 : standing ? 2 : 1);
+    expect(first.model.requests).toHaveLength(telling ? 9 : playing ? 4 : standing ? 2 : 1);
     if (pending) {
       expect(approvals).toBe(0);
       expect(offered).toBe(0);
@@ -4741,7 +4850,7 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
       return;
     }
     expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
-    const accepted = mode === "standing" || mode === "stream" || mode === "whole" || mode === "message" || mode === "line";
+    const accepted = telling || mode === "standing" || mode === "stream" || mode === "whole" || mode === "message" || mode === "line";
     expect(text.split(output)).toHaveLength(accepted || mode === "lost" ? 2 : 1);
     expect(offered).toBe(accepted || mode === "lost" || mode === "closed" || mode === "dropped" ? 1 : 0);
     expect(run.error?.text).toBeUndefined();
@@ -4757,10 +4866,10 @@ for (const mode of ["line", "standing", "standing stop", "standing scene", "scen
     const reopened = await start();
     try {
       credential = reopened.auth;
-      const state = mode === "standing" || mode === "line" || mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
+      const state = telling || mode === "standing" || mode === "line" || mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
         mode === "lost" || mode === "closed" || mode === "dropped" ? "uncertain" : "unresolved";
       expect(installed.status(scope)).toBe(mode === "withdraw" ? undefined : state);
-      if (mode === "line" || mode === "stream" || mode === "lost") {
+      if (telling || mode === "line" || mode === "stream" || mode === "lost") {
         const replay = await wholeReply((out, stop) => reopened.lane.play(tag, out, stop), meta, signal);
         expect(replay.ok).toBe(false);
         expect(await replay.text()).not.toContain(output);

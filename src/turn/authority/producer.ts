@@ -150,12 +150,14 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     }
     // Only the original held owner can reconcile a reserved key. Harness
     // independently checks its durable invocation, memo and custody first.
-    const approved = () => placement ? same(binding, placement.unit)
+    const matches = placement && held.outline
+      ? (a: unknown, b: unknown) => Bun.deepEquals(a, b, true) : same;
+    const approved = () => placement ? matches(binding, placement.unit)
       : !!approval && same(approval, held.approved?.(app.db, structuredClone(approval.call)));
     const check = (placing?: string) => connection() === peer && parent.open && parent.retained()
       && (use.kind === "recover" ? !outline || settlement() : approved()
         && (placing ? parent.valid(placing) : parent.current()))
-      && same(binding ?? null, original() ?? null) && parent.open && parent.retained();
+      && matches(binding ?? null, original() ?? null) && parent.open && parent.retained();
     const child = new Operation(app, clock, checkedCut(next, placement && parent.held.outline ? binding?.beats : undefined),
       held, peer, check, parent.retained);
     try {
@@ -200,8 +202,13 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       const record = op?.facts.enrollment?.record;
       const head = op?.verifiedDraft();
       if (!head || !record) return structuredClone(record);
-      if (!op?.current() || (record.proofs?.length ?? 0) >= op.facts.limits.scan) return;
-      return structuredClone({ ...record, proofs: [...record.proofs ?? [], head] });
+      if (!op?.current()) return;
+      // The release cut verifies both windows through the original
+      // producer record. Only include the checked, bound parts at tell.
+      const cut = op.held.outline?.releaseProofs(op.leadBinding?.release);
+      const proofs = [...record.proofs ?? [], head, ...cut ?? []];
+      if (proofs.length > op.facts.limits.scan) return;
+      return structuredClone({ ...record, proofs });
     },
     async authorize(call, original) {
       const op = source();

@@ -301,7 +301,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
       && scope.session === session && nonblank(writer) && registry.actions.includes("reply.release"), "forbidden");
     const saved = reservation(app, approval, lookup.address, seal, limits.bytes);
     let unit: Unit | undefined;
-    let decision: { id: string; digest: string; signal: AbortSignal } | undefined;
+    let decision: { id: string; digest: string; signal: AbortSignal; proposal: LeadRelease } | undefined;
     function approved() {
       if (!decision) return "sha256" in output || !unit;
       const now = owner.decision?.(app.db, decision.id);
@@ -379,7 +379,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
         && !job.run.stop.signal.aborted && !app.builds.barred && !app.builds.stopping.aborted && approved();
       const inventory = [scope.grant, declared.ref, ...sources, ...a.enrollment?.record.proofs ?? []];
       const known = (r: Ref) => inventory.some(item => Bun.deepEquals(item, r, true))
-        || !!unit?.approval.release && same(unit.approval.release.part, r)
+        || !!unit?.approval.release && Bun.deepEquals(unit.approval.release.part, r, true)
         || !!a.leadAccess && !!outline?.known(r)
         || !!head && r.kind === "window" && r.space === path.space && r.id === a.leadAccess?.draft.target.id
           && r.rev === head && !r.part;
@@ -454,6 +454,8 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
               digest: digest([path, grant.artifact, principal, grant.role, scope.grant.rev]) };
             requireEvidence(a.leadAccess && a.enrollment, "forbidden");
             a.leadAccess.role = { name: grant.role, proof: role };
+            a.leadAccess.reads.push({ kind: "detail", field: "head", target: { space: path.space, kind: "window-call",
+              id: grant.window, rev: generation, digest: digest(["head", grant.window, {}]) } });
             a.enrollment.record = { ...a.enrollment.record, proofs: [membership, policy, role, ...(sources.length ? [] : references)] };
             outline = new LeadOutline(grant, a, a.leadAccess, materials);
           }
@@ -503,9 +505,20 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           entered.releaseUnit = (db, command, bindingRev, candidate, check) => {
             if (db !== app.db || !valid() || !head) return;
             if (outline && (outline.phase !== outline.grant.phases[1] || !outline.content
-              || outline.content.chosen.bindingRev !== bindingRev || !same(check, outline.check))) return;
+              || outline.content.chosen.bindingRev !== bindingRev || !Bun.deepEquals(check, outline.check, true))) return;
+            // Recheck the entire signed preimage against its private copy.
+            // valid() rereads the assignment and the independent decision,
+            // including its original digest and withdrawal signal.
+            if (decision && outline) {
+              if (!unit || unit.approval.bindingRev !== bindingRev || command.expected?.rev !== head
+                || !Bun.deepEquals(unit.beats, outline.content, true)
+                || !Bun.deepEquals(unit.approval.checks, [check], true)) return;
+              const proposal: LeadRelease = { assignment: assignmentDigest, policy: policy.digest, workflow: declared.ref,
+                writer, submission, session: lead, command, candidate, unit };
+              return Bun.deepEquals(proposal, decision.proposal, true) && valid() ? unit : undefined;
+            }
             const next = releaseUnit({ ...a, beats: outline?.content ?? a.beats }, command, bindingRev, head, candidate, check);
-            if (!next || unit && !same(next, unit)) return;
+            if (!next || unit && !Bun.deepEquals(next, unit, true)) return;
             if ("sha256" in output) {
               if (candidate.sha256 !== output.sha256) return;
             } else {
@@ -519,7 +532,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
                   job.closed = true;
                   return;
                 }
-                decision = { id, signal: proof.signal, digest: hash };
+                decision = { id, signal: proof.signal, digest: hash, proposal: structuredClone(proposal) };
               }
               if (decision.digest !== hash || !valid()) return;
             }
