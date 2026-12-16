@@ -822,6 +822,9 @@ test("startup and backup share held chat, alias and unopened chatless ownership 
     writer = "replacement";
     expect(seat?.current()).toBeUndefined();
     writer = "one";
+    expect(seat?.current()).toBeUndefined();
+    expect(seat?.check({ kind: "generation", task: 1, conversation: 1 })).toBe("unknown");
+    expect(mount.seat(alias)?.current()?.session).toBe(alias.session);
     const current = { ...scope, host: account.host, session: "fork" };
     const evidence = new EvidenceService({ ...b.evidence.host, scope: current,
       provenance: mount.provenance((into, op) => {
@@ -956,13 +959,14 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
         expect(first.attempt).toBe("exact");
         expect(hold.original("unknown", 0)).toBeUndefined();
         stamps.add(first.writer);
+        const observedAt = revision;
         watching++;
         let live = true;
         return {
           writer: {
             current() {
               const row = hold.current();
-              if (!live || mode === "lost" || !row) return;
+              if (!live || mode === "lost" || !row || mode === "lost-previous" && observedAt !== revision) return;
               const { session, chat, store, writer, attempt } = row;
               return { user: row.scope.user, generation: row.scope.generation, session, chat, store, writer, attempt };
             },
@@ -971,6 +975,7 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
           async pending(generation, after) {
             if (!hold.current()?.barred || !live) throw Error("unavailable");
             walked.push(first.store + "/" + generation);
+            if (mode === "refresh" && observedAt === revision) mode = "lost-previous";
             if (mode === "partial") return { done: false, items: [] };
             if (mode === "pending" && !after) return { done: false, items: [{ op: "held", index: 0 }] };
             return { done: true, items: [] };
@@ -1151,6 +1156,21 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
     expect(stamps.size).toBe(6);
     expect(watching).toBe(0);
     mode = "";
+    // Drop only the original observer once the replacement inventory
+    // is already reading its pending pages. Its lease cannot be inherited.
+    const losing = await start();
+    try {
+      if (!installed) throw Error("unavailable");
+      await expect(installed.refresh(async () => {
+        revision = "fourth";
+        mode = "refresh";
+      })).rejects.toThrow();
+      expect(mode).toBe("lost-previous");
+      expect(losing.turns.authority!.current()).toBeUndefined();
+      expect(losing.app.builds.barred).toBeFalse();
+      expect(watching).toBe(0);
+    } finally { await losing.app.close(); }
+    mode = "";
     const old = owners.get("d")!;
     owners.set("d", { ...old, history: [] });
     await expect(start()).rejects.toThrow();
@@ -1184,7 +1204,7 @@ test("the composed writer discovers real stores, pages aliases and holds backup 
     await expect(start()).rejects.toThrow();
     lock.release();
     await expect(start()).rejects.toThrow();
-    expect(closed).toBe(11);
+    expect(closed).toBe(12);
   } finally { lock.release(); await fixtures.close(); await bed.remove(); }
 });
 

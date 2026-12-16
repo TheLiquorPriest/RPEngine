@@ -65,10 +65,12 @@ export async function* locations(app: App, user: string, size: number, bytes: nu
     signal.throwIfAborted();
     const file = join(folder, SESSION_DATABASE);
     const found = await entry(file);
-    if (!found) {
-      requireEvidence(!await entry(file + "-wal") && !await entry(file + "-shm"), "unavailable");
-      return;
+    requireEvidence(!await entry(file + "-journal"), "unavailable");
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = await entry(file + suffix);
+      requireEvidence(!sidecar || found && sidecar.isFile() && sidecar.nlink === 1n, "unavailable");
     }
+    if (!found) return;
     requireEvidence(found.isFile() && found.nlink === 1n, "unavailable");
     yield { location, file: { dev: found.dev, ino: found.ino } };
   }

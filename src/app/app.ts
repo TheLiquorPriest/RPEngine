@@ -27,6 +27,7 @@ import { type Exactly, type Holds, type Infer, route, RouteError, RouteTable, sh
 import { APP_MIGRATIONS } from "./schema";
 import { SecretsFile } from "./secrets";
 import type { Setting } from "./setting-list";
+import { Presses } from "./presses";
 import type { RunningServer } from "./server";
 import { closedByStop, startServer } from "./server";
 import { guardSwitches, Switches } from "./switches";
@@ -326,10 +327,11 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   await ownModels(paths, secrets, user, log);
   let closedDatabase: ((error: unknown) => boolean) | undefined;
   let running: RunningServer | null = null;
+  const presses = new Presses();
   const builds = new Builds({
     version, log, now, data: paths.root, running: runningBuild,
     decisionMs: config.commandLine.waitMs,
-    admitting: () => !!running?.presses,
+    presses,
     file: options.appFile ?? null,
     closed: (error) => closedByStop(error, closedDatabase),
   });
@@ -361,7 +363,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     }
   };
   const deadlineReached = new AbortController();
-  builds.pending(() => writes.waiting + index.pending + (running?.presses ?? 0));
+  builds.pending(() => writes.waiting + index.pending);
   const app: App = {
     version,
     config,
@@ -392,6 +394,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
       const run = (async () => {
         // A chat a route names is waited for while it is prepared (a page told how far it is), and taken on, by the one area that fills each hook, before the route answers.
         const server = startServer({
+          presses,
           recovery: recovery ? request => recovery.answer(request) : undefined,
           stopping: () => builds.stopping.aborted,
           deadline: deadlineReached.signal,
