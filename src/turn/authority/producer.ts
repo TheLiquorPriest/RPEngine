@@ -42,7 +42,7 @@ function currentChain(app: App, issuer: ChildHold, placements: readonly ChildPla
       issuer.approved?.(app.db, structuredClone(item.previous), structuredClone(item.continued.call)))));
 }
 
-function placedEnrollment(original: Enrollment, admission: AssignmentProof, placements: readonly ChildPlacement[], scan: number) {
+export function placedEnrollment(original: Enrollment, admission: AssignmentProof, placements: readonly ChildPlacement[], scan: number) {
   requireEvidence(isDeepStrictEqual(placements[0]?.admission, admission), "forbidden");
   const proofs: ChildPlacement["proofs"] = [];
   const tasks = new Set<number>();
@@ -108,6 +108,18 @@ export function deliveryCurrent(app: App, a: Admission, held: Held) {
     a.enrollment?.record.proofs?.every(ref => issuer.visible(app.db, a.scope, a.actor, ref) === true) === true;
 }
 
+// The owner's original request approved the Task. Its Assistant has a
+// separately enrolled supervisor grant on the same path and session.
+function supervised(parent: Enrollment, member: NonNullable<AssignmentProof["member"]>, issuer: AssignmentProof["issuer"]) {
+  const { request: { scope, agent } } = parent;
+  const { supervisor } = member;
+  return scope.principal === issuer.principal && scope.host === issuer.host && scope.user === issuer.user &&
+    scope.generation === issuer.generation && agent.id === member.agent?.parent && supervisor.principal === agent.id &&
+    sameScope(supervisor, { ...scope, principal: agent.id, grant: supervisor.grant }) &&
+    (scope.principal === agent.id ? same(scope.grant, supervisor.grant) :
+      !same(scope.grant, supervisor.grant) && !same(issuer.grant, supervisor.grant) && !same(issuer.grant, member.scope.grant));
+}
+
 export function enrolled(a: Admission, writer: string, session = a.scope.session) {
   const { enrollment, producer, origin, use, scope, agent, run } = a;
   if (!enrollment) {
@@ -128,15 +140,16 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
       const member = launch?.member;
       const piece = taskPlan(a, approval)?.[pin.slot];
       const { user, chat, session: rootSession, turn } = scope;
-      requireEvidence(!lead && member && launch && launch.issuer.principal === agent.parent && index(launch.task) && launch.task > 0 && launch.task !== pin.task &&
+      requireEvidence(!lead && member && launch && supervised(parent, member, launch.issuer) && index(launch.task) && launch.task > 0 && launch.task !== pin.task &&
         agent.parent && agent.parent !== agent.id && agent.id === scope.principal &&
         pin.kept && !pin.fork && pin.role === record.role && pin.session === session && pin.run === run &&
         pin.parent === member.parent && pin.conversation === member.conversation && same(pin.agent, agent) &&
         same(pin.scope, { user, chat, session: rootSession, turn }) && pin.call === approval.task?.call &&
         index(pin.slot) && index(pin.task) && pin.task > 0 && nonblank(approval.call.op) &&
-        approval.call.invocation === digest([member.supervisor, pin.parent, pin.task]) &&
+        approval.call.invocation === digest([parent.request.scope, pin.parent, pin.task]) &&
         piece && typeof piece === "object" && !Array.isArray(piece) &&
-        (piece.agent ?? parent.request.agent.definition) === agent.definition && digest(piece) === request.inputDigest && sameScope(parent.request.scope, member.supervisor) &&
+        (piece.agent ?? parent.request.agent.definition) === agent.definition && digest(piece) === request.inputDigest && !same(parent.request.scope.grant, member.scope.grant) &&
+        !same(parent.request.scope.grant, scope.grant) &&
         parent.request.writer === writer && parent.request.store === a.store && parent.request.root === a.root &&
         parent.request.agent.id === agent.parent && parent.request.run === run && parent.origin.run === run &&
         parent.origin.session === rootSession && parent.origin.attempt === scope.path.attempt &&
@@ -310,7 +323,8 @@ export function sponsorOf(app: App, operations: ReadonlySet<Operation>, facts: A
   for (const candidate of operations) {
     const { enrollment, producer, agent, root } = candidate.facts;
     if (!enrollment || !same(producer, sponsor)) continue;
-    requireEvidence(!parent && root === facts.root && sameScope(candidate.scope, member.supervisor) &&
+    requireEvidence(!parent && root === facts.root && sameScope(candidate.scope, enrollment.request.scope) &&
+      supervised(enrollment, member, proof.issuer) &&
       same(enrollment.origin, original) && enrollment.request.writer === writer &&
       agent?.id === member.agent?.parent && candidate.current(), "forbidden");
     parent = candidate;
@@ -360,7 +374,7 @@ export function sponsorOf(app: App, operations: ReadonlySet<Operation>, facts: A
     requireEvidence(!operation.continuation && operation.current() && current(), "forbidden");
     operation.continuation = placements;
   });
-  return { parent, child, current, advance };
+  return { parent, child, current, advance, capture: { pin, saved, placements } };
 }
 
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
@@ -521,6 +535,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     if (capture) local.run(op, capture);
     else issuer.saved?.(app.db);
     requireEvidence(op.current(), "forbidden");
+    if (dispatch) return digest(dispatch);
   };
 
   const producer: ProducerPort = {
@@ -571,6 +586,9 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         op.evidence.bounded(original);
         original = structuredClone(original);
       }
+      // Installed Tasks require the verified call from the writer on both
+      // decisions. A read approval or an argument cannot supply it.
+      if (call.name === "task" && (op.held.prepareTask || op.held.prepareRead || op.held.dispatchTalk)) return;
       if (op.held.prepareRead && (!await op.held.prepareRead(structuredClone(call), op.facts.checkpoint, !!original, () => op.current())
         || !op.current())) return;
       const approved = structuredClone(op.held.approved?.(app.db, structuredClone(call)));
@@ -610,7 +628,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!op.current()) return;
       const prior = op.approval(call.op);
       if (prior && !same(prior, approved) || original && (!prior || !matches(op.facts, approved, original))) return;
-      if (original && op.held.dispatchTalk) {
+      if (original && !approved.task && op.held.dispatchTalk) {
         if (!await op.held.dispatchTalk(structuredClone(call), () => op.current())
           || !op.current() || !same(approved, op.held.approved?.(app.db, structuredClone(call)))
           || op.evidence.compare({ ...op.facts.basis, sources: refs }).status !== "current" || !op.current()) return;

@@ -506,6 +506,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         },
         ...(runner?.dispatchTalk && { dispatchTalk: runner.dispatchTalk.bind(runner) }),
         ...(runner?.finishTalk && { finishTalk: runner.finishTalk.bind(runner) }),
+        ...(runner?.prepareTask && { prepareTask: runner.prepareTask.bind(runner) }),
         ...(runner?.prepareRead && { prepareRead: runner.prepareRead.bind(runner) }),
         approved: (db, call) => runner?.approved?.(db, call),
         unit: (db, op, index) => runner?.unit?.(db, op, index),

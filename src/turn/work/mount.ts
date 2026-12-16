@@ -9,7 +9,7 @@ import type {
 } from "rp-harness/contract";
 import type { App, CallAuth } from "../../app";
 import type { WorkAddress } from "../../shared/api/work";
-import type { Admission, AuthoritySource, ChildCapture, ChildPlacement, LaneAuthority, Producer, SeatOwner, TaskKey, Writer } from "../authority";
+import type { Admission, AuthoritySource, ChildCapture, ChildPlacement, LaneAuthority, Producer, SeatOwner, Sponsorship, TaskKey, Writer } from "../authority";
 import { authenticated, sameScope } from "../authority/owner";
 import { observer } from "../authority/recovery";
 import type { EffectService } from "../effects";
@@ -24,8 +24,9 @@ import {
   current, digest as linkDigest, fits, requireWork, workKey, type StartReceipt, type WorkBinding, type WorkHost, type WorkInvocation, type WorkOutcome,
   type WorkPermit, type WorkTarget,
 } from "./authority";
+import type { WorkJournal } from "./issuance";
 
-type Operation = { child: ChildCapture; facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean };
+type Operation = { sponsorship?: Sponsorship; child: ChildCapture; facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean };
 export type WorkCurrent = () => Operation | undefined;
 type Queue = { writer: string; generation: string; task: TaskKey };
 type Page = { auth: CallAuth; address: WorkAddress; request: WorkPageRequest; signal: AbortSignal;
@@ -100,7 +101,11 @@ export interface MountedWork {
   };
 }
 
-function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
+export interface HistoricalWork extends Pick<WorkMount, "scheduled" | "record" | "observation"> {
+  witnessed(key: TaskKey): boolean;
+}
+
+function admitted(app: App, source: WorkMount, op: Operation, page?: Page, journal?: WorkJournal, history?: HistoricalWork) {
   const { facts, evidence, effects } = op;
   const { scope, producer, use, limits, recipient, store, root, actor, assignment, deliveryProof: request } = facts;
   const origin = assignment?.original ?? request?.child?.parent.origin ?? facts.origin;
@@ -109,7 +114,8 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     && sameScope(evidence.scope, scope) && evidence.host.store === store && evidence.host.recipient === recipient
     && producer.attempt === scope.path.attempt && producer.run === facts.run && producer.store === store
     && producer.checkpoint === facts.checkpoint && nonblank(producer.submission));
-  const held = source.record(producer);
+  const records = history ?? source;
+  const held = records.record(producer);
   requireWork(held && fits(held.record, limits.documentBytes));
   const original = structuredClone(held.record);
   const { binding: admittedBinding, queue, publication, permit, deliveryStore } = original;
@@ -178,6 +184,28 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     file && file.store === store && file.writer === initial.writer &&
     account.user === scope.user && account.host === scope.host && source.cursorKey.length === 32);
   if (request) requireWork(!same(scope.grant, account.grant));
+  const enrolled = request?.launch?.member ?? assignment?.member;
+  const sponsor = enrolled && enrolled.supervisor.principal !== account.principal ? enrolled.supervisor.principal : undefined;
+  const supervisor = sponsor ? structuredClone(source.enrollment(producer, sponsor)) : undefined;
+  const supervisorCurrent = () => {
+    if (!sponsor) return true;
+    const root = source.enrollment(producer, sponsor);
+    const identity = source.member(producer, sponsor);
+    return !!enrolled && !!root && !!identity && fits([root, identity], limits.inputBytes) &&
+      isDeepStrictEqual(root, supervisor) && !root.peer && root.conversation === enrolled.parent &&
+      root.parent === root.conversation && root.run === facts.run && nonblank(root.node) && nonblank(root.key) &&
+      Number.isSafeInteger(root.expires) && root.expires > evidence.host.now() && enrolled.agent?.parent === sponsor &&
+      (!root.agent || root.agent.id === sponsor) && sameScope(root.scope, enrolled.supervisor) &&
+      sameScope(root.supervisor, enrolled.supervisor) && identity.recipient === sponsor &&
+      identity.generation === scope.generation && same(identity.agent, root.agent) && same(identity.grant, root.scope.grant) &&
+      !same(identity.grant, account.grant) && !same(identity.grant, scope.grant);
+  };
+  requireWork(supervisorCurrent());
+  const issued = request?.child?.parent.origin.talk && journal ? request.child : undefined;
+  const certify = (db: Database, path?: string, duplicate?: boolean) => {
+    if (issued && request?.launch) journal?.delivery(db, issued, request.launch, request.placements, request.packet, supervisor, path, duplicate);
+  };
+  certify(app.db);
   if (page) requireWork(account.principal === actor && account.generation === scope.generation);
   const phase = assignment?.locator ?? original.phase;
   if (assignment) requireWork(!original.phase && same(account, assignment.issuer) &&
@@ -202,7 +230,8 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       phase && (!same(source.scheduled(phase), producer) || writer.interrupted(producer.run) !== false)) return false;
     if (page && (!authenticated(app, page.auth) ||
       !same(source.page(page.auth, page.address, page.request), producer))) return false;
-    const now = source.record(producer);
+    if (!supervisorCurrent() || issued && !journal?.active(app.db, issued)) return false;
+    const now = records.record(producer);
     const stamp = source.seat(owner)?.current();
     return !!now && now.lost === lost && fits(now.record, limits.documentBytes) &&
       Object.hasOwn(now.record.binding.scope, "chat") && isDeepStrictEqual(original, now.record) &&
@@ -214,9 +243,10 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   const group = request || assignment?.member;
   const watch = observer(owner, writer, group ? () => !signal.aborted && !app.builds.barred : live);
   const placed = assignment?.placement;
+  const witnessed = (key: TaskKey) => history ? history.witnessed(key) : watch?.check(key) === "owned";
   const taskHeld = (q: Queue) => q.writer === queue.writer && q.generation === queue.generation &&
-    watch?.check(q.task) === "owned" && (!phase?.input || !!placed?.generationTask &&
-      watch.check({ kind: "generation", task: placed.generationTask, conversation: placed.conversation }) === "owned");
+    witnessed(q.task) && (!phase?.input || !!placed?.generationTask &&
+      witnessed({ kind: "generation", task: placed.generationTask, conversation: placed.conversation }));
   const owned = (q: Queue) => group ? live() && taskHeld(q) && live() : taskHeld(q);
   requireWork(owned(queue));
   const verified = (...refs: Ref[]) => refs.every(ref => fits(ref, limits.inputBytes) && ref.space === scope.path.space &&
@@ -245,7 +275,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
   };
   const observe = (event: WorkEvent) => {
     if (event.sourceStore !== deliveryStore || !same(event.work, request ? facts.origin : origin) || !coverageMember()) return;
-    const packet = source.observation(producer, event.sourceStore, event.seq, event.id);
+    const packet = records.observation(producer, event.sourceStore, event.seq, event.id);
     if (!packet || !fits(packet, limits.inputBytes) || !same(packet.event, event)) return;
     if (request && !isDeepStrictEqual(packet, request.packet)) return;
     return { event: packet.event, delivery: packet.delivery };
@@ -261,14 +291,14 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       const { admission } = item;
       const { locator, work, placement, member } = admission;
       const task = locator.generationTask;
-      const placed = source.scheduled(structuredClone(locator));
-      const execution = placed && source.record(placed);
+      const placed = records.scheduled(structuredClone(locator));
+      const execution = placed && records.record(placed);
       const target = findTarget(work.assignment, work.piece, checks);
       if (!task || !member || !placement || !placed || placed.phase !== "admit" || placed.generationTask !== task ||
         placed.checkpoint !== locator.checkpoint || placed.submission !== placement.submission ||
         placed.run !== producer.run || placed.store !== store || placed.attempt !== producer.attempt ||
         !execution || execution.lost.aborted || (bytes -= Buffer.byteLength(JSON.stringify(execution.record))) < 0 ||
-        !taskHeld(execution.record.queue) || watch?.check({ kind: "generation", task, conversation: member.conversation }) !== "owned" ||
+        !taskHeld(execution.record.queue) || !witnessed({ kind: "generation", task, conversation: member.conversation }) ||
         !target || target.executor !== actor || target.current?.attempt !== work.attempt ||
         target.current?.submission !== placement.submission || target.current?.generation !== scope.generation ||
         target.current?.piece !== work.piece) return false;
@@ -320,6 +350,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
           !isDeepStrictEqual(member, route) || member.node !== original.caller.node || member.expires <= evidence.host.now() ||
           !isDeepStrictEqual(account, request.launch.issuer) || original.caller.tool !== request.child.launch.task) return null;
         const checks = [member.custody, member.scope.grant, member.supervisor.grant];
+        if (supervisor) checks.push(supervisor.custody);
         if (admission ? !request.placements || !placementsCurrent(request.placements, checks) : !verified(...checks)) return null;
         return taskHeld(queue) && live() ? binding : null;
       }
@@ -332,7 +363,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
           !Number.isSafeInteger(item.expires) || item.expires <= evidence.host.now() ||
           member.recipient !== actor || member.generation !== scope.generation ||
           !same(member.agent, facts.agent) || !same(member.grant, scope.grant) ||
-          !verified(item.custody, item.supervisor.grant)) return null;
+          !verified(item.custody, item.supervisor.grant, ...(supervisor ? [supervisor.custody] : []))) return null;
       }
       if (use.kind === "evidence" && !publication?.delivery) return action === "record" ? binding : null;
       if (facts.agent?.parent || phase?.input) {
@@ -359,6 +390,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
           // Its ack alone cannot certify a work link or a retained stage.
           if (publication.delivery && db.query("SELECT 1 FROM event_inbox WHERE user=? AND owner=? AND store=? AND id=?")
             .get(scope.user, evidence.owner, binding.store, event.id)) {
+            certify(db, undefined, true);
             const prior = retained(db, evidence, binding, event.id, limits, observe);
             requireWork(prior && same(prior, publication), "conflict");
           }
@@ -378,7 +410,10 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
       }
       return retained(db, evidence, binding, id, limits, observe);
     },
-    changed: source.changed.bind(source),
+    changed(db, event, through) {
+      certify(db, evidence.path);
+      return source.changed(db, event, through);
+    },
     recipient(_, id) {
       const member = source.member(producer, id);
       if (!member || !fits(member, limits.inputBytes) || !nonblank(member.recipient) || !nonblank(member.generation)
@@ -465,7 +500,7 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page) {
     const row = retained(db, evidence, selected, event.id, limits, observe);
     return row && same(row.event, event) && host.visible(db, "read", row.event) ? row : null;
   };
-  return { host, binding, signal, original, verified, lookup, placementsCurrent };
+  return { host, binding, signal, original, verified, lookup, placementsCurrent, supervisor };
 }
 
 function retained(db: Database, evidence: EvidenceService, binding: WorkBinding, id: string, limits: AuthorityLimits,
@@ -506,7 +541,10 @@ function retained(db: Database, evidence: EvidenceService, binding: WorkBinding,
 
 // Capture each operation, never the ambient request of a later writer. The
 // page context is additional proof for owner presses, never producer authority.
-export function mountWork(app: App, source: WorkMount): MountedWork {
+export function mountWork(app: App, source: WorkMount, registration?: {
+  journal: WorkJournal;
+  historical(facts: Admission): HistoricalWork | undefined;
+}): MountedWork {
   let acquire: WorkCurrent | undefined;
   const pages = new AsyncLocalStorage<Page>();
   // The lane allocates one EvidenceService per hold. Keep that hold's
@@ -517,7 +555,7 @@ export function mountWork(app: App, source: WorkMount): MountedWork {
     requireWork(operation, "unavailable");
     const held = holds.get(operation.evidence);
     if (held) return held;
-    const active = admitted(app, source, operation, pages.getStore());
+    const active = admitted(app, source, operation, pages.getStore(), registration?.journal, registration?.historical(operation.facts));
     const handle = { ...active, bridge: new WorkBridge(active.host, active.binding), operation };
     holds.set(operation.evidence, handle);
     return handle;
@@ -545,7 +583,7 @@ export function mountWork(app: App, source: WorkMount): MountedWork {
         return true;
       });
       return {
-        assignments: assignments(app, source, get, open, run => pages.exit(run)),
+        assignments: assignments(app, source, get, open, run => pages.exit(run), registration?.journal),
         async authorize(scope, edge, action, requested) {
           try { return await bridge().port.authorize(scope, edge, action, requested); }
           catch { return { allowed: false, reason: "forbidden" }; }

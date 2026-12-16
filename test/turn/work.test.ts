@@ -223,7 +223,7 @@ test("backup, reordered verified events, gap repair across reopen and actual del
     const a = fixture(file, "talk", dir);
     try {
       expect(a.migrated.backup).toBeTruthy();
-      expect(a.migrated.applied.map(m => m.version)).toEqual([36, 37, 38, 39, 40]);
+      expect(a.migrated.applied.map(m => m.version)).toEqual([36, 37, 38, 39, 40, 41, 42, 43]);
       const third = a.event("3");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("recorded");
       expect((await a.bridge.port.record(a.scope, third)).status).toBe("duplicate");

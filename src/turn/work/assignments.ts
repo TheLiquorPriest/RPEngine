@@ -2,7 +2,7 @@
 // Harness locator is only a comparison against the writer's retained packet.
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
-import type { AssignmentAuthority, AssignmentChild, Ref, TrustedScope } from "rp-harness/contract";
+import type { AssignmentAuthority, AssignmentChild, AssignmentMember, Ref, TrustedScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { ChildPlacement, SeatOwner } from "../authority";
 import { sameScope } from "../authority/owner";
@@ -10,6 +10,7 @@ import { nonblank } from "../evidence/journal";
 import { same } from "../evidence/scope";
 import type { WorkBridge } from "../work";
 import { current, digest, fits, requireWork, type WorkBinding, type WorkHost } from "./authority";
+import type { WorkJournal } from "./issuance";
 import type { WorkCurrent, WorkMount, WorkRecord } from "./mount";
 
 type Active = {
@@ -18,6 +19,7 @@ type Active = {
   binding: WorkBinding;
   original: WorkRecord;
   operation: NonNullable<ReturnType<WorkCurrent>>;
+  supervisor?: AssignmentMember;
   verified(ref: Ref): boolean;
   placementsCurrent(entries: readonly ChildPlacement[]): boolean;
 };
@@ -55,13 +57,13 @@ function sameDomain(scope: TrustedScope, other: TrustedScope) {
 }
 
 export function assignments(app: App, source: WorkMount, get: WorkCurrent, open: () => Active,
-  outsidePage: <T>(run: () => Promise<T>) => Promise<T>): AssignmentAuthority {
+  outsidePage: <T>(run: () => Promise<T>) => Promise<T>, journal?: WorkJournal): AssignmentAuthority {
   function active() {
     const a = open();
     check(a);
     return a;
   }
-  function bind(input: AssignmentChild, capture?: () => void) {
+  async function bind(input: AssignmentChild, capture?: () => void) {
     const operation = get();
     requireWork(operation && fits(input, operation.facts.limits.inputBytes));
     const { root, store, enrollment, scope } = operation.facts;
@@ -70,18 +72,32 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
     const placed = operation.facts.assignment;
     const phase = placed && active();
     requireWork(file && file.writer === (placed?.writer ?? enrollment?.request.writer) && file.store === store);
-    operation.child(structuredClone(input), () => {
+    let captured: ReturnType<WorkCurrent>;
+    const dispatch = operation.child(structuredClone(input), () => {
       const now = physical(source, owner, file.path);
       return !!now && now.store === store && now.writer === file.writer && now.generation === file.generation &&
         now.dev === file.dev && now.ino === file.ino;
-    }, capture, phase ? (entries, right) => {
+    }, capture && journal && !placed ? () => {
+      captured = get();
+      capture();
+    } : capture, phase ? (entries, right) => {
       check(phase);
       requireWork((!right || phase.original.grant?.limits.rightsLimit.includes(right)) && phase.placementsCurrent(entries));
     } : undefined);
+    if (journal && capture && !placed && scope.session === root && !scope.turn && !operation.facts.agent?.job) {
+      const held = captured;
+      const child = held?.facts.deliveryProof?.child;
+      requireWork(held && child && dispatch);
+      await app.writes.run(db => {
+        requireWork(held.current() && operation.current());
+        journal.capture(db, child, dispatch, held.evidence.path);
+        requireWork(held.current() && operation.current());
+      });
+    }
   }
   return {
-    async child(input, capture) { bind(input, capture); },
-    async saved(input) { bind(input); },
+    child: bind,
+    saved: input => bind(input),
     async writer(owner, file) {
       const pin = nonblank(file) && physical(source, owner, file);
       const { retryMs } = source.limits();
@@ -103,6 +119,14 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
         const { original, operation } = a;
         requireWork(services.evidence === operation.evidence && sameScope(scope, operation.facts.scope) &&
           same(original.producer, producer) && same(original.assignment?.locator ?? original.phase, locator));
+        const proof = operation.sponsorship;
+        if (journal && proof?.pin.parent.origin.talk) await app.writes.run(db => {
+          check(a);
+          requireWork(a.placementsCurrent(proof.placements));
+          requireWork(original.use.kind === "work");
+          journal.place(db, proof, original.use.target, operation.evidence.path, a.supervisor);
+          check(a);
+        });
         const result = await run(scope, structuredClone(original.use));
         check(a);
         return result;
@@ -173,8 +197,14 @@ export function assignments(app: App, source: WorkMount, get: WorkCurrent, open:
       if (operation && request) {
         const { actor, agent, use, producer, limits } = operation.facts;
         const member = request.admission?.member ?? request.launch?.member;
-        if (by || id !== actor || !agent || !producer || !member || use.kind !== "evidence" ||
+        if (by || !agent || !producer || !member || use.kind !== "evidence" ||
           member.supervisor.principal !== agent.parent || !same(agent, member.agent)) return;
+        if (id !== actor) {
+          if (id !== agent.parent || use.action === "record") return;
+          const { host, binding, supervisor } = open();
+          current(host, binding, "record");
+          return supervisor && structuredClone(supervisor);
+        }
         if (use.action === "record") {
           const identity = source.member(producer, actor);
           if (!identity || !fits(identity, limits.inputBytes) || identity.recipient !== id ||

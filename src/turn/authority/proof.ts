@@ -39,7 +39,7 @@ function assignment(a: Admission, lookup: Lookup) {
       proof.sponsor.attempt === scope.path.attempt && nonblank(proof.sponsor.submission) && nonblank(proof.sponsor.checkpoint) &&
       placement && member.agent && !member.peer &&
       valid(sponsor) && same(member.agent, a.agent) && same(member.scope, scope) && Object.hasOwn(member.scope, "chat") &&
-      same(sponsor, { ...scope, principal: issuer.principal, session: original.session, grant: sponsor.grant }) &&
+      same(sponsor, { ...scope, principal: member.agent.parent, session: original.session, grant: sponsor.grant }) &&
       scope.principal === member.agent.id && a.recipient === a.actor && !same(scope.grant, sponsor.grant) &&
       member.run === producer?.run && work.run === member.run && work.job === member.agent.job &&
       member.conversation === placement.conversation && positive(member.parent) && member.parent !== member.conversation &&
@@ -47,7 +47,8 @@ function assignment(a: Admission, lookup: Lookup) {
   }
   requireEvidence(lookup.kind === "producer" && producer && !a.catalog && !a.binding &&
     nonblank(proof.writer) && issuer.user === scope.user && issuer.host === scope.host &&
-    issuer.principal === sponsor.principal && issuer.generation === scope.generation &&
+    (issuer.principal === sponsor.principal || member && nonblank(issuer.principal) &&
+      !same(issuer.grant, sponsor.grant) && !same(issuer.grant, scope.grant)) && issuer.generation === scope.generation &&
     nonblank(issuer.grant.space) && reference(issuer.grant, issuer.grant.space) && original.run === producer.run &&
     original.session === sponsor.session && original.attempt === scope.path.attempt && nonblank(original.assignment) &&
     same(origin, work) && nonblank(work.attempt) && nonblank(work.assignment) && !same(work, original) &&

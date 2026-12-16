@@ -119,6 +119,7 @@ export type ChildPlacement = {
   // The previous generation's exact dispatched read, only within a submission.
   continued?: ApprovalPlan;
 };
+export type Sponsorship = { pin: ChildProof; saved: SavedLaunch; placements: ChildPlacement[] };
 export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
   current(db: Database): ChildProof | undefined;
   saved?(db: Database): void;
@@ -127,7 +128,7 @@ export interface ChildHold extends Pick<EvidenceHost, "visible" | "external"> {
   placement?(db: Database, locator: AssignmentLocator): ChildPlacement | undefined;
   approved?(db: Database, locator: AssignmentLocator, call: ProducerCall): ApprovalPlan | undefined;
 }
-export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: (placements: readonly ChildPlacement[], right?: string) => void) => void;
+export type ChildCapture = (launch: AssignmentChild, physical: () => boolean, capture?: () => void, phase?: (placements: readonly ChildPlacement[], right?: string) => void) => string | void;
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
 // The application retains the original assignment and its policy. Neither
 // the requested window nor a Harness-supplied invocation establishes access.
@@ -177,6 +178,7 @@ export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   child?(db: Database, invocation: string, slot: number, ids: Pick<AssignmentChild, "parent" | "task" | "conversation">): ChildHold | undefined;
   dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
   finishTalk?(live: (readOp?: string) => boolean): Promise<void>;
+  prepareTask?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean, observedCall: string): Promise<boolean>;
   prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
   approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
   unit?(db: Database, op: string, index: number): Unit | undefined;
@@ -298,7 +300,7 @@ export interface AuthorityMount {
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
   recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
-  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; current(): boolean } | undefined,
+  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; child: ChildCapture; sponsorship?: Sponsorship; current(): boolean } | undefined,
     connect: (publish: EvidencePort["publish"], current: (evidence: EvidenceService) => boolean) => void): WorkPort;
   // The destination retains the independently observed press and revision.
   threads?: ThreadOwner;

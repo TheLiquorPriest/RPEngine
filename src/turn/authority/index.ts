@@ -315,9 +315,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
             || !same(held.liveActor?.member(), now.leadAccess.member))) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
-            const principal = now.assignment?.member?.supervisor.principal ?? now.deliveryProof?.launch?.member.supervisor.principal ?? now.scope.principal;
+            const issued = now.assignment?.member ? now.assignment.issuer : now.deliveryProof?.launch?.issuer;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
-              || account.host !== env.id || account.user !== now.scope.user || account.principal !== principal
+              || account.host !== env.id || account.user !== now.scope.user
+              || (issued ? !same(issued, account) : account.principal !== now.scope.principal)
               || account.generation !== now.scope.generation) return false;
             if (page?.target.kind === "talks" && !catalog(resolver, { scope: now.scope, store: now.store, root: now.root })) return false;
           }
@@ -366,7 +367,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   env.work = source.work(() => {
     const op = local.getStore();
     if (!op?.facts.producer || op.facts.use.kind === "recover" || !op.current()) return;
-    return { child, facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
+    return { child, sponsorship: structuredClone(op.sponsor?.capture), facts: structuredClone(op.facts), evidence: op.evidence, effects: op.effects, current: () => op.current() };
   }, (publish, check) => {
     requireEvidence(!publishDelivery, "conflict");
     publishDelivery = publish;

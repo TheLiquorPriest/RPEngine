@@ -11,7 +11,7 @@ import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, Held, ProducerPort, TraceTarget, Unit } from "./types";
+import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, Held, ProducerPort, Sponsorship, TraceTarget, Unit } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -155,7 +155,7 @@ export class Operation {
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
     private readonly check: (placing?: string) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean,
-    readonly sponsor?: { parent: Operation; child?: Operation }) {
+    readonly sponsor?: { parent: Operation; child?: Operation; capture?: Sponsorship }) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
     this.#stopping = app.builds.stopping;

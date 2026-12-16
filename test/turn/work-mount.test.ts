@@ -1,7 +1,7 @@
 // §5.delegation. Exercise the lane, tokens, store, writer, evidence inbox and
 // effect journal. The external writer credentials and roster are fixtures.
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -12,6 +12,7 @@ import { createFolderHost } from "rp-harness/hosts/folder";
 import type {
   AssignmentChild, AssignmentLocator, AssignmentMember, Delivery, DeliveryPacket, Environment, EventAck, Ref, Start, TrustedRunScope, WorkApi, WorkEvent, WorkLimits, WorkRef,
 } from "rp-harness/contract";
+import { retainedBackup, retainedLink } from "../../src/app/retained";
 import { RouteTable } from "../../src/app";
 import { TreeChats, treeFiles } from "../../src/tree";
 import { turnTrace } from "../../src/turn/trace";
@@ -25,7 +26,7 @@ import type { DependencyCut } from "../../src/turn/dependencies";
 import { EvidenceService } from "../../src/turn/evidence";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { kvStore } from "../../src/turn/kv";
-import { mountWork, type WorkBinding, type WorkMount, type WorkOutcome,
+import { mountWork, registerWork, type WorkService, type WorkSelection, type WorkBinding, type WorkMount, type WorkOutcome,
   type WorkPermit, type WorkRecord, type WorkTarget } from "../../src/turn/work";
 import { makeBed, OWNER, type Bed } from "../app/helpers";
 import { CHAT, openSet, shippedTexts } from "../guidance/set";
@@ -56,10 +57,14 @@ const assignment = "shipment";
 const denied = async (): Promise<never> => { throw Error("unexpected"); };
 const signal = new AbortController().signal;
 
-async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = false, model?: ScriptedModel, sponsored = false, round = false) {
+type External = Pick<WorkService, "compare" | "original"> & Pick<WorkMount, "member" | "enrollment" | "target"> & {
+  guarded(key: TaskKey): boolean;
+};
+
+async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = false, model?: ScriptedModel, sponsored = false, round = false, external?: External, separate = false) {
   // The sponsored run belongs to the lead agent. Ordinary owner fixtures
   // continue to use their distinct account.
-  const account = sponsored ? { ...holder, principal: "assistant-1", grant: ref("lead") } : holder;
+  const account = sponsored && !separate ? { ...holder, principal: "assistant-1", grant: ref("lead") } : holder;
   const app = await b.open({ config: { lumiverse: { user: OWNER, url: null } }, areas: [{ name: "work", tables: [
     { area: "store", migrations: STORE_MIGRATIONS },
     { area: "harness", migrations: HARNESS_MIGRATIONS },
@@ -103,7 +108,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
       const chat = CHAT;
       if (!owner.chat(chat)) owner.createChat({ id: chat, revision });
       db.run("INSERT OR IGNORE INTO talk VALUES(?,?,?,1)", [OWNER, session, chat]);
-      return { ...account, session, chat, path: base };
+      return { ...account, session, chat, path: base, ...(separate && { grant: ref("parent-request") }) };
     }
     if (kind === "talk") db.run("INSERT OR IGNORE INTO talk VALUES(?,?,NULL,1)", [OWNER, session]);
     return { ...account, session, chat: undefined, path: base };
@@ -132,12 +137,17 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     registry: { rev: "one", actions: [], predicates: [], roles: [] },
     use: { kind: "work", action: "read", target: ref(assignment, digest(read)) },
   };
+  if (sponsored) {
+    facts.registry.actions.push("start");
+    Object.assign(facts.limits, { scan: 384, bytes: 65536, documentBytes: 65536, nodes: 1000, depth: 30 });
+  }
   const original: WorkRecord = structuredClone({ caller: { node: "route" }, producer, queue, binding, deliveryStore: "coverage",
     root: facts.root, actor: facts.actor, use: facts.use, grant: null, permit: null, publication: null });
   const target: WorkTarget = { assignment, revision: "v1", current: null, parent: work,
     executor: null, custodian: account.principal, custody: ref("holder") };
   const memo: { memo: ReturnType<WorkMount["memo"]> } = { memo: undefined };
-  const state = { ...memo, barred: true, hidden: false, revoked: false, changed: 0, writer: queue.writer, held: false,
+  const lease = external ? "reopened" : queue.writer;
+  const state = { ...memo, barred: true, hidden: false, revoked: false, changed: 0, writer: lease, held: false,
     interrupted: false, sent: 0, lose: false, revokeOnAck: false, wait: false, fail: false, lost: new AbortController(),
   };
   const file = await env.durable!.file(scope.chat ? { user: OWNER, chat: scope.chat } : { user: OWNER, session: scope.session });
@@ -159,6 +169,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     current: () => ({ user: OWNER, session: scope.session, chat: scope.chat,
       writer: state.writer, generation: queue.generation, store: producer.store }),
     check(key) {
+      if (external) return external.guarded(key) ? "owned" : "unknown";
       if (model && key.kind === "generation" && key.conversation > 0 && key.task > 0) {
         if (key.conversation === lead.child) {
           lead.first ??= { ...key };
@@ -245,7 +256,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
   const inputs: WorkMount = {
     lane: () => lane, harness: () => ({ work: joined ? harness.work! : api }), limits: issuer.limits, cursorKey: issuer.cursorKey,
     inventory: issuer.inventory,
-    file: () => ({ path: file, dev, ino, writer: queue.writer, generation: account.generation, store: producer.store }),
+    file: () => ({ path: file, dev, ino, writer: lease, generation: account.generation, store: producer.store }),
     scheduled(locator) {
       if (locator.event?.kind === "cancelled") cancellation.resolve(structuredClone(locator));
       else if (locator.event) observed.resolve(structuredClone(locator));
@@ -268,8 +279,29 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
       state.changed++;
     },
   };
-  const mounted = mountWork(app, inputs);
-  const installed = mountAuthority(app, store, env.clock, env, { ...issuer, hold: (...args) => issuer.hold(...args), work: mounted.work }, () => harness, denied);
+  if (external) {
+    inputs.target = external.target;
+    inputs.enrollment = external.enrollment;
+    inputs.member = external.member;
+  }
+  const continuity = { birth: "first-cut" };
+  const service: WorkService = {
+    seal: (store, body) => createHmac("sha256", "issued").update(digest([account, store, body])).digest("hex"),
+    continuity: (lease, store) => lease === state.writer && store === producer.store ? continuity.birth : undefined,
+    compare: (...args) => external?.compare(...args) ?? "unknown",
+    original: (...args) => external?.original(...args),
+    outbox: () => installed.deliveries,
+    evidence: () => harness.evidence!,
+  };
+  const registered = round || separate ? registerWork(app, inputs, {
+    hold: (...args) => issuer.hold(...args), registry: issuer.registry,
+  }, service) : undefined;
+  const mounted = registered ?? mountWork(app, inputs);
+  const installed = mountAuthority(app, store, env.clock, env, {
+    ...issuer, work: mounted.work,
+    hold: (locator, signal, ...rest) => registered && locator.kind === "producer"
+      ? registered.hold(locator, signal) : issuer.hold(locator, signal, ...rest),
+  }, () => harness, denied);
   const acknowledgements: EventAck[] = [];
   const reply: { after?: () => void } = {};
   const publish = env.evidence!.publish;
@@ -448,7 +480,7 @@ async function fixture(b: Bed, kind: "talk" | "turn" | "job" = "talk", joined = 
     tickets.set(locator.checkpoint, ticket);
     return ticket;
   }
-  return { app, close, reads, acknowledgements, reply, account, outbox: installed.deliveries, issuer, lead, state, start, prepare, enroll, file, tickets, owned, inputs, observed, cancellation, recorded, deliveries, observations, assignments, harness,
+  return { app, close, reads, registered, continuity, acknowledgements, reply, account, outbox: installed.deliveries, issuer, lead, state, start, prepare, enroll, file, tickets, owned, inputs, observed, cancellation, recorded, deliveries, observations, assignments, harness,
     get facts() { return facts; }, get scope() { return facts.scope; }, agentRead, original, call, target, binding,
     mounted, lane, entered, release, port, evidencePort: env.evidence!,
     inspect, cancel, command, record, work, reserve, edge, child };
@@ -1187,14 +1219,14 @@ test("the mounted scene gate keeps identical event ids on independent work and c
 });
 
 type ChildFault = "missing" | "parent" | "scope" | "writer" | "piece" | "slot" | "grant" | "revoked";
-async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault, round = false) {
+async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault, round = false, separate = false) {
   const hold = gate();
   const argsForTask = { pieces: [{ brief: "7", keep: true }] };
   const model = scriptedModel([{ pieces: [{ call: "task", id: "test", args: argsForTask }] },
     { pieces: [{ text: "2" }] }, { pieces: [{ hold }, { text: "3" }] },
     ...(round ? [{ pieces: [{ call: "world_query", id: "step", args: {} }] }] : []),
     { pieces: [{ text: "4" }] }, ...(round ? [{ pieces: [{ text: "5" }] }] : [])], { contextWindow: 128_000, maxTokens: 4000 });
-  const f = await fixture(b, "talk", true, model, true, round);
+  const f = await fixture(b, "talk", true, model, true, round, undefined, separate);
   const { scope, tickets, issuer } = f;
   const agent = { id: "assistant-1", definition: "assistant" };
   const input = "1";
@@ -1202,8 +1234,6 @@ async function approvedTalk(b: Bed, issue: boolean, fault?: ChildFault, round = 
   const inputDigest = digest([scope.session, p.run, agent.definition, input, null]);
   const use: Admission["use"] = { kind: "evidence", action: "record", target: {
     ...ref(scope.session, inputDigest), kind: "talk", rev: p.run } };
-  f.facts.registry.actions.push("start");
-  Object.assign(f.facts.limits, { scan: 384, bytes: 65536, documentBytes: 65536, nodes: 1000, depth: 30 });
   const facts: Admission = { ...f.facts, producer: p, checkpoint: p.checkpoint, agent, actor: agent.id, recipient: agent.id, use,
     enrollment: { request: { scope, root: scope.session, store: p.store, writer: queue.writer, agent, run: p.run, inputDigest },
       submission: p.submission, checkpoint: p.checkpoint, origin: f.work, basis: f.facts.basis,
@@ -1335,9 +1365,11 @@ test("a kept Talk child replays its launch before any sponsorship", () => keptCh
 
 test("a sponsored tool successor and a further placement retain their own writer proofs", () => keptChild(false, true));
 
-async function keptChild(reopenLaunch: boolean, round = false) {
+test("the signed Talk account, Task operation and supervising Assistant have distinct grants", () => keptChild(false, false, true));
+
+async function keptChild(reopenLaunch: boolean, round = false, separate = false) {
   const b = await bed();
-  const { f, talk, model, hold, state, p, initial: firstBrief, placements, steps } = await approvedTalk(b, true, undefined, round);
+  const { f, talk, model, hold, state, p, initial: firstBrief, placements, steps } = await approvedTalk(b, true, undefined, round, separate);
   try {
     await Promise.race([model.received(3), talk]);
     expect(model.requests[2]?.messages.at(-1)).toMatchObject({ role: "toolResult", toolName: "task", isError: false });
@@ -1346,16 +1378,17 @@ async function keptChild(reopenLaunch: boolean, round = false) {
     const { agent, parent, conversation, run } = launch;
     const { scope, inputs, original, facts, account } = f;
     const limits: WorkLimits = { lifetime: "scoped", budgetLimit: { calls: 2 }, rightsLimit: round ? ["records.world"] : [] };
-    const common = { supervisor: scope, run, limits, parent, peer: false, owed: false, expires: Number.MAX_SAFE_INTEGER };
+    const supervisor = separate ? { ...scope, principal: agent.parent!, grant: ref("supervisor") } : scope;
+    const common = { supervisor, run, limits, parent, peer: false, owed: false, expires: Number.MAX_SAFE_INTEGER };
     const executor = { ...scope, principal: agent.id, session: launch.session, grant: ref("executor") };
     const member: AssignmentMember = { ...common, agent, scope: executor, conversation,
       node: agent.id, key: agent.id, custody: ref("child-custody") };
-    const owner: AssignmentMember = { ...common, scope, conversation: parent, node: scope.principal,
+    const owner: AssignmentMember = { ...common, scope: supervisor, conversation: parent, node: supervisor.principal,
       key: "talk:" + scope.session + ":assistant", custody: ref("sponsor") };
     const own = state.proof!.enrollment;
     const child: Producer = { ...producer, checkpoint: own.checkpoint, submission: own.submission };
     let childRecord = false;
-    inputs.enrollment = (_, id) => state.revoked ? undefined : id === agent.id ? member : id === scope.principal ? owner : undefined;
+    inputs.enrollment = (_, id) => state.revoked ? undefined : id === agent.id ? member : id === supervisor.principal ? owner : undefined;
     inputs.member = (p, id) => {
       if (isDeepStrictEqual(p, child) && id === agent.id && !state.revoked) {
         childRecord = true;
@@ -1424,12 +1457,30 @@ async function keptChild(reopenLaunch: boolean, round = false) {
       g.tickets.set(digest(child), ticket);
       return ticket;
     }
+    // Once both processes close, only the registered service can request
+    // coverage or publication. No admission or WorkRecord escapes it.
+    const selection = (generationTask: number): WorkSelection => ({
+      user: OWNER, chat: scope.chat, session: scope.session, store: producer.store,
+      invocation: pin.approval.call.invocation, slot: launch.slot, generationTask,
+    });
+    const sessions = new Map<number, ReturnType<NonNullable<typeof f.registered>["resume"]>>();
+    const resume = (g: typeof f) => {
+      const task = placementGrant?.admission.locator.generationTask ?? first.task;
+      let current = sessions.get(task);
+      if (!current) {
+        current = g.registered!.resume(g.call.auth, selection(task), signal);
+        sessions.set(task, current);
+      }
+      return current;
+    };
     const inspectHead = (g: typeof f) => g.lane.produce(child, signal, s => g.outbox.pending(s, signal));
     const pending = async (g: typeof f) => {
+      if (round && g !== f) return resume(g).pending();
       issue(g);
       return inspectHead(g);
     };
     const coverage = async (g: typeof f, cursor?: string) => {
+      if (round && g !== f) return resume(g).coverage(cursor);
       issue(g);
       return g.lane.produce(child, signal, s => g.harness.evidence!.coverage(s, { work: own.origin, recipient: agent.id, cursor }));
     };
@@ -1447,12 +1498,45 @@ async function keptChild(reopenLaunch: boolean, round = false) {
       throw Error("missing cursor");
     };
     const flush = (g: typeof f, packet: DeliveryPacket) => {
+      if (round && g !== f) return resume(g).flush();
       issue(g, packet);
       const { delivery, event } = packet;
       g.deliveries.set(digest([event.sourceStore, event.seq, event.id]), packet);
       g.observations.set(digest(delivery), delivery);
       return g.lane.produce(child, signal, s => g.outbox.flush(s, signal));
     };
+    if (separate) {
+      expect(account.principal).not.toBe(supervisor.principal);
+      expect(supervisor.principal).toBe(agent.parent!);
+      expect(pin.approval.call.invocation).toBe(digest([scope, parent, launch.task]));
+      expect(new Set([account.grant, scope.grant, supervisor.grant, executor.grant, own.request.scope.grant].map(digest)).size).toBe(5);
+      const route = () => {
+        issue(f);
+        return f.lane.produce(child, signal, async () => {
+          expect(await f.assignments.member(agent.id)).toEqual(member);
+          return f.assignments.member(supervisor.principal);
+        });
+      };
+      expect(await route()).toEqual(owner);
+      inputs.enrollment = (p, id) => id === supervisor.principal ? { ...owner, scope } : lookup(p, id);
+      await expect(route()).rejects.toThrow();
+      inputs.enrollment = lookup;
+      member.supervisor = { ...supervisor, grant: scope.grant };
+      state.launch = structuredClone(saved);
+      await expect(route()).rejects.toThrow();
+      member.supervisor = supervisor;
+      state.launch = structuredClone(saved);
+      const prior = pin.approval.call.invocation;
+      pin.approval.call.invocation = digest([supervisor, parent, launch.task]);
+      await expect(route()).rejects.toThrow();
+      pin.approval.call.invocation = prior;
+      expect(await route()).toEqual(owner);
+      // This Harness pin does not seal a Talk launch with its original
+      // operation. Its unsealed replay requires the supervisor invocation.
+      await expect(pending(f)).rejects.toThrow("forbidden");
+      expect(f.app.db.query("SELECT 1 FROM delivery").get()).toBeNull();
+      return;
+    }
     const firstPacket = await pending(f);
     if (!firstPacket) throw Error("missing");
     expect(firstPacket.task).toBe(first.task);
@@ -1535,6 +1619,7 @@ async function keptChild(reopenLaunch: boolean, round = false) {
       }, null);
     }));
     const root = { root: ref("request") };
+    const policies = new Map<string, WorkRecord["grant"]>();
     const targets = new Map<string, WorkTarget>();
     const select = inputs.target;
     inputs.target = (p, id, piece) => targets.has(id) ? { target: targets.get(id)!, queue } : select(p, id, piece);
@@ -1544,6 +1629,75 @@ async function keptChild(reopenLaunch: boolean, round = false) {
     const inspect = inputs.invocation;
     const originalHold = f.issuer.hold;
     const changed = inputs.changed;
+    // The policy, Task approval, roster and writer are independently
+    // controlled service inputs. They hold no lane tickets or outbox rows.
+    let altered = false, missing = false, lost = false, memberLost = false, changedTask = false;
+    const external: External = {
+      member: (p, id) => memberLost ? undefined : roster(p, id),
+      enrollment: (p, id, by) => {
+        const found = lookup(p, id, by);
+        return altered && found ? { ...found, custody: ref("new") } : found;
+      },
+      target: (_, id) => {
+        const target = targets.get(id);
+        const entry = [...placements.values()].find(x => x.admission.work.assignment === id);
+        if (target && entry) return { target, queue: { ...queue, writer: "reopened", task: entry.admission.reporter } };
+      },
+      guarded(key) {
+        return !lost && (isDeepStrictEqual(key, first) || [...placements.values()].some(({ admission }) =>
+          isDeepStrictEqual(key, admission.reporter) || isDeepStrictEqual(key, { kind: "generation", task: admission.locator.generationTask, conversation })));
+      },
+      compare(seat, writer, query) {
+        if (seat.session !== scope.session || writer !== "reopened" || lost) return "unknown";
+        if (query.kind === "task") return this.guarded(query.key) ? "completed" : "unknown";
+        if (query.kind === "launch") return isDeepStrictEqual(query.child, launch) && query.task === first.task ? "completed" : "unknown";
+        if (query.kind === "placement") {
+          const row = [...placements.values()].find(p => isDeepStrictEqual(p.admission.locator, query.locator));
+          return row && isDeepStrictEqual(row.previous, query.previous) && isDeepStrictEqual(row.admission.work, query.work) &&
+            isDeepStrictEqual(query.member, member) ? "completed" : "unknown";
+        }
+        const { packet } = query;
+        const rows = [...placements.values()];
+        let row = rows.find(p => p.admission.locator.generationTask === packet.task);
+        if (!isDeepStrictEqual(query.scope, own.request.scope) || packet.delivery.recipient !== agent.id ||
+          packet.input !== row?.admission.locator.input || packet.delivery.conversation !== String(conversation)) return "unknown";
+        if (isDeepStrictEqual(packet.delivery.source, firstBrief.source)) return "completed";
+        for (let n = rows.length; row && n > 0; n--) {
+          if (row.proofs.some(r => isDeepStrictEqual(r, packet.delivery.source))) return "completed";
+          const prior: AssignmentLocator | undefined = row.previous;
+          row = prior && rows.find(p => isDeepStrictEqual(prior, p.admission.locator));
+        }
+        return "unknown";
+      },
+      original(db, seat, writer, dispatch, receipt) {
+        if (missing || !receipt || writer !== "reopened" || seat.session !== scope.session || !same(dispatch, {
+          invocation: pin.approval.call.invocation, op: pin.approval.call.op, slot: launch.slot,
+          parent, task: launch.task, conversation, session: launch.session, call: launch.call, lead: p, runner: child,
+        })) return;
+        return {
+          enrolled(d, key) {
+            const entry = same(key, p) ? pin.parent : same(key, child) ? own : undefined;
+            if (entry && d === db && !state.revoked) return { ...entry, request: { ...entry.request, writer } };
+          },
+          visible: (d, s, to, r) => d === db && isDeepStrictEqual(s, own.request.scope) &&
+            to === agent.id && r.space === s.path.space && !state.revoked,
+          external: () => state.revoked ? "changed" : "current",
+          continued(d, locator, operation) {
+            if (state.revokedRead || d !== db || !same(locator, take)) return;
+            return steps.find(p => p.call.invocation === operation.invocation && p.call.op === operation.op);
+          },
+          approval: (d, op) => d === db && !state.revoked && op.invocation === pin.approval.call.invocation &&
+            op.op === pin.approval.call.op ? changedTask ? { ...pin.approval, task: { call: "other" } } : pin.approval : undefined,
+          grant: (d, locator) => d === db && !state.revoked ? policies.get(locator.assignment) : undefined,
+          current: () => !state.revoked && !missing,
+          lost: signal, incarnation: "inc", release() {}, intake: () => undefined,
+          provenance: (d, s) => d === db && d.inTransaction && same(s, own.request.scope) ? {
+            complete: true, sources: [{ chat: scope.chat, kind: "scope" }],
+            peers: [{ chat: scope.chat, session: seat.session, store: producer.store, generation: s.generation }],
+          } : undefined,
+        };
+      },
+    };
     async function place(second: boolean) {
       const before = f.state.changed;
       const facts = f.facts;
@@ -1573,6 +1727,7 @@ async function keptChild(reopenLaunch: boolean, round = false) {
         parent: root, executor: agent.id });
       const grant = { edge: { ...edge, submission: current }, limits, assignment: issued.assignment };
       original.grant = grant;
+      policies.set(issued.assignment, structuredClone(grant));
       const receipt = await f.lane.produce(producer, signal, s => f.harness.work!.start(s, start));
       if (!receipt.ok) throw Error(receipt.cause);
       expect(receipt).toEqual(issued);
@@ -1840,22 +1995,51 @@ async function keptChild(reopenLaunch: boolean, round = false) {
       hold.open();
       await talk;
       await f.close();
-      const g = await fixture(b, "talk", true, model, true, true);
-      attach(g);
+      state.hold = state.proof = state.launch = state.placement = undefined;
+      const g = await fixture(b, "talk", true, model, true, true, external);
       expect(g.file).toBe(f.file);
-      g.inputs.target = (_, id) => targets.has(id) ? { target: targets.get(id)!, queue } : undefined;
-      g.inputs.scheduled = locator => seen.get(digest(locator));
-      for (const { admission } of [original, successor, further]) {
-        const key = digest(seen.get(digest(admission.locator)));
-        g.tickets.set(key, structuredClone(f.tickets.get(key)!));
-        g.owned.push(admission.reporter, { kind: "generation", task: admission.locator.generationTask!, conversation });
-      }
+      expect(g.state.writer).not.toBe(f.state.writer);
+      expect(g.tickets.size).toBe(0);
+      expect(g.deliveries.size).toBe(0);
+      expect(g.observations.size).toBe(0);
+      expect(g.owned).toEqual([task]);
+      expect(retainedBackup(g.app.db, OWNER)).toBe(true);
+      expect(() => retainedBackup(g.app.db, "other")).toThrow("forbidden");
+      expect(retainedLink(g.app.db, OWNER, "session", pin.launch.session)).toBe(true);
+      const db = g.app.db;
+      expect(db.query("SELECT 1 FROM work_issuance WHERE entry LIKE 'task.%'").all()).toHaveLength(3);
+      await g.app.writes.run(writer => {
+        expect(() => writer.run("UPDATE work_issuance SET seal='changed'")).toThrow("conflict");
+        expect(() => writer.run("INSERT OR REPLACE INTO work_issuance SELECT * FROM work_issuance")).toThrow("conflict");
+      });
       placementGrant = further;
-      const retained = g.tickets.get(digest(seen.get(digest(original.admission.locator))))!;
-      const priorGrant = retained.record.grant;
-      retained.record.grant = null;
+      const priorGrant = policies.get(id)!;
+      policies.delete(id);
       await expect(coverage(g)).rejects.toThrow();
-      retained.record.grant = priorGrant;
+      policies.set(id, priorGrant);
+      missing = true;
+      await expect(coverage(g)).rejects.toThrow();
+      missing = false;
+      altered = true;
+      await expect(coverage(g)).rejects.toThrow();
+      altered = false;
+      memberLost = true;
+      await expect(coverage(g)).rejects.toThrow();
+      memberLost = false;
+      changedTask = true;
+      await expect(coverage(g)).rejects.toThrow();
+      changedTask = false;
+      state.revokedRead = true;
+      await expect(coverage(g)).rejects.toThrow();
+      state.revokedRead = false;
+      lost = true;
+      await expect(coverage(g)).rejects.toThrow();
+      lost = false;
+      g.continuity.birth = "other";
+      await expect(coverage(g)).rejects.toThrow();
+      g.continuity.birth = "first-cut";
+      await expect(g.registered!.resume(g.call.auth, selection(pin.launch.task), signal).pending()).rejects.toThrow();
+      await expect(g.registered!.resume(f.call.auth, { ...selection(first.task), store: "other" }, signal).pending()).rejects.toThrow();
       expect(await history(g)).toEqual(page);
       placementGrant = successor;
       expect(await pending(g)).toEqual(head);
@@ -1876,6 +2060,25 @@ async function keptChild(reopenLaunch: boolean, round = false) {
       expect(g.app.db.query("SELECT recipient FROM delivery").all()).toEqual(Array(33).fill({ recipient: agent.id }));
       expect(model.requests).toHaveLength(6);
       expect(g.reads).toEqual([]);
+      expect(g.tickets.size).toBe(0);
+      expect(g.observations.size).toBe(0);
+      expect(db.query("SELECT 1 FROM work_issuance WHERE entry LIKE 'event.%'").all()).toHaveLength(33);
+      expect(db.query("SELECT 1 FROM work_issuance WHERE body LIKE '%\"args\"%' OR body LIKE '%\"grant\"%'").get()).toBeNull();
+      await expect(g.registered!.withdraw(g.call.auth, { ...selection(first.task), session: "other" })).rejects.toThrow();
+      await g.registered!.withdraw(g.call.auth, selection(first.task));
+      await expect(coverage(g)).rejects.toThrow();
+      expect(db.query("SELECT 1 FROM evidence_unplaced").get()).toBeNull();
+      await g.app.writes.run(writer => {
+        expect(() => writer.run("UPDATE work_issuance SET withdrawn=NULL WHERE entry='dispatch'")).toThrow("conflict");
+        writer.run("SAVEPOINT broken");
+        writer.run("DELETE FROM work_issuance WHERE entry='launch'");
+        expect(() => retainedBackup(writer, OWNER)).toThrow("unavailable");
+        writer.run("ROLLBACK TO broken");
+        writer.run("DROP TRIGGER immutable_work_issuance");
+        expect(() => retainedBackup(writer, OWNER)).toThrow("unavailable");
+        writer.run("ROLLBACK TO broken");
+        writer.run("RELEASE broken");
+      });
       return;
     }
     expect(childRecord).toBe(true);
