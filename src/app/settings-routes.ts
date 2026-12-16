@@ -16,7 +16,7 @@
 import { dirname } from "node:path";
 import { mkdir } from "node:fs/promises";
 import type { JsonValue, LayerLevel } from "rp-harness/contract";
-import type { InstallFact } from "./config";
+import { ConfigError, type InstallFact, limitsOf, managedTiming, SERVER_SETTING_DEFS, SERVER_SETTINGS } from "./config";
 import { diskTexts, type LevelFile, readConfig } from "./config-read";
 import { oneFileAtATime, readText, writeWhole } from "./disk";
 import { type Exactly, type Holds, type Infer, type Mutually, route, RouteError, shape } from "./routes";
@@ -485,11 +485,24 @@ async function writeAt(deps: Pick<SettingsDeps, "settings" | "levels" | "folderS
     }
   }
   if (configWrites.length > 0) {
-    const target = (await deps.levels(chat, level === "chat" || level === "character")).find((l) => l.level === level);
+    const levels = await deps.levels(chat, level === "chat" || level === "character");
+    const target = levels.find((l) => l.level === level);
     if (target === undefined) throw new RouteError(409, `The ${level} level has no config file.`);
     await oneFileAtATime(target.disk, async () => {
       const before = (await readText(target.disk)) ?? "";
       const text = configWrites.reduce((at, write) => splicedWith(deps.settings, at, target.file, write), before);
+      // Check the final batch under the file lock. Removing an override
+      // exposes the shipped value, and a batch may change both intervals.
+      const { startMs, askEveryMs, heartbeat } = SERVER_SETTING_DEFS;
+      if (level === "global" && configWrites.some(w => w.key === startMs.key || w.key === askEveryMs.key || w.key === heartbeat.key)) {
+        const shipped = await diskTexts(levels.filter(l => l.level === "shipped"));
+        try {
+          managedTiming(limitsOf(readConfig([...shipped, { level, file: target.file, text }], null, SERVER_SETTINGS)));
+        } catch (error) {
+          if (error instanceof ConfigError) throw new RouteError(400, error.message);
+          throw error;
+        }
+      }
       if (text === before) return;
       await mkdir(dirname(target.disk), { recursive: true });
       await writeWhole(target.disk, text);

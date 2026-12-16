@@ -277,6 +277,7 @@ export class Journal {
     const result = this.db.run("INSERT INTO effect_intent(user,owner,op,idx,path,body) VALUES(?,?,?,?,?,?)",
       [...e.intentKey(intent), e.path, encode({ request, scope, recipient, store, path: e.path,
         resources: approval.resources, release: approval.release })]);
+    e.retain(this.db, { table: "effect_intent", value: request, pin, approval }, result.lastInsertRowid);
     const id = Number(result.lastInsertRowid);
     this.db.run("INSERT INTO effect_fence(user,intent,pin) VALUES(?,?,?)", [this.user, id, encode(pin)]);
     if (mode !== "local") {
@@ -300,6 +301,7 @@ export class Journal {
       [this.user, entry.id, encode(outcome)]);
     const seq = sequence(Number(result.lastInsertRowid));
     const receipt = { ...outcome.receipt, seq };
+    this.evidence.retain(this.db, { table: "effect_receipt", value: entry.request, receipt }, result.lastInsertRowid);
     const { intent } = entry.request;
     const event: WorkEvent = {
       id: digest([this.owner, intent.op, intent.index, seq]), generation: entry.scope.generation,

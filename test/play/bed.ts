@@ -131,7 +131,7 @@ export function makeBed(lumiverse: PlayDeps["lumiverse"] = noLumiverse): Bed {
       if (during !== undefined) {
         const tools = new Map((await engineTools({ store: s, env: store.env, writes, files: shippedTexts(), search: stateScan, due: timeDue(store), grid: gridMoves(), map: mapView(await mapWording(shippedTexts())) })).map((t) => [t.name, t]));
         const tool = tools.get("world_apply") as HostTool;
-        const ctx: ToolCtx = { scope: { user, chat, session: "session-1", turn: begun.id }, agent: { id: "author-1", definition: "author" }, run: begun.id, callId: `call-${++asked}`, signal: new AbortController().signal, onUpdate: () => undefined };
+        const ctx: ToolCtx = { scope: { user, chat, session: "session-1", turn: begun.id }, agent: { id: "author-1", definition: "author" }, run: begun.id, callId: `call-${++asked}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
         await during(async (operations) => {
           const out = await tool.run(asHarnessPasses(tool, { operations }), ctx);
           expect(out.error).toBeUndefined();

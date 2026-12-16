@@ -108,7 +108,7 @@ test.skip("the tools say each answer in a line of the answers' file, and a row t
   const deps: EngineDeps = { store: s, env: bed.store.env, writes: bed.writes, files: shippedTexts(), search: stateScan, ...PORTS, worlds: service };
   const tools = new Map((await engineTools(deps)).map((x) => [x.name, x]));
   const run = async (name: string, args: JsonObject): Promise<ToolResult> => {
-    const ctx: ToolCtx = { scope: { user: USER, chat: "tool-chat", session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined };
+    const ctx: ToolCtx = { scope: { user: USER, chat: "tool-chat", session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
     return tools.get(name)!.run(args, ctx);
   };
   expect(tools.get("rules_apply")).toMatchObject({ lane: "engine", tier: "write" });
@@ -144,7 +144,7 @@ test("where the scene stands in another reality of the chat's own world, a row i
   const tools = new Map((await engineTools({ store: s, env, writes: deps.writes, files: shippedTexts(), search: stateScan, ...PORTS, worlds: service } as unknown as EngineDeps)).map((x) => [x.name, x]));
   const tool = tools.get("rules_add");
   expect(Object.keys((tool?.parameters as { properties: object }).properties)).not.toContain("reality");
-  const ctx: ToolCtx = { scope: { user: USER, chat: "c", session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: "call-1", signal: new AbortController().signal, onUpdate: () => undefined };
+  const ctx: ToolCtx = { scope: { user: USER, chat: "c", session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: "call-1", signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
   const r = await tool?.run({ table: "feat", id: "power_attack", row: { label: "Power Attack", kind: "feat", text: "A penalty to hit for damage." } }, ctx);
   expect(r?.error).toBeUndefined();
   wordsFromFiles(r as ToolResult);

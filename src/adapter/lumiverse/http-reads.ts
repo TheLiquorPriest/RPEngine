@@ -10,6 +10,7 @@
 // `lumiverse.reads.keepSeconds`, 15 seconds) and let go the moment an event Lumiverse sent says it changed.
 
 import { isRecord, type JsonValue } from "../../shared/json";
+import { httpBooks } from "./http-books";
 import { HTTP_KEEP_MS, KEEP, KEPT, Memo } from "./memo";
 import type { LumiverseReads, LvStep, Places } from "./reads";
 import { bookFrom, characterFrom, chatFrom, entryFrom, messageFrom, personaFrom, presetFrom, settingFrom, Unreadable, type LvEntry, type LvMessage } from "./rows";
@@ -166,6 +167,7 @@ export function createHttpReads(session: LumiverseSession, settings: () => HttpR
 
   return {
     kind: "http",
+    httpBooks: (user, brief, workers, signal, mounted) => httpBooks(session, user, brief, workers, signal, mounted, PAGE),
     // `GET /api/v1/chats/:id?messages=false` (`routes/chats.routes.ts:410-421`).
     async chat(chat) {
       return held(KEEP.chat(chat), "row", async () => {

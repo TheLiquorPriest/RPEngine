@@ -9,10 +9,12 @@
 // with the drawer shut reads nothing for it. The client reaches RPE directly when the page can, else
 // through the extension (client.ts).
 
+import type { RecoveryLink } from "../shared/recovery-wire";
+import { RECOVERY_CSS, RecoveryOpen, RecoveryStrip } from "./recovery";
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { scrollParent } from "../frontend/scroll";
-import { createStore, type Readable, useSelect } from "./store";
+import { createStore, type Readable, type Store, useSelect } from "./store";
 import { AppContext, type Route, type UiApp, useApp } from "./app";
 import { createClient, extensionConnector } from "./client";
 import { chatFrame, type FrameEnv, type SurfaceList } from "./chat";
@@ -41,6 +43,8 @@ export interface ShellMount {
   root: HTMLElement;
   ctx: DrawerContext & LumiverseContext;
   road: RelayChannel;
+  recovery?: RecoveryLink;
+  activate?(): void;
 }
 
 /** What `mount` hands back: how to take the pages away, how to show a page (the drawer tab itself is opened by whoever calls), and the surfaces RPE draws in Lumiverse's chat, which the loader registers. */
@@ -79,37 +83,53 @@ function stickToPanel(el: HTMLElement): () => void {
   };
 }
 
-/** Whether `el` has been on screen yet: false until it first is (the drawer opened on RPE's tab), then true for good. */
-function useSeen(el: { current: HTMLElement | null }): boolean {
+/** Keep pages mounted once seen. Run recovery checks only while this tab and its document are visible. */
+function useSeen(el: { current: HTMLElement | null }) {
   const [seen, setSeen] = useState(false);
+  const [visible, setVisible] = useState(false);
   useEffect(() => {
     const target = el.current;
-    if (seen || target === null) return undefined;
+    if (target === null) return;
+    let onScreen = false;
+    const update = () => setVisible(onScreen && !document.hidden);
     const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      observer.disconnect();
-      setSeen(true);
-    });
+      const entry = entries.at(-1);
+      onScreen = !!entry?.isIntersecting && entry.intersectionRatio > 0;
+      if (onScreen) setSeen(true);
+      update();
+    }, { threshold: [0, Number.EPSILON] });
     observer.observe(target);
-    return () => observer.disconnect();
-  }, [seen]);
-  return seen;
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  return { seen, visible };
 }
 
 /** The drawer's bar of pages and the page they show, drawn once the drawer is first seen; an entry goes to the chat Lumiverse has open, whatever the page now shows. */
-function DrawerShell(props: { active: Readable<string | null> }) {
+function DrawerShell(props: { active: Readable<string | null>; recovery?: RecoveryLink; requested: Store<HTMLElement | null> }) {
   const app = useApp();
   const route = useSelect(app.route, (r) => r);
   const active = useSelect(props.active, (chat) => chat);
   const root = useRef<HTMLDivElement>(null);
-  const seen = useSeen(root);
+  // Pinned and detached tabs can be visible even when the main drawer is closed.
+  const { seen, visible } = useSeen(root);
+  const [ordinary, setOrdinary] = useState(false);
+  const recovery = props.recovery;
+  const trigger = useRef<(() => void) | null>(null);
   useEffect(() => (root.current === null ? undefined : stickToPanel(root.current)), []);
   return (
     <div ref={root} class="lre rpe rpe-drawer">
       <div class="rpe-drawer-bar">
+        {visible && recovery && <RecoveryStrip link={recovery} trigger={trigger} requested={props.requested} onOrdinary={setOrdinary} />}
         <PagesBar place="drawer" current={route.page} disabled={() => false} go={(id) => app.go(routeFor(id, active))} />
       </div>
-      {seen ? <Frame route={route} /> : null}
+      {seen ? <RecoveryOpen.Provider value={recovery ? {
+        open: () => trigger.current?.(),
+        ordinary: visible && ordinary ? (timeout) => recovery.ordinary(timeout) : undefined,
+      } : null}><Frame route={route} /></RecoveryOpen.Provider> : null}
     </div>
   );
 }
@@ -117,7 +137,7 @@ function DrawerShell(props: { active: Readable<string | null> }) {
 /** Puts RPE's pages in the drawer tab's root. */
 export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounted {
   const { root, ctx } = shell;
-  const removeStyle = ctx.dom.addStyle(UI_CSS);
+  const removeStyle = ctx.dom.addStyle(UI_CSS + RECOVERY_CSS);
   const settings = createUiSettings(siteStorage(() => globalThis.localStorage));
   const client = createClient(extensionConnector(shell.road, deps, settings));
   const stopSettings = settings.follow(client);
@@ -149,7 +169,12 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   const keptChunk = once(() => importHostFile(ctx, "frontend/widget", process.env.LRE_BUILD_ID ?? "dev") as Promise<KeptChunk>);
   // The chat's own surfaces, drawn in Lumiverse's chat (the web shell has no chat to adorn and makes none). They share one bridge to Lumiverse.
   const chatHost = keptHost();
-  const env: FrameEnv = { client, chat: active, open: go, settings, timers: deps.timers, host: chatHost, kept: keptChunk };
+  const requested = createStore<HTMLElement | null>(null);
+  const openRecovery = shell.recovery && shell.activate ? (origin: HTMLElement) => {
+    shell.activate?.();
+    requested.set(origin);
+  } : undefined;
+  const env: FrameEnv = { openRecovery, client, chat: active, open: go, settings, timers: deps.timers, host: chatHost, kept: keptChunk };
   const app: UiApp = {
     shell: "drawer",
     client,
@@ -166,7 +191,7 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   render(
     <UiSettingsContext.Provider value={settings}>
       <AppContext.Provider value={app}>
-        <DrawerShell active={active} />
+        <DrawerShell active={active} recovery={shell.recovery} requested={requested} />
       </AppContext.Provider>
     </UiSettingsContext.Provider>,
     root,

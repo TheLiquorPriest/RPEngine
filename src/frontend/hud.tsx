@@ -42,8 +42,9 @@ export interface HudSize {
 
 /** The HUD pill; `waiting` is what it says while the chat's world cannot be drawn yet (RPE gets it ready, or works it out), in place of its values or beside them. */
 export function Hud(props: { resize(size: HudSize): void; waiting?: string | null }) {
-  const waiting = props.waiting ?? null;
   const app = useApp();
+  const failed = useSelect(app.sync, state => state.failed);
+  const waiting = props.waiting ?? failed;
   const view = useView();
   const viewport = useSelect(app.host.viewport, (vp) => vp);
   const activity = useSelect(app.sync, (state) => state.activity);
@@ -68,7 +69,7 @@ export function Hud(props: { resize(size: HudSize): void; waiting?: string | nul
     const observer = new ResizeObserver(measure);
     observer.observe(target);
     return () => observer.disconnect();
-  }, [open, mode, viewport.width, viewport.height, hud, activity?.state, activity?.label, view?.staged?.label, view?.notCarried?.length, waiting]);
+  }, [open, mode, viewport.width, viewport.height, hud, activity?.state, activity?.label, activity?.phase, activity?.lanes, activity?.waiting?.count, activity?.waiting?.first, activity?.beside, activity?.cancellable, view?.staged?.label, view?.notCarried?.length, waiting]);
 
   // Closing the details hands focus back to the pill instead of dropping it on the page. When they
   // closed for Map or Actions, that opens now, from the pill, so closing it returns focus there.
@@ -162,7 +163,7 @@ export function Hud(props: { resize(size: HudSize): void; waiting?: string | nul
           <Icon name="chevron-down" size={16} />
         </button>
       )}
-      {waiting !== null ? (
+      {waiting !== null && !activity ? (
         <span role="status" aria-live="polite">
           {waiting}
         </span>
@@ -356,8 +357,9 @@ export function statusLineFull(view: StateView | null): view is StateView & { hu
  * this job.
  */
 export function StatusLine(props: { waiting?: string | null; extra?: ComponentChildren }) {
-  const waiting = props.waiting ?? null;
   const app = useApp();
+  const failed = useSelect(app.sync, state => state.failed);
+  const waiting = props.waiting ?? failed;
   const view = useView();
   const mobile = useSelect(app.host.viewport, (vp) => isMobile(vp));
   const activity = useSelect(app.sync, (state) => state.activity);
@@ -403,10 +405,10 @@ export function StatusLine(props: { waiting?: string | null; extra?: ComponentCh
             </>
           ) : null}
         </span>
-        {waiting !== null ? <span class="lre-chat-status-text">{waiting}</span> : activity?.state === "running" ? <ActivityLine /> : view.status === "in_flight" ? <span class="lre-chat-pulse" role="img" aria-label="A turn is in progress" title="A turn is in progress" /> : null}
+        {waiting !== null ? <span class="lre-chat-status-text">{waiting}</span> : activity?.state !== "running" && view.status === "in_flight" ? <span class="lre-chat-pulse" role="img" aria-label="A turn is in progress" title="A turn is in progress" /> : null}
         {view.status === "paused" ? <Badge tone="warn">Paused</Badge> : null}
       </button>
-      {activity?.state === "failed" ? <ActivityLine compact /> : null}
+      {activity !== null ? <ActivityLine compact /> : null}
       <NotCarriedPresses view={view} />
       <WaitingPress view={view} />
       {props.extra}

@@ -1,0 +1,251 @@
+// §5.revisions. Only these locators cross into the independent store resolver.
+// None carries a credential, a grant, a proposed action or a caller's proof.
+import type { Database } from "bun:sqlite";
+import type {
+  AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
+} from "rp-harness/contract";
+import type { BoardLookup, BoardObserver } from "../board/observations";
+import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
+import type { SteerPress } from "../../shared/steer";
+import type { CallAuth } from "../../app/routes";
+import type { EvidenceService } from "../evidence";
+import type { EffectService } from "../effects";
+import type { Approval, Request } from "../evidence/journal";
+import type { EvidenceHost } from "../evidence/scope";
+
+export type Destination = {
+  chat: string | null; session?: string; turn?: string; run?: string; generation?: string;
+  kind: string; id: string; rev?: string;
+};
+export type ReadTarget = Destination & {
+  depth: "summary" | "detail"; field?: string; operation: string; entry?: string; parts?: Ref | [string, number, number];
+};
+export type Press = Destination & { generation: string; rev: string };
+export type Producer = { store: string; checkpoint: string; submission: string; attempt: string; run: string };
+export type Recovery = { store: string; op: string; index: number };
+// A page can request one specific read with its send. It never supplies a
+// plan, work assignment, template, grant or invocation.
+export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; source: Ref };
+export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
+export type TalkOrigin = Catalog & {
+  catalog?: Catalog;
+  writer: string;
+  live(): boolean;
+  seal(value: unknown): string;
+};
+export type Lookup =
+  | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
+  | { kind: "post"; user: string; session: string; run: string; message: string; read?: TalkRead }
+  | { kind: "producer"; user: string; producer: Producer }
+  | { kind: "recover"; user: string; key: Recovery };
+
+export type TraceTarget = Pick<StockTraceRecord, "scope" | "path" | "generation" | "run" | "attempt"> & { agent?: string; kind?: StockTraceRecord["event"]["kind"] };
+export type BeatPlan = { work: WorkRef; bindingRev: string; use: string; artifact: Ref; parts: Ref[] };
+export type BeatProof = {
+  chosen: BeatPlan;
+  revision: Pick<ArtifactRevision, "scope" | "artifact" | "rev" | "contentDigest" | "origin" | "parts">;
+  window: { artifact: Ref; head: Ref; parts: Ref[] } | null;
+  role?: Ref;
+};
+export type Catalog = { scope: TrustedRunScope; root: string; store: string };
+export type SeatOwner = { user: string; chat: string | undefined; session: string };
+export type TaskKey = { task: number; conversation: number; kind: "generation" | "reporter" | "listen" };
+export interface Writer {
+  current(): (SeatOwner & { generation: string; store: string; writer: string; attempt?: string }) | undefined;
+  check(key: TaskKey): "unknown" | "held" | "owned";
+  until?(key: TaskKey): Promise<void> | undefined;
+  interrupted(run: string): boolean;
+}
+export type Binding = { request: Request; approval: Approval; policy: Ref; empty?: Ref };
+export type ProducerPort = NonNullable<AuthorityPort["producer"]>;
+export type ProducerCall = Parameters<ProducerPort["authorize"]>[0];
+export type ProducerPlan = NonNullable<Awaited<ReturnType<ProducerPort["authorize"]>>>;
+export type RunnerRequest = Catalog & { writer: string; run: string; agent: AgentRef; inputDigest: string };
+export type Enrollment = {
+  authorization?: string;
+  request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
+  record: NonNullable<ReturnType<ProducerPort["record"]>>;
+};
+export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string };
+export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
+export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
+export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
+export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+  liveActor?: ActorProof;
+  // The writer resolves the effective invocation against the original approval.
+  // The request is a selector only. Re-read the result before dispatch.
+  dispatchTalk?(call: ProducerCall, live: () => boolean): Promise<boolean>;
+  finishTalk?(live: () => boolean): Promise<void>;
+  prepareRead?(call: ProducerCall, checkpoint: string, dispatch: boolean, live: () => boolean): Promise<boolean>;
+  approved?(db: Database, call: ProducerCall): ApprovalPlan | undefined;
+  unit?(db: Database, op: string, index: number): Unit | undefined;
+  delivery?(db: Database): boolean;
+}
+export interface RunnerHold extends Destinations, Pick<EvidenceHost, "visible" | "external"> {
+  issue?(checkpoint: string, authorization: string): Promise<void>;
+  current(db: Database): Enrollment | undefined;
+  destination?(db: Database, intent: EffectIntent): Ref | undefined;
+  release(): void;
+}
+export type Admission = Pick<AuthorityLease, "scope" | "root" | "store" | "actor" | "agent" |
+  "run" | "origin" | "checkpoint" | "basis" | "limits" | "use"> & {
+  recipient: string;
+  registry: Awaited<ReturnType<ContractsPort["registry"]>>;
+  incarnation?: string;
+  catalog?: Catalog;
+  commandDigest?: string;
+  live?: LiveRecord;
+  producer?: Producer;
+  enrollment?: Enrollment;
+  traceAttempt?: number;
+  field?: string;
+  threadRun?: boolean;
+  eventDigest?: string;
+  binding?: Unit;
+  // null records independently verified absence of a beat predicate.
+  beats?: BeatProof | null;
+};
+
+// Held by the authenticated destination until release, including across awaits.
+// Read the original immutable operation and current grant/path/dependencies under
+// the writer. A recovery hold can attest only the original journal identity.
+export interface Held extends Destinations, Pick<EvidenceHost, "visible" | "external" | "attest" | "observed" | "intake"> {
+  current(db: Database): Admission | undefined;
+  head?(): LiveObservation | undefined;
+  destination(db: Database, intent: EffectIntent): Ref | undefined;
+  release(): void;
+}
+
+type Background = Extract<Lookup, { kind: "producer" | "recover" }>;
+export type CloseSelection = { session: string; chat: string | null; generation: string; rev: string; epoch: string; attempt?: string };
+export type Original = {
+  target: Press; control: Control; variant: OwnerCommand; live?: LiveRecord;
+  close?: { scope: TrustedRunScope; store: string; writer: string; opened: number; catalog?: Catalog & { writer: string } };
+};
+export type CloseIntent = (call: SteerCall, op: string, close?: CloseSelection) => Promise<Original | undefined>;
+// Writer-owned, supplied only at the existing bindAuthority installation.
+export interface LiveRecord {
+  scope: TrustedRunScope;
+  writer: string;
+  store: string;
+  action: SteerAction;
+  head: LiveObservation;
+  confirmTurn?: string;
+  adapterGeneration?: string;
+  mandate?: Ref;
+  // These projections are required only for the corresponding actions.
+  view?: RunView;
+  recipient?: { address: string; to: string };
+  lead?: { key: string; standing: boolean };
+  jobStamp?: string;
+  custody?: Pick<AuthorityLease, "actor" | "checkpoint" | "basis"> & { origin: WorkRef };
+}
+export interface PressHold extends Partial<Pick<EvidenceHost, "visible" | "external">> {
+  current(): Original | undefined;
+  // Independently observed current selection. A retained receipt needs
+  // only current(), including its original immutable selection.
+  head?(): LiveObservation | undefined;
+  release(): void;
+}
+export interface ActorProof {
+  approval?(target: ApprovalTarget): boolean;
+  member(): LiveSelection | undefined;
+  observe(read: () => Promise<string | undefined>, custody: NonNullable<LiveRecord["custody"]>): () => void;
+  // Exact persisted approval, still visible and usable by this enrollment.
+  retained(op: string): { original: Original; on?: Required<RunOnChange> } | undefined;
+}
+export type TalkActor = { member: LiveSelection; custody: NonNullable<LiveRecord["custody"]> };
+export type ObserveTalk = (scope: TrustedRunScope, run: string) => TalkActor | undefined;
+export interface ThreadWriter {
+  active: ObserveTalk;
+  current(session: string): NonNullable<Original["close"]> | undefined;
+  seal(value: unknown): string;
+}
+export interface ThreadOwner {
+  connect(writer: ThreadWriter): void;
+  open(auth: CallAuth, chat: string | null, signal: AbortSignal): Promise<{ session: string; store: string; attempt: string }>;
+  withdraw(call: SteerCall, op: string): Promise<boolean>;
+}
+export interface LiveInputs {
+  board?: BoardLookup;
+  actor?(request: RunnerRequest): ActorProof | undefined;
+  activation: LiveAuthority["activation"];
+  mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
+}
+export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { action: SteerAction; press?: SteerPress; mandate?: Ref } };
+
+export interface AuthorityMount {
+  limits(): AuthorityLimits;
+  registry(): Admission["registry"];
+  // The authenticated inventory issuer owns the principal and grant even
+  // while admission is barred. A different identity requires a new mount.
+  inventory(user: string): { scope: HostUserScope; barred: boolean; state: InventoryState };
+  store(owner: SeatOwner): string | undefined;
+  catalog(user: string, chat: string | undefined): string | undefined;
+  seat(owner: SeatOwner): Writer | undefined;
+  pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
+  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
+  work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean } | undefined): WorkPort;
+  // The destination retains the independently observed press and revision.
+  threads?: ThreadOwner;
+  original?(call: PressRequest, op: string): Promise<PressHold | "ambiguous" | undefined>;
+  live?: LiveInputs;
+  submit?(origin: TalkOrigin, request: RunnerRequest, read: TalkRead | undefined,
+    enroll: () => Promise<RunnerHold | undefined>): Promise<RunnerHold | undefined>;
+  receipt?(origin: TalkOrigin, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
+  enroll?(request: RunnerRequest, signal: AbortSignal): Promise<RunnerHold | undefined>;
+  lead?(scope: TrustedRunScope, definition: string): AgentRef | undefined;
+  open(): void;
+  close(): Promise<void>;
+}
+
+export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  observeTalk?(read: ObserveTalk): void;
+  openThread?: ThreadOwner["open"];
+  withdrawThread?: ThreadOwner["withdraw"];
+  readonly cursorKey: Uint8Array;
+  receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
+  steering?: SteerSource & BoardObserver;
+  closeIntent?: CloseIntent;
+  activation?: LiveAuthority["activation"];
+  // Resolve through the same open writer inventory as seat(), including the
+  // original root on recovery. No store allocation or guessed thread for reads.
+  store(owner: SeatOwner): string | undefined;
+  writer(owner: SeatOwner): string | undefined;
+  catalog(user: string, chat: string | undefined): Catalog | undefined;
+  hold(locator: Lookup, signal: AbortSignal, auth?: CallAuth, definition?: (scope: RunScope) => Promise<string>): Promise<Held | undefined>;
+  // Enumerate every authenticated root and journal family under the startup
+  // barrier. Empty batches are progress. A partial walk must throw.
+  pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
+  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  // state covers the validity of the ledger, including its active writers.
+  // The lane separately checks the barrier and outstanding work for idle.
+  inventory(user: string): { scope: HostUserScope; barred: boolean; state: InventoryState };
+}
+
+export type CancelAdapter = (current: () => boolean) => Promise<boolean>;
+
+export interface LaneCalls {
+  read<T>(auth: CallAuth, target: ReadTarget, signal: AbortSignal, call: (scope: TrustedRunScope) => Promise<T>): Promise<T>;
+  command<T>(auth: CallAuth, target: Press, control: Control, variant: OwnerCommand, signal: AbortSignal,
+    call: (scope: TrustedRunScope & OwnerScope, bindStop: (cancel: CancelAdapter) => void) => Promise<T>, witness?: string): Promise<T>;
+}
+
+export interface LaneAuthority extends LaneCalls {
+  openThread?: ThreadOwner["open"];
+  withdrawThread?: ThreadOwner["withdraw"];
+  steering?: SteerSource;
+  closeIntent?: CloseIntent;
+  activate(): Promise<void>;
+  current(): HostUserScope | undefined;
+  post(auth: CallAuth, session: string, message: string, sink: ReplySink, signal: AbortSignal,
+    stored?: () => void, read?: TalkRead): Promise<void>;
+  receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
+  produce<T>(producer: Producer, signal: AbortSignal, call: (scope: TrustedRunScope,
+    services: { evidence: EvidenceService; effects: EffectService }) => Promise<T>): Promise<T>;
+  correction?(admission: ToolAdmission): (CorrectionGrant & { call: ProducerCall; checkpoint: string }) | undefined;
+  trace(target: TraceTarget): boolean;
+  beatCount(scope: TrustedScope, work: WorkRef): { value: number; proof: Ref } | undefined;
+}

@@ -20,6 +20,7 @@
 // credential, so a request there is held to no Host, Origin or key, and is given no CORS answers, which
 // no browser can use there.
 
+import { controlPath } from "./recovery/runtime";
 import type { BunRequest, Server } from "bun";
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, rmSync } from "node:fs";
@@ -50,6 +51,7 @@ function addressOf(server: Server<LiveSocketData> | null, request: Request): str
 }
 
 export interface ServerParts {
+  recovery?: (request: Request) => Promise<Response>;
   stopping?: () => boolean;
   /** An accepted long request may outlive its socket, but only until the stop deadline. */
   deadline?: AbortSignal;
@@ -484,9 +486,15 @@ export function startServer(parts: ServerParts): RunningServer {
     const route = placed.route;
     const blocked = () => (stopping() && !(route.method === "GET" && route.path === "/api/v1/status")) || (route.method !== "GET" && parts.restarting?.());
     const words = parts.stoppingWords ?? "RPE is stopping in order: try again once it has started again.";
-    if (blocked()) return withCors(refusal(path, 503, words), origin);
+    // A returning process can still authenticate and validate an arrival to say exactly
+    // which digest it refused. Latch the gate across the body read. Never call the handler
+    // on that request, even if the hold has since ended, or open auth during shutdown.
+    const arrival = on === "tcp" && route.access === "extension" && route.method === "POST" && route.path === "/api/v1/ext/arrived" && !("raw" in route);
+    let digest: string | undefined;
+    let held = blocked();
+    if (held && (!arrival || stopping())) return withCors(refusal(path, 503, words), origin);
     const admit = (): void => {
-      if (blocked()) throw new RouteError(503, words);
+      if (held || blocked()) throw new RouteError(503, words, digest && !stopping() ? { taken: false } : {});
     };
     // Every call is the user's this RPE belongs to: it opens for no one before the install names him. On the owner's socket a page
     // route is the owner's own call: only his account can open it.
@@ -497,7 +505,9 @@ export function startServer(parts: ServerParts): RunningServer {
       if (route.access === "page" && on === "tcp") refused.refused(addressOf(server, request), "token");
       return withCors(refusal(path, 401, ACCESS_WORDS[route.access as "page" | "provider" | "extension"]), origin);
     }
-    if (route.method !== "GET") parts.admitted?.();
+    // Older extensions presented the owner's key alone.
+    if (arrival && request.headers.has("x-rpe-user") && request.headers.get("x-rpe-user") !== user) return withCors(refusal(path, 403, ACCESS_WORDS.extension), origin);
+    if (!held && route.method !== "GET") parts.admitted?.();
     // Every request's body is held to its route's limit, whatever its method. Bun hands no route the body of a
     // GET or a HEAD, and no route takes one, so what such a request's headers say of a body refuses it.
     let bytes: Uint8Array<ArrayBuffer> | null = null;
@@ -518,22 +528,28 @@ export function startServer(parts: ServerParts): RunningServer {
     const json = (handOver: boolean) => async (): Promise<unknown> => {
       signal.throwIfAborted();
       if (bytes === null || bytes.byteLength === 0) throw new SyntaxError("The request has no body.");
-      if (bytes.byteLength <= config.server.workerParseBytes) return JSON.parse(new TextDecoder().decode(bytes));
-      const pool = route.method === "POST" && route.access === "page" && CONTROL_POSTS.has(route.path) ? controls : parts.workers;
-      try {
-        const parsed = await pool.run("parseJson", bytes, handOver ? [bytes.buffer] : [], { signal });
-        signal.throwIfAborted();
-        return parsed;
-      } catch (error) {
-        // A raw provider can catch a JSON error itself. Capacity and cancellation
-        // failures must survive that catch and cannot trigger generation.
-        if (!invalidJson(error)) parseFailure = error;
-        throw error;
+      let body: unknown;
+      if (bytes.byteLength <= config.server.workerParseBytes) body = JSON.parse(new TextDecoder().decode(bytes));
+      else {
+        const pool = route.method === "POST" && route.access === "page" && CONTROL_POSTS.has(route.path) ? controls : parts.workers;
+        try {
+          const parsed = await pool.run("parseJson", bytes, handOver ? [bytes.buffer] : [], { signal });
+          signal.throwIfAborted();
+          body = parsed;
+        } catch (error) {
+          // A raw provider can catch a JSON error itself. Capacity and cancellation
+          // failures must survive that catch and cannot trigger generation.
+          if (!invalidJson(error)) parseFailure = error;
+          throw error;
+        }
       }
+      if (arrival && isRecord(body) && typeof body.hash === "string" && /^[a-f0-9]{64}$/i.test(body.hash)) digest = body.hash;
+      return body;
     };
     const rest = route.path.endsWith("/*") ? restOf(route.path, path) : null;
     try {
-      admit();
+      if (arrival) held ||= blocked();
+      else admit();
       // The chat a route names is waited for while RPE prepares it (after a start or an update), and taken on where the route keeps or
       // changes something of it: a chat Lumiverse does not have is refused in words. A route that only reads it answers a chat RPE does
       // not hold as an untouched chat reads, and makes nothing. A declared route does both inside its work, so a page's request answered
@@ -572,6 +588,10 @@ export function startServer(parts: ServerParts): RunningServer {
       const asked: Asked = { path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
       return withCors(await answerDeclared(route, asked, cursorKey), origin);
     } catch (error) {
+      // Only the admission gate and the update reservation can vouch for non-delivery.
+      if (digest && !stopping() && error instanceof RouteError && (error.status === 503 || error.status === 409) && error.fields.taken === false) {
+        return withCors(refusal(path, error.status, error.message, undefined, { taken: false, hash: digest, user, retryAfterMs: config.service.heartbeatMs }), origin);
+      }
       // A Lumiverse sign-in that RPE or Lumiverse refused is told in the log, by the address it came from and never its password.
       if (route.path === LUMIVERSE_SIGNIN_PATH && error instanceof RouteError && (error.status === 401 || error.status === 403 || error.status === 429)) refused.refused(addressOf(server, request), "account");
       return withCors(failure(error, path, at, placed.area), origin);
@@ -592,6 +612,7 @@ export function startServer(parts: ServerParts): RunningServer {
     if (!access.has("command")) tcpRoutes[pattern] = (request, server) => answer("tcp", request, server, byMethod, request.params);
     if (!access.has("provider") && !access.has("extension")) socketRoutes[pattern] = (request) => onSocket(request, byMethod, request.params);
   }
+  if (parts.recovery) socketRoutes[controlPath] = request => parts.recovery!(request);
   const websocket = liveSockets(parts.live, {
     messageBytes: config.live.messageBytes,
     follows: config.live.follows,

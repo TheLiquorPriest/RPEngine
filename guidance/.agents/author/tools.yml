@@ -22,6 +22,7 @@ tools:
   write_reply: "held"
   reply_edit: "held"
   reply_release: "held"
+  scene_dependency: "reach"
   session: "held"
   gap_check: "held"
   story_query: "held"
@@ -58,6 +59,7 @@ as:
       write_reply: "off"
       reply_edit: "off"
       reply_release: "off"
+      scene_dependency: "off"
       session: "off"
     families:
       artifact: "out"
@@ -72,6 +74,7 @@ as:
       write_reply: "off"
       reply_edit: "off"
       reply_release: "off"
+      scene_dependency: "off"
       session: "off"
     families:
       artifact: "out"
@@ -83,5 +86,6 @@ for:
   # Bootstrap job (`author/bootstrap.md`): draws principals' bases and writes cast records from chat history.
   bootstrap:
     tools:
+      scene_dependency: "off"
       cast_update: "held"
       perceive: "reach"

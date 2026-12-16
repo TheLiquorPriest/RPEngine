@@ -18,7 +18,7 @@
 //   `_tier.cast`, `director`, `co-writer`, `narrator`, and `editor`, and `listed` into `_all`, and
 //   nothing else.
 
-import type { AgentWay, DeclaredTools, DefinitionRun, DefinitionSkill, GeneralRunView, Handed, JsonValue, LayerLevel, ListedDefinition, RegisteredTool, RunAs, RunSource, Scope, UserScope, WorkflowView } from "rp-harness/contract";
+import type { AgentWay, DeclaredTools, DefinitionRun, DefinitionSkill, GeneralRunView, Handed, HostTool, JsonValue, LayerLevel, ListedDefinition, RegisteredTool, RunAs, RunSource, Scope, UserScope, WorkflowView } from "rp-harness/contract";
 import { parseDefinition } from "rp-harness/helpers";
 import { type Exactly, type Holds, type Infer, route, RouteError, shape } from "../app";
 import { readText } from "../app/disk";
@@ -413,8 +413,8 @@ export interface AgentsRoutesDeps {
   /** Tree root folder (`app.paths.files`) and `OwnFiles` writer for inspecting and editing agent folders. */
   filesRoot?: string;
   own?(): OwnFiles;
-  /** Host tools' declared rights (`toolName -> rightKey`) for disagreement detection. */
-  toolRights?(user: string, chat: string | null): Promise<ReadonlyMap<string, string>>;
+  /** Host tools' declared rights and any restricted states for disagreement detection. */
+  toolRights?(user: string, chat: string | null): Promise<ReadonlyMap<string, Pick<HostTool, "right" | "rightStates">>>;
   /** Whether the chat (or globally when null) is before its first turn after an update (`4.01-tasks.md` §4.64 (f)). */
   beforeFirstTurnAfterUpdate?(user: string, chat: string | null): boolean;
 }
@@ -511,7 +511,7 @@ export function agentsReads(deps: AgentsRoutesDeps): AgentsReads {
         deps.own !== undefined && deps.filesRoot !== undefined
           ? inspectAgentFolder(deps.filesRoot, deps.own().locationOf(user, chat), agent)
           : Promise.resolve({ files: [], scenarios: [{ id: "", label: "General" }], shadowed: [], ownWords: [], shippedParts: [] }),
-        deps.toolRights !== undefined ? deps.toolRights(user, chat) : Promise.resolve(new Map<string, string>()),
+        deps.toolRights !== undefined ? deps.toolRights(user, chat) : Promise.resolve(new Map<string, Pick<HostTool, "right" | "rightStates">>()),
         this.generalRuns(user, chat),
       ]);
 
