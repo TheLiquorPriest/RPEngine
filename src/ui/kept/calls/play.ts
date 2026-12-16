@@ -12,6 +12,7 @@
 // narrator's view, the tidy-up switch) are read and set as the chat's settings, at its level, through the settings routes (PlanChatUI-P4
 // item 2); the engine choice goes with the old engines and is not offered.
 
+import { takeStop } from "../play/source";
 import type { RequestBody } from "../../../frontend/registry";
 import type { TapAsk } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
@@ -79,6 +80,7 @@ async function choices(ctx: CallContext, chat: string, request: Of<"lre.chat.kno
 export const calls: CallFile = {
   name: "play",
   takes: (request) =>
+    request.type === "lre.cancel" ||
     request.type === "lre.action" ||
     request.type === "lre.fix" ||
     request.type === "lre.edit" ||
@@ -87,6 +89,21 @@ export const calls: CallFile = {
     (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP) || request.chip.startsWith(HALTED_CHIP) || request.chip.startsWith(NEXT_MESSAGE_CHIP) || request.chip.startsWith(WHOLE_FILES_CHIP) || request.chip.startsWith(CARRY_REPORT_CHIP) || request.chip.startsWith(IMPROVISED_CHIP) || request.chip.startsWith(UNDERSTUDY_CHIP) || request.chip.startsWith(OBJECTION_CHIP))),
   async serve(request, ctx): Promise<ServedBody> {
     switch (request.type) {
+      case "lre.cancel": {
+        const { chatId: chat, turn } = request;
+        if (ctx.looking() || !chat?.trim() || chat !== ctx.chat() || !turn?.trim() || request.confirmTurn !== turn || !takeStop(ctx.client, chat, turn, request.target)) throw new Refusal("conflict", "This turn is no longer available to stop.");
+        // A joined answer belongs to a different target. Never redirect or repeat this press.
+        const { run, generation, epoch, attempt, rev } = request.target;
+        const op = crypto.randomUUID();
+        const query = { run, generation, epoch, attempt, rev, op, confirmTurn: turn };
+        const { stopped, receipt } = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn }, { query, singleAttempt: true }));
+        if (typeof stopped !== "boolean" || !receipt || receipt.op !== op || receipt.requested !== "stopTurn" ||
+            receipt.generation !== generation || receipt.observed !== rev || !receipt.argsDigest ||
+            (receipt.target !== turn && !(receipt.state === "refused" && receipt.target === "")) ||
+            !["requested", "pending", "effective", "refused", "uncertain"].includes(receipt.state) ||
+            (stopped && receipt.state !== "effective")) throw new Refusal("internal", "No Stop receipt was returned.");
+        return { cancelled: stopped, receipt };
+      }
       case "lre.action": {
         const chat = chatOf(request, ctx);
         const reply = await tap(ctx, chat, { kind: "action", action: request.action, params: request.params, source: request.source, ...(request.text === undefined ? {} : { text: request.text }), ...(request.now === true ? { now: true } : {}), ...(request.tell === undefined ? {} : { tell: request.tell }) });

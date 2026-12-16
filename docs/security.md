@@ -43,6 +43,18 @@ The extension takes RPE's registration only at a bare address on this machine (a
 
 **One RPE serves one Lumiverse user.** A sign-in as another user is refused before anything is written.
 
+## Recovery permissions
+
+[Local enrollment](install.md#recover-a-managed-runtime-from-lumiverse) permits the named Lumiverse account to request a confirmed start or restart of one verified service. The monitor runs separately under the same non-root account. It opens an outbound connection using the saved sign-in. The owner-only Unix socket checks readiness against a heartbeat from the same running process. The extension receives no shell, paths, process IDs or choice of unit. The monitor refuses changed commands, overrides, pending maintenance or an unverified installation.
+
+The installed extension's `rpeRecovery` list holds a digest of the origin, account and installation, the installation scope and a public key for each pairing. The private signing key stays in RPE's secrets file. Local enrollment, verified renewal after Update and revocation can change the matching public entry. Each account restores its own pin. A conflict blocks renewal. The monitor verifies the host's current installation, worker build statement, files and live manifest before accepting a new registration. The browser checks the live public key and the signature on each answer. Neither a first sender nor restored extension storage can grant permission.
+
+The monitor renews its independent saved sign-in while RPE is offline. A lost sign-in stops its connection. After an authorized replacement for the same account it verifies the binding and registers again. The browser separately asks Lumiverse about its current session immediately before each press and checks the same session, user and document key at confirmation. It sends no login data through the extension.
+
+When the configured local Lumiverse database is readable, the monitor reads only expiry information for the enrolled account. It filters for canonical unexpired UTC timestamps before reading up to `service.sessionRows` matches. It reads no session tokens and writes nothing to that database. No valid row means refusal. An absent or unreadable database adds no assurance and the other checks still apply. Another login, including the monitor's own, can satisfy this account check even after the browser signs out. Lumiverse controls already issued tickets and sockets. The monitor cannot prove that a specific browser session remains signed in or that a person pressed a button.
+
+Denial withdraws permission before cleanup. A manager job already submitted can finish. RPE keeps the enrollment and operation journal in the private `.service` directory outside the replaceable application and extension. It records intent before dispatch and checks the manager job, invocation, boot, expected build, readiness and advancing heartbeat. A lost reply never triggers another dispatch. Only an intact journal checked under the operation lock can certify absence. Keep the same tab for a pending operation. A new tab, a different account or key, or lost browser storage cannot recover that tab's receipt. An unknown outcome, lost journal or full ledger (`service.recoveryReceipts`) needs local inspection before fresh enrollment. The cooldown and service start limits also apply.
+
 ## Secrets
 
 Your model providers' keys, sign-ins to providers, and RPE's sign-in to Lumiverse are in `secrets.json` in RPE's data folder, which only your account can read. They are never in the files agents see, never in a transcript or a turn's folder, and never sent to a page. Your Lumiverse password is asked for when RPE signs in, and is not kept.

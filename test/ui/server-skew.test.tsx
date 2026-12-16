@@ -10,7 +10,13 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import type { BuildsStatus } from "../../src/shared/api";
 import { AppContext, type Route, type UiApp, useApp } from "../../src/ui/app";
-import { type Connector, createClient, type RpeClient } from "../../src/ui/client";
+import { type ClientState, type Connector, createClient, type RpeClient } from "../../src/ui/client";
+import type { RecoveryLink, RecoveryRoute, RecoveryIntent } from "../../src/shared/recovery-wire";
+import type { RecoveryObservation } from "../../src/shared/recovery";
+import { RecoveryOpen, RecoveryStrip } from "../../src/ui/recovery";
+import { recoveryWords } from "../../src/ui/recovery-words";
+import { pagesDiffer, slots } from "../../src/ui/pages/runtime/identity";
+import { buildWords } from "../../src/ui/pages/runtime/build-words";
 import { Frame, PagesBar, routeFor } from "../../src/ui/frame";
 import type { PageEntry } from "../../src/ui/page-entry";
 import { PAGES } from "../../src/ui/page-list";
@@ -71,7 +77,7 @@ const RPE_3_2_1_3_06: Readonly<Record<string, (body: unknown) => unknown>> = {
 /** The stand-in and what the drawer is given beside it. */
 interface OldRpe {
   asked: { key: string; body: unknown }[];
-  /** Routes the stand-in answers beyond 3.2.1.3.06's, as RPE does once it has taken the new build. */
+  /** Routes the stand-in adds or changes once it has taken the new build. */
   taken: Record<string, (body: unknown) => unknown>;
   client: RpeClient;
   settings: UiSettings;
@@ -79,7 +85,7 @@ interface OldRpe {
 }
 
 /** The stand-in RPE 3.2.1.3.06: what each call asked, and each answered as that build's router answers it (its refusal of a route it has not, `server.ts` there). */
-function oldRpe(): OldRpe {
+function oldRpe(history?: (query: URLSearchParams) => Promise<{ status: number; text: string }>): OldRpe {
   const asked: { key: string; body: unknown }[] = [];
   const taken: Record<string, (body: unknown) => unknown> = {};
   const road: Road = {
@@ -87,8 +93,9 @@ function oldRpe(): OldRpe {
     async request(method, path, body) {
       const at = path.split("?")[0] ?? path;
       const key = `${method} ${at}`;
-      const answer = RPE_3_2_1_3_06[key] ?? taken[key];
+      const answer = taken[key] ?? RPE_3_2_1_3_06[key];
       asked.push({ key, body: body === undefined ? undefined : JSON.parse(body) });
+      if (history && key === "GET /api/v1/status/changelog") return history(new URLSearchParams(path.split("?")[1]));
       if (answer === undefined) return { status: 404, text: JSON.stringify({ error: `RPE has no ${method} ${at}.` }) };
       return { status: 200, text: JSON.stringify(answer(body === undefined ? undefined : JSON.parse(body))) };
     },
@@ -139,10 +146,10 @@ async function settled(): Promise<void> {
 }
 
 /** The drawer's frame as `extension.tsx` mounts it (its bar of pages atop, the frame under it, its page settings following RPE), on `client`, opened on `start` (Live, as a first opening is). */
-async function drawer(rpe: OldRpe, pages: readonly PageEntry[] = PAGES, start: Route = { page: "live", chat: "c1" }) {
+async function drawer(rpe: OldRpe, pages: readonly PageEntry[] = PAGES, start: Route = { page: "live", chat: "c1" }, recovery: { open(): void; ordinary?(): Promise<boolean> } | null = null, shell: UiApp["shell"] = "drawer") {
   const route = createStore<Route>(start);
   const app: UiApp = {
-    shell: "drawer",
+    shell,
     client: rpe.client,
     route,
     build: NEW,
@@ -162,7 +169,7 @@ async function drawer(rpe: OldRpe, pages: readonly PageEntry[] = PAGES, start: R
         <div class="rpe-drawer-bar">
           <PagesBar place="drawer" current={at.page} disabled={() => false} go={(id) => app.go(routeFor(id, "c1", pages))} />
         </div>
-        <Frame route={at} pages={pages} />
+        <RecoveryOpen.Provider value={recovery}><Frame route={at} pages={pages} /></RecoveryOpen.Provider>
       </div>
     );
   }
@@ -222,8 +229,10 @@ describe("the drawer against RPE 3.2.1.3.06", () => {
     expect(runtime).not.toBeNull();
     const skew = shell.root.querySelector("[data-skew]");
     expect(skew?.getAttribute("data-skew")).toBe(`${OLD} ${NEW}`);
-    expect(words(skew)).toContain(`RPE on the server runs build ${OLD}; the extension, and these pages, are build ${NEW}.`);
-    expect(words(skew)).toContain(OLD_BUILDS.words);
+    expect(words(skew)).toContain(NEW);
+    expect(words(runtime)).toContain(OLD_BUILDS.words);
+    expect(words(runtime)).toContain(buildWords.legacy);
+    expect(words(runtime)).not.toContain("older");
     expect(words(runtime)).toContain("rpe-ann.service");
     await act(() => shell.button("Update now").click());
     await settled();
@@ -240,9 +249,9 @@ describe("the drawer against RPE 3.2.1.3.06", () => {
     // The test's pages are not in the bar, which offers the shipped ones: the route goes to it as a tap would.
     await act(() => shell.route.set({ page: "newer" }));
     await settled();
-    const failed = shell.root.querySelector('[data-page-failed="older"]');
+    const failed = shell.root.querySelector('[data-page-failed="builds"]');
     expect(words(failed)).toContain("This page could not be shown");
-    expect(words(failed)).toContain(`RPE on the server runs build ${OLD}, which is older than this page needs: these pages are build ${NEW}.`);
+    expect(words(failed)).toContain(buildWords.mismatch(OLD, NEW));
     expect(words(failed)).toContain("GET /api/v1/storage/chat");
     expect(words(shell.nav())).toContain("Live");
     await act(() => shell.button("Go to Runtime").click());
@@ -258,8 +267,8 @@ describe("the drawer against RPE 3.2.1.3.06", () => {
     // A page that throws on a field that RPE does not send fails alone too, and the bar takes the user on from it.
     await act(() => shell.route.set({ page: "shape" }));
     await settled();
-    expect(words(shell.root.querySelector('[data-page-failed="older"]'))).toContain("This page could not be shown");
-    expect(words(shell.root.querySelector('[data-page-failed="older"]'))).toContain("room");
+    expect(words(shell.root.querySelector('[data-page-failed="builds"]'))).toContain("This page could not be shown");
+    expect(words(shell.root.querySelector('[data-page-failed="builds"]'))).toContain("room");
     await shell.tap("Runtime");
     expect(shell.route.get().page).toBe("runtime");
     expect(shell.root.querySelector('[data-page="runtime"]')).not.toBeNull();
@@ -282,4 +291,328 @@ describe("the drawer against RPE 3.2.1.3.06", () => {
     expect(asked).toContain("GET /api/v1/status/builds");
     expect([`GET ${STATUS_PATH}`, `GET ${SESSION_PATH}`].filter((key) => !frozen.includes(key))).toEqual([]);
   });
+});
+
+const currentKey = "a".repeat(64);
+const waitingKey = "b".repeat(64);
+const firstVersion = "7.2.3.9.99";
+const nextVersion = "7.2.3.10.02";
+
+function releases(version = nextVersion): BuildsStatus {
+  const named = { series: "River", release: "Valley", build: "Birch" };
+  const harness = { ...named, build: "Cedar", version: "4.2.1.2.01", commit: "f".repeat(40), tag: "v4.2.1.2.01-alpha" };
+  const verified = (id: string, key: string, version: string): NonNullable<BuildsStatus["identities"]>["running"] => ({
+    state: "verified", id, key, identity: { ...named, type: "alpha", commit: id.repeat(5), version, harness: { ...harness, type: "alpha" } },
+  });
+  return { ...OLD_BUILDS, identities: {
+    running: verified(OLD, currentKey, firstVersion),
+    waiting: verified(NEW, waitingKey, version),
+    disk: verified(NEW, "c".repeat(64), version),
+    extension: { state: "unverified", id: NEW },
+  } };
+}
+
+function notes(version: string, next: string | null, text: string, caution?: string) {
+  const sections = [{ kind: "text", text }];
+  if (caution) sections.push({ kind: "upgrade", text: caution });
+  return { status: 200, text: JSON.stringify({ items: [{ build: "Birch", date: "2 Apr 2030", version, type: "alpha", sections }], next }) };
+}
+
+const buildsRoute = "GET /api/v1/status/builds";
+const buildsAnswer = (builds: BuildsStatus) => ({ name: "rpe", version: OLD, started: 1, builds });
+
+test("page skew compares the paired Harness even at the same Engine commit", () => {
+  const { running } = slots(releases());
+  if (running.state !== "verified") throw new Error("Missing running fixture");
+  expect(pagesDiffer(running, running)).toBe(false);
+  const harness = { ...running.identity.harness, commit: "e".repeat(40) };
+  expect(pagesDiffer({ ...running, identity: { ...running.identity, harness } }, running)).toBe(true);
+});
+
+test("Runtime reads only the verified selectors, puts every upgrade caution first and opens earlier notes on demand", async () => {
+  const reads: string[] = [];
+  const rpe = oldRpe(async query => {
+    const cursor = query.get("cursor");
+    reads.push(cursor ?? query.get("build") ?? "");
+    if (query.get("build") === currentKey) {
+      return cursor ? notes("7.2.3.9.98", null, "previous") : notes(firstVersion, "past", "<img src=x>## extra");
+    }
+    if (cursor === "middle") return notes("7.2.3.10.01", "stop", "between", "second caution");
+    if (cursor === "stop") return notes(firstVersion, "past", "cutoff");
+    return notes(nextVersion, "middle", "newest change", "first caution");
+  });
+  let builds = releases();
+  rpe.taken[buildsRoute] = () => buildsAnswer(builds);
+  const shell = await drawer(rpe, PAGES, { page: "runtime" });
+  try {
+    const body = () => words(shell.root.querySelector('[data-section="builds"]'));
+    expect(reads.sort()).toEqual([currentKey, waitingKey, "middle", "stop"].sort());
+    expect(body()).toContain("Valley · Build Birch");
+    expect(body()).toContain("Valley · Build Cedar");
+    expect(body()).toContain(OLD.repeat(5));
+    expect(body()).toContain(buildWords.unverified);
+    expect(shell.root.querySelector(".rpe-pair a")?.getAttribute("href")).toBe("https://github.com/TheLiquorPriest/RPHarness/blob/v4.2.1.2.01-alpha/CHANGELOG.md");
+    expect(body()).toContain("<img src=x>## extra");
+    expect(shell.root.querySelector(".rpe-notes img")).toBeNull();
+    expect(body()).toMatch(/first caution.*second caution.*newest change.*between.*Update now/);
+    expect(body()).not.toContain("cutoff");
+    expect(body()).not.toContain("previous");
+    await act(() => shell.root.querySelectorAll("summary").find(s => words(s) === buildWords.earlier)!.click());
+    await settled();
+    expect(body()).toContain("previous");
+    expect(reads.at(-1)).toBe("past");
+    builds = releases("7.2.3.9.97");
+    await act(() => shell.button(buildWords.refresh).click());
+    await settled();
+    expect(body()).toContain(buildWords.rollback);
+    expect(body()).not.toContain("newest change");
+    expect(body()).not.toContain("previous");
+    expect(reads.filter(v => v === waitingKey)).toHaveLength(1);
+    expect(rpe.asked.some(a => a.key.startsWith("POST"))).toBe(false);
+  } finally { await shell.close(); }
+});
+
+test("a long upgrade reads bounded batches and keeps cautions ahead of changes on continuation", async () => {
+  let reads = 0;
+  const rpe = oldRpe(async query => {
+    if (query.get("build") === currentKey) return notes(firstVersion, null, "running notes");
+    reads++;
+    const patch = Number(query.get("cursor") ?? "6");
+    return notes(`7.2.3.10.0${patch}`, patch > 1 ? String(patch - 1) : null, `change ${patch}`, `caution ${patch}`);
+  });
+  rpe.taken[buildsRoute] = () => buildsAnswer(releases("7.2.3.10.06"));
+  const shell = await drawer(rpe, PAGES, { page: "runtime" });
+  try {
+    expect(reads).toBe(5);
+    expect(words(shell.root)).toContain(buildWords.partial);
+    await act(() => shell.button(buildWords.more).click());
+    await settled();
+    expect(reads).toBe(6);
+    expect(words(shell.root)).not.toContain(buildWords.partial);
+    expect(words(shell.root)).toMatch(/caution 6.*caution 1.*change 6.*change 1.*Update now/);
+  } finally { await shell.close(); }
+});
+
+test("a lost Update stays unconfirmed through reconnect and the new process supplies its own history", async () => {
+  const rpe = oldRpe(async query => notes(query.get("build") === currentKey ? firstVersion : nextVersion, null, "fresh notes"));
+  const before = releases();
+  rpe.taken[buildsRoute] = () => buildsAnswer(before);
+  rpe.taken["POST /api/v1/update"] = () => { throw new Error("lost"); };
+  const shell = await drawer(rpe, PAGES, { page: "runtime" });
+  try {
+    await act(() => shell.button("Update now").click());
+    await settled();
+    expect(words(shell.root)).toContain("Update unconfirmed");
+    expect(words(shell.root)).toContain(recoveryWords.web);
+    const ids = before.identities!;
+    const after: BuildsStatus = { ...before, running: NEW, restart: "none", update: null, words: "Returned",
+      identities: { ...ids, running: ids.waiting, waiting: { state: "unknown", id: null } } };
+    rpe.taken[buildsRoute] = () => ({ ...buildsAnswer(after), version: NEW, started: 2 });
+    await act(() => shell.button("Try again").click());
+    await settled();
+    expect(words(shell.root)).toContain("Update unconfirmed");
+    expect(words(shell.root.querySelector('[data-notes="running"]'))).toContain(nextVersion);
+    expect(shell.root.querySelector("[data-skew]")).toBeNull();
+    expect(rpe.asked.filter(a => a.key.startsWith("POST"))).toHaveLength(1);
+  } finally { await shell.close(); }
+});
+
+test("a stale cursor discards partial history, rereads builds once and keeps the web recovery directions and Update", async () => {
+  let count = 0;
+  const rpe = oldRpe(async query => {
+    if (query.get("build") === currentKey) return notes(firstVersion, null, "running notes");
+    if (query.has("cursor")) return { status: 400, text: "{}" };
+    if (++count === 1) return notes(nextVersion, "expired", "old partial");
+    return { status: 404, text: "{}" };
+  });
+  rpe.taken[buildsRoute] = () => buildsAnswer(releases());
+  const shell = await drawer(rpe, PAGES, { page: "runtime" }, null, "web");
+  try {
+    expect(rpe.asked.filter(a => a.key === buildsRoute)).toHaveLength(2);
+    expect(words(shell.root)).not.toContain("old partial");
+    expect(words(shell.root)).toContain("running notes");
+    expect(words(shell.root)).toContain(buildWords.unavailable);
+    expect(words(shell.root)).toContain(recoveryWords.web);
+    expect(shell.button("Update now")).toBeDefined();
+  } finally { await shell.close(); }
+});
+
+test("refresh cancels late history, rejects a wrong release and leaves a malformed identity without a link", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof notes>>();
+  const rpe = oldRpe(async query => query.get("build") === currentKey ? pending.promise : notes(firstVersion, null, "wrong release"));
+  const builds = releases();
+  rpe.taken[buildsRoute] = () => buildsAnswer(builds);
+  const shell = await drawer(rpe, PAGES, { page: "runtime" });
+  try {
+    expect(words(shell.root)).toContain(buildWords.unavailable);
+    expect(words(shell.root)).not.toContain("wrong release");
+    rpe.taken[buildsRoute] = () => ({ ...buildsAnswer(builds), builds: { ...builds, identities: {
+      running: { ...builds.identities?.running, identity: { harness: { tag: "../../bad" } } }, disk: null,
+    } } });
+    await act(() => shell.button(buildWords.refresh).click());
+    pending.resolve(notes(firstVersion, null, "late release"));
+    await settled();
+    expect(words(shell.root)).not.toContain("late release");
+    expect(words(shell.root)).toContain(buildWords.unverified);
+    expect(shell.root.querySelector(".rpe-pair a")).toBeNull();
+    expect(shell.button("Update now")).toBeDefined();
+  } finally { await shell.close(); }
+});
+
+test("the drawer recovers outside the disabled frame, leaves the draft mounted and reconnects only after a confirmed result", async () => {
+  const rpe = oldRpe();
+  const observed: RecoveryObservation = {
+    work: "busy", service: "running", heartbeat: "lost", readiness: "lost", action: "interrupt",
+    maintenance: "none", checkedAt: 10, boot: "first", revision: "one",
+  };
+  const operations: RecoveryIntent[] = [];
+  const link: RecoveryLink = {
+    pending: () => false, cancel() {}, async ordinary() { return false; },
+    async ask(intent) {
+      operations.push(intent);
+      if (intent === "status") return { kind: "status", observed, verified: true };
+      if (intent === "prepare") return { kind: "prepared", challenge: { observed, nonce: "held", id: "receipt", document: "one", key: "public", route: {} as RecoveryRoute, expires: 30010 } };
+      return { kind: "outcome", outcome: "recovered" };
+    },
+  };
+  const trigger = { current: null };
+  const app: UiApp = {
+    client: rpe.client, route: createStore<Route>({ page: "live", chat: null }), shell: "drawer", timers: rpe.timers,
+    keptHost: () => { throw new Error(); }, kept: () => Promise.withResolvers<never>().promise, go() {},
+  };
+  const root = page.document.createElement("div");
+  const button = (text: string) => root.querySelectorAll("button").find((node) => words(node) === text)!;
+  const tap = async (text: string) => { await act(() => button(text).click()); await settled(); };
+  try {
+    await act(() => render(
+      <AppContext.Provider value={app}>
+        <RecoveryStrip link={link} trigger={trigger} />
+        <div inert><textarea /></div>
+      </AppContext.Provider>, root as unknown as HTMLElement));
+    await settled();
+    const draft = root.querySelector("textarea")!;
+    draft.value = "unfinished";
+    button(recoveryWords.open).focus();
+    await tap(recoveryWords.open);
+    await tap(recoveryWords.action.interrupt);
+    expect(words(root)).toContain(recoveryWords.risk);
+    expect(operations).not.toContain("confirm");
+    await tap(recoveryWords.cancel);
+    expect(page.document.activeElement).toBe(button(recoveryWords.open));
+    expect(operations).not.toContain("confirm");
+    await tap(recoveryWords.open);
+    await tap(recoveryWords.action.interrupt);
+    expect(rpe.asked).toHaveLength(0);
+    await tap(recoveryWords.confirm.interrupt);
+    expect(operations.filter((intent) => intent === "confirm")).toHaveLength(1);
+    expect(words(root)).toContain(recoveryWords.outcome.recovered);
+    expect(rpe.client.state.get().phase).toBe("direct");
+    expect(root.querySelector("textarea")).toBe(draft);
+    expect(draft.value).toBe("unfinished");
+    expect(rpe.asked.some((ask) => ask.key === "POST /api/v1/service/restart")).toBe(false);
+  } finally {
+    await act(() => render(null, root as unknown as HTMLElement));
+    rpe.client.close();
+  }
+});
+
+test("a failed explicit reconnect unlocks fresh review for the same healthy idle boot, never an automatic restart", async () => {
+  const rpe = oldRpe();
+  const state = createStore<ClientState>({ phase: "failed", error: "offline" });
+  const operations: RecoveryIntent[] = [];
+  let now = 10;
+  let pending = false;
+  let ordinary = false;
+  let maintenance: RecoveryObservation["maintenance"] = "none";
+  let revision = "first";
+  const link: RecoveryLink = {
+    pending: () => pending, cancel() {}, async ordinary() { return false; },
+    async ask(intent) {
+      operations.push(intent);
+      const observed: RecoveryObservation = {
+        service: "running", heartbeat: "advancing", readiness: "ready", work: "idle", action: "restart",
+        checkedAt: now, boot: "one", maintenance, revision,
+      };
+      if (intent === "status") return { kind: "status", observed, verified: true };
+      if (intent === "prepare") return { kind: "prepared", challenge: { observed, nonce: "held", id: "receipt", document: "one", key: "public", route: {} as RecoveryRoute, expires: now + 30000 } };
+      pending = true;
+      return { kind: "outcome", outcome: "unknown" };
+    },
+  };
+  const trigger = { current: null };
+  const timers = new Set<() => void>();
+  const app: UiApp = {
+    client: { ...rpe.client, state, reconnect() { state.set({ phase: "connecting" }); state.set({ phase: "failed", error: "offline" }); } },
+    route: createStore<Route>({ page: "live", chat: null }), shell: "drawer",
+    timers: { now: () => now, setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn as () => void); } },
+    keptHost: () => { throw new Error(); }, kept: () => Promise.withResolvers<never>().promise, go() {},
+  };
+  const root = page.document.createElement("div");
+  const button = (text: string) => root.querySelectorAll("button").find((node) => words(node) === text);
+  const tap = async (text: string) => { await act(() => button(text)!.click()); await settled(); };
+  try {
+    await act(() => render(
+      <AppContext.Provider value={app}>
+        <RecoveryStrip link={link} trigger={trigger} onOrdinary={(ok) => { ordinary = ok; }} />
+      </AppContext.Provider>, root as unknown as HTMLElement));
+    await settled();
+    button(recoveryWords.open)!.focus();
+    await tap(recoveryWords.open);
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    await tap(recoveryWords.reconnect);
+    expect(operations).toEqual(["status", "status"]);
+    expect(button(recoveryWords.action.restart)).toBeDefined();
+    maintenance = "migration";
+    await tap(recoveryWords.check);
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    maintenance = "none";
+    revision = "second";
+    now += 30000;
+    await act(() => { for (const callback of [...timers]) callback(); });
+    await settled();
+    expect(operations.at(-1)).toBe("status");
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    await tap(recoveryWords.reconnect);
+    await tap(recoveryWords.action.restart);
+    expect(operations).not.toContain("confirm");
+    await tap(recoveryWords.confirm.restart);
+    expect(words(root)).toContain(recoveryWords.outcome.unknown);
+    await tap(recoveryWords.status);
+    expect(words(root)).toContain(recoveryWords.pending);
+    expect(words(root)).toContain(recoveryWords.state.running);
+    expect(button(recoveryWords.action.restart)).toBeUndefined();
+    await act(() => state.set({ phase: "relay", why: "returned" }));
+    await tap(recoveryWords.receipt);
+    expect(operations.at(-1)).toBe("outcome");
+    expect(operations.filter((op) => op === "confirm")).toHaveLength(1);
+    expect(ordinary).toBe(false);
+  } finally {
+    await act(() => render(null, root as unknown as HTMLElement));
+    expect(timers.size).toBe(0);
+    rpe.client.close();
+  }
+});
+
+test("only a freshly verified ordinary drawer can invoke the existing live service restart", async () => {
+  const rpe = oldRpe();
+  const read = RPE_3_2_1_3_06["GET /api/v1/service"]!;
+  rpe.taken["GET /api/v1/service"] = () => ({ ...(read(undefined) as object), restart: "none" });
+  rpe.taken["POST /api/v1/service/restart"] = () => OLD_BUILDS;
+  let opened = 0;
+  let allowed = false;
+  const shell = await drawer(rpe, PAGES, { page: "runtime" }, {
+    open() { opened++; },
+    async ordinary() { return allowed; },
+  });
+  const calls = () => rpe.asked.filter((a) => a.key === "POST /api/v1/service/restart");
+  try {
+    await act(() => shell.button("Restart").click());
+    await settled();
+    expect(opened).toBe(1);
+    expect(calls()).toHaveLength(0);
+    allowed = true;
+    await act(() => shell.button("Restart").click());
+    await settled();
+    expect(calls()).toHaveLength(1);
+  } finally { await shell.close(); }
 });

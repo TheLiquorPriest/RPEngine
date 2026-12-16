@@ -7,8 +7,7 @@ import { useState } from "preact/hooks";
 import type { JobChange, UndoReply } from "../../../shared/api";
 import { Badge, Banner, Button } from "../../../frontend/components";
 import { useApp } from "../../app";
-import { useRead } from "../../reading";
-import { errorWords } from "../../words";
+import { useJobRead, useJobRequest } from "./requests";
 import { valueWords } from "../turns/changes";
 import { TurnTold } from "../turns/told";
 
@@ -79,21 +78,26 @@ export function JobChanges(props: { job: string; stamp: number }) {
   const [nth, setNth] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<{ done: boolean; words: string } | null>(null);
+  const request = useJobRequest();
   const [problem, setProblem] = useState<string | null>(null);
-  const changes = useRead(() => app.client.call("GET /api/v1/jobs/:job/changes", { job: props.job }), [props.job, props.stamp, nth]);
-  const press = (what: string, go: () => Promise<UndoReply>, kind: "one" | "all"): void => {
+  const changes = useJobRead(async signal => {
+    const reply = await app.client.call("GET /api/v1/jobs/:job/changes", { job: props.job }, { signal, singleAttempt: true });
+    if (reply.job !== props.job) throw Error("stale");
+    return reply;
+  }, [props.job, props.stamp, nth]);
+  const press = (what: string, go: (signal: AbortSignal) => Promise<UndoReply>, kind: "one" | "all"): void => {
     if (busy !== null) return;
     setBusy(what);
     setProblem(null);
-    go().then(
+    void request(go,
       (answer) => {
         setBusy(null);
         setSaid({ done: answer.recorded.length > 0, words: undoWords(answer, kind) });
         setNth((n) => n + 1);
       },
-      (error: unknown) => {
+      words => {
         setBusy(null);
-        setProblem(errorWords(error));
+        setProblem(words);
       },
     );
   };
@@ -121,12 +125,12 @@ export function JobChanges(props: { job: string; stamp: number }) {
           <p class="rpe-meta">{`${list.length} ${list.length === 1 ? "change" : "changes"} recorded, ${left} that you can still undo.`}</p>
           <ul class="rpe-entries">
             {list.map((change) => (
-              <ChangeLine key={change.id} change={change} busy={busy} onUndo={(id) => press(id, () => app.client.call("POST /api/v1/jobs/:job/changes/:change/undo", { job: props.job, change: id }), "one")} />
+              <ChangeLine key={change.id} change={change} busy={busy} onUndo={(id) => press(id, signal => app.client.call("POST /api/v1/jobs/:job/changes/:change/undo", { job: props.job, change: id }, { signal, singleAttempt: true }), "one")} />
             ))}
           </ul>
           {left === 0 ? null : (
             <div class="lre-inline rpe-wrap">
-              <Button size="sm" variant="danger" busy={busy === "all"} onClick={() => press("all", () => app.client.call("POST /api/v1/jobs/:job/undo", { job: props.job }), "all")}>
+              <Button size="sm" variant="danger" busy={busy === "all"} onClick={() => press("all", signal => app.client.call("POST /api/v1/jobs/:job/undo", { job: props.job }, { signal, singleAttempt: true }), "all")}>
                 Undo all
               </Button>
             </div>
@@ -140,7 +144,11 @@ export function JobChanges(props: { job: string; stamp: number }) {
 /** The gap checks, consents and rules a job was told as it went: its working. */
 export function JobTold(props: { job: string; stamp: number }) {
   const app = useApp();
-  const told = useRead(() => app.client.call("GET /api/v1/jobs/:job/told", { job: props.job }), [props.job, props.stamp]);
+  const told = useJobRead(async signal => {
+    const reply = await app.client.call("GET /api/v1/jobs/:job/told", { job: props.job }, { signal, singleAttempt: true });
+    if (reply.job !== props.job) throw Error("stale");
+    return reply;
+  }, [props.job, props.stamp]);
   const nothingTold = told.value !== null && told.value.told.gapChecks.length + told.value.told.consents.length + told.value.told.rules.length + told.value.told.attachments.length + told.value.told.dropped.length === 0;
   return (
     <div class="lre-stack" data-job-told>

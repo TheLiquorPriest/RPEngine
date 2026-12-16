@@ -8,7 +8,7 @@ import { CHAT, dataOf, rig, USER } from "./rig";
 test("a call of no turn is recorded as his own change, a roll of no turn is drawn from its call, and a job he started reads what it recorded", async () => {
   const t = await rig();
   const as = async (job: string | null, name: string, args: JsonObject, callId = `call-${Math.random()}`): Promise<ToolResult> => {
-    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-2" }, agent: { id: "talk-1", definition: "assistant", ...(job !== null ? { job } : {}) }, run: "run-2", callId, signal: new AbortController().signal, onUpdate: () => undefined };
+    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-2" }, agent: { id: "talk-1", definition: "assistant", ...(job !== null ? { job } : {}) }, run: "run-2", callId, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
     return t.tools.get(name)!.run(args, ctx);
   };
   const set = (value: string): JsonObject => ({ operations: [{ op: "set", at: "bram", key: "mood", value, source: { from: "prose" } }] });

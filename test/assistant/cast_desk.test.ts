@@ -15,7 +15,7 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
-const NAMES = ["cast_read", "cast_perceptions", "cast_strike", "cast_perception_write", "cast_pin", "cast_redraw", "cast_bind", "cast_name"];
+const NAMES = ["cast_read", "cast_perceptions", "cast_reword", "cast_strike", "cast_perception_write", "cast_pin", "cast_redraw", "cast_bind", "cast_name"];
 
 /** A bed whose chat plays a starter world, with Lumiverse's stand-in holding a card, and replies for the turns it plays. */
 async function bed(): Promise<TurnBed> {
@@ -55,6 +55,7 @@ async function cast(b: TurnBed): Promise<{ bram: string; wren: string; seal: str
       { character: made.wren, part: "knowledge", item: null, value: { text: "The reeve's seal is chipped." } },
       { character: made.wren, part: "knowledge", item: null, value: { text: "Bram owes rent.", how: "Overheard in the market." } },
       { character: made.wren, part: "memory", item: null, value: { text: "Bram's hand shook as he passed me the letter.", gist: "Bram's shaking hand.", top: true } },
+      { character: made.wren, part: "mind", item: null, value: { kind: "feeling", text: "Concern.", about: ["Bram"] } },
     ]),
   );
   return { ...made, seal: rows[0]?.item ?? "", rent: rows[1]?.item ?? "" };
@@ -79,7 +80,7 @@ async function record(b: TurnBed, who: string): Promise<Record> {
   return (await b.page<Record>("GET", `/api/v1/chats/${CHAT}/cast/${who}`)).body;
 }
 
-test("a talk of a chat finds the eight Cast tools, and a talk of no chat is told they work on a chat", async () => {
+test("a talk of a chat finds the Cast tools, and a talk of no chat is told they work on a chat", async () => {
   const b = await bed();
   const offer = await talkOffer(b, TALK_OF_CHAT);
   for (const name of NAMES) expect({ name, family: offer.family(name) }).toEqual({ name, family: "cast_desk" });
@@ -127,6 +128,47 @@ test("cast_read gives the cast and one character's record as the page does, at a
   expect(unknown?.error).toBe(true);
   expect(linesOf(unknown)[0]).toContain("There is no Zed in the cast");
   expect(wren).not.toBe("");
+});
+
+test("the owner Assistant reads the current revision and edits one private entry through the Cast operation", async () => {
+  const b = await bed();
+  const { wren, bram } = await cast(b);
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  expect(offer.family("cast_reword")).toBe("cast_desk");
+  const tool = (await b.turns.env.tools.all(TALK_OF_CHAT)).find((t) => t.name === "cast_reword")!;
+  for (const part of ["mind", "memories"]) {
+    const read = async () => held(await offer.call("cast_read", { who: wren, at: `/${part}/items/0` })).value;
+    const before = await read();
+    if (!isObject(before) || typeof before.rev !== "string" || typeof before.id !== "string") throw new Error("missing current entry");
+    const body = { who: wren, id: before.id, rev: before.rev, text: `A private change to ${part}.` };
+    for (const agent of [{ id: "other", definition: "ensemble", plays: "ferry" }, { id: "other", definition: "character", plays: wren }, { id: "other", definition: "author" }]) {
+      const denied = await tool.run(body, { scope: TALK_OF_CHAT, agent, run: "run-talk", callId: crypto.randomUUID(), signal: new AbortController().signal, onUpdate: () => undefined });
+      expect(denied.error).toBeDefined();
+      expect(JSON.stringify(denied)).not.toContain(body.text);
+    }
+    expect((await offer.call("cast_reword", { ...body, who: bram }))?.error).toBeDefined();
+    const invalid = await offer.call("cast_reword", { ...body, text: " " });
+    expect(invalid?.error).toBeDefined();
+    expect(linesOf(invalid).join("").trim()).not.toBe("");
+    expect(await read()).toEqual(before);
+    const done = await offer.call("cast_reword", body);
+    expect(done?.error).toBeUndefined();
+    expect(linesOf(done).join("")).toContain(body.id);
+    expect(held(done)).toEqual({ chat: CHAT, who: wren, id: body.id, changed: true });
+    expect(JSON.stringify(done)).not.toContain(body.text);
+    expect(receiptOf(done)).toMatchObject({ changed: [`chat:${CHAT}:cast:${wren}`] });
+    const now = await read();
+    if (!isObject(now) || typeof now.rev !== "string") throw new Error("missing revision");
+    expect(now.rev).not.toBe(body.rev);
+    expect(now.fields).toMatchObject({ text: body.text });
+    const stale = await offer.call("cast_reword", body);
+    expect(stale?.error).toBeDefined();
+    expect(linesOf(stale).join("")).toContain(body.id);
+    const unchanged = await offer.call("cast_reword", { ...body, rev: now.rev });
+    expect(held(unchanged).changed).toBe(false);
+    expect(linesOf(unchanged).join("")).toContain(body.id);
+    expect(receiptOf(unchanged)).toBeUndefined();
+  }
 });
 
 test("cast_strike strikes an entry as the user's own change, takes the strike back, and refuses what the record does not hold", async () => {

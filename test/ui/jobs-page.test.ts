@@ -2,12 +2,13 @@
 
 import { describe, expect, test } from "bun:test";
 import type { JobView, LiveEvent } from "../../src/shared/api";
+import { jobOutcome, jobPress } from "../../src/ui/pages/jobs/actions";
 import { controlsOf, jobHeard } from "../../src/ui/pages/jobs/open";
 import { listedJobs } from "../../src/ui/pages/jobs/page";
 import { limitsOf } from "../../src/ui/pages/jobs/start";
 
 const job = (id: string, state: JobView["state"], chat: string | null = "c1", over: Partial<JobView> = {}): JobView =>
-  ({ id, agent: "historian", brief: "Read the past.", state, scope: chat === null ? { user: "u" } : { user: "u", chat, session: "s" }, startedBy: "user", started: 1, usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, ...over }) as JobView;
+  ({ id, agent: "historian", brief: "Read the past.", state, scope: chat === null ? { user: "u", session: "s" } : { user: "u", chat, session: "s" }, startedBy: "user", started: 1, usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, ...over });
 
 describe("the jobs listed", () => {
   test("a chat's, in a state, or all of them; a job of no chat is every chat's only", () => {
@@ -56,5 +57,46 @@ describe("the limits he types", () => {
   test("an empty field sets none, a whole number of at least one is kept, anything else is named", () => {
     expect(limitsOf({ calls: "3", tokens: "", time: "90" })).toEqual({ limits: { calls: 3, time: 90 }, bad: [] });
     expect(limitsOf({ calls: "0", tokensIn: "2.5", tokensOut: "x" }).bad).toEqual(["Calls at most", "Tokens in at most", "Tokens out at most"]);
+  });
+});
+
+describe("guarded job replies", () => {
+  const current = job("one", "running", null);
+  const observed = { chat: null, run: current.id, epoch: "branch", attempt: "attempt", generation: "g", rev: "r" };
+
+  test("neither a visible job nor an effective receipt alone proves the press applied to this job", () => {
+    const pending = jobPress(current, "cancel", observed);
+    if (!pending) throw Error("missing press");
+    const receipt = { op: pending.press.op, requested: "cancelJob", generation: "g", target: current.id,
+      observed: "r", argsDigest: "d", state: "effective" };
+    const ok = { job: { ...current, state: "cancelled" }, done: true, receipt };
+    expect(jobOutcome(pending, null)).toBe("uncertain");
+    expect(jobOutcome(pending, { job: current })).toBe("uncertain");
+    expect(jobOutcome(pending, { receipt, done: true })).toBe("uncertain");
+    expect(jobOutcome(pending, { ...ok, done: false })).toBe("uncertain");
+    for (const change of [{ op: "other" }, { requested: "pauseJob" }, { observed: "v2" }, { target: "two" },
+      { generation: "g2" }, { argsDigest: "" }, { argsDigest: "changed" }]) {
+      expect(jobOutcome(pending, { ...ok, receipt: { ...receipt, ...change } })).toBe("uncertain");
+    }
+    for (const next of [job("two", "cancelled", null), job("one", "cancelled"), { ...current, started: 2 },
+      { ...current, target: { generation: "g2", run: current.id, job: current.id } }]) {
+      expect(jobOutcome(pending, { ...ok, job: next })).toBe("uncertain");
+    }
+    expect(jobOutcome(pending, { ...ok, receipt: { ...receipt, state: "pending" } })).toBe("pending");
+    expect(jobOutcome(pending, { ...ok, receipt: { ...receipt, state: "refused" } })).toBe("refused");
+    expect(jobOutcome(pending, ok)).toBeNull();
+  });
+
+  test("unproved, queued and threshold targets cannot borrow the current job id", () => {
+    expect(jobPress(current, "cancel")).toBeUndefined();
+    expect(jobPress(current, "pause", { ...observed, run: "two" })).toBeUndefined();
+    expect(jobPress(job("one", "queued", null), "hold", observed)).toBeUndefined();
+    const asking = job("one", "asking", null);
+    expect(jobPress(asking, "on", observed)).toBeUndefined();
+    const target = { job: current.id, run: current.id, generation: "g", rev: "r" };
+    const pinned = { ...asking, target, asks: { at: 4, tokens: 5, target: { ...target, question: "q", questionRev: "q-r" } } };
+    expect(jobPress(pinned, "end", observed)?.press).toMatchObject(observed);
+    expect(jobPress(pinned, "on", { ...observed, generation: "g2" })).toBeUndefined();
+    expect(jobPress(pinned, "on", { ...observed, rev: "other" })).toBeUndefined();
   });
 });

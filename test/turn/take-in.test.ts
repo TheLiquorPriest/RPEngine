@@ -10,11 +10,13 @@
 // model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JsonObject } from "rp-harness/contract";
-import type { Answer } from "rp-harness/testing/rig";
+import type { AgentRef, JsonObject } from "rp-harness/contract";
+import { type Answer, gate } from "rp-harness/testing/rig";
 import { CastRecord, chatLine, findCharacter } from "../../src/cast";
+import { addCharacter, type CastWrite, castingItemId, writeCast } from "../../src/cast/record";
+import { Lines, SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import { untakenPerceptions } from "../../src/cast/memory";
 import { castAt } from "../../src/cast/path";
 import { NO_SESSION } from "../../src/turn/turns";
@@ -212,6 +214,18 @@ test("the press starts one job for each character the cast holds, however its na
 
   // A name the cast does not hold starts nothing, and is answered so in the cast's words.
   expect(await press(["Nobody Here"])).toEqual({ jobs: [], refused: [{ character: "Nobody Here", why: "There is no Nobody Here in the cast." }] });
+  const answers = Lines.parse(readFileSync(join(SHIPPED_GUIDANCE, ".prompts", "cast-answers.md"), "utf8"), "cast-answers.md");
+  await b.app.writes.run((db) => {
+    addCharacter(db, USER, CHAT, "Lark", 1);
+    const extra = addCharacter(db, USER, CHAT, "Mica", 1);
+    writeCast(b.turns.store, { user: USER, chat: CHAT, turn: null, by: "player", agent: null, job: null, at: null, now: 3 },
+      [{ character: extra.id, part: "casting", item: castingItemId(extra.id), value: { as: "extra" } }]);
+  });
+  expect(await press(["Mica", "Lark"])).toEqual({ jobs: [], refused: [
+    { character: "Mica", why: answers.line("page_take_in_not_played", { who: "Mica", as: "extra" })! },
+    { character: "Lark", why: answers.line("page_take_in_not_played", { who: "Lark" })! },
+  ] });
+  expect((await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs).toEqual([]);
   // Two ways of writing her name are one character: one job, under the name the cast holds.
   const first = await press([WREN, WREN.toLowerCase()]);
   expect(first.refused).toEqual([]);
@@ -323,16 +337,237 @@ test("a supporting character in a group is taken in by its group's session: one 
   const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed(cast, theirs, 20) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
-  const pressed = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ASH] })).body;
+  await b.turns.harness.jobs.setSwitches(USER, { held: true });
+  const pressed = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ASH, ASH.toLowerCase()] })).body;
+  expect(JSON.stringify(pressed)).not.toContain("memberIds");
   expect(pressed.refused).toEqual([]);
   expect(pressed.jobs.map((j) => j.character)).toEqual([ASH]);
+  const id = pressed.jobs[0]!.job.id;
+  const ash = findCharacter(b.turns.store.db, USER, [CHAT], ASH)!;
+  const selected = { id, memberIds: [ash.id] };
+  expect(await b.turns.harness.jobs.get(USER, id)).toMatchObject({ ...selected, state: "queued" });
+  const hold = await b.page("POST", `/api/v1/jobs/${id}/hold`);
+  expect(hold.body).toMatchObject({ job: { state: "held" } });
+  expect(JSON.stringify(hold.body)).not.toContain("memberIds");
+  await b.restart();
+  expect(await b.turns.harness.jobs.get(USER, id)).toMatchObject({ ...selected, state: "held" });
+  expect(await b.turns.castJobs({ user: USER, chat: CHAT }, Infinity)).toMatchObject([{ id, state: "held", members: [ash.id] }]);
+  const release = await b.page("POST", `/api/v1/jobs/${id}/release`);
+  expect(release.body).toMatchObject({ job: { state: "queued" } });
+  expect(JSON.stringify(release.body)).not.toContain("memberIds");
+  await b.turns.harness.jobs.setSwitches(USER, { held: false });
   await jobDone(b);
 
   const [job] = (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs;
   expect([job?.agent, job?.plays, job?.for, job?.brief]).toEqual(["ensemble", "the-lamp", "take-in", `Take in what these members of your group have perceived and not yet taken in: ${ASH}. Do it one member at a time, as your instructions on taking in say. There is no scene to act in: this is their memory work.`]);
   expect(briefs).toHaveLength(1);
   const u = b.turns.store.user(USER);
-  const ash = findCharacter(b.turns.store.db, USER, chatLine(u, CHAT), ASH)!;
   expect(untakenPerceptions(CastRecord.read(b.turns.store, USER, castAt(u, CHAT, null)), ash.id)).toEqual([]);
   expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key)).toEqual(["ensemble:the-lamp"]);
+  expect(job).toMatchObject({ ...selected, state: "done" });
+  for (const path of ["", "/record"]) {
+    const first = await b.page<{ answer: string }>("GET", `/api/v1/jobs/${id}${path}`);
+    const shown = first.status !== 202 ? first : await b.until("the job details", async () => {
+      const response = await b.page("GET", `/api/v1/answers/${first.body.answer}`);
+      return response.status === 202 ? null : response;
+    });
+    expect(shown.body).toMatchObject({ job: { id } });
+    expect(JSON.stringify(shown.body)).not.toContain("memberIds");
+  }
+  const at = { user: USER, chat: CHAT };
+  expect(await b.turns.castJobs(at, Infinity)).toEqual([]);
+  expect(await b.turns.castJobs(at, job!.ended! + 1)).toEqual([]);
+  expect(await b.turns.castJobs(at, job!.ended!)).toMatchObject([{ id, members: [ash.id], state: "done" }]);
+});
+
+test("a new group at the head starts on the Cast page and rejoins after restart without rewriting the last turn", async () => {
+  const other = "Pell";
+  const group = "Lantern Crew";
+  const key = "ensemble:lantern-crew";
+  const requests: string[] = [];
+  const rejoined = gate();
+  const theirs: Answer = (request) => {
+    requests.push(sent(request));
+    if (requests.length === 1) return { pieces: [{ hold: gate() }] };
+    if (requests.length === 2) return { pieces: [{ hold: rejoined }, { call: "self_read", args: { who: WREN, part: "mind" } }] };
+    return { pieces: [{ text: "Done." }] };
+  };
+  const cast: Answer[] = [
+    calling("cast_update", { operations: [WREN, other].map((who) => ({ op: "cast", who, as: "supporting" })) }, "Evening."),
+    { pieces: [{ text: "<reply>The lamp is lit.</reply>" }, { call: "perceive", args: { perceptions: [WREN, other].map((who, i) => ({ who, reach: "whole", content: REACHED[i]! })) } }] },
+    { pieces: [{ text: "Nothing more." }] },
+  ];
+  const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed(cast, theirs, 12) });
+  beds.push(b);
+  const turn = await play(b, "I count the lamps.");
+  const scope = { user: USER, chat: CHAT, session: NO_SESSION };
+  const wren = findCharacter(b.turns.store.db, USER, [CHAT], WREN)!;
+  const pell = findCharacter(b.turns.store.db, USER, [CHAT], other)!;
+  const edit = async (id: string, group: string | null) => {
+    const reply = await b.page("POST", `/api/v1/chats/${CHAT}/cast/${id}/casting`, { as: "supporting", pin: false, group });
+    expect(reply.status).toBe(200);
+  };
+  const historical = () => b.turns.env.names!.played!({ ...scope, turn }, group, "ensemble");
+  expect(await b.turns.env.names!.played!(scope, group, "ensemble")).toBeUndefined();
+  await edit(wren.id, group);
+  await edit(pell.id, group);
+  expect(await historical()).toBeUndefined();
+  expect((await b.turns.env.names!.played!({ ...scope, turn }, wren.id))?.playedBy).toEqual({ definition: "character", key: `character:${wren.id}` });
+  expect((await b.turns.env.names!.played!(scope, wren.id))?.playedBy).toEqual({ definition: "ensemble", key });
+
+  const takeIn = () => b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [wren.id] });
+  const { body } = await takeIn();
+  expect(body.refused).toEqual([]);
+  expect(body.jobs.map((j) => j.character)).toEqual([WREN]);
+  expect(JSON.stringify(body)).not.toContain("memberIds");
+  const id = body.jobs[0]!.job.id;
+  const read = () => b.turns.harness.jobs.get(USER, id);
+  const running = async (call: number) => {
+    const job = await b.until("the standing job request", async () => {
+      const view = await read();
+      return requests.length >= call || view?.ended !== undefined ? view : null;
+    });
+    expect(job).toMatchObject({ id, agent: "ensemble", plays: "lantern-crew", state: "running", key, memberIds: [wren.id] });
+    expect(job.scope.turn).toBeUndefined();
+    return job;
+  };
+  const first = await running(1);
+  const lines = (name: string) => Lines.parse(readFileSync(join(SHIPPED_GUIDANCE, ".prompts", `${name}.md`), "utf8"), `${name}.md`);
+  const brief = lines("cast-jobs").line("take_in_members", { names: WREN })!;
+  expect(first.brief).toBe(brief);
+  expect(requests[0]).toContain(brief);
+  expect(requests[0]).toContain(REACHED[0]!);
+  expect(requests[0]).not.toContain(REACHED[1]!);
+
+  await b.restart();
+  expect((await running(2)).scope).toEqual(first.scope);
+  expect(await historical()).toBeUndefined();
+  await edit(wren.id, null);
+  expect(await b.turns.castJobs(scope, Infinity)).toMatchObject([{ id, members: [wren.id], state: "running" }]);
+  const answers = lines("cast-answers");
+  expect((await takeIn()).body).toEqual({ jobs: [], refused: [{ character: WREN, why: answers.line("page_take_in_going", { who: WREN, job: id })! }] });
+  rejoined.open();
+  const done = await b.until("the rejoined job to finish", async () => {
+    const view = await read();
+    return view?.ended !== undefined ? view : null;
+  });
+  expect(done).toMatchObject({ id, state: "done", key, memberIds: [wren.id] });
+  expect(requests[2]).toContain(answers.line("who_member", { tool: "self_read", asked: WREN })!);
+  const trace = (await b.turns.trace.records(done.scope)).filter((row) => row.run === id);
+  expect(trace.map((row) => row.event)).toContainEqual({ kind: "resumed", run: "job", agents: [expect.any(String)], after: "restart" });
+  expect(JSON.stringify(trace)).not.toContain("memberIds");
+  expect(await b.turns.castJobs(scope, Infinity)).toEqual([]);
+  expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key)).toEqual([key]);
+});
+
+test("a waiting ensemble keeps the selected ids across reopen and regrouping, but loses access to departed members", async () => {
+  const at = { user: USER, chat: CHAT };
+  const scope = { ...at, session: NO_SESSION };
+  const ashName = "Ash Corran";
+  const otherName = "Corran";
+  const requests: string[] = [];
+  const b = await openTurnBed({
+    legacyAuthor: true,
+    off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/turn-unrecorded"],
+    answers: routed([
+      calling("cast_update", { operations: [ashName, otherName].map((who) => ({ op: "cast", who, as: "supporting", group: "The Lamp" })) }, "Evening."),
+      { pieces: [{ text: "<reply>The lamp is lit.</reply>" }] },
+    ], (request) => {
+      requests.push(sent(request));
+      return requests.length === 1
+        ? { pieces: [{ call: "self_read", args: { who: otherName, part: "mind" } }], usage: { input: 1200, output: 10 } }
+        : { pieces: [{ text: "Done." }] };
+    }, 8),
+  });
+  beds.push(b);
+  await play(b, "I count the lamps.");
+  const writer = { ...at, turn: null, by: "player", agent: null, job: null, at: null, now: 4 };
+  const members = await b.app.writes.run((db) => {
+    const people = [ashName, otherName].map((name) => findCharacter(db, USER, [CHAT], name)!);
+    people.push(...Array.from({ length: 40 }, (_, i) => addCharacter(db, USER, CHAT, `Sailor ${i}`, 1)));
+    const writes: CastWrite[] = people.map(({ id }) => ({ character: id, part: "casting", item: castingItemId(id), value: { as: "supporting", group: "The Lamp" } }));
+    writes.push(
+      { character: people[0]!.id, part: "mind", item: null, value: { kind: "belief", text: "A bronze buckle." } },
+      { character: people[1]!.id, part: "mind", item: null, value: { kind: "belief", text: "A silver clasp." } },
+    );
+    writeCast(b.turns.store, writer, writes);
+    return people;
+  });
+  const ash = members[0]!;
+  const other = members[1]!;
+  const ensemble = { id: "actor", definition: "ensemble", plays: "the-lamp", key: "ensemble:the-lamp" };
+  const personal = { id: "former", definition: "character", plays: ash.id, key: `character:${ash.id}` };
+  const names = b.turns.env.names!;
+  const played = await names.played!(scope, personal.key);
+  expect(played?.playedBy).toEqual({ definition: "ensemble", key: ensemble.key });
+  expect(await names.played!(scope, ash.id, "character")).toBeUndefined();
+  expect(await names.canRead!(scope, { id: ash.id, name: ash.name, definition: "character" }, "cast:self(mind)")).toBe(false);
+  const view = async (agent: AgentRef, who: string) => (await b.turns.env.events.attachments(scope, agent, [{ ref: `cast:${who}(mind)`, own: false, from: "definition" }], { task: otherName })).map((block) => block.text).join(" ");
+  expect(await view(personal, "self")).not.toContain("A bronze buckle.");
+  expect((await b.turns.files.places(scope, personal)).writable).toEqual([]);
+  const started = await b.turns.harness.jobs.start(scope, { agent: ensemble.definition, plays: ensemble.plays, for: "take-in", brief: other.name, memberIds: [ash.id], limits: { askAt: 1000 } });
+  if ("refused" in started) throw new Error(started.refused);
+  const job = started.id;
+  const actor = { ...ensemble, job };
+  const waiting = await b.until("the ensemble to ask", async () => {
+    const read = await b.turns.harness.jobs.get(USER, job);
+    return read?.state === "asking" || read?.ended !== undefined ? read : null;
+  });
+  expect([waiting.state, waiting.report, requests.length]).toEqual(["asking", undefined, 1]);
+  expect(await view(actor, "members")).toContain("A bronze buckle.");
+  expect(await view(actor, ash.name)).toContain("A bronze buckle.");
+  expect(await view(actor, other.name)).not.toContain("A silver clasp.");
+  expect(await view({ ...actor, job: "missing" }, "members")).not.toContain("A bronze buckle.");
+  await b.restart();
+  expect(await b.turns.harness.jobs.get(USER, job)).toMatchObject({ state: "asking", memberIds: [ash.id] });
+  await b.app.writes.run(() => writeCast(b.turns.store, writer, [
+    { character: ash.id, part: "casting", item: castingItemId(ash.id), value: { group: null } },
+  ]));
+  const now = b.turns.env.names!;
+  expect((await now.played!(scope, ash.id))?.playedBy).toEqual({ definition: "character", key: personal.key });
+  expect((await now.played!(scope, ensemble.key))?.membershipRev).not.toBe(played?.membershipRev);
+  expect(await view(actor, "members")).not.toContain("A bronze buckle.");
+  expect(await view(personal, "self")).toContain("A bronze buckle.");
+  expect((await b.turns.files.places(scope, personal)).writable).toHaveLength(1);
+  expect(await view(actor, ash.name)).not.toContain("A bronze buckle.");
+  expect(await view(actor, other.id)).not.toContain("A silver clasp.");
+  expect(await view(ensemble, "members")).toContain("A silver clasp.");
+  const answers = Lines.parse(readFileSync(join(SHIPPED_GUIDANCE, ".prompts", "cast-answers.md"), "utf8"), "cast-answers.md");
+  const checkPage = async (busy: boolean) => {
+    const pressed = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ash.id, other.id], for: "in-order" })).body;
+    expect(pressed.jobs).toEqual([]);
+    expect(pressed.refused).toEqual([
+      { character: ash.name, why: busy ? answers.line("page_take_in_going", { who: ash.name, job })! : answers.line("page_in_order_nothing", { who: ash.name })! },
+      { character: other.name, why: answers.line("page_in_order_nothing", { who: other.name })! },
+    ]);
+  };
+  await checkPage(true);
+  const answer = await b.page("POST", `/api/v1/jobs/${job}/answer`, { go: "on" });
+  expect(answer.status).toBe(200);
+  expect(JSON.stringify(answer.body)).not.toContain("memberIds");
+  await jobDone(b);
+  expect(requests.length).toBeGreaterThan(1);
+  expect(requests.join(" ")).not.toContain("A silver clasp.");
+  await checkPage(false);
+  // Exercise real SQLite continuation pages, including a filtered first page, ties and older jobs without ids.
+  const done = (await b.turns.harness.jobs.get(USER, job))!;
+  expect(done.memberIds).toEqual([ash.id]);
+  const { memberIds: _, ...old } = done;
+  const records = b.turns.env.store.jobs;
+  for (let i = 0; i < 101; i++) await records.set(scope, { ...done, id: `past-${i}`, started: done.started + 1, ended: done.ended! - 1 });
+  await records.set(scope, { ...old, id: "former", brief: ash.name });
+  await records.set(scope, { ...old, id: "unknown", brief: "" });
+  await records.set(scope, { ...old, id: "known", brief: other.name });
+  await records.set(scope, { ...done, id: "foreign", memberIds: [other.id], scope: { ...done.scope, chat: "another-chat" } });
+  await records.set(scope, { ...done, id: "other-group", memberIds: [other.id], plays: "another-group", state: "failed" });
+  await records.set(scope, { ...done, id: "empty", memberIds: [] });
+  const reads = await b.turns.castJobs(at, done.ended!);
+  expect(reads).toHaveLength(5);
+  expect(reads.find((j) => j.id === "former")?.members).toEqual([ash.id]);
+  expect(new Set(reads.find((j) => j.id === "unknown")?.members)).toEqual(new Set(members.map((m) => m.id)));
+  expect(reads.find((j) => j.id === "empty")?.members).toEqual([]);
+  expect(reads.find((j) => j.id === "known")?.members).toEqual([other.id]);
+  expect(await view({ ...ensemble, job: "known" }, "members")).toContain("A silver clasp.");
+  for (const id of ["former", "unknown", "empty", "foreign", "other-group"]) expect(await view({ ...ensemble, job: id }, "members")).not.toContain("A silver clasp.");
+  expect(await b.turns.castJobs(at, Infinity)).toEqual([]);
 });

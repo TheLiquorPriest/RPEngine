@@ -10,6 +10,7 @@ import { type Infer, route, type SettingsService, shape } from "../app";
 import { castingInForce, findCharacter, sheetSettings } from "./record";
 import { type CastRoutesDeps, editTarget, formWords, inWords, readingAt, Refused } from "./routes";
 import { offscreenMode } from "./shapes";
+import { sessionOf } from "./ensemble";
 import { sessionKeyOf } from "./views";
 
 export const CHARACTER_SESSION_PATH = "/api/v1/chats/:chat/cast/:character/session";
@@ -103,7 +104,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
         definition,
         tier: def?.tier ?? null,
         lane: def?.lane ?? null,
-        state: stateOf(view, casting?.parked === true),
+        state: stateOf(view, casting?.parked === true && sessionOf(character, casting)?.definition === "character"),
         window: view?.window ?? null,
         inbox: view?.waiting ?? { words: 0, payloads: 0 },
         last:

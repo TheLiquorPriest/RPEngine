@@ -3,36 +3,62 @@
 // tool and what it was called with; Go ahead lets the call run, Don't refuses it with the reason he gives, which the agent is told. The
 // questions answered or taken down stay listed below, with his answer.
 
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { JobView } from "../../../shared/api";
+import { jobTarget } from "../../job-watch";
+import { isRecord } from "../../../shared/json";
+import { type JobControls, type Pending, outcome } from "./actions";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Pre, Section } from "../../../frontend/components";
-import { useRead } from "../../reading";
-import { errorWords, json, when } from "../../words";
+import { useJobRead, useJobRequest } from "./requests";
+import { json, when } from "../../words";
 
-export function JobQuestions(props: { job: JobView; stamp: number }) {
+export function JobQuestions(props: { controls?: JobControls; job: JobView; stamp: number }) {
   const app = useApp();
   const [nth, setNth] = useState(0);
   const [reason, setReason] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const request = useJobRequest();
   const [problem, setProblem] = useState<string | null>(null);
-  const read = useRead(() => app.client.call("GET /api/v1/jobs/:job/questions", { job: props.job.id }), [props.job.id, props.stamp, props.job.state, nth]);
+  const read = useJobRead(signal => app.client.call("GET /api/v1/jobs/:job/questions", { job: props.job.id }, { signal, singleAttempt: true }), [props.job.id, props.stamp, props.job.state, nth]);
+  const unresolved = useRef<(Pending & { id: string }) | undefined>(undefined);
   const questions = read.value?.questions ?? [];
+  if (read.problem) return <p class="rpe-line" data-problem>{read.problem}</p>;
   if (questions.length === 0) return null;
   const answer = (id: string, go: boolean): void => {
     if (busy !== null) return;
+    const { job, controls } = props;
+    const question = questions.find(q => q.id === id && q.state === "waiting");
+    const chosen = question && controls?.approval?.(job, question);
+    const observed = chosen?.id === id && chosen.call.trim() ? chosen.press : undefined;
+    const target = jobTarget(job);
+    const prior = unresolved.current;
+    if (!controls || prior && prior.id !== id) return setProblem("unavailable");
+    if (!prior && observed && observed.rev && observed.epoch && observed.attempt && target?.run === job.id
+      && observed.generation === target.generation && observed.chat === (job.scope.chat ?? null)
+      && observed.turn === job.scope.turn && observed.run === job.id) {
+      unresolved.current = { id, press: { ...observed, op: crypto.randomUUID() } };
+    }
+    const pending = unresolved.current;
+    if (!pending) return setProblem("unavailable");
     setBusy(id);
     setProblem(null);
     const why = (reason[id] ?? "").trim();
-    app.client.call("POST /api/v1/jobs/:job/questions/:question/answer", { job: props.job.id, question: id }, { body: go ? { go: true } : { go: false, ...(why === "" ? {} : { reason: why }) } }).then(
-      (said) => {
+    const body = { press: pending.press, go, ...(!go && why && { reason: why }) };
+    void request<unknown>(signal => prior ? controls.receipt(prior.press.op, signal)
+      : app.client.call("POST /api/v1/jobs/:job/questions/:question/answer", { job: job.id, question: id }, { signal, singleAttempt: true, body }),
+      said => {
         setBusy(null);
-        if (!said.answered) setProblem(said.state === "settled" ? "That question was settled already." : "That question is not there any more.");
+        const state = outcome(pending, "approval", id, said);
+        if (state === "refused") unresolved.current = undefined;
+        if (state) return setProblem(state);
+        if (!isRecord(said) || said.answered !== true || said.state !== "answered") return setProblem("uncertain");
+        unresolved.current = undefined;
         setNth((n) => n + 1);
       },
-      (error: unknown) => {
+      words => {
         setBusy(null);
-        setProblem(errorWords(error));
+        setProblem(words);
       },
     );
   };

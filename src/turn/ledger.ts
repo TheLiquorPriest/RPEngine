@@ -45,6 +45,8 @@ import { canonicalDefinitionName } from "../shared/session-name";
 import { understudyFirstKvKey } from "../shared/state-view";
 import { type ChangeRow, type Folded, JoinedTurnError, type Store, StoreInputError } from "../store";
 import type { Writes } from "./kv";
+import { digest } from "./evidence/scope";
+import { projected, projectionFailed, traceKey, traceSelection } from "./trace-projection";
 import { playedUnder, type RunKind, type RunRecord, type Runs } from "./runs";
 import { ChatSessionNamer } from "./session-names";
 import { turnSettings } from "./settings";
@@ -340,7 +342,8 @@ export interface TurnLedger {
 // ---------------------------------------------------------------- pure parsing & aggregation
 
 /** Stable piece id within a turn: URL-safe without slashes, unique per `(run, agent)`. */
-export function pieceIdOf(run: string, agent: string): string {
+export function pieceIdOf(run: string, agent: string, partition?: string): string {
+  if (partition) return digest([partition, run, agent]);
   return `${run}::${agent}`;
 }
 
@@ -429,6 +432,7 @@ export function isPersonSpeakingAsSelf(by: AgentRef | null): boolean {
 }
 
 interface CallLedgerRow {
+  traceScope?: string;
   run: string;
   agent: string;
   call: number;
@@ -681,6 +685,7 @@ interface LedgerRow {
 }
 
 interface PieceRow {
+  trace_scope?: string;
   turn: string;
   id: string;
   run: string;
@@ -703,6 +708,7 @@ interface PieceRow {
 }
 
 interface CallDbRow {
+  trace_scope?: string;
   turn: string;
   run: string;
   agent: string;
@@ -786,6 +792,7 @@ function readStringList(value: unknown): string[] {
 
 function callRowOf(r: CallDbRow): CallLedgerRow {
   return {
+    traceScope: r.trace_scope,
     run: r.run,
     agent: r.agent,
     call: r.call,
@@ -962,8 +969,7 @@ export class TurnLedgerStore {
   }
 
   #queue(work: (db: Database) => void, label: string): Promise<void> {
-    const p = this.d.writes
-      .run(work, label)
+    const p = projected(this.d.writes.run(work, label))
       .catch((error: unknown) => this.d.log.warn(`Turn ledger write failed (${label}).`, { error: error instanceof Error ? error.message : String(error) }));
     this.#track(p);
     return p;
@@ -972,9 +978,7 @@ export class TurnLedgerStore {
   #onTurn(user: string, turn: string, work: () => Promise<void>): Promise<void> {
     const key = `${user}\0${turn}`;
     const prev = this.#turnChain.get(key) ?? Promise.resolve();
-    const next = prev
-      .catch(() => undefined)
-      .then(work)
+    const next = projected(prev.catch(() => undefined).then(work))
       .catch((error: unknown) => this.d.log.warn("Turn ledger transition failed.", { turn, error: error instanceof Error ? error.message : String(error) }));
     this.#turnChain.set(key, next);
     this.#track(next);
@@ -1108,10 +1112,10 @@ export class TurnLedgerStore {
   }
 
   /** Records that `agent` is writing the telling (reply prose) for `turn`, for §5.7 narrator secret enforcement. */
-  noteTellingWriter(user: string, turn: string, agent: Pick<AgentRef, "id" | "definition" | "key" | "plays">): void {
-    this.#tellingWriters.add(`${user}\0${turn}\0id:${agent.id}`);
-    if (agent.key !== undefined && agent.key !== "") this.#tellingWriters.add(`${user}\0${turn}\0key:${agent.key}`);
-    if (agent.plays !== undefined && agent.plays !== "") this.#tellingWriters.add(`${user}\0${turn}\0plays:${agent.plays}`);
+  noteTellingWriter(user: string, turn: string, agent: Pick<AgentRef, "id" | "definition" | "key" | "plays">, partition?: string): void {
+    this.#tellingWriters.add(`${user}\0${turn}\0${partition ?? ""}\0id:${agent.id}`);
+    if (agent.key !== undefined && agent.key !== "") this.#tellingWriters.add(`${user}\0${turn}\0${partition ?? ""}\0key:${agent.key}`);
+    if (agent.plays !== undefined && agent.plays !== "") this.#tellingWriters.add(`${user}\0${turn}\0${partition ?? ""}\0plays:${agent.plays}`);
     if (this.#tellingWriters.size > 1024) {
       const oldest = this.#tellingWriters.keys().next().value;
       if (oldest !== undefined) this.#tellingWriters.delete(oldest);
@@ -1119,17 +1123,18 @@ export class TurnLedgerStore {
   }
 
   /** Whether `agent` is known to be writing the telling (reply prose) for `turn`. */
-  isTellingWriter(user: string, turn: string | undefined, agent: Pick<AgentRef, "id" | "definition" | "key" | "plays">): boolean {
+  isTellingWriter(user: string, turn: string | undefined, agent: Pick<AgentRef, "id" | "definition" | "key" | "plays">, partition?: string): boolean {
     if (agent.definition === "narrator" || agent.key === "narrator") return true;
     if (turn === undefined) return false;
-    if (this.#tellingWriters.has(`${user}\0${turn}\0id:${agent.id}`)) return true;
-    if (agent.key !== undefined && this.#tellingWriters.has(`${user}\0${turn}\0key:${agent.key}`)) return true;
-    if (agent.plays !== undefined && this.#tellingWriters.has(`${user}\0${turn}\0plays:${agent.plays}`)) return true;
+    if (this.#tellingWriters.has(`${user}\0${turn}\0${partition ?? ""}\0id:${agent.id}`)) return true;
+    if (agent.key !== undefined && this.#tellingWriters.has(`${user}\0${turn}\0${partition ?? ""}\0key:${agent.key}`)) return true;
+    if (agent.plays !== undefined && this.#tellingWriters.has(`${user}\0${turn}\0${partition ?? ""}\0plays:${agent.plays}`)) return true;
+    const filter = traceKey(this.d.db, partition);
     const row = this.d.db
-      .query<{ operation: string | null; purpose: string | null }, [string, string, string]>(
-        "SELECT operation, purpose FROM turn_ledger_piece WHERE user = ? AND turn = ? AND agent = ? ORDER BY started DESC LIMIT 1",
+      .query<{ operation: string | null; purpose: string | null }, string[]>(
+        "SELECT operation, purpose FROM turn_ledger_piece WHERE user = ? AND turn = ? AND agent = ?" + filter.where + " ORDER BY started DESC LIMIT 1",
       )
-      .get(user, turn, agent.id);
+      .get(user, turn, agent.id, ...filter.args);
     if (row !== null && (row.operation === "writer" || row.purpose === "part" || row.purpose === "reply")) return true;
     return false;
   }
@@ -1208,41 +1213,43 @@ export class TurnLedgerStore {
   }
 
   /** Whether a running piece or job recorded on the ledger is an off-stage run (`purpose === "offscreen"` / `"offstage"`). */
-  isOffstagePiece(user: string, turn: string | undefined, agent: AgentRef): boolean {
+  isOffstagePiece(user: string, turn: string | undefined, agent: AgentRef, partition?: string): boolean {
+    const filter = traceKey(this.d.db, partition);
     if (agent.job !== undefined) {
       const byJob = this.d.db
-        .query<{ purpose: string | null }, [string, string]>("SELECT purpose FROM turn_ledger_piece WHERE user = ? AND job = ? LIMIT 1")
-        .get(user, agent.job);
+        .query<{ purpose: string | null }, string[]>("SELECT purpose FROM turn_ledger_piece WHERE user = ? AND job = ?" + filter.where + " LIMIT 1")
+        .get(user, agent.job, ...filter.args);
       if (byJob?.purpose === "offscreen" || byJob?.purpose === "offstage") return true;
     }
     if (turn !== undefined) {
       const byAgent = this.d.db
-        .query<{ purpose: string | null }, [string, string, string]>("SELECT purpose FROM turn_ledger_piece WHERE user = ? AND turn = ? AND agent = ? ORDER BY started DESC LIMIT 1")
-        .get(user, turn, agent.id);
+        .query<{ purpose: string | null }, string[]>("SELECT purpose FROM turn_ledger_piece WHERE user = ? AND turn = ? AND agent = ?" + filter.where + " ORDER BY started DESC LIMIT 1")
+        .get(user, turn, agent.id, ...filter.args);
       if (byAgent?.purpose === "offscreen" || byAgent?.purpose === "offstage") return true;
     }
     return false;
   }
 
   /** Whether `agent`'s standing session already ran a prior piece in any of `turns` (for `scene.opened.carried`, task 4.71 (e)). */
-  hasPriorPieceInTurns(user: string, turns: readonly string[], agent: AgentRef): boolean {
+  hasPriorPieceInTurns(user: string, turns: readonly string[], agent: AgentRef, partition?: string): boolean {
     if (turns.length === 0) return false;
+    const filter = traceKey(this.d.db, partition);
     const turnsJson = JSON.stringify(turns);
     const key = agent.key ?? (agent.plays !== undefined ? normalizePersonKey(agent.plays, agent.definition) : null);
     if (key !== null) {
       const byKey = this.d.db
-        .query<{ n: number }, [string, string, string, string]>(
-          "SELECT 1 AS n FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND agent != ? AND key = ? LIMIT 1",
+        .query<{ n: number }, string[]>(
+          "SELECT 1 AS n FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND agent != ? AND key = ?" + filter.where + " LIMIT 1",
         )
-        .get(user, turnsJson, agent.id, key);
+        .get(user, turnsJson, agent.id, key, ...filter.args);
       if (byKey !== null) return true;
     }
     if (agent.plays !== undefined) {
       const byPlays = this.d.db
-        .query<{ n: number }, [string, string, string, string, string]>(
-          "SELECT 1 AS n FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND agent != ? AND definition = ? AND plays = ? LIMIT 1",
+        .query<{ n: number }, string[]>(
+          "SELECT 1 AS n FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND agent != ? AND definition = ? AND plays = ?" + filter.where + " LIMIT 1",
         )
-        .get(user, turnsJson, agent.id, agent.definition, agent.plays);
+        .get(user, turnsJson, agent.id, agent.definition, agent.plays, ...filter.args);
       if (byPlays !== null) return true;
     }
     return false;
@@ -1361,7 +1368,7 @@ export class TurnLedgerStore {
     characterId?: string;
     words: string;
     mode?: ObjectionMode;
-  }): Promise<StoredObjection> {
+  }, source?: string): Promise<StoredObjection> {
     let mode: ObjectionMode | undefined = input.mode;
     if (mode === undefined) {
       try {
@@ -1377,7 +1384,7 @@ export class TurnLedgerStore {
     const characterId = input.characterId ?? resolved.characterId;
     const words = input.words.trim();
     const now = this.d.now();
-    const id = `obj-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const id = source ? `obj-${source}` : `obj-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const stored: StoredObjection = {
       id,
       chat: input.chat,
@@ -1391,12 +1398,14 @@ export class TurnLedgerStore {
       created: now,
       resolvedAt: mode === "ask" ? null : now,
     };
+    let inserted = false;
     await this.#queue((db) => {
-      db.run(
-        "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'objection', ?, ?, ?)",
+      inserted = db.run(
+        "INSERT INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'objection', ?, ?, ?) ON CONFLICT DO NOTHING",
         [input.user, input.turn, id, JSON.stringify(stored), input.chat],
-      );
+      ).changes > 0;
     }, "recording character objection on ledger");
+    if (!inserted) return stored;
     this.d.changed?.(input.chat);
     if (mode === "revise") {
       await this.d.onObjectionRevise?.({ user: input.user, chat: input.chat, turn: input.turn, objection: stored });
@@ -1504,22 +1513,23 @@ export class TurnLedgerStore {
   }
 
   /** Seam for 4.58: registers the list of turns an owed piece's start listed so its clean end closes them all. */
-  async recordOwedStart(user: string, info: { run?: string; agent: string; job?: string; turns: readonly string[] }): Promise<void> {
+  async recordOwedStart(user: string, info: { run?: string; agent: string; job?: string; turns: readonly string[] }, partition?: string): Promise<void> {
+    const filter = traceKey(this.d.db, partition);
     const clean = [...new Set(info.turns.filter((t) => t !== ""))];
     if (clean.length === 0) return;
-    if (info.job !== undefined) this.#pendingOwedTurns.set(`${user}\0job:${info.job}`, clean);
-    this.#pendingOwedTurns.set(`${user}\0agent:${info.agent}`, clean);
+    if (info.job !== undefined) this.#pendingOwedTurns.set(`${user}\0${partition ?? ""}\0job:${info.job}`, clean);
+    this.#pendingOwedTurns.set(`${user}\0${partition ?? ""}\0agent:${info.agent}`, clean);
     if (this.#pendingOwedTurns.size > 512) {
       const oldest = this.#pendingOwedTurns.keys().next().value;
       if (oldest !== undefined) this.#pendingOwedTurns.delete(oldest);
     }
     await this.#queue((db) => {
       if (info.run !== undefined) {
-        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND run = ? AND agent = ?", [JSON.stringify(clean), user, info.run, info.agent]);
+        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND run = ? AND agent = ?" + filter.where, [JSON.stringify(clean), user, info.run, info.agent, ...filter.args]);
       } else if (info.job !== undefined) {
-        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND job = ? AND agent = ?", [JSON.stringify(clean), user, info.job, info.agent]);
+        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND job = ? AND agent = ?" + filter.where, [JSON.stringify(clean), user, info.job, info.agent, ...filter.args]);
       } else {
-        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND agent = ? AND ended IS NULL", [JSON.stringify(clean), user, info.agent]);
+        db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND agent = ? AND ended IS NULL" + filter.where, [JSON.stringify(clean), user, info.agent, ...filter.args]);
       }
     }, "recording owed piece listed turns");
   }
@@ -1720,7 +1730,7 @@ export class TurnLedgerStore {
   }
 
   /** Collects known shared play window names for a turn (tables, knots, asides) for `perceive` `table` and `landed`. */
-  async playWindowNames(user: string, chat: string, session: string, turn: string): Promise<string[]> {
+  async playWindowNames(user: string, chat: string, session: string, turn: string, partition?: string): Promise<string[]> {
     await this.settled();
     const runs = this.d.runs.ofTurn(user, turn);
     const under = playedUnder(turn, runs);
@@ -1740,15 +1750,16 @@ export class TurnLedgerStore {
     for (const t of this.d.store.user(user).trials.allOfTurns(under)) {
       if (t.isTable && t.name !== "") addCandidate(t.name);
     }
+    const filter = traceSelection(this.d.db, user, underJson, partition);
     const pieceWindows = this.d.db
-      .query<{ window: string | null }, [string, string]>("SELECT DISTINCT window FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND window IS NOT NULL")
-      .all(user, underJson);
+      .query<{ window: string | null }, string[]>("SELECT DISTINCT window FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND window IS NOT NULL" + filter.where)
+      .all(user, underJson, ...filter.args);
     for (const r of pieceWindows) {
       if (r.window !== null && r.window.startsWith("play/")) candidates.add(r.window);
     }
     const speechWindows = this.d.db
-      .query<{ to: string }, [string, string]>('SELECT DISTINCT "to" FROM turn_ledger_speech WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND is_window = 1')
-      .all(user, underJson);
+      .query<{ to: string }, string[]>('SELECT DISTINCT "to" FROM turn_ledger_speech WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND is_window = 1' + filter.where)
+      .all(user, underJson, ...filter.args);
     for (const r of speechWindows) {
       if (r.to.startsWith("play/")) candidates.add(r.to);
     }
@@ -1811,7 +1822,7 @@ export class TurnLedgerStore {
       db.run(
         `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, NULL, ?, '[]', ?, ?, ?, NULL)
-         ON CONFLICT (user, run, agent) DO UPDATE SET
+         ON CONFLICT DO UPDATE SET
            state = excluded.state,
            ended = COALESCE(turn_ledger_piece.ended, excluded.ended),
            error = COALESCE(excluded.error, turn_ledger_piece.error)`,
@@ -1826,32 +1837,35 @@ export class TurnLedgerStore {
   // ---------------------------------------------------------------- trace & events ingestion
 
   /** Consumes every `TraceRecord` as it arrives; never blocks or throws into the trace. */
-  record(record: TraceRecord): void {
+  record(record: TraceRecord, partition?: string): void {
     try {
-      this.#handleTrace(record);
+      this.#handleTrace(record, partition);
     } catch (error) {
+      projectionFailed();
       this.d.log.warn("Turn ledger could not process a trace record.", { run: record.run, kind: record.event.kind, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  #upsertCall(db: Database, user: string, turn: string, run: string, agent: string, call: number, usage: Usage, cutShort: boolean, ms: number, at: number): void {
+  #upsertCall(db: Database, user: string, turn: string, run: string, agent: string, call: number, usage: Usage, cutShort: boolean, ms: number, at: number, partition?: string): void {
+    const filter = traceKey(db, partition);
     if (usage.calls === 0 && usage.estimated === undefined && !cutShort) return;
     const unknownCutShort = cutShort && usage.estimated !== undefined && usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0;
     const costJson = usage.cost === undefined || unknownCutShort ? null : JSON.stringify(usage.cost);
     const estJson = usage.estimated === undefined ? null : JSON.stringify(usage.estimated);
     const existing = db
-      .query<{ input: number; output: number; cache_read: number; cache_write: number; cost: string | null }, [string, string, string, number]>(
-        "SELECT input, output, cache_read, cache_write, cost FROM turn_ledger_call WHERE user = ? AND run = ? AND agent = ? AND call = ?",
+      .query<{ input: number; output: number; cache_read: number; cache_write: number; cost: string | null }, (string | number)[]>(
+        "SELECT input, output, cache_read, cache_write, cost FROM turn_ledger_call WHERE user = ? AND run = ? AND agent = ? AND call = ?" + filter.where,
       )
-      .get(user, run, agent, call);
+      .get(user, run, agent, call, ...filter.args);
+    if (partition && existing) return;
     const incomingReported = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
     const existingReported = existing === null ? -1 : existing.input + existing.output + existing.cache_read + existing.cache_write;
     // Deduplicate by `(user, run, agent, call)`: keep existing if it already holds reported tokens/cost and the duplicate is empty/cut-short.
     if (existing !== null && existingReported > 0 && incomingReported === 0) return;
     db.run(
-      `INSERT INTO turn_ledger_call (user, turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (user, run, agent, call) DO UPDATE SET
+      `INSERT INTO turn_ledger_call (user, turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at${filter.column})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${filter.slot})
+       ON CONFLICT DO UPDATE SET
          calls = excluded.calls,
          input = excluded.input,
          cache_read = excluded.cache_read,
@@ -1863,7 +1877,7 @@ export class TurnLedgerStore {
          estimated = COALESCE(excluded.estimated, turn_ledger_call.estimated),
          cut_short = CASE WHEN excluded.cut_short = 1 OR turn_ledger_call.cut_short = 1 THEN 1 ELSE 0 END,
          ms = CASE WHEN excluded.ms > turn_ledger_call.ms THEN excluded.ms ELSE turn_ledger_call.ms END`,
-      [user, turn, run, agent, call, Math.max(1, usage.calls), usage.input, usage.cacheRead, usage.cacheWrite, usage.output, usage.reasoning ?? null, usage.imageOutput ?? null, costJson, estJson, cutShort ? 1 : 0, ms, at],
+      [user, turn, run, agent, call, Math.max(1, usage.calls), usage.input, usage.cacheRead, usage.cacheWrite, usage.output, usage.reasoning ?? null, usage.imageOutput ?? null, costJson, estJson, cutShort ? 1 : 0, ms, at, ...filter.args],
     );
   }
 
@@ -1893,39 +1907,69 @@ export class TurnLedgerStore {
     return `${run}\0${agent}`;
   }
 
-  #syncWaits(user: string, live: LiveAgentState): void {
+  #syncWaits(user: string, live: LiveAgentState, partition?: string): void {
+    const filter = traceKey(this.d.db, partition);
     const waitingOn = [...new Set([...live.waits.values()].flat())];
     const state: LedgerPieceState = waitingOn.length > 0 ? "waiting" : "working";
     void this.#queue((db) => {
-      db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = ? WHERE user = ? AND run = ? AND agent = ? AND ended IS NULL", [state, JSON.stringify(waitingOn), user, live.run, live.agent]);
+      db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = ? WHERE user = ? AND run = ? AND agent = ? AND ended IS NULL" + filter.where, [state, JSON.stringify(waitingOn), user, live.run, live.agent, ...filter.args]);
     }, "updating piece waiting state");
   }
 
-  #handleTrace(record: TraceRecord): void {
+  forgetTrace(identity: string): void {
+    this.#dropTrace(identity);
+    this.#jobMeta.delete(identity);
+  }
+
+  #dropTrace(identity: string): LiveAgentState[] {
+    const ended: LiveAgentState[] = [];
+    for (const [key, state] of this.#agents) {
+      if (key === this.#agentKey(identity, state.agent)) {
+        ended.push(state);
+        this.#agents.delete(key);
+      }
+    }
+    this.#runRoot.delete(identity);
+    this.#pendingStretch.delete(identity);
+    for (const key of this.#workflowCalls.keys()) {
+      if (key.startsWith(identity + "\0")) this.#workflowCalls.delete(key);
+    }
+    return ended;
+  }
+
+  #handleTrace(record: TraceRecord, partition?: string): void {
+    // Isolate transient parents, waits and open pieces across generations.
+    // Persistent keys and links continue to use the actual run and agent.
+    const scoped = (run: string) => partition === undefined ? run : JSON.stringify([partition, run]);
+    const identity = scoped(record.run);
     const { event, scope, agent } = record;
     const user = scope.user;
     const turn = scope.turn;
 
     if (event.kind === "job") {
-      this.onJob(scope, event.job);
+      this.onJob(scope, event.job, scoped(event.job.id), partition);
       return;
     }
+    // A paired Talk with no turn has no ledger pieces. Its terminal record
+    // must never close pieces belonging to another producer with this run id.
+    if (partition !== undefined && turn === undefined) return;
+    const filter = traceKey(this.d.db, partition);
 
     if (event.kind === "run_started") {
-      if (agent !== undefined) this.#runRoot.set(record.run, agent.key ?? agent.definition ?? agent.id);
+      if (agent !== undefined) this.#runRoot.set(identity, agent.key ?? agent.definition ?? agent.id);
       return;
     }
 
     if (event.kind === "stretch_began") {
       const cause = event.stretch.cause;
-      if (!("owner" in cause) && agent?.tier === "top" && !this.#runRoot.has(cause.run)) {
-        this.#runRoot.set(cause.run, agent.key ?? agent.definition ?? agent.id);
+      if (!("owner" in cause) && agent?.tier === "top" && !this.#runRoot.has(scoped(cause.run))) {
+        this.#runRoot.set(scoped(cause.run), agent.key ?? agent.definition ?? agent.id);
       }
-      const wokenBy = "owner" in cause ? "owner" : (agent?.tier === "top" ? "user" : (this.#runRoot.get(cause.run) ?? cause.run));
-      this.#pendingStretch.set(record.run, { wokenBy, key: event.stretch.key, turn: event.stretch.turn });
+      const wokenBy = "owner" in cause ? "owner" : (agent?.tier === "top" ? "user" : (this.#runRoot.get(scoped(cause.run)) ?? cause.run));
+      this.#pendingStretch.set(identity, { wokenBy, key: event.stretch.key, turn: event.stretch.turn });
       if (agent !== undefined) {
         void this.#queue((db) => {
-          db.run("UPDATE turn_ledger_piece SET woken_by = COALESCE(woken_by, ?), key = COALESCE(key, ?) WHERE user = ? AND run = ? AND agent = ?", [wokenBy, event.stretch.key, user, record.run, agent.id]);
+          db.run("UPDATE turn_ledger_piece SET woken_by = COALESCE(woken_by, ?), key = COALESCE(key, ?) WHERE user = ? AND run = ? AND agent = ?" + filter.where, [wokenBy, event.stretch.key, user, record.run, agent.id, ...filter.args]);
         }, "recording stretch waker");
       }
       return;
@@ -1934,23 +1978,15 @@ export class TurnLedgerStore {
     if (event.kind === "run_ended") {
       const finalState: LedgerPieceState = event.outcome.status === "failed" ? "failed" : event.outcome.status === "stopped" || event.outcome.status === "limit" ? "stopped" : "done";
       const errDetail = event.outcome.error?.detail ?? (event.outcome.error !== undefined ? event.outcome.error.code : null);
-      const endedAgents: LiveAgentState[] = [];
-      for (const [k, st] of this.#agents) {
-        if (st.run === record.run) {
-          endedAgents.push(st);
-          this.#agents.delete(k);
-        }
-      }
-      this.#runRoot.delete(record.run);
-      this.#pendingStretch.delete(record.run);
+      const endedAgents = this.#dropTrace(identity);
       const endedWrite = this.#queue((db) => {
         db.run(
-          "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?), error = COALESCE(error, ?) WHERE user = ? AND run = ? AND ended IS NULL",
-          [finalState, record.at, finalState === "failed" ? errDetail : null, user, record.run],
+          "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?), error = COALESCE(error, ?) WHERE user = ? AND run = ? AND ended IS NULL" + filter.where,
+          [finalState, record.at, finalState === "failed" ? errDetail : null, user, record.run, ...filter.args],
         );
         if (finalState === "done" && turn !== undefined && endedAgents.some((st) => st.key === "co-writer" || st.definition === "co-writer")) {
-          const latest = db.query<{ seq: number | null }, [string, string]>("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
-          db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'raised_weighed', 'co-writer', ?, ?)", [user, turn, String(latest?.seq ?? 0), String(record.at)]);
+          const latest = db.query<{ seq: number | null }, string[]>("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?" + filter.where).get(user, turn, ...filter.args);
+          db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'raised_weighed', ?, ?, ?)", [user, turn, partition ?? "co-writer", String(latest?.seq ?? 0), String(record.at)]);
         }
       }, "ending run pieces on ledger");
       if (finalState === "done" && turn !== undefined) {
@@ -1958,7 +1994,7 @@ export class TurnLedgerStore {
           if (st.definition === "author" || st.key === "author" || st.operation === "lead" || st.owed) {
             void this.#onTurn(user, turn, async () => {
               await endedWrite;
-              await this.#closeOnCleanEnd(user, st.chat ?? scope.chat ?? "", turn, st.run, st.agent, record.at);
+              await this.#closeOnCleanEnd(user, st.chat ?? scope.chat ?? "", turn, st.run, st.agent, record.at, partition);
             });
           }
         }
@@ -1971,13 +2007,13 @@ export class TurnLedgerStore {
     switch (event.kind) {
       case "agent_started": {
         if (agent === undefined) return;
-        const jobMeta = agent.job !== undefined ? this.#jobMeta.get(agent.job) : undefined;
-        const pending = this.#pendingStretch.get(record.run);
-        const parentKey = record.parent !== undefined ? this.#agentKey(record.parent.run, record.parent.agent) : null;
+        const jobMeta = agent.job !== undefined ? this.#jobMeta.get(scoped(agent.job)) : undefined;
+        const pending = this.#pendingStretch.get(identity);
+        const parentKey = record.parent !== undefined ? this.#agentKey(scoped(record.parent.run), record.parent.agent) : null;
         const parentLive = parentKey !== null ? this.#agents.get(parentKey) : undefined;
         let wokenBy: string | null = null;
         if (record.parent !== undefined) {
-          wokenBy = parentLive?.key ?? parentLive?.definition ?? this.#runRoot.get(record.parent.run) ?? record.parent.agent;
+          wokenBy = parentLive?.key ?? parentLive?.definition ?? this.#runRoot.get(scoped(record.parent.run)) ?? record.parent.agent;
         } else if (pending !== undefined) {
           wokenBy = pending.wokenBy;
         } else if (jobMeta?.wokenBy !== undefined && jobMeta.wokenBy !== null) {
@@ -1985,15 +2021,15 @@ export class TurnLedgerStore {
         } else if (event.operation === "lead") {
           wokenBy = "user";
         } else {
-          wokenBy = this.#runRoot.get(record.run) ?? null;
+          wokenBy = this.#runRoot.get(identity) ?? null;
         }
         const key = agent.key ?? pending?.key ?? null;
         const purpose = event.for ?? jobMeta?.purpose ?? null;
         const owed = purpose === "owed" || jobMeta?.owed === true;
         if (event.operation === "writer" || purpose === "part" || purpose === "reply" || event.definition === "narrator") {
-          this.noteTellingWriter(user, turn, { id: agent.id, definition: event.definition, ...(key !== null ? { key } : {}), ...(agent.plays !== undefined ? { plays: agent.plays } : {}) });
+          this.noteTellingWriter(user, turn, { id: agent.id, definition: event.definition, ...(key !== null ? { key } : {}), ...(agent.plays !== undefined ? { plays: agent.plays } : {}) }, partition);
         }
-        const id = pieceIdOf(record.run, agent.id);
+        const id = pieceIdOf(record.run, agent.id, partition);
         const state: LiveAgentState = {
           user,
           chat: scope.chat,
@@ -2012,8 +2048,8 @@ export class TurnLedgerStore {
           perceiveCalls: new Map(),
           error: null,
         };
-        this.#agents.set(this.#agentKey(record.run, agent.id), state);
-        if (!this.#runRoot.has(record.run)) this.#runRoot.set(record.run, key ?? event.definition);
+        this.#agents.set(this.#agentKey(identity, agent.id), state);
+        if (!this.#runRoot.has(identity)) this.#runRoot.set(identity, key ?? event.definition);
         if (owed) {
           const pieceLane = laneOfPiece({ definition: event.definition, key, operation: event.operation ?? null });
           if (pieceLane === "keeper" || pieceLane === "clerk" || pieceLane === "director") {
@@ -2021,10 +2057,10 @@ export class TurnLedgerStore {
           }
         }
         const pendingListed =
-          (agent.job !== undefined ? this.#pendingOwedTurns.get(`${user}\0job:${agent.job}`) : undefined) ??
-          this.#pendingOwedTurns.get(`${user}\0agent:${agent.id}`);
-        if (agent.job !== undefined) this.#pendingOwedTurns.delete(`${user}\0job:${agent.job}`);
-        this.#pendingOwedTurns.delete(`${user}\0agent:${agent.id}`);
+          (agent.job !== undefined ? this.#pendingOwedTurns.get(`${user}\0${partition ?? ""}\0job:${agent.job}`) : undefined) ??
+          this.#pendingOwedTurns.get(`${user}\0${partition ?? ""}\0agent:${agent.id}`);
+        if (agent.job !== undefined) this.#pendingOwedTurns.delete(`${user}\0${partition ?? ""}\0job:${agent.job}`);
+        this.#pendingOwedTurns.delete(`${user}\0${partition ?? ""}\0agent:${agent.id}`);
         const listedFromBrief =
           pendingListed !== undefined
             ? [...new Set([...pendingListed, turn])]
@@ -2035,9 +2071,9 @@ export class TurnLedgerStore {
                 : null;
         void this.#queue((db) => {
           db.run(
-            `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'working', '[]', ?, NULL, NULL, ?)
-             ON CONFLICT (user, run, agent) DO UPDATE SET
+            `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns${filter.column})
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'working', '[]', ?, NULL, NULL, ?${filter.slot})
+             ON CONFLICT DO UPDATE SET
                key = COALESCE(turn_ledger_piece.key, excluded.key),
                plays = COALESCE(turn_ledger_piece.plays, excluded.plays),
                operation = COALESCE(turn_ledger_piece.operation, excluded.operation),
@@ -2047,8 +2083,9 @@ export class TurnLedgerStore {
                woken_by = COALESCE(turn_ledger_piece.woken_by, excluded.woken_by),
                state = CASE WHEN excluded.operation = 'save' AND turn_ledger_piece.state = 'done' THEN turn_ledger_piece.state ELSE 'working' END,
                ended = CASE WHEN excluded.operation = 'save' AND turn_ledger_piece.state = 'done' THEN turn_ledger_piece.ended ELSE NULL END,
-               listed_turns = COALESCE(turn_ledger_piece.listed_turns, excluded.listed_turns)`,
-            [user, turn, id, record.run, agent.id, event.definition, key, agent.plays ?? null, event.operation ?? null, purpose, agent.job ?? null, owed ? 1 : 0, wokenBy, record.at, listedFromBrief === null ? null : JSON.stringify(listedFromBrief)],
+               listed_turns = COALESCE(turn_ledger_piece.listed_turns, excluded.listed_turns)
+             ${partition ? "WHERE turn_ledger_piece.ended IS NULL" : ""}`,
+            [user, turn, id, record.run, agent.id, event.definition, key, agent.plays ?? null, event.operation ?? null, purpose, agent.job ?? null, owed ? 1 : 0, wokenBy, record.at, listedFromBrief === null ? null : JSON.stringify(listedFromBrief), ...filter.args],
           );
         }, "recording started piece on ledger");
         return;
@@ -2056,10 +2093,10 @@ export class TurnLedgerStore {
 
       case "heard": {
         if (agent === undefined || event.taken !== "start") return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         const extraTurns = live?.owed ? this.#turnsMentioned(user, scope.chat, event.text, turn) : null;
         void this.#queue((db) => {
-          const existing = db.query<{ woken_by: string | null; listed_turns: string | null }, [string, string, string]>("SELECT woken_by, listed_turns FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?").get(user, record.run, agent.id);
+          const existing = db.query<{ woken_by: string | null; listed_turns: string | null }, string[]>("SELECT woken_by, listed_turns FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?" + filter.where).get(user, record.run, agent.id, ...filter.args);
           const mergedTurns = extraTurns === null ? null : [...new Set([...parseJson<string[]>(existing?.listed_turns ?? null, []), ...extraTurns])];
           // Prefer an explicit speaker from waking `heard` over a raw run id fallback.
           const updateWaker = event.wake || existing?.woken_by === null;
@@ -2068,8 +2105,8 @@ export class TurnLedgerStore {
              SET woken_by = CASE WHEN ? = 1 THEN ? ELSE woken_by END,
                  window = COALESCE(window, ?),
                  listed_turns = COALESCE(?, listed_turns)
-             WHERE user = ? AND run = ? AND agent = ?`,
-            [updateWaker ? 1 : 0, event.from, event.window ?? null, mergedTurns === null ? null : JSON.stringify(mergedTurns), user, record.run, agent.id],
+             WHERE user = ? AND run = ? AND agent = ?${filter.where}`,
+            [updateWaker ? 1 : 0, event.from, event.window ?? null, mergedTurns === null ? null : JSON.stringify(mergedTurns), user, record.run, agent.id, ...filter.args],
           );
         }, "recording heard waker on ledger");
         return;
@@ -2079,9 +2116,9 @@ export class TurnLedgerStore {
         const from = event.from === "owner" ? "owner" : (agent?.key ?? agent?.definition ?? agent?.id ?? "unknown");
         void this.#queue((db) => {
           db.run(
-            `INSERT INTO turn_ledger_speech (user, turn, run, "from", "to", is_window, text, wait, wake, at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [user, turn, record.run, from, event.to, event.window === true ? 1 : 0, trimCompact(event.text, MAX_SPEECH_CHARS), event.wait ? 1 : 0, event.wake ? 1 : 0, record.at],
+            `INSERT INTO turn_ledger_speech (user, turn, run, "from", "to", is_window, text, wait, wake, at${partition ? ", trace_scope, source_seq" : ""})
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${partition ? ", ?, ?" : ""}) ON CONFLICT DO NOTHING`,
+            [user, turn, record.run, from, event.to, event.window === true ? 1 : 0, trimCompact(event.text, MAX_SPEECH_CHARS), event.wait ? 1 : 0, event.wake ? 1 : 0, record.at, ...(partition ? [partition, record.seq] : [])],
           );
         }, "recording inter-session speech on ledger");
         if (scope.chat !== undefined && event.from !== "owner" && event.text.trim() !== "") {
@@ -2101,7 +2138,7 @@ export class TurnLedgerStore {
               const isPlaySpeech = isTableWindow || (!spokeIsWindow && toClean !== "keeper" && toClean !== "clerk" && canonicalDefinitionName(toClean) !== "co-writer");
               if (fromRes.isUnderstudy === true && isPlaySpeech) {
                 const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
-                const playKey = `${isTableWindow ? toClean : "direct"}:${spokeAt}:${Math.random().toString(36).slice(2, 6)}`;
+                const playKey = partition ? digest([identity, record.seq]) : `${isTableWindow ? toClean : "direct"}:${spokeAt}:${Math.random().toString(36).slice(2, 6)}`;
                 const payload = {
                   who: from,
                   ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
@@ -2129,20 +2166,20 @@ export class TurnLedgerStore {
                   who: fromRes.role === "person" ? (fromRes.characterId ? `character:${fromRes.characterId}` : from) : from,
                   ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
                   words: trimCompact(spokeText, 400),
-                });
+                }, partition ? digest([identity, record.seq]) : undefined);
               }
             })
             .catch(() => {
-              // Best-effort classification; never interrupt trace recording.
+              projectionFailed();
             });
-          this.#pending.add(classify);
+          this.#pending.add(projected(classify));
           void classify.finally(() => this.#pending.delete(classify));
         }
         if (event.wait && event.callId !== undefined && agent !== undefined) {
-          const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+          const live = this.#agents.get(this.#agentKey(identity, agent.id));
           if (live !== undefined) {
             live.waits.set(`call:${event.callId}`, [event.to]);
-            this.#syncWaits(user, live);
+            this.#syncWaits(user, live, partition);
           }
         }
         return;
@@ -2150,48 +2187,48 @@ export class TurnLedgerStore {
 
       case "waiting": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         const key = `wait:${event.callId}`;
         if (event.ms === undefined) live.waits.set(key, [event.tool]);
         else live.waits.delete(key);
-        this.#syncWaits(user, live);
+        this.#syncWaits(user, live, partition);
         return;
       }
 
       case "approval_asked": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.set(`approval:${event.callId}`, ["user"]);
-        this.#syncWaits(user, live);
+        this.#syncWaits(user, live, partition);
         return;
       }
 
       case "approval_answered": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.delete(`approval:${event.callId}`);
-        this.#syncWaits(user, live);
+        this.#syncWaits(user, live, partition);
         return;
       }
 
       case "paused": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.set("pause", ["paused"]);
-        this.#syncWaits(user, live);
+        this.#syncWaits(user, live, partition);
         return;
       }
 
       case "resumed": {
         if (agent === undefined || "run" in event) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         live.waits.delete("pause");
-        this.#syncWaits(user, live);
+        this.#syncWaits(user, live, partition);
         return;
       }
 
@@ -2214,10 +2251,10 @@ export class TurnLedgerStore {
         if (event.tool === "workflow" && isRecord(event.args)) {
           const raw = typeof event.args.name === "string" ? event.args.name : typeof event.args.workflow === "string" ? event.args.workflow : null;
           const wf = raw?.trim() ?? "";
-          if (wf !== "") this.#workflowCalls.set(`${record.run}\0${event.callId}`, wf);
+          if (wf !== "") this.#workflowCalls.set(`${identity}\0${event.callId}`, wf);
         }
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live === undefined) return;
         if (event.tool === "write_reply" && isRecord(event.args)) {
           const part = typeof event.args.part === "string" && event.args.part.trim() !== "" ? event.args.part.trim() : "whole";
@@ -2231,13 +2268,13 @@ export class TurnLedgerStore {
         } else if ((event.tool === "delegate" || event.tool === "task" || event.tool === "ask_author") && !(isRecord(event.args) && event.args.wait === false)) {
           const target = event.tool === "ask_author" ? ["author"] : isRecord(event.args) && typeof event.args.agent === "string" ? [event.args.agent] : [event.tool];
           live.waits.set(`call:${event.callId}`, target);
-          this.#syncWaits(user, live);
+          this.#syncWaits(user, live, partition);
         }
         return;
       }
 
       case "tool_ended": {
-        const wfKey = `${record.run}\0${event.callId}`;
+        const wfKey = `${identity}\0${event.callId}`;
         const chosenWf = this.#workflowCalls.get(wfKey);
         this.#workflowCalls.delete(wfKey);
         if (event.clean && chosenWf !== undefined) {
@@ -2251,15 +2288,15 @@ export class TurnLedgerStore {
           }, "recording workflow tool choice on ledger");
         }
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live !== undefined) {
-          if (live.waits.delete(`call:${event.callId}`)) this.#syncWaits(user, live);
+          if (live.waits.delete(`call:${event.callId}`)) this.#syncWaits(user, live, partition);
           const perc = live.perceiveCalls.get(event.callId);
           live.perceiveCalls.delete(event.callId);
           live.writeReplyCalls.delete(event.callId);
           if (event.clean && scope.chat !== undefined) {
             if (event.tool === "perceive" && perc !== undefined) {
-              const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
+              const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id, partition), run: record.run, agent: agent.id, turn, at: record.at };
               void this.#closePersonItemsByCall(user, scope.chat, "landed", perc.people, perc.targetTurn, closer);
             } else if (event.tool === "remember" || event.tool === "reflect" || event.tool === "dream") {
               const cast = this.#loadCastIndex(user, scope.chat);
@@ -2270,7 +2307,7 @@ export class TurnLedgerStore {
                 ]),
               ];
               if (people.length > 0) {
-                const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
+                const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id, partition), run: record.run, agent: agent.id, turn, at: record.at };
                 void this.#closePersonItemsByCall(user, scope.chat, "take-in", people, null, closer);
               }
             }
@@ -2281,38 +2318,38 @@ export class TurnLedgerStore {
 
       case "call_ended": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (event.text.trim() !== "") {
           const trimmed = trimCompact(event.text, MAX_WRITER_WORDS_CHARS);
           if (live !== undefined) live.lastText = trimmed;
-          this.#rememberLastText(user, turn, agent, event.text);
+          this.#rememberLastText(user, scoped(turn), agent, event.text);
         }
-        const id = pieceIdOf(record.run, agent.id);
+        const id = pieceIdOf(record.run, agent.id, partition);
         void this.#queue((db) => {
           // Ensure a piece row exists even if a killed run's call arrives without a prior `agent_started`.
           db.run(
-            `INSERT OR IGNORE INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, NULL, NULL, 'working', '[]', ?, NULL, NULL, NULL)`,
-            [user, turn, id, record.run, agent.id, agent.definition, agent.key ?? null, agent.plays ?? null, agent.job ?? null, Math.max(0, record.at - event.ms)],
+            `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns${filter.column})
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, NULL, NULL, 'working', '[]', ?, NULL, NULL, NULL${filter.slot}) ON CONFLICT DO NOTHING`,
+            [user, turn, id, record.run, agent.id, agent.definition, agent.key ?? null, agent.plays ?? null, agent.job ?? null, Math.max(0, record.at - event.ms), ...filter.args],
           );
-          this.#upsertCall(db, user, turn, record.run, agent.id, event.call, event.usage, event.cutShort === true, event.ms, record.at);
+          this.#upsertCall(db, user, turn, record.run, agent.id, event.call, event.usage, event.cutShort === true, event.ms, record.at, partition);
         }, "recording model call on ledger");
         return;
       }
 
       case "call_failed": {
         if (agent === undefined || event.retried) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         if (live !== undefined) live.error = event.words;
         return;
       }
 
       case "reply_part": {
-        const callerKey = record.parent !== undefined ? this.#agentKey(record.parent.run, record.parent.agent) : null;
+        const callerKey = record.parent !== undefined ? this.#agentKey(scoped(record.parent.run), record.parent.agent) : null;
         const callerBeats = callerKey !== null ? this.#agents.get(callerKey)?.writeReplyCalls.get(event.callId)?.beats : undefined;
         const notedBeats = this.#partBeats.get(`${user}\0${turn}\0${event.part}`);
         const beats = callerBeats && callerBeats.length > 0 ? callerBeats : (notedBeats ?? []);
-        const writerWords = this.#lastTextOf(user, turn, event.by);
+        const writerWords = this.#lastTextOf(user, scoped(turn), event.by);
         void this.#queue((db) => {
           db.run(
             `INSERT INTO turn_ledger_part (user, turn, part, ord, by_ref, beats, released_at, length, writer_words, played_for_user)
@@ -2330,38 +2367,38 @@ export class TurnLedgerStore {
       }
 
       case "part_released": {
-        const writerWords = this.#lastTextOf(user, turn, event.by);
+        const writerWords = this.#lastTextOf(user, scoped(turn), event.by);
         this.onPartReleased({ user, chat: scope.chat ?? "", session: scope.session, turn }, event, record.at, writerWords);
         return;
       }
 
       case "released": {
         if (scope.chat !== undefined) {
-          const writerWords = this.#lastTextOf(user, turn, event.release.by);
-          void this.onReleased({ user, chat: scope.chat, session: scope.session, turn }, event.release, record.at, writerWords);
+          const writerWords = this.#lastTextOf(user, scoped(turn), event.release.by);
+          void this.onReleased({ user, chat: scope.chat, session: scope.session, turn }, event.release, record.at, writerWords, partition);
         }
         return;
       }
 
       case "agent_ended": {
         if (agent === undefined) return;
-        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const live = this.#agents.get(this.#agentKey(identity, agent.id));
         const state: LedgerPieceState = event.status === "failed" ? "failed" : event.status === "stopped" || event.status === "limit" ? "stopped" : "done";
         const err = state === "failed" ? (live?.error ?? "failed") : null;
         const endAt = record.at;
         const finalText = live?.lastText ?? null;
         const wasOwed = live?.owed === true;
         const isSave = live?.operation === "save";
-        this.#agents.delete(this.#agentKey(record.run, agent.id));
+        this.#agents.delete(this.#agentKey(identity, agent.id));
         const endedWrite = this.#queue((db) => {
           // Never let a `save-before-compaction` (`operation: "save"`) piece event clobber a stretch piece already recorded as `done`.
           db.run(
-            "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ? AND NOT (? = 1 AND state = 'done')",
-            [state, endAt, err, user, record.run, agent.id, isSave ? 1 : 0],
+            "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ? AND NOT (? = 1 AND state = 'done')" + filter.where,
+            [state, endAt, err, user, record.run, agent.id, isSave ? 1 : 0, ...filter.args],
           );
           if (event.status === "done" && (agent.key === "co-writer" || agent.definition === "co-writer")) {
-            const latest = db.query<{ seq: number | null }, [string, string]>("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
-            db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'raised_weighed', 'co-writer', ?, ?)", [user, turn, String(latest?.seq ?? 0), String(endAt)]);
+            const latest = db.query<{ seq: number | null }, string[]>("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?" + filter.where).get(user, turn, ...filter.args);
+            db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'raised_weighed', ?, ?, ?)", [user, turn, partition ?? "co-writer", String(latest?.seq ?? 0), String(endAt)]);
           }
         }, "ending agent piece on ledger");
         // 4.73 (c): when the understudy answers during play (not an owed/background job), record what it said or did.
@@ -2371,7 +2408,7 @@ export class TurnLedgerStore {
           const agentDef = agent.definition;
           const agentPlays = agent.plays;
           const agentId = agent.id;
-          const runId = record.run;
+          const runId = identity;
           const classify = this.#namerOffThread(user, chatId)
             .then((namer) => {
               const fromRes = namer.resolve({ key: agentKey, definition: agentDef, plays: agentPlays });
@@ -2395,16 +2432,16 @@ export class TurnLedgerStore {
               }
             })
             .catch(() => {
-              // Best-effort classification; never interrupt trace recording.
+              projectionFailed();
             });
-          this.#pending.add(classify);
+          this.#pending.add(projected(classify));
           void classify.finally(() => this.#pending.delete(classify));
         }
         // Task 4.56 (c): a piece that was stopped or failed closes nothing; only a clean end (`done`) closes owed items.
         if (event.status === "done" && scope.chat !== undefined) {
           void this.#onTurn(user, turn, async () => {
             await endedWrite;
-            await this.#closeOnCleanEnd(user, scope.chat!, turn, record.run, agent.id, endAt);
+            await this.#closeOnCleanEnd(user, scope.chat!, turn, record.run, agent.id, endAt, partition);
           });
         }
         return;
@@ -2439,10 +2476,11 @@ export class TurnLedgerStore {
   }
 
   /** Records job metadata (owed status, starter, brief) and handles job end. */
-  onJob(scope: { user: string; chat?: string; turn?: string }, job: JobView): void {
+  onJob(scope: { user: string; chat?: string; turn?: string }, job: JobView, identity = job.id, partition?: string): void {
+    const filter = traceKey(this.d.db, partition);
     const wokenBy = job.startedBy === "user" ? "user" : (job.startedBy.key ?? job.startedBy.definition ?? job.startedBy.id);
     const owed = job.owed === true || job.for === "owed";
-    this.#jobMeta.set(job.id, { owed, purpose: job.for ?? null, wokenBy, brief: job.brief, turn: job.scope.turn, chat: job.scope.chat });
+    this.#jobMeta.set(identity, { owed, purpose: job.for ?? null, wokenBy, brief: job.brief, turn: job.scope.turn, chat: job.scope.chat });
     const turn = job.scope.turn ?? scope.turn;
     const chat = job.scope.chat ?? scope.chat;
     if (owed && turn !== undefined) {
@@ -2454,25 +2492,25 @@ export class TurnLedgerStore {
     if (job.state !== "done") {
       const state: LedgerPieceState = job.state === "failed" ? "failed" : "stopped";
       void this.#queue((db) => {
-        db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?) WHERE user = ? AND job = ? AND ended IS NULL", [state, endedAt, scope.user, job.id]);
+        db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?) WHERE user = ? AND job = ? AND ended IS NULL" + filter.where, [state, endedAt, scope.user, job.id, ...filter.args]);
       }, "ending unfinished job piece on ledger");
-      this.#jobMeta.delete(job.id);
+      this.#jobMeta.delete(identity);
       return;
     }
     if ((owed || job.for === "take-in") && turn !== undefined && chat !== undefined) {
       void this.#onTurn(scope.user, turn, async () => {
         try {
           const rows = await this.d.writes.run(
-            (db) => db.query<{ run: string; agent: string }, [string, string]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id),
+            (db) => db.query<{ run: string; agent: string }, string[]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?" + filter.where).all(scope.user, job.id, ...filter.args),
             "reading completed job pieces on ledger",
           );
-          for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
+          for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt, partition);
         } finally {
-          this.#jobMeta.delete(job.id);
+          this.#jobMeta.delete(identity);
         }
       });
     } else {
-      this.#jobMeta.delete(job.id);
+      this.#jobMeta.delete(identity);
     }
   }
 
@@ -2573,17 +2611,18 @@ export class TurnLedgerStore {
    * - `yours`: direct lines `co-writer` said to `author` in `turn` since which `author` has said
    *   nothing to `co-writer` (first line as `what`).
    */
-  async raisedWaiting(user: string, chat: string, turn: string): Promise<{ unweighed: { by: string; what: string }[]; yours: { what: string }[] }> {
+  async raisedWaiting(user: string, chat: string, turn: string, partition?: string): Promise<{ unweighed: { by: string; what: string }[]; yours: { what: string }[] }> {
     await this.settled();
+    const filter = traceKey(this.d.db, partition);
     const rows = this.d.db
-      .query<{ seq: number; from: string; to: string; text: string }, [string, string]>(
-        'SELECT seq, "from", "to", text FROM turn_ledger_speech WHERE user = ? AND turn = ? AND is_window = 0 ORDER BY seq',
+      .query<{ seq: number; from: string; to: string; text: string }, string[]>(
+        'SELECT seq, "from", "to", text FROM turn_ledger_speech WHERE user = ? AND turn = ? AND is_window = 0' + filter.where + ' ORDER BY seq',
       )
-      .all(user, turn);
+      .all(user, turn, ...filter.args);
     if (rows.length === 0) return { unweighed: [], yours: [] };
     const weighedRow = this.d.db
-      .query<{ value: string }, [string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'raised_weighed' AND key = 'co-writer'")
-      .get(user, turn);
+      .query<{ value: string }, [string, string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'raised_weighed' AND key = ?")
+      .get(user, turn, partition ?? "co-writer");
     const weighedSeq = weighedRow !== null && Number.isFinite(Number(weighedRow.value)) ? Number(weighedRow.value) : 0;
 
     const norm = (raw: string): string => raw.trim().replace(/^@/, "").toLowerCase();
@@ -2632,7 +2671,7 @@ export class TurnLedgerStore {
    * Called when a turn's reply goes out (`released`): sets `released_at`, ensures at least one reply
    * part exists, and computes + stores what is owed by rule 4.56 (b).
    */
-  onReleased(scope: Scope & { turn: string }, release: Release, at: number = this.d.now(), writerWords: string | null = null): Promise<void> {
+  onReleased(scope: Scope & { turn: string }, release: Release, at: number = this.d.now(), writerWords: string | null = null, partition?: string): Promise<void> {
     this.captureReleaseWatermark(scope.user, scope.turn, at);
     return this.#onTurn(scope.user, scope.turn, async () => {
       // Barrier on the write queue so pieces, speech, and parts emitted right before release are committed first.
@@ -2662,8 +2701,9 @@ export class TurnLedgerStore {
 
       // Gather existing parts, pieces, speech from DB.
       const existingParts = this.d.db.query<PartDbRow, [string, string]>("SELECT part, ord, by_ref, beats, released_at, length, writer_words, played_for_user FROM turn_ledger_part WHERE user = ? AND turn = ? ORDER BY ord").all(user, turn);
-      const pieces = this.d.db.query<PieceRow, [string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND turn = ? ORDER BY started").all(user, turn);
-      const speeches = this.d.db.query<SpeechDbRow, [string, string]>('SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech WHERE user = ? AND turn = ? ORDER BY seq').all(user, turn);
+      const filter = traceKey(this.d.db, partition);
+      const pieces = this.d.db.query<PieceRow, string[]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND turn = ?" + filter.where + " ORDER BY started").all(user, turn, ...filter.args);
+      const speeches = this.d.db.query<SpeechDbRow, string[]>(`SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech WHERE user = ? AND turn = ?${filter.where} ORDER BY seq`).all(user, turn, ...filter.args);
 
       // Determine people who played, were asked, or were settled in a told beat -> `landed:<person>`, and everyone who lived something -> `take-in:<person>`.
       const landedPeople = new Set<string>();
@@ -3008,8 +3048,9 @@ export class TurnLedgerStore {
   }
 
   /** Closes a lane's owed items (or a played person's `take-in` items) when a piece ends cleanly (`status === "done"`, task 4.56 (c)). */
-  async #closeOnCleanEnd(user: string, chat: string, pieceTurn: string, run: string, agent: string, at: number): Promise<void> {
-    const piece = this.d.db.query<PieceRow, [string, string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?").get(user, run, agent);
+  async #closeOnCleanEnd(user: string, chat: string, pieceTurn: string, run: string, agent: string, at: number, partition?: string): Promise<void> {
+    const filter = traceKey(this.d.db, partition);
+    const piece = this.d.db.query<PieceRow, string[]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?" + filter.where).get(user, run, agent, ...filter.args);
     if (piece === null || piece.state !== "done") return;
 
     const listed = parseJson<string[]>(piece.listed_turns, []);
@@ -3109,7 +3150,7 @@ export class TurnLedgerStore {
   }
 
   /** Assembles the complete ledger for `turn` without embedding any trace records. */
-  async read(user: string, chat: string, turn: string): Promise<TurnLedger> {
+  async read(user: string, chat: string, turn: string, partition?: string): Promise<TurnLedger> {
     await this.settled();
 
     const runs = this.d.runs.ofTurn(user, turn);
@@ -3157,17 +3198,6 @@ export class TurnLedgerStore {
       beat.spot = beatSpot.get(beat.part) ?? null;
     }
 
-    // Read pieces and calls across `under` (deduplicated by `(user, run, agent, call)` in SQLite).
-    const pieceRows = this.d.db.query<PieceRow, [string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY started, rowid").all(user, underJson);
-    const callRows = this.d.db.query<CallDbRow, [string, string]>("SELECT * FROM turn_ledger_call WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY at, call").all(user, underJson).map(callRowOf);
-    const callsByPiece = new Map<string, CallLedgerRow[]>();
-    for (const c of callRows) {
-      const k = this.#agentKey(c.run, c.agent);
-      const list = callsByPiece.get(k);
-      if (list === undefined) callsByPiece.set(k, [c]);
-      else list.push(c);
-    }
-
     // Live runs and waits overlay from `harness.live`.
     let liveRunning: RunView[] = [];
     try {
@@ -3181,6 +3211,19 @@ export class TurnLedgerStore {
     } catch {
       liveWaits = [];
     }
+    // Select and join trace rows without yielding between the scope check and the reads.
+    const filter = traceSelection(this.d.db, user, underJson, partition);
+    const selected = " WHERE user = ? AND turn IN (SELECT value FROM json_each(?))" + filter.where;
+    const pieceRows = this.d.db.query<PieceRow, string[]>("SELECT * FROM turn_ledger_piece" + selected + " ORDER BY started, rowid").all(user, underJson, ...filter.args);
+    const callRows = this.d.db.query<CallDbRow, string[]>("SELECT * FROM turn_ledger_call" + selected + " ORDER BY at, call").all(user, underJson, ...filter.args).map(callRowOf);
+    const callsByPiece = new Map<string, CallLedgerRow[]>();
+    for (const c of callRows) {
+      const k = JSON.stringify([c.traceScope, c.run, c.agent]);
+      const list = callsByPiece.get(k);
+      if (list === undefined) callsByPiece.set(k, [c]);
+      else list.push(c);
+    }
+
     const liveWaitsByPiece = new Map<string, string[]>();
     for (const w of liveWaits) {
       if (w.scope.turn !== undefined && !under.includes(w.scope.turn)) continue;
@@ -3201,9 +3244,9 @@ export class TurnLedgerStore {
     const now = this.d.now();
     const pieces: LedgerPiece[] = pieceRows.map((p) => {
       const k = this.#agentKey(p.run, p.agent);
-      const { usage, cutShort } = mergeCallsUsage(callsByPiece.get(k) ?? []);
+      const { usage, cutShort } = mergeCallsUsage(callsByPiece.get(JSON.stringify([p.trace_scope, p.run, p.agent])) ?? []);
       const storedWaits = parseJson<string[]>(p.waiting_on, []);
-      const overlaidWaits = liveWaitsByPiece.get(k);
+      const overlaidWaits = p.trace_scope ? undefined : liveWaitsByPiece.get(k);
       const active = p.ended === null;
       const waitingOn = active ? [...new Set([...storedWaits, ...(overlaidWaits ?? [])])] : [];
       const state: LedgerPieceState = active ? (waitingOn.length > 0 ? "waiting" : (p.state as LedgerPieceState)) : (p.state as LedgerPieceState);
@@ -3234,13 +3277,14 @@ export class TurnLedgerStore {
 
     // Populate `waitedOnBy` on each piece from all active pieces' `waitingOn`.
     const normTarget = (t: string): string => t.trim().replace(/^@/, "");
+    const scopes = new Map(pieceRows.map(p => [p.id, p.trace_scope]));
     for (const waiter of pieces) {
       if (waiter.ended !== null || waiter.waitingOn.length === 0) continue;
       const waiterName = waiter.key ?? waiter.definition;
       for (const target of waiter.waitingOn) {
         const clean = normTarget(target);
         for (const p of pieces) {
-          if (p.id === waiter.id) continue;
+          if (p.id === waiter.id || scopes.get(p.id) !== scopes.get(waiter.id)) continue;
           if (p.key === clean || p.agent === clean || p.definition === clean || p.window === target) {
             if (!p.waitedOnBy.includes(waiterName)) p.waitedOnBy.push(waiterName);
           }
@@ -3249,12 +3293,12 @@ export class TurnLedgerStore {
     }
 
     // Aggregate usage across all deduplicated calls of the turn (falling back to RunRecord usage for legacy turns with no call rows).
-    const turnUsage = callRows.length > 0 ? mergeCallsUsage(callRows).usage : (latest?.usage ?? { ...NO_USAGE });
+    const turnUsage = callRows.length > 0 ? mergeCallsUsage(callRows).usage : (partition ? { ...NO_USAGE } : latest?.usage ?? { ...NO_USAGE });
 
     // Read speech and reply parts.
     const said: LedgerSpeech[] = this.d.db
-      .query<SpeechDbRow, [string, string]>('SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY seq')
-      .all(user, underJson)
+      .query<SpeechDbRow, string[]>('SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech' + selected + " ORDER BY seq")
+      .all(user, underJson, ...filter.args)
       .map((s) => ({ from: s.from, to: s.to, window: s.is_window === 1, text: s.text, wait: s.wait === 1, wake: s.wake === 1, at: s.at, run: s.run }));
 
     const metaPlayedFor = new Map<string, string>();
@@ -3289,7 +3333,7 @@ export class TurnLedgerStore {
 
     // Active owed pieces working right now (for `status: "begun"`).
     const begunLanes = new Set<string>();
-    const activeOwedRows = this.d.db.query<PieceRow, [string, string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND ended IS NULL AND (owed = 1 OR purpose = 'owed' OR definition = 'author' OR operation = 'lead') AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = ?)").all(user, user, chat);
+    const activeOwedRows = this.d.db.query<PieceRow, string[]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND ended IS NULL AND (owed = 1 OR purpose = 'owed' OR definition = 'author' OR operation = 'lead') AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = ?)" + filter.where).all(user, user, chat, ...filter.args);
     for (const p of activeOwedRows) {
       const lane = laneOfPiece(p);
       if (lane === null) continue;
@@ -3372,7 +3416,7 @@ export class TurnLedgerStore {
 
     const releasedAt = header?.released_at ?? latest?.released ?? null;
     const anyOpen = owed.some((o) => o.status !== "closed");
-    const hasLiveRun = liveRunning.some((r) => r.scope.chat === chat && r.scope.turn !== undefined && under.includes(r.scope.turn));
+    const hasLiveRun = !partition && liveRunning.some((r) => r.scope.chat === chat && r.scope.turn !== undefined && under.includes(r.scope.turn));
     const active = hasLiveRun || pieces.some((p) => p.state === "working" || p.state === "waiting");
     // Task 4.56 (d): `open` until reply released, `replied` while anything is owed, `settled` when nothing is owed.
     const state: LedgerTurnState = releasedAt === null ? "open" : anyOpen ? "replied" : "settled";
@@ -3652,20 +3696,23 @@ export class TurnLedgerStore {
   }
 
   /** Looks up one piece of `turn` by its `id` (for reading that piece's trace alone). */
-  pieceOf(user: string, turn: string, pieceId: string): { id: string; run: string; agent: string } | null {
+  pieceOf(user: string, turn: string, pieceId: string, partition?: string): { id: string; run: string; agent: string } | null {
     const runs = this.d.runs.ofTurn(user, turn);
     const under = playedUnder(turn, runs);
-    const row = this.d.db
-      .query<{ id: string; run: string; agent: string }, [string, string, string]>("SELECT id, run, agent FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND id = ?")
-      .get(user, JSON.stringify(under), pieceId);
-    return row ?? null;
+    const ids = JSON.stringify(under);
+    const filter = traceSelection(this.d.db, user, ids, partition);
+    const rows = this.d.db
+      .query<{ id: string; run: string; agent: string }, string[]>("SELECT id, run, agent FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND id = ?" + filter.where + " LIMIT 2")
+      .all(user, ids, pieceId, ...filter.args);
+    return rows.length === 1 ? rows[0]! : null;
   }
 
   /**
    * Head lanes holding an unclosed owed item of `turn`'s reply for which no owed piece was begun
    * since its release (`turn.owed.untold` / `turn.owed.untold.names`, 4.58 (c)).
    */
-  untoldOwedLanes(user: string, chat: string, turn: string): string[] {
+  untoldOwedLanes(user: string, chat: string, turn: string, partition?: string): string[] {
+    const filter = traceKey(this.d.db, partition);
     const header = this.d.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
     if (header === null || header.released_at === null) return [];
     const releasedAt = header.released_at;
@@ -3697,10 +3744,10 @@ export class TurnLedgerStore {
       if (!Number.isNaN(at) && at >= releasedAt) toldLanes.add(m.key);
     }
     const pieceRows = this.d.db
-      .query<Pick<PieceRow, "definition" | "key" | "operation" | "started">, [string, string, number]>(
-        "SELECT definition, key, operation, started FROM turn_ledger_piece WHERE user = ? AND turn = ? AND (owed = 1 OR purpose = 'owed') AND started >= ?",
+      .query<Pick<PieceRow, "definition" | "key" | "operation" | "started">, (string | number)[]>(
+        "SELECT definition, key, operation, started FROM turn_ledger_piece WHERE user = ? AND turn = ? AND (owed = 1 OR purpose = 'owed') AND started >= ?" + filter.where,
       )
-      .all(user, turn, releasedAt);
+      .all(user, turn, releasedAt, ...filter.args);
     for (const p of pieceRows) {
       const lane = laneOfPiece(p);
       if (lane !== null) toldLanes.add(lane);
@@ -3796,7 +3843,8 @@ export class TurnLedgerStore {
    * Summarizes what an unfinished earlier owed piece (stopped or failed, or explicitly marked begun)
    * already wrote for `(turn, lane)` so `turn:owed(<lane>)` can report `{{#begun}}`.
    */
-  begunSummaryFor(user: string, turn: string, rawLane: string): string | null {
+  begunSummaryFor(user: string, turn: string, rawLane: string, partition?: string): string | null {
+    const filter = traceKey(this.d.db, partition);
     const lane = normalizeOwedLane(rawLane);
     if (lane === null) return null;
     const parts: string[] = [];
@@ -3809,13 +3857,13 @@ export class TurnLedgerStore {
       }
     }
     const pieceRows = this.d.db
-      .query<Pick<PieceRow, "turn" | "definition" | "key" | "operation" | "job" | "state" | "listed_turns">, [string, string, string, string]>(
+      .query<Pick<PieceRow, "turn" | "definition" | "key" | "operation" | "job" | "state" | "listed_turns">, string[]>(
         `SELECT turn, definition, key, operation, job, state, listed_turns
          FROM turn_ledger_piece
          WHERE user = ? AND (owed = 1 OR purpose = 'owed') AND state IN ('stopped', 'failed')
-           AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = (SELECT chat FROM turn_ledger WHERE user = ? AND turn = ?))`,
+           AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = (SELECT chat FROM turn_ledger WHERE user = ? AND turn = ?))${filter.where}`,
       )
-      .all(user, user, user, turn);
+      .all(user, user, user, turn, ...filter.args);
     // A catch-up job writes on the turn that started it, not necessarily the reply
     // being recorded. Never borrow a receipt from a replacement swipe's sibling.
     type BegunJob = { listedTurns: string[]; replies?: Map<string, string>; unallocated?: object[] };
