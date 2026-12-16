@@ -7,6 +7,7 @@
 
 import type { ApiRoutes } from "../shared/api";
 import { isRecord } from "../shared/json";
+import { createStore, type Readable } from "./store";
 import type { TokenStore } from "./client";
 import type { RoadDeps } from "./roads";
 import type { UiSettings } from "./ui-settings";
@@ -51,6 +52,8 @@ function refusalWords(status: number, text: string): string {
 }
 
 export interface Sessions {
+  /** Replaced on every adoption, including a silent renewal. Contains no credential. */
+  readonly lifetime: Readable<{ ends: number } | null>;
   /** Takes the printed token, trades it for a session and keeps the session; rejects, in RPE's words, when RPE does not take it. */
   withToken(printed: string): Promise<void>;
   /** Signs in with a Lumiverse account, which RPE checks against Lumiverse and takes for its own user; the password is sent once and kept nowhere. */
@@ -69,6 +72,7 @@ export interface Sessions {
  * replaced by something the page must act on (the sign-in form, back).
  */
 export function createSessions(base: string, tokens: TokenStore, storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null, deps: RoadDeps, settings: UiSettings, changed: () => void): Sessions {
+  const lifetime = createStore<{ ends: number } | null>(null);
   let timer: unknown = null;
   let stopped = false;
 
@@ -95,6 +99,7 @@ export function createSessions(base: string, tokens: TokenStore, storage: Pick<S
   const letGo = (): void => {
     if (timer !== null) deps.timers.clearTimeout(timer);
     timer = null;
+    lifetime.set(null);
     tokens.set(null);
     keepEnd(null);
   };
@@ -103,6 +108,7 @@ export function createSessions(base: string, tokens: TokenStore, storage: Pick<S
   function adopt(opened: Opened): void {
     tokens.set(opened.session);
     keepEnd(opened.ends);
+    lifetime.set({ ends: opened.ends });
     if (timer !== null) deps.timers.clearTimeout(timer);
     const left = Math.max(0, opened.ends - deps.timers.now());
     const wait = Math.max(0, Math.min(left - settings.values.get().renewAheadMs, left / 2));
@@ -115,6 +121,7 @@ export function createSessions(base: string, tokens: TokenStore, storage: Pick<S
     if (stopped || held === null) return;
     const answer = await call(TRADE_PATH, held, {}).catch(() => null);
     const opened = answer?.status === 200 ? readOpened(await answer.text()) : null;
+    if (stopped || tokens.get() !== held) return;
     if (opened !== null) return adopt(opened);
     // RPE is not answering (a restart, say): the session is asked for again, as long as it is in time.
     if (answer === null || answer.status >= 500) {
@@ -140,6 +147,7 @@ export function createSessions(base: string, tokens: TokenStore, storage: Pick<S
   }
 
   return {
+    lifetime,
     withToken: (printed) => open(TRADE_PATH, printed, {}),
     withAccount: (username, password) => open(ACCOUNT_PATH, null, { username, password }),
     async signOut() {
@@ -167,6 +175,7 @@ export function createSessions(base: string, tokens: TokenStore, storage: Pick<S
     },
     stop() {
       stopped = true;
+      lifetime.set(null);
       if (timer !== null) deps.timers.clearTimeout(timer);
       timer = null;
     },

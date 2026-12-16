@@ -31,6 +31,8 @@ export interface Route {
 
 export interface UiApp {
   readonly shell: Shell;
+  /** Web-only lifetime for views that must close even on a silent renewal. */
+  readonly webSession?: Readable<{ ends: number } | null>;
   readonly client: RpeClient;
   readonly route: Readable<Route>;
   /** The build these pages are, where it can differ from RPE's on the server: the drawer's are the extension's, which Lumiverse updates before RPE restarts onto the build it brought. Absent in the web shell, which RPE serves itself. */

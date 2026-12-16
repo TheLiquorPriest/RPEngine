@@ -20,6 +20,7 @@ import { takeFolderLock } from "../../src/app/data-folder";
 import { assistantRetention, createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
 import { assistantWork } from "../../src/turn/work";
 import type { IssuedTask, TaskSelection } from "../../src/turn/work/issuance";
+import { SecretsFile } from "../../src/app/secrets";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
@@ -28,6 +29,17 @@ import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadB
 import { isRecord } from "../../src/shared/json";
 import { createClient, webConnector } from "../../src/ui/client";
 import { browserDeps } from "../../src/ui/roads";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
+import { PageFor } from "../../src/ui/frame";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
+import { storedTokens } from "../../src/ui/web";
+import { createSessions } from "../../src/ui/web-signin";
+import { settle } from "../ui/asking";
+import { openPage, PageEvent } from "../ui/kept/dom";
+import { button, until } from "../ui/kept/play/mount";
 import { watchChat } from "../../src/ui/live-watch";
 import type { BoardRow } from "../../src/shared/board";
 import type { BoardWatch } from "../../src/ui/board/watch";
@@ -1388,7 +1400,22 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
 
     // An independent, ordinary open must be excluded even after cancellation
     // has answered the page, until the worker has actually exited.
-    const again = compose(local);
+    const peer = scriptedModel([{ pieces: [{ text: "First reply" }] }, { pieces: [{ text: "Second reply" }] },
+      { pieces: [{ text: "Third reply" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const accountSession = crypto.randomUUID();
+    const again = compose({ ...local,
+      harness: { models: { models: () => rigModels([peer]), agentModel: async () => peer.agentModel("off") } },
+      async fetch(url, init) {
+        if (url === LUMIVERSE + "/api/auth/sign-in/username" && init.method === "POST") {
+          expect(JSON.parse(String(init.body))).toEqual({ username: "port", password: "bay" });
+          return Response.json({ token: accountSession, user: { id: OWNER, username: "port" } });
+        }
+        if (url === LUMIVERSE + "/api/auth/sign-out" && init.method === "POST" &&
+            new Headers(init.headers).get("authorization") === "Bearer " + accountSession) return Response.json({});
+        return local.fetch(url, init);
+      },
+    });
     const last = await bed.open({ areas: again.areas, config, version: "1.0.1" });
     const guest = await page(last);
     const item = (await guest.call("GET", "", "", { chat: "none" })).items[0];
@@ -1426,6 +1453,143 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
     host.onCheck = async () => {};
     if (checksBeforeDelivery === 2)
       await last.writes.run(db => db.run("UPDATE call SET output=output-1 WHERE user=? AND chat IS NULL", [OWNER]));
+    // Run the registered page through the reopened service with its own web
+    // account, HTTP transport and live socket. Keep the earlier file closed.
+    const harness = again.turns()!.harness;
+    const sends = spyOn(harness, "talk");
+    bed.clock.now++;
+    const sibling = await guest.call("POST", "", "", {}, { chat: null, message: "current" });
+    await sends.mock.results.at(-1)?.value;
+    const current = sibling.talk.id;
+    const inspected = spyOn(again.turns()!.talks.recent!, "inspect");
+    const browser = browserDeps();
+    const timers = { ...browser.timers, now: last.now };
+    const tokens = storedTokens(null);
+    const settings = createUiSettings(null);
+    let catalogReady = Promise.withResolvers<void>();
+    const requested: string[] = [];
+    let lists = 0;
+    const client = createClient(webConnector(guest.server.loopback, tokens, {
+      ...browser, timers, async fetch(url, init) {
+        const path = new URL(url).pathname;
+        requested.push(init.method + " " + path);
+        const reply = await browser.fetch(url, init);
+        // Wait for the catalog read after the subscription was acknowledged.
+        if (path === "/api/v1/talks" && ++lists === 2) catalogReady.resolve();
+        return reply;
+      },
+    }, settings));
+    const sessions = createSessions(guest.server.loopback, tokens, null, { ...browser, timers }, settings, () => client.reconnect());
+    const route = createStore<Route>({ page: "assistant", chat: null });
+    const shell: UiApp = {
+      shell: "web", route, timers, webSession: sessions.lifetime, client,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { route.set(next); draw(); },
+    };
+    function draw() {
+      render(h(AppContext.Provider, { value: shell, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: route.get() }) }) }), document.body);
+    }
+    const dom = openPage();
+    const root = dom.document.body;
+    const row = () => root.querySelector(`[data-opening="${item.id}"] button`)!;
+    const words = () => root.querySelectorAll("[data-local-history] article p").map(p => p.textContent);
+    async function choose() {
+      const count = inspected.mock.calls.length;
+      await act(() => row().click());
+      expect(root.textContent).toContain("Unverified local history");
+      expect(root.querySelector("[data-talk-composer]")).toBeNull();
+      const check = root.querySelector("[data-local-history] input")!;
+      expect(check.checked).toBeFalse();
+      check.checked = true;
+      await act(() => { check.dispatchEvent(new PageEvent("change")); });
+      expect(inspected).toHaveBeenCalledTimes(count);
+      await act(() => button(root, "View exchange").click());
+      await until("the selected exchange", () => words().length === 2);
+      expect(words()).toEqual(["bay", "C"]);
+      expect(inspected).toHaveBeenCalledTimes(count + 1);
+    }
+    const finished = Promise.withResolvers<void>();
+    let stop: (() => void) | undefined;
+    try {
+      await sessions.withAccount("port", "bay");
+      expect(sessions.lifetime.get()?.ends).toBeGreaterThan(last.now());
+      client.reconnect();
+      await until("the web connection", () => client.state.get().phase === "direct");
+      await act(draw);
+      await catalogReady.promise;
+      await until("the earlier opening", () => !!row() && !row().disabled);
+      expect(client.subscriptions?.get()).toBe("attached");
+      expect(root.querySelectorAll("[data-talks] li").map(li => li.getAttribute("data-talk") ?? li.getAttribute("data-opening")))
+        .toEqual([current, item.id]);
+      expect(row().textContent).toContain("#2");
+      expect(inspected).not.toHaveBeenCalled();
+      await choose();
+      expect(requested.filter(path => path.includes("/talks/"))).toEqual(["POST /api/v1/talks/" + item.id + "/earlier"]);
+      expect(sends).toHaveBeenCalledTimes(1);
+      expect(peer.requests).toHaveLength(1);
+      expect(last.db.query("SELECT 1 FROM retention_owner").get()).toBeNull();
+      expect(await last.secrets.read("turn.authority")).toBeNull();
+      stop = client.follow(LIVE_JOBS, {
+        reset() {}, refused() { finished.reject(Error("refused")); },
+        events(events) {
+          if (events.some(e => e.kind === "talk" && e.data.talk === current && e.data.say === "finish")) finished.resolve();
+        },
+      });
+      // Another page continues the other thread while the owner reads.
+      await guest.call("POST", "/:talk/messages", current, {}, { message: "second" });
+      await sends.mock.results.at(-1)?.value;
+      await finished.promise;
+      await act(settle);
+      expect(words()).toEqual(["bay", "C"]);
+      expect(inspected).toHaveBeenCalledTimes(1);
+      await act(() => button(root, "Back to threads").click());
+      expect(dom.document.activeElement).toBe(row());
+      expect(words()).toEqual([]);
+      await choose();
+      stop();
+      await act(() => sessions.signOut());
+      expect(words()).toEqual([]);
+      expect(sessions.lifetime.get()).toBeNull();
+      expect(tokens.get()).toBeNull();
+      expect(peer.requests).toHaveLength(2);
+      expect(sends).toHaveBeenCalledTimes(2);
+      expect(retainedBackup(last.db, OWNER)).toBeFalse();
+      await act(() => render(null, document.body));
+      lists = 0;
+      catalogReady = Promise.withResolvers<void>();
+      await sessions.withAccount("port", "bay");
+      client.reconnect();
+      await until("the new account connection", () => client.state.get().phase === "direct");
+      await act(draw);
+      await catalogReady.promise;
+      const recent = () => root.querySelector(`[data-talk="${current}"] button`);
+      await until("the current thread", () => !!recent());
+      await act(() => recent()!.click());
+      await until("the recent reply", () => root.textContent.includes("Second reply"));
+      expect(root.textContent).toContain("Recent messages only. Some history may be missing.");
+      const box = root.querySelector("[data-talk-composer] textarea")!;
+      expect(box.value).toBe("");
+      box.value = "third";
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+      await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+      await until("the ordinary send", () => sends.mock.calls.length === 3);
+      await sends.mock.results.at(-1)?.value;
+      await until("the new reply", () => root.textContent.includes("Third reply"));
+      expect(requested.filter(path => path.endsWith("/messages"))).toEqual(["POST /api/v1/talks/" + current + "/messages"]);
+      expect(peer.requests).toHaveLength(3);
+      expect(inspected).toHaveBeenCalledTimes(2);
+      expect(requested.filter(path => path.includes(item.id))).toEqual(Array(2).fill("POST /api/v1/talks/" + item.id + "/earlier"));
+    } finally {
+      stop?.();
+      await act(() => render(null, document.body));
+      sessions.stop();
+      client.close();
+      dom.close();
+      inspected.mockRestore();
+      sends.mockRestore();
+    }
+
     const finish = gate();
     const post = Worker.prototype.postMessage;
     const terminate = Worker.prototype.terminate;
@@ -1474,6 +1638,200 @@ async function initialOwner(bed: Bed) {
   const auth = setup.auth.answer("page", token.token, "tcp")!;
   return { setup, first, auth, config, local };
 }
+
+test.each(["replacement", "change", "deletion", "missing"])("the installed owner loses file continuity after %s", async fault => {
+  const bed = await makeBed();
+  const { config, local } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const live = compose({ ...local, retention: { work: assistantWork() } });
+    const app = await bed.open({ areas: live.areas, config });
+    const lane = live.turns()!.authority!;
+    const owner = lane.current();
+    expect(owner).toBeDefined();
+    const { secrets } = app;
+    await Promise.all([secrets.write("first", true), secrets.write("second", true)]);
+    expect(await secrets.read("first")).toBeTrue();
+    expect(await secrets.read("second")).toBeTrue();
+    expect((await lstat(secrets.path)).mode & 0o777).toBe(0o600);
+    expect(lane.current()).toEqual(owner);
+    if (fault === "replacement") {
+      // Another instance rewriting identical bytes cannot advance the original observation.
+      const other = new SecretsFile(secrets.path);
+      const original = await lstat(secrets.path);
+      await other.write("second", true);
+      expect((await lstat(secrets.path)).ino).not.toBe(original.ino);
+    } else if (fault === "missing") {
+      await rename(secrets.path, secrets.path + ".moved");
+      await expect(secrets.write("second", null)).rejects.toThrow();
+    } else {
+      await secrets.write("turn.authority", fault === "change" ? "0".repeat(64) : null);
+    }
+    // A later ordinary update must not bridge the missed predecessor.
+    if (fault !== "missing") await secrets.write("first", null);
+    expect(lane.current()).toBeUndefined();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+test("the signed Assistant page stops its first silent request and shows the receipt on return", async () => {
+  const bed = await makeBed();
+  const { config, local } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  beds.push(bed);
+  const held = gate();
+  try {
+    const arrived = Promise.withResolvers<void>();
+    const model = scriptedModel([() => {
+      arrived.resolve();
+      return { pieces: [{ hold: held }, { text: "late coast" }] };
+    }], { contextWindow: 128_000, maxTokens: 4000 });
+    const account = crypto.randomUUID();
+    let signedOut = false;
+    const live = compose({ ...local, retention: { work: assistantWork() },
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } },
+      async fetch(url, init) {
+        if (url === LUMIVERSE + "/api/auth/sign-in/username" && init.method === "POST") {
+          expect(JSON.parse(String(init.body))).toEqual({ username: "port", password: "bay" });
+          return Response.json({ token: account, user: { id: OWNER, username: "port" } });
+        }
+        if (url === LUMIVERSE + "/api/auth/sign-out" && init.method === "POST" &&
+            new Headers(init.headers).get("authorization") === "Bearer " + account) {
+          signedOut = true;
+          return Response.json({});
+        }
+        return local.fetch(url, init);
+      },
+    });
+    const app = await bed.open({ areas: live.areas, config });
+    const server = await app.start();
+    const lane = live.turns()!.authority!;
+    const owner = lane.current();
+    expect(owner).toBeDefined();
+    const browser = browserDeps();
+    const timers = { ...browser.timers, now: app.now };
+    const tokens = storedTokens(null);
+    const settings = createUiSettings(null);
+    // Observe only requests the page issues. No extra head or command reads.
+    const posts: URL[] = [];
+    const catalog = Promise.withResolvers<void>();
+    const active = Promise.withResolvers<Record<string, unknown>>();
+    const stopped = Promise.withResolvers<void>();
+    const effective = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<void>();
+    let lists = 0, returning = false;
+    const client = createClient(webConnector(server.loopback, tokens, {
+      ...browser, timers, async fetch(url, init) {
+        const request = new URL(url);
+        const { pathname } = request;
+        const back = returning;
+        if (init.method === "POST") posts.push(request);
+        const reply = await fetch(url, { ...init, cache: "no-store" });
+        if (pathname === "/api/v1/talks") {
+          // The first enrollment can start from an unavailable catalog.
+          if (init.method === "GET" && ++lists === 2) catalog.resolve();
+          if (init.method === "POST" && !reply.ok) active.reject(Error("opening " + reply.status));
+        } else if (/^\/api\/v1\/talks\/[^/]+$/.test(pathname)) {
+          const page: unknown = await reply.clone().json();
+          if (back && !reply.ok) returned.reject(Error("return " + reply.status));
+          else if (back) returned.resolve();
+          else if (isRecord(page) && isRecord(page.talk)) {
+            if (isRecord(page.talk.stoppable)) active.resolve(page.talk.stoppable);
+            else if (posts.length === 2 && page.talk.run === null) stopped.resolve();
+          }
+        } else if (pathname.endsWith("/stop") || pathname.includes("/live/receipts/")) {
+          if (reply.ok) {
+            const value: unknown = await reply.clone().json();
+            if (!isRecord(value) || !isRecord(value.receipt) || value.receipt.state !== "effective")
+              effective.reject(Error("ineffective command"));
+            else if (!pathname.endsWith("/stop") || isRecord(value.talk) && value.talk.rev === request.searchParams.get("rev"))
+              effective.resolve();
+          } else if (!pathname.endsWith("/stop")) effective.reject(Error("receipt " + reply.status));
+        }
+        return reply;
+      },
+    }, settings));
+    const sessions = createSessions(server.loopback, tokens, null, { ...browser, timers }, settings, () => client.reconnect());
+    const route = createStore<Route>({ page: "assistant", chat: null });
+    const shell: UiApp = {
+      shell: "web", route, timers, webSession: sessions.lifetime, client,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { route.set(next); draw(); },
+    };
+    function draw() {
+      render(h(AppContext.Provider, { value: shell, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: route.get() }) }) }), document.body);
+    }
+    const dom = openPage();
+    const root = dom.document.body;
+    try {
+      await sessions.withAccount("port", "bay");
+      expect(sessions.lifetime.get()?.ends).toBeGreaterThan(app.now());
+      expect(lane.current()).toEqual(owner);
+      client.reconnect();
+      await settle();
+      expect(client.state.get().phase).toBe("direct");
+      await act(draw);
+      await catalog.promise;
+      await act(settle);
+      expect(client.subscriptions?.get()).toBe("attached");
+      expect(lane.current()).toEqual(owner);
+      expect(root.querySelector("[data-talk]")).toBeNull();
+      await act(() => button(root, "New thread").click());
+      const box = root.querySelector("[data-talk-composer] textarea")!;
+      box.value = "shore";
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+      await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+      const [target] = await Promise.all([active.promise, arrived.promise]);
+      await act(settle);
+      const id = route.get().at?.[0]!;
+      expect(route.get()).toMatchObject({ page: "assistant", chat: null });
+      expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
+      expect(model.requests[0]!.pushed).toEqual([]);
+      expect(held.isOpen).toBeFalse();
+      await act(() => button(root, "Stop").click());
+      await effective.promise;
+      await stopped.promise;
+      held.open();
+      await act(settle);
+      const op = posts[1]!.searchParams.get("op");
+      if (!op) throw Error("missing operation");
+      expect(Object.fromEntries(posts[1]!.searchParams)).toEqual({ ...target, op });
+      const receipt = () => root.querySelector(`[data-receipt="${op}"]`)?.textContent;
+      const outcome = receipt();
+      expect(outcome).toContain("stopTalk");
+      expect(outcome).toContain("effective");
+      expect(root.textContent).not.toContain("late coast");
+      await act(() => root.querySelectorAll("button").find(b => b.getAttribute("aria-label") === "Back to the threads")!.click());
+      expect(receipt()).toBeUndefined();
+      returning = true;
+      await act(() => root.querySelector(`[data-talk="${id}"] button`)!.click());
+      await returned.promise;
+      await act(settle);
+      expect(receipt()).toBe(outcome);
+      expect(root.querySelector("[data-talk-entries]")!.textContent).toContain("shore");
+      expect(root.textContent).not.toContain("late coast");
+      expect(root.querySelectorAll("button").some(b => b.textContent === "Stop")).toBeFalse();
+      expect(posts.map(url => url.pathname)).toEqual(["/api/v1/talks", "/api/v1/talks/" + id + "/stop"]);
+      expect(model.requests).toHaveLength(1);
+      expect(model.requests[0]!.pushed).toEqual([]);
+      await act(() => sessions.signOut());
+      expect(signedOut).toBeTrue();
+      expect(tokens.get()).toBeNull();
+      expect(sessions.lifetime.get()).toBeNull();
+      expect(lane.current()).toEqual(owner);
+    } finally {
+      held.open();
+      await act(() => render(null, document.body));
+      sessions.stop();
+      client.close();
+      dom.close();
+    }
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
 
 async function servingThread(bed: Bed, mode?: "deferred" | "job", fresh = false) {
   const { setup, first, auth, config, local } = await initialOwner(bed);

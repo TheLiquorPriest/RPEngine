@@ -65,6 +65,8 @@ describe("the web shell's sign-in", () => {
     const answers = rpe();
     const page = browser((path, bearer, body) => answers(path, bearer, body, () => page.clock.now));
     await page.sessions.withToken(PRINTED);
+    const firstLifetime = page.sessions.lifetime.get();
+    expect(firstLifetime).toEqual({ ends: page.clock.now + 30 * 60_000 });
     expect(page.tokens.get()).toBe("rpp_session-1");
     expect([...page.kept.keys()].sort()).toEqual([ENDS_KEY, TOKEN_KEY]);
     expect(JSON.stringify([...page.kept])).not.toContain(PRINTED);
@@ -74,6 +76,8 @@ describe("the web shell's sign-in", () => {
     page.timers[0]?.run();
     await Bun.sleep(0);
     expect(page.calls.at(-1)).toMatchObject({ bearer: "rpp_session-1" });
+    expect(page.sessions.lifetime.get()).not.toBe(firstLifetime);
+    expect(page.sessions.lifetime.get()).toEqual({ ends: page.clock.now + 30 * 60_000 });
     expect(page.tokens.get()).toBe("rpp_session-2");
     // A Lumiverse account: the password goes to RPE once, and is in no storage.
     await page.sessions.withAccount("owner", PASSWORD);
@@ -83,6 +87,7 @@ describe("the web shell's sign-in", () => {
     await expect(page.sessions.withAccount("owner", "wrong")).rejects.toThrow("Invalid username or password");
     expect(page.tokens.get()).toBe("rpp_session-3");
     await page.sessions.signOut();
+    expect(page.sessions.lifetime.get()).toBeNull();
     expect(page.calls.at(-1)?.path).toEndWith("/signin/end");
     expect([...page.kept.keys()]).toEqual([]);
     page.sessions.stop();
