@@ -118,11 +118,11 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
       `);
       const history = ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"];
       const before = history.map(table => db.query<Record<string, unknown>, []>(`SELECT rowid AS original, * FROM ${table}`).get());
-      const m39 = new Migrations();
-      m39.add("store", STORE_MIGRATIONS);
-      m39.add("harness", HARNESS_MIGRATIONS);
-      const upgraded = migrate(db, m39, { user: USER, version: "test", backups: null, now: () => 3000 });
-      expect(upgraded.applied.map(m => m.version)).toEqual([39, 40]);
+      const latest = new Migrations();
+      latest.add("store", STORE_MIGRATIONS);
+      latest.add("harness", HARNESS_MIGRATIONS);
+      const upgraded = migrate(db, latest, { user: USER, version: "test", backups: null, now: () => 3000 });
+      expect(upgraded.applied.map(m => m.version)).toEqual([39, 40, 41]);
       for (const [index, table] of history.entries()) {
         expect(db.query(`SELECT rowid AS original, * FROM ${table}`).all()).toEqual([
           { ...before[index], trace_scope: "", ...(table === "turn_ledger_speech" && { source_seq: null }) },
