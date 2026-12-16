@@ -4,11 +4,12 @@ import { type Effort, type JobView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 export { jobHeard } from "../../job-watch";
+import { commandWords } from "../../board/command-words";
 import { useBoard } from "../../board/data";
 import type { BoardItem, BoardProps } from "../../board/model";
-import { jobTarget, type JobWatched, watchJob } from "../../job-watch";
+import { jobEnded, jobTarget, type JobWatched, watchJob } from "../../job-watch";
 import { useWhole } from "../../whole";
-import { issueJob, type JobControls, jobObservation, jobOutcome, type JobPress, jobPress, observedJob, sameJob } from "./actions";
+import { issueJob, jobControls, type JobControls, jobObservation, jobOutcome, jobReceipt, type JobPress, jobPress, sameJob, type Pending } from "./actions";
 import { useJobRead, useJobRequest } from "./requests";
 import { Written } from "../../markdown";
 import { WaitStatusList, waitOnWords } from "../../wait-view";
@@ -58,36 +59,63 @@ export interface JobOpenProps {
 export function JobOpen(props: JobOpenProps) {
   const { client } = useApp();
   const [shown, setShown] = useState<JobWatched>();
+  const [word, setWord] = useState("");
+  const unresolved = useRef<JobPress | undefined>(undefined);
+  const approval = useRef<(Pending & { id: string }) | undefined>(undefined);
+  const owner = props.controls?.signal;
   const watch = useRef<ReturnType<typeof watchJob> | undefined>(undefined);
   const stamp = useRef(props.stamp);
   useEffect(() => {
-    const stop = watchJob(client, { id: props.id }, setShown);
+    function clear() {
+      unresolved.current = approval.current = undefined;
+      setWord("");
+    }
+    clear();
+    setShown(undefined);
+    if (owner?.aborted) return;
+    const stop = watchJob(client, { id: props.id }, next => {
+      if (next.lifetime.aborted || next.job && !next.observation && !jobEnded(next.job.state) && next.current()) clear();
+      setShown(next);
+    });
+    const revoke = () => {
+      stop();
+      clear();
+      setShown(undefined);
+    };
+    owner?.addEventListener("abort", revoke, { once: true });
     watch.current = stop;
     return () => {
+      owner?.removeEventListener("abort", revoke);
       stop();
       watch.current = undefined;
     };
-  }, [client, props.id]);
+  }, [client, props.id, props.chat, owner]);
   useEffect(() => {
     if (stamp.current !== props.stamp) void watch.current?.refresh();
     stamp.current = props.stamp;
   }, [props.stamp]);
-  const [word, setWord] = useState("");
-  const unresolved = useRef<JobPress | undefined>(undefined);
   const job = shown?.job;
+  if (owner?.aborted) return <p class="rpe-line">{commandWords.unavailable}</p>;
   if (!job || job.id !== props.id) return <p class="lre-muted rpe-line">{shown?.problem ?? "Reading the job…"}</p>;
   const next = {
-    ...props, word, setWord, unresolved, job, problem: shown.problem ?? shown.error,
+    ...props, word, setWord, unresolved, approval, job, record: shown, problem: shown.problem ?? shown.error,
+    controls: jobControls(client, job, shown.observation, shown.current, props.controls),
+    refresh: () => void watch.current?.refresh(),
     onChanged(view: JobView) {
       props.onChanged(view);
       void watch.current?.refresh();
     },
   };
   const target = jobTarget(job);
-  return target?.run ? <JobRun {...next} generation={target.generation} /> : <JobShown {...next} />;
+  const key = JSON.stringify([job.id, job.scope, target?.generation, shown.connection]);
+  return target?.run ? <JobRun key={key} {...next} generation={target.generation} /> : <JobShown key={key} {...next} />;
 }
 
 type Shown = JobOpenProps & {
+  refresh(): void;
+  record: JobWatched;
+  controls: JobControls;
+  approval: { current: (Pending & { id: string }) | undefined };
   job: JobView;
   problem: string | null;
   word: string;
@@ -126,7 +154,8 @@ function JobShown(props: Shown & { run?: BoardProps }) {
   const { word, setWord, unresolved } = props;
   const can = controlsOf(job);
   const bootstrap = isBootstrapJob(job);
-  const request = useJobRequest();
+  const request = useJobRequest(props.record.request);
+  const [checked, setChecked] = useState(false);
   const current = useRef(job);
   current.current = job;
   function press(what: string, go: (signal: AbortSignal) => Promise<JobView>, done: string) {
@@ -142,7 +171,6 @@ function JobShown(props: Shown & { run?: BoardProps }) {
         setProblem("stale");
         return;
       }
-      if (what === "word") setWord(draft => draft === word ? "" : draft);
       setSaid(done);
       props.onChanged(next);
     }, words => {
@@ -150,29 +178,56 @@ function JobShown(props: Shown & { run?: BoardProps }) {
       setProblem(words);
     });
   }
+  function check(pending: JobPress) {
+    if (busy || !props.record.current() || controls.signal?.aborted || unresolved.current !== pending
+      || !sameJob(job, pending.job) || jobTarget(job)?.generation !== pending.press.generation) return;
+    setBusy("receipt");
+    void request(signal => controls.receipt(pending.press.op, signal), answer => {
+      setBusy(null);
+      const state = jobReceipt(pending, answer);
+      if (!state || state === "refused") unresolved.current = undefined;
+      setProblem(state);
+      // This verifies the receipt only. Refresh the selected record and
+      // leave the draft alone without the original delivery result.
+      if (!state) {
+        setChecked(true);
+        props.refresh();
+      }
+    }, words => {
+      setBusy(null);
+      setProblem(words);
+    });
+  }
+  const reconnect = useRef(unresolved.current);
+  useEffect(() => {
+    if (!reconnect.current || !props.record.current()) return;
+    check(reconnect.current);
+    reconnect.current = undefined;
+  }, [props.record]);
   function control(action: JobPress["action"], done: string, askAt?: number) {
     if (busy !== null) return;
-    const prior = unresolved.current;
-    const observed = !props.problem && jobTarget(job)?.run === null ? observedJob(job, controls) : jobObservation(job, ready, action);
-    const pending = prior ?? jobPress(job, action, observed);
-    if (!pending || !controls && !["on", "end", "word"].includes(action)) {
-      setSaid(null);
-      return setProblem("unavailable");
-    }
-    if (prior && (prior.action !== action || !controls || !sameJob(job, prior.job) || prior.press.generation !== jobTarget(job)?.generation)) {
-      setSaid(null);
-      return setProblem("uncertain");
-    }
+    if (unresolved.current) return check(unresolved.current);
+    const pending = jobPress(job, action, jobObservation(job, ready, action, controls));
+    setChecked(false);
+    setSaid(null);
+    if (!pending) return setProblem("unavailable");
     unresolved.current = pending;
-    press(action, async signal => {
-      const result = prior && controls ? await controls.receipt(prior.press.op, signal)
-        : await issueJob(app.client, pending, word, signal, controls, askAt);
-      signal.throwIfAborted();
-      const problem = jobOutcome(pending, result);
-      if (problem === "refused" || problem === null) unresolved.current = undefined;
-      if (problem) throw Error(problem);
-      return job;
-    }, done);
+    setBusy(action);
+    setProblem(null);
+    void request(signal => issueJob(app.client, pending, word, signal, controls, askAt), result => {
+      setBusy(null);
+      if (unresolved.current !== pending || !sameJob(current.current, job)
+        || jobTarget(current.current)?.generation !== pending.press.generation) return setProblem("stale");
+      const state = jobOutcome(pending, result);
+      if (!state || state === "refused") unresolved.current = undefined;
+      if (state) return setProblem(state);
+      if (action === "word") setWord(draft => draft === word ? "" : draft);
+      setSaid(done);
+      props.onChanged(job);
+    }, words => {
+      setBusy(null);
+      setProblem(words);
+    });
   }
   const resume = (body: JobResumeAsk) => async (signal: AbortSignal) =>
     (await app.client.call("POST /api/v1/jobs/:job/resume", { job: job.id }, { signal, singleAttempt: true, body })).job;
@@ -245,7 +300,11 @@ function JobShown(props: Shown & { run?: BoardProps }) {
           <span data-problem>{problem}</span>
         </Banner>
       )}
-      <JobQuestions key={jobTarget(job)?.generation} job={job} stamp={props.stamp + job.usage.calls} controls={ready ? controls : undefined} />
+      {checked && <p class="rpe-line" data-receipt>{commandWords.effective}</p>}
+      {unresolved.current && <Button size="sm" busy={busy === "receipt"} onClick={() => {
+        if (unresolved.current) check(unresolved.current);
+      }}>{commandWords.receipt}</Button>}
+      <JobQuestions job={job} record={props.record} controls={controls} unresolved={props.approval} />
       {can.answer && bootstrap && typeof job.scope.chat === "string" ? <BootstrapAsk key={jobTarget(job)?.rev} chat={job.scope.chat} job={job} stamp={props.stamp} busy={busy !== null} onAnswer={(go, at) => control(go, go === "on" ? "It goes on." : "It ends with what it has.", at)} /> : null}
       <div class="lre-inline rpe-wrap" data-controls>
         {can.cancel ? (

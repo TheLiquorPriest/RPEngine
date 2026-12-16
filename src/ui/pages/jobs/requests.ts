@@ -5,13 +5,20 @@ import { useUiSetting } from "../../ui-settings";
 import { errorWords } from "../../words";
 
 /** One bounded request per mounted reader or control. */
-export function useJobRequest() {
+export function useJobRequest(lifetime?: AbortSignal) {
   const { timers, client } = useApp();
   const ms = useUiSetting("startMs");
   const current = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => current.current?.abort(), [client]);
+  useEffect(() => {
+    const abort = () => current.current?.abort();
+    lifetime?.addEventListener("abort", abort, { once: true });
+    return () => {
+      lifetime?.removeEventListener("abort", abort);
+      abort();
+    };
+  }, [client, lifetime]);
   return async function request<T>(send: (signal: AbortSignal) => Promise<T>, show: (value: T) => void, fail: (words: string) => void) {
-    if (current.current) return;
+    if (current.current || lifetime?.aborted) return;
     const controller = new AbortController();
     current.current = controller;
     const release = deadline(timers, ms, controller);

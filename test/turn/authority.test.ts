@@ -32,6 +32,20 @@ import { Operation } from "../../src/turn/authority/operation";
 import { observer } from "../../src/turn/authority/recovery";
 import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import { entry as jobsPage } from "../../src/ui/pages/jobs";
+import { openPage, PageEvent } from "../ui/kept/dom";
+import { isRecord } from "../../src/shared/json";
+import { bodyProblem, readQuery, RouteError, shape } from "../../src/app/routes";
+import { createClient } from "../../src/ui/client";
+import { browserDeps, type Road } from "../../src/ui/roads";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings } from "../../src/ui/ui-settings";
+import { readRecord, watchJob, type JobWatched } from "../../src/ui/job-watch";
+import { jobStands } from "../../src/ui/pages/jobs/follow";
+import { readJobs, type JobsShown } from "../../src/ui/pages/jobs/inventory";
 import { replyProblems } from "../app/call";
 import { replying } from "./bed";
 import { LUMIVERSE, makeBed, OWNER, type Bed } from "../app/helpers";
@@ -3892,6 +3906,10 @@ test("unpaired job record keeps each legacy aggregate trace mode separate", asyn
   const records = spyOn(turns.trace, "records");
   try {
     expect(await readJob({ app, auth }, id)).toEqual({ job, observation: null, lastCallError: null });
+    const { client } = await registeredJobsClient(app);
+    try {
+      expect(await readRecord(client, id, signal, scope)).toEqual({ job, observation: undefined, error: null });
+    } finally { client.close(); }
     expect(await readQuestions({ app, auth }, id)).toEqual({ questions: [] });
     expect(await readJob({ app, auth }, id, { trace: "none" })).toMatchObject({ job, trace: [] });
     expect(kept).not.toHaveBeenCalled();
@@ -4075,6 +4093,39 @@ test("installed job record recovers a failed job without inferring its last erro
     expect(await read()).toEqual(unknown);
     await store.set(done.scope, key, spent);
 
+    // Follow the retained execution through a new reader after SQLite
+    // reopen. Losing its proof removes the error without losing spend.
+    watches.tracePage = trace;
+    const { client, records } = await registeredJobsClient(second.app);
+    const loaded = Promise.withResolvers<JobWatched>();
+    const seen: JobWatched[] = [];
+    const follow = watchJob(client, { id: done.id, chat: "ship" }, view => {
+      seen.push(view);
+      if (view.problem) loaded.reject(Error(view.problem));
+      if (view.job && view.current()) loaded.resolve(view);
+    });
+    try {
+      const selected = await loaded.promise;
+      expect(selected).toMatchObject({ job: done, spent: done.usage, error: "invalid", observation: undefined });
+      expect(jobStands(selected)).toContain("invalid");
+      await store.delete(done.scope, key);
+      await follow.refresh();
+      expect(records.at(-1)).toEqual({ session: current.scope.session, generation: account.generation, chat: "ship" });
+      expect(seen.at(-1)).toMatchObject({ job: done, spent: done.usage, error: null });
+      expect(jobStands(seen.at(-1) ?? null)).not.toContain("invalid");
+      await store.set(done.scope, key, spent);
+      await follow.refresh();
+      expect(seen.at(-1)?.error).toBe("invalid");
+      second.state.barred = true;
+      await follow.refresh();
+      expect(seen.at(-1)).toMatchObject({ job: null, spent: null, error: null });
+      expect(selected.lifetime.aborted).toBeTrue();
+    } finally {
+      second.state.barred = false;
+      follow();
+      client.close();
+    }
+
     const stop = new AbortController();
     watches.tracePage = async (target, request) => {
       const page = await trace(target, request);
@@ -4199,6 +4250,206 @@ async function reopened(b: Bed, item: Original) {
   issuer.saved.set(item.control.op, item);
   return owner;
 }
+
+async function registeredJobsClient(app: App, cancel?: (op: string, query: Record<string, unknown>) => void,
+  helper?: { select(job: string, id: string, body: unknown): void; shown(): void; lose: boolean }) {
+  const routes = app.routes.fix();
+  const token = await app.auth.mintSession("web shell");
+  const records: Record<string, unknown>[] = [];
+  const reads: string[] = [];
+  const road: Road = {
+    kind: "direct", async follow() {}, async unfollow() {}, close() {},
+    onLive: () => () => {},
+    async request(method, path, body, credential) {
+      const auth = app.auth.answer("page", credential, "tcp");
+      if (!auth) return { status: 401, text: "" };
+      const url = new URL(path, "https://fixture.invalid");
+      const [, , , resource, id, field, question, decision] = url.pathname.split("/");
+      const receipt = resource === "live" && id === "receipts";
+      const answer = field === "questions" && question && decision === "answer";
+      // Leave unrelated settings, start and work panes offline.
+      if (!receipt && (resource !== "jobs" || id === "switches")) return { status: 503, text: "" };
+      const pattern = receipt ? "/api/v1/live/receipts/:op" : answer ? "/api/v1/jobs/:job/questions/:question/answer"
+        : "/api/v1/jobs" + (field ? "/:job/" + field : "");
+      if (method !== "GET" && method !== "POST") throw Error("method");
+      const route = routes.get(pattern)?.get(method)?.route;
+      if (!route || "raw" in route || route.access !== "page") throw Error("route");
+      const value: unknown = body === undefined ? undefined : JSON.parse(body);
+      if (route.body ? bodyProblem(route.body, value) : value !== undefined) throw Error("body");
+      const query = readQuery(!field ? { ...route.query, limit: shape.whole({ least: 1 }) } : route.query ?? {}, url.searchParams, pattern);
+      if (!query.ok) throw Error(query.why);
+      const params: Record<string, string> = receipt ? { op: field } : id ? { job: id } : {};
+      if (method === "POST" && answer && helper) {
+        params.question = decodeURIComponent(question);
+        helper.select(id, params.question, value);
+      } else if (method === "POST") {
+        if (!cancel || field !== "cancel" || typeof query.value.op !== "string") throw Error("unexpected");
+        cancel(query.value.op, query.value);
+      } else if (field === "record") records.push(query.value);
+      if (receipt) reads.push(field);
+      try {
+        const reply = await route.handle({ auth, user: auth.user, signal, params, query: query.value, body: value });
+        if (method === "GET" && field === "questions") helper?.shown();
+        if (method === "POST") {
+          expect(reply).toMatchObject({ ...(answer ? { answered: true } : { done: true }), receipt: { state: "effective" } });
+          if (!answer || helper?.lose) throw Error("lost");
+        }
+        return { status: 200, text: JSON.stringify(reply) };
+      } catch (e) {
+        if (!(e instanceof RouteError)) throw e;
+        return { status: e.status, text: JSON.stringify({ error: e.message }) };
+      }
+    },
+  };
+  const client = createClient({
+    timers: browserDeps().timers, missing: createStore(null), canSwitch: false, settings: createUiSettings(null), close() {},
+    async connect() {
+      return { state: { phase: "direct", address: "fixture" }, credential: { token: () => token.token,
+        async renew() { return false; } }, road };
+    },
+  });
+  return { client, records, reads };
+}
+
+for (const go of [true, false]) test("the Jobs entry answers the enrolled helper and retains go=" + go + " across visits", async () => {
+  const x = await enrolledJob("approval");
+  const { first, current, approval: target } = x;
+  if (!target) throw Error("missing helper");
+  const writes: string[] = [];
+  const answer: Extract<Decision, { kind: "approval" }>["answer"] = go ? { go: true } : { go: false, reason: "low tide" };
+  const lost = Promise.withResolvers<void>();
+  let questions = Promise.withResolvers<void>();
+  let count = 0;
+  const { client, reads } = await registeredJobsClient(first.app, undefined, {
+    lose: !go,
+    shown() {
+      count++;
+      // Let the client parse the registered reply and the page render it.
+      const { resolve } = questions;
+      setImmediate(() => resolve());
+    },
+    select(job, id, body) {
+      if (!isRecord(body) || !isRecord(body.press) || typeof body.press.op !== "string") throw Error("press");
+      expect([job, id]).toEqual([current.id, target.id]);
+      writes.push(body.press.op);
+      // The independent issuer retains its actual gate, not a target from the page.
+      const original = x.issue(body.press.op, current, { kind: "approval", target, answer });
+      expect(body).toEqual({ ...answer, press: pressOf(original) });
+    },
+  });
+  const off = client.state.subscribe(state => {
+    if (state.phase === "failed") lost.resolve();
+  });
+  const dom = openPage();
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const route = { page: "jobs", at: [current.id] };
+  const app: UiApp = { client, timers: browserDeps().timers, shell: go ? "web" : "drawer", route: createStore(route),
+    go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+  const visit = () => act(() => {
+    if (jobsPage.needsChat) throw Error("chat required");
+    render(h(AppContext.Provider, { value: app }, jobsPage.render(route)), root);
+  });
+  const row = () => dom.document.querySelector("[data-question]");
+  try {
+    await visit();
+    await questions.promise;
+    const waiting = row();
+    if (!waiting) throw Error("waiting");
+    expect(waiting.getAttribute("data-question")).toBe(target.id);
+    expect(waiting.textContent).toContain(target.tool);
+    expect(waiting.textContent).toContain("2+2");
+    expect(count).toBe(1);
+    expect(x.issuer.saved.size).toBe(0);
+    if (!go) {
+      const input = waiting.querySelector("input");
+      if (!input) throw Error("reason");
+      await act(() => { input.value = " low tide "; input.dispatchEvent(new PageEvent("input")); });
+    }
+    const button = waiting.querySelectorAll("button").find(b => b.textContent === (go ? "Go ahead" : "Don't"));
+    if (!button) throw Error("decision");
+    questions = Promise.withResolvers<void>();
+    await act(() => button.click());
+    if (!go) {
+      await lost.promise;
+      await x.ended;
+      await act(() => client.reconnect());
+    }
+    await questions.promise;
+    expect((await x.ended).state).toBe("done");
+    expect(row()?.getAttribute("data-question-state")).toBe("answered");
+    expect(row()?.querySelector("button")).toBeNull();
+    if (!go) {
+      expect(root.querySelector("[data-receipt]")).toBeTruthy();
+      expect(row()?.textContent).toContain("low tide");
+    }
+    expect(count).toBe(2);
+    await act(() => render(null, root));
+    questions = Promise.withResolvers<void>();
+    await visit();
+    await questions.promise;
+    expect(row()?.getAttribute("data-question-state")).toBe("answered");
+    expect(row()?.querySelector("button")).toBeNull();
+    if (!go) expect(row()?.textContent).toContain("low tide");
+    expect(first.turns.approvals.ofJob(OWNER, current.id)).toMatchObject([{ id: target.id, state: "answered", answer }]);
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual(go ? [] : writes);
+    expect(x.calls).toHaveLength(go ? 1 : 0);
+  } finally {
+    await act(() => render(null, root));
+    dom.close();
+    off();
+    client.close();
+    await x.close();
+  }
+});
+
+test("the registered Jobs reader recovers a lost enrolled cancellation by its original receipt", async () => {
+  const x = await enrolledJob("queued");
+  const { first, current } = x;
+  const { app } = first;
+  const writes: string[] = [];
+  const { client, reads } = await registeredJobsClient(app, (op, query) => {
+    if (!current.target) throw Error("missing target");
+    writes.push(op);
+    // Bind the operation at the enrolled writer using its own target.
+    const original = x.issue(op, current, { kind: "cancelJob", target: current.target });
+    expect(query).toEqual(pressOf(original));
+  });
+  const loaded = Promise.withResolvers<JobsShown>();
+  const lost = Promise.withResolvers<JobsShown>();
+  const recovered = Promise.withResolvers<JobsShown>();
+  const reader = readJobs(client, "ship", shown => {
+    if (shown.problem) loaded.reject(Error(shown.problem));
+    if (!shown.jobs && !shown.loading) lost.reject(Error("lost selection"));
+    if (shown.jobs) loaded.resolve(shown);
+    if (shown.cancelled?.refused) {
+      if (reads.length) recovered.reject(Error(shown.cancelled.refused));
+      else lost.resolve(shown);
+    }
+    if (shown.cancelled?.refused === null && shown.jobs?.[0]?.state === "cancelled") recovered.resolve(shown);
+  });
+  try {
+    expect((await loaded.promise).jobs?.[0]?.state).toBe("queued");
+    await expect(readRecord(client, current.id, signal, current.scope, "previous")).rejects.toMatchObject({ status: 409 });
+    reader.cancel(current.id);
+    expect((await lost.promise).cancelled?.refused).toContain("lost");
+    expect((await first.harness.jobs.get(OWNER, current.id))?.state).toBe("cancelled");
+    client.reconnect();
+    expect((await recovered.promise).cancelled).toEqual({ job: current.id, refused: null });
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual(writes);
+    expect(x.events.filter(v => v.state === "cancelled")).toHaveLength(1);
+    expect(first.model.requests).toHaveLength(0);
+    first.state.barred = true;
+    await expect(readRecord(client, current.id, signal)).rejects.toMatchObject({ status: 403 });
+  } finally {
+    first.state.barred = false;
+    reader.stop();
+    client.close();
+    await x.close();
+  }
+});
 
 test("a queued cancellation lost after the job write confirms its one transition on reopen", async () => {
   const x = await enrolledJob("queued");
