@@ -464,7 +464,7 @@ describe("the Cast page", () => {
     for (const words of ["Bind it", "Say who", "Write it", "Keep the note", "Change it"]) press(tree, words);
     press(elements(tree).find((e) => e.props["data-note"] === "n-1"), "Take it away");
     expect(pressed).toEqual([
-      { what: "casting", body: { as: "extra", pin: true, line: "Runs the ferry, owes nobody.", group: "The Ferry", parked: true } },
+      { what: "casting", body: { as: "extra", pin: true, line: "Runs the ferry, owes nobody.", group: "The Ferry" } },
       { what: "base", body: { soul: "Wants the crossing quiet." } },
       { what: "base", body: { appearance: "Broad hands, a tarred coat." } },
       { what: "base", body: { lines: "“Toll's a copper, and the river's free.”" } },
@@ -659,6 +659,57 @@ describe("the Cast page", () => {
     expect(extra.text).toContain("An extra has its line");
     press(extra.tree, "Their session");
     expect(extra.pressed).toEqual([["draft", "add.session", true]]);
+  });
+
+  test("the sheet sends just the selected words at their displayed revision, never from a historical or struck entry", async () => {
+    const character = {
+      ...RICH,
+      mind: { ...RICH.mind, items: RICH.mind.items.map((item) => ({ ...item, rev: item.id })) },
+      memories: { ...RICH.memories, items: RICH.memories.items.map((item) => ({ ...item, rev: item.id })) },
+    };
+    const shown = { list: CAST, open: ODILE.id, character, drafts: { "reword.mind-1": "Doubt.", "reword.mem-1": "A bell." } };
+    const { tree, pressed } = view(shown);
+    press(entry(tree, "mind-1"), "Save wording");
+    press(entry(tree, "mem-1"), "Save wording");
+    const body = { id: "mem-1", rev: "mem-1", text: "A bell." };
+    expect(pressed).toEqual([{ what: "reword", body: { id: "mind-1", rev: "mind-1", text: "Doubt." } }, { what: "reword", body }]);
+    expect(textOf(entry(tree, "mind-2"))).not.toContain("Save wording");
+    expect(view({ ...shown, at: "turn-9" }).text).not.toContain("Save wording");
+    const { client, asked } = askingClient();
+    let state = NO_CAST;
+    const reader = readCast(client, CHAT, (now) => { state = now; });
+    asked[0]?.answer(CAST);
+    await settle();
+    reader.open(ODILE.id);
+    asked.find((a) => a.key === "GET /api/v1/chats/:chat/cast/:character")?.answer(character);
+    await settle();
+    reader.draft("reword.mind-1", "Doubt.");
+    reader.draft("reword.mem-1", body.text);
+    reader.edit({ what: "reword", body });
+    asked.at(-1)?.fail(new Error("Stale entry"));
+    await settle();
+    expect(state.editProblem).toContain("Stale entry");
+    expect(state.drafts["reword.mem-1"]).toBe(body.text);
+    reader.edit({ what: "reword", body });
+    expect(asked.at(-1)).toMatchObject({ key: "POST /api/v1/chats/:chat/cast/:character/reword", params: { chat: CHAT, character: ODILE.id }, body });
+    asked.at(-1)?.answer({ changed: true });
+    await settle();
+    expect(state.edited?.changed).toBe(true);
+    expect(state.drafts["reword.mind-1"]).toBe("Doubt.");
+    expect(state.drafts["reword.mem-1"]).toBeUndefined();
+  });
+
+  test("the casting form offers parking only for the resulting personal session and can clear a stale mark alone", () => {
+    const form = (casting: CastingRow | null, drafts = {}, obsoleteParked = false) => view({ list: CAST, open: ODILE.id, character: { ...RICH, character: { ...ODILE, casting, obsoleteParked } }, drafts });
+    const grouped: CastingRow = { as: "supporting", pinned: false, line: null, group: "Crew" };
+    expect(form(null).text).not.toContain("Parked:");
+    expect(form(grouped).text).not.toContain("Parked:");
+    expect(form({ ...grouped, as: "extra" }).text).not.toContain("Parked:");
+    expect(form(grouped, { "casting.group": "" }).text).toContain("Parked:");
+    expect(form(grouped, { "casting.as": "principal" }).text).toContain("Parked:");
+    const stale = form(null, {}, true);
+    press(stale.tree, "Clear parking");
+    expect(stale.pressed).toEqual([{ what: "casting", body: { as: null, pin: false, parked: false } }]);
   });
 
   test("a note posts to the notes route, a casting with its group to the casting route; the list's groups have their ensemble read from one member's session", async () => {

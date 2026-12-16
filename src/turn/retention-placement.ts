@@ -7,14 +7,14 @@ import type { App } from "../app/app";
 import { LOCK_FILE, LOCK_HOLDER_FILE, lockHolder } from "../app/data-folder";
 import { requireEvidence } from "./evidence/scope";
 
-function stamp(path: string) {
+export function stamp(path: string) {
   const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (file?.isFile() && file.nlink === 1n) return [file.dev, file.ino, file.ctimeNs, file.size].join("/");
 }
 
 // serveCommand holds the lifetime lock before mounting areas. Its descriptor
 // alone can survive a crash. Probe the lock read-only, never reacquire it.
-async function exclusive(root: string) {
+export async function exclusive(root: string) {
   const path = join(root, LOCK_FILE), holder = join(root, LOCK_HOLDER_FILE);
   const lock = stamp(path), descriptor = stamp(holder);
   requireEvidence(lock && descriptor, "unavailable");
@@ -55,6 +55,14 @@ export async function placementStamp(app: App, signal: AbortSignal) {
     requireEvidence(into === db && held(), "unavailable");
     into.run("CREATE TEMP TABLE retention_stamp (owner TEXT, budget INTEGER, additions INTEGER, changed INTEGER, replacing INTEGER)");
     into.run("INSERT INTO retention_stamp VALUES(?,?,0,0,0)", [auth.owner, app.config.workers.readBytes]);
+    // Changes to creator records also need an admitted refresh. The
+    // signed count and ordered membership are rechecked before publication.
+    for (const table of ["retention_store", "retention_alias"]) {
+      for (const action of ["INSERT", "DELETE", "UPDATE"]) {
+        into.run(`CREATE TEMP TRIGGER retain_${table}_${action} AFTER ${action} ON main.${table}
+          BEGIN UPDATE retention_stamp SET additions=additions+1; END`);
+      }
+    }
     for (const [table, names] of Object.entries(columns)) {
       const owner = "(SELECT owner FROM retention_stamp)";
       const changed = names.map(name => `NEW.${name} IS NOT OLD.${name}`);

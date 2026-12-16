@@ -29,6 +29,7 @@ export type Recovery = { store: string; op: string; index: number };
 export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; source: Ref };
 export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
 export type TalkOrigin = Catalog & {
+  catalog?: Catalog;
   writer: string;
   live(): boolean;
   seal(value: unknown): string;
@@ -154,8 +155,21 @@ export interface ActorProof {
   // Exact persisted approval, still visible and usable by this enrollment.
   retained(op: string): { original: Original; on?: Required<RunOnChange> } | undefined;
 }
+export type TalkActor = { member: LiveSelection; custody: NonNullable<LiveRecord["custody"]> };
+export type ObserveTalk = (scope: TrustedRunScope, run: string) => TalkActor | undefined;
+export interface ThreadWriter {
+  active: ObserveTalk;
+  current(session: string): NonNullable<Original["close"]> | undefined;
+  seal(value: unknown): string;
+}
+export interface ThreadOwner {
+  connect(writer: ThreadWriter): void;
+  open(auth: CallAuth, chat: string | null, signal: AbortSignal): Promise<{ session: string; store: string; attempt: string }>;
+  withdraw(call: SteerCall, op: string): Promise<boolean>;
+}
 export interface LiveInputs {
   board?: BoardLookup;
+  actor?(request: RunnerRequest): ActorProof | undefined;
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
 }
@@ -175,6 +189,7 @@ export interface AuthorityMount {
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
   work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean } | undefined): WorkPort;
   // The destination retains the independently observed press and revision.
+  threads?: ThreadOwner;
   original?(call: PressRequest, op: string): Promise<PressHold | "ambiguous" | undefined>;
   live?: LiveInputs;
   submit?(origin: TalkOrigin, request: RunnerRequest, read: TalkRead | undefined,
@@ -187,6 +202,9 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  observeTalk?(read: ObserveTalk): void;
+  openThread?: ThreadOwner["open"];
+  withdrawThread?: ThreadOwner["withdraw"];
   readonly cursorKey: Uint8Array;
   receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   steering?: SteerSource & BoardObserver;
@@ -216,6 +234,8 @@ export interface LaneCalls {
 }
 
 export interface LaneAuthority extends LaneCalls {
+  openThread?: ThreadOwner["open"];
+  withdrawThread?: ThreadOwner["withdraw"];
   steering?: SteerSource;
   closeIntent?: CloseIntent;
   activate(): Promise<void>;

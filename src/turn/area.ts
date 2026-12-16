@@ -40,6 +40,7 @@ import { reviseRoutes } from "./revise-routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
+import { RETENTION_MIGRATIONS } from "./retention-tables";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
 import { WHOLE_FILES_KIND } from "./whole-files";
@@ -282,6 +283,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
     tables: [
       { area: "prompt", migrations: PROMPT_MIGRATIONS },
       { area: "harness", migrations: HARNESS_MIGRATIONS },
+      { area: "retention", migrations: RETENTION_MIGRATIONS },
     ],
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
     liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND, WHOLE_FILES_KIND],

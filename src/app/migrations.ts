@@ -23,7 +23,7 @@ import { OWNER_ONLY_FILE, OWNER_ONLY_FOLDER } from "./disk";
 import { retainedSchema } from "./retained";
 
 /** The areas that bring tables, in the order their migrations run. */
-export const MIGRATION_AREAS = ["app", "store", "cast", "story", "lore", "prompt", "files", "harness", "migrate", "build"] as const;
+export const MIGRATION_AREAS = ["app", "store", "cast", "story", "lore", "prompt", "files", "harness", "retention", "migrate", "build"] as const;
 export type MigrationArea = (typeof MIGRATION_AREAS)[number];
 
 /**

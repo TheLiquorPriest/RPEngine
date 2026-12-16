@@ -5,13 +5,19 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { act } from "preact/test-utils";
+import { chatFrame, type FrameEnv } from "../../../../src/ui/chat";
+import { surface as hud } from "../../../../src/ui/chat/surfaces/hud";
+import { surface as marker } from "../../../../src/ui/chat/surfaces/working";
+import { webHost } from "../../../../src/ui/kept/host";
+import { createStore } from "../../../../src/ui/store";
+import { createUiSettings } from "../../../../src/ui/ui-settings";
 import { cashText } from "../../../../src/frontend/hud";
 import { UI_PACKS } from "../../../../src/frontend/packs";
 import { buildCatalog } from "../../../../src/frontend/ui-registry";
 import type { StateView } from "../../../../src/shared/state-view";
 import { type HandTimers, handTimers } from "../bed";
 import { openPage, type Page, PageElement } from "../dom";
-import { type RecordedRpe, recordedRpe } from "./bed";
+import { BOARD, board, type RecordedRpe, recordedRpe, stopReply, trace } from "./bed";
 import { button, leave, openPlay, until, words } from "./mount";
 import { CHAT, LATER, recordedView, refused } from "./recorded";
 
@@ -98,6 +104,196 @@ describe("the Play page", () => {
     await until("the newer state's time", () => words(root.querySelector(".lre-hud")).includes(later as string));
     expect(words(root.querySelector(".lre-hud"))).not.toContain(time as string);
     await leave(root);
+  });
+
+  test("the HUD opens this chat’s Live and confirms a separate, single Stop only while its turn still owns the line", async () => {
+    const rpe = recordedRpe(CHAT, FIRST);
+    let stopped = true;
+    const post = "POST /api/v1/chats/:chat/turns/:turn/stop";
+    let active = board(CHAT, "turn-1");
+    const operations = new Set<string>();
+    rpe.answer = (key, _, query) => {
+      if (key !== post) return active;
+      const result = stopReply(query, stopped ? "effective" : "refused");
+      operations.add(result.receipt.op);
+      return result;
+    };
+    const { root, route } = await openPlay(page.document, rpe.client, handTimers(), CHAT);
+    try {
+      await until("HUD", () => !!root.querySelector(".lre-hud"));
+      const start = { kind: "run_started", run: "turn", lead: "author" } satisfies import("../../../../src/shared/api").TraceEvent;
+
+      const line = () => root.querySelector('.lre-hud [data-lre-activity="running"]');
+      const stop = () => root.querySelector('.lre-hud [data-lre-activity="stop"]')!;
+      const sent = () => rpe.asked.filter((a) => a.key === post);
+      await until("the active turn", () => !!line());
+      expect(words(line())).toContain("Author");
+      await act(() => line()!.click());
+      expect(route()).toMatchObject({ page: "live", chat: CHAT });
+      page.window.answer = false;
+      await act(() => stop().click());
+      expect(sent()).toHaveLength(0);
+      page.window.answer = true;
+      await act(() => {
+        stop().click();
+        active = board(CHAT, "turn-1", "run-1", "replacement");
+        rpe.publish([trace(CHAT, 2, start, undefined, "run-1", "turn-1", "replacement")]);
+      });
+      expect(sent()).toHaveLength(0);
+      await until("same turn replaced", () => !!stop() && !stop().disabled);
+      await act(() => {
+        stop().click();
+        active = board(CHAT, "turn-2", "next");
+        rpe.publish([trace(CHAT, 3, start, undefined, "next", "turn-2")]);
+      });
+      expect(sent()).toHaveLength(0);
+      await until("different turn", () => !!stop() && !stop().disabled);
+      await act(() => { stop().click(); stop().click(); });
+      await until("Stop receipt", () => words(root).includes("Stop requested."));
+      expect(sent()).toEqual([{ key: post, chat: CHAT, turn: "turn-2", singleAttempt: true, body: undefined,
+        query: { run: "next", generation: "gen", confirmTurn: "turn-2", epoch: "path", attempt: "attempt", rev: "active", op: expect.any(String) } }]);
+      expect(stop().disabled).toBe(true);
+      active = board(CHAT, "turn-3", "third");
+      await act(() => rpe.publish([trace(CHAT, 4, start, undefined, "third", "turn-3")]));
+      await until("third turn", () => !!stop() && !stop().disabled);
+      stopped = false;
+      await act(() => stop().click());
+      await until("negative receipt", () => words(root).includes("No turn was stopped."));
+      expect(sent()).toHaveLength(2);
+      expect(operations.size).toBe(2);
+      // The successful stop can take down the line before the route answers.
+      const receipt = Promise.withResolvers<void>();
+      active = board(CHAT, "turn-4", "last", "gen", 5);
+      rpe.answer = (key, _, query) => key === post ? receipt.promise.then(() => stopReply(query)) : active;
+      await act(() => rpe.publish([trace(CHAT, 5, start, undefined, "last", "turn-4")]));
+      await until("last turn", () => !!stop() && !stop().disabled);
+      await act(() => stop().click());
+      const outcome = { status: "stopped", released: false, usage: { calls: 1, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } } satisfies import("../../../../src/shared/api").RunOutcome;
+      await act(() => rpe.publish([trace(CHAT, 6, { kind: "run_ended", outcome }, undefined, "last", "turn-4")]));
+      expect(line()).toBeNull();
+      receipt.resolve();
+      await until("late Stop receipt", () => words(root).split("Stop requested.").length === 3);
+      active = board(CHAT, "turn-5", "fifth");
+      rpe.answer = (key, _, query) => key === post ? stopReply(query, "uncertain") : active;
+      await act(() => rpe.reset());
+      await until("uncertain turn", () => !!stop() && !stop().disabled);
+      await act(() => stop().click());
+      await until("uncertain Stop", () => words(root).includes("uncertain"));
+      expect(stop().disabled).toBe(true);
+      expect(sent()).toHaveLength(4);
+    } finally {
+      page.window.answer = true;
+      await leave(root);
+    }
+    expect(rpe.followers()).toBe(0);
+  });
+
+  test("compact HUD keeps the warning count and time", async () => {
+    const rpe = recordedRpe(CHAT, FIRST);
+    const active = board(CHAT, "turn-1", "run-1", "gen", 3);
+    active.runs[0]!.waits = ["a", "b"].map(id => ({
+      id, rev: "1", since: 1, agent: { id: "lead", definition: "author" }, reason: { on: "approval", id, call: "c" },
+    }));
+    rpe.answer = () => active;
+    const width = page.window.innerWidth;
+    page.window.innerWidth = 360;
+    const root = await open(rpe, handTimers());
+    try {
+      await until("HUD", () => !!root.querySelector(".lre-hud"));
+      const ask = { tool: "edit", lane: "gm", callId: "c" };
+      rpe.publish([
+        trace(CHAT, 1, { kind: "run_started", run: "turn", lead: "author" }),
+        trace(CHAT, 2, { kind: "approval_asked", ...ask, question: "a" }),
+        trace(CHAT, 3, { kind: "approval_asked", ...ask, question: "b" }),
+      ]);
+      await until("compact warning", () => !!root.querySelector('.lre-hud [data-tone="warn"]'));
+      const line = root.querySelector('.lre-hud [data-lre-activity="running"]')!;
+      expect(words(line)).toStartWith("2");
+      expect(words(line.querySelector(".lre-activity-time"))).toEndWith(" s");
+      expect(line.getAttribute("aria-label")).toContain("Waiting on you (2)");
+      expect(line.querySelector("button")).toBeNull();
+      active.gaps = [{ reason: "expired" }];
+      rpe.reset();
+      await until("expired inventory", () => words(root.querySelector(".lre-hud")).includes("expired"));
+      expect(root.querySelector('.lre-hud [data-lre-activity="stop"]')).toBeNull();
+      expect(words(root)).not.toContain("Waiting on you");
+    } finally {
+      page.window.innerWidth = width;
+      await leave(root);
+    }
+  });
+
+  test("the extension marker follows the shared run through release, row reuse, unrelated ends and cleanup", async () => {
+    const rpe = recordedRpe(CHAT, FIRST);
+    const late = Promise.withResolvers<unknown>();
+    const active = board(CHAT, "turn-1", "run-1", "gen", 4);
+    const turn = { id: "turn-1", status: "running", onPath: true, message: "reply", timings: { released: 3 }, runs: [{ kind: "new", status: "running", timings: { released: 3, ended: null } }] };
+    rpe.answer = key => key === BOARD ? active : { turns: [turn] };
+    const host = webHost({ revokeMs: () => 1000 });
+    const chat = createStore<string | null>(CHAT);
+    const opened: unknown[] = [];
+    const env: FrameEnv = {
+      client: {
+        ...rpe.client, state: createStore({ phase: "idle" }), missing: createStore(null), preparing: createStore(new Map()),
+        raw: async () => "", rawBytes: async () => ({ bytes: new Uint8Array(), contentType: null }),
+        connect() {}, reconnect() {}, close() {}, onReset: () => () => undefined,
+      },
+      host: { ...host, get ui(): never { throw new Error("unexpected float"); } },
+      chat, settings: createUiSettings(null), timers: handTimers(), open: (route) => opened.push(route), kept: () => import("../../../../src/ui/kept/chunk"),
+    };
+    const frame = chatFrame(env, [marker, hud]);
+    const surface = frame.surfaces.current()[0];
+    if (surface?.placement !== "dom-decorator") throw new Error("missing reply decorator");
+    const { options } = surface;
+    const first = document.createElement("div");
+    const second = document.createElement("div");
+    const anchor = (id: string) => ({ scope: `message:${id}:bubble:body-after`, mount: options.mount, liveAnchorId: id });
+    let release: void | (() => void) = undefined;
+    const unmount = options.render?.(first, anchor("reply"));
+    const remove = options.render?.(second, anchor("reply"));
+    try {
+      await until("one follower", () => rpe.followers() === 1);
+      const float = frame.surfaces.current().find((s) => s.placement === "float-widget");
+      if (!float || float.placement !== "float-widget") throw new Error("missing HUD");
+      const pill = document.createElement("div");
+      release = float.render({ root: pill, setSize() {}, setVisible() {}, setFullscreen() {}, destroy() {} });
+      const start = trace(CHAT, 1, { kind: "run_started", run: "turn", lead: "author" });
+      rpe.publish([start, { kind: "released", data: { run: "other", at: 2 } }]);
+      await until("the extension HUD", () => !!pill.querySelector('[data-lre-activity="running"]'));
+      expect(first.textContent).toBe("");
+      pill.querySelector<HTMLButtonElement>('[data-lre-activity="running"]')!.click();
+      expect(opened.pop()).toEqual({ page: "live", chat: CHAT });
+      const following = rpe.followers();
+      rpe.publish([{ kind: "released", data: { run: "run-1", at: 3 } }]);
+      await until("released reply", () => !!first.querySelector("button"));
+      expect(second.textContent).toBe("");
+      expect(rpe.followers()).toBe(following);
+      options.update?.(first, anchor("different"));
+      expect(first.textContent).toBe("");
+      second.querySelector("button")!.click();
+      expect(opened).toEqual([{ page: "live", chat: CHAT }]);
+      const outcome = { status: "released", released: true, usage: { calls: 1, input: 1, cacheRead: 0, cacheWrite: 0, output: 1 } } satisfies import("../../../../src/shared/api").RunOutcome;
+      rpe.publish([trace(CHAT, 4, { kind: "run_ended", outcome }, undefined, "other")]);
+      expect(second.textContent).toContain("Live");
+      rpe.publish([trace(CHAT, 5, { kind: "run_ended", outcome })]);
+      expect(second.textContent).toBe("");
+      release?.();
+      release = undefined;
+      rpe.answer = () => late.promise;
+      rpe.publish([start, { kind: "released", data: { run: "run-1", at: 6 } }]);
+      chat.set(null);
+      late.resolve(active);
+      await until("late result", () => true);
+      expect(second.textContent).toBe("");
+      expect(rpe.asked.some(c => c.key.endsWith("/:turn") || c.key.endsWith("/live/runs"))).toBe(false);
+    } finally {
+      release?.();
+      unmount?.();
+      remove?.();
+      frame.stop();
+      host.dispose();
+    }
+    expect(rpe.followers()).toBe(0);
   });
 
   test("leaving the page leaves nothing behind: no follower, no handler, no timer, no stylesheet, and nothing more asked", async () => {

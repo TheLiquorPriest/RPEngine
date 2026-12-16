@@ -26,7 +26,7 @@ function shipped(rule: string, name: string, value: FactValue | undefined): stri
 /**
  * A shipped rule's text filled from facts' values as RPH lays them out for a rule's text (`factFields`): each under its dotted name, its
  * count its own value, beside its names, its counts by group and its fields; the fact the rule's header tests by groups (`pick`) counts and
- * names only those groups, its fields' rows whole.
+ * names only those groups, with their rows.
  */
 function told(rule: string, values: Readonly<Record<string, FactValue | undefined>>, pick?: { name: string; groups: readonly string[] }): string {
   const root: JsonObject = {};
@@ -35,6 +35,10 @@ function told(rule: string, values: Readonly<Record<string, FactValue | undefine
     if (v === undefined) continue;
     const picked = pick?.name === name ? pick.groups : undefined;
     const node: JsonObject = { ...(v.fields ?? {}) };
+    if (picked !== undefined) for (const [field, rows] of Object.entries(v.rowGroups ?? {})) {
+      const source = node[field];
+      if (Array.isArray(source)) node[field] = source.filter((_, i) => rows[i]?.some((group) => picked.includes(group)));
+    }
     node["."] = picked === undefined ? v.count : picked.reduce((n, g) => n + (v.by?.[g] ?? 0), 0);
     const named = picked !== undefined && v.namesBy !== undefined ? picked.flatMap((g) => v.namesBy?.[g] ?? []) : v.names;
     if (named !== undefined) node.names = [...named];
@@ -84,6 +88,7 @@ describe("stage.unperceived and path.unperceived", () => {
     const now = (await read(first.id))["stage.unperceived"];
     expect(now).toEqual({
       count: 3,
+      rowGroups: { missing: [["supporting"], ["extra"], ["uncast"]] },
       fields: {
         read: "scene",
         // The turn is still open: it has no reply yet.
@@ -105,7 +110,7 @@ describe("stage.unperceived and path.unperceived", () => {
     stage.set(second.id, ["Bram", "Odile"]);
     let values = await read(second.id);
     expect(values["stage.unperceived"]?.names).toEqual(["Bram", "Odile"]);
-    expect(values["path.unperceived"]).toMatchObject({ count: 3, names: ["Odile", "Tam", "Wren"], namesBy: { supporting: ["Odile"], extra: ["Tam"], uncast: ["Wren"] }, fields: { messages: [1] } });
+    expect(values["path.unperceived"]).toMatchObject({ count: 3, names: ["Odile", "Tam", "Wren"], namesBy: { supporting: ["Odile"], extra: ["Tam"], uncast: ["Wren"] }, fields: { messages: [1] }, rowGroups: { messages: [["supporting", "extra", "uncast"]], missing: [["supporting"], ["extra"], ["uncast"]] } });
 
     // Odile's perception of the earlier reply, written now, fills that gap; Bram's fills this turn's.
     await b.call(
@@ -121,6 +126,22 @@ describe("stage.unperceived and path.unperceived", () => {
     values = await read(second.id);
     expect(values["stage.unperceived"]).toMatchObject({ count: 1, names: ["Odile"] });
     expect(values["path.unperceived"]).toMatchObject({ count: 2, names: ["Tam", "Wren"], namesBy: { supporting: [] } });
+  });
+
+  test("settlement includes a departed participant once while current presence still drives base checks", async () => {
+    const b = await openBench();
+    const turn = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Lark", as: "principal" }, { op: "cast", who: "Pell", as: "supporting" }] }, turn.id);
+    await b.call("perceive", { perceptions: [{ who: "Lark", reach: "whole", content: "The boat leaves." }] }, turn.id);
+    const people = charactersOf(b.t.store.db, USER, [CHAT]);
+    const facts = castFacts({
+      ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false,
+      onStage: async () => new Map([[turn.id, { who: [], participants: [...people.map((c) => c.id), "Pell", "Lark"], how: "scene", place: null, time: null }]]),
+    });
+    const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: turn.id }, ["stage.unperceived", "stage.untaken", "cast.base.lacking"]);
+    expect(values["stage.unperceived"]?.names).toEqual(["Pell"]);
+    expect(values["stage.untaken"]?.names).toEqual(["Lark"]);
+    expect(values["cast.base.lacking"]?.names).toEqual([]);
   });
 
   test("each missing turn is named by its message, story time and place; a perception of the same moment under another turn is one of it", async () => {
@@ -208,7 +229,7 @@ describe("stage.unperceived and path.unperceived", () => {
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "bind", who: "Bram", entry: "e-112", defines: "voice" }, { op: "base", who: "Bram", seed: "An innkeeper." }] }, turn.id);
     expect((await read(turn.id))["cast.base.older"]).toMatchObject({ count: 0, names: [] });
     b.t.shelf.put("entry", "e-112", "Bram's way of speaking", "r2");
-    expect((await read(turn.id))["cast.base.older"]).toMatchObject({ count: 1, names: ["Bram"], fields: { sources: [{ who: "Bram", kind: "entry", id: "e-112", defines: "voice" }] } });
+    expect((await read(turn.id))["cast.base.older"]).toMatchObject({ count: 1, names: ["Bram"], rowGroups: { sources: [[]] }, fields: { sources: [{ who: "Bram", kind: "entry", id: "e-112", defines: "voice" }] } });
     const [bram] = charactersOf(b.t.db, USER, [CHAT]);
     await b.t.write(turn, [{ character: bram?.id ?? "", part: "growth", item: null, value: { text: "Less trusting.", proposed: true } }], "character");
     expect((await read(turn.id))["cast.growth.proposed"]).toMatchObject({ count: 1, names: ["Bram"] });
@@ -286,6 +307,7 @@ describe("cast.base.lacking", () => {
 
     const lacking = await read(first.id);
     expect(lacking).toEqual({
+      rowGroups: { lacking: [["supporting"], ["principal"], ["principal"]] },
       count: 3,
       names: ["Odile", "Bram", "Hale"],
       by: { principal: 2, supporting: 1, extra: 0, uncast: 0 },
@@ -371,6 +393,7 @@ describe("what waits for a character's own agent", () => {
     const odile = idOf(await b.call("perceive", { perceptions: [{ who: "Odile", reach: "whole", content: "The plate slips from her hand." }] }, first.id));
     let values = await read(first.id);
     expect(values["stage.untaken"]).toEqual({
+      rowGroups: { held: [["principal"], ["supporting"]] },
       count: 2,
       names: ["Bram", "Odile"],
       by: { principal: 1, supporting: 1, extra: 0, uncast: 0 },
@@ -383,6 +406,7 @@ describe("what waits for a character's own agent", () => {
       },
     });
     expect(values["path.untaken"]?.count).toBe(0);
+    expect(values["path.untaken"]?.rowGroups).toEqual({ held: [] });
     await b.t.tie(first);
 
     // The next turn: Bram on stage still holds his; both hold one of an earlier turn, a turn late.
@@ -406,8 +430,11 @@ describe("what waits for a character's own agent", () => {
     expect(values["scene.untaken"]).toMatchObject({ count: 1, names: ["Odile"], namesBy: { supporting: ["Odile"] }, fields: { held: [{ name: "Odile", casting: "supporting", session: "@ensemble:the-hart", perceptions: 1, since: 3, turns: 1, scenes: ["Supper"] }] } });
     expect(values["path.untaken.turns"]).toMatchObject({ count: 0, names: [], by: { supporting: 0 } });
 
-    // Her agent says it was taken in with nothing to remember: nothing waits for anyone.
-    expect((await b.call("remember", { memories: [{ taken: [odile] }] }, second.id, ODILE)).error).toBeUndefined();
+    // The old personal address cannot settle a group member's perception.
+    expect((await b.call("remember", { memories: [{ taken: [odile] }] }, second.id, ODILE)).error).toBe(true);
+    expect((await read(second.id))["scene.untaken"]?.count).toBe(1);
+    const ensemble = { id: "ensemble-1", definition: "ensemble", plays: "the-hart" };
+    expect((await b.call("remember", { who: "Odile", memories: [{ taken: [odile] }] }, second.id, ensemble)).error).toBeUndefined();
     values = await read(second.id);
     expect([values["scene.untaken"]?.count, values["path.untaken"]?.count, values["stage.untaken"]?.count]).toEqual([0, 0, 0]);
   });
@@ -557,15 +584,17 @@ describe("who a session plays, and history owed at a scene's close", () => {
     const now = await read(first.id);
     expect(now["stage.untaken"]).toMatchObject({ count: 3, names: PLAYED, by: { principal: 1, supporting: 2, extra: 0, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Odile", "Pell"], extra: [], uncast: [] } });
     expect((now["stage.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session }) => ({ name, casting, session }))).toEqual(rows);
-    // memory-owed's header picks principals: its names are Bram's alone, and its rows are every one's a session plays, each with its session.
+    // The header picks Bram alone, for both the name and the row.
     const bramRow = `- Bram (principal, played by ${rows[0]?.session}):`;
     const odileRow = "- Odile (supporting, played by @ensemble:the-hart-s-staff):";
     const pellRow = `- Pell (supporting, played by ${rows[2]?.session}):`;
-    expect(told("memory-owed", now, { name: "stage.untaken", groups: ["principal"] }).split("\n").slice(0, 4)).toEqual([
+    const picked = told("memory-owed", now, { name: "stage.untaken", groups: ["principal"] });
+    expect(picked).not.toContain(odileRow);
+    expect(picked).not.toContain(pellRow);
+    expect(told("memory-owed", now, { name: "stage.untaken", groups: ["extra"] })).not.toContain(bramRow);
+    expect(picked.split("\n").slice(0, 2)).toEqual([
       "These characters were on stage this turn and hold perceptions the session that plays them has not taken in: Bram.",
       `${bramRow} 1 waiting, the oldest of this turn.`,
-      `${odileRow} 1 waiting, the oldest of this turn.`,
-      `${pellRow} 1 waiting, the oldest of this turn.`,
     ]);
     await b.t.tie(first);
 
@@ -668,15 +697,17 @@ describe("who a session plays, and history owed at a scene's close", () => {
     // and Quill, not cast, are counted, and keep no history: no row is theirs.
     expect(await read(second.id)).toEqual({
       count: 4,
+      rowGroups: { held: [["principal"], ["supporting"]] },
       names: ["Odile", "Pell", "Tam", "Quill"],
       by: { principal: 1, supporting: 1, extra: 1, uncast: 1 },
       namesBy: { principal: ["Odile"], supporting: ["Pell"], extra: ["Tam"], uncast: ["Quill"] },
       fields: { held: [{ name: "Odile", casting: "principal", scenes: ["Supper"] }, { name: "Pell", casting: "supporting", scenes: ["Supper"] }] },
     });
-    expect(told("history-owed", { "scene.history.owed": await read(second.id) }, { name: "scene.history.owed", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
+    const picked = told("history-owed", { "scene.history.owed": await read(second.id) }, { name: "scene.history.owed", groups: ["principal"] });
+    expect(picked).not.toContain("Pell");
+    expect(picked.split("\n").slice(0, 2)).toEqual([
       "This turn closed a scene, and these principals who were in it have no entry in their history for it: Odile.",
       "- Odile (principal): Supper",
-      "- Pell (supporting): Supper",
     ]);
     // An entry naming one of the scene's beats settles it.
     await b.call("cast_update", { operations: [{ op: "history", who: "Odile", text: "She dropped the plate.", beats: [early?.item ?? ""] }] }, second.id);

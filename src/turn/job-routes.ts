@@ -33,6 +33,7 @@ import { type ConfigRead, portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
 import { toldRows } from "./events";
 import { jobRowOf } from "./jobs";
+import { readJobRecord, recordQuery, recordReply } from "./job-record";
 import type { Turns } from "./lane";
 import { readLiveDoc, readTaskGraph, summarizeLiveDoc, summarizeTaskGraph } from "./watches";
 import type { Expected } from "./own-jobs";
@@ -45,9 +46,10 @@ const T = shape.text();
 const N = shape.number();
 const opt = shape.optional;
 
-/** A job whole as RPH keeps it, without what RPE keeps beside a carried job's record and no page reads: the earlier build's transcript and the mark. */
+/** Keep the private Cast selection and migration metadata off page and Assistant responses. */
 function wholeOf(job: JobView): JobView {
-  const { transcript: _transcript, carried: _carried, ...whole } = job as JobView & { transcript?: unknown; carried?: unknown };
+  const carried: JobView & { transcript?: unknown; carried?: unknown } = job;
+  const { memberIds: _memberIds, transcript: _transcript, carried: _carried, ...whole } = carried;
   return whole;
 }
 
@@ -102,7 +104,7 @@ export function refusalStatus(refusal: JobRefusal): number {
 /** A job's view as RPH answers it, or its refusal thrown as the route's answer, led by `lead`. */
 function viewOrThrow(answer: JobView | JobRefusal, lead: string): JobView {
   if ("refused" in answer) throw new RouteError(refusalStatus(answer), `${lead}: ${refusalWords(answer)}`);
-  return answer;
+  return wholeOf(answer);
 }
 
 const jobState = shape.oneOf("queued", "held", "running", "asking", "done", "failed", "cancelled", "off-path", "interrupted");
@@ -308,9 +310,8 @@ export function jobOps(deps: JobRoutesDeps) {
    * He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record for
    * `purpose`: one for each character its own session plays (`playerOf`), and one for each group's session for the members of it named.
    * Each name is found as the cast finds it, two names of one character being one. A character whose job was not started is answered
-   * with why: a name the cast does not hold; a job of either work going on for that character; for putting a record in order, a
-   * character no session plays, or one with nothing waiting. A character no session plays is taken in as it always was, by the
-   * character definition. One call at a time for a chat, whichever work (`gateOf`): the next reads the jobs this one started.
+   * with why: a name the cast does not hold; a job of either work going on for that character; a character no session plays,
+   * or, for putting a record in order, one with nothing waiting. One call at a time for a chat, whichever work (`gateOf`): the next reads the jobs this one started.
    */
   const ownJobs = (user: string, chat: string, purpose: OwnPurpose, named: readonly string[], all: boolean) => gateOf(turns).run(`${user}\u0000${chat}`, () => ownJobsNow(user, chat, purpose, named, all));
 
@@ -363,10 +364,10 @@ export function jobOps(deps: JobRoutesDeps) {
         refused.push({ character: character.name, why: "Your character's understudy is off (cast.understudy), so no session plays them." });
         continue;
       }
-      if ((purpose === IN_ORDER_PURPOSE || purpose === WEIGH_PURPOSE) && player === null) {
+      if (player === null) {
         const casting = castingInForce(here.record, character);
         const as: JsonObject = casting === null ? {} : { as: casting.as };
-        refused.push({ character: character.name, why: said("page_in_order_not_played", { who: character.name, ...as }) });
+        refused.push({ character: character.name, why: said(purpose === TAKE_IN_PURPOSE ? "page_take_in_not_played" : "page_in_order_not_played", { who: character.name, ...as }) });
         continue;
       }
       // A job going on for the character has what waits for it in hand: it is named in its own line, before anything is said of what waits.
@@ -379,7 +380,7 @@ export function jobOps(deps: JobRoutesDeps) {
         refused.push({ character: character.name, why: said("page_in_order_nothing", { who: character.name }) });
         continue;
       }
-      if (player !== null && "group" in player) {
+      if ("group" in player) {
         const together = units.find((j) => "group" in j && j.group.key === player.group.key);
         if (together !== undefined && "members" in together) together.members.push(character);
         else units.push({ group: player.group, members: [character] });
@@ -401,7 +402,7 @@ export function jobOps(deps: JobRoutesDeps) {
               )
             : await jobs.start(
                 scope,
-                { agent: ENSEMBLE_DEFINITION, brief: brief(lines.members, { names: textOf(j.members.map((m) => m.name)) }), plays: j.group.key, for: purpose },
+                { agent: ENSEMBLE_DEFINITION, memberIds: j.members.map((m) => m.id), brief: brief(lines.members, { names: textOf(j.members.map((m) => m.name)) }), plays: j.group.key, for: purpose },
                 () => {
                   expected = turns.ownJobs.expect({ user, chat, agent: def });
                 },
@@ -411,7 +412,7 @@ export function jobOps(deps: JobRoutesDeps) {
       }
       const who = "character" in j ? j.character.name : textOf(j.members.map((m) => m.name));
       if ("refused" in answer) refused.push({ character: who, why: refusalWords(answer) });
-      else started.push({ character: who, job: answer });
+      else started.push({ character: who, job: wholeOf(answer) });
     }
     return { jobs: started, refused };
   };
@@ -676,7 +677,7 @@ export function jobOps(deps: JobRoutesDeps) {
         }
         return {
           started: true,
-          job: answer,
+          job: wholeOf(answer),
           character: { id: userChar.id, name: userChar.name },
           why: null,
         };
@@ -824,7 +825,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       path: "/api/v1/chats/:chat/jobs/take-in",
       access: "page",
       group: "jobs",
-      does: "He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.",
+      does: "He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). A character with no playing session cannot start either job. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); a character no session plays (page_take_in_not_played or page_in_order_not_played) or, for in-order, one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.",
       body: takeInAsk,
       reply: takeInReply,
       handle: ({ user, params, body }) => (body.for === IN_ORDER_PURPOSE ? ops.inOrder(user, params.chat, body.characters ?? [], body.all === true) : ops.takeIn(user, params.chat, body.characters ?? [])),
@@ -898,10 +899,18 @@ export function jobRoutes(deps: JobRoutesDeps) {
       },
       reply: jobShownReply,
       long: true,
-      handle: async ({ user, params, query }) => {
+      handle: async call => {
+        const { user, params, query } = call;
+        const traceMode = query.trace ?? "all";
+        if (turns.authority) {
+          // The legacy aggregate has no authenticated agent breakdown,
+          // wait inventory or trace. Only the record can answer this mode.
+          if (traceMode !== "none") throw new RouteError(503, "unavailable");
+          const { job } = await readJobRecord(deps, call, params.job, {});
+          return { job, trace: [], usage: null, windows: [] };
+        }
         const job = await jobOf(user, params.job);
         const { scope } = job;
-        const traceMode = query.trace ?? "all";
         const JOB_LINE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended", "job"]);
         // A job's run is traced under its own id: in its turn's folder for a job a turn started, in its own session's for his own (a job of no chat's at the user's level).
         const readTrace =
@@ -950,8 +959,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart.",
-      reply: jobReply,
-      handle: async ({ user, params }) => ({ job: await jobOf(user, params.job) }),
+      query: recordQuery,
+      reply: recordReply,
+      handle: call => readJobRecord(deps, call, call.params.job, call.query),
     }),
     route({
       method: "GET",

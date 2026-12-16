@@ -396,6 +396,12 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
     return route.handle({ auth, user: OWNER, signal, params: { chat, lane: "gm" }, query: {},
       body: { press: { ...pressOf(item), confirmTurn: item.live!.confirmTurn } } });
   };
+  const chatStop = async (item: Original) => {
+    const route = app.routes.fix().get("/api/v1/chats/:chat/turns/:turn/stop")?.get("POST")?.route;
+    if (!route || !("handle" in route)) throw Error("missing");
+    const { turn: _turn, chat: _chat, ...query } = pressOf(item);
+    return route.handle({ auth, user: OWNER, signal, params: { chat, turn }, query: { ...query, confirmTurn: turn }, body: undefined });
+  };
   const cancelled: string[] = [];
   let confirm = async () => true;
   turns.lane.stopAdapter = async (user, selected, trace) => {
@@ -415,6 +421,13 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
     await expect(send(changed)).rejects.toThrow("stale");
     issuer.policy.head = original => ({ ...original.live!.head, members: [{ ...member, id: "new" }] });
     expect(await send(issue("replacement"))).toMatchObject({ receipt: { state: "refused" } });
+    if (!lane) {
+      const original = issue("confirmed");
+      expect(await chatStop(original)).toMatchObject({ stopped: false, receipt: { state: "refused", op: "confirmed", requested: "stopTurn" } });
+      issuer.policy.revoked = true;
+      await expect(chatStop(original)).rejects.toThrow();
+      issuer.policy.revoked = false;
+    }
     issuer.policy.head = original => original.live?.head;
     // No physical enrolled lead on this seat. A real command cannot use
     // the R record by itself to cancel or deliver a Stop.
@@ -454,6 +467,10 @@ for (const lane of [false, true]) test("the authenticated " + (lane ? "lane" : "
     };
     expect(await deliver(issue("changed-while-waiting"))).toBeUndefined();
     issuer.policy.head = original => original.live?.head;
+    if (!lane) {
+      issuer.lifetime.abort();
+      expect(await chatStop(issue("expired"))).toMatchObject({ stopped: false, receipt: { state: "refused" } });
+    }
     expect(cancelled).toEqual(Array(4).fill(adapterGeneration));
   } finally {
     over.resolve();
@@ -3028,7 +3045,16 @@ async function decide(owner: Mounted, item: Original) {
   return route.handle({ auth, user: OWNER, signal, params: { job, ...question }, query: body ? {} : press, body });
 }
 
-async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
+async function readJob({ app, auth }: Pick<Mounted, "app" | "auth">, job: string, query: Record<string, string> = {}, abort = signal) {
+  const path = "/api/v1/jobs/:job" + (query.trace ? "" : "/record");
+  const route = app.routes.fix().get(path)?.get("GET")?.route;
+  if (!route || !("handle" in route)) throw Error("missing");
+  const value = await route.handle({ auth, user: OWNER, signal: abort, params: { job }, query, body: undefined });
+  expect(replyProblems(app, "GET " + path, value)).toEqual([]);
+  return value;
+}
+
+async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued" | "failed") {
   const b = await bed();
   const held = gate();
   const job = "haul";
@@ -3042,7 +3068,8 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
     await mkdir(b.paths.files, { recursive: true });
     await writeFile(b.paths.globalConfig, "permissions:\n  engine: confirm\n");
   }
-  const answers: Answer[] = [kind === "approval" ? { pieces: [{ call: "roll", args, id: "write" }] }
+  const answers: Answer[] = [kind === "failed" ? { pieces: [{ hold: held }], end: { error: "400: scripted refusal" } }
+    : kind === "approval" ? { pieces: [{ call: "roll", args, id: "write" }] }
     : kind === "answer" ? { pieces: [{ call: "todo", args: { items: [] } }], usage: { input: 1000, output: 100 } }
     : { pieces: [{ hold: held }, { text: "A" }] }, { pieces: [{ text: "B" }] }];
   const ids = [session, job];
@@ -3164,18 +3191,172 @@ async function enrolledJob(kind: "approval" | "answer" | "cancel" | "queued") {
     function beforeEnd<T>(ready: Promise<T>) {
       return Promise.race([ready, ended.promise.then(view => { throw Error(view.state); })]);
     }
-    if (kind === "cancel") await beforeEnd(first.model.received(1));
+    if (kind === "cancel" || kind === "failed") await beforeEnd(first.model.received(1));
     if (kind === "answer") await beforeEnd(asking.promise);
     const approval = kind === "approval" ? await beforeEnd(question.promise) : undefined;
     if (approval) await beforeEnd(waiting.promise);
     const current = await harness.jobs.get(OWNER, job);
     if (!current) throw Error("missing");
-    return { b, first, issue, issuer, current, approval, gatekeeper, calls, events, ended: ended.promise, close };
+    return { b, first, issue, issuer, current, approval, gatekeeper, calls, events, ended: ended.promise, release: held.open, close };
   } catch (error) {
     await close();
     throw error;
   }
 }
+
+test("unpaired job record keeps each legacy aggregate trace mode separate", async () => {
+  const composition = compose({ seat: false, resumeOnStart: false, fetch: async () => { throw Error("offline"); } });
+  const app = await (await bed()).open({ areas: composition.areas, config: { lumiverse: { url: null, user: OWNER } } });
+  const token = await app.auth.mintSession("web shell");
+  const auth = app.auth.answer("page", token.token, "tcp")!;
+  const turns = composition.turns()!;
+  const id = "haul";
+  const scope = { user: OWNER, session: "solo" };
+  const job: JobView = { scope, id, started: 30, startedBy: "user", state: "done", ended: 32,
+    agent: "keeper", brief: "A", usage: { input: 70, output: 12, calls: 1, cacheRead: 0, cacheWrite: 0 } };
+  await turns.env.store.jobs.set(scope, job);
+  const kept = spyOn(turns.trace, "kept");
+  const records = spyOn(turns.trace, "records");
+  try {
+    expect(await readJob({ app, auth }, id)).toEqual({ job, observation: null, lastCallError: null });
+    expect(await readJob({ app, auth }, id, { trace: "none" })).toMatchObject({ job, trace: [] });
+    expect(kept).not.toHaveBeenCalled();
+    expect(records).not.toHaveBeenCalled();
+    await readJob({ app, auth }, id, { trace: "line" });
+    expect(kept).toHaveBeenCalledTimes(1);
+    expect(records).not.toHaveBeenCalled();
+    await readJob({ app, auth }, id, { trace: "all" });
+    expect(records).toHaveBeenCalledTimes(1);
+  } finally { kept.mockRestore(); records.mockRestore(); await app.close(); }
+});
+
+test("installed job record gates the legacy aggregate without accessing unscoped watches", async () => {
+  const x = await enrolledJob("cancel");
+  const { first, current } = x;
+  const { live, usage, jobs } = first.harness;
+  const probes = [spyOn(live, "waiting"), spyOn(live, "running"), spyOn(usage, "run"),
+    spyOn(first.turns.trace, "kept"), spyOn(first.turns.trace, "records"), spyOn(jobs, "get"), spyOn(jobs, "list")];
+  try {
+    const { id, scope, target } = current;
+    const query = { session: scope.session, chat: "ship", generation: target!.generation, rev: target!.rev };
+    expect(await readJob(first, id, query)).toMatchObject({ job: current, observation: { job: id, scope,
+      press: { chat: "ship", generation: query.generation, rev: query.rev, run: id, attempt: "one", epoch: expect.any(String) } } });
+    for (const [key, value] of Object.entries({ chat: "another", session: "thread", turn: "other", generation: "old", rev: "stale" }))
+      await expect(readJob(first, id, { ...query, [key]: value })).rejects.toMatchObject({ status: 409 });
+    await expect(readJob(first, "missing")).rejects.toMatchObject({ status: 404 });
+    for (const trace of ["all", "line"])
+      await expect(readJob(first, id, { trace })).rejects.toMatchObject({ status: 503 });
+    expect(await readJob(first, current.id, { trace: "none" })).toMatchObject({
+      job: { state: "running", target: current.target }, usage: null, trace: [], windows: [],
+    });
+    for (const probe of probes) expect(probe).not.toHaveBeenCalled();
+    const cancelled = new AbortController();
+    const interrupted = readJob(first, id, {}, cancelled.signal);
+    cancelled.abort(new Error("cancelled"));
+    await expect(interrupted).rejects.toThrow("cancelled");
+    x.issuer.lifetime.abort();
+    expect(await readJob(first, id)).toMatchObject({ job: current, observation: null });
+    const revoked = readJob(first, id);
+    first.state.barred = true;
+    await expect(revoked).rejects.toMatchObject({ status: 403 });
+    first.state.barred = false;
+  } finally {
+    for (const probe of probes) probe.mockRestore();
+    await x.close();
+  }
+});
+
+test("installed job record observes queued and held revisions without inventing a run", async () => {
+  const x = await enrolledJob("queued");
+  const { first, current } = x;
+  try {
+    const { id, scope, target } = current;
+    const expected = (rev: string) => ({ job: id, scope,
+      press: { chat: "ship", generation: account.generation, rev, epoch: expect.any(String), attempt: "one" } });
+    expect(await readJob(first, id)).toEqual({ job: current, observation: expected(target!.rev), lastCallError: null });
+    await expect(first.harness.jobs.hold(OWNER, id)).rejects.toThrow("forbidden");
+    // The protected pause is a cause hold. Exercise an independently
+    // stored held record without changing the live queue or its writer.
+    const job = "parked";
+    const held: JobView = { ...current, id: job, state: "held", target: { job, generation: account.generation, run: null, rev: "later" } };
+    await first.env.store.jobs.set(scope, held);
+    await expect(readJob(first, job, { rev: target!.rev })).rejects.toMatchObject({ status: 409 });
+    expect(await readJob(first, job)).toEqual({ job: held, observation: { ...expected("later"), job }, lastCallError: null });
+    expect(first.model.requests).toHaveLength(0);
+  } finally { await x.close(); }
+});
+
+test("installed job record recovers a failed job without inferring its last error", async () => {
+  const x = await enrolledJob("failed");
+  const { first, current } = x;
+  const recorded = spyOn(first.env.trace, "record");
+  const legacy = spyOn(first.env.trace, "event");
+  try {
+    x.release();
+    const done = await x.ended;
+    expect(done.state).toBe("failed");
+    expect(await first.harness.jobs.get(OWNER, current.id)).toMatchObject(done);
+    expect(legacy.mock.calls.some(([r]) => r.run === current.id && r.event.kind === "call_ended" && r.event.error)).toBeTrue();
+    expect(recorded.mock.calls.some(([record]) => record.event.kind === "call_ended")).toBeFalse();
+    const heads = await first.authority.read(first.auth, { chat: "ship", session: current.scope.session,
+      kind: "run", operation: "run-heads", depth: "summary", run: current.id, id: current.id,
+      generation: account.generation }, signal, scope => first.harness.watches.runHeads!(scope, current.id, { limit: 1, signal }));
+    expect(heads.items).toEqual([]);
+    expect(await readJob(first, current.id)).toMatchObject({ job: done, observation: null, lastCallError: null });
+  } finally { recorded.mockRestore(); legacy.mockRestore(); await x.close(); }
+  const second = await mounted(x.b, undefined, { generation: "later" });
+  const done = await x.ended;
+  const query = { generation: account.generation, session: current.scope.session, chat: "ship", rev: done.target!.rev };
+  expect(await readJob(second, current.id, query)).toEqual({ job: done, observation: null, lastCallError: null });
+  await expect(readJob(second, current.id, { ...query, generation: "later" })).rejects.toMatchObject({ status: 409 });
+  expect(second.model.requests).toHaveLength(0);
+});
+
+test("installed job record bounds a chatless point read and refuses swapped or conflicting evidence", async () => {
+  const first = await mounted(await bed(), input => { liveInputs(input); });
+  const { app, env } = first;
+  const scope = { user: OWNER, session: "solo" };
+  const job = "haul";
+  const target = { job, generation: account.generation, run: job, rev: "current" };
+  const view: JobView = { scope, id: job, started: 30, startedBy: "user", state: "failed", ended: 32,
+    agent: "keeper", brief: "A", usage: { input: 70, output: 12, calls: 1, cacheRead: 0, cacheWrite: 0 },
+    report: "a different call", target };
+  const stored = { ...view, transcript: "private", memberIds: ["crew"], carried: true };
+  const write = (value: JobView) => env.store.jobs.set(scope, value);
+  const query = { session: scope.session, rev: target.rev, generation: target.generation };
+  await write(stored);
+  const reads = spyOn(app.db, "query");
+  try {
+    const answer = await readJob(first, job, query);
+    expect(answer).toEqual({ job: view, observation: null, lastCallError: null });
+    const sql = reads.mock.calls.find(([sql]) => sql.includes("CASE WHEN octet_length(value)<=?1 THEN value"))?.[0];
+    if (!sql) throw Error("missing bounded query");
+    const plan = app.db.query<{ detail: string }, [number, string, string]>("EXPLAIN QUERY PLAN " + sql)
+      .all(app.config.live.boardReadBytes, OWNER, job);
+    expect(plan.map(r => r.detail)).toEqual([expect.stringContaining("SEARCH job USING INDEX")]);
+  } finally { reads.mockRestore(); }
+  await expect(readJob(first, job, { ...query, chat: "ship" })).rejects.toMatchObject({ status: 409 });
+  await expect(readJob({ app, auth: { ...first.auth, credential: null } }, job)).rejects.toMatchObject({ status: 403 });
+  const pending = readJob(first, job, query);
+  const replacement = { ...view, target: { ...target, generation: "other" }, usage: { ...view.usage, input: 6 } };
+  await write(replacement);
+  await expect(pending).rejects.toMatchObject({ status: 409 });
+  await expect(readJob(first, job, query)).rejects.toMatchObject({ status: 409 });
+  expect(await readJob(first, job, { ...query, generation: "other" })).toEqual({
+    job: replacement, observation: null, lastCallError: null,
+  });
+  await write({ ...view, state: "asking", ended: undefined, asks: { at: 7, tokens: 8,
+    target: { ...target, rev: "wrong", question: "first", questionRev: "second" } } });
+  await expect(readJob(first, job)).rejects.toMatchObject({ status: 409 });
+  const turn = await app.writes.run(() => first.store.user(OWNER).beginTurn({ chat: "ship", kind: "normal" }).id);
+  const chat = { session: "journey", chat: "ship", turn };
+  const historical = { ...view, scope: { user: OWNER, ...chat } };
+  await env.store.jobs.set(historical.scope, historical);
+  expect(await readJob(first, job, chat)).toEqual({ job: historical, observation: null, lastCallError: null });
+  await expect(readJob(first, job, query)).rejects.toMatchObject({ status: 409 });
+  await write({ ...view, report: "🌊".repeat(app.config.live.boardReadBytes / 4) });
+  await expect(readJob(first, job)).rejects.toMatchObject({ status: 413 });
+});
 
 async function readDecision(owner: Mounted, item: Original) {
   const route = owner.app.routes.fix().get("/api/v1/live/receipts/:op")?.get("GET")?.route;
@@ -3259,6 +3440,10 @@ test("a waiting job resumes once on the original question and revision", async (
     expect(await decide(first, issue("replaced", current, variant))).toMatchObject({ receipt: { state: "refused" } });
     issuer.policy.head = original => original.live?.head;
     expect((await first.harness.jobs.get(OWNER, current.id))?.asks?.target).toEqual(target);
+    expect(await readJob(first, current.id)).toMatchObject({
+      job: { target: current.target, asks: { target }, usage: { input: 1000, output: 100 } },
+      observation: { press: { rev: target.rev, run: target.run, generation: target.generation } },
+    });
     expect(first.model.requests).toHaveLength(1);
     const result = await decide(first, item);
     expect(result).toMatchObject({ done: true, receipt: { state: "effective", requested: "answerJob", observed: target.rev } });
@@ -3282,6 +3467,12 @@ for (const go of [false, true]) test("a parked write receives go=" + go + " once
   try {
     const waiting = () => first.turns.approvals.ofJob(OWNER, current.id);
     expect(waiting()).toMatchObject([{ id: target.id, state: "waiting", tool: "roll" }]);
+    // A job observation cannot stand in for the independently enrolled
+    // approval, even while that exact question is waiting.
+    expect(target.rev).not.toBe(current.target!.rev);
+    const page = await readJob(first, current.id);
+    expect(page).toMatchObject({ job: { target: current.target }, observation: { press: { rev: current.target!.rev } } });
+    expect(JSON.stringify(page)).not.toContain(target.argsDigest);
     expect(await first.harness.approvals.answer(OWNER, target.id, { go })).toMatchObject({ answered: false });
     const stale = issue("changed", current, { ...variant, target: { ...target, argsDigest: digest({ sum: "1" }) } });
     await expect(decide(first, stale)).rejects.toThrow("stale");
