@@ -322,8 +322,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       const hold = { id: randomUUID(), until: app.now() + app.config.service.drainWaitMs };
       let placing = false;
       const held = () => placing && builds.barred && !builds.maintenance && !stopped.aborted &&
-        performance.now() < deadline && app.now() < hold.until &&
-        (refreshing ? builds.placementEpoch(hold.id) : preparing && builds.held(hold.id));
+        performance.now() < deadline && app.now() < hold.until && (refreshing ? builds.reserved(hold.id) : preparing && builds.held(hold.id));
       // The existing inventory stays barred and intact during exclusive
       // reservation. Resample its exact activity lease before queueing the
       // transaction. Once the write begins only the new cut can certify idle.
@@ -333,7 +332,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         refreshing = true;
       }
       try {
-        complete(await builds.recoveryWork(hold) === "idle" && builds.held(hold.id) && live());
+        const work = authorized ? builds.refreshWork(hold, authorized) : builds.recoveryWork(hold);
+        complete(await work === "idle" && builds.held(hold.id) && live());
         if (authorized) {
           await verify(view);
           complete(authorized() && live() && builds.held(hold.id));
