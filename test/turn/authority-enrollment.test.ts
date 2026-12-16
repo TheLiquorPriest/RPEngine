@@ -28,6 +28,17 @@ import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadB
 import { isRecord } from "../../src/shared/json";
 import { createClient, webConnector } from "../../src/ui/client";
 import { browserDeps } from "../../src/ui/roads";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type Route, type UiApp } from "../../src/ui/app";
+import { PageFor } from "../../src/ui/frame";
+import { createStore } from "../../src/ui/store";
+import { createUiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
+import { storedTokens } from "../../src/ui/web";
+import { createSessions } from "../../src/ui/web-signin";
+import { settle } from "../ui/asking";
+import { openPage, PageEvent } from "../ui/kept/dom";
+import { button, until } from "../ui/kept/play/mount";
 import { watchChat } from "../../src/ui/live-watch";
 import type { BoardRow } from "../../src/shared/board";
 import type { BoardWatch } from "../../src/ui/board/watch";
@@ -1388,7 +1399,22 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
 
     // An independent, ordinary open must be excluded even after cancellation
     // has answered the page, until the worker has actually exited.
-    const again = compose(local);
+    const peer = scriptedModel([{ pieces: [{ text: "First reply" }] }, { pieces: [{ text: "Second reply" }] },
+      { pieces: [{ text: "Third reply" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const accountSession = crypto.randomUUID();
+    const again = compose({ ...local,
+      harness: { models: { models: () => rigModels([peer]), agentModel: async () => peer.agentModel("off") } },
+      async fetch(url, init) {
+        if (url === LUMIVERSE + "/api/auth/sign-in/username" && init.method === "POST") {
+          expect(JSON.parse(String(init.body))).toEqual({ username: "port", password: "bay" });
+          return Response.json({ token: accountSession, user: { id: OWNER, username: "port" } });
+        }
+        if (url === LUMIVERSE + "/api/auth/sign-out" && init.method === "POST" &&
+            new Headers(init.headers).get("authorization") === "Bearer " + accountSession) return Response.json({});
+        return local.fetch(url, init);
+      },
+    });
     const last = await bed.open({ areas: again.areas, config, version: "1.0.1" });
     const guest = await page(last);
     const item = (await guest.call("GET", "", "", { chat: "none" })).items[0];
@@ -1426,6 +1452,143 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
     host.onCheck = async () => {};
     if (checksBeforeDelivery === 2)
       await last.writes.run(db => db.run("UPDATE call SET output=output-1 WHERE user=? AND chat IS NULL", [OWNER]));
+    // Run the registered page through the reopened service with its own web
+    // account, HTTP transport and live socket. Keep the earlier file closed.
+    const harness = again.turns()!.harness;
+    const sends = spyOn(harness, "talk");
+    bed.clock.now++;
+    const sibling = await guest.call("POST", "", "", {}, { chat: null, message: "current" });
+    await sends.mock.results.at(-1)?.value;
+    const current = sibling.talk.id;
+    const inspected = spyOn(again.turns()!.talks.recent!, "inspect");
+    const browser = browserDeps();
+    const timers = { ...browser.timers, now: last.now };
+    const tokens = storedTokens(null);
+    const settings = createUiSettings(null);
+    let catalogReady = Promise.withResolvers<void>();
+    const requested: string[] = [];
+    let lists = 0;
+    const client = createClient(webConnector(guest.server.loopback, tokens, {
+      ...browser, timers, async fetch(url, init) {
+        const path = new URL(url).pathname;
+        requested.push(init.method + " " + path);
+        const reply = await browser.fetch(url, init);
+        // Wait for the catalog read after the subscription was acknowledged.
+        if (path === "/api/v1/talks" && ++lists === 2) catalogReady.resolve();
+        return reply;
+      },
+    }, settings));
+    const sessions = createSessions(guest.server.loopback, tokens, null, { ...browser, timers }, settings, () => client.reconnect());
+    const route = createStore<Route>({ page: "assistant", chat: null });
+    const shell: UiApp = {
+      shell: "web", route, timers, webSession: sessions.lifetime, client,
+      keptHost() { throw Error("unexpected"); }, async kept() { throw Error("unexpected"); },
+      go(next) { route.set(next); draw(); },
+    };
+    function draw() {
+      render(h(AppContext.Provider, { value: shell, children: h(UiSettingsContext.Provider, { value: settings,
+        children: h(PageFor, { route: route.get() }) }) }), document.body);
+    }
+    const dom = openPage();
+    const root = dom.document.body;
+    const row = () => root.querySelector(`[data-opening="${item.id}"] button`)!;
+    const words = () => root.querySelectorAll("[data-local-history] article p").map(p => p.textContent);
+    async function choose() {
+      const count = inspected.mock.calls.length;
+      await act(() => row().click());
+      expect(root.textContent).toContain("Unverified local history");
+      expect(root.querySelector("[data-talk-composer]")).toBeNull();
+      const check = root.querySelector("[data-local-history] input")!;
+      expect(check.checked).toBeFalse();
+      check.checked = true;
+      await act(() => { check.dispatchEvent(new PageEvent("change")); });
+      expect(inspected).toHaveBeenCalledTimes(count);
+      await act(() => button(root, "View exchange").click());
+      await until("the selected exchange", () => words().length === 2);
+      expect(words()).toEqual(["bay", "C"]);
+      expect(inspected).toHaveBeenCalledTimes(count + 1);
+    }
+    const finished = Promise.withResolvers<void>();
+    let stop: (() => void) | undefined;
+    try {
+      await sessions.withAccount("port", "bay");
+      expect(sessions.lifetime.get()?.ends).toBeGreaterThan(last.now());
+      client.reconnect();
+      await until("the web connection", () => client.state.get().phase === "direct");
+      await act(draw);
+      await catalogReady.promise;
+      await until("the earlier opening", () => !!row() && !row().disabled);
+      expect(client.subscriptions?.get()).toBe("attached");
+      expect(root.querySelectorAll("[data-talks] li").map(li => li.getAttribute("data-talk") ?? li.getAttribute("data-opening")))
+        .toEqual([current, item.id]);
+      expect(row().textContent).toContain("#2");
+      expect(inspected).not.toHaveBeenCalled();
+      await choose();
+      expect(requested.filter(path => path.includes("/talks/"))).toEqual(["POST /api/v1/talks/" + item.id + "/earlier"]);
+      expect(sends).toHaveBeenCalledTimes(1);
+      expect(peer.requests).toHaveLength(1);
+      expect(last.db.query("SELECT 1 FROM retention_owner").get()).toBeNull();
+      expect(await last.secrets.read("turn.authority")).toBeNull();
+      stop = client.follow(LIVE_JOBS, {
+        reset() {}, refused() { finished.reject(Error("refused")); },
+        events(events) {
+          if (events.some(e => e.kind === "talk" && e.data.talk === current && e.data.say === "finish")) finished.resolve();
+        },
+      });
+      // Another page continues the other thread while the owner reads.
+      await guest.call("POST", "/:talk/messages", current, {}, { message: "second" });
+      await sends.mock.results.at(-1)?.value;
+      await finished.promise;
+      await act(settle);
+      expect(words()).toEqual(["bay", "C"]);
+      expect(inspected).toHaveBeenCalledTimes(1);
+      await act(() => button(root, "Back to threads").click());
+      expect(dom.document.activeElement).toBe(row());
+      expect(words()).toEqual([]);
+      await choose();
+      stop();
+      await act(() => sessions.signOut());
+      expect(words()).toEqual([]);
+      expect(sessions.lifetime.get()).toBeNull();
+      expect(tokens.get()).toBeNull();
+      expect(peer.requests).toHaveLength(2);
+      expect(sends).toHaveBeenCalledTimes(2);
+      expect(retainedBackup(last.db, OWNER)).toBeFalse();
+      await act(() => render(null, document.body));
+      lists = 0;
+      catalogReady = Promise.withResolvers<void>();
+      await sessions.withAccount("port", "bay");
+      client.reconnect();
+      await until("the new account connection", () => client.state.get().phase === "direct");
+      await act(draw);
+      await catalogReady.promise;
+      const recent = () => root.querySelector(`[data-talk="${current}"] button`);
+      await until("the current thread", () => !!recent());
+      await act(() => recent()!.click());
+      await until("the recent reply", () => root.textContent.includes("Second reply"));
+      expect(root.textContent).toContain("Recent messages only. Some history may be missing.");
+      const box = root.querySelector("[data-talk-composer] textarea")!;
+      expect(box.value).toBe("");
+      box.value = "third";
+      await act(() => { box.dispatchEvent(new PageEvent("input")); });
+      await act(() => { root.querySelector("[data-talk-composer]")!.dispatchEvent(new PageEvent("submit")); });
+      await until("the ordinary send", () => sends.mock.calls.length === 3);
+      await sends.mock.results.at(-1)?.value;
+      await until("the new reply", () => root.textContent.includes("Third reply"));
+      expect(requested.filter(path => path.endsWith("/messages"))).toEqual(["POST /api/v1/talks/" + current + "/messages"]);
+      expect(peer.requests).toHaveLength(3);
+      expect(inspected).toHaveBeenCalledTimes(2);
+      expect(requested.filter(path => path.includes(item.id))).toEqual(Array(2).fill("POST /api/v1/talks/" + item.id + "/earlier"));
+    } finally {
+      stop?.();
+      await act(() => render(null, document.body));
+      sessions.stop();
+      client.close();
+      dom.close();
+      inspected.mockRestore();
+      sends.mockRestore();
+    }
+
     const finish = gate();
     const post = Worker.prototype.postMessage;
     const terminate = Worker.prototype.terminate;

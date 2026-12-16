@@ -14,7 +14,7 @@ import { createUiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
 import { hashOf, routeOfHash } from "../../src/ui/web";
 import { handTimers } from "./kept/bed";
 import { openPage, PageEvent } from "./kept/dom";
-import type { LiveEvent } from "../../src/shared/api";
+import { LIVE_JOBS, type LiveEvent } from "../../src/shared/api";
 import type { Saved as TalkEntryShown, Page as TalkRead, Head as TalkShown, Work as TalkWork } from "../../src/ui/pages/assistant/wire";
 import { advanceWork, emptyWork as blankWork } from "../../src/shared/talk-work";
 import { createClient, type LiveListener, RpeError } from "../../src/ui/client";
@@ -176,6 +176,44 @@ describe("the Assistant page and earlier local exchanges", () => {
     talk: { id: "talk-1", chat: CHAT, agent: "assistant", opened: 1000, last: 5000, state: "open", run: "not-authority", first: "More recent" },
     entries: [{ kind: "user", id: "one", text: "A new question", at: 1100, unanswered: true },
       { kind: "agent", id: "two", text: "A new answer", agent: AGENT, at: 1200, error: true }] };
+
+  test("an opening closes on its own file activity, a refresh or a gap, independently of other files", async () => {
+    const t = desk();
+    t.asked[0]!.answer({ items: [locator(CHAT)], next: null });
+    t.asked[1]!.answer({ items: [locator(null)], next: null });
+    await settle();
+    const here = t.now().lists.chat.items[0]!;
+    const none = t.now().lists.none.items[0]!;
+    if (!("kind" in here) || !("kind" in none)) throw Error("missing openings");
+    const peer = piece("content", "fresh");
+    const other = { ...peer, chat: LIVE_JOBS };
+    const trace = record(2, { kind: "run_started" });
+    const separate = { ...trace, chat: LIVE_JOBS, data: { ...trace.data, scope: { user: "u", session: "talk-1" } } };
+    t.d.choose(here);
+    t.d.heard([other], false);
+    expect(t.now().history?.row).toBe(here);
+    t.d.heard([peer], false);
+    expect(t.now().history).toBeUndefined();
+    t.d.choose(none);
+    t.d.heard([peer, other, separate], false);
+    expect(t.now().history?.row).toBe(none);
+    expect(t.now().lists.none.displaced).toBeTrue();
+    t.d.heard([{ ...separate, data: { ...separate.data, scope: { user: "u", session: none.id } } }], false);
+    expect(t.now().history).toBeUndefined();
+    t.d.choose(here);
+    t.d.refresh();
+    expect(t.now().history).toBeUndefined();
+    t.ask("GET /api/v1/talks").answer({ items: [locator(null)], next: null });
+    await settle();
+    const renewed = t.now().lists.none.items[0]!;
+    if (!("kind" in renewed)) throw Error("missing opening");
+    t.d.choose(renewed);
+    expect(t.now().history?.row).toBe(renewed);
+    t.d.heard([], true);
+    expect(t.now().history).toBeUndefined();
+    expect(t.asked.every(a => a.key === "GET /api/v1/talks")).toBeTrue();
+    t.d.dispose();
+  });
 
   test("only an explicit recent response admits ordinary delivered words and never downgrades a signed page", async () => {
     const t = desk();

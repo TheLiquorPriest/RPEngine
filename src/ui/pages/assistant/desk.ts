@@ -661,7 +661,16 @@ export function openDesk(
       listsDue.add("chat");
       listsDue.add("none");
     }
-    if (missed || events.some(e => e.kind === "talk" || e.kind === "trace" && turnsRun(e.data))) leave();
+    const selected = shown.history?.row;
+    if (selected && (missed || events.some(event => {
+      if (channel && event.chat !== channel) return false;
+      if (event.kind !== "talk" && !(event.kind === "trace" && turnsRun(event.data))) return false;
+      // A chat shares its file. Threads outside chat have separate files
+      // even though they all use the same live channel.
+      const session = event.kind === "talk" ? event.data.talk : event.data.scope.session;
+      if (session === selected.id) return true;
+      return event.chat === (selected.chat ?? LIVE_JOBS) && (selected.chat !== null || !session);
+    }))) leave();
     if (address && missed && shown.thread && (!channel || channel === (shown.thread.talk.chat ?? LIVE_JOBS))) {
       desk.open(null);
     }
@@ -727,7 +736,14 @@ export function openDesk(
       }
       const record = event.kind === "trace" && event.data.scope.session === open?.talk.id ? event.data : talkRecord(event);
       if (record === null) continue;
-      if (turnsRun(record)) lists = true;
+      if (turnsRun(record)) {
+        if (shown.history?.row.chat === null && event.chat === LIVE_JOBS) {
+          // An independent thread changed. Offer the newest list without
+          // replacing the selected window while the owner reads it.
+          const { lists } = shown;
+          if (!lists.none.displaced) publish({ ...shown, lists: { ...lists, none: { ...lists.none, displaced: true } } });
+        } else lists = true;
+      }
       if (open !== null && record.scope.session === open.talk.id) {
         if (record.scope.turn || !record.generation || record.generation !== open.talk.generation ||
             (record.path && record.path.epoch !== open.talk.epoch)) {
@@ -1007,6 +1023,7 @@ export function openDesk(
     },
     refresh() {
       if (!alive || hidden) return;
+      leave();
       readThread();
       readWork();
       readHealth();
