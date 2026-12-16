@@ -68,7 +68,16 @@ function command(scope: TrustedRunScope, { target, control, variant }: Original)
 function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buffer, owner: string): AuthoritySource {
   const sign = (value: unknown) => createHmac("sha256", key).update(encode(value)).digest("hex");
   const cursorKey = Buffer.from(sign("cursor"), "hex");
-  const tasks = input.installTasks?.(input, cursorKey);
+  const tasks = input.installTasks?.(input, cursorKey, (auth, scope, store, signal) => {
+    const { user, chat, session } = scope;
+    if (!chat || user !== owner || !authenticated(app, auth)) return;
+    const row = thread.get(user, session);
+    const seat = input.seat({ user, chat, session });
+    const current = seat?.current();
+    if (!row || row.chat !== chat || !seat || !current || current.store !== store) return;
+    const page = origin(auth, { scope, store, root: session }, row.opened, current.writer, signal, seat);
+    if (page.live()) return { scope: page.scope, live: page.live, writer: page.writer };
+  });
   const thread = app.db.query<{ chat: string | null; opened: number }, [string, string]>(
     "SELECT chat, opened FROM talk WHERE user=? AND id=?");
   const placement = app.db.query<{ character: string; folder: string }, [string, string]>(

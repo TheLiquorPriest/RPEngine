@@ -231,7 +231,12 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       if (op.facts.deliveryProof) {
         const { packet } = op.facts.deliveryProof;
         requireEvidence(publishDelivery && packet && same(event, packet.event), "forbidden");
-        return publishDelivery(scope, event);
+        if (!op.facts.deliveryProof.child?.approval.task?.settlement) return publishDelivery(scope, event);
+        const tasks = source.tasks;
+        requireEvidence(tasks && await tasks.permitted(op.facts) && op.current(), "forbidden");
+        const receipt = await publishDelivery(scope, event);
+        requireEvidence(await tasks.permitted(op.facts) && op.current(), "forbidden");
+        return receipt;
       }
       return op.evidence.publish(scope, event);
     },
@@ -307,7 +312,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const owner = writer(facts);
         const aggregate = facts.catalog && writer(facts.catalog);
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
-        enrolled(facts, owner, facts.deliveryProof?.launch?.member.scope.session);
+        const historical = !!facts.deliveryProof?.child?.approval.task?.settlement && source.tasks?.inspect(facts);
+        enrolled(facts, owner, facts.deliveryProof?.launch?.member.scope.session, historical);
         requireEvidence(!facts.deliveryProof || publishDelivery && checkDelivery, "forbidden");
         const sponsor = sponsorOf(app, active, facts);
         const stamp = facts.deliveryProof?.child || facts.assignment?.member ? structuredClone(facts) : digest(facts);
@@ -587,6 +593,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       }
       return run({ kind: "page", user: user(), target: selected }, signal, async op => {
         const scope = structuredClone(op.scope);
+        if (scope.chat && selected.operation === "talk-page" && selected.generation && source.tasks) {
+          await source.tasks.settle(page.auth, scope, op.facts.store, signal);
+          requireEvidence(op.current(), "stale");
+        }
         if (op.facts.threadRun) {
           const rows = await harness().watches.runHeads?.(scope, selected.id, { limit: 1, signal });
           requireEvidence(rows && !rows.unavailable && rows.items[0]?.run === selected.id, "unavailable");

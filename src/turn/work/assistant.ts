@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AssignmentMember, DeliveryOutbox, DeliveryPacket, Ref } from "rp-harness/contract";
 import type { App, CallAuth } from "../../app";
 import type { Admission, ApprovalPlan, AuthorityMount, ChildHold, ChildProof, Enrollment, Producer, RunnerHold } from "../authority";
+import { registration, type OriginalTalk } from "../authority/enrollment";
 import type { AssistantParent } from "../authority/original";
 import { observer } from "../authority/recovery";
 import { EvidenceService, type RevisionRecord } from "../evidence";
@@ -12,7 +13,8 @@ import { nonblank } from "../evidence/journal";
 import type { Turns } from "../lane";
 import type { WorkBirth } from "../retention-creator";
 import type { RetentionOwner } from "../retention-issuer";
-import { fits, requireWork } from "./authority";
+import { fits, requireWork, WorkError } from "./authority";
+import type { TaskSelection, WorkSelection } from "./issuance";
 import { registerWork } from "./issuer";
 import type { WorkMount } from "./mount";
 
@@ -27,7 +29,8 @@ type Active = {
 type Child = {
   pin: ChildProof; producer: Producer; hold: ChildHold; member: AssignmentMember; supervisor: AssignmentMember;
   live(placing?: string): boolean;
-  receipt: string; text: string; lost: AbortSignal; saved: boolean; provenance: EvidenceHost["provenance"];
+  permitted?(): Promise<boolean>;
+  receipt: string; selection: TaskSelection; text?: string; lost: AbortSignal; saved: boolean; provenance: EvidenceHost["provenance"];
 };
 export interface TaskIssuer {
   hold: AuthorityMount["hold"];
@@ -35,6 +38,8 @@ export interface TaskIssuer {
   connect(outbox: DeliveryOutbox): void;
   saved(pin: ChildProof): boolean;
   inspect(facts: Admission): boolean;
+  permitted(facts: Admission): Promise<boolean>;
+  settle(auth: CallAuth, scope: Admission["scope"], store: string, signal: AbortSignal): Promise<void>;
   deliver(auth: CallAuth, pin: ChildProof, packet: DeliveryPacket, path: string, signal: AbortSignal): Promise<void>;
 }
 
@@ -64,10 +69,12 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
   lane: () => Turns | undefined): AuthorityMount["installTasks"] {
   const register = registrations.get(work);
   if (!register) return;
-  return (mount, cursorKey) => {
-    const { taskProvenance, limits } = mount;
-    const continuity = owner.continuity?.bind(owner);
-    requireWork(taskProvenance && continuity, "unavailable");
+  return (mount, cursorKey, page) => {
+    const { limits } = mount;
+    requireWork(app.config.lumiverse.user && mount.taskProvenance && owner.continuity, "unavailable");
+    const user = app.config.lumiverse.user;
+    const taskProvenance = mount.taskProvenance;
+    const continuity = owner.continuity.bind(owner);
     const parents = new Map<string, AssistantParent>();
     const active = new Map<string, Active>();
     const children = new Map<string, Child>();
@@ -129,6 +136,14 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
       };
     }
 
+    // The signed dispatch commits to this exact, still-issued page row.
+    // An old page credential is neither loaded nor replayed on a new lease.
+    function issued(run: string) {
+      return app.db.query<{ original: string; seal: string }, [string, string, number]>(
+        `SELECT original,seal FROM talk_authorization WHERE user=? AND run=? AND state='issued'
+          AND binding IS NULL AND invocation IS NULL AND op IS NULL AND octet_length(original)+octet_length(seal)<=?`)
+        .get(user, run, limits().bytes);
+    }
     function current(producer: Producer) {
       const found = children.get(producer.checkpoint);
       if (found && !found.lost.aborted && same(found.producer, producer)) return found;
@@ -136,6 +151,56 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
     function selected(pin: ChildProof) {
       const child = children.get(pin.enrollment.checkpoint);
       if (child?.saved && same(child.pin, pin) && child.hold.current(app.db)) return child;
+    }
+
+    // Live capture and settlement derive the same three child grants.
+    // Only live capture supplies arguments and a source material reader.
+    function bindChild(binding: {
+      enrollment: Enrollment; producer: Producer; launch: ChildProof["launch"]; approval: ApprovalPlan;
+      supervisorScope: Admission["scope"]; receipt: string; selection: TaskSelection;
+      cut: string; lost: AbortSignal; live: Child["live"];
+    }) {
+      const { enrollment, producer, launch, approval, supervisorScope, receipt, selection, cut, lost, live } = binding;
+      const { source, expires, inputDigest } = selection;
+      const { agent, conversation, run } = launch;
+      const { scope, writer, store } = enrollment.request;
+      requireWork(enrollment.authorization && continuity(writer, store) === cut);
+      const stamp = birth.seal(store, ["dispatch", cut, enrollment.authorization, selection.declaration,
+        producer, receipt, selection.plan, launch]);
+      requireWork(stamp);
+      const { chat, session: root, path, generation } = scope;
+      const grant = (kind: string): Ref => ({ kind, space: path.space, id: stamp, rev: producer.checkpoint,
+        digest: digest([stamp, kind]) });
+      const childScope = { ...scope, principal: agent.id, grant: grant("task-producer") };
+      const childProducer = { ...producer, submission: digest([stamp, "submission"]), checkpoint: digest([stamp, "checkpoint"]) };
+      const own: Enrollment = {
+        request: { ...enrollment.request, inputDigest, scope: childScope, agent },
+        origin: { assignment: stamp, attempt: producer.attempt, session: root, run, conversation: String(conversation) },
+        submission: childProducer.submission, checkpoint: childProducer.checkpoint,
+        basis: { ...enrollment.basis, sources: [source] },
+        record: { role: launch.role, session: launch.session, parts: [], withdrawn: [] },
+      };
+      const pin: ChildProof = { launch, approval, parent: enrollment, enrollment: own };
+      const common = { parent: launch.parent, supervisor: supervisorScope, run, peer: false, owed: false,
+        expires,
+        limits: { lifetime: "scoped" as const, rightsLimit: [], budgetLimit: { calls: 1 } } };
+      const member: AssignmentMember = { ...common, scope: { ...childScope, session: launch.session, grant: grant("task-executor") },
+        agent, conversation, node: agent.id, key: agent.id, custody: grant("task-custody") };
+      const supervisor: AssignmentMember = { ...common, scope: supervisorScope, conversation: launch.parent,
+        node: supervisorScope.principal, key: digest([producer, launch.parent]), custody: grant("task-parent") };
+      const proofs = [childScope.grant, member.scope.grant, member.custody, supervisor.scope.grant, supervisor.custody];
+      const provenance = taskProvenance((db, who) => {
+        if (db === app.db && same(who, childScope) && !lost.aborted &&
+          continuity(writer, store) === cut) return { complete: true, sources: [{ chat, kind: "scope" }],
+          peers: [{ store, generation, session: root, chat }] };
+      });
+      const hold: ChildHold = {
+        current: db => db === app.db && live() ? pin : undefined,
+        visible: (db, who, to, ref) => db === app.db && to === agent.id && same(childScope, who) &&
+          (same(ref, source) || proofs.some(p => same(p, ref))) && !lost.aborted,
+        external: (db, ref) => db === app.db && proofs.some(p => same(p, ref)) && !lost.aborted ? "current" : "unknown",
+      };
+      return { pin, live, producer: childProducer, hold, member, supervisor, lost, provenance, receipt, selection };
     }
 
     const source: WorkMount = {
@@ -183,49 +248,23 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
         requireWork(piece && typeof piece === "object" && !Array.isArray(piece) && nonblank(piece.brief) &&
           choice.inputDigest === digest(piece));
         const { material } = choice;
-        const { user, chat, session: root, path, generation } = scope;
-        const { writer } = enrollment.request;
-        const stamp = birth.seal(store, ["dispatch", signed.continuity, signed.authorization, signed.declaration,
-          producer, dispatch.receipt, plan.identity, plan.argsDigest, plan.choice, launch]);
-        requireWork(stamp && continuity(writer, store) === signed.continuity);
-        const grant = (kind: string): Ref => ({ kind, space: path.space, id: stamp, rev: producer.checkpoint,
-          digest: digest([stamp, kind]) });
-        const childScope = { ...scope, principal: agent.id, grant: grant("task-producer") };
-        const childProducer = { ...producer, submission: digest([stamp, "submission"]), checkpoint: digest([stamp, "checkpoint"]) };
-        const own: Enrollment = {
-          request: { ...enrollment.request, inputDigest: choice.inputDigest, scope: childScope, agent },
-          origin: { assignment: stamp, attempt: producer.attempt, session: root, run, conversation: String(conversation) },
-          submission: childProducer.submission, checkpoint: childProducer.checkpoint,
-          basis: { ...enrollment.basis, sources: [material.source] },
-          record: { role: launch.role, session: launch.session, parts: [], withdrawn: [] },
-        };
-        const pin: ChildProof = { launch, approval: plan.approval, parent: session.enrollment, enrollment: own };
-        const common = { parent: launch.parent, supervisor: signed.supervisor, run, peer: false, owed: false,
-          expires: evidence.host.now() + app.config.auth.webSessionMinutes * 60_000,
-          limits: { lifetime: "scoped" as const, rightsLimit: [], budgetLimit: { calls: 1 } } };
-        const member: AssignmentMember = { ...common, scope: { ...childScope, session: launch.session, grant: grant("task-executor") },
-          agent, conversation, node: agent.id, key: agent.id, custody: grant("task-custody") };
-        const supervisor: AssignmentMember = { ...common, scope: signed.supervisor, conversation: launch.parent,
-          node: facts.actor, key: digest([producer, launch.parent]), custody: grant("task-parent") };
-        const proofs = [childScope.grant, member.scope.grant, member.custody, supervisor.scope.grant, supervisor.custody];
-        const live = (placing?: string) => !session.parent.lost.aborted && evidence.host.now() < member.expires &&
+        const original = issued(run);
+        requireWork(original);
+        const expires = evidence.host.now() + app.config.auth.webSessionMinutes * 60_000;
+        const live = (placing?: string) => !session.parent.lost.aborted && evidence.host.now() < expires &&
           active.get(run) === session && session.plans.get(invocation) === plan && plan.dispatched &&
           isDeepStrictEqual(session.parent.current(placing), signed);
-        const provenance = taskProvenance((db, who) => {
-          if (db === app.db && same(who, childScope) && !session.parent.lost.aborted &&
-            continuity(writer, store) === signed.continuity) return { complete: true, sources: [{ chat, kind: "scope" }],
-            peers: [{ store, generation, session: root, chat }] };
-        });
-        const hold: ChildHold = {
-          current: db => db === app.db && live() ? pin : undefined,
-          visible: (db, who, to, ref) => db === app.db && to === agent.id && same(childScope, who) &&
-            (same(ref, material.source) || proofs.some(p => same(p, ref))) && !session.parent.lost.aborted,
-          external: (db, ref) => db === app.db && proofs.some(p => same(p, ref)) && !session.parent.lost.aborted ? "current" : "unknown",
-          saved(db) {
-            const child = session.children.get(address);
-            requireWork(db === app.db && child && child.pin === pin && live());
-            child.saved = true;
-          },
+        const bound = bindChild({ enrollment, producer, launch, approval: plan.approval, supervisorScope: signed.supervisor,
+          receipt: dispatch.receipt, cut: signed.continuity, lost: session.parent.lost, live,
+          selection: { original: digest(original), declaration: signed.declaration, supervisor: signed.supervisor.grant.digest,
+            agent: agent.id, inputDigest: choice.inputDigest, source: material.source, expires,
+            plan: digest([plan.identity, plan.argsDigest, plan.choice]), approval: digest(plan.approval) } });
+        const { hold, pin, producer: childProducer, provenance } = bound;
+        const childScope = pin.enrollment.request.scope;
+        hold.saved = db => {
+          const child = session.children.get(address);
+          requireWork(db === app.db && child && child.pin === pin && live());
+          child.saved = true;
         };
         const row: RevisionRecord = { type: "input", author: facts.actor, producer: enrollment.origin, audience: [agent.id],
           fields: [], origin: material.source.id, material, basis: enrollment.basis };
@@ -238,8 +277,8 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
           personal.append(db, row, null);
           requireWork(operation.current() && live());
         });
-        const child = { pin, live, producer: childProducer, hold, member, supervisor, lost: session.parent.lost, saved: false,
-          receipt: dispatch.receipt, text: piece.brief, provenance };
+        requireWork(live() && same(original, issued(run)));
+        const child = { ...bound, saved: false, text: piece.brief };
         session.children.set(address, child);
         children.set(childProducer.checkpoint, child);
       },
@@ -255,7 +294,7 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
       },
       material(producer, recipient, refs, bytes) {
         const child = current(producer);
-        if (child && child.member.node === recipient && same(refs, child.pin.enrollment.basis.sources) &&
+        if (child?.text && child.member.node === recipient && same(refs, child.pin.enrollment.basis.sources) &&
           fits(child.text, bytes)) return [{ name: refs[0].id, text: child.text }];
       },
       // This mount grants only the private Task. General Work commands,
@@ -266,6 +305,11 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
     };
     const mounted = registerWork(app, source, mount, {
       seal: birth.seal, continuity,
+      selection(pin) {
+        const child = children.get(pin.enrollment.checkpoint);
+        requireWork(child && same(pin, child.pin) && child.live());
+        return child.selection;
+      },
       // registerWork brackets every comparison with this same lease
       // and signed cut. Never resolve another seat for a comparison.
       compare: (_seat, _writer, query, held) => held.work?.(query) ?? "unknown",
@@ -295,9 +339,120 @@ export function installAssistantWork(work: Work, app: App, owner: RetentionOwner
       outbox() { requireWork(deliveries); return deliveries; },
       evidence() { const api = lane()?.harness.evidence; requireWork(api); return api; },
     });
+    const settling = new Set<string>();
+    // This opening cannot acquire another previous writer. Remember only
+    // progress through its launch keys, never a positive authorization.
+    const visited = new Map<string, string | null>();
+    async function settle(auth: CallAuth, requested: Admission["scope"], key: WorkSelection, signal: AbortSignal,
+      budget: { remaining: number }) {
+      const { user, chat, session, store, invocation, slot } = key;
+      const held = page(auth, requested, store, signal);
+      const turns = lane();
+      if (!turns || !held || !chat) return;
+      const { dispatch, receipt, selection, previous, writer, launch: initial, placements } = mounted.journal.select(auth, key);
+      if (!selection || placements.length || writer !== held.writer || previous === digest(writer)) return;
+      const { lead, runner, call, task, parent, conversation, op } = dispatch;
+      const { run } = lead;
+      const row = issued(run);
+      const account = owner.current();
+      const cut = continuity(writer, store);
+      if (!account || !cut || !row || digest(row) !== selection.original) return;
+      const { original, registryDigest, checkpoint, authorization }: {
+        original: OriginalTalk; registryDigest: string; checkpoint: string; authorization: string;
+      } = JSON.parse(row.original);
+      const { request, origin, record, policy, basis, submission } = original;
+      const { scope, agent } = request;
+      if (digest(request.writer) !== previous || !same(scope, held.scope) || request.store !== store ||
+        request.root !== session || request.run !== run || original.account.revision === account.revision ||
+        !same(original.account, { ...account, revision: original.account.revision }) ||
+        original.reads.length || original.projection || original.registry !== mount.registry().rev ||
+        invocation !== digest([scope, parent, task]) || origin.talk !== session || agent.id === scope.principal ||
+        agent.id === selection.agent || scope.principal === selection.agent || selection.source.rev !== checkpoint ||
+        selection.source.space !== scope.path.space || selection.source.kind !== "task-brief") return;
+      const producer = { ...lead, checkpoint };
+      const supervisor = { ...scope, principal: agent.id, grant: { space: scope.path.space, kind: "talk-supervisor",
+        id: submission, rev: checkpoint, digest: selection.supervisor } };
+      const launch: ChildProof["launch"] = { scope: { user, chat, session }, run, parent, call, task, slot,
+        agent: { id: selection.agent, definition: agent.definition, parent: agent.id }, session: dispatch.session,
+        role: "task", conversation, kept: true, fork: false };
+      const enrollment = { request: { ...request, writer }, origin, basis, submission, authorization,
+        checkpoint: original.checkpoint, record: { ...record, proofs: [...record.proofs ?? [], policy] } };
+      const settlement = { approval: selection.approval, duplicate: true };
+      const approval: ApprovalPlan = { call: { name: "task", from: "rph", tier: "read", args: null, op, invocation },
+        task: { call, settlement }, plan: { approvals: [policy], units: [] } };
+      const stop = new AbortController();
+      const lost = AbortSignal.any([signal, app.builds.stopping, stop.signal]);
+      const live = (placing?: string) => !lost.aborted && lane() === turns && held.live(placing) &&
+        turns.env.clock.now() < selection.expires && same(account, owner.current()) && continuity(writer, store) === cut &&
+        registryDigest === digest(mount.registry()) && same(row, issued(run));
+      const allowed = async () => {
+        if (!live()) return false;
+        let declaration: string | undefined;
+        const stamp = await registration(turns, original, limits(), value => { declaration = value; });
+        return !!stamp && selection.declaration === declaration && digest([original, stamp]) === authorization && live();
+      };
+      if (!await allowed()) return;
+      const bound = bindChild({ enrollment, producer, launch, approval, supervisorScope: supervisor,
+        receipt, selection, cut, lost, live });
+      const { pin, member } = bound;
+      if (!same(bound.producer, runner) || children.has(runner.checkpoint) || children.size >= limits().scan) return;
+      const saved = { issuer: account.scope, member, task: initial.task };
+      mounted.journal.delivery(app.db, pin, saved, undefined, undefined, bound.supervisor);
+      children.set(runner.checkpoint, { ...bound, saved: true, permitted: allowed });
+      try {
+        const read = mounted.resume(auth, key, lost);
+        let input: number | undefined;
+        while (budget.remaining-- > 0) {
+          const head = await read.pending();
+          if (!head) return true;
+          if (input !== undefined && head.input !== input || !same(head.event.work, pin.enrollment.origin) ||
+            head.delivery.recipient !== member.node || !same(head.delivery.source, selection.source)) return;
+          // Only a signed event, matching inbox, link and retained stage
+          // can unlock the rest of this completed input. A historical
+          // admission cannot start the child or publish an orphan head.
+          if (settlement.duplicate) mounted.journal.delivery(app.db, pin, saved, undefined, head,
+            bound.supervisor, undefined, true);
+          if (await read.flush() !== 1) return;
+          settlement.duplicate = false;
+          input = head.input;
+        }
+      } finally {
+        stop.abort();
+        children.delete(runner.checkpoint);
+      }
+    }
+
     register({ work: mounted.work, observeParent });
     return {
       hold: mounted.hold, runner,
+      async permitted({ producer, deliveryProof }) {
+        const child = producer && current(producer);
+        return !!child?.permitted && same(child.pin, deliveryProof?.child) && await child.permitted();
+      },
+      async settle(auth, scope, store, signal) {
+        const { user, chat, session } = scope;
+        const { scan } = limits();
+        const after = visited.get(session);
+        if (!chat || after === null || settling.has(session) || settling.size >= scan) return;
+        settling.add(session);
+        try {
+          const { result, more } = mounted.journal.candidates(auth, { user, chat, session, store }, after ?? "");
+          const budget = { remaining: scan };
+          for (const { key, run, entry } of result) {
+            if (signal.aborted || budget.remaining <= 0) return;
+            if (issued(run) && !active.has(run) && !await settle(auth, scope, key, signal, budget)) return;
+            visited.set(session, entry);
+          }
+          if (!more) visited.set(session, null);
+        } catch (error) {
+          // A retired cut or withdrawn dispatch cannot settle. It also
+          // cannot revoke the page's independent history authorization.
+          if (!(error instanceof WorkError)) throw error;
+        } finally {
+          settling.delete(session);
+          if (visited.size > scan) for (const key of visited.keys()) { visited.delete(key); break; }
+        }
+      },
       connect(outbox) { requireWork(!deliveries); deliveries = outbox; },
       saved: pin => !!selected(pin),
       inspect({ deliveryProof, use, producer, actor, scope }) {

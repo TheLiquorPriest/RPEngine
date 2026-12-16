@@ -198,31 +198,35 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           complete(!catalogs.has(chat));
           catalogs.set(chat, session);
         }
-        function current(name: string) {
+        function current(name: string, observer: RetentionWriter, expected: typeof pinned) {
           if (!live() || revision !== epoch || (member && !member(name))) return false;
-          const now = writer.current();
+          const now = observer.current();
           if (chat !== undefined && !same(placement.get(user, chat), placed)) failed = true;
-          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, pinned);
+          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, expected);
         }
-        complete(current(session));
+        complete(current(session, writer, pinned));
         if (root.earlier) continue;
         for (const name of [session, ...aliases]) {
           if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
           complete(live() && (remaining -= 32) >= 0);
           const address = key(chat, name);
           complete(!seats.has(address));
-          const comparison = root.comparison ? root.comparison(name) : writer;
-          requireEvidence(comparison, "unavailable");
+          // The same signed member must witness a history opening and
+          // answer the physical comparison. Never mix observer identities.
+          const observer = name !== session && root.comparison ? root.comparison(name) : writer;
+          requireEvidence(observer, "unavailable");
+          const identity = { ...pinned, session: name };
+          const held = () => current(name, observer, root.comparison ? identity : pinned);
           seats.set(address, { root, writer: {
-            current: () => current(name) ? { ...pinned, session: name } : undefined,
+            current: () => held() ? { ...identity } : undefined,
             check(task) {
-              if (!current(name)) return "unknown";
-              const state = writer.check(task);
-              return current(name) ? state : "unknown";
+              if (!held()) return "unknown";
+              const state = observer.check(task);
+              return held() ? state : "unknown";
             },
-            ...workObserver(comparison, () => current(name)),
-            until: task => current(name) ? writer.until?.(task) : undefined,
-            interrupted: run => current(name) && writer.interrupted(run) === true && current(name),
+            ...workObserver(observer, held),
+            until: task => held() ? observer.until?.(task) : undefined,
+            interrupted: run => held() && observer.interrupted(run) === true && held(),
           } });
         }
       }

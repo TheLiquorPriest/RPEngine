@@ -107,7 +107,7 @@ export type CorrectionGrant = { source: Ref; version: string; firstInvocation: s
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
 export type ApprovalPlan = {
   call: ProducerCall; plan: ProducerPlan;
-  task?: { call: string };
+  task?: { call: string; settlement?: { approval: string; duplicate: boolean } };
   read?: ReadApproval;
 };
 // The original issuer holds these records until the parent is released.
@@ -295,7 +295,9 @@ export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { a
 export interface AuthorityMount {
   history?(writer: string, store: string): string | undefined;
   taskProvenance?: import("../retention-install").RetentionControl["provenance"];
-  installTasks?(mount: AuthorityMount, cursorKey: Uint8Array): import("../work/assistant").TaskIssuer;
+  installTasks?(mount: AuthorityMount, cursorKey: Uint8Array,
+    page: (auth: CallAuth, scope: TrustedRunScope, store: string, signal: AbortSignal) =>
+      Pick<TalkOrigin, "scope" | "live" | "writer"> | undefined): import("../work/assistant").TaskIssuer;
   leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];

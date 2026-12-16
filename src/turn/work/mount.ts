@@ -406,8 +406,10 @@ function admitted(app: App, source: WorkMount, op: Operation, page?: Page, journ
           if (request && (!request.packet || !same(request.packet.event, event))) return false;
           // EvidencePort.publish may already have acknowledged the inbox.
           // Its ack alone cannot certify a work link or a retained stage.
-          if (publication.delivery && db.query("SELECT 1 FROM event_inbox WHERE user=? AND owner=? AND store=? AND id=?")
-            .get(scope.user, evidence.owner, binding.store, event.id)) {
+          const inbox = publication.delivery && db.query("SELECT 1 FROM event_inbox WHERE user=? AND owner=? AND store=? AND id=?")
+            .get(scope.user, evidence.owner, binding.store, event.id);
+          if (request?.child?.approval.task?.settlement?.duplicate) requireWork(inbox);
+          if (inbox) {
             certify(db, undefined, true);
             const prior = retained(db, evidence, binding, event.id, limits, observe);
             requireWork(prior && same(prior, publication), "conflict");

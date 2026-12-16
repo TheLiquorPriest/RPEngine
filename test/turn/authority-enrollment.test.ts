@@ -17,6 +17,7 @@ import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { assistantRetention, createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
 import { assistantWork } from "../../src/turn/work";
+import type { IssuedTask, TaskSelection } from "../../src/turn/work/issuance";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
@@ -1839,7 +1840,7 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
   }
 });
 
-test("the signed Assistant delivers its kept Task through the registered writer", async () => {
+test.each(["live", "reopen", "withdrawn", "receipt"])("the signed Assistant delivers its kept Task through the registered writer on %s", async mode => {
   const bed = await makeBed();
   const { config, local, page } = await installation(bed);
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
@@ -1856,34 +1857,41 @@ test("the signed Assistant delivers its kept Task through the registered writer"
     let session: string;
     const deliveries = (app: App) => app.db.query<{ recipient: string; request: string; stage: string }, []>(
       "SELECT recipient,request,json_extract(body,'$.status') AS stage FROM delivery ORDER BY seq").all();
+    const interrupt = new AbortController();
+    const actors = new Set<string>();
+    const received: { status: string; deliveryDigest?: string }[] = [];
     let rows;
+    let definition: string;
     try {
-      const { call } = await page(app);
+      const { call, auth } = await page(app);
       const decisions = spyOn(turns.env.authority!.producer!, "authorize");
       const evidence = turns.env.evidence!;
       const send = evidence.publish;
-      const actors = new Set<string>();
-      const received: { status: string; deliveryDigest?: string }[] = [];
       evidence.publish = async (scope, event) => {
         const receipt = await send(scope, event);
         if (receipt.deliveryDigest) {
           expect(event.audience).toEqual([scope.principal]);
           actors.add(scope.principal);
           received.push(receipt);
-          if (received.length === 1) throw Error("lost");
+          if (received.length === 1) {
+            if (mode !== "live") interrupt.abort();
+            throw Error("lost");
+          }
         }
         return receipt;
       };
       const post = turns.authority!.post.bind(turns.authority);
       const queued: Promise<void>[] = [];
       spyOn(turns.authority!, "post").mockImplementation((...args) => {
+        args[4] = AbortSignal.any([args[4], interrupt.signal]);
         const result = post(...args);
         queued.push(result);
         return result;
       });
       session = (await call("POST", "", "", {}, { chat, message: "shore" })).talk.id;
       expect(queued).toHaveLength(1);
-      await queued[0];
+      if (mode !== "live") await expect(queued[0]).rejects.toThrow();
+      else await queued[0];
       expect(model.requests).toHaveLength(3);
       expect(model.requests[2].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: false });
       expect(JSON.stringify(model.requests[2].messages.at(-1))).toContain("inlet");
@@ -1896,30 +1904,86 @@ test("the signed Assistant delivers its kept Task through the registered writer"
         expect(proof).toEqual(calls[0][2]);
         if (admission) expect(admission.invocation).toBe(call.invocation);
       }
-      const signed = app.db.query<{ original: string }, []>(
-        "SELECT original FROM talk_authorization WHERE state='closed'").get()!;
+      const signed = app.db.query<{ original: string }, [string]>(
+        "SELECT original FROM talk_authorization WHERE state=?").get(mode !== "live" ? "issued" : "closed")!;
       const { original }: { original: OriginalTalk } = JSON.parse(signed.original);
+      definition = original.request.agent.definition;
       expect(original.request.agent.id).not.toBe(original.account.scope.principal);
       expect(actors.size).toBe(1);
       expect(actors.has(original.account.scope.principal)).toBeFalse();
       expect(actors.has(original.request.agent.id)).toBeFalse();
-      expect(received.map(a => a.status)).toEqual(["recorded", "duplicate", "recorded", "recorded"]);
-      expect(received[1].deliveryDigest).toBe(received[0].deliveryDigest);
+      expect(received.map(a => a.status)).toEqual(mode !== "live" ? ["recorded"] : ["recorded", "duplicate", "recorded", "recorded"]);
       rows = deliveries(app);
       expect(new Set(rows.map(row => row.recipient))).toEqual(actors);
       expect(new Set(rows.map(row => row.request)).size).toBe(1);
-      expect(rows).toMatchObject([{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(rows).toMatchObject(mode !== "live" ? [{ stage: "offered" }] : [{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
       expect(app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: rows.length });
       expect(app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: rows.length + 2 });
+      expect(app.db.query(`SELECT 1 FROM work_issuance WHERE body LIKE '%"args"%' OR body LIKE '%"grant"%'
+        OR body LIKE '%"bay"%'`).get()).toBeNull();
+      if (mode !== "live") await app.auth.endSession(auth.credential!.hash);
     } finally { await app.close(); }
+    if (mode === "withdrawn") {
+      const dir = join(bed.paths.files, ".agents", definition);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "permissions.yml"), 'start:\n  "*": "no"\n');
+    }
     const next = await open();
     try {
       const { call } = await page(next.app);
+      if (mode === "receipt") await next.app.writes.run(db => {
+        // Retain the real committed inbox and link but invalidate their
+        // signed packet receipt. The inbox alone cannot justify an ack.
+        expect(db.run("UPDATE work_issuance SET withdrawn='lost' WHERE entry LIKE 'event.%'").changes).toBe(1);
+      });
+      const authorizations = spyOn(next.turns.env.authority!.producer!, "authorize");
+      const starts = spyOn(next.turns.harness, "talk");
+      const evidence = next.turns.env.evidence!;
+      const publish = evidence.publish;
+      evidence.publish = async (scope, event) => {
+        const ack = await publish(scope, event);
+        if (ack.deliveryDigest) received.push(ack);
+        return ack;
+      };
       const thread = await call("GET", "/:talk", session, { limit: 2 });
       expect(thread.talk.id).toBe(session);
       expect(thread.entries.filter(item => item.kind === "agent").map(item => item.text)).toEqual(["coast"]);
-      expect(deliveries(next.app)).toEqual(rows);
+      const again = await call("GET", "/:talk", session, { limit: 2 });
+      expect(again.entries).toEqual(thread.entries);
+      expect(authorizations).not.toHaveBeenCalled();
+      expect(starts).not.toHaveBeenCalled();
       expect(model.requests).toHaveLength(3);
+      if (mode === "withdrawn" || mode === "receipt") {
+        expect(received.map(a => a.status)).toEqual(["recorded"]);
+        expect(deliveries(next.app)).toEqual(rows);
+        return;
+      }
+      expect(received.map(a => a.status)).toEqual(["recorded", "duplicate", "recorded", "recorded"]);
+      expect(received[1].deliveryDigest).toBe(received[0].deliveryDigest);
+      const after = deliveries(next.app);
+      expect(after.slice(0, rows.length)).toEqual(rows);
+      expect(after).toMatchObject([{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(new Set(after.map(row => row.recipient))).toEqual(actors);
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: 3 });
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: 5 });
+      // Inspect the new holder independently. No caller-supplied slot or
+      // material is provided to the service during settlement.
+      const issued = next.app.db.query<{ body: string }, []>(
+        "SELECT body FROM work_issuance WHERE entry='dispatch'").all();
+      expect(issued).toHaveLength(1);
+      const { dispatch, selection }: { dispatch: IssuedTask; selection: TaskSelection } = JSON.parse(issued[0].body);
+      const row = next.app.db.query<{ original: string }, []>("SELECT original FROM talk_authorization").get()!;
+      const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+      const { run, agent, scope } = original.request;
+      const address = { user: scope.user, chat: scope.chat, session: scope.session };
+      const holder = next.turns.env.authority!.seat!(address)!;
+      const generation = next.app.db.query<{ task: number }, []>(
+        "SELECT json_extract(body,'$.task') AS task FROM work_issuance WHERE entry LIKE 'launch.%'").get()!;
+      const { parent, task, slot, conversation, call: id } = dispatch;
+      const child = { scope: address, run, parent, call: id, task, slot, conversation, session: dispatch.session,
+        agent: { id: selection.agent, definition: agent.definition, parent: agent.id }, kept: true, fork: false, role: "task" as const };
+      expect(holder.work?.({ kind: "launch", child, task: generation.task })).toBe("completed");
+      expect(holder.work?.({ kind: "launch", child: { ...child, slot: slot + 1 }, task: generation.task })).toBe("unknown");
     } finally { await next.app.close(); }
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
