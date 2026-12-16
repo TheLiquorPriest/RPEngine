@@ -306,6 +306,12 @@ export function talkReader(turns: Turns, call: PageCall) {
       return (await observe(id)).talk;
     },
     async list(chat: string | null, after?: string, limit?: number) {
+      // Before the first placement there is no seat on which to ask
+      // Harness for heads. This proof covers only the no-chat destination.
+      if (chat === null && user === auth.user && authority?.firstCatalog?.(auth, signal)) {
+        if (after !== undefined) return refuse("stale");
+        return bounded({ items: [], next: null });
+      }
       return read({ kind: "talks", id: chat ?? user, chat, operation: "talk-heads", depth: "summary" }, async scope => {
         if (!talks?.heads) return refuse("unavailable");
         const empty = authority?.emptyTalks?.(scope);

@@ -289,6 +289,10 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     emptyTalks,
     get leadIssuer() { return input.leadIssuer; },
     ...(threads && {
+      firstCatalog(auth: CallAuth) {
+        return !!registration && auth.user === owner && installed?.pristine(owner) === true
+          && threads.issued?.(auth) === true && available();
+      },
       activeTalks: (scope: TrustedRunScope) => available() ? activeTalks?.(scope) : undefined,
       observeTalk(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number, jobBoard: JobObserver) {
         requireEvidence(!watching, "conflict");

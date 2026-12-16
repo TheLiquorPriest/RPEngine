@@ -345,6 +345,7 @@ export interface AuthorityMount {
 }
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
+  firstCatalog?(auth: CallAuth): boolean;
   emptyTalks?(scope: TrustedRunScope): (() => boolean) | undefined;
   history?(signal: AbortSignal, batch: (session: string) => Promise<boolean>): Promise<void>;
   tasks?: import("../work/assistant").TaskIssuer;
@@ -383,6 +384,7 @@ export interface LaneCalls {
 }
 
 export interface LaneAuthority extends LaneCalls {
+  firstCatalog?(auth: CallAuth, signal: AbortSignal): boolean;
   emptyTalks?: AuthoritySource["emptyTalks"];
   startJob?: ReturnType<typeof jobOwner>["start"];
   resumeJob?: ReturnType<ReturnType<typeof jobOwner>["port"]>["resume"];

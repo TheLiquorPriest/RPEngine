@@ -79,6 +79,7 @@ type Inventory = {
 
 const mounts = new WeakMap<Database, {
   inventory: Inventory;
+  pristine(account: string): boolean;
   jobsOnly(owner: Owner, prior?: readonly JobMember[]): readonly JobMember[] | undefined;
   address(owner: Owner): { store: string; writer: NonNullable<ReturnType<RetentionWriter["current"]>> } | undefined;
   durable?: DurablePort;
@@ -125,6 +126,9 @@ export function retainedAddress(db: Database, ports: Inventory) {
     address(owner: Owner) {
       const sample = installed() && mount.address(owner);
       if (sample && installed()) return sample;
+    },
+    pristine(account: string) {
+      return installed() && mount.pristine(account);
     },
     jobsOnly(owner: Owner, prior?: readonly JobMember[]) {
       if (installed()) return mount.jobsOnly(owner, prior);
@@ -636,6 +640,20 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     };
     mounts.set(db, {
       inventory: ports,
+      // A completed zero-store walk agrees with the signed count. A missing
+      // catalog alone cannot distinguish a first visit from lost history.
+      pristine(account) {
+        if (user !== account || !opened || !scanned || preparing || refreshing || admitted || builds.barred ||
+          builds.writerBarred || db.inTransaction || view.roots.size || view.seats.size || view.earlier.size) return false;
+        return live() && !!db.query(`SELECT 1 FROM retention_owner
+          WHERE user=? AND generation=? AND stores=0
+            AND NOT EXISTS(SELECT 1 FROM retention_store) AND NOT EXISTS(SELECT 1 FROM retention_alias)
+            AND NOT EXISTS(SELECT 1 FROM retention_original) AND NOT EXISTS(SELECT 1 FROM talk_authorization)
+            AND NOT EXISTS(SELECT 1 FROM evidence_peer) AND NOT EXISTS(SELECT 1 FROM evidence_retention)
+            AND NOT EXISTS(SELECT 1 FROM talk) AND NOT EXISTS(SELECT 1 FROM session) AND NOT EXISTS(SELECT 1 FROM job)
+            AND NOT EXISTS(SELECT 1 FROM turn) AND NOT EXISTS(SELECT 1 FROM turn_run)
+            AND NOT EXISTS(SELECT 1 FROM chat) AND NOT EXISTS(SELECT 1 FROM tree_chat)`).get(user, generation);
+      },
       jobsOnly(owner, prior) {
         if (!opened || preparing || refreshing || builds.barred ||
           db.inTransaction && (!prior || prior !== view.jobs.get(owner.chat)) ||

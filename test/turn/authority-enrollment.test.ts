@@ -1675,6 +1675,36 @@ test.each(["replacement", "change", "deletion", "missing"])("the installed owner
   }
 });
 
+test("the first signed catalog withholds an unplaced thread and rejects a retired page", async () => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const live = compose({ ...local, retention: { work: assistantWork() } });
+    const app = await bed.open({ areas: live.areas, config });
+    const { auth, call } = await page(app);
+    const read = pageRoutes({ app, auth });
+    await expect(read("GET", "", "", { chat: "none", after: "old" })).rejects.toThrow("stale");
+    await expect(call("GET", "", "", { chat })).rejects.toThrow("forbidden");
+    await app.auth.endSession(auth.credential!.hash);
+    await expect(read("GET", "", "", { chat: "none" })).rejects.toThrow("forbidden");
+
+    // The signed store count still says zero. The opening has no catalog
+    // or backing file, even after the next completed physical walk.
+    await app.writes.run(db => db.run("INSERT INTO talk VALUES(?,?,NULL,1)", [OWNER, "lost"]));
+    await app.close();
+    const again = compose({ ...local, retention: { work: assistantWork() } });
+    const next = await bed.open({ areas: again.areas, config });
+    const fresh = await page(next);
+    expect(again.turns()!.authority!.current()).toBeDefined();
+    await expect(fresh.call("GET", "", "", { chat: "none" })).rejects.toThrow("forbidden");
+    expect(next.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 0 });
+    expect(next.db.query("SELECT id FROM talk").get()).toEqual({ id: "lost" });
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 test("the signed Assistant page stops its first silent request and shows the receipt on return", async () => {
   const bed = await makeBed();
   const { config, local } = await installation(bed);
@@ -1720,7 +1750,8 @@ test("the signed Assistant page stops its first silent request and shows the rec
     const stopped = Promise.withResolvers<void>();
     const effective = Promise.withResolvers<void>();
     const returned = Promise.withResolvers<void>();
-    let lists = 0, returning = false;
+    const lists: unknown[] = [];
+    let returning = false;
     const client = createClient(webConnector(server.loopback, tokens, {
       ...browser, timers, async fetch(url, init) {
         const request = new URL(url);
@@ -1729,8 +1760,10 @@ test("the signed Assistant page stops its first silent request and shows the rec
         if (init.method === "POST") posts.push(request);
         const reply = await fetch(url, { ...init, cache: "no-store" });
         if (pathname === "/api/v1/talks") {
-          // The first enrollment can start from an unavailable catalog.
-          if (init.method === "GET" && ++lists === 2) catalog.resolve();
+          if (init.method === "GET" && lists.length < 2) {
+            lists.push({ chat: request.searchParams.get("chat"), status: reply.status, page: await reply.clone().json() });
+            if (lists.length === 2) catalog.resolve();
+          }
           if (init.method === "POST" && !reply.ok) active.reject(Error("opening " + reply.status));
         } else if (/^\/api\/v1\/talks\/[^/]+$/.test(pathname)) {
           const page: unknown = await reply.clone().json();
@@ -1775,6 +1808,11 @@ test("the signed Assistant page stops its first silent request and shows the rec
       await act(draw);
       await catalog.promise;
       await act(settle);
+      expect(lists).toEqual(Array(2).fill({ chat: "none", status: 200, page: { items: [], next: null } }));
+      expect(app.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 0 });
+      for (const table of ["talk", "job", "retention_store", "retention_alias", "evidence_peer", "talk_authorization"]) {
+        expect(app.db.query(`SELECT 1 FROM ${table} LIMIT 1`).get()).toBeNull();
+      }
       expect(client.subscriptions?.get()).toBe("attached");
       expect(lane.current()).toEqual(owner);
       expect(root.querySelector("[data-talk]")).toBeNull();

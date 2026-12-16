@@ -443,6 +443,13 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   });
   const prepare = source.history;
   const lane: LaneAuthority = {
+    firstCatalog(auth, signal) {
+      if (!ready || draining || !peer || signal.aborted || stop.signal.aborted || app.builds.barred ||
+        !source.firstCatalog?.(auth) || !authenticated(app, auth) || !lane.current() ||
+        Buffer.compare(cursorKey, source.cursorKey) !== 0) return false;
+      app.builds.admitted();
+      return true;
+    },
     emptyTalks(scope) {
       const op = bound(scope);
       const { use } = op.facts;
