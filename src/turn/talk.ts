@@ -17,7 +17,7 @@ import type { TalkAsk } from "../shared/api";
 import { harnessSettings } from "../app/setting-list";
 import { type CallAuth, RouteError, shape } from "../app";
 import type { RecentTalks } from "./talk-recent";
-import type { LaneAuthority } from "./authority";
+import type { CorrectionSelection, LaneAuthority, TalkRead } from "./authority";
 import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
 import { LIVE_JOBS, type LiveHub, liveKind } from "../app/live";
 import { TALK_SESSION } from "../assistant";
@@ -88,6 +88,7 @@ export interface TalkShown {
 interface PostingPage {
   auth: CallAuth;
   signal: AbortSignal;
+  correction?: CorrectionSelection;
   view?(id: string): Promise<TalkShown>;
 }
 
@@ -176,6 +177,7 @@ export class Talks {
   /** A new thread of the chat (null: of no chat), opened by its first message; answered once RPH has the thread. */
   async open(user: string, chat: string | null, message: string, page?: PostingPage): Promise<TalkShown> {
     page?.signal.throwIfAborted();
+    if (page?.correction !== undefined) throw new RouteError(404, "correction_unavailable");
     const authority = this.#d.authority();
     if (authority && page?.auth.user !== user) throw new RouteError(404, "forbidden");
     if (authority?.openThread && page) {
@@ -242,6 +244,11 @@ export class Talks {
     const { talk, talks } = harness();
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
     const authority = this.#d.authority();
+    let read: TalkRead | undefined;
+    if (page?.correction !== undefined) {
+      if (!scope.chat || !authority?.correction) throw new RouteError(404, "correction_unavailable");
+      read = { kind: "correction", chat: scope.chat, selection: page.correction };
+    }
     const receipt = Promise.withResolvers<void>();
     let stored = false;
     const accept = () => {
@@ -275,7 +282,7 @@ export class Talks {
       going = authority.post(page.auth, scope.session, message, sink, admission.signal, () => {
         detach();
         accept();
-      }).finally(detach);
+      }, read).finally(detach);
     } else {
       const agent = await this.agent(scope, await this.#config(scope));
       page?.signal.throwIfAborted();

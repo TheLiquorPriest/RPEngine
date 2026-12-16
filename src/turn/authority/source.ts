@@ -10,7 +10,7 @@ import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { waitingApproval } from "../steer";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
-import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner } from "./types";
+import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
 
 const installations = new WeakMap<App, AuthorityMount | null>();
 
@@ -108,13 +108,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       && nonblank(writer.writer) && writer.generation === inventory(owner.user).scope.generation) return writer;
   }
 
-  function resolve(owner: SeatOwner, turn?: string): Catalog {
+  function resolve(owner: SeatOwner, turn?: string, writer = address(owner), account = inventory(owner.user).scope): Catalog {
     const { user, chat, session } = owner;
-    const writer = address(owner);
     requireEvidence(writer && nonblank(session), "forbidden");
     const attempt = writer.attempt;
     requireEvidence(attempt === undefined || nonblank(attempt), "stale");
-    const account = inventory(user).scope;
     const row = chat === undefined ? undefined : store.user(user).chat(chat);
     const placed = chat === undefined ? undefined : placement.get(user, chat);
     requireEvidence(chat === undefined || row && row.deleted === null && placed, "forbidden");
@@ -134,7 +132,14 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     if (session && !thread.get(user, session)) return resolve({ user, chat, session });
   }
 
-  function origin(auth: CallAuth, at: Catalog, opened: number, writer: string, signal: AbortSignal) {
+  function selectedWriter(seat: Writer, { scope, store }: Catalog, writer: string) {
+    const held = seat.current();
+    if (scope.chat && held && held.user === scope.user && held.chat === scope.chat && held.session === scope.session
+      && held.store === store && held.writer === writer && held.generation === scope.generation
+      && held.attempt === scope.path.attempt) return held;
+  }
+
+  function origin(auth: CallAuth, at: Catalog, opened: number, writer: string, signal: AbortSignal, seat?: Writer) {
     const { scope: { user, chat, session } } = at;
     requireEvidence(auth.credential, "forbidden");
     const credential = sign(["credential", auth.credential.hash]);
@@ -148,11 +153,18 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         // barrier. Only the stored post keeps its signal until withdrawal.
         if (signal.aborted || app.builds.writerBarred || !authenticated(app, auth)) return false;
         const view = inventory(user);
-        return view.state === "ready" && !view.barred && same(thread.get(user, session), { chat: chat ?? null, opened })
-          && same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer
+        if (view.state !== "ready" || view.barred || !same(thread.get(user, session), { chat: chat ?? null, opened })) return false;
+        if (seat) {
+          const held = selectedWriter(seat, at, writer);
+          return !!held && same(at, resolve({ user, chat, session }, undefined, held, view.scope));
+        }
+        return same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer
           && (!aggregate || same(aggregate, catalog(user, undefined)) && address(aggregate.scope)?.writer === catalogWriter);
       },
       seal: (value: unknown) => sign(["talk", credential, opened, writer, at, value]),
+      verifyClosedCorrection(previous: string, run: string, original: string, binding: string, seal: string) {
+        return previous !== writer && seal === sign(["talk", credential, opened, previous, at, [run, original, "closed", binding]]);
+      },
     };
   }
 
@@ -281,6 +293,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       let request: RunnerRequest | undefined;
       let initial: string | undefined;
       let opened: number | undefined;
+      // A selected read and its signed origin share one physical observer.
+      // Each sample still checks the writer, membership and placement.
+      let seat: Writer | undefined;
       let approved: readonly Ref[] = [];
       let closed = false;
       let verified = false;
@@ -306,6 +321,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           if (digest(original) !== witness) return;
         }
         let selected: Catalog | undefined;
+        let observed: ReturnType<typeof address>;
         let record: unknown;
         const jobId = original?.live
           ? "job" in original.live.action ? original.live.action.job : original.live.view?.what === "job" ? target?.run : undefined
@@ -345,11 +361,15 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const row = thread.get(user, session);
           if (!row || target && row.chat !== target.chat) return;
           record = row;
-          selected = resolve({ user, chat: row.chat ?? undefined, session });
+          if (seat) {
+            observed = request && selectedWriter(seat, request, request.writer);
+            if (!observed || observed.chat !== row.chat || observed.session !== session) return;
+          }
+          selected = resolve({ user, chat: row.chat ?? undefined, session }, undefined, observed);
         }
         if (!selected || !record) return;
         const { scope } = selected;
-        const writer = address(scope);
+        const writer = observed ?? address(scope);
         if (!writer) return;
         if (original?.live && (!same(original.live.scope, scope) || original.live.writer !== writer.writer
           || original.live.store !== selected.store)) return;
@@ -426,7 +446,11 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const pinned = request;
         const acquire = async () => input.enroll?.(structuredClone(pinned), signal);
         if (post.read && !input.submit) return;
-        runner = input.submit ? await input.submit(origin(auth, at, row.opened, writer, signal),
+        if (post.read?.kind === "correction") {
+          seat = input.seat({ user, chat, session });
+          if (!seat) return;
+        }
+        runner = input.submit ? await input.submit(origin(auth, at, row.opened, writer, signal, seat),
           structuredClone(pinned), post.read, acquire) : await acquire();
         if (!runner) return;
         try {

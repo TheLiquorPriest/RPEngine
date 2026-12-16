@@ -81,7 +81,7 @@ function matches(a: Admission, { call, plan }: ApprovalPlan, original: ToolAdmis
 }
 
 export function preview(call: Omit<ProducerCall, "op" | "invocation">, scope: Admission["scope"],
-  grant: Omit<CorrectionGrant, "firstInvocation"> & { firstInvocation?: string }, invocation?: string) {
+  grant: Pick<CorrectionGrant, "source" | "version"> & { firstInvocation?: string }, invocation?: string) {
   const { source, firstInvocation, version } = grant;
   const args = call.args;
   if (!scope.chat || call.name !== "correction_preview" || call.from !== "host" || call.tier !== "read"

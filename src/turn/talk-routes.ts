@@ -76,7 +76,11 @@ const workShape = shape.named(
     gaps: opt(shape.list(shape.object({ from: N, to: N, reason: T }))), agents: shape.list(workAgent), asks: shape.list(workAsk) }),
 );
 const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }) }));
-const message = shape.named("TalkMessage", "A message to a thread.", shape.object({ message: shape.text({ blank: false }) }));
+const locator = shape.text({ blank: false });
+const correction = shape.object({ id: locator, rev: locator, continuation: opt(shape.object({ run: locator, cursor: locator })) });
+const message = shape.named("TalkMessage", "A message to a thread.", shape.object({
+  message: shape.text({ blank: false }), correction: opt(correction),
+}));
 const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape, op: T, state: T, receipt: receiptShape }));
 
 export function talkRoutes(turns: Turns) {
@@ -86,11 +90,12 @@ export function talkRoutes(turns: Turns) {
     return scope;
   };
   const send = async (call: { user: string; auth: CallAuth; signal: AbortSignal }, message: string,
-    target: { chat: string | null } | { id: string }) => {
+    target: { chat: string | null } | { id: string; correction?: Infer<typeof correction> }) => {
     const auth = structuredClone(call.auth);
     const reader = turns.authority && talkReader(turns, { user: call.user, auth, signal: call.signal });
     const page = { auth, signal: call.signal, view: reader?.view };
-    const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message, page)
+    const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message,
+      { ...page, correction: structuredClone(target.correction) })
       : openingThread(call, () => turns.talks.open(call.user, target.chat, message, page));
     return { talk: await (reader ? reader.authorized(posted) : posted) };
   };
@@ -271,7 +276,7 @@ export function talkRoutes(turns: Turns) {
       body: message,
       reply: talkReply,
       accepted: true,
-      handle: call => send(call, call.body.message, { id: call.params.talk }),
+      handle: call => send(call, call.body.message, { id: call.params.talk, correction: call.body.correction }),
     }),
     route({
       method: "POST",
