@@ -239,7 +239,7 @@ export interface AuthorityMount {
   catalog(user: string, chat: string | undefined): string | undefined;
   seat(owner: SeatOwner): Writer | undefined;
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
-  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  recover(scope: TrustedRunScope, key: Recovery, settle: (id: number) => Promise<void>): Promise<"settled" | "unresolved">;
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
   work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean } | undefined): WorkPort;
   // The destination retains the independently observed press and revision.
@@ -274,7 +274,7 @@ export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "se
   // Enumerate every authenticated root and journal family under the startup
   // barrier. Empty batches are progress. A partial walk must throw.
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
-  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  recover: AuthorityMount["recover"];
   // state covers the validity of the ledger, including its active writers.
   // The lane separately checks the barrier and outstanding work for idle.
   inventory(user: string): { scope: HostUserScope; barred: boolean; state: InventoryState };

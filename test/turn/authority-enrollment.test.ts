@@ -28,7 +28,9 @@ import { digest, same } from "../../src/turn/evidence/scope";
 import type { Turns } from "../../src/turn/lane";
 import type { RetentionAuthority, RetentionConnect, RetentionControl } from "../../src/turn/retention-install";
 import type { RetentionOwner } from "../../src/turn/retention-issuer";
-import { bearer, makeBed, OWNER, type Bed } from "../app/helpers";
+import { oneUser, signInTo } from "../../src/app/commands/sign-in";
+import { loadConfig } from "../../src/app/config";
+import { bearer, cliIo, LUMIVERSE, makeBed, OWNER, type Bed } from "../app/helpers";
 
 const beds: Bed[] = [];
 afterEach(async () => { for (const bed of beds.splice(0)) await bed.remove(); });
@@ -43,6 +45,14 @@ const stock: ReadTemplate = { id: "steps", family: "todo",
 const tool = { name: "correction_preview", family: "revisions" };
 const catalog = "fleet";
 
+// The unmounted Work domain cannot authorize a call in these page fixtures.
+const work: RetentionAuthority["work"] = current => ({
+  authorize: async () => ({ allowed: false, reason: "forbidden" }),
+  resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
+  checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
+  record: (s, event) => current()!.evidence.publish(s, event),
+});
+
 function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, policy: () => boolean): Omit<EnrollmentOwner, "retain"> {
   return {
     owner, turns,
@@ -50,12 +60,7 @@ function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, 
       documentBytes: 262144, pieces: 8, observers: 3, graph: 12, inputBytes: 4096, minCheckMs: 5, maxCheckMs: 10, retryMs: 20 }),
     registry: () => ({ rev: "list", actions: policy() ? ["post"] : [], roles: [], predicates: [] }),
     hold: async () => undefined, recover: async () => "unresolved",
-    work: current => ({
-      authorize: async () => ({ allowed: false, reason: "forbidden" }),
-      resolveRecipient: async () => ({ resolved: false, reason: "unknown" }),
-      checkBasis: (s, basis) => current()!.evidence.validate(s, basis),
-      record: (s, event) => current()!.evidence.publish(s, event),
-    }),
+    work,
   };
 }
 
@@ -1185,6 +1190,99 @@ function pageRoutes({ app, auth, http }: Pick<Awaited<ReturnType<typeof fixture>
   };
 }
 
+// Exercise the saved installation, not a page minted on an earlier lane.
+async function installation(bed: Bed) {
+  const io = cliIo({ secret: "bay" });
+  const token = crypto.randomUUID();
+  const user = { id: OWNER, username: "port" };
+  const blank = bed.config({ lumiverse: { url: null, user: null } });
+  io.fetch = async (url, init) => {
+    if (url !== LUMIVERSE + "/api/auth/sign-in/username" || init?.method !== "POST") throw Error("offline");
+    return Response.json({ token, user });
+  };
+  await signInTo(LUMIVERSE, user.username, {}, { paths: bed.paths, config: blank, io, version: "1.0.0", what: "rpe up" },
+    oneUser(bed.paths, blank));
+  const { lumiverse } = await loadConfig(bed.paths, {});
+  expect(lumiverse.user).toBe(OWNER);
+  const host = {
+    checks: 0, owner: OWNER,
+    async fetch(url: string, init: RequestInit) {
+      if (new Headers(init.headers).get("authorization") !== "Bearer " + token) throw Error("offline");
+      if (url === LUMIVERSE + "/api/auth/get-session") {
+        host.checks++;
+        return Response.json({ user: { ...user, id: host.owner } });
+      }
+      if (url === LUMIVERSE + "/api/v1/chats/another?messages=false")
+        return Response.json({ id: "another", user_id: "other", name: "another", metadata: {}, updated_at: bed.clock.now });
+      if (url === LUMIVERSE + "/api/v1/chats/" + chat + "?messages=false")
+        return Response.json({ id: chat, user_id: OWNER, name: chat, metadata: {}, updated_at: bed.clock.now });
+      return Response.json(null, { status: 404 });
+    },
+  };
+  const local = { fetch: host.fetch, open: () => ({ send() {}, close() {} }) };
+  async function page(app: Awaited<ReturnType<Bed["open"]>>) {
+    const server = await app.start();
+    const reply = await fetch(server.loopback + "/api/v1/signin/lumiverse", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: token }),
+    });
+    expect(reply.status).toBe(200);
+    const body: unknown = await reply.json();
+    if (!isRecord(body) || typeof body.session !== "string") throw Error("unavailable");
+    const auth = app.auth.answer("page", body.session, "tcp")!;
+    return { call: pageRoutes({ app, auth, http: body.session }), server, headers: bearer(body.session) };
+  }
+  return { local, config: { lumiverse }, host, page };
+}
+
+test("normal Assistant startup preserves unsigned history without enrolling it on upgrade", async () => {
+  const bed = await makeBed();
+  const { config, local, host, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const model = scriptedModel([{ pieces: [{ text: "B" }] }, { pieces: [{ text: "C" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const first = compose({ ...local,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: first.areas, config });
+    const { call } = await page(app);
+    const turns = first.turns()!;
+    const posted = spyOn(turns.harness, "talk");
+    const ids = [];
+    for (const selected of [chat, null]) {
+      const opened = await call("POST", "", "", {}, { chat: selected, message: "bay" });
+      ids.push(opened.talk.id);
+      await posted.mock.results.at(-1)?.value;
+      const read = await call("GET", "/:talk", opened.talk.id);
+      expect(read.entries.map(entry => entry.kind)).toEqual(["user", "agent"]);
+      expect(read.unavailable).toBe("unknown");
+    }
+    expect(model.requests).toHaveLength(2);
+    expect(retainedBackup(app.db, OWNER)).toBeFalse();
+    await app.close();
+    const checks = host.checks;
+    const guarded = compose({ ...local, retention: assistantRetention(() => { throw Error("unexpected"); }) });
+    await expect(bed.open({ areas: guarded.areas, config })).rejects.toThrow("unavailable");
+    expect(host.checks).toBe(checks);
+    const next = await bed.open({ areas: compose(local).areas, config, version: "1.0.1" });
+    const fresh = await page(next);
+    expect(await next.secrets.read("turn.authority")).toBeNull();
+    expect(next.db.query("SELECT 1 FROM retention_owner").get()).toBeNull();
+    for (const id of ids) {
+      expect(next.db.query("SELECT 1 FROM talk WHERE user=? AND id=?").get(OWNER, id)).toBeTruthy();
+      const response = await fetch(fresh.server.loopback + "/api/v1/talks/" + id, { headers: fresh.headers });
+      expect(response.status).toBe(503);
+      await response.arrayBuffer();
+      const closed = await fresh.call("POST", "/:talk/close", id);
+      expect(closed.talk.state).toBe("closed");
+      expect(closed.receipt).toBeUndefined();
+    }
+    expect((await next.hooks.assistant.backups!().make()).path).toBeTruthy();
+    await next.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 async function initialOwner(bed: Bed) {
   const config = { lumiverse: { url: null, user: OWNER } };
   const local = { resumeOnStart: false, fetch: async () => { throw Error("offline"); } } as const;
@@ -1541,23 +1639,22 @@ for (const fault of faults) test("an interrupted first page cannot sign a root a
 for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a serving page issues " +
   targets.map(id => id ? "chat" : "chatless").join(" then ") + " over HTTP", async () => {
   const bed = await makeBed();
+  const { config, local, host, page } = await installation(bed);
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   try {
-    const { setup, first, auth, config, local } = await initialOwner(bed);
-    await prepareRetainedOwner(setup, first, auth);
-    await setup.close();
-    let turns: Turns | undefined;
-    const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
+    const retention = { work };
+    host.owner = "other";
+    await expect(bed.open({ areas: compose({ ...local, retention }).areas, config })).rejects.toThrow("forbidden");
+    expect(host.checks).toBe(1);
+    host.owner = OWNER;
     const model = scriptedModel([{ pieces: [{ text: "B" }] }, { pieces: [{ text: "C" }] }],
       { contextWindow: 128_000, maxTokens: 4000 });
     const live = compose({ ...local, retention,
       harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
     const app = await bed.open({ areas: live.areas, config });
-    turns = live.turns()!;
-    const lane = turns.authority!;
-    const server = await app.start();
-    const token = await app.auth.mintSession("web shell");
-    const call = pageRoutes({ app, auth: app.auth.answer("page", token.token, "tcp")!, http: token.token });
+    const lane = live.turns()!.authority!;
+    expect(host.checks).toBe(2);
+    const { call, server } = await page(app);
     expect(app.db.query("SELECT stores FROM retention_owner").get()).toEqual({ stores: 0 });
     const queued: Promise<void>[] = [];
     const post = lane.post.bind(lane);
@@ -1566,6 +1663,13 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
       queued.push(result);
       return result;
     });
+    if (targets[0]) {
+      await expect(call("POST", "", "", {}, { chat: "another", message: "bay" })).rejects.toThrow();
+      expect(app.db.query("SELECT 1 FROM tree_chat").get()).toBeNull();
+      expect(app.db.query("SELECT 1 FROM retention_store").get()).toBeNull();
+      expect(app.builds.barred).toBeFalse();
+      expect(queued).toHaveLength(0);
+    }
     const sessions: string[] = [];
     for (const selected of targets) {
       const opened = await call("POST", "", "", {}, { chat: selected, message: sessions.length ? "sea" : "bay" });
@@ -1586,6 +1690,12 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
       return original;
     });
     expect(sends.map(send => send.request.scope.session)).toEqual(sessions);
+    expect(sends[0].registry).toMatch(/^[0-9a-f]{64}$/);
+    expect(sends[1].registry).toBe(sends[0].registry);
+    for (const send of sends) {
+      expect(send.policy.rev).toBe(send.registry);
+      expect(send.reads).toHaveLength(0);
+    }
     expect(sends[0].request.writer).toBe(sends[1].request.writer);
     expect(sends[0].origin.attempt === sends[1].origin.attempt).toBe(targets[0] === targets[1]);
     expect(sends[0].request.store === sends[1].request.store).toBe(!targets.includes(null));
@@ -1612,8 +1722,39 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     const archive = await app.hooks.assistant.backups!().make();
     const entries = await new Bun.Archive(await readFile(archive.path)).files();
     expect([...entries.keys()].filter(key => key.endsWith("/rph.sqlite"))).toHaveLength(stores.size);
+    const owner = app.db.query("SELECT generation,stores FROM retention_owner WHERE user=?").get(OWNER);
+    expect(owner).toMatchObject({ stores: stores.size });
     await app.close();
     expect(lane.current()).toBeUndefined();
+    if (targets[0] !== targets[1]) return;
+    await expect(bed.open({ areas: compose(local).areas, config })).rejects.toThrow("unavailable");
+    const again = compose({ ...local, retention });
+    const seen = host.checks;
+    const next = await bed.open({ areas: again.areas, config });
+    const turns = again.turns()!;
+    expect(host.checks).toBe(seen);
+    expect(next.db.query("SELECT generation,stores FROM retention_owner WHERE user=?").get(OWNER)).toEqual(owner);
+    const fresh = await page(next);
+    const [id] = sessions;
+    const read = await fresh.call("GET", "/:talk", id);
+    expect(read.talk.chat).toBe(targets[0]);
+    expect(read.entries).toHaveLength(2);
+    expect(read.entries.find(entry => entry.kind === "user")?.text).toBe("bay");
+    expect(read.entries.find(entry => entry.kind === "agent")?.text).toBe("B");
+    const { generation, epoch, rev } = read.talk;
+    const op = crypto.randomUUID();
+    const api = turns.harness.talks!;
+    let closes = 0;
+    turns.harness.talks = { ...api, async closeThread(...args) {
+      closes++;
+      return api.closeThread!(...args);
+    } };
+    const closed = await fresh.call("POST", "/:talk/close", id, { generation, epoch, rev, op });
+    expect(closed.talk.state).toBe("closed");
+    expect(closed.receipt?.state).toBe("effective");
+    expect((await fresh.call("GET", "/:talk/close/:op", id, {}, undefined, op)).receipt).toEqual(closed.receipt!);
+    expect(closes).toBe(1);
+    await next.close();
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }

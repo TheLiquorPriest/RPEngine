@@ -13,6 +13,8 @@ import { sameScope } from "./owner";
 import { preview } from "./producer";
 import type { ApprovalPlan, Enrollment, ProducerCall, RunnerHold, RunnerRequest } from "./types";
 
+export const TALK_ROLE = "lead";
+
 type Read = Pick<ProducerCall, "name" | "args" | "gateArgs" | "requiredRight" | "right" | "parent">
   & { tier: "read"; from: "host" | "rph" };
 export type ReadTemplate = {
@@ -119,7 +121,7 @@ function valid(original: OriginalTalk, request: RunnerRequest, input: Enrollment
     && same(basis.scope, path) && registry === input.registry().rev && policy.space === path.space
     && [policy.id, policy.kind, policy.rev, policy.digest, submission, checkpoint, origin.assignment, path.attempt].every(nonblank)
     && origin.run === run && origin.attempt === path.attempt && origin.session === session && origin.talk === session
-    && !origin.job && record.role === "lead" && record.session === session
+    && !origin.job && record.role === TALK_ROLE && record.session === session
     && !record.withdrawn.includes(submission) && !record.withdrawn.includes(origin.assignment)
     && new Set(reads.map(r => r.id)).size === reads.length
     && new Set(reads.map(r => digest(r.call))).size === reads.length

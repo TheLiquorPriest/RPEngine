@@ -17,6 +17,7 @@
 
 import type { HostTool } from "rp-harness/contract";
 import type { Clock, CreateHarnessOptions } from "rp-harness";
+import { lumiverseAccounts } from "../adapter/lumiverse/accounts";
 import { doorArea } from "../adapter/lumiverse/area";
 import { loreBooks } from "../adapter/lumiverse/books";
 import { EXTENSION_IDENTIFIER } from "../adapter/lumiverse/pipe-wire";
@@ -43,8 +44,11 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
+import { isRecord } from "../shared/json";
+import { SIGN_IN_PART } from "./command-routes";
 import { retainedBackup } from "./retained";
-import { retentionArea, type RetentionConnect } from "../turn/retention-install";
+import { installedAssistant } from "../turn/authority/service";
+import { retentionArea, type RetentionAuthority, type RetentionConnect } from "../turn/retention-install";
 import { admitBackup, backupOwner } from "../turn/retention";
 import { carryMovedNames, carryReportOf, carryScope, FileVersions, folderSettingsStore, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, readMovedNames, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
@@ -64,7 +68,7 @@ import { type LevelFound, writeSetting } from "./settings-routes";
 
 export interface ComposeOptions {
   /** Authenticated storage and operation owners, installed before the lane opens. */
-  retention?: RetentionConnect;
+  retention?: RetentionConnect | Pick<RetentionAuthority, "work">;
   /** Lumiverse's network as the door reaches it: the machine's when absent. */
   fetch?: AdapterDeps["fetch"];
   open?: AdapterDeps["open"];
@@ -90,6 +94,32 @@ export interface Composition {
   readonly settings: SettingsReader;
 }
 
+async function checkInstallation(at: App, stop: AbortSignal, request: AdapterDeps["fetch"], clock: Clock) {
+  // The door mounts after the lane. Verify the installation saved by
+  // sign-in through the same adapter before the first owner is sealed.
+  const { url, user } = at.config.lumiverse;
+  const { secrets } = at;
+  if (!url || !user || at.auth.owner !== user) throw new Error("forbidden");
+  const base = new URL(url);
+  if (base.origin !== url || !(base.protocol === "https:" ||
+    base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname))) throw new Error("forbidden");
+  const signal = AbortSignal.any([stop, at.builds.stopping, AbortSignal.timeout(at.config.commandLine.signInMs)]);
+  const current = () => !signal.aborted && secrets === at.secrets && at.config.lumiverse.url === url &&
+    at.config.lumiverse.user === user && at.auth.owner === user;
+  const saved = await secrets.read(SIGN_IN_PART);
+  if (!current() || !isRecord(saved) || saved.user !== user || typeof saved.username !== "string" ||
+    typeof saved.savedAt !== "number" || typeof saved.token !== "string" || !saved.token) throw new Error("forbidden");
+  const accounts = lumiverseAccounts({ base: () => url, clock,
+    fetch: (address, init) => request(address, { ...init, signal }) });
+  const found = await accounts.check(saved.token);
+  if (found.user !== user || !current()) throw new Error("forbidden");
+  return { current, async unchanged() {
+    const now = await secrets.read(SIGN_IN_PART);
+    return current() && isRecord(now) && now.user === user && now.token === saved.token &&
+      now.username === saved.username && now.savedAt === saved.savedAt;
+  } };
+}
+
 export function compose(options: ComposeOptions = {}): Composition {
   let opened: App | null = null;
   const app = (): App => {
@@ -98,10 +128,15 @@ export function compose(options: ComposeOptions = {}): Composition {
   };
   // The one reader of the config levels, every area's: over the tree's levels, a chat's placed by the turn lane's chats.
   const reader = treeReader({ files: () => app().paths.files, folders: (user, chat) => made().chats.folders(user, chat), log: () => app().log, known: () => app().settings });
+  const request: AdapterDeps["fetch"] = options.fetch ?? ((url, init) => fetch(url, init));
+  const clock = options.clock ?? MACHINE_CLOCK;
+  const retention = typeof options.retention === "object"
+    ? installedAssistant(() => turn.turns(), options.retention.work)
+    : options.retention;
   const door = doorArea({
-    fetch: options.fetch ?? ((url, init) => fetch(url, init)),
+    fetch: request,
     open: options.open ?? bunSocket,
-    clock: options.clock ?? MACHINE_CLOCK,
+    clock,
     sleep: options.sleep ?? ((ms) => Bun.sleep(ms)),
     settings: reader,
   });
@@ -303,6 +338,9 @@ export function compose(options: ComposeOptions = {}): Composition {
     { name: "history-lines", mount: async () => void (await installHistoryLines(shippedTexts())), mounted: () => installLines() },
     appArea({
       opened: (at) => {
+        // Never open signed threads on the ordinary, unguarded lane.
+        if (!retention && ["retention_owner", "retention_store", "retention_alias", "retention_original", "talk_authorization"]
+          .some(table => at.db.query(`SELECT 1 FROM ${table} LIMIT 1`).get())) throw new Error("unavailable");
         opened = at;
       },
       // What the files name that runs a command or calls out is listed as waiting when RPE starts.
@@ -427,7 +465,28 @@ export function compose(options: ComposeOptions = {}): Composition {
         if (isHistoryFile(saved.path)) await installLines();
       },
     })),
-    ...(options.retention ? [retentionArea(options.retention)] : []),
+    ...(retention ? [retentionArea((at, stop) => retention(at, stop, {
+      check: () => checkInstallation(at, stop, request, clock),
+      async chat(id, signal) {
+        const lane = made(), host = door.lumiverse(), user = at.auth.owner;
+        if (!host || !user || lane.writes !== at.writes) throw new Error("unavailable");
+        const account = await checkInstallation(at, AbortSignal.any([stop, signal]), request, clock);
+        const selected = await host.reads.chat(id);
+        if (!selected || selected.id !== id || selected.user !== user ||
+            selected.metadata.branched_from || selected.metadata.branch_at_message) throw new Error("forbidden");
+        const current = () => {
+          const session = host.session.state();
+          return account.current() && session.state === "signed-in" && session.user === user &&
+            at === app() && lane === made() && host === door.lumiverse();
+        };
+        if (!current()) throw new Error("forbidden");
+        return { current, async place() {
+          if (!current()) throw new Error("forbidden");
+          await lane.place(user, id);
+          if (!current()) throw new Error("stale");
+        } };
+      },
+    }))] : []),
     turn.area,
     // Carry renamed definition names and per-agent settings from config files into agent folders and profile folders once at install, and record the comparison report.
     {

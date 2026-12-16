@@ -11,7 +11,7 @@ import type { RevisionRecord } from "../evidence";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same, slot } from "../evidence/scope";
 import type { RetentionAuthority } from "../retention-install";
-import { registration, retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
+import { registration, retentionAuthority, TALK_ROLE, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
 import { threadCommands } from "./thread-commands";
 import { chatStamp, sameScope } from "./owner";
@@ -256,7 +256,7 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
       checkpoint: page.seal([submission, assignment, request.inputDigest, policy]),
       origin: { assignment, attempt: path.attempt, session, talk: session, run },
       basis: { scope: path, reads: [], sources: [], contracts: [] },
-      record: { role: "lead", session, withdrawn: [], parts: [], proofs: source ? [source] : [] } };
+      record: { role: TALK_ROLE, session, withdrawn: [], parts: [], proofs: source ? [source] : [] } };
     let released = false, stale = false, saved: Saved | undefined;
     const live = () => !released && !stale && !signal.aborted && turns() === lane && same(limits, input.limits())
       && current(page, original, registryDigest, prior);
