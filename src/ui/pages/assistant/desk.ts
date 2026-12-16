@@ -143,6 +143,12 @@ export function openDesk(
   let reads = new AbortController();
   let writes = new AbortController();
   let startingOn: string | null = null;
+  // The opening acknowledges storage before the run index exists. A start
+  // can also beat that acknowledgement. Keep only bounded refresh hints
+  // until the first signed detail taken after the boundary agrees with it.
+  type Boundary = { id: string; generation: string; epoch: string; run: string; ended: boolean; after: number };
+  let opening: { channel: string; talk?: TalkShown; hints: Boundary[]; projecting?: boolean; lastRun?: string } | undefined;
+  const waitingForRun = () => !!opening?.talk && !opening.projecting && opening.talk.id === shown.open;
   let alive = true;
   let shown: AssistantShown = { chat, lists: { chat: chat === null ? { ...NO_LIST, loading: false } : NO_LIST, none: NO_LIST }, open: null, thread: null, unavailable: null, sending: false, sendProblem: null };
   let folding = false, redraw = false;
@@ -183,6 +189,7 @@ export function openDesk(
   const denied = (error: unknown) => error instanceof RpeError && [401, 403, 404].includes(error.status);
   function revoke(channel: string) {
     leave();
+    if (startingOn === channel) interruptWrites();
     const name = channel === LIVE_JOBS ? "none" : "chat";
     listing.get(name)?.abort();
     listing.delete(name);
@@ -472,7 +479,16 @@ export function openDesk(
         const heldWork = deferred;
         deferred = undefined;
         heldWork?.();
-        if (address && !thread.talk.generation) {
+        const head = read.talk;
+        const fresh = opening?.talk && sameThread(opening.talk, head) && !read.gaps?.length &&
+          opening.talk.generation === head.generation && opening.talk.epoch === head.epoch ? opening : undefined;
+        if (fresh && head.run) fresh.lastRun = head.run;
+        if (fresh && !fresh.projecting && fresh.hints.some(h =>
+          h.id === id && h.generation === head.generation && h.epoch === head.epoch && mine > h.after &&
+          (h.ended ? head.run === null && (!fresh.lastRun || h.run === fresh.lastRun) : h.run === head.run))) {
+          fresh.projecting = true;
+          readWork();
+        } else if (address && !thread.talk.generation) {
           readWork();
           readHealth();
         } else if (!heldWork && during === null && thread.pageGeneration &&
@@ -544,7 +560,7 @@ export function openDesk(
   let during: TraceRecord[] | null = null;
   let workAgain = false;
   const readWork = (): void => {
-    if (shown.thread?.recent || (address && !shown.thread?.talk.generation)) return;
+    if (waitingForRun() || shown.thread?.recent || (address && !shown.thread?.talk.generation)) return;
     const id = shown.open;
     if (id === null || hidden || !alive) return;
     workDue = false;
@@ -599,7 +615,11 @@ export function openDesk(
           if (!fits(work) || t.work.run === work.run && t.work.generation === work.generation && t.work.seq > work.seq) return t;
           if (t.talk.run !== work.run) {
             // The thread read can report idle before the final work of the run we were showing arrives.
-            const finishedHere = t.talk.run === null && work.ended && work.run === run && t.work.run === run;
+            // Stop can settle before the first work read. Only a signed
+            // run seen here can match its late terminal projection.
+            const firstFinish = opening?.projecting && opening.talk?.generation === t.talk.generation &&
+              opening.talk?.epoch === t.talk.epoch && opening.lastRun === work.run;
+            const finishedHere = t.talk.run === null && work.ended && (firstFinish || work.run === run && t.work.run === run);
             if (t.talk.run !== run && !finishedHere) return t;
             if (work.run !== null && pastRuns.has(work.run) && !finishedHere && work.run !== t.work.run) return t;
             if (work.run !== null && pastRuns.has(work.run) && !work.ended) return t;
@@ -617,6 +637,7 @@ export function openDesk(
             if (!same && prefix === null && !work.ended && savedAfter === null) t = { ...t, tail: { ...NO_TAIL, incomplete: true } };
             gap = null;
           }
+          if (opening?.projecting) opening = undefined;
           return { ...t, board: undefined, work, clockOffset, workProblem: null };
         });
         if (workAgain) readWork();
@@ -656,6 +677,7 @@ export function openDesk(
   };
   const heard = (events: readonly LiveEvent[], missed: boolean, channel?: string): void => {
     if (!alive || hidden) return;
+    if (missed && (!channel || channel === opening?.channel)) opening = undefined;
     if (missed && shell) {
       invalidate();
       listsDue.add("chat");
@@ -689,6 +711,16 @@ export function openDesk(
       if (channel && event.chat !== channel) continue;
       if (event.chat !== chat && event.chat !== LIVE_JOBS) continue;
       if (event.kind === "trace" && (event.data.scope.chat ?? LIVE_JOBS) !== event.chat) continue;
+      if (opening && !opening.projecting && event.chat === opening.channel && event.kind === "trace") {
+        const { scope, run, generation, path, parent, event: what } = event.data;
+        const end = what.kind === "run_ended";
+        const start = what.kind === "run_started" && what.run === "talk";
+        if (scope.session && (!opening.talk || scope.session === opening.talk.id) &&
+            scope.turn === undefined && path?.turn === undefined && !parent && run && generation && path?.epoch && (start || end)) {
+          if (opening.hints.length === REPLAY_ROWS) opening.hints.shift();
+          opening.hints.push({ id: scope.session, generation, epoch: path.epoch, run, ended: end, after: reading });
+        }
+      }
       if (scope && !scope.agent &&
         (talkPiece(event, scope.id) || talkRecord(event)?.scope.session === scope.id)) {
         if (pending.length === REPLAY_ROWS) {
@@ -745,6 +777,12 @@ export function openDesk(
         } else lists = true;
       }
       if (open !== null && record.scope.session === open.talk.id) {
+        if (waitingForRun()) {
+          // Never promote a socket identity to the signed head or fill work
+          // from it. A call can start after an initial idle detail returned.
+          if (turnsRun(record) || movesEntries(record) || (!record.parent && record.event.kind === "call_started")) entries = true;
+          continue;
+        }
         if (record.scope.turn || !record.generation || record.generation !== open.talk.generation ||
             (record.path && record.path.epoch !== open.talk.epoch)) {
           entries = refresh = true;
@@ -753,9 +791,12 @@ export function openDesk(
         if (turnsRun(record) || (record.parent === undefined && movesEntries(record))) entries = true;
         if (movesEntries(record) || turnsRun(record) || open.board) refresh = true;
         // Keep at most one projection page of replay. Overflow requires a newer snapshot.
-        if (during && record.seq > open.work.seq && record.run === open.work.run) {
+        const first = opening?.projecting && record.run === open.talk.run;
+        if (during && (first || record.seq > open.work.seq && record.run === open.work.run)) {
           if (during.length < REPLAY_ROWS) during.push(record);
           else workAgain = true;
+          // No predecessor yet. Replay only against the checked work cursor.
+          if (first) continue;
         }
         let work = open.work;
         if (record.run !== open.talk.run) {
@@ -846,6 +887,7 @@ export function openDesk(
     writes.abort();
     writes = new AbortController();
     startingOn = null;
+    opening = undefined;
     if (!shown.sending && !shown.thread?.busy.length) return;
     const uncertain = "The connection changed. Check the thread before trying again.";
     publish({
@@ -945,10 +987,13 @@ export function openDesk(
       setThread(id, (t) => ({ ...t, ...update(t), busy: t.busy.filter((action) => !keys.includes(action)) }));
   };
 
-  const controls = commands(client, () => shown.thread, setThread, () => {
+  // A user refresh or settled command also recovers a missed start.
+  const refreshThread = () => {
+    if (opening?.talk) opening.projecting = true;
     readThread();
     readWork();
-  });
+  };
+  const controls = commands(client, () => shown.thread, setThread, refreshThread);
   const expire = (t: ThreadShown, reason: string) => {
     separate(t, null);
     setThread(t.talk.id, current => ({ ...current, before: null, problem: reason }));
@@ -966,14 +1011,17 @@ export function openDesk(
     invalidate();
     shell.timers.clearTimeout(expiry);
     const session = shell.webSession?.get();
-    if (!session || session.ends <= now()) return;
+    if (!session || session.ends <= now()) {
+      if (opening) desk.open(null);
+      return;
+    }
     expiry = shell.timers.setTimeout(changedSession, Math.min(2147483647, session.ends - now()));
     if (eligible()) readLists();
   };
   const clearOnLoss = () => {
     cancelLists();
     invalidate();
-    if (shown.open) desk.open(null);
+    if (shown.open || startingOn !== null) desk.open(null);
   };
   const cleanup: (() => void)[] = [];
   const desk: Desk = {
@@ -1024,8 +1072,7 @@ export function openDesk(
     refresh() {
       if (!alive || hidden) return;
       leave();
-      readThread();
-      readWork();
+      refreshThread();
       readHealth();
       readLists();
     },
@@ -1073,6 +1120,7 @@ export function openDesk(
       leave();
       // Both the new-thread form and the list have no id. Leaving that form
       // dismisses its outstanding callback without discarding the draft.
+      if (!id || opening?.talk?.id !== id) opening = undefined;
       if (!alive || (id === shown.open && startingOn === null)) return;
       startingOn = null;
       cancelReads();
@@ -1091,6 +1139,8 @@ export function openDesk(
         return;
       }
       const talk: TalkShown = known ?? { id, chat: null, agent: "", opened: 0, last: 0, state: "open", run: null, first: "" };
+      if (opening?.talk && (!sameThread(opening.talk, talk) || opening.talk.generation !== talk.generation ||
+          opening.talk.epoch !== talk.epoch)) opening = undefined;
       // Until a live parent call starts, a first fragment may be missing its prefix.
       publish({ ...shown, sending: false, open: id, sendProblem: null, thread: { talk, entries: [], before: null, loading: true, problem: null, tail: { ...NO_TAIL, incomplete: true }, work: emptyWork(talk.run), clockOffset: 0, workProblem: null, undone: {}, busy: [], said: null } });
       readThread();
@@ -1147,16 +1197,21 @@ export function openDesk(
     start(message, inChat, opened) {
       if (shown.history || !alive || hidden || shown.sending) return;
       startingOn = inChat && chat !== null ? chat : LIVE_JOBS;
+      opening = client.follow ? { channel: startingOn, hints: [] } : undefined;
       publish({ ...shown, sending: true, sendProblem: null });
       finish(client.call("POST /api/v1/talks", {}, { signal: writes.signal, singleAttempt: true, body: { chat: inChat ? chat : null, message } }),
         (reply) => {
           startingOn = null;
+          if (opening && reply.talk.generation && reply.talk.epoch && (reply.talk.chat ?? LIVE_JOBS) === opening.channel)
+            opening.talk = reply.talk;
+          else opening = undefined;
           publish({ ...shown, sending: false });
           standing(reply.talk);
           opened(reply.talk.id);
         },
         (error: unknown) => {
           startingOn = null;
+          opening = undefined;
           failed(error);
           publish({ ...shown, sending: false, sendProblem: errorWords(error) });
         },
@@ -1329,6 +1384,7 @@ export function openDesk(
     heard,
     dispose() {
       alive = false;
+      opening = undefined;
       inspection?.abort();
       seals = new WeakMap();
       for (const off of cleanup) off();
