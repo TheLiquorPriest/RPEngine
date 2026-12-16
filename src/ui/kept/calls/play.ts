@@ -23,6 +23,7 @@ import { realityOf, Refusal } from "../client";
 import { replyOf } from "../../client";
 import { CARRY_REPORT_CHIP, HALTED_CHIP, IMPROVISED_CHIP, NEXT_MESSAGE_CHIP, OBJECTION_CHIP, UNDERSTUDY_CHIP, WHOLE_FILES_CHIP } from "../../../shared/state-view";
 import { goOnWords } from "../../halted";
+import { uuidV4 } from "../../uuid";
 
 type Of<T extends RequestBody["type"]> = Extract<RequestBody, { type: T }>;
 
@@ -94,7 +95,7 @@ export const calls: CallFile = {
         if (ctx.looking() || !chat?.trim() || chat !== ctx.chat() || !turn?.trim() || request.confirmTurn !== turn || !takeStop(ctx.client, chat, turn, request.target)) throw new Refusal("conflict", "This turn is no longer available to stop.");
         // A joined answer belongs to a different target. Never redirect or repeat this press.
         const { run, generation, epoch, attempt, rev } = request.target;
-        const op = crypto.randomUUID();
+        const op = uuidV4();
         const query = { run, generation, epoch, attempt, rev, op, confirmTurn: turn };
         const { stopped, receipt } = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn }, { query, singleAttempt: true }));
         if (typeof stopped !== "boolean" || !receipt || receipt.op !== op || receipt.requested !== "stopTurn" ||

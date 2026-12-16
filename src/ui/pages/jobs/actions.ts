@@ -1,3 +1,4 @@
+// Job controls and receipts (build 5, §5.1 and §5.7). A press keeps its operation ID through reconnects.
 import type { CardQuestion, JobRow, JobView } from "../../../shared/api";
 import { isRecord } from "../../../shared/json";
 import type { SteerPress, SteerReply } from "../../../shared/steer";
@@ -5,6 +6,7 @@ import { changeJob, type JobSwitch } from "../../board/command-client";
 import type { BoardHead } from "../../board/model";
 import type { RpeClient } from "../../client";
 import { jobTarget, matches, type JobObservation } from "../../job-watch";
+import { uuidV4 } from "../../uuid";
 
 type Action = JobSwitch | "word" | "on" | "end";
 type Receipt = SteerReply["receipt"];
@@ -107,7 +109,7 @@ export function jobPress(job: JobView, action: Action, observed?: Observed): Job
     || (job.state === "queued" || job.state === "held" ? observed.run !== undefined : observed.run !== job.id)
     || target && (target.generation !== observed.generation || target.run !== (observed.run ?? null)
       || action !== "word" && target.rev !== observed.rev)) return;
-  const press = { ...observed, op: crypto.randomUUID() };
+  const press = { ...observed, op: uuidV4() };
   if ((action === "on" || action === "end") && !questionOf(job, press)) return;
   return { job, action, press };
 }

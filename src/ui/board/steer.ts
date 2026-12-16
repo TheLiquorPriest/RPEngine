@@ -7,6 +7,7 @@ import { useApp } from "../app";
 import { RpeError } from "../client";
 import { createStore, useSelect } from "../store";
 import { siteStorage, useUiSetting } from "../ui-settings";
+import { uuidV4 } from "../uuid";
 import type { Timers } from "../roads";
 import { address, identity, menuOf, safeStop, type ModelTarget, type StopTarget, type Target } from "./command-menu";
 import type { CommandSource, Focus, SteerCall } from "./command-types";
@@ -196,7 +197,7 @@ export class Steering {
     const expected = destination(i);
     if (!expected?.target.trim() || head?.scope.session !== shown?.scope.session ||
         head?.path.attempt !== shown?.path.attempt || head?.liveRev !== shown?.liveRev) return this.issue(words.checkWork);
-    const pin: Pending = { key, label: address(t), ...expected, op: crypto.randomUUID(),
+    const pin: Pending = { key, label: address(t), ...expected, op: uuidV4(),
       generation: t.press.generation, rev: t.press.rev };
     const saved = draft ? this.drafts.get(draft) : undefined;
     const entry: Entry = { pin };

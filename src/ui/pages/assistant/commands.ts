@@ -3,6 +3,7 @@
 import type { DeskClient, ThreadShown } from "./desk";
 import type { Receipt, StopTarget } from "./wire";
 import { labels } from "./words";
+import { uuidV4 } from "../../uuid";
 
 export type Outcome = Pick<Receipt, "op" | "requested" | "target" | "state" | "reason"> &
   { run?: string; generation: string; survivors?: string[]; affected?: string[] };
@@ -85,7 +86,7 @@ export function commands(client: DeskClient, thread: () => ThreadShown | null,
         if (!old) return change(t.talk.id, t => ({ ...t, said: labels.uncertain }));
         ledger.delete(old.press.op);
       }
-      const op = crypto.randomUUID();
+      const op = uuidV4();
       const press = { ...observed, chat: t.talk.chat, op };
       const c: Command = { press, id: t.talk.id, opened: t.talk.opened, key, go, checking: signal,
         outcome: { op, requested, target, run: press.run, generation: press.generation, state: "requested" } };

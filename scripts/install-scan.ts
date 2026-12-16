@@ -2,7 +2,8 @@
 // whose backend bundle uses what its worker may not: the filesystem, subprocesses, sockets, workers,
 // SQLite, Bun's system APIs and Bun's own module, the process's environment, a fetch of its own (the
 // worker's road out is Spindle's proxy), dynamic code and base64 decoding. The build fails on any of
-// them, and a test holds the built bundle to the same.
+// them, and a test holds the built bundle to the same. The frontend and widget must also pass
+// the host's HTTP/LAN UUID check (detectDangerousFrontendCapabilities at staging dc853bde).
 //
 // This follows the host's own scan step by step (Lumiverse's `detectDangerousBackendCapabilities`,
 // `src/spindle/manager.service.ts`, read at staging a70f4ed2), so that what passes here passes there:
@@ -287,8 +288,42 @@ function scan(source: Scannable): Map<string, RegExpMatchArray> {
   return hits;
 }
 
-/** What Lumiverse's install scan would refuse in a backend bundle, each with where it is; none for a bundle it loads. */
-export function installScan(js: string): ScanHit[] {
+/** Follow the host's global and crypto aliases, including declarations joined by the minifier. */
+function scanFrontend(source: Scannable): Map<string, RegExpMatchArray> {
+  const globals = new Set(["globalThis", "global", "self", "window"]);
+  const cryptoAliases = new Set(["crypto"]);
+  const names = (aliases: Set<string>) => `(?:${[...aliases].map(name => name.replace(/\$/g, "\\$")).join("|")})(?![\\w$])`;
+  const cryptoProperty = String.raw`\s*(?:(?:\?\.|\.)\s*crypto\b|(?:\?\.)?\s*\[\s*["'\x60]crypto["'\x60]\s*\])`;
+  const cryptoObject = () => String.raw`(?<![.\w$])(?:${names(cryptoAliases)}|${names(globals)}${cryptoProperty})`;
+  function follow(aliases: Set<string>, from: string) {
+    const declaration = new RegExp(String.raw`(?:\b(?:const|let|var)\s+|,\s*)([A-Za-z_$][\w$]*)\s*=\s*${from}(?=\s*[,;)]|\s*$)`);
+    for (const match of outside(source, declaration)) aliases.add(match[1]);
+  }
+  let count: number;
+  do {
+    count = globals.size + cryptoAliases.size;
+    follow(globals, String.raw`(?<![.\w$])${names(globals)}`);
+    follow(cryptoAliases, cryptoObject());
+    const extract = new RegExp(String.raw`\b(?:const|let|var)\s*\{\s*crypto\s*(?::\s*([A-Za-z_$][\w$]*))?\s*\}\s*=\s*${names(globals)}`);
+    for (const match of outside(source, extract)) cryptoAliases.add(match[1] ?? "crypto");
+  } while (globals.size + cryptoAliases.size !== count);
+
+  const what = "direct crypto.randomUUID API usage";
+  const access = new RegExp(String.raw`${cryptoObject()}\s*(?:(?:\?\.|\.)\s*randomUUID\b(?![\w$])|(?:\?\.)?\s*\[([^\]]{1,300})\])`);
+  for (const match of outside(source, access)) {
+    if (match[1] === undefined || simpleText(match[1]) === "randomUUID") return new Map([[what, match]]);
+  }
+  const destructure = new RegExp(String.raw`\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*${cryptoObject()}`);
+  for (const match of outside(source, destructure)) {
+    if (match[1].split(",").some(part => /^(?:randomUUID|["'\x60]randomUUID["'\x60])(?:\s*[:=]|\s*$)/.test(part.trim()))) {
+      return new Map([[what, match]]);
+    }
+  }
+  return new Map();
+}
+
+/** Check the original and transpiled code, reporting each capability only once. */
+function scanBundle(js: string, check: typeof scan): ScanHit[] {
   let rewritten = js;
   try {
     rewritten = new Bun.Transpiler({ loader: "js" }).transformSync(js);
@@ -297,10 +332,20 @@ export function installScan(js: string): ScanHit[] {
   }
   const found = new Map<string, ScanHit>();
   for (const text of rewritten === js ? [js] : [js, rewritten]) {
-    for (const [what, match] of scan({ text, ignored: ignoredSpans(text) })) {
+    for (const [what, match] of check({ text, ignored: ignoredSpans(text) })) {
       const at = match.index ?? 0;
       if (!found.has(what)) found.set(what, { what, near: text.slice(Math.max(0, at - 40), at + 80).replace(/\s+/g, " ").trim() });
     }
   }
   return [...found.values()];
+}
+
+/** What Lumiverse would refuse in the extension's backend. */
+export function installScan(js: string): ScanHit[] {
+  return scanBundle(js, scan);
+}
+
+/** What Lumiverse would refuse in the extension's frontend or widget. */
+export function frontendInstallScan(js: string): ScanHit[] {
+  return scanBundle(js, scanFrontend);
 }

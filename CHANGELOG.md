@@ -2,6 +2,15 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.01 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.01 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- Lumiverse staging can install the extension again without a “blocked frontend capabilities” error. The drawer and widgets now use Lumiverse’s `ctx.uuid.v4()` for operation IDs when available. The standalone web app and views without that helper use `crypto.getRandomValues`, which works over HTTP on a local network.
+- The build now checks both the drawer and widget bundles for blocked UUID calls before shipping.
+
 ## 3.2.2.5.00 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.01 "Stock" on Pi 1.10.0.

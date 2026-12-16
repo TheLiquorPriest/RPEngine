@@ -13,6 +13,7 @@ import { useApp } from "../../app";
 import { Badge, Banner, Button, Pre, Section } from "../../../frontend/components";
 import { useJobRead, useJobRequest } from "./requests";
 import { json, when } from "../../words";
+import { uuidV4 } from "../../uuid";
 
 export function JobQuestions(props: { controls: JobControls; job: JobView; record: JobWatched;
   unresolved: { current: (Pending & { id: string }) | undefined } }) {
@@ -72,7 +73,7 @@ export function JobQuestions(props: { controls: JobControls; job: JobView; recor
     if (unresolved.current) return check();
     const selected = approved(id);
     if (!selected) return setProblem("unavailable");
-    const pending = { id, press: { ...selected.press, op: crypto.randomUUID() } };
+    const pending = { id, press: { ...selected.press, op: uuidV4() } };
     unresolved.current = pending;
     setBusy(id);
     setChecked(false);

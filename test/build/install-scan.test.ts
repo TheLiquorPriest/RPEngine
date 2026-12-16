@@ -1,9 +1,12 @@
 // The build's own reading of Lumiverse's install scan (`scripts/install-scan.ts`): each thing the host
-// refuses in a backend bundle is found where it is code, and nowhere it is only words. The scan is the
+// refuses in a backend or frontend bundle is found where it is code, and nowhere it is only words. The scan is the
 // last thing between a bundled module and an extension Lumiverse won't load.
 
 import { describe, expect, test } from "bun:test";
-import { installScan } from "../../scripts/install-scan";
+import { join } from "node:path";
+import { DIST, OUT } from "../../scripts/build";
+import { frontendInstallScan, installScan } from "../../scripts/install-scan";
+import { useHostUuid, uuidV4 } from "../../src/ui/uuid";
 
 const found = (js: string): string[] => installScan(js).map((hit) => hit.what);
 
@@ -58,4 +61,46 @@ describe("the install scan", () => {
     const [hit] = installScan("const settings = {};\nconst key = process.env.KEY;\n");
     expect(hit?.near).toBe("const settings = {}; const key = process.env.KEY;");
   });
+
+  test("rejects frontend UUID access through globals, aliases and computed names", () => {
+    for (const js of [
+      "crypto.randomUUID()",
+      "window.crypto?.randomUUID",
+      'self["crypto"]?.["random" + "UUID"]()',
+      "const g = globalThis, root = g, c = root.crypto, id = c.randomUUID;",
+      "let c = crypto; var { randomUUID } = c;",
+      "const { crypto: $c } = global; const { randomUUID: id } = $c;",
+      "crypto.\\u0072andomUUID()",
+    ]) {
+      expect(frontendInstallScan(js).map(hit => hit.what)).toEqual(["direct crypto.randomUUID API usage"]);
+    }
+  });
+
+  test("allows HTTP-safe IDs and ignores examples outside code", () => {
+    for (const js of [
+      "ctx.uuid.v4(); crypto.getRandomValues(new Uint8Array(16));",
+      "/* crypto.randomUUID */ const text = 'crypto.randomUUID()';",
+      "const pattern = /crypto.randomUUID/; // window.crypto.randomUUID()",
+      "const c = other.crypto; c.randomUUID();",
+    ]) expect(frontendInstallScan(js)).toEqual([]);
+  });
+
+  test("Lumiverse accepts the built drawer and widget", async () => {
+    for (const file of [OUT.frontend, OUT.widget]) {
+      expect(frontendInstallScan(await Bun.file(join(DIST, file)).text())).toEqual([]);
+    }
+  });
+});
+
+test("operation IDs use the mounted host and fall back to RFC 4122 v4 after cleanup", () => {
+  const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  expect(uuidV4()).toMatch(v4);
+  const ctx = { uuid: { v4: () => "host-id" } };
+  const release = useHostUuid(() => ctx.uuid.v4());
+  try {
+    expect(uuidV4()).toBe("host-id");
+  } finally {
+    release();
+  }
+  expect(uuidV4()).toMatch(v4);
 });

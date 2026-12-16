@@ -47,7 +47,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import pkg from "../package.json";
 import { statedHash, STATEMENT_FILE, statementOf, statementText } from "../src/app/build-statement";
 import { UI_DOCS } from "../src/app/ui";
-import { installScan } from "./install-scan";
+import { frontendInstallScan, installScan } from "./install-scan";
 import { packageIdentity, stageIdentity } from "./build-identity";
 import { writeFamilyList } from "./assistant/families";
 import { writeCallList } from "./ui/calls";
@@ -134,6 +134,11 @@ class Failure extends Error {}
 
 function fail(words: string): never {
   throw new Failure(words);
+}
+
+function checkBundle(file: string, scan: typeof installScan): void {
+  const refused = scan(readFileSync(join(STAGE, file), "utf8"));
+  if (refused.length > 0) fail(`Lumiverse's install scan would refuse ${file}:\n${refused.map((hit) => `  ${hit.what}, near: ${hit.near}`).join("\n")}`);
 }
 
 function git(cwd: string, args: readonly string[]): string | null {
@@ -318,6 +323,8 @@ async function main(argv: readonly string[]): Promise<number> {
       if (heavy.length > 0) fail(`the extension's first file holds what belongs to the kept chunk: ${heavy.slice(0, 8).join(", ")}${heavy.length > 8 ? ` and ${heavy.length - 8} more` : ""}`);
       // The kept views are the extension's second file: Lumiverse serves `entry_frontend_widget` beside the first and loads the first as one blob, so what the page loads later has to be a file of its own (src/ui/kept/host-file.ts).
       await oneFile("the extension's second file", join(ROOT, UI_SHELLS.kept), OUT.widget, "browser", stamp, roots, { minify: true });
+      checkBundle(OUT.frontend, frontendInstallScan);
+      checkBundle(OUT.widget, frontendInstallScan);
       // The web app is minified and split: the kept chunk is a file of its own, fetched when a kept view is first shown.
       const web = await bundle("the web app", { entrypoints: [join(ROOT, UI_SHELLS.web)], outdir: join(STAGE, OUT.ui), target: "browser", define: pageStamp, minify: true, splitting: true }, roots);
       if (!web.outputs.some((path) => path === join(STAGE, OUT.ui, "index.html"))) fail(`the web app came out without ${OUT.ui}/index.html, which RPE serves at /ui/`);
@@ -333,8 +340,7 @@ async function main(argv: readonly string[]): Promise<number> {
     const backendInputs = await oneFile("the extension's backend", join(ROOT, ENTRIES.backend), OUT.backend, "bun", stated, roots);
     const held = backendInputs.filter((input) => APPLICATION.test(input));
     if (held.length > 0) fail(`the extension's backend holds what belongs to the application: ${held.join(", ")}`);
-    const refused = installScan(readFileSync(join(STAGE, OUT.backend), "utf8"));
-    if (refused.length > 0) fail(`Lumiverse's install scan would refuse ${OUT.backend}:\n${refused.map((hit) => `  ${hit.what}, near: ${hit.near}`).join("\n")}`);
+    checkBundle(OUT.backend, installScan);
 
     await oneFile("the agent kit", join(ROOT, ENTRIES.kit), OUT.kit, "node", stamp, roots);
     await oneFile("the command line", join(ROOT, ENTRIES.core), OUT.core, "node", stamp, roots);

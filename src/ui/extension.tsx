@@ -28,9 +28,11 @@ import { createGuard } from "./guard";
 import { browserDeps, type RelayChannel, type RoadDeps } from "./roads";
 import { UI_CSS } from "./styles";
 import { createUiSettings, siteStorage, UiSettingsContext } from "./ui-settings";
+import { useHostUuid } from "./uuid";
 
 /** Spindle's frontend context, as far as the pages use it. */
 export interface DrawerContext {
+  readonly uuid?: { v4(): string; v7?(): string };
   getActiveChat(): { chatId: string | null };
   events: { on(event: string, handler: (payload: unknown) => void): () => void };
   /** Lumiverse's state selectors, where the host has them; older hosts send chat events instead. */
@@ -198,8 +200,10 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   );
   const frame = chatFrame(env);
   const removeChatStyle = ctx.dom.addStyle(CHAT_FRAME_CSS);
+  const releaseUuid = useHostUuid(ctx.uuid ? () => ctx.uuid!.v4() : undefined);
   return {
     unmount() {
+      releaseUuid();
       frame.stop();
       chatHost.dispose();
       removeChatStyle();
