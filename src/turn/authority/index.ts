@@ -10,7 +10,9 @@ import { liveTrace } from "../../app/live";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
+import { bindReply, leadCurrent } from "./contracts";
 import { deferred, liveAuthority, presented } from "./live";
+import { freshTurn } from "./lead";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
 import { correction, enrolled, producerPort, requestBasis } from "./producer";
@@ -88,8 +90,33 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return actual && sameScope(actual.scope, selection.scope) && same(actual, selection) && address(resolver, selection);
   }
 
+  const issuer = source.leadIssuer;
+  type TurnStamp = { original: string; pending?: string };
+  const stamps = new WeakMap<Operation, TurnStamp>();
+  const handoff = issuer?.fresh && freshTurn(local, (producer, signal, check, play, pending) =>
+    run({ kind: "producer", user: user(), producer }, signal, play, undefined, undefined, { check, pending }),
+    op => bindReply(app, clock, local, op, () => peer, harness()));
+  // TurnEvents keeps the lead's intent before placement. Pin only that
+  // exact change for the pending assignment and its entered producer.
+  if (handoff) {
+    const intent = env.events.intent.bind(env.events);
+    env.events.intent = async (scope, text) => {
+      const op = local.getStore();
+      const stamp = op && stamps.get(op);
+      if (!op || !stamp) return intent(scope, text);
+      requireEvidence(!stamp.pending && op.current() && op.facts.enrollment?.record.lead
+        && same(op.facts.leadAccess?.member.scope, scope), "forbidden");
+      const next = chatStamp(store, op.scope, text);
+      stamp.pending = next;
+      try {
+        await intent(scope, text);
+        requireEvidence(chatStamp(store, op.scope) === next, "stale");
+        stamp.original = next;
+      } finally { delete stamp.pending; }
+    };
+  }
   const port = {
-    producer: producerPort(app, clock, local, () => peer),
+    producer: producerPort(app, clock, local, () => peer, issuer, handoff),
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey);
@@ -187,8 +214,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     async decision(s, op, i) { return bound(s).match(s, op, i).decision(s, op, i); },
   };
 
-  async function run<T>(locator: Lookup, signal: AbortSignal,
-    call: (op: Operation, markStored: () => void) => Promise<T>, page?: Page, auth = page?.auth) {
+  async function run<T>(locator: Lookup, signal: AbortSignal, call: (op: Operation, markStored: () => void) => Promise<T>, page?: Page, auth = page?.auth,
+    prior?: { check(placing?: string): boolean; pending: Operation }) {
     const resolver = source;
     const handle = peer;
     const recovery = locator.kind === "recover";
@@ -237,13 +264,21 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         const aggregate = facts.catalog && writer(facts.catalog);
         requireEvidence(owner && (!facts.catalog || aggregate), "unavailable");
         enrolled(facts, owner);
+        const registration = env.authority?.producer?.contractTools?.registration;
         const stamp = digest(facts);
         const original = recovery ? undefined : chatStamp(store, facts.scope);
+        const stampOfTurn: TurnStamp | undefined = prior ? stamps.get(prior.pending) :
+          locator.kind === "turn" && original ? { original } : undefined;
+        if (prior) requireEvidence(stampOfTurn && stampOfTurn.original === original, "stale");
         const check = (placing?: string) => {
-          if (!allowed(placing)) return false;
+          if (!allowed(placing) || prior && !prior.check(placing)) return false;
+          if (locator.kind === "turn" && (!issuer?.fresh || source.leadIssuer !== issuer || !registration
+            || !same(registration, issuer.registration()))) return false;
           const now = held.current(app.db);
           if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
+          if (now.leadAccess && (!registration || !issuer || issuer !== source.leadIssuer || !leadCurrent(now, issuer, registration)
+            || !same(held.liveActor?.member(), now.leadAccess.member))) return false;
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
@@ -255,7 +290,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           if (now.catalog && !catalog(resolver, now.catalog)) return false;
           if (c && (!Object.hasOwn(c, "chat") || !held.visible(app.db, c, now.recipient, c.grant)
             || held.external(app.db, c.grant) !== "current")) return false;
-          return recovery || chatStamp(store, facts.scope) === original;
+          if (recovery) return true;
+          const nowStamp = chatStamp(store, facts.scope);
+          return stampOfTurn ? nowStamp === stampOfTurn.original || nowStamp === stampOfTurn.pending : nowStamp === original;
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
         if (page && !("control" in page)) readDestination(facts, page.target);
@@ -265,6 +302,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;
         op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver);
         requireEvidence(op.current(), "forbidden");
+        if (stampOfTurn) stamps.set(op, stampOfTurn);
         active.add(op);
         const result = await local.run(op, call, op, () => {
           requireEvidence(pending && !stored && op?.current(), "stale");
@@ -484,5 +522,47 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     },
     record: item => trace()?.record(item), stream: item => trace()?.stream(item),
   };
-  return { lane, drain() { draining = true; }, close };
+  function enrolledAnswer(answer: Harness["answer"]): Harness["answer"] {
+    return async (request, sink, signal) => {
+      const req = structuredClone(request);
+      const { user, chat, session, turn } = req.scope;
+      if (handoff) {
+        const accepted = sink.accepted;
+        requireEvidence(user === app.config.lumiverse.user && !signal.aborted && (issuer?.launch || typeof accepted === "function"), "forbidden");
+        return run({ kind: "turn", user, scope: structuredClone(req.scope) }, signal, async op => {
+          const { use, origin, basis } = op.facts;
+          requireEvidence(use.kind === "evidence" && use.action === "record" && use.target.digest === digest([req])
+            && (!req.work || same(req.work, origin)) && (!req.basis || same(req.basis, basis)), "forbidden");
+          return answer(req, {
+            progress: sink.progress.bind(sink), thinking: sink.thinking?.bind(sink),
+            finish: sink.finish.bind(sink), error: sink.error.bind(sink),
+            content() { throw new EvidenceError("forbidden"); },
+            async accepted(part, span, delta) {
+              const writer = local.getStore();
+              requireEvidence(sink.accepted === accepted && writer && op.current()
+                && writer.current() && writer.facts.run === part.run && writer.facts.use.kind === "effect"
+                && writer.facts.use.action === "reply.release" && same(writer.facts.binding?.approval.release?.part, part.part), "forbidden");
+              if (writer.held.placeLead) {
+                return writer.held.placeLead(() => sink.accepted === accepted && op.current() && writer.current(), part, span, delta);
+              }
+              requireEvidence(!issuer?.launch && accepted, "forbidden");
+              return accepted.call(sink, part, span, delta);
+            },
+          }, signal);
+        });
+      }
+      const producer = issuer?.original(structuredClone(req.scope));
+      requireEvidence(issuer && issuer === source.leadIssuer && producer && user === app.config.lumiverse.user, "forbidden");
+      return run({ kind: "producer", user, producer: structuredClone(producer) }, signal, async op => {
+        const { scope, agent, origin, basis, enrollment, leadAccess } = op.facts;
+        requireEvidence(leadAccess && enrollment && agent && scope.chat === chat && scope.session === session
+          && scope.turn === turn && req.lead === agent.definition && enrollment.request.inputDigest === digest(req)
+          && (!req.work || same(req.work, origin)) && (!req.basis || same(req.basis, basis))
+          && same(issuer.original(structuredClone(req.scope)), producer)
+          && env.authority?.producer?.contractTools?.current()?.current(), "forbidden");
+        return answer(req, sink, signal);
+      });
+    };
+  }
+  return { lane, enrolledAnswer, drain() { draining = true; }, close };
 }

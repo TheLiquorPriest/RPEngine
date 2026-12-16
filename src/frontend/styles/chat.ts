@@ -92,6 +92,19 @@ export const CHAT_CSS = `
 .lre .lre-chat-status>.lre-btn{flex:none;border-radius:var(--lre-r-pill);padding:0 var(--lre-s4)}
 .lre .lre-chat-pulse{flex:none;width:10px;height:10px;border-radius:50%;background:var(--lre-accent);animation:lre-chat-pulse 1.4s ease-in-out infinite}
 @keyframes lre-chat-pulse{50%{opacity:.3;transform:scale(.7)}}
+.lre .lre-activity{display:inline-flex;align-items:center;gap:6px;min-width:0;min-height:var(--lre-tap);padding:0 var(--lre-s2);border:0;border-radius:var(--lre-r-pill);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color var(--lre-fast)}
+.lre .lre-activity:hover:not(:disabled){background:var(--lre-hover)}
+.lre .lre-activity:focus-visible{outline-offset:-2px}
+.lre .lre-activity.failed>.lre-icon,.lre .lre-activity[data-tone=warn]{color:var(--lre-warn)}
+.lre .lre-activity-run{display:inline-flex;align-items:center;flex:0 1 auto;flex-wrap:nowrap;gap:2px;min-width:0}
+.lre .lre-activity-run .lre-icon,.lre .lre-activity-run .lre-num{flex:none}
+@media(max-width:420px){.lre .lre-chat-status{flex-wrap:wrap}.lre .lre-chat-status-line{min-width:4rem}}
+.lre .lre-activity-run .lre-activity-label{min-width:0;max-width:min(30vw,30rem);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lre .lre-activity-time{flex:none;white-space:nowrap;color:var(--lre-muted)}
+.lre .lre-activity[data-lre-activity=stop]{flex:none;justify-content:center;min-width:var(--lre-tap)}
+.lre .lre-activity:disabled{cursor:default;opacity:.55}
+.lre .lre-chat-status .lre-activity-run{flex:none}
+@media(prefers-reduced-motion:reduce){.lre .lre-chat-pulse{animation:none}}
 .lre .lre-chat-staged{flex:0 1 auto;display:flex;align-items:center;gap:var(--lre-s1);min-width:0;padding-left:var(--lre-s2);border-left:1px solid var(--lre-hairline)}
 .lre .lre-chat-staged-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lre-fs-sm);color:var(--lre-accent-text)}
 .lre .lre-chat-staged-block{flex-wrap:wrap;padding:var(--lre-s2) 0 0;border-left:0}

@@ -1300,6 +1300,7 @@ dev/preview/ui/pipe.ts	kept	tools	PlanPages-2	the new pages' preview
 scripts/api/generate.ts	kept	tools	PlanApp-2	generates the API reference
 scripts/api/render.ts	kept	tools	PlanApp-2	generates the API reference
 scripts/build.ts	kept	tools	PlanApp-5	builds what RPE ships
+scripts/build-identity.ts	kept	tools	PlanApp-5	verifies the paired source and packages Runtime history
 scripts/host/host.ts	kept	tools	PlanSwap-8	controls a dev host; reaches nothing that goes
 scripts/host/lib.ts	kept	tools	PlanSwap-8	controls a dev host; reaches nothing that goes
 scripts/host/measure-extract.ts	removed	PlanSwap-8	classic	measures the classic pipeline's extract on a dev host
@@ -1515,6 +1516,7 @@ src/packs/starters/modern_slice_of_life_rules.ts	kept	starters
 src/packs/starters/mystery_manor_rules.ts	kept	starters
 src/packs/starters/rules.ts	kept	starters
 src/shared/backup-words.ts	kept	under
+src/shared/build-identity.ts	kept	under		what Runtime knows of a verified build and its changes
 src/shared/cast-group.ts	kept	under
 src/shared/cast-projection.ts	kept	under
 src/shared/d20.ts	kept	under

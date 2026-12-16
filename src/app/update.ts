@@ -25,6 +25,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import type { JsonValue, Log } from "rp-harness/contract";
+import type { BuildRead } from "../shared/build-identity";
+import { BuildEvidence, unavailable } from "./build-identity";
+import { selection, type BuildSlots } from "./build-identity-wire";
 import { DATABASE_FILE } from "./config";
 import type { ConfigRead } from "./config-read";
 import { readText, writeWhole } from "./disk";
@@ -224,6 +227,8 @@ export interface UpdateProgress {
 
 /** The builds that meet at RPE, as `rpe status` and the status route give them. */
 export interface BuildsStatus {
+  /** Only the authenticated builds read supplies these, never the public status or tools. */
+  identities?: BuildSlots;
   /** The build this process runs. */
   running: string;
   /** The build waiting to be run: the app file's on disk, or, for an installed copy, the one the extension told RPE of; the running one while there is none. Null where there is no file, or it gives none. */
@@ -291,6 +296,8 @@ export interface AppFile {
 }
 
 export interface BuildsDeps {
+  /** Immutable snapshot embedded in this process, independent of the installed files. */
+  running?: BuildRead;
   data?: string;
   decisionMs?: number;
   admitting?: () => boolean;
@@ -313,6 +320,8 @@ type Barrier = { opening?: () => boolean; id: string; until: number; epoch: numb
 type Work = "busy" | "idle" | "unknown";
 export type RecoveryActivity = () => Work | Promise<Work>;
 export class Builds {
+  readonly #evidence?: BuildEvidence;
+  #registration = 0;
   #started: string | null = null;
   /** The file as read last: its hash, and what it said of its build. */
   #seen: { hash: string | null; result: BuildOf } | null = null;
@@ -593,7 +602,9 @@ export class Builds {
   /** The newest update heard of, stage by stage. */
   #update: UpdateProgress | null = null;
 
-  constructor(private readonly deps: BuildsDeps) {}
+  constructor(private readonly deps: BuildsDeps) {
+    if (deps.data && deps.file?.copy) this.#evidence = new BuildEvidence(deps.data, deps.file.copy.source);
+  }
 
   get stopping(): AbortSignal {
     return this.#stop.signal;
@@ -697,6 +708,7 @@ export class Builds {
     const copy = file?.copy;
     if (copy !== undefined) {
       this.#fellBack = await copy.fellBack();
+      await this.#evidence?.start(() => copy.installed());
       if (this.#fellBack !== null) this.deps.log.warn("RPE's service put back the known-good copy.", { why: this.#fellBack });
       return;
     }
@@ -746,10 +758,12 @@ export class Builds {
     // The migration owner needs the actual registration while it still
     // owns the gate. Reporting the version must not start an update.
     if (this.returning && !this.stopping.aborted) {
+      if (this.#extension !== build) this.#registration++;
       this.#extension = build;
       return;
     }
     if (this.barred) return;
+    if (this.#extension !== build) this.#registration++;
     this.#extension = build;
     if (this.deps.file?.copy !== undefined) return;
     if (build !== null && build !== this.deps.version) void this.check().catch((error: unknown) => this.deps.log.error("RPE's app file could not be read again", { error: error instanceof Error ? error.message : String(error) }));
@@ -813,7 +827,10 @@ export class Builds {
    * installed source and every file are verified again after a crash. */
   async receive(hash: string | null): Promise<{ taken: boolean; words: string }> {
     if (!hash || !this.#inbox()) return this.told(hash);
-    if (!/^[a-f0-9]{64}$/i.test(hash)) return { taken: false, words: "Invalid build hash." };
+    if (!/^[a-f0-9]{64}$/i.test(hash)) {
+      if (!this.barred && !this.maintenance) this.#evidence?.invalidate();
+      return { taken: false, words: "Invalid build hash." };
+    }
     const accepted = Promise.withResolvers<boolean>();
     if (!this.barred && !this.maintenance) {
       void this.#queue(hash.toLowerCase(), false, accepted).catch(error => this.deps.log.error("RPE could not check the update.", { error: String(error) }));
@@ -840,6 +857,7 @@ export class Builds {
     const refused = this.#refusal(hash);
     if (refused !== null) {
       if (!this.maintenance) {
+        this.#evidence?.invalidate();
         this.#refused = refused;
         this.#arrivedNow(refused);
       }
@@ -877,6 +895,7 @@ export class Builds {
       return { taken, words: this.status().words };
     };
     if (this.barred) return { taken: false, words: this.status().words };
+    this.#evidence?.invalidate();
     const refused = this.#refusal(hash);
     if (file === null || copy === undefined || hash === null || refused !== null) {
       this.#refused = refused;
@@ -890,6 +909,7 @@ export class Builds {
     if ((await copy.installed()) === stated && this.#ready === null) {
       this.#refused = null;
       this.#sourceBuild = null;
+      await this.#evidence?.accepted(stated, true);
       return answer(false);
     }
     if (this.barred) return answer(false);
@@ -921,6 +941,10 @@ export class Builds {
     }
     this.#leave();
     this.#refused = null;
+    if (this.#evidence) {
+      await this.#evidence.accepted(stated, false);
+      if (this.barred) return answer(false);
+    }
     this.#ready = { build: fetched.build, hash: stated };
     this.#enter("restart");
     // Update now pressed while this build arrived is carried out now, as the press is at any other time.
@@ -997,6 +1021,47 @@ export class Builds {
     if (this.barred || this.maintenance) return this.status();
     this.#checking ??= this.#read(true).finally(() => { this.#checking = null; });
     return await this.#checking;
+  }
+
+  /** Only the authenticated builds route performs both the existing check
+   * and the read of statement-covered files. */
+  async runtime() {
+    await this.check();
+    return this.#withSlots(status => status);
+  }
+
+  /** Never run check() for history. A file run by hand can start an update. */
+  changelog(build: string, project: "engine" | "harness", after?: string) {
+    return this.#withSlots((_, selected) => selected.page(build, project, after), build);
+  }
+
+  async #withSlots<T>(answer: (status: BuildsStatus, selected: ReturnType<typeof selection>) => T, build?: string) {
+    const selected = selection();
+    const stamped = this.deps.running;
+    const version = this.deps.version;
+    const running = selected.slot("running", stamped?.id === version ? stamped : unavailable(version), "");
+    if (running.state === "verified" && running.key === build) return answer(this.status(), selected);
+    const registration = this.#registration;
+    const arrival = this.#arriving;
+    const ready = this.#ready;
+    const before = this.status();
+    const expected = ready || before.disk === version ? before.disk : null;
+    const read = await this.#evidence?.read(expected, before.extension, ready);
+    const status = this.status();
+    const current = !this.stopping.aborted && !this.returning && arrival === this.#arriving && ready === this.#ready &&
+      before.disk === status.disk && registration === this.#registration ? read?.() : undefined;
+    const external = (name: "disk" | "extension" | "waiting", id: string | null) => {
+      const found = current?.[name];
+      const value = found?.value.id === id ? found.value : unavailable(id);
+      return selected.slot(name, value, [current?.generation, name === "extension" ? registration : "", found?.revision].join("/"));
+    };
+    status.identities = {
+      running,
+      disk: external("disk", status.disk),
+      extension: external("extension", status.extension),
+      waiting: external("waiting", this.#ready?.build ?? null),
+    };
+    return answer(status, selected);
   }
 
   /** As known now, without reading the file. */

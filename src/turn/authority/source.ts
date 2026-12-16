@@ -176,6 +176,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return threads === input.threads && live === input.live && issue === input.original && !app.builds.barred && !app.builds.stopping.aborted
       && !view.barred && view.state === "ready";
   };
+  input.leadIssuer?.connect?.(value => sign(["lead", owner, value]), ({ user, chat, session, turn }) =>
+    user === owner && available() ? resolve({ user, chat, session }, turn) : undefined);
   function currentThread(session: string) {
     const row = thread.get(owner, session);
     if (!row || !available()) return;
@@ -196,6 +198,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
   return {
+    get leadIssuer() { return input.leadIssuer; },
     ...(threads && {
       observeTalk(read: ObserveTalk) {
         requireEvidence(!watching, "conflict");
@@ -256,6 +259,22 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     work: current => input.work(current), open: () => input.open(),
     async close() { watching = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
     async hold(locator, signal, auth, definition) {
+      if (locator.kind === "turn") {
+        const { user, chat, session, turn } = locator.scope;
+        requireEvidence(user === locator.user && chat && turn && available(), "forbidden");
+        const owner = { user, chat, session };
+        const writer = address(owner);
+        requireEvidence(writer?.attempt, "forbidden");
+        const target = resolve(owner, turn);
+        const held = await input.hold({ ...locator, address: structuredClone(target), writer: writer.writer }, signal);
+        if (!held) return;
+        const read = held.current;
+        return { ...held, current(db) {
+          const a = read.call(held, db);
+          if (a && same(a.scope, target.scope) && a.store === target.store && same(writer, address(owner))
+            && same(target, resolve(owner, turn))) return a;
+        } };
+      }
       if (locator.kind === "recover" || locator.kind === "producer") return input.hold(locator, signal);
       const { user } = locator;
       requireEvidence(auth && authenticated(app, auth) && auth.credential, "forbidden");

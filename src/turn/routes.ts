@@ -40,6 +40,8 @@ import type { UsageWeights } from "./usage";
 import { givenRoutes } from "./given-routes";
 import { boardRoutes } from "./board-routes";
 import type { BoardBinding } from "./board/binding";
+import { steerOps } from "./steer";
+import { queryPress, receiptShape, turnPressQuery } from "./steer-routes";
 import { liveRoutes } from "./live-routes";
 import { rulesRoutes } from "./rules-routes";
 import { promptRoutes } from "./prompt-routes";
@@ -864,20 +866,27 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       group: "turns",
       does: "Stops a turn going on now (or, with only=owed, only its post-reply owed work); says whether anything was stopped.",
       query: {
+        ...turnPressQuery,
         only: shape.optional(shape.oneOf("owed"), 'When "owed", stops only post-reply owed pieces tagged with this turn.'),
         atNextRequest: shape.optional(shape.yesNo(), "When true, stops each piece before its next model request, keeping the call in flight."),
       },
-      reply: stopReply,
+      reply: shape.named(stopReply.name!, stopReply.doc!, shape.object({ stopped: shape.yesNo(), receipt: shape.optional(receiptShape) })),
       joined: true,
-      handle: ({ user, params, query }) =>
-        ops.stop(
-          user,
-          params.chat,
-          params.turn,
-          query.only !== undefined || query.atNextRequest !== undefined
-            ? { ...(query.only !== undefined ? { only: query.only } : {}), ...(query.atNextRequest !== undefined ? { atNextRequest: query.atNextRequest } : {}) }
-            : undefined,
-        ),
+      handle: async call => {
+        const { user, params: { chat, turn } } = call;
+        const { only, atNextRequest, ...observation } = call.query;
+        const press = queryPress(observation, chat, turn);
+        if (!press) {
+          // An unobserved whole-turn Stop would cancel the adapter before the registered owner could refuse it.
+          if (turns.authority && only !== "owed") throw new RouteError(409, "stale");
+          return ops.stop(user, chat, turn, only === undefined && atNextRequest === undefined ? undefined : call.query);
+        }
+        if (only !== undefined || atNextRequest !== undefined || !press.run?.trim() || !press.attempt?.trim() ||
+            press.confirmTurn !== turn) throw new RouteError(400, "invalid");
+        turnOf(user, chat, turn);
+        const { receipt, done } = await steerOps(turns).page(call, { kind: "stopTurn", run: press.run }, press);
+        return { stopped: receipt.state === "effective" && done === true, receipt };
+      },
     }),
     route({
       method: "POST",

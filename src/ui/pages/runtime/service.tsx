@@ -101,6 +101,7 @@ export interface ServiceViewProps {
   restart: RestartShown;
   onRestart(): void;
   onRecovery?(): void;
+  recoveryOnly?: boolean;
   standalone?: boolean;
   /** "Free what can be freed now": where it stands, and the press. */
   freed?: FreedShown;
@@ -110,7 +111,11 @@ export interface ServiceViewProps {
 export function ServiceView(props: ServiceViewProps) {
   const { how, restart } = props;
   return (
-    <Section id="service" title="How RPE runs" aside={props.onRecovery ? <Button size="sm" onClick={props.onRecovery}>{recoveryWords.open}</Button> : how !== null && canRestart(how) ? <Button size="sm" busy={restart.busy} onClick={props.onRestart}>Restart</Button> : undefined}>
+    <Section id="service" title="How RPE runs" aside={
+      !props.recoveryOnly && how !== null && canRestart(how) ?
+        <Button size="sm" busy={restart.busy} onClick={props.onRestart}>Restart</Button> : undefined
+    }>
+      {props.onRecovery && <Button onClick={props.onRecovery}>{recoveryWords.open}</Button>}
       {props.standalone && <p class="rpe-meta">{recoveryWords.web}</p>}
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="How RPE runs could not be read">

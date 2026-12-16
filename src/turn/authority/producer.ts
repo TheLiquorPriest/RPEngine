@@ -5,10 +5,11 @@ import type { AuthorityUse, Basis, Clock, ContractFences, ToolAdmission } from "
 import type { App } from "../../app";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same } from "../evidence/scope";
+import { contractTools } from "./contracts";
 import { Operation } from "./operation";
 import { sameScope } from "./owner";
 import { validate } from "./proof";
-import type { Admission, ApprovalPlan, CorrectionGrant, ProducerCall, ProducerPort } from "./types";
+import type { Admission, ApprovalPlan, CorrectionGrant, LeadIssuer, ProducerCall, ProducerPort } from "./types";
 
 function index(n: number) {
   return Number.isSafeInteger(n) && n >= 0;
@@ -105,7 +106,7 @@ export function correction(op: Operation | undefined, admission: ToolAdmission) 
 }
 
 export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
-  connection: () => ContractFences | undefined): ProducerPort {
+  connection: () => ContractFences | undefined, issuer?: LeadIssuer, turn?: ProducerPort["turn"]): ProducerPort {
   function source() {
     const op = local.getStore();
     if (op?.facts.enrollment && op.facts.use.kind === "evidence" && op.facts.use.action === "record" && op.current()) return op;
@@ -118,13 +119,20 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     const { op, index } = use.kind === "effect" ? use.intent : use;
     const approval = parent.approval(op);
     requireEvidence(peer && parent.open && parent.retained() && facts.producer, "unresolved");
-    const binding = structuredClone(held.unit?.(app.db, op, index));
+    const placement = use.kind === "effect" && use.action === "reply.release" && use.local
+      && use.intent.kind === use.action && index === 0 && parent.placement?.unit.request.intent.op === op
+      ? parent.placement : undefined;
+    const original = () => placement ? held.releaseUnit?.(app.db, structuredClone(placement.request), placement.bindingRev,
+      structuredClone(placement.candidate))
+      : held.unit?.(app.db, op, index);
+    const binding = structuredClone(original());
     const next: Admission = { ...facts, use, binding, beats: binding?.beats, catalog: undefined };
     if (use.kind === "effect") {
       const unit = approval?.plan.units[index];
-      requireEvidence(unit && unit.action === use.action && unit.bindingRev === use.bindingRev && unit.local === use.local
+      requireEvidence((placement ? same(binding, placement.unit) && same(binding?.request.intent, use.intent)
+        : unit && unit.action === use.action && unit.bindingRev === use.bindingRev && unit.local === use.local
         && unit.target.id === use.intent.target && unit.kind === use.intent.kind
-        && same(unit.consentRef, use.intent.consentRef) && parent.current(), "forbidden");
+        && same(unit.consentRef, use.intent.consentRef)) && parent.current(), "forbidden");
       validate(next, { kind: "producer", user: facts.scope.user, producer: facts.producer });
     } else if (binding) {
       validate(next, { kind: "recover", user: facts.scope.user, key: { store: facts.store, op, index } });
@@ -133,10 +141,12 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     }
     // Only the original held owner can reconcile a reserved key. Harness
     // independently checks its durable invocation, memo and custody first.
+    const approved = () => placement ? same(binding, placement.unit)
+      : !!approval && same(approval, held.approved?.(app.db, structuredClone(approval.call)));
     const check = (placing?: string) => connection() === peer && parent.open && parent.retained()
-      && (use.kind === "recover" || !!approval && same(approval, held.approved?.(app.db, structuredClone(approval.call)))
+      && (use.kind === "recover" || approved()
         && (placing ? parent.valid(placing) : parent.current()))
-      && same(binding ?? null, held.unit?.(app.db, op, index) ?? null) && parent.open && parent.retained();
+      && same(binding ?? null, original() ?? null) && parent.open && parent.retained();
     const child = new Operation(app, clock, next, held, peer, check, parent.retained);
     try {
       requireEvidence(child.current(), "unresolved");
@@ -147,11 +157,23 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
   }
 
   return {
+    turn,
+    contractTools: issuer && contractTools(app, clock, local, connection, issuer, (op, admission, phase) => {
+      const approved = op.dispatched(admission.op);
+      return !!approved && matches(op.facts, approved, admission)
+        && same(approved, op.held.approved?.(app.db, structuredClone(approved.call)))
+        && !!op.facts.leadAccess?.permissions.some(p => same(p.call, approved.call) && p.phases.includes(phase));
+    }),
     capture() {
       const parent = source();
       if (!parent) return;
       return async run => {
         requireEvidence(parent.open && parent.retained() && connection(), "forbidden");
+        if (parent.held.inspectDraft) {
+          requireEvidence(parent.current(), "forbidden");
+          await local.run(parent, parent.held.inspectDraft);
+          requireEvidence(parent.current(), "stale");
+        }
         return local.run(parent, run);
       };
     },
@@ -161,7 +183,14 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       return nonblank(name) && use?.kind === "evidence" && use.action === "range"
         && op?.facts.field === name && op.current();
     },
-    record() { return structuredClone(source()?.facts.enrollment?.record); },
+    record() {
+      const op = source();
+      const record = op?.facts.enrollment?.record;
+      const head = op?.verifiedDraft();
+      if (!head || !record) return structuredClone(record);
+      if (!op?.current() || (record.proofs?.length ?? 0) >= op.facts.limits.scan) return;
+      return structuredClone({ ...record, proofs: [...record.proofs ?? [], head] });
+    },
     async authorize(call, original) {
       const op = source();
       if (!op || !nonblank(call.name) || !nonblank(call.op) || !nonblank(call.invocation)) return;

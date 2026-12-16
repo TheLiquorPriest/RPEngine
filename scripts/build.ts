@@ -48,6 +48,7 @@ import pkg from "../package.json";
 import { statedHash, STATEMENT_FILE, statementOf, statementText } from "../src/app/build-statement";
 import { UI_DOCS } from "../src/app/ui";
 import { installScan } from "./install-scan";
+import { packageIdentity, stageIdentity } from "./build-identity";
 import { writeFamilyList } from "./assistant/families";
 import { writeCallList } from "./ui/calls";
 import { writeGmSectionList } from "./ui/gm-sections";
@@ -142,6 +143,8 @@ function git(cwd: string, args: readonly string[]): string | null {
 
 /** Whether `dir` is the top of a git checkout of its own. */
 function ownCheckout(dir: string): boolean {
+  // A file install may include a hard link to a worktree's .git file.
+  if (dir === join(ROOT, "node_modules", "rp-harness")) return false;
   const top = git(dir, ["rev-parse", "--show-toplevel"])?.trim();
   return top !== undefined && realpathSync(top) === realpathSync(dir);
 }
@@ -257,7 +260,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     const seconds = Math.floor(Date.now() / 1000);
     const sha = git(ROOT, ["rev-parse", "--short=8", "HEAD"])?.trim() ?? null;
-    const sources = ["src", "guidance", "docs", "schemas", "package.json", "bun.lock", "tsconfig.json", "bunfig.toml", "scripts/build.ts"];
+    const sources = ["src", "guidance", "docs", "schemas", "patches", "package.json", "bun.lock", "tsconfig.json", "bunfig.toml", "scripts/build.ts", "scripts/build-identity.ts", "VERSION", "names.json", "CHANGELOG.md"];
     const harnessSha = ownCheckout(harness) ? (git(harness, ["rev-parse", "--short=8", "HEAD"])?.trim() ?? null) : null;
     const linked = harnessSha === null ? null : { sha: harnessSha, changed: (git(harness, ["status", "--porcelain", "--", "src", "guidance", "docs", "package.json", "bun.lock"]) ?? "").trim() !== "" };
     const dirty = sha !== null && ((git(ROOT, ["status", "--porcelain", "--", ...sources]) ?? "").trim() !== "" || linked?.changed === true);
@@ -267,6 +270,9 @@ async function main(argv: readonly string[]): Promise<number> {
     const built = sha === null ? null : linked === null ? sha : `${sha}-rph.${linked.sha}`;
     const id = built === null ? String(seconds) : dirty ? `${built}-dirty.${seconds}` : built;
     const stamp = { "process.env.LRE_BUILD_ID": JSON.stringify(id) };
+    const proof = process.env.RPE_RELEASE_PROVENANCE;
+    if (proof !== undefined && (linked || dirty || git(ROOT, ["status", "--porcelain"]) !== "")) fail("Release identity requires clean sources.");
+    const runtime = await packageIdentity(ROOT, id, git(ROOT, ["rev-parse", "HEAD"])?.trim() ?? null, proof);
     const roots = allowedRoots(ROOT, harness);
 
     rmSync(STAGE, { recursive: true, force: true });
@@ -282,7 +288,8 @@ async function main(argv: readonly string[]): Promise<number> {
       ...Object.values(BESIDE_APP).map(({ stamp: name, dir }) => [name, JSON.stringify(`./${dir}/`)]),
       ...Object.values(RUNTIME_ASSETS).map(({ stamp: name, out }) => [name, JSON.stringify(`./${out}`)]),
     ]);
-    await oneFile("the application", join(ROOT, ENTRIES.app), OUT.app, "bun", { ...stamp, ...beside }, roots, { ignoreDCEAnnotations: true });
+    const appStamp = { ...stamp, ...beside, __RPE_RUNTIME__: JSON.stringify(JSON.stringify(runtime)) };
+    await oneFile("the application", join(ROOT, ENTRIES.app), OUT.app, "bun", appStamp, roots, { ignoreDCEAnnotations: true });
     const version = run([process.execPath, join(STAGE, OUT.app), "--version"]);
     if (version.code !== 0 || version.out !== `rpe ${id}`) fail(`${OUT.app} --version said "${version.out}" (exit ${version.code}${version.err === "" ? "" : `, ${version.err}`}), not "rpe ${id}"`);
     mkdirSync(join(STAGE, "workers"), { recursive: true });
@@ -302,17 +309,22 @@ async function main(argv: readonly string[]): Promise<number> {
       const from = (path: string): string => relative(dirname(FRONTEND_ENTRY), join(ROOT, path));
       const entry = [`import { loader } from ${JSON.stringify(from(ENTRIES.loader))};`, `import { mount } from ${JSON.stringify(from(UI_SHELLS.extension))};`, "export const setup = loader(mount);", ""].join("\n");
       // Both UI bundles are minified: the page loads the extension's frontend on every visit to Lumiverse, and the web app on every visit to RPE.
-      const first = await oneFile("the extension's frontend", FRONTEND_ENTRY, OUT.frontend, "browser", stamp, roots, { files: { [FRONTEND_ENTRY]: entry }, minify: true });
+      // Identify the loaded pages even after a server swap. Never take their identity from a later fetch.
+      const header = runtime.state === "verified" ? { state: runtime.state, id, identity: runtime.identity } : runtime;
+      const pageStamp = { ...stamp, __RPE_PAGES__: JSON.stringify(JSON.stringify(header)) };
+      const first = await oneFile("the extension's frontend", FRONTEND_ENTRY, OUT.frontend, "browser", pageStamp, roots, { files: { [FRONTEND_ENTRY]: entry }, minify: true });
       // The first file is what Lumiverse loads on every visit: none of the previous build's packs or engine code, none of Build's own and none of the kept views is in it.
       const heavy = first.filter((input) => LIGHT_REFUSES.test(input));
       if (heavy.length > 0) fail(`the extension's first file holds what belongs to the kept chunk: ${heavy.slice(0, 8).join(", ")}${heavy.length > 8 ? ` and ${heavy.length - 8} more` : ""}`);
       // The kept views are the extension's second file: Lumiverse serves `entry_frontend_widget` beside the first and loads the first as one blob, so what the page loads later has to be a file of its own (src/ui/kept/host-file.ts).
       await oneFile("the extension's second file", join(ROOT, UI_SHELLS.kept), OUT.widget, "browser", stamp, roots, { minify: true });
       // The web app is minified and split: the kept chunk is a file of its own, fetched when a kept view is first shown.
-      const web = await bundle("the web app", { entrypoints: [join(ROOT, UI_SHELLS.web)], outdir: join(STAGE, OUT.ui), target: "browser", define: stamp, minify: true, splitting: true }, roots);
+      const web = await bundle("the web app", { entrypoints: [join(ROOT, UI_SHELLS.web)], outdir: join(STAGE, OUT.ui), target: "browser", define: pageStamp, minify: true, splitting: true }, roots);
       if (!web.outputs.some((path) => path === join(STAGE, OUT.ui, "index.html"))) fail(`the web app came out without ${OUT.ui}/index.html, which RPE serves at /ui/`);
     }
 
+    // Like _docs, these travel even when the interactive pages were omitted.
+    stageIdentity(STAGE, runtime);
     // The build's statement of its files, once all of them are staged; its hash goes into the backend.
     const statement = statementText(await statementOf(STAGE, id));
     writeFileSync(join(STAGE, OUT.statement), statement);
