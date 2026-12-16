@@ -5,10 +5,11 @@ import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { initializeWriter } from "rp-harness";
 import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
-import { gate, rigModels, scriptedModel } from "rp-harness/testing/rig";
+import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
 import type { RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import { replyProblems } from "../app/call";
+import { insertPageToken, observePageIssues } from "../../src/app/auth";
 import { storeStamp } from "../../src/app/retained-backup";
 import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -54,7 +55,7 @@ function authorityInputs(owner: RetentionOwner, turns: () => Turns | undefined, 
   };
 }
 
-async function fixture(preview = false, production = false, page?: "chat" | "chatless") {
+async function fixture(preview = false, production = false, page?: "chat" | "chatless", held?: Gate) {
   const bed = await makeBed();
   beds.push(bed);
   const config = { lumiverse: { url: null, user: OWNER } };
@@ -108,7 +109,7 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
             if (!task || state.follow && key.task !== task) { task = key.task; state.follow = false; }
             return task === key.task ? "owned" : "unknown";
           },
-          interrupted: () => false,
+          interrupted: run => state.interrupted === run,
         },
         async aliases() {
           const items = page === "chat" && issued ? [{ session: created, origin: { kind: "talk" as const, opened: 1 } }] : [];
@@ -119,14 +120,14 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
     },
   };
   const state = { missing: false, revoked: false, follow: false, releases: 0, registered: true, policy: true,
-    conflict: false, change: (_original: OriginalTalk) => {}, afterBind: async () => {} };
+    conflict: false, interrupted: "", change: (_original: OriginalTalk) => {}, afterBind: async () => {} };
   let scope: TrustedRunScope, saved: OriginalTalk | undefined, issuer: RetentionAuthority;
   const first: { call: string; args: JsonObject } = production ? { call: "tool_search", args: { guide: "todo" } }
     : preview ? { call: tool.name, args: { ref: "log", rev: "1" } } : { call: "todo", args: { items: [] } };
   const waiting = gate();
   const model = scriptedModel(page ? [
     { pieces: [{ text: "A" }] }, { pieces: [{ hold: waiting }, { text: "B" }] }, { pieces: [{ text: "C" }] },
-  ] : [{ pieces: [first] }, { pieces: [{ text: "B" }] }],
+  ] : [{ pieces: [first] }, { pieces: [...(held ? [{ hold: held }] : []), { text: "B" }] }],
     { contextWindow: 128_000, maxTokens: 4000 });
   let turns: Turns | undefined;
   const connect: RetentionConnect = async app => {
@@ -249,7 +250,7 @@ async function fixture(preview = false, production = false, page?: "chat" | "cha
   scope = await lane.read(auth, { kind: "talk", operation: "talk-page", id: session, session, chat, depth: "summary" },
     signal, async scope => structuredClone(scope));
   const send = (message = "bay", read?: TalkRead) => lane.post(auth, session, message, {
-    progress() {}, content() {}, finish() {}, error(e) { throw Error(JSON.stringify(e)); },
+    progress() {}, content() {}, finish() {}, error(e) { if (!held || e.code !== "closed") throw Error(JSON.stringify(e)); },
   }, signal, () => { placed = true; }, read);
   const resume = () => issuer.enroll!(structuredClone(saved!.request), signal);
   async function reopen() {
@@ -301,6 +302,33 @@ test("the installed writer holds the original Assistant grant across the real st
   expect(await resume()).toBeUndefined();
   hold?.release();
   expect(port.capture()).toBeUndefined();
+});
+
+test.each(["current", "revoked", "forced"])("normal shutdown rechecks the enrolled read before parking (%s)", async mode => {
+  const held = gate();
+  const { app, state, model, send, resume, bindings, received } = await fixture(true, false, undefined, held);
+  const post = send();
+  try {
+    await Promise.race([model.received(2), post.then(() => { throw Error("ended"); })]);
+    expect(received).toHaveLength(1);
+    expect(bindings).toHaveLength(1);
+    app.builds.stopping.addEventListener("abort", () => {
+      if (mode === "revoked") state.policy = false;
+      if (mode === "forced") app.builds.close();
+    }, { once: true });
+    const closing = app.close();
+    const [result, end, late] = await Promise.allSettled([post, closing, resume()]);
+    expect(end.status).toBe("fulfilled");
+    expect(late).toEqual({ status: "fulfilled", value: undefined });
+    if (mode !== "current") expect(result).toMatchObject({ status: "rejected", reason: { message: "forbidden" } });
+    else if (result.status === "rejected") throw result.reason;
+    expect(state.releases).toBe(1);
+    expect(bindings).toHaveLength(1);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
 });
 
 test("the enrolled Assistant recovers a lost Close only with the retained writer and a new authenticated read", async () => {
@@ -730,7 +758,7 @@ function pageRoutes({ app, auth, http }: Pick<Awaited<ReturnType<typeof fixture>
 }) {
   const routes = app.routes.fix();
   type Paths = ReturnType<typeof talkRoutes>;
-  return async function call<S extends string>(method: "GET" | "POST", suffix: S, talk: string, query = {}, body?: unknown,
+  return async function call<M extends "GET" | "POST", S extends string>(method: M, suffix: S, talk: string, query = {}, body?: unknown,
     op = "", stop = signal) {
     const path = "/api/v1/talks" + suffix;
     const route = routes.get(path)?.get(method)?.route;
@@ -759,7 +787,7 @@ function pageRoutes({ app, auth, http }: Pick<Awaited<ReturnType<typeof fixture>
       const reply = await route.handle({ params: { talk, op }, query, body, user: OWNER, auth, signal: stop });
       sent = JSON.parse(JSON.stringify(reply));
     }
-    type Reply = RouteReply<S extends "" ? Paths[1] : Extract<Paths[number], { path: `/api/v1/talks${S}` }>>;
+    type Reply = RouteReply<S extends "" ? Paths[M extends "GET" ? 0 : 1] : Extract<Paths[number], { path: `/api/v1/talks${S}` }>>;
     function valid(value: unknown): value is Reply {
       const problems = replyProblems(app, method + " " + path, value);
       expect(problems).toEqual([]);
@@ -1204,24 +1232,101 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
   }
 });
 
-for (const root of ["chat", "chatless"] as const) test("a signed " + root + " page recovers only the original lost Close on the held writer", async () => {
+test("signed page issuance lasts through later sign-ins and their expiry", async () => {
+  const bed = await makeBed();
+  try {
+    const app = await bed.open({ config: { auth: { pageTokenMinutes: 1 } } });
+    const issued = observePageIssues(app.auth, app.db);
+    const session = await app.auth.mintSession("web shell");
+    const credential = app.auth.answer("page", session.token, "tcp")!.credential!;
+    expect(issued(credential, app.now())).toBeTrue();
+    // More than the former eviction threshold, without keeping the
+    // short sessions live for the whole lifetime of the web session.
+    for (let i = 0; i < 10_000; i++) {
+      if (i && i % 1000 === 0) bed.clock.now += 60_000;
+      await app.auth.mintPageToken(OWNER, "extension");
+    }
+    bed.clock.now += 60_000;
+    await app.auth.mintPageToken(OWNER, "extension");
+    expect(app.auth.answer("page", session.token, "tcp")!.credential).toEqual(credential);
+    expect(issued(credential, app.now())).toBeTrue();
+    await app.auth.endSession(credential.hash);
+    expect(issued(credential, app.now())).toBeFalse();
+  } finally { await bed.remove(); }
+});
+
+test("signed page issuance follows the committing writer and mount", async () => {
+  const bed = await makeBed();
+  try {
+    const app = await bed.open({ config: { auth: { pageTokenMinutes: 1 } } });
+    const { auth, db } = app;
+    const login = (page: { token: string }) => auth.answer("page", page.token, "tcp")!.credential!;
+    const ordinary = await auth.mintSession("web shell");
+    const prior = login(ordinary);
+    expect(db.query("SELECT 1 FROM temp.sqlite_schema WHERE name = 'page_issue'").get()).toBeNull();
+    const first = observePageIssues(auth, db);
+    expect(first(prior, app.now())).toBeFalse();
+    const old = login(await auth.mintSession("web shell"));
+    expect(first(old, app.now())).toBeTrue();
+    const pending = auth.mintSession("web shell");
+    const issued = observePageIssues(auth, db);
+    const queued = login(await pending);
+    expect(first(old, app.now())).toBeFalse();
+    const current = login(await auth.mintPageToken(OWNER, "extension"));
+    expect(issued(current, app.now())).toBeTrue();
+    for (const other of [prior, old, queued, { ...current, madeBy: "web shell" }, { ...current, until: old.until }]) {
+      expect(issued(other, app.now())).toBeFalse();
+    }
+    expect(login(ordinary)).toEqual(prior);
+    const counts = () => db.query(`SELECT (SELECT count(*) FROM main.page_token WHERE kind='page') AS pages,
+      (SELECT count(*) FROM temp.page_issue) AS proofs`).get();
+    expect(counts()).toEqual({ pages: 4, proofs: 2 });
+    await app.writes.run(writer => writer.run(`CREATE TEMP TRIGGER cancel_issue AFTER INSERT ON page_issue
+      BEGIN SELECT RAISE(ABORT, 'cancelled'); END;`));
+    await expect(auth.mintSession("web shell")).rejects.toThrow("cancelled");
+    expect(counts()).toEqual({ pages: 4, proofs: 2 });
+    expect(issued(current, app.now())).toBeTrue();
+    await app.writes.run(writer => writer.run("DROP TRIGGER temp.cancel_issue"));
+    bed.clock.now = current.until!;
+    expect(issued(current, app.now())).toBeFalse();
+    const fresh = login(await auth.mintSession("web shell"));
+    expect(counts()).toEqual({ pages: 4, proofs: 2 });
+    expect(issued(fresh, app.now())).toBeTrue();
+    await app.writes.run(writer => writer.run("UPDATE page_token SET made = made - 1 WHERE hash = ?", [fresh.hash]));
+    expect(issued(fresh, app.now())).toBeFalse();
+    await auth.endSession(fresh.hash);
+    expect(counts()).toEqual({ pages: 3, proofs: 1 });
+    expect(issued(fresh, app.now())).toBeFalse();
+    const other = await makeBed();
+    try {
+      const separate = await other.open();
+      const wrong = observePageIssues(auth, separate.db);
+      expect(wrong(login(await auth.mintSession("web shell")), app.now())).toBeFalse();
+      expect(counts()).toEqual({ pages: 4, proofs: 1 });
+    } finally { await other.remove(); }
+  } finally { await bed.remove(); }
+});
+
+for (const root of ["chat", "chatless"] as const) test("a signed " + root + " page recovers only the original lost Close across writers", async () => {
   const bed = await makeBed();
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   try {
     const { setup, first, auth, config, local } = await initialOwner(bed);
     const model = scriptedModel([{ pieces: [{ text: "B" }] }], { contextWindow: 128_000, maxTokens: 4000 });
-    const open = async () => {
+    let approved = true;
+    const open = async (cleanup?: (app: typeof setup) => Promise<void>) => {
       let turns: Turns | undefined;
       let physical: RetentionOwner | undefined;
       const retention = assistantRetention((_, owner) => {
         physical = owner;
-        return authorityInputs(owner, () => turns, () => true);
+        return authorityInputs(owner, () => turns, () => approved);
       });
       const composition = compose({ ...local, retention,
         harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
-      const app = await bed.open({ areas: composition.areas, config });
+      const app = await bed.open({ areas: composition.areas, config: { ...config, auth: { pageTokenMinutes: 1 } } });
       turns = composition.turns()!;
-      const token = await app.auth.mintSession("web shell");
+      await cleanup?.(app);
+      const token = root === "chat" ? await app.auth.mintSession("web shell") : await app.auth.mintPageToken(OWNER, "extension");
       const auth = app.auth.answer("page", token.token, "tcp")!;
       const owner = physical!;
       const disk = owner.durable!;
@@ -1246,10 +1351,25 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
       return { app, auth, turns, lane: turns.authority!, cut, http: token.token };
     };
     await prepareRetainedOwner(setup, first, auth);
+    const row = (app: typeof setup, hash: string) => app.db.query<{ id: number; made: number }, [string]>(
+      "SELECT rowid AS id,made FROM page_token WHERE hash=?").get(hash);
+    const top = await setup.auth.mintSession("web shell");
+    const topHash = setup.auth.answer("page", top.token, "tcp")!.credential!.hash;
+    const old = row(setup, topHash)!;
     await setup.close();
 
-    const before = await open();
+    // Remove two rows after mount so the first signed command uses a
+    // lower row number. On the next mount remove just the last one.
+    const before = await open(async mounted => {
+      if (root === "chat") bed.clock.now = top.expires;
+      else {
+        await mounted.auth.endSession(topHash);
+        await mounted.auth.endSession(auth.credential!.hash);
+      }
+    });
     const { app, lane, turns } = before;
+    expect(row(app, before.auth.credential!.hash)!.id).toBeLessThan(old.id);
+    expect(row(app, topHash)).toBeNull();
     const shared = await lane.openThread!(before.auth, chat, signal);
     const alone = await lane.openThread!(before.auth, null, signal);
     const call = pageRoutes(before);
@@ -1318,22 +1438,65 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     await app.auth.endSession(before.auth.credential!.hash);
     await expect(call("GET", "/:talk/close/:op", id, {}, undefined, close.op)).rejects.toThrow();
     expect(await lane.closeIntent!({ user: OWNER, auth: current, signal }, close.op)).toEqual(signed);
-    const renewed = pageRoutes({ app, auth: current, http: next.token });
-    await expect(renewed("GET", "/:talk/close/:op", shared.session, {}, undefined, close.op)).rejects.toThrow();
+    const renewedPage = pageRoutes({ app, auth: current, http: next.token });
+    await expect(renewedPage("GET", "/:talk/close/:op", shared.session, {}, undefined, close.op)).rejects.toThrow();
+    const last = await app.auth.mintPageToken(OWNER, "extension");
+    const retired = app.auth.answer("page", last.token, "tcp")!;
+    const high = row(app, retired.credential!.hash)!;
     await app.close();
-    const after = await open();
+    const after = await open(async mounted => {
+      if (root === "chat") await mounted.auth.endSession(retired.credential!.hash);
+      else bed.clock.now = last.expires;
+    });
+    const issued = row(after.app, after.auth.credential!.hash)!;
+    expect(issued.id).toBe(high.id);
+    if (root === "chat") expect(issued.made).toBe(high.made);
+    expect(row(after.app, retired.credential!.hash)).toBeNull();
+    expect(after.app.auth.answer("page", last.token, "tcp")).toBeNull();
+    expect(after.app.auth.answer("page", next.token, "tcp")).toEqual(current);
     const cold = await after.cut();
     expect(cold.writer).not.toBe(prior.writer);
     expect(cold.account!.revision).not.toBe(prior.account!.revision);
     expect(after.lane.current()).toEqual(prior.account!.scope);
-    // Neither the signed lookup nor the first cold head read can authorize
-    // execution of a press belonging to the previous physical lease.
-    await expect(after.lane.closeIntent!({ user: OWNER, auth: after.auth, signal }, close.op)).rejects.toThrow("stale");
-    expect(after.lane.current()).toBeDefined();
+    const intent = (auth: typeof current) => after.lane.closeIntent!({ user: OWNER, auth, signal }, close.op);
+    await expect(intent(current)).rejects.toThrow("stale");
+    await expect(intent(retired)).rejects.toThrow("forbidden");
+    // A valid login committed outside this mount's Auth cannot supply
+    // the issuance proof, even with a newer row and matching timestamp.
+    const outside = await after.app.writes.run(db => insertPageToken(db, OWNER, "extension", 60_000, after.app.now()));
+    const login = after.app.auth.answer("page", outside.token, "tcp")!;
+    expect(row(after.app, login.credential!.hash)!.id).toBeGreaterThan(issued.id);
+    await expect(intent(login)).rejects.toThrow("stale");
+    await expect(intent({ ...after.auth, user: "other" })).rejects.toThrow("forbidden");
+    approved = false;
+    await expect(intent(after.auth)).rejects.toThrow("stale");
+    approved = true;
+    const renewed = (await intent(after.auth))!;
+    expect(renewed.close!.writer).toBe(cold.writer!);
+    expect(renewed.close!.scope).toEqual(signed!.close!.scope);
+    if (root === "chatless") expect(renewed.close!.catalog!.writer).toBe(cold.writer!);
+    const { target: destination, control, variant } = renewed;
+    let admitted = false;
+    await expect(after.lane.command(after.auth, destination, control, variant, signal, async () => {
+      admitted = true;
+    }, digest(signed))).rejects.toThrow();
+    expect(admitted).toBeFalse();
+    await expect(after.lane.command(after.auth, destination, { ...control, attempt: "other" }, variant,
+      signal, async () => { admitted = true; }, digest(renewed))).rejects.toThrow();
+    await expect(after.lane.command(after.auth, { ...destination, generation: "other" }, control, variant,
+      signal, async () => { admitted = true; }, digest(renewed))).rejects.toThrow();
+    expect(admitted).toBeFalse();
+    await after.lane.command(after.auth, destination, control, variant, signal, async scope => {
+      const candidate = { scope, control, variant, argsDigest: digest({ scope, control, variant }) };
+      const owner = after.turns.env.owner!;
+      expect(await owner.authorize(candidate, "admission")).toBeTrue();
+      expect(await owner.authorize(candidate, "effect")).toBeFalse();
+    }, digest(renewed));
     const again = pageRoutes(after);
-    await expect(again("GET", "/:talk/close/:op", id, {}, undefined, close.op)).rejects.toThrow("stale");
-    expect(after.lane.current()).toEqual(prior.account!.scope);
-    await expect(again("POST", "/:talk/close", id, close)).rejects.toThrow("stale");
+    const reopened = after.turns.harness.talks!;
+    after.turns.harness.talks = { ...reopened, async closeThread() { writes++; throw Error("duplicate"); } };
+    await expect(pageRoutes({ app: after.app, auth: current, http: next.token })("GET", "/:talk/close/:op", id, {}, undefined, close.op))
+      .rejects.toThrow("stale");
     const thread = await again("GET", "/:talk", id, { limit: 1 });
     expect(thread.talk).toMatchObject({ id, generation, epoch, state: "closed" });
     expect(thread.entries).toHaveLength(1);
@@ -1351,6 +1514,20 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     expect(events).toMatchObject({ run, generation, more: true });
     expect(events.items).toHaveLength(1);
     expect(events.items[0]!.kind).toBe("run_started");
+
+    expect(await after.cut()).toEqual(cold);
+    // Harness reads the receipt on the command seat. Its first opening
+    // may create a WAL, but the other files and the repeat stay untouched.
+    expect((await again("GET", "/:talk/close/:op", id, {}, undefined, close.op)).receipt).toEqual(receipt.receipt);
+    const inspected = await after.cut();
+    expect(inspected.writer).toBe(cold.writer);
+    expect(inspected.account).toEqual(cold.account);
+    for (const [store, stamp] of cold.files) {
+      if (store !== renewed.close!.store) expect(inspected.files.get(store)).toBe(stamp);
+      else expect(inspected.files.get(store)!.split("/")[0]).toBe(stamp.split("/")[0]);
+    }
+    expect((await again("POST", "/:talk/close", id, close)).receipt).toEqual(receipt.receipt);
+    expect(writes).toBe(1);
 
     // Losing permission after admission must suppress even a completed
     // cold read. Neither a cancelled request nor a logout retires the owner.
@@ -1372,16 +1549,23 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
       return result;
     })).rejects.toThrow("stale");
     expect(read).toBeTrue();
+    await expect(intent(after.auth)).rejects.toThrow("forbidden");
     await expect(again("GET", "/:talk", id, { limit: 1 })).rejects.toThrow();
     expect(seat.interrupted(run)).toBeFalse();
-    expect(await after.cut()).toEqual(cold);
+    expect(await after.cut()).toEqual(inspected);
     const archive = await after.app.hooks.assistant.backups!().make();
     const entries = await new Bun.Archive(await readFile(archive.path)).files();
     expect([...entries.keys()].filter(key => key.endsWith("/rph.sqlite"))).toHaveLength(3);
-    expect(await after.cut()).toEqual(cold);
+    expect(await after.cut()).toEqual(inspected);
     expect(after.app.db.query("SELECT COUNT(*) AS n FROM talk_authorization").get()).toEqual({ n: 2 });
     expect(model.requests).toHaveLength(1);
+    const file = await after.turns.env.durable!.file(root === "chat" ? { user: OWNER, chat } : { user: OWNER, session: id });
     await after.app.close();
+    // Even byte-identical content under the same name has a different birth.
+    const displaced = join(bed.paths.root, "displaced");
+    await rename(file, displaced);
+    await writeFile(file, await readFile(displaced), { flag: "wx" });
+    await expect(open()).rejects.toThrow();
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
@@ -1464,5 +1648,294 @@ for (const root of ["chat", "chatless"] as const) test("the retained page authen
   } finally {
     b.waiting.open();
     await Promise.allSettled(completions);
+  }
+});
+
+for (const root of ["chat", "chatless"] as const) test("normal shutdown checkpoints the queued original on " + root, async () => {
+  const b = await fixture(false, true, root);
+  const call = pageRoutes(b);
+  const { app, auth, lane, completions, receipts, model } = b;
+  const selected = root === "chat" ? chat : null;
+  try {
+    const { talk: { id } } = await call("POST", "", "", {}, { chat: selected, message: "bay" });
+    await completions[0];
+    await call("POST", "/:talk/messages", id, {}, { message: "coast" });
+    const post = completions[1];
+    await Promise.race([model.received(2), post.then(() => { throw Error("ended"); })]);
+    const head = { kind: "talk", operation: "talk-head", depth: "summary", session: id, chat: selected, id } as const;
+    const active = await lane.read(auth, head, signal, scope => b.harness.talks!.head!(scope));
+    if ("unavailable" in active || !active.stoppable) throw Error("missing run");
+    const run = active.stoppable.run;
+    expect(active.view.run).toBe(run);
+    const closing = app.close();
+    expect(app.builds.barred).toBeTrue();
+    expect(app.builds.writerBarred).toBeFalse();
+    const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
+    const [result, end, refused] = await Promise.allSettled([post, closing, late]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused.status).toBe("rejected");
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    expect(receipts).toEqual([id, id]);
+    if (result.status === "rejected") throw result.reason;
+    b.state.interrupted = run;
+    const next = await b.reopen();
+    const parked = await next.lane.read(next.auth, head, signal, scope => next.harness.talks!.head!(scope));
+    if ("unavailable" in parked) throw Error(parked.unavailable);
+    expect(parked.stoppable).toEqual(active.stoppable);
+    expect(parked.view.run).toBeUndefined();
+    const generation = active.generation;
+    const trace = await next.lane.read(next.auth, { kind: "run", id: run, session: id, chat: selected, run, generation,
+      depth: "summary", operation: "trace-page" }, signal, scope => next.harness.watches.tracePage!({ scope, run, generation }, {}));
+    expect(trace.items.length).toBeGreaterThan(0);
+    expect(trace.items.some(item => item.kind === "run_ended")).toBeFalse();
+    expect(next.app.db.query("SELECT state FROM talk_authorization WHERE user=? AND run=?").get(OWNER, run))
+      .toEqual({ state: "closed" });
+    expect(next.receipts).toHaveLength(0);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    b.waiting.open();
+    await Promise.allSettled([...completions, app.close()]);
+  }
+});
+
+test.each(["current", "policy", "credential", "forced"])("normal shutdown preserves only a verified original read (%s)", async mode => {
+  const held = gate();
+  const { app, auth, lane, state, send, port, model, reopen } = await fixture(false, true, undefined, held);
+  const authorize = port.authorize.bind(port);
+  let dispatched = 0;
+  const approved = Promise.withResolvers<void>();
+  spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+    const plan = await authorize(call, admission, proof);
+    if (admission && plan) {
+      dispatched++;
+      state.follow = true;
+    }
+    if (admission || !plan) approved.resolve();
+    return plan;
+  });
+  const post = send("bay", { kind: "guide", tool: "todo" });
+  try {
+    await Promise.race([approved.promise, post]);
+    expect(dispatched).toBe(1);
+    await Promise.race([model.received(2), post]);
+    expect(model.requests).toHaveLength(2);
+    const row = app.db.query<{ run: string; original: string; binding: string; state: string }, [string]>(
+      "SELECT run,original,binding,state FROM talk_authorization WHERE user=?").get(OWNER)!;
+    expect(row.state).toBe("dispatched");
+    const { run } = row;
+    const memo: ReadBinding = JSON.parse(row.binding);
+    const key = { run, session, chat, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint };
+    if (mode === "credential") await app.auth.endSession(auth.credential!.hash);
+    app.builds.stopping.addEventListener("abort", () => {
+      if (mode === "policy") state.policy = false;
+      if (mode === "forced") app.builds.close();
+    }, { once: true });
+    const closing = app.close();
+    const [result, end, late, newPost] = await Promise.allSettled([
+      post, closing, lane.receipt!(auth, key, "verify", signal), send(),
+    ]);
+    expect(end.status).toBe("fulfilled");
+    expect(late.status).toBe("rejected");
+    expect(newPost.status).toBe("rejected");
+    if (mode === "current" && result.status === "rejected") throw result.reason;
+    if (mode !== "current") expect(result.status).toBe("rejected");
+    state.policy = true;
+    const next = await reopen();
+    const persisted = next.app.db.query("SELECT run,original,binding,state FROM talk_authorization WHERE user=? AND run=?")
+      .get(OWNER, run);
+    expect(persisted).toEqual({ ...row, state: mode === "current" ? "closed" : "dispatched" });
+    const saved: { original: OriginalTalk } = JSON.parse(row.original);
+    expect(await next.issuer.enroll!(saved.original.request, signal)).toBeUndefined();
+    if (mode === "credential") await expect(next.lane.receipt!(auth, key, "verify", signal)).rejects.toThrow();
+    else expect(await next.lane.receipt!(auth, key, "verify", signal)).toBe(mode === "current");
+    expect(await next.lane.receipt!(next.auth, key, "verify", signal)).toBeFalse();
+    expect(dispatched).toBe(1);
+    expect(model.requests).toHaveLength(2);
+  } finally {
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
+});
+
+test.each(["bound", "dispatched"])("normal shutdown bars dispatch during the original read check (%s)", async phase => {
+  const held = gate();
+  const { app, auth, send, port, model, reopen, harness } = await fixture(false, true, undefined, held);
+  const authorize = port.authorize.bind(port);
+  const entering = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let refused = false;
+  const list = harness.definitions.list.bind(harness.definitions);
+  // Stop either before entering dispatch, or while its last registry
+  // recheck is outstanding after the writer has recorded the attempt.
+  let checking = false;
+  spyOn(harness.definitions, "list").mockImplementation(async (...args) => {
+    if (checking && phase === "dispatched" && app.db.query(
+      "SELECT 1 FROM talk_authorization WHERE user=? AND state='dispatched'").get(OWNER)) {
+      entering.resolve();
+      await resume.promise;
+    }
+    return list(...args);
+  });
+  spyOn(port, "authorize").mockImplementation(async (call, admission, proof) => {
+    if (!admission) return authorize(call, admission, proof);
+    checking = true;
+    if (phase === "bound") {
+      entering.resolve();
+      await resume.promise;
+    }
+    const plan = await authorize(call, admission, proof);
+    refused = !plan;
+    return plan;
+  });
+  const post = send("bay", { kind: "guide", tool: "todo" });
+  try {
+    await Promise.race([entering.promise, post]);
+    const row = app.db.query<{ run: string; binding: string; state: string }, [string]>(
+      "SELECT run,binding,state FROM talk_authorization WHERE user=?").get(OWNER)!;
+    expect(row.state).toBe(phase);
+    const closing = app.close();
+    resume.resolve();
+    const [result, end] = await Promise.allSettled([post, closing]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused).toBeTrue();
+    expect(result.status).toBe("rejected");
+    const next = await reopen();
+    expect(next.app.db.query("SELECT run,binding,state FROM talk_authorization WHERE user=?").get(OWNER)).toEqual(row);
+    const memo: ReadBinding = JSON.parse(row.binding);
+    const key = { session, chat, run: row.run, op: memo.op, invocation: memo.invocation, checkpoint: memo.checkpoint };
+    expect(await next.lane.receipt!(auth, key, "verify", signal)).toBeFalse();
+    expect(model.requests).toHaveLength(1);
+  } finally {
+    resume.resolve();
+    held.open();
+    await Promise.allSettled([post, app.close()]);
+  }
+});
+
+test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a signed shutdown retains only the admitted checkpoint (%s)", async mode => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  const held = gate();
+  const release = Promise.withResolvers<void>();
+  try {
+    const { setup, first, auth, config, local } = await initialOwner(bed);
+    const active = mode.startsWith("active ");
+    const selected = mode.endsWith("chatless") ? null : chat;
+    const prior = active ? undefined : await createRetainedThread(setup, first, auth, selected);
+    if (active) await prepareRetainedOwner(setup, first, auth);
+    await setup.close();
+    const entered = Promise.withResolvers<void>();
+    const model = scriptedModel([() => {
+      entered.resolve();
+      return { pieces: [{ hold: held }, { text: "B" }] };
+    }], { contextWindow: 128_000, maxTokens: 4000 });
+    const open = async () => {
+      let turns: Turns | undefined;
+      const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
+      const composition = compose({ ...local, retention,
+        harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+      const app = await bed.open({ areas: composition.areas, config });
+      turns = composition.turns()!;
+      const token = await app.auth.mintSession("web shell");
+      if (active) await app.start();
+      return { app, auth: app.auth.answer("page", token.token, "tcp")!, turns, lane: turns.authority!,
+        http: active ? token.token : undefined };
+    };
+    const before = await open();
+    const { app, lane } = before;
+    const call = pageRoutes(before);
+    const post = lane.post.bind(lane);
+    const queued: Promise<void>[] = [];
+    let placed = 0;
+    spyOn(lane, "post").mockImplementation((who, session, text, sink, stop, stored, read) => {
+      const result = post(who, session, text, sink, stop, () => { placed++; stored?.(); }, read);
+      queued.push(result);
+      return result;
+    });
+    const id = prior ? prior.session : (await call("POST", "", "", {}, { chat: selected, message: "bay" })).talk.id;
+    if (prior) await call("POST", "/:talk/messages", id, {}, { message: "bay" });
+    expect(queued).toHaveLength(1);
+    await Promise.race([entered.promise, queued[0].then(() => { throw Error("ended"); })]);
+    const row = app.db.query<{ run: string; original: string }, [string]>(
+      "SELECT run,original FROM talk_authorization WHERE user=?").get(OWNER)!;
+    const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+    const { run } = row;
+    const { generation } = original.request.scope;
+    const catalog = (mounted: typeof app) => mounted.db.query<{ store: string }, [string, string]>(
+      "SELECT store FROM retention_store WHERE user=? AND catalog=?").get(OWNER, digest(selected));
+    const shelf = catalog(app);
+    expect(original.request.scope.session).toBe(id);
+    expect(original.request.scope.chat ?? null).toBe(selected);
+    expect(original.request.run).toBe(run);
+    expect(shelf).not.toBeNull();
+    expect(shelf!.store === original.request.store).toBe(selected !== null);
+    if (mode === "forced") app.builds.stopping.addEventListener("abort", () => app.builds.close(), { once: true });
+    else if (!active) {
+      // Finish the actual reply, then start shutdown while the writer
+      // is still checking the role for its final signed transaction.
+      const checking = Promise.withResolvers<void>();
+      const talks = before.turns.talks;
+      const agent = talks.agent.bind(talks);
+      spyOn(talks, "agent").mockImplementation(async (...args) => {
+        const result = await agent(...args);
+        checking.resolve();
+        await release.promise;
+        return result;
+      });
+      held.open();
+      await Promise.race([checking.promise, queued[0].then(() => { throw Error("ended"); })]);
+    }
+    const closing = app.close();
+    release.resolve();
+    expect(app.builds.barred).toBeTrue();
+    const late = call("POST", "/:talk/messages", id, {}, { message: "late" });
+    const [result, end, refused] = await Promise.allSettled([queued[0], closing, late]);
+    expect(end.status).toBe("fulfilled");
+    expect(refused.status).toBe("rejected");
+    expect(placed).toBe(1);
+    expect(model.requests).toHaveLength(1);
+    // HTTP bars the late request before dispatch. Direct handlers reach
+    // the lane, where the second post must reject before storage.
+    if (active) {
+      expect(held.isOpen).toBeFalse();
+      expect(queued).toHaveLength(1);
+    } else expect(await Promise.allSettled(queued.slice(1))).toMatchObject([{ status: "rejected" }]);
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    if (mode === "forced") expect(result.status).toBe("rejected");
+    else if (result.status === "rejected") throw result.reason;
+    const after = await open();
+    try {
+      expect(after.app.db.query("SELECT run,original,state FROM talk_authorization WHERE user=? LIMIT 2").all(OWNER))
+        .toEqual([{ ...row, state: mode === "forced" ? "issued" : "closed" }]);
+      expect(catalog(after.app)).toEqual(shelf);
+      expect(after.auth.credential!.hash).not.toBe(before.auth.credential!.hash);
+      const target = { kind: "run", id: run, session: id, chat: selected, run, generation, depth: "summary" } as const;
+      const { watches } = after.turns.harness;
+      if (active) {
+        const heads = await after.lane.read(after.auth, { ...target, operation: "run-heads" }, signal,
+          scope => watches.runHeads!(scope, run, { limit: 1, signal }));
+        expect(heads.items).toMatchObject([{ run, generation, state: "parked", high: 3 }]);
+      }
+      const trace = await after.lane.read(after.auth, { ...target, operation: "trace-page" }, signal,
+        scope => watches.tracePage!({ scope, run, generation }, { limit: 16, signal }));
+      expect(trace.items.length).toBeGreaterThan(0);
+      expect(trace.items.some(item => item.kind === "run_ended")).toBe(!active && mode !== "forced");
+      if (active) {
+        expect(trace).toMatchObject({ run, generation, more: false });
+        expect(trace.items.map(item => item.kind)).toEqual(["run_started", "agent_started", "call_started"]);
+        const read = pageRoutes(after);
+        const page = await read("GET", "/:talk", id, { limit: 2 });
+        expect(page.talk).toMatchObject({ id, generation, state: "open" });
+        expect(page.entries).toMatchObject([{ kind: "user", text: "bay" }]);
+        const list = await read("GET", "", "", { chat: selected ?? "none", limit: 2 });
+        expect(list.items).toMatchObject([{ id, generation, state: "open" }]);
+        expect(held.isOpen).toBeFalse();
+      }
+      expect(model.requests).toHaveLength(1);
+    } finally { await after.app.close(); }
+  } finally {
+    held.open();
+    release.resolve();
+    try { await bed.remove(); } finally { lock.release(); }
   }
 });
