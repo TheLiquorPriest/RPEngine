@@ -2,7 +2,7 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
+  AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, Fence, Receipt, ToolCtx, ToolResult, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
 import type { SteerAction, SteerCall, SteerSource } from "../steer-binding";
@@ -67,9 +67,23 @@ export type Enrollment = {
 };
 export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string };
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
-export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
-export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
-export interface Destinations extends Pick<EvidenceHost, "provenance"> {
+export type DeskGrant = {
+  operation: { name: string; args: JsonValue };
+  checkpoint: string; chat: string; stamp: string; reality: string; policy: Ref; approval: Approval;
+  previous?: { request: Request; receipt: Receipt };
+};
+export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval; desk?: DeskGrant };
+export type CallProof = NonNullable<Parameters<ProducerPort["authorize"]>[2]>;
+export type DeskProof = { approved: ApprovalPlan; proof: CallProof; custody: string; record: Admission["use"] };
+export type DeskRunner = (ctx: ToolCtx, name: string, args: JsonValue,
+  run: (execution: import("../desk-effects").DeskExecution) => Promise<ToolResult>) => Promise<ToolResult>;
+export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue; desk?: DeskProof };
+export type DeskSlot = { unit: Unit; fence?: Fence; used: boolean };
+type Origin = Parameters<EvidenceHost["provenance"]>[2];
+export interface Destinations {
+  // Only the authenticated writer sees this private comparison. An owner
+  // supporting restart retains it with the intent and returns it from unit().
+  provenance(db: Database, scope: TrustedScope, origin: Origin & { deskUnit?: Unit }): ReturnType<EvidenceHost["provenance"]>;
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.
   // The request is a selector only. Re-read the result before dispatch.
@@ -223,6 +237,7 @@ export interface LaneAuthority extends LaneCalls {
   receipt?(auth: CallAuth, key: TalkReceipt, action: "verify" | "withdraw", signal: AbortSignal): Promise<boolean>;
   produce<T>(producer: Producer, signal: AbortSignal, call: (scope: TrustedRunScope,
     services: { evidence: EvidenceService; effects: EffectService }) => Promise<T>): Promise<T>;
+  desk?: DeskRunner;
   correction?(admission: ToolAdmission): (CorrectionGrant & { call: ProducerCall; checkpoint: string }) | undefined;
   trace(target: TraceTarget): boolean;
   beatCount(scope: TrustedScope, work: WorkRef): { value: number; proof: Ref } | undefined;

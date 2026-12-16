@@ -507,6 +507,10 @@ export class PlayService {
       // with the edit, so that the next turn is told what was pressed by those words (`ownerEditsBefore`).
       const did = ask.kind === "action" ? pressedLine(await this.pressed(user, chat, { action: ask.action, values: ask.params, from: tapFrom(ask.source) }, ask.text ?? "")) : null;
       const answers = desk ? await this.part() : undefined;
+      if (desk && answers) desk.describe = advised => {
+        const reports = adviceWords(advised);
+        return { reports, words: reports.length ? answerWords(answers, "applied_advised", { reports: reports.join(SENTENCES) }) : "" };
+      };
       const { undo, advised } = await recordOwnerEdit({ ...this.deps, desk }, user, chat, { ...request, ...(did !== null ? { pressed: did } : {}) } as unknown as JsonObject, tell, resolve, shown);
       const reports = adviceWords(advised);
       const words = undo === null ? await this.words("changes_nothing") :

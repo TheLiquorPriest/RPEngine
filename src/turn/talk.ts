@@ -142,7 +142,7 @@ export class Talks {
     this.desk = new DeskEffects(deps.store, {
       current: scope => this.#authority(scope),
       keep: (db, origin, chat, ids, signal) => this.#keep(db, origin.scope, origin.tool, origin.call, origin.admission.invocation, ids, undefined, signal, chat),
-      unit: (user, id, limits) => this.#units({ user }, [id], limits).units.get(id),
+      unit: (user, id, limits, effects) => this.#units({ user }, [id], limits, effects).units.get(id),
       limits: scope => this.limits(scope),
     });
     deps.store.ownerUnit = (user, id, limits = defaultLimits) => {
@@ -494,7 +494,7 @@ export class Talks {
 
   /** A content-derived group can recur. Partition it by the recorded invocation,
    * never by adjacency. Only an explicit owner tap can join calls of this thread. */
-  #units(scope: RunScope | { user: string; session?: undefined; chat?: undefined }, ids: number[], limits: ChangeLimits) {
+  #units(scope: RunScope | { user: string; session?: undefined; chat?: undefined }, ids: number[], limits: ChangeLimits, effects?: import("./effects").EffectService) {
     const db = this.#d.db;
     const origins: ChangeLink[] = [];
     const selected = new Set(ids);
@@ -526,7 +526,7 @@ export class Talks {
           !db.query("SELECT 1 FROM chat WHERE user = ? AND id = ? AND deleted IS NULL").get(scope.user, target) ||
           new Set(links.map((r) => r.change)).size !== members.length ||
           links.some((r) => !r.invocation || !r.tool || !r.call || r.target !== target)) return null;
-      if (journal ? !this.desk.proves(scope.user, target, row.tap!, stored, links) : links.some(l => deskTool(l.tool))) return null;
+      if (journal ? !this.desk.proves(scope.user, target, row.tap!, stored, links, effects) : links.some(l => deskTool(l.tool))) return null;
       const byId = new Map(stored.map((c) => [c.id, c]));
       const calls = Map.groupBy(links, (link) => JSON.stringify([link.talk, link.invocation]));
       for (const call of calls.values()) {

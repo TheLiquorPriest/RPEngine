@@ -73,8 +73,9 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     return actual && sameScope(actual.scope, selection.scope) && same(actual, selection) && address(resolver, selection);
   }
 
+  const producer = producerPort(app, clock, local, () => peer);
   const port = {
-    producer: producerPort(app, clock, local, () => peer),
+    producer: producer.port,
     async acquire() {
       const op = local.getStore();
       if (op?.current()) return op.lease(cursorKey);
@@ -222,6 +223,11 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
           const now = held.current(app.db);
           if (!now || !sameScope(facts.scope, now.scope) || digest(now) !== stamp || !address(resolver, now)
             || writer(now) !== owner || now.catalog && writer(now.catalog) !== aggregate) return false;
+          if (facts.binding?.desk) {
+            const { approved } = facts.binding.desk;
+            if (!recovery || !same(facts.binding, held.unit?.(app.db, approved.call.op, 0))
+              || !same(approved, held.approved?.(app.db, structuredClone(approved.call)))) return false;
+          }
           if (!recovery) {
             const account = resolver.inventory(locator.user).scope;
             if (!same(now.registry, source.registry()) || !same(now.limits, source.limits())
@@ -403,6 +409,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       return run({ kind: "producer", user: user(), producer: structuredClone(producer) }, signal,
         op => call(structuredClone(op.scope), { evidence: op.evidence, effects: op.effects }));
     },
+    desk: producer.desk,
     correction: admission => correction(local.getStore(), admission),
     trace: target => local.getStore()?.trace(target) === true,
     beatCount: (scope, work) => local.getStore()?.beatCount(scope, work),

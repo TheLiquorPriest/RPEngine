@@ -189,7 +189,16 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
       try {
         if (desk) {
           if (!chat || (named !== undefined && named !== chat)) return call.reply().line("unavailable").fail().result();
-          call.desk = made.deps.turns().talks.desk.call(ctx, spec.name, chat, given);
+          const turns = made.deps.turns();
+          if (turns.authority) {
+            if (!turns.authority.desk) return call.reply().line("unavailable").fail().result();
+            return await turns.authority.desk(ctx, spec.name, given, async execution => {
+              call.desk = turns.talks.desk.call(ctx, spec.name, chat, given, execution);
+              const result = (await spec.run(own, call)).result();
+              return execution.receipt ? { ...result, receipts: [execution.receipt] } : result;
+            });
+          }
+          call.desk = turns.talks.desk.call(ctx, spec.name, chat, given);
         }
         return (await spec.run(spec.at === undefined ? given : own, call)).result();
       } catch (error) {

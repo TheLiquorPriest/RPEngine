@@ -203,6 +203,10 @@ export class EffectService extends Participants {
     });
   }
 
+  protected reversal(command: Command, group: string, versions: Receipt[]): boolean {
+    return same(command.args, reversalArgs(group, versions));
+  }
+
   // Bind the ordered unit and each member version into the Undo operation's digest.
   // A domain conflict must roll back all earlier inverse writes.
   undoGroup(command: Command, group: string, versions: Receipt[], reverse: (
@@ -210,7 +214,7 @@ export class EffectService extends Participants {
   ) => ChangeSet | "changed_since" | "absent_reverse" | "remainder", signal?: AbortSignal): Promise<EffectOutcome> {
     this.evidence.bounded(versions, versions.length);
     const expected = structuredClone(versions);
-    requireEvidence(same(command.args, reversalArgs(group, expected)) && command.intent.target === group, "conflict");
+    requireEvidence(this.reversal(command, group, expected) && command.intent.target === group, "conflict");
     return this.commitEffect(command, (db, _, own) => {
       const e = this.evidence;
       const budget = new ReadBudget(e.host);
