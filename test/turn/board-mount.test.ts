@@ -812,13 +812,15 @@ test("the mounted job read omits trace and the job report cannot stand in for a 
   const p = pageClient(m);
   let stop: (() => void) | undefined;
   try {
-    const job = { ...jobRecord(), state: "failed", scope: { user: OWNER, session: "solo" }, report: "partial" };
+    const saved = jobRecord();
+    const job = { ...saved, state: "failed", target: { job: saved.id, run: saved.id, rev: "last", generation }, scope: { user: OWNER, session: "solo" }, report: "partial" };
     await m.app.writes.run(db => db.run("INSERT INTO job(user,id,chat,turn,started,state,value) VALUES(?,?,'',NULL,?,?,?)",
       [OWNER, job.id, job.started, job.state, JSON.stringify(job)]));
     const record = await p.client.call("GET /api/v1/jobs/:job/record", { job: job.id });
     expect(record.job.id).toBe(job.id);
     expect(record.job).toMatchObject({ state: "failed", report: "partial" });
     expect(record.job).not.toHaveProperty("error");
+    expect(record.job).toHaveProperty("target", job.target);
     const done = Promise.withResolvers<JobWatched>();
     const failed = Promise.withResolvers<JobWatched>();
     stop = watchJob(p.client, { id: job.id, chat: null }, watch => {

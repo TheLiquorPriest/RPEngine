@@ -14,7 +14,11 @@ import { watchJob } from "../../src/ui/job-watch";
 import { AUTHOR, GM, USER, SESSION, TOTAL } from "./recorded";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { openPage } from "./kept/dom";
+import { issueJob, jobPress } from "../../src/ui/pages/jobs/actions";
+import { readJobs, type JobsShown } from "../../src/ui/pages/jobs/inventory";
+import { JobOpen } from "../../src/ui/pages/jobs/open";
+import { isRecord } from "../../src/shared/json";
+import { openPage, PageEvent } from "./kept/dom";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import { useBoard } from "../../src/ui/board/data";
 import type { BoardItem, BoardProps } from "../../src/ui/board/model";
@@ -58,6 +62,7 @@ function manualTimers(): Timers & { advance(ms: number): void } {
 }
 
 interface Asked {
+  body?: unknown;
   key: RouteKey;
   signal?: AbortSignal;
   params: Record<string, string>;
@@ -66,7 +71,7 @@ interface Asked {
 }
 
 /** A client whose calls wait until the test answers them, and whose follower the test speaks to. */
-function heldClient(): RpeClient & { asked: Asked[]; listener(): LiveListener; call_(n: number): Promise<Asked> } {
+function heldClient(holdInventory = false): RpeClient & { asked: Asked[]; listener(): LiveListener; call_(n: number): Promise<Asked> } {
   const asked: Asked[] = [];
   const waiting: { n: number; resolve: (a: Asked) => void }[] = [];
   let listener: LiveListener | null = null;
@@ -76,9 +81,9 @@ function heldClient(): RpeClient & { asked: Asked[]; listener(): LiveListener; c
     preparing: createStore(new Map()),
     call(key, params, options) {
       // The jobs the Live page reads beside the turns are none here: answered at once, so the calls the test counts are the chat's.
-      if (key === "GET /api/v1/jobs") return Promise.resolve({ items: [], next: null } as never);
+      if (!holdInventory && key === "GET /api/v1/jobs") return Promise.resolve({ items: [], next: null } as never);
       const { promise, resolve } = Promise.withResolvers<never>();
-      asked.push({ key, signal: options?.signal, params: params as Record<string, string>, query: (options?.query ?? {}) as Record<string, unknown>, answer: (value) => resolve(value as never) });
+      asked.push({ key, body: options?.body, signal: options?.signal, params: params as Record<string, string>, query: (options?.query ?? {}) as Record<string, unknown>, answer: (value) => resolve(value as never) });
       for (const w of waiting.filter((x) => x.n < asked.length)) w.resolve(asked[w.n] as Asked);
       return promise;
     },
@@ -615,7 +620,7 @@ describe("board recovery boundaries", () => {
     const client = heldClient();
     const seen: (string | null)[] = [];
     const stop = watchJob(client, { id: RUN_FIRST, chat: CHAT }, w => seen.push(w.error));
-    const job = { id: RUN_FIRST, scope: key.scope, state: "failed", started: T0, ended: T0 + 5, usage: TOTAL };
+    const job = { id: RUN_FIRST, scope: key.scope, target: { job: RUN_FIRST, rev: "end", run: RUN_FIRST, generation: key.generation }, state: "failed", started: T0, ended: T0 + 5, usage: TOTAL };
     const call = (seq: number, error: string) => trace(seq, { kind: "call_ended", call: 1, model: "one",
       usage: TOTAL, text: "", stop: "error", ms: 1, toolCalls: [], error });
     const prefix = "a".repeat(PAGE_DEFAULTS.filePieceBytes - 1);
@@ -632,6 +637,36 @@ describe("board recovery boundaries", () => {
     client.listener().refused("forbidden");
     expect(seen.at(-1)).toBeNull();
     expect(client.asked.at(-1)?.signal?.aborted).toBeTrue();
+    stop();
+  });
+
+  test("the same job, scope and timestamps cannot transfer a failure across generations or loss", async () => {
+    const client = heldClient();
+    const seen: (string | null)[] = [];
+    const stop = watchJob(client, { id: RUN_FIRST, chat: CHAT }, w => seen.push(w.error));
+    const job = { id: RUN_FIRST, scope: key.scope, state: "failed", started: T0, ended: T0 + 10, report: "notes", usage: TOTAL };
+    const target = { job: RUN_FIRST, run: RUN_FIRST, rev: "r", generation: key.generation };
+    const fail = trace(4, { kind: "call_ended", call: 1, model: "one", usage: TOTAL, text: "", stop: "error",
+      ms: 1, toolCalls: [], error: "interrupted" });
+    client.listener().events([fail], null);
+    client.asked[0].answer({ job });
+    await flush();
+    expect(seen.at(-1)).toBeNull();
+    client.asked[1].answer({ job: { ...job, target } });
+    await flush();
+    expect(seen.at(-1)).toBeNull();
+    client.listener().events([fail], null);
+    client.asked[2].answer({ job: { ...job, target } });
+    await flush();
+    expect(seen.at(-1)).toBe("interrupted");
+    client.listener().events([], { from: 5, to: 7 });
+    expect(seen.at(-1)).toBeNull();
+    client.asked[3].answer({ job: { ...job, target: { ...target, generation: "another" } } });
+    await flush();
+    client.listener().events([fail], null);
+    client.asked[4].answer({ job: { ...job, target: { ...target, generation: "another" } } });
+    await flush();
+    expect(seen.at(-1)).toBeNull();
     stop();
   });
 
@@ -796,4 +831,112 @@ test("complete fields are cached by immutable revision within a bounded selectio
   }
   expect(client.asked).toHaveLength(4);
   stop();
+});
+
+test("the open job pins work and a word to the observed execution, leaving a newer draft alone", async () => {
+  const dom = openPage();
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const client = heldClient();
+  const timers = manualTimers();
+  const app: UiApp = { client, timers, shell: "web", route: createStore({ page: "jobs" }),
+    go() {}, keptHost() { throw Error(); }, kept() { throw Error(); } };
+  const changes: string[] = [];
+  const job = { id: key.run, scope: key.scope, started: T0, state: "running", agent: "helper",
+    target: { job: key.run, run: key.run, rev: "job-rev", generation: key.generation },
+    brief: "waves", startedBy: "user", usage: TOTAL };
+  try {
+    await act(() => render(h(AppContext.Provider, { value: app }, h(JobOpen, {
+      chat: "elsewhere", id: job.id, stamp: 0, onAgent() {}, onTurn() {}, onChanged: next => changes.push(next.id),
+    })), root));
+    expect(client.asked[0].key).toBe("GET /api/v1/jobs/:job/record");
+    await act(async () => { client.asked[0].answer({ job }); await flush(); });
+    const cut = page();
+    cut.runs[0].what = "job";
+    const read = client.asked.find(a => a.key === "GET /api/v1/runs/:run/board");
+    expect(read?.query).toMatchObject({ chat: CHAT, turn: RUN, generation: key.generation, session: SESSION });
+    expect(client.asked.some(a => a.key === "GET /api/v1/jobs/:job")).toBeFalse();
+    await act(async () => {
+      read?.answer(cut);
+      await flush();
+      client.listener().attached?.();
+      client.asked.findLast(a => a.key === "GET /api/v1/runs/:run/board")?.answer(cut);
+      await flush();
+      timers.advance(200);
+    });
+    const line = dom.document.querySelector("textarea");
+    const say = dom.document.querySelectorAll("button").find(e => e.textContent === "Say it");
+    if (!line || !say) throw Error("missing word");
+    await act(() => { line.value = "tide"; line.dispatchEvent(new PageEvent("input")); });
+    await act(() => say.click());
+    const write = client.asked.find(a => a.key === "POST /api/v1/jobs/:job/word");
+    const body = write?.body;
+    if (!write || !isRecord(body) || !isRecord(body.press)) throw Error("missing press");
+    expect(body).toMatchObject({ text: "tide", press: { generation: key.generation, epoch: path.epoch,
+      rev: "live", attempt: path.attempt, run: job.id, chat: CHAT, turn: RUN } });
+    await act(() => { line.value = "harbour"; line.dispatchEvent(new PageEvent("input")); });
+    const receipt = { op: body.press.op, observed: "live", target: job.id, generation: key.generation,
+      argsDigest: "pinned", requested: "say", state: "effective", affected: [], survivors: [] };
+    await act(async () => { write.answer({ receipt, done: true, job }); await flush(); });
+    expect(changes).toEqual([job.id]);
+    expect(line.value).toBe("harbour");
+    await act(() => say.click());
+    const second = client.asked.findLast(a => a.key === "POST /api/v1/jobs/:job/word");
+    if (!second || !isRecord(second.body) || !isRecord(second.body.press)) throw Error("missing second press");
+    const op = second.body.press.op;
+    await act(async () => { second.answer({ receipt: { ...receipt, op }, done: true }); await flush(); });
+    expect(root.querySelector("[data-said]")).toBeNull();
+    expect(changes).toEqual([job.id]);
+    expect(line.value).toBe("harbour");
+    await act(() => say.click());
+    expect(client.asked.filter(a => a.key.startsWith("POST"))).toHaveLength(2);
+  } finally {
+    await act(() => render(null, root));
+    dom.close();
+  }
+  expect(client.asked.filter(a => a.key.endsWith("/record")).at(-1)?.signal?.aborted).toBeTrue();
+});
+
+test("inventory keeps one filtered page and aborts a coalesced refresh when dismissed", async () => {
+  const client = heldClient(true);
+  const views: JobsShown[] = [];
+  const reader = readJobs(client, CHAT, next => views.push(next), { limit: 1, state: "running" });
+  const row = { id: key.run, scope: key.scope, state: "running" };
+  expect(client.asked[0].query).toMatchObject({ limit: 1, state: "running", chat: CHAT });
+  client.asked[0].answer({ items: [row], next: "more" });
+  await flush();
+  views.at(-1)?.next?.();
+  expect(client.asked[1].query.cursor).toBe("more");
+  reader.refresh();
+  reader.refresh();
+  expect(client.asked).toHaveLength(2);
+  client.asked[1].answer({ items: [{ ...row, id: "second" }], next: null });
+  await flush();
+  expect(views.at(-1)?.jobs?.map(job => job.id)).toEqual(["second"]);
+  expect(client.asked).toHaveLength(3);
+  reader.stop();
+  expect(client.asked[2].signal?.aborted).toBeTrue();
+  const count = views.length;
+  client.asked[2].answer({ items: [row], next: null });
+  await flush();
+  expect(views).toHaveLength(count);
+});
+
+test("a chatless job repeats the exact threshold question and never falls back after cancellation", async () => {
+  const client = heldClient();
+  const target = { job: key.run, run: key.run, generation: key.generation, rev: "asking" };
+  const job = { id: key.run, agent: "helper", scope: { user: USER, session: SESSION }, started: T0,
+    brief: "waves", usage: TOTAL, target, asks: { at: 1, tokens: 3, target: { ...target, question: "q1", questionRev: "a" } } };
+  const pending = jobPress({ ...job, state: "asking", startedBy: "user" }, "on",
+    { chat: null, attempt: path.attempt, epoch: path.epoch, rev: target.rev, run: key.run, generation: key.generation });
+  if (!pending) throw Error("missing");
+  const stop = new AbortController();
+  const sent = issueJob(client, pending, "", stop.signal, undefined, 7);
+  expect(client.asked[0]).toMatchObject({ key: "POST /api/v1/jobs/:job/answer", params: { job: key.run },
+    body: { go: "on", askAt: 7, question: "q1", questionRev: "a", press: pending.press } });
+  client.asked[0].answer({ done: false });
+  await sent;
+  stop.abort();
+  await expect(issueJob(client, pending, "", stop.signal)).rejects.toThrow();
+  expect(client.asked).toHaveLength(1);
 });

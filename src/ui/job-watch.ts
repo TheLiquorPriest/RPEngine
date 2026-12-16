@@ -1,6 +1,8 @@
 // Jobs §5.7. The job projection owns spend. Trace events invalidate it at
 // call boundaries, without fetching traffic or guessing a current generation.
 import { type JobRow, type JobState, type JobView, LIVE_JOBS, type LiveEvent, type Usage } from "../shared/api";
+import type { JobTarget } from "rp-harness/contract";
+import { isRecord } from "../shared/json";
 import { PAGE_DEFAULTS } from "../shared/page-settings";
 import { deadline } from "./board/read";
 import { browserDeps } from "./roads";
@@ -16,8 +18,8 @@ export interface JobRef {
 
 /** What a page knows of a job it started, as it goes. */
 export interface JobWatched {
-  /** The job as the page last heard of it, by its row (or whole, as read or as the start answered); null until RPE's word of it is in. */
-  job: JobRow | null;
+  /** The record or the start response. An inventory row only invalidates this view. */
+  job: JobView | null;
   /** What its run has spent so far, and in all once it ended; null before anything says. */
   spent: Usage | null;
   /** For a job that failed: what its last model call said went wrong, where its records say. */
@@ -33,7 +35,7 @@ export function jobEnded(state: JobState): boolean {
   return ENDED.includes(state);
 }
 
-function matches(job: JobRow, scope: JobRow["scope"]) {
+export function matches(job: Pick<JobRow, "scope">, scope: JobRow["scope"]) {
   return job.scope.user === scope.user && job.scope.chat === scope.chat
     && job.scope.session === scope.session && job.scope.turn === scope.turn;
 }
@@ -44,32 +46,61 @@ function bounded(text: string) {
   return text.slice(0, new TextEncoder().encodeInto(text, buffer).read);
 }
 
-/** Follow both the job inventory and the run's own channel. */
-export function watchJob(client: RpeClient, ref: JobRef, onChange: (watched: JobWatched) => void): () => void {
+/** The record carries the public job target when the producer pinned it.
+ * Inventory rows, reports and timestamps never supply execution identity. */
+export function jobTarget(job: JobView | null | undefined): JobTarget | undefined {
+  if (!job || !("target" in job) || !isRecord(job.target)) return;
+  const { job: id, generation, rev, run } = job.target;
+  if (id !== job.id || typeof generation !== "string" || !generation.trim()
+    || typeof rev !== "string" || !rev.trim() || run !== null && run !== job.id) return;
+  return { job: id, generation, rev, run };
+}
+
+/** An inventory update and a call or run boundary invalidate the record.
+ * Only an authenticated read can replace it. */
+export function jobHeard(events: readonly LiveEvent[], missed: unknown, job: string): boolean {
+  return missed !== null || events.some(event => {
+    if (event.kind === "job") return event.data.job.id === job;
+    if (event.kind !== "trace" || event.data.run !== job) return false;
+    const record = event.data.event;
+    return record.kind === "job" || record.kind === "call_ended" || record.kind === "run_started"
+      || record.kind === "run_ended" || record.kind === "resumed" && "run" in record;
+  });
+}
+
+/** An open page may have only the route id. Learn its channel from the
+ * authenticated record, never from the chat the page was opened from. */
+export function watchJob(client: RpeClient, ref: JobRef | { id: string; chat?: undefined; view?: undefined },
+  onChange: (watched: JobWatched) => void) {
   const { timers } = browserDeps();
-  let job: JobRow | null = ref.view?.id === ref.id && (ref.view.scope.chat ?? null) === ref.chat ? ref.view : null;
-  let spent: Usage | null = job?.usage ?? null;
-  let failure: { at: number; scope: JobRow["scope"]; error: string } | undefined;
+  let job = ref.view?.id === ref.id && (ref.view.scope.chat ?? null) === ref.chat ? ref.view : null;
+  const pinned = jobTarget(job);
+  let scope = job?.scope;
+  let last: { seq: number; generation: string; scope: JobRow["scope"]; at: number; error: string | null } | undefined;
   let problem: string | null = null;
   let alive = true;
   let denied = false;
+  let revoked = false;
   let reading: AbortController | undefined;
   let again = false;
-  let revision = 0;
+  let version = 0;
+  let chatStop: (() => void) | undefined;
 
   function tell() {
     if (!alive) return;
-    const error = job?.state === "failed" && failure && matches(job, failure.scope)
-      && job.started <= failure.at && job.ended !== undefined && failure.at <= job.ended ? failure.error : null;
-    onChange({ job, spent, error, problem });
+    const target = jobTarget(job);
+    const error = job?.state === "failed" && last && matches(job, last.scope)
+      && target?.run === job.id && target.generation === last.generation
+      && job.started <= last.at && job.ended !== undefined && last.at <= job.ended ? last.error : null;
+    onChange({ job, spent: job?.usage ?? null, error, problem });
   }
   function reset(words: string | null) {
     denied = true;
     reading?.abort();
     reading = undefined;
     again = false;
-    job = spent = null;
-    failure = undefined;
+    job = null;
+    last = undefined;
     problem = words;
     tell();
   }
@@ -79,19 +110,23 @@ export function watchJob(client: RpeClient, ref: JobRef, onChange: (watched: Job
       again = true;
       return;
     }
+    const at = version;
     const request = new AbortController();
     const release = deadline(timers, PAGE_DEFAULTS.startMs, request);
-    const at = revision;
     reading = request;
     try {
       const got = await client.call("GET /api/v1/jobs/:job/record", { job: ref.id }, { signal: request.signal, singleAttempt: true });
       request.signal.throwIfAborted();
-      if (got.job.id !== ref.id || (got.job.scope.chat ?? null) !== ref.chat || job && !matches(job, got.job.scope)) return reset("stale");
-      if (revision === at) {
-        if (job?.state === "failed" && got.job.ended !== job.ended) failure = undefined;
-        job = got.job;
-        spent = job.usage;
+      const next = got.job;
+      const target = jobTarget(next);
+      if (!next || !next.scope || !next.usage || next.id !== ref.id || ref.chat !== undefined && (next.scope.chat ?? null) !== ref.chat
+        || scope && !matches(next, scope) || pinned && pinned.generation !== target?.generation) return reset("stale");
+      if (version === at) {
+        if (last && (target?.generation !== last.generation || !matches(next, last.scope))) last = undefined;
+        scope = next.scope;
+        job = next;
         problem = null;
+        if (!chatStop && scope.chat) chatStop = client.follow(scope.chat, listener);
       }
     } catch (err) {
       if (request !== reading || !alive) return;
@@ -109,60 +144,66 @@ export function watchJob(client: RpeClient, ref: JobRef, onChange: (watched: Job
   }
   function events(batch: readonly LiveEvent[], missed: unknown) {
     if (!alive || denied) return;
-    let changed = false;
-    let reload = missed !== null;
+    if (!jobHeard(batch, missed, ref.id)) return;
+    if (missed !== null) {
+      version++;
+      last = undefined;
+    }
     for (const event of batch) {
-      if (event.kind === "job") {
-        const row = event.data.job;
-        if (row.id !== ref.id || (row.scope.chat ?? null) !== ref.chat) continue;
-        if (job && !matches(job, row.scope)) continue;
-        if (job?.state === "failed" && job.ended !== row.ended) failure = undefined;
-        revision++;
-        job = row;
-        spent = row.usage;
-        changed = true;
-        reload ||= !!reading;
-      } else if (event.kind === "trace" && event.data.run === ref.id && (event.data.scope.chat ?? null) === ref.chat) {
-        const { event: record, scope, at } = event.data;
-        if (job && !matches(job, scope)) continue;
-        if (record.kind === "run_started" || record.kind === "resumed" && "run" in record) failure = undefined;
-        if (record.kind === "call_ended") {
-          reload = true;
-          if (record.error && (!failure || failure.at <= at)) failure = { scope, at, error: bounded(record.error) };
-        }
+      if (event.kind === "job" && event.data.job.id === ref.id) version++;
+      if (event.kind !== "trace" || event.data.run !== ref.id) continue;
+      const { event: record, scope: atScope, at, generation, seq } = event.data;
+      if (ref.chat !== undefined && (atScope.chat ?? null) !== ref.chat || scope && !matches({ scope: atScope }, scope)) continue;
+      const target = jobTarget(job);
+      if (target && generation && generation !== target.generation) continue;
+      if (record.kind === "run_started" || record.kind === "resumed" && "run" in record) {
+        version++;
+        last = undefined;
+      }
+      if (record.kind !== "call_ended") continue;
+      if (!generation) {
+        last = undefined;
+        continue;
+      }
+      if (!last || last.generation !== generation || last.seq < seq) {
+        last = { generation, scope: atScope, at, seq, error: record.error ? bounded(record.error) : null };
       }
     }
-    if (changed) tell();
-    if (reload) void read();
+    tell();
+    void read();
   }
   const listener = {
     events,
     attached() {
+      if (revoked || !alive) return;
       denied = false;
       void read();
     },
     reset() {
       if (denied || !alive) return;
-      reading?.abort();
-      reading = undefined;
-      again = false;
-      failure = undefined;
-      tell();
+      reset(null);
+      denied = false;
       void read();
     },
-    refused: reset,
+    refused(words: string) {
+      revoked = true;
+      reset(words);
+    },
   };
-  const channel = ref.chat ?? LIVE_JOBS;
-  const stops = [client.follow(channel, listener), client.state.subscribe(state => {
-    if (state.phase === "signed-out" || state.phase === "failed") reset(state.error);
+  const stops = [client.follow(LIVE_JOBS, listener), client.state.subscribe(state => {
+    if (state.phase === "signed-out" || state.phase === "failed") {
+      revoked ||= state.phase === "signed-out";
+      reset(state.error);
+    }
     else if (state.phase === "connecting") reset(null);
   })];
-  if (channel !== LIVE_JOBS) stops.push(client.follow(LIVE_JOBS, listener));
+  if (ref.chat) chatStop = client.follow(ref.chat, listener);
   tell();
   void read();
-  return () => {
+  return Object.assign(() => {
     alive = false;
     reading?.abort();
+    chatStop?.();
     for (const stop of stops) stop();
-  };
+  }, { refresh: read });
 }

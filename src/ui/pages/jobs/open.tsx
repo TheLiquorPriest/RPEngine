@@ -1,21 +1,19 @@
-// One job open (plan §13.5, §10.9, §14 Jobs), read whole by its id: what it is, its report and what it wrote, its work step by step as Live draws a
-// run (the trace view), with its calls against its limit and each agent's window; and what he may do with it by where it stands: Cancel while it
-// waits or runs, Start again, Carry on at a limit with more, Hold and Let go, Pause and Resume, a word to its lead, and his answer when it asks.
-// Every refusal is shown in RPE's words. It is read again when RPE says a job changed. Below its work, what it changed, with Undo for one change or
-// all, and what it was told (`changes.tsx`).
-
-import { useEffect, useState } from "preact/hooks";
-import { type Effort, type JobLimitsAsk, type JobView, LIVE_JOBS, type LiveEvent } from "../../../shared/api";
-import { useApp, useNow } from "../../app";
+// Jobs §5.7. The record owns state and spend. Its exact run owns bounded work.
+import { useEffect, useRef, useState } from "preact/hooks";
+import { type Effort, type JobView } from "../../../shared/api";
+import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
-import { applyRecord, EMPTY_LIVE, type LiveModel, readTrace } from "../../live-model";
-import { useNoticeLines } from "../../notice-words";
-import { useRead } from "../../reading";
+export { jobHeard } from "../../job-watch";
+import { useBoard } from "../../board/data";
+import type { BoardItem, BoardProps } from "../../board/model";
+import { jobTarget, type JobWatched, watchJob } from "../../job-watch";
+import { useWhole } from "../../whole";
+import { issueJob, type JobControls, jobObservation, jobOutcome, type JobPress, jobPress, observedJob, sameJob } from "./actions";
+import { useJobRead, useJobRequest } from "./requests";
 import { Written } from "../../markdown";
-import { AgentTree, resumedWords } from "../../trace-view";
-import { WaitStatusList } from "../../wait-view";
-import { counted, errorWords, limitCount, limitName, num, tokenWords, usageCostWords, when } from "../../words";
-import { type AgentWindow, CallsLine, WindowGauge } from "../run-usage";
+import { WaitStatusList, waitOnWords } from "../../wait-view";
+import { limitCount, limitName, num, tokenWords, usageCostWords, when } from "../../words";
+import { CallsLine } from "../run-usage";
 import { BootstrapAsk } from "./bootstrap";
 import { JobChanges, JobTold } from "./changes";
 import { BootstrapBrief, isBootstrapJob } from "./bootstrap-mark";
@@ -46,6 +44,7 @@ export function controlsOf(job: JobView): { cancel: boolean; restart: boolean; c
 }
 
 export interface JobOpenProps {
+  controls?: JobControls;
   chat: string | null;
   /** The job's id: it is read whole. */
   id: string;
@@ -56,91 +55,129 @@ export interface JobOpenProps {
   onTurn(turn: string): void;
 }
 
-/**
- * Whether a batch of the open job's channel (its chat's, or `~jobs` for a job of no chat) says the job changed or its run ended, or lost
- * events that might have: RPE's word of the job, its run's trace record of a change of the job or of the run's end, or events the hub dropped
- * before the batch while the page fell behind (a running job's streamed text can put it behind, and a word of its end among the dropped).
- */
-export function jobHeard(events: readonly LiveEvent[], missed: { from: number; to: number } | null, job: string): boolean {
-  if (missed !== null) return true;
-  return events.some((event) => {
-    if (event.kind === "job") return event.data.job.id === job;
-    if (event.kind !== "trace") return false;
-    const record = readTrace(event.data);
-    return record !== null && record.run === job && (record.event.kind === "job" || record.event.kind === "run_ended");
-  });
-}
-
-/**
- * A job opened by its id, read whole, and again as the jobs change and as its own channel says it changed or its run ended, so that one that
- * ended shows as ended with no press; after his press, shown as RPE answered it until it is read again.
- */
 export function JobOpen(props: JobOpenProps) {
-  const app = useApp();
-  const [heard, setHeard] = useState(0);
-  const record = useRead(() => app.client.call("GET /api/v1/jobs/:job/record", { job: props.id }), [props.id, props.stamp, heard]);
-  const [pressed, setPressed] = useState<JobView | null>(null);
-  useEffect(() => setPressed(null), [record.value]);
-  const scope = record.value?.job.scope;
-  const channel = scope === undefined ? null : typeof scope.chat === "string" ? scope.chat : LIVE_JOBS;
+  const { client } = useApp();
+  const [shown, setShown] = useState<JobWatched>();
+  const watch = useRef<ReturnType<typeof watchJob> | undefined>(undefined);
+  const stamp = useRef(props.stamp);
   useEffect(() => {
-    if (channel === null) return;
-    return app.client.follow(channel, {
-      events: (events, missed) => {
-        if (jobHeard(events, missed, props.id)) setHeard((n) => n + 1);
-      },
-      reset: () => setHeard((n) => n + 1),
-      refused: () => undefined,
-    });
-  }, [channel, props.id]);
-  const job = pressed ?? record.value?.job ?? null;
-  if (job === null) return <p class="lre-muted rpe-line">{record.problem ?? "Reading the job…"}</p>;
-  return <JobShown {...props} stamp={props.stamp + heard} job={job} onChanged={(next) => (setPressed(next), props.onChanged(next))} />;
+    const stop = watchJob(client, { id: props.id }, setShown);
+    watch.current = stop;
+    return () => {
+      stop();
+      watch.current = undefined;
+    };
+  }, [client, props.id]);
+  useEffect(() => {
+    if (stamp.current !== props.stamp) void watch.current?.refresh();
+    stamp.current = props.stamp;
+  }, [props.stamp]);
+  const [word, setWord] = useState("");
+  const unresolved = useRef<JobPress | undefined>(undefined);
+  const job = shown?.job;
+  if (!job || job.id !== props.id) return <p class="lre-muted rpe-line">{shown?.problem ?? "Reading the job…"}</p>;
+  const next = {
+    ...props, word, setWord, unresolved, job, problem: shown.problem ?? shown.error,
+    onChanged(view: JobView) {
+      props.onChanged(view);
+      void watch.current?.refresh();
+    },
+  };
+  const target = jobTarget(job);
+  return target?.run ? <JobRun {...next} generation={target.generation} /> : <JobShown {...next} />;
 }
 
-function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
+type Shown = JobOpenProps & {
+  job: JobView;
+  problem: string | null;
+  word: string;
+  setWord(next: string | ((word: string) => string)): void;
+  unresolved: { current: JobPress | undefined };
+};
+
+function JobRun(props: Shown & { generation: string }) {
+  const { job, generation } = props;
+  const run = useBoard({ chat: job.scope.chat ?? null, target: { run: job.id, scope: job.scope, generation } });
+  return <JobShown {...props} run={run} />;
+}
+
+function WorkRow({ row, run }: { row: BoardItem; run: BoardProps }) {
+  const [open, setOpen] = useState(false);
+  const detail = useWhole(run.whole, row, open);
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>{when(row.at)} · {row.agent?.definition} {row.gist ?? row.kind}</summary>
+    {open ? <pre>{detail.text ?? detail.problem ?? "Reading its work…"}</pre> : null}
+    {detail.more ? <Button onClick={detail.next}>More</Button> : null}
+  </details>;
+}
+
+function JobShown(props: Shown & { run?: BoardProps }) {
   const app = useApp();
-  const { job } = props;
-  // A job of a chat is worded by that chat's notices; one of no chat by the jobs' own.
-  const chat = typeof job.scope.chat === "string" ? job.scope.chat : "~jobs";
-  const notices = useNoticeLines(chat);
-  const run = useRead(() => app.client.call("GET /api/v1/jobs/:job", { job: job.id }), [job.id, props.stamp, job.state]);
-  const model: LiveModel | null = run.value === null ? null : run.value.trace.reduce<LiveModel>((held, record) => applyRecord(held, record), EMPTY_LIVE);
+  const { job, run, controls } = props;
+  const chat = job.scope.chat ?? "~jobs";
   const running = job.state === "running" || job.state === "asking";
-  const now = useNow(running);
+  const head = run?.board.heads.find(h => h.what === "job");
+  const ready = run && !run.problem && !run.stale && !run.board.gaps.length && !props.problem ? head : undefined;
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
+  useEffect(() => setSaid(null), [jobTarget(job)?.generation]);
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const [word, setWord] = useState("");
+  const { word, setWord, unresolved } = props;
   const can = controlsOf(job);
   const bootstrap = isBootstrapJob(job);
-  const press = (what: string, go: () => Promise<JobView | null>, done: string): void => {
+  const request = useJobRequest();
+  const current = useRef(job);
+  current.current = job;
+  function press(what: string, go: (signal: AbortSignal) => Promise<JobView>, done: string) {
     if (busy !== null) return;
     setBusy(what);
     setProblem(null);
-    go().then(
-      (next) => {
-        setBusy(null);
-        setSaid(done);
-        if (next !== null) props.onChanged(next);
-      },
-      (error: unknown) => {
-        setBusy(null);
-        setProblem(errorWords(error));
-      },
-    );
-  };
-  const post = (key: "restart" | "hold" | "release" | "pause"): Promise<JobView> => app.client.call(`POST /api/v1/jobs/:job/${key}`, { job: job.id }).then((a) => a.job);
-  const resume = (ask: JobResumeAsk): Promise<JobView> => app.client.call("POST /api/v1/jobs/:job/resume", { job: job.id }, { body: ask }).then((a) => a.job);
+    setSaid(null);
+    void request(go, next => {
+      setBusy(null);
+      if (!sameJob(current.current, job) || jobTarget(current.current)?.generation !== jobTarget(job)?.generation
+        || (what === "restart" ? !next || next.id === job.id || next.repeats !== job.id || next.agent !== job.agent
+          || next.scope.user !== job.scope.user || next.scope.chat !== job.scope.chat : !sameJob(job, next))) {
+        setProblem("stale");
+        return;
+      }
+      if (what === "word") setWord(draft => draft === word ? "" : draft);
+      setSaid(done);
+      props.onChanged(next);
+    }, words => {
+      setBusy(null);
+      setProblem(words);
+    });
+  }
+  function control(action: JobPress["action"], done: string, askAt?: number) {
+    if (busy !== null) return;
+    const prior = unresolved.current;
+    const observed = !props.problem && jobTarget(job)?.run === null ? observedJob(job, controls) : jobObservation(job, ready, action);
+    const pending = prior ?? jobPress(job, action, observed);
+    if (!pending || !controls && !["on", "end", "word"].includes(action)) {
+      setSaid(null);
+      return setProblem("unavailable");
+    }
+    if (prior && (prior.action !== action || !controls || !sameJob(job, prior.job) || prior.press.generation !== jobTarget(job)?.generation)) {
+      setSaid(null);
+      return setProblem("uncertain");
+    }
+    unresolved.current = pending;
+    press(action, async signal => {
+      const result = prior && controls ? await controls.receipt(prior.press.op, signal)
+        : await issueJob(app.client, pending, word, signal, controls, askAt);
+      signal.throwIfAborted();
+      const problem = jobOutcome(pending, result);
+      if (problem === "refused" || problem === null) unresolved.current = undefined;
+      if (problem) throw Error(problem);
+      return job;
+    }, done);
+  }
+  const resume = (body: JobResumeAsk) => async (signal: AbortSignal) =>
+    (await app.client.call("POST /api/v1/jobs/:job/resume", { job: job.id }, { signal, singleAttempt: true, body })).job;
   const state = JOB_STATE_WORDS[job.state];
   const stopped = stoppedByWords(job);
-  // Each time it went on by itself after RPE started again, when, in the notices file's words.
-  const resumed = (run.value?.trace ?? []).flatMap((r) => {
-    const words = r.event.kind === "resumed" && "run" in r.event ? resumedWords(r.event, notices) : undefined;
-    return words === undefined ? [] : [{ at: r.at, words }];
-  });
-  const windows: AgentWindow[] = (run.value?.windows ?? []).map((w) => ({ agent: w.agent.id, definition: w.agent.definition, connection: "", model: "", held: w.gauge.used, window: w.gauge.window, reserve: w.gauge.reserve, calls: 0, running }));
   const callLimit = job.limits?.calls ?? null;
   return (
     <div class="lre-stack" data-job-open={job.id}>
@@ -175,19 +212,10 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           {stopped}
         </p>
       )}
-      {run.value == null ? null : (
-        <WaitStatusList
-          waiting={run.value.waiting ?? null}
-          waits={run.value.waits}
-          live={run.value.live == null ? undefined : [run.value.live]}
-          tasks={run.value.tasks}
-        />
-      )}
-      {resumed.map((r) => (
-        <p key={r.at} class="rpe-line" data-resumed>
-          {`${when(r.at)}: ${r.words}`}
-        </p>
-      ))}
+      {props.problem ? <p class="rpe-line" data-problem>{props.problem}</p> : null}
+      <WaitStatusList waiting={head?.waiting} parked={head?.state === "parked"} />
+      {head?.waits?.map(({ id, reason }) => reason.on === "held" || reason.on === "carry" || reason.on === "join" || reason.on === "player"
+        ? null : <p key={id} class="rpe-line">{waitOnWords(reason)}</p>)}
       {job.missing === undefined || job.missing.length === 0 ? null : <p class="rpe-meta">Names it was given that nothing provides: {job.missing.join(", ")}.</p>}
       {job.asks === undefined ? null : (
         <p class="rpe-line" data-asks>
@@ -217,45 +245,45 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           <span data-problem>{problem}</span>
         </Banner>
       )}
-      <JobQuestions job={job} stamp={props.stamp} />
-      {can.answer && bootstrap && typeof job.scope.chat === "string" ? <BootstrapAsk chat={job.scope.chat} job={job} stamp={props.stamp} onChanged={props.onChanged} /> : null}
+      <JobQuestions key={jobTarget(job)?.generation} job={job} stamp={props.stamp + job.usage.calls} controls={ready ? controls : undefined} />
+      {can.answer && bootstrap && typeof job.scope.chat === "string" ? <BootstrapAsk key={jobTarget(job)?.rev} chat={job.scope.chat} job={job} stamp={props.stamp} busy={busy !== null} onAnswer={(go, at) => control(go, go === "on" ? "It goes on." : "It ends with what it has.", at)} /> : null}
       <div class="lre-inline rpe-wrap" data-controls>
         {can.cancel ? (
-          <Button size="sm" variant="danger" busy={busy === "cancel"} onClick={() => press("cancel", () => app.client.call("POST /api/v1/jobs/:job/cancel", { job: job.id }).then((a) => a.job), "Cancelled.")}>
+          <Button size="sm" variant="danger" busy={busy === "cancel"} onClick={() => control("cancel", "Cancelled.")}>
             Cancel
           </Button>
         ) : null}
         {can.restart ? (
-          <Button size="sm" busy={busy === "restart"} onClick={() => press("restart", () => post("restart"), "Started again with the same task.")}>
+          <Button size="sm" busy={busy === "restart"} onClick={() => press("restart", async signal => (await app.client.call("POST /api/v1/jobs/:job/restart", { job: job.id }, { signal, singleAttempt: true })).job, "Started again with the same task.")}>
             Start again
           </Button>
         ) : null}
         {can.resume ? (
-          <Button size="sm" busy={busy === "resume"} onClick={() => press("resume", () => resume({}), "Resumed from its own session.")}>
+          <Button size="sm" busy={busy === "resume"} onClick={() => press("resume", resume({}), "Resumed from its own session.")}>
             Resume
           </Button>
         ) : null}
         {can.hold ? (
-          <Button size="sm" variant="ghost" busy={busy === "hold"} onClick={() => press("hold", () => post("hold"), "Held: it waits until you let it go.")}>
+          <Button size="sm" variant="ghost" busy={busy === "hold"} onClick={() => control("hold", "Held: it waits until you let it go.")}>
             Hold
           </Button>
         ) : null}
         {can.release ? (
-          <Button size="sm" busy={busy === "release"} onClick={() => press("release", () => post("release"), "Let go.")}>
+          <Button size="sm" busy={busy === "release"} onClick={() => control("release", "Let go.")}>
             Let it go
           </Button>
         ) : null}
         {can.pause ? (
-          <Button size="sm" variant="ghost" busy={busy === "pause"} onClick={() => press("pause", () => post("pause"), "Paused at its next call.")}>
+          <Button size="sm" variant="ghost" busy={busy === "pause"} onClick={() => control("pause", "Paused at its next call.")}>
             Pause
           </Button>
         ) : null}
         {can.answer && !bootstrap ? (
           <>
-            <Button size="sm" busy={busy === "on"} onClick={() => press("on", () => app.client.call("POST /api/v1/jobs/:job/answer", { job: job.id }, { body: { go: "on" } }).then((a) => a.job), "It goes on.")}>
+            <Button size="sm" busy={busy === "on"} onClick={() => control("on", "It goes on.")}>
               Go on
             </Button>
-            <Button size="sm" variant="ghost" busy={busy === "end"} onClick={() => press("end", () => app.client.call("POST /api/v1/jobs/:job/answer", { job: job.id }, { body: { go: "end" } }).then((a) => a.job), "It ends with what it has.")}>
+            <Button size="sm" variant="ghost" busy={busy === "end"} onClick={() => control("end", "It ends with what it has.")}>
               End it
             </Button>
           </>
@@ -279,7 +307,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
               onClick={() => {
                 const { limits, bad } = limitsOf(typed);
                 if (bad.length > 0) return setProblem(`A limit takes a whole number of at least one: ${bad.join(", ")}.`);
-                press("continue", () => app.client.call("POST /api/v1/jobs/:job/continue", { job: job.id }, { body: { limits: limits as JobLimitsAsk } }).then((a) => a.job), "It carries on with the limits you gave.");
+                press("continue", signal => app.client.call("POST /api/v1/jobs/:job/continue", { job: job.id }, { signal, singleAttempt: true, body: { limits } }).then((a) => a.job), "It carries on with the limits you gave.");
               }}
             >
               Carry it on
@@ -287,7 +315,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           </div>
         </div>
       )}
-      {!can.resume ? null : <JobResumeOn job={job} busy={busy !== null} onResume={(ask, done) => press("resume", () => resume(ask), done)} />}
+      {!can.resume ? null : <JobResumeOn key={jobTarget(job)?.generation} job={job} busy={busy !== null} onResume={(ask, done) => press("resume", resume(ask), done)} />}
       {!can.word ? null : (
         <div class="lre-stack" data-word>
           <label class="lre-field">
@@ -300,7 +328,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
               busy={busy === "word"}
               disabled={word.trim() === ""}
               onClick={() =>
-                press("word", () => app.client.call("POST /api/v1/jobs/:job/word", { job: job.id }, { body: { text: word } }).then((a) => { setWord(""); return a.job; }), "Said; it gets it at its next call.")
+                control("word", "Said; it gets it at its next call.")
               }
             >
               Say it
@@ -309,26 +337,18 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
         </div>
       )}
       <Section id="work" title="Its work">
-        {run.problem === null ? null : <p class="rpe-line">{run.problem}</p>}
-        {model === null ? (
-          run.problem === null ? <p class="lre-muted rpe-line">Reading its work…</p> : null
-        ) : (
-          <div class="lre-stack">
-            {windows.map((w) => (
-              <WindowGauge key={w.agent} w={w} />
-            ))}
-            {run.value?.usage == null ? null : <p class="rpe-meta">{counted(run.value.usage.total.calls, "call")} in all, {tokenWords(run.value.usage.total)}{run.value.usage.total.calls > 0 || run.value.usage.total.cost !== undefined ? ` · ${usageCostWords(run.value.usage.total)}` : ""}.</p>}
-            {model.runs.map((r) => (
-              <AgentTree key={r.run} run={r} now={now} notices={notices} />
-            ))}
-          </div>
-        )}
+        {run?.problem ? <p class="rpe-line">{run.problem}</p> : null}
+        {run?.loading ? <p class="lre-muted rpe-line">Reading its work…</p> : null}
+        {!run || !head && !run.loading && !run.problem ? <p class="rpe-line">unavailable</p> : null}
+        {run?.board.gaps.map((gap, i) => <p key={i} class="rpe-line">{gap.reason}</p>)}
+        {run?.board.rows.map(row => row.head === head ? <WorkRow key={row.id} row={row} run={run} /> : null)}
+        {run?.more ? <Button disabled={run.loading} onClick={run.next}>More</Button> : null}
       </Section>
       <Section id="changes" title="What it changed">
-        <JobChanges job={job.id} stamp={props.stamp} />
+        <JobChanges key={JSON.stringify([jobTarget(job)?.generation, job.state])} job={job.id} stamp={props.stamp} />
       </Section>
       <Section id="told" title="What it was told">
-        <JobTold job={job.id} stamp={props.stamp} />
+        <JobTold key={JSON.stringify([jobTarget(job)?.generation, job.state])} job={job.id} stamp={props.stamp} />
       </Section>
     </div>
   );
@@ -343,8 +363,8 @@ function JobResumeOn(props: { job: JobView; busy: boolean; onResume(ask: JobResu
   const [open, setOpen] = useState<"on" | "points" | null>(null);
   const [on, setOn] = useState({ connection: "", model: "", effort: "" });
   const [loadedModels, setLoadedModels] = useState<readonly ModelPickerModel[]>([]);
-  const connections = useRead(open === "on" ? async () => (await app.client.call("GET /api/v1/connections", {})).connections : null, [open]);
-  const points = useRead(open === "points" ? () => app.client.call("GET /api/v1/jobs/:job/resumable", { job: props.job.id }) : null, [open, props.job.id]);
+  const connections = useJobRead(open === "on" ? async signal => (await app.client.call("GET /api/v1/connections", {}, { signal, singleAttempt: true })).connections : null, [open]);
+  const points = useJobRead(open === "points" ? signal => app.client.call("GET /api/v1/jobs/:job/resumable", { job: props.job.id }, { signal, singleAttempt: true }) : null, [open, props.job.id, jobTarget(props.job)?.generation]);
   return (
     <div class="lre-stack" data-job-resume>
       <div class="lre-inline">
