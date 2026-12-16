@@ -8,6 +8,7 @@ import type { DurablePort, HostUserScope } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { removing, retainedBackup } from "../app/retained";
 import type { CallAuth } from "../app/routes";
+import { TALK_SESSION } from "../assistant/kit";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
 import { originalAuthority } from "./authority/original";
@@ -154,7 +155,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     };
   }
 
-  function publish(at: ReturnType<typeof current>, added: Birth[], alias?: { catalog: Birth; session: string; opened: number }) {
+  function publish(at: ReturnType<typeof current>, added: Birth[], alias?: { catalog: Birth; session: string; opened: number; first?: boolean }) {
     requireEvidence(db.inTransaction && !removing(db, user) && valid() && (at ? same(at, current()) : !existing && !read.get(user)), "stale");
     const save = (item: Birth, update: boolean) => {
       const body = encode(item);
@@ -179,6 +180,12 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
         [user, root.store, session, opened, sign(["alias", scope, root.store, session, opened])]);
       save({ ...root, members: root.members + 1 }, true);
       pin(root, session);
+      // A first Talk extends only the signed membership of this already
+      // mounted chat. Rotating the account stamp would break peer receipts.
+      if (alias.first) {
+        requireEvidence(at && !added.length && root.catalog && root.chat && same(current(), at), "stale");
+        return;
+      }
     }
     const revision = randomUUID(), stores = (at?.stores ?? 0) + added.length;
     db.run(`INSERT INTO retention_owner VALUES(?,?,?,?,?) ON CONFLICT(user) DO UPDATE SET
@@ -263,10 +270,10 @@ export function createRetainedThread(app: App, turns: Turns, credential: CallAut
 // Private composition seam. The destination still owns policy, runner
 // enrollment, provenance and settlement. No page can supply these inputs.
 export type CreatedControl = {
-  thread(auth: CallAuth, chat: string | null, signal?: AbortSignal): ReturnType<typeof provision>;
+  thread(auth: CallAuth, chat: string | null, signal?: AbortSignal, first?: (placed?: string) => boolean): ReturnType<typeof provision>;
 };
 export type Publisher = (auth: CallAuth, chat: string | null, signal?: AbortSignal,
-  job?: Parameters<typeof provision>[6]) => ReturnType<typeof provision>;
+  job?: Parameters<typeof provision>[6], first?: (placed?: string) => boolean) => ReturnType<typeof provision>;
 
 // Only a public Harness initializer may populate this reserved inode. The
 // callback has no authority over an existing store or an earlier generation.
@@ -308,7 +315,7 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
   signal: AbortSignal, initialize?: InitializeWriter, select?: Installation["chat"]): Publisher {
   const disk = owner.durable;
   requireEvidence(disk && disk === retainedDurable(app.db), "unavailable");
-  return async (credential, chat, stop = signal, job) => {
+  return async (credential, chat, stop = signal, job, first) => {
     const auth = structuredClone(credential);
     const cancel = AbortSignal.any([stop, signal, app.builds.stopping]);
     let selected: Awaited<ReturnType<Installation["chat"]>> | undefined;
@@ -323,6 +330,22 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
     requireEvidence(initialize || chat !== null && source.catalog(chat), "unavailable");
     creating.add(app);
     try {
+      if (first) {
+        requireEvidence(!job && chat && !unplaced && authorized() && first(), "forbidden");
+        const at = source.current(), catalog = source.catalog(chat);
+        requireEvidence(at && catalog?.catalog && catalog.chat === chat && catalog.members > 1, "unavailable");
+        const { store, attempt } = catalog;
+        const session = TALK_SESSION + randomUUID(), opened = app.now();
+        const check = (name?: string) => authorized() && first(name) && same(at, source.current()) &&
+          same(source.catalog(chat), name ? { ...catalog, members: catalog.members + 1 } : catalog) &&
+          same(placed(app, chat), catalog.placement);
+        await control.firstTalk(chat, store, { session, origin: { kind: "talk", opened } }, check, () => {
+          app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [auth.user, session, chat, opened]);
+          source.publish(at, [], { catalog, session, opened, first: true });
+        }, cancel);
+        requireEvidence(authorized(), "stale");
+        return { session, store, attempt };
+      }
       let result: Awaited<ReturnType<typeof provision>> | undefined;
       await control.refresh(async (barred, publish) => {
         const writer = owner.issuingWriter?.();
@@ -408,14 +431,35 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
       const { lookup, record } = approvals(app, source);
       let physical: RetentionOwner | undefined;
       let publish: Publisher | undefined;
-      const thread: CreatedControl["thread"] = (auth, chat, stop) => {
+      const thread: CreatedControl["thread"] = (auth, chat, stop, first) => {
         requireEvidence(publish, "unavailable");
-        return publish(auth, chat, stop);
+        return publish(auth, chat, stop, undefined, first);
       };
       return {
         account: auth => app.auth === auth ? source.current()?.scope : undefined,
         inventory: {
           current: source.current, enrolled: source.enrolled, close: source.close,
+          signedTalk(store, chat, session, opened) {
+            const { user, generation } = source.scope;
+            const birth = source.byStore(store);
+            requireEvidence(birth?.catalog && birth.chat === chat && !reservedSeat(app, source.scope, source.sign, birth, session), "stale");
+            const body = encode(birth);
+            const seal = source.sign(["birth", source.scope, body]);
+            const signed = source.sign(["alias", source.scope, store, session, opened]);
+            const catalog = digest(chat);
+            const member = app.db.query(`SELECT 1 FROM retention_alias WHERE user=?1 AND store=?2 AND session=?3 AND opened=?4 AND seal=?5
+              AND EXISTS(SELECT 1 FROM talk WHERE user=?1 AND id=?3 AND chat=?6 AND opened=?4)
+              AND NOT EXISTS(SELECT 1 FROM session WHERE user=?1 AND id=?3)
+              AND EXISTS(SELECT 1 FROM evidence_retention WHERE user=?1 AND destination=?2 AND origin=?6 AND kind='session' AND item=?3)
+              AND EXISTS(SELECT 1 FROM evidence_peer WHERE user=?1 AND store=?2 AND generation=?7)`);
+            const root = app.db.query(`SELECT 1 FROM retention_store WHERE user=? AND store=? AND catalog=? AND device=? AND inode=?
+              AND body=? AND seal=?`);
+            return {
+              member: () => !!member.get(user, store, session, opened, signed, chat, generation),
+              root: (created: bigint) => String(created) === birth.created &&
+                !!root.get(user, store, catalog, birth.device, birth.inode, body, seal),
+            };
+          },
           continuity(store) {
             const cut = source.current();
             const birth = cut && source.byStore(store);
@@ -473,7 +517,7 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         installed(control) {
           requireEvidence(physical, "unavailable");
           publish = publisher(app, source, physical, control, signal, initialize, select);
-          installed?.({ thread });
+          installed?.({ thread: (auth, chat, stop) => thread(auth, chat, stop) });
         },
       };
     } catch (error) {

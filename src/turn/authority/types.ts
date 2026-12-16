@@ -292,7 +292,7 @@ export interface ThreadOwner {
   owns?(user: string, op: string): boolean;
   issued?(auth: SteerCall["auth"]): boolean;
   connect(writer: ThreadWriter): void;
-  open(auth: CallAuth, chat: string | null, signal: AbortSignal): Promise<{ session: string; store: string; attempt: string }>;
+  open(auth: CallAuth, chat: string | null, signal: AbortSignal, first?: (placed?: string) => boolean): Promise<{ session: string; store: string; attempt: string }>;
   withdraw(call: SteerCall, op: string): Promise<boolean>;
 }
 export interface LiveInputs {

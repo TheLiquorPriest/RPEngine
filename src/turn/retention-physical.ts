@@ -15,6 +15,7 @@ type FileId = PhysicalWriter["file"];
 export type AccountReader = (auth: App["auth"]) => HostUserScope | undefined;
 
 export interface ObservedWriter extends Pick<PhysicalWriter, "writer" | "pending"> {
+  alias?: Awaited<ReturnType<typeof observeWriter>>["alias"];
   close(): void;
 }
 
@@ -52,6 +53,10 @@ export interface CreatorInventory {
   // A missing or unverifiable original cannot be replaced by a file lookup.
   current(): { scope: HostUserScope; stamp: string; stores: number } | undefined;
   enrolled(file: FileId): FileEnrollment | undefined;
+  signedTalk?(store: string, chat: string, session: string, opened: number): {
+    member(): boolean;
+    root(created: bigint): boolean;
+  };
   continuity?(store: string): string | undefined;
   original(store: string, op: string, index: number): OriginalApproval | undefined;
   close(): Promise<void>;
@@ -140,10 +145,11 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
       }
     }
     let pinned = cut(), revision = randomUUID();
+    let staged: ReturnType<typeof cut>;
     requireEvidence(pinned, "unavailable");
     function current() {
       const now = cut();
-      if (now && same(now, pinned)) return { scope: structuredClone(scope), revision, stores: now.stores };
+      if (now && (same(now, pinned) || staged && same(now, staged))) return { scope: structuredClone(scope), revision, stores: now.stores };
       lost = true;
     }
     return {
@@ -228,7 +234,8 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
         }
         const history = Object.freeze([...enrollment.history]);
         const epoch = revision;
-        let released = false;
+        let released = false, extending = false;
+        let extended: ((created: bigint) => boolean) | undefined;
         const path = earlier ? await disk.earlier(owner)
           : await disk.file(chat === undefined ? { user, session } : { user, chat });
         const canonical = realpathSync(path);
@@ -238,15 +245,26 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
         requireEvidence(path.startsWith(paths.files + "/") && canonical === base + path.slice(paths.files.length), "unavailable");
         function held() {
           if (released || !current()) return;
-          const grant = inventory.enrolled({ ...file });
           const now = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (!now?.isFile() || now.nlink !== 1n || now.dev !== file.dev || now.ino !== file.ino || realpathSync(path) !== canonical) {
+            lost = true;
+            return;
+          }
+          // On this lease the exact signed birth already covers every
+          // field. A barred refresh still verifies the new enrollment.
+          if (extended && epoch === revision) {
+            if (extended(now.birthtimeNs)) return true;
+            lost = true;
+            return;
+          }
+          const grant = inventory.enrolled({ ...file });
           if (grant && grant.file.dev === file.dev && grant.file.ino === file.ino &&
               same(grant.scope, scope) && Object.hasOwn(grant, "chat") && grant.chat === chat &&
               grant.session === session && grant.store === store && grant.earlier === earlier &&
               same(grant.origin, origin) && same(grant.placement, placement) && grant.attempt === attempt &&
-              (grant.members === members || epoch !== revision && grant.members > members) &&
-              same(grant.history, history) && now?.isFile() && now.nlink === 1n &&
-              now.dev === file.dev && now.ino === file.ino && realpathSync(path) === canonical) return true;
+              (grant.members === members || epoch !== revision && grant.members > members ||
+                extending && staged && grant.members === members + 1) &&
+              same(grant.history, history)) return true;
           lost = true;
         }
         const hold: WriterHold = {
@@ -274,7 +292,60 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           const identity = observed.writer.current();
           requireEvidence(!cancel.aborted && held() && barred() && identity && Object.hasOwn(identity, "chat") &&
             same(identity, { ...owner, store, writer, generation: scope.generation, ...attemptId }), "unavailable");
-          const aliases = new Map<string, ObservedWriter>();
+          const aliases = new Map<string, Pick<ObservedWriter, "writer" | "close">>();
+          const attach = observed.alias, signed = inventory.signedTalk;
+          const stageTalk: PhysicalWriter["stageTalk"] = chat && catalog && !earlier && attempt && attach && signed
+            ? (item, place) => {
+              const { session: name, origin } = item;
+              const before = pinned;
+              requireEvidence(before && !staged && !extended && !released && !barred() && db.inTransaction &&
+                aliases.size + 1 === members && !aliases.has(name) && name !== session &&
+                !cancel.aborted && observed.alias === attach && same(observed.writer.current(), identity), "stale");
+              place();
+              // The Talk, signed alias and updated birth are the only
+              // placement writes. The writer and all its peers keep their lease.
+              const next = cut();
+              requireEvidence(next && pinned === before && next.stamp === before.stamp && next.stores === before.stores &&
+                next.additions === before.additions + 3 && inventory.enrolled(file)?.members === members + 1, "conflict");
+              staged = next;
+              extending = true;
+              let alias: ReturnType<typeof attach>;
+              function close() {
+                alias?.close();
+                if (staged === next) staged = undefined;
+                extending = false;
+              }
+              try {
+                const proof = signed(store, chat, name, origin.opened);
+                const member = { scope, chat, session: name, store, writer, attempt, earlier, history, file, origin };
+                alias = attach.call(observed, {
+                  current() {
+                    // Harness samples the parent hold separately on every
+                    // comparison. Check the exact signed member here.
+                    if (!released && !cancel.aborted && inventory.signedTalk === signed && proof.member())
+                      return { ...member, barred: barred() };
+                  },
+                });
+                const expected = { ...identity, session: name };
+                requireEvidence(alias && same(alias.writer.current(), expected), "stale");
+                const heldAlias = alias;
+                return {
+                  writer: heldAlias.writer, close,
+                  commit() {
+                    requireEvidence(!barred() && !db.inTransaction && pinned === before && staged === next &&
+                      same(cut(), next) && same(heldAlias.writer.current(), expected), "stale");
+                    pinned = next;
+                    staged = undefined;
+                    extending = false;
+                    extended = proof.root;
+                    aliases.set(name, heldAlias);
+                  },
+                };
+              } catch (error) {
+                close();
+                throw error;
+              }
+            } : undefined;
           active.add(() => {
             released = true;
             for (const alias of aliases.values()) alias.close();
@@ -282,7 +353,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           });
           let count = 1;
           return {
-            writer: observed.writer, file, catalog, history, origin,
+            writer: observed.writer, file, catalog, history, origin, stageTalk,
             comparison: observed.writer.work ? name => name === session ? observed.writer : aliases.get(name)?.writer : undefined,
             async aliases(after, rows, bytes, signal) {
               requireEvidence(held() && barred(), "unresolved");

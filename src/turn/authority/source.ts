@@ -249,7 +249,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
   // A Job may establish a catalog before there is a first Talk. Only a
   // complete, current set of committed Job placements proves that case.
-  function emptyTalks(scope: TrustedRunScope) {
+  function emptyTalks(scope: TrustedRunScope, opening = false) {
     if (!installed || !registration || !available()) return;
     const { user, chat, generation } = scope;
     const members = installed.jobsOnly(scope);
@@ -260,8 +260,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       `SELECT 1 FROM evidence_retention WHERE user=? AND origin=? AND kind=? AND item=? AND destination=?
         AND EXISTS(SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?)`
     ).get(user, chat ?? "", kind, item, store, user, store, generation);
-    const current = () => {
-      if (!available() || installed.jobsOnly(scope) !== members ||
+    const current = (placed?: string) => {
+      const held = () => installed.jobsOnly(scope, opening ? members : undefined) === members;
+      if (!available() || !held() ||
         members.length > Math.min(limits.scan, boardReadRows)) return false;
       const aggregate = catalogSeat(user, chat);
       if (!aggregate || !same(aggregate.at.scope, scope) || !pinned(aggregate.at.store, "session", scope.session)) return false;
@@ -277,8 +278,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           || !registration.verify(at.scope, JSON.parse(cut.value))) return false;
         left -= Buffer.byteLength(cut.value);
       }
-      return !app.db.query("SELECT 1 FROM talk INDEXED BY talk_by_opening WHERE user=? AND chat IS ? LIMIT 1")
-        .get(user, chat ?? null) && available() && installed.jobsOnly(scope) === members;
+      const talks = app.db.query<{ id: string }, [string, string | null]>(
+        "SELECT id FROM talk INDEXED BY talk_by_opening WHERE user=? AND chat IS ? LIMIT 2").all(user, chat ?? null);
+      return (opening && placed ? talks.length === 1 && talks[0]?.id === placed : !talks.length) && available() && held();
     };
     requireEvidence(current(), "unavailable");
     return current;
@@ -300,7 +302,10 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       openThread: async (auth: CallAuth, chat: string | null, signal: AbortSignal) => {
         const valid = () => available() && !signal.aborted && authenticated(app, auth);
         requireEvidence(valid(), "forbidden");
-        const made = await threads.open(structuredClone(auth), chat, signal);
+        const root = chat && registration && installed && catalog(owner, chat);
+        const empty = root && emptyTalks(root.scope, true);
+        const first = empty ? (placed?: string) => valid() && threads.issued?.(auth) === true && empty(placed) : undefined;
+        const made = await threads.open(structuredClone(auth), chat, signal, first);
         const now = currentThread(made.session);
         requireEvidence(valid() && now && (now.scope.chat ?? null) === chat && now.store === made.store
           && now.scope.path.attempt === made.attempt, "stale");

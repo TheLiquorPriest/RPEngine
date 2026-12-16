@@ -1887,7 +1887,11 @@ for (const root of [chat, null]) test("the installed history pass restores a pre
 });
 
 for (const selected of [chat, null]) test("installed Jobs recovers " +
-  (selected ? "a lost helper answer" : "a chatless result") + " after reopening", async () => {
+  (selected ? "a lost helper answer" : "a chatless result") + " after reopening", () => installedJobs(selected));
+
+test("a waiting Job keeps its question while the same owner uses a kept Assistant Task", () => installedJobs(chat, true));
+
+async function installedJobs(selected: string | null, together = false) {
   const bed = await makeBed();
   const { config, local, page } = await installation(bed);
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
@@ -1896,11 +1900,15 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
     await writeFile(bed.paths.globalConfig, "permissions:\n  engine: confirm\n");
     const model = scriptedModel([
       { pieces: [{ call: "roll", args: { sum: "2+2" }, id: "write" }] },
+      ...together ? [
+        { pieces: [{ call: "task", args: { pieces: [{ brief: "bay", keep: true }] } }] },
+        { pieces: [{ text: "inlet" }] }, { pieces: [{ text: "coast" }] },
+      ] : [],
       { pieces: [{ text: "B" }] },
     ], { contextWindow: 128_000, maxTokens: 4000 });
-    const retention = { work };
-    const live = compose({ ...local, retention,
-      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const retention = { work: together ? assistantWork() : work };
+    const harness = { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } };
+    const live = compose({ ...local, retention, harness });
     const app = await bed.open({ areas: live.areas, config });
     const start = await page(app);
     async function request({ server, headers }: typeof start, path: string, value?: unknown, signal?: AbortSignal) {
@@ -1985,6 +1993,63 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
       if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
       question = approval.id;
       expect(questions).toMatchObject([{ id: question, state: "waiting" }]);
+      if (together) {
+        updates.stop();
+        expect(await reader.call("GET", "", "", { chat: selected })).toEqual({ items: [], next: null });
+        noTalk(app);
+        const posted = spyOn(live.turns()!.authority!, "post");
+        const { talk } = await reader.call("POST", "", "", {}, { chat: selected, message: "shore" });
+        expect(posted).toHaveBeenCalledTimes(1);
+        await posted.mock.results[0]!.value;
+        expect(model.requests).toHaveLength(4);
+        expect(app.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 3 });
+        const old = live.turns()!.env.authority!.seat!({ user: OWNER, chat: selected, session: talk.id })!;
+        const task = app.db.query<{ task: number; conversation: number }, []>(
+          `SELECT json_extract(l.body,'$.task') AS task,json_extract(d.body,'$.dispatch.conversation') AS conversation
+            FROM work_issuance l JOIN work_issuance d ON d.user=l.user AND d.store=l.store AND l.entry='launch.'||d.child
+            WHERE d.entry='dispatch'`).get()!;
+        const key = { kind: "generation" as const, ...task };
+        expect(old.work?.({ kind: "task", key })).toBe("completed");
+
+        async function thread(page: typeof reader) {
+          const list = await page.call("GET", "", "", { chat: selected });
+          expect(list).toMatchObject({ items: [{ id: talk.id, chat: selected }], next: null });
+          const detail = await page.call("GET", "/:talk", talk.id);
+          expect(detail.talk.id).toBe(talk.id);
+          expect(detail.entries.filter(e => e.kind === "agent").map(e => e.text)).toEqual(["coast"]);
+          return detail.entries;
+        }
+        const returning = await page(app);
+        const entries = await thread(returning);
+        const client = createClient(webConnector(returning.server.loopback, { get: () => returning.token, set() {} }, browserDeps()));
+        try {
+          const current = await client.call("GET /api/v1/jobs/:job/questions", { job: id });
+          expect(current).toMatchObject({ questions, approval });
+          if (!current.approval) throw Error("missing approval");
+          const target = current.approval;
+          const answer = (job: string, op: string) => client.call("POST /api/v1/jobs/:job/questions/:question/answer",
+            { job, question: target.id }, { singleAttempt: true, body: { ...decision, press: { ...target.press, op } } });
+          await expect(answer(talk.id, crypto.randomUUID())).rejects.toThrow();
+          expect(await answer(id, op)).toMatchObject({ answered: true, receipt: { op, state: "effective", target: question } });
+        } finally { client.close(); }
+        expect((await ended.promise).state).toBe("done");
+        await live.turns()!.harness.jobs.get(OWNER, id);
+        await app.close();
+        const again = compose({ ...local, retention: { work: assistantWork() }, harness });
+        const next = await bed.open({ areas: again.areas, config });
+        const later = await page(next);
+        expect(old.work?.({ kind: "task", key })).toBe("unknown");
+        expect(await thread(later)).toEqual(entries);
+        expect(next.db.query("SELECT count(*) AS n FROM delivery").get()).toEqual({ n: 3 });
+        expect(await request(later, route + "/record")).toMatchObject({ job: { id, state: "done", report: "B" } });
+        expect(await request(later, route + "/questions")).toMatchObject({
+          questions: [{ id: question, state: "answered", answer: decision }],
+        });
+        expect(next.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+        expect(model.requests).toHaveLength(5);
+        await next.close();
+        return;
+      }
       const { client, source, cut, continued, close } = await board(reader, selected);
       try {
         expect(continued).toBeTrue();
@@ -2074,7 +2139,7 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }
-});
+}
 
 for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a serving page issues " +
   targets.map(id => id ? "chat" : "chatless").join(" then ") + " over HTTP", async () => {

@@ -23,6 +23,7 @@ type Member = { session: string; origin: Membership };
 export interface PhysicalWriter {
   writer: RetentionWriter;
   comparison?(session: string): RetentionWriter | undefined;
+  stageTalk?: RetentionRoot["stageTalk"];
   file: RetentionRoot["file"];
   history: readonly string[];
   catalog: boolean;
@@ -215,9 +216,10 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
           requireEvidence(typeof id === "string" && (left -= Buffer.byteLength(id) + 16) >= 0, "unavailable");
         }
         const root = { user: scope.user, chat, session: first.session };
+        const cost = (item: Member) => Buffer.byteLength(item.session) + Buffer.byteLength(JSON.stringify(item.origin)) + 32;
         const add = (item: Member, catalog: boolean) => {
           requireEvidence(part(item.session) && !membership.has(item.session) &&
-            (left -= Buffer.byteLength(item.session) + Buffer.byteLength(JSON.stringify(item.origin)) + 32) >= 0 &&
+            (left -= cost(item)) >= 0 &&
             placedMember(app, scope.user, chat, item, catalog), "unavailable");
           membership.set(item.session, { session: item.session, origin: structuredClone(item.origin) });
         };
@@ -255,7 +257,21 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
           const origin = membership.get(name)?.origin;
           if (origin?.kind === "job-seat") return origin.job;
         };
-        yield { owner: root, writer, comparison: proof.comparison, store: first.store, generation: first.generation, history: proof.history, file,
+        const stage = proof.stageTalk;
+        const stageTalk: RetentionRoot["stageTalk"] = stage && ((item, place) => {
+          requireEvidence(cost(item) <= left && part(item.session) && !membership.has(item.session) &&
+            currentWriter() && same(initial, current()), "stale");
+          const pending = stage(item, place);
+          return {
+            ...pending,
+            commit() {
+              requireEvidence(currentWriter() && same(initial, current()), "stale");
+              pending.commit();
+              add(item, false);
+            },
+          };
+        });
+        yield { owner: root, writer, comparison: proof.comparison, stageTalk, store: first.store, generation: first.generation, history: proof.history, file,
           aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog, member, job };
       }
       check();

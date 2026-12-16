@@ -129,9 +129,9 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
       requireEvidence(!writer, "conflict");
       writer = source;
     },
-    async open(auth, chat, signal) {
+    async open(auth, chat, signal, first) {
       requireEvidence(thread && valid({ user: auth.user, auth, signal }), "unavailable");
-      return thread(auth, chat, signal);
+      return thread(auth, chat, signal, first);
     },
     async withdraw(call, op) {
       const { user, signal } = call;

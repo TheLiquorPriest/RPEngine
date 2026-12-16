@@ -8,7 +8,7 @@ import { piPhysicalOwner, type AccountReader, type CreatorInventory } from "./re
 import { retentionIssuer, type RetentionOwner } from "./retention-issuer";
 
 export type RetentionAuthority = Omit<AuthorityMount, "inventory" | "seat" | "store" | "catalog" | "pending" | "open" | "close">;
-export type RetentionControl = Pick<Awaited<ReturnType<typeof mountRetention>>, "refresh" | "provenance">;
+export type RetentionControl = Pick<Awaited<ReturnType<typeof mountRetention>>, "refresh" | "provenance" | "firstTalk">;
 type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHost["provenance"]>[2],
   proof: NonNullable<ReturnType<EvidenceHost["provenance"]>>, destination?: Held["destination"]) => void;
 // Only the account adapter sees the saved sign-in. A successful check
@@ -56,7 +56,7 @@ export async function installRetention(app: App, connect: RetentionConnect) {
     const mounted = await mountRetention(app, issuer, signal, input.owner.durable);
     try {
       const { authority } = input;
-      const { refresh, provenance, ...inventory } = mounted;
+      const { refresh, provenance, firstTalk, ...inventory } = mounted;
       // A runner has its own enrollment. Neither its selector nor a stored
       // receipt can replace the facts held by the original issuer.
       function guard<T extends Admission | Enrollment>(
@@ -125,7 +125,7 @@ export async function installRetention(app: App, connect: RetentionConnect) {
         },
       };
       bindAuthority(app, binding);
-      input.installed?.({ refresh, provenance });
+      input.installed?.({ refresh, provenance, firstTalk });
       signal.throwIfAborted();
       return mounted.close;
     } catch (error) {
