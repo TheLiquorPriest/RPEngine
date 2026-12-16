@@ -27,6 +27,7 @@ const steps = [
   { version: 40, tables: ["talk_authorization"],
     triggers: ["retain_talk_authorization", "lost_talk_authorization", "immutable_talk_authorization"],
     indexes: ["talk_authorization_op", "talk_authorization_invocation"] },
+  { version: 41, tables: [], triggers: [], indexes: ["job_by_chat"] },
 ];
 
 type Layout = { version: number; state: "absent" | "partial" | "complete"; tables: string[] };
@@ -59,7 +60,7 @@ function layout(db: Database, inspect = false): Layout {
   if (!inspect && cached?.version === version) return cached;
   const recorded = db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration'").get()
     ? new Set(db.query<{ version: number }, []>(
-      "SELECT version FROM migration WHERE area='harness' AND version BETWEEN 35 AND 40").all().map(r => r.version)) : undefined;
+      "SELECT version FROM migration WHERE area='harness' AND version BETWEEN 35 AND 41").all().map(r => r.version)) : undefined;
   const result: Layout = { version, state: "absent", tables: [] };
   let ended = false;
   for (const step of steps) {
@@ -75,7 +76,10 @@ function layout(db: Database, inspect = false): Layout {
     if (ended || n !== tables.length + triggers.length + indexes.length || (recorded && !recorded.has(step.version)) ||
         (step.version === 38 && !db.query(`SELECT 1 FROM pragma_index_list('job') WHERE name='job_by_state' AND partial=0
           AND (SELECT group_concat(name, ',' ORDER BY seqno) FROM pragma_index_info('job_by_state'))='user,state'`).get()) ||
-        (step.version === 39 && !scopedHistory(db))) {
+        (step.version === 39 && !scopedHistory(db)) ||
+        (step.version === 41 && !db.query(`SELECT 1 FROM pragma_index_list('job') WHERE name='job_by_chat' AND partial=0 AND "unique"=0
+          AND (SELECT group_concat(coalesce(name,'') || ':' || coll, ',' ORDER BY seqno)
+            FROM pragma_index_xinfo('job_by_chat') WHERE key=1)='user:BINARY,chat:BINARY'`).get())) {
       result.state = "partial";
       break;
     }

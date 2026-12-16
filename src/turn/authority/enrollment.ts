@@ -17,11 +17,12 @@ type Read = Pick<ProducerCall, "name" | "args" | "gateArgs" | "requiredRight" | 
   & { tier: "read"; from: "host" | "rph" };
 export type ReadTemplate = {
   id: string; family: string; call: Read;
-  correction?: { source: Ref; version: string; firstInvocation?: string };
+  correction?: { source: Ref; version: string; firstInvocation?: string; firstWriter?: string };
 };
 export type OriginalTalk = Omit<Enrollment, "authorization"> & {
   account: NonNullable<ReturnType<RetentionOwner["current"]>>;
   registry: string; policy: Ref; reads: readonly ReadTemplate[];
+  projection?: { rows: number; bytes: number; firstRun?: string; continuity?: string };
 };
 export type ReadBinding = {
   template: string; checkpoint: string; authorization: string; op: string; invocation: string;
@@ -30,6 +31,8 @@ export interface RetainedTalk extends Pick<RunnerHold, "liveActor" | "provenance
   // The original is immutable. Only its writer can attach a unique task
   // to a template. On resume it must return the already retained bindings.
   current(db: Database): { original: OriginalTalk; bindings: readonly ReadBinding[] } | undefined;
+  // The signed issuer can check this read's policy and bindings together.
+  currentCorrection?(db: Database, scope: TrustedRunScope, recipient: string, policy: Ref): ReturnType<RetainedTalk["current"]>;
   ready?(dispatch: boolean): boolean;
   bind(binding: ReadBinding, signal: AbortSignal, live: () => boolean): Promise<boolean>;
 }
@@ -137,8 +140,9 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
       const lane = turns();
       const { scope, agent } = request;
       const account = structuredClone(owner.current());
-      const active = () => !signal.aborted && !app.builds.stopping.aborted && !app.builds.barred && lane === turns()
+      const retained = () => !signal.aborted && !app.builds.writerBarred && lane === turns()
         && app.auth.owner === scope.user && app.config.lumiverse.user === scope.user && same(account, owner.current());
+      const active = () => !app.builds.stopping.aborted && retained();
       if (!lane || !account || !active() || !same(agent, leader(scope, agent.definition))) return;
       const held = await retain(structuredClone(request), signal);
       if (!held) return;
@@ -167,11 +171,12 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
         if (bound.size !== bindings.length) return;
         const ids = new Set(reads.map(r => r.id));
         const current = (db: Database) => {
-          if (released || stale || db !== app.db || !active()) return;
-          const now = held.current(db);
+          if (released || stale || db !== app.db || !retained()) return;
+          const correction = reads.length === 1 && reads[0].correction && held.currentCorrection;
+          const now = correction ? correction.call(held, db, scope, agent.id, policy) : held.current(db);
           if (!now || !sameScope(now.original.request.scope, scope) || !same(original, now.original)
-            || now.bindings.length > reads.length || !active() || !held.visible(db, scope, agent.id, policy)
-            || held.external(db, policy) !== "current") return;
+            || now.bindings.length > reads.length || !retained()) return;
+          if (!correction && (!held.visible(db, scope, agent.id, policy) || held.external(db, policy) !== "current")) return;
           const keys = new Set<string>(), tasks = new Set<string>(), operations = new Set<string>();
           for (const memo of now.bindings) {
             if (!nonblank(memo.op) || !nonblank(memo.invocation) || !nonblank(memo.checkpoint)
@@ -186,9 +191,9 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
           for (const memo of now.bindings) {
             if (!bound.has(memo.template)) bound.set(memo.template, structuredClone(memo));
           }
-          return active() && !released;
+          return retained() && !released;
         };
-        if (!current(app.db)) return;
+        if (!active() || !current(app.db)) return;
         const select = (call: ProducerCall) => {
           const { op, invocation, ...effective } = call;
           return reads.find(r => same(r.call, effective) && approvedRead(r, scope, invocation));
@@ -206,14 +211,14 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
           current: db => current(db) ? structuredClone(enrollment) : undefined,
           async prepareRead(call, stamp, dispatch, live) {
             const template = select(call);
-            if (!template || !nonblank(stamp) || !live() || !current(app.db) || held.ready && !held.ready(dispatch)) return false;
+            if (!active() || !template || !nonblank(stamp) || !live() || !current(app.db) || held.ready && !held.ready(dispatch)) return false;
             const memo = { template: template.id, checkpoint: stamp, authorization, op: call.op, invocation: call.invocation };
             if ((dispatch || bound.has(template.id)) && !same(bound.get(template.id), memo)) return false;
-            if (!await registered() || !live() || !current(app.db)) return false;
+            if (!await registered() || !active() || !live() || !current(app.db)) return false;
             if (!bound.has(template.id)) {
               if ([...bound.values()].some(m => m.op === call.op || m.invocation === call.invocation)
                 || !await held.bind(structuredClone(memo), signal, live) || !live() || !current(app.db)
-                || !await registered() || !current(app.db)) return false;
+                || !await registered() || !active() || !current(app.db)) return false;
             }
             return same(bound.get(template.id), memo) && live();
           },
@@ -223,7 +228,9 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
             const memo = bound.get(template.id);
             if (!memo || memo.op !== call.op || memo.invocation !== call.invocation) return;
             const { requiredRight, right } = template.call;
-            const correction = template.correction && { ...template.correction,
+            const { projection } = original;
+            if (template.correction && !projection) return;
+            const correction = template.correction && projection && { ...template.correction, rows: projection.rows, bytes: projection.bytes,
               firstInvocation: template.correction.firstInvocation ?? memo.invocation };
             return structuredClone({ call: { ...template.call, op: memo.op, invocation: memo.invocation },
               plan: { units: [], approvals: correction ? [policy, correction.source] : [policy] },

@@ -3,18 +3,19 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
-import { observeWriter, type WriterHold } from "rp-harness";
+import { initializeWriter, observeWriter, type WriterHold } from "rp-harness";
 import type { DurablePort, HostUserScope } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { removing, retainedBackup } from "../app/retained";
 import type { CallAuth } from "../app/routes";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
+import { originalAuthority } from "./authority/original";
 import { authenticated } from "./authority/owner";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
 import { placed, provision } from "./retention-create";
-import { piRetention, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
+import { piRetention, type CheckInstallation, type Installation, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
 import { retainedDurable } from "./retention";
 import { locations, type RetentionOwner } from "./retention-issuer";
 import { approvals } from "./retention-original";
@@ -43,15 +44,21 @@ function principal(user: string, generation: string, sign: Sign): HostUserScope 
   } };
 }
 
-async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
+async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckInstallation) {
   const { db, auth, secrets, config, builds } = app;
   const { readBytes: bytes, readSources: rows } = config.workers;
   const user = auth.owner;
   const locked = await exclusive(app.paths.root);
-  const live = () => locked() && !signal.aborted && !builds.stopping.aborted &&
+  let account: Awaited<ReturnType<CheckInstallation>> | undefined;
+  const installing = typeof setup === "function";
+  // Only observation of an already mounted inventory survives admission
+  // closing. Setup and publication still stop at the first barrier.
+  const live = (observing = false) => locked() && !signal.aborted &&
+    (!builds.stopping.aborted || observing && !setup && !builds.writerBarred) &&
     app.db === db && app.auth === auth && app.secrets === secrets && app.builds === builds &&
     !!user && auth.owner === user && app.config.lumiverse.user === user &&
-    (!setup || !removing(db, user) && app.listening() === null && builds.inventoryStartup === "open" && authenticated(app, setup));
+    (!setup || !removing(db, user) && app.listening() === null && builds.inventoryStartup === "open" &&
+      (installing ? !account || account.current() : authenticated(app, setup)));
   requireEvidence(live(), "forbidden");
   const retained = retainedBackup(db, user);
   const read = db.query<Account & { seal: string }, [string]>(
@@ -62,7 +69,14 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
     for await (const _ of locations(app, user, rows, bytes, signal)) requireEvidence(false, "unavailable");
   }
   const part = "turn.authority";
+  const before = stamp(secrets.path);
   let secret = await secrets.read(part);
+  if (installing) {
+    requireEvidence(!existing && before && secret === null && live(), "unavailable");
+    empty(app, true);
+    account = await setup();
+    requireEvidence(account && live() && before === stamp(secrets.path), "stale");
+  }
   if (secret === null && !existing) {
     requireEvidence(live(), "forbidden");
     secret = randomBytes(32).toString("hex");
@@ -70,16 +84,17 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
   }
   const identity = stamp(secrets.path);
   requireEvidence(identity && live() && typeof secret === "string" && /^[a-f0-9]{64}$/.test(secret) &&
-    await secrets.read(part) === secret && identity === stamp(secrets.path), "unavailable");
+    await secrets.read(part) === secret && (!account || await account.unchanged()) &&
+    identity === stamp(secrets.path) && live(), "unavailable");
   const key = Buffer.from(secret, "hex");
   const sign: Sign = value => createHmac("sha256", key).update(encode(value)).digest("hex");
   const generation = existing?.generation ?? randomUUID();
   const scope = principal(user, generation, sign);
   let closed = false;
   const close = async () => { closed = true; key.fill(0); };
-  const valid = () => !closed && live() && stamp(secrets.path) === identity;
+  const valid = (observing = false) => !closed && live(observing) && stamp(secrets.path) === identity;
   function current() {
-    if (!valid()) { void close(); return; }
+    if (!valid(true)) { void close(); return; }
     const row = read.get(user);
     if (row && row.generation === generation && Number.isSafeInteger(row.stores) && row.stores >= 0 &&
       row.seal === sign(["inventory", scope, row.stamp, row.stores])) {
@@ -93,7 +108,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth) {
       +coalesce(octet_length(catalog),0)+octet_length(seal)<=?`;
   function verify(row: StoreRow | null): Birth | undefined {
     if (!row) return;
-    requireEvidence(valid() && row.seal === sign(["birth", scope, row.body]), "forbidden");
+    requireEvidence(valid(true) && row.seal === sign(["birth", scope, row.body]), "forbidden");
     const item: Birth = JSON.parse(row.body);
     requireEvidence(item.store === row.store && item.device === row.device && item.inode === row.inode &&
       row.catalog === (item.catalog ? digest(item.chat) : null), "conflict");
@@ -193,15 +208,39 @@ async function setup<T>(app: App, turns: Turns, credential: CallAuth,
   } finally { creating.delete(app); }
 }
 
+function empty(app: App, installing: boolean) {
+  requireEvidence(!retainedBackup(app.db, app.auth.owner), "conflict");
+  const tables = ["talk", "session", "job"];
+  // A fresh installation must not take over a previously played lane.
+  if (installing) tables.push("turn", "turn_run", "chat", "tree_chat");
+  for (const table of tables) {
+    requireEvidence(!app.db.query(`SELECT 1 FROM ${table} LIMIT 1`).get(), "unavailable");
+  }
+}
+
 // Opt in before the first thread without adopting any prior membership.
 export function prepareRetainedOwner(app: App, turns: Turns, credential: CallAuth) {
-  return setup(app, turns, credential, (owner, _, allowed) => app.writes.run(db => {
-    requireEvidence(allowed() && !owner.initial && !retainedBackup(db, owner.scope.user), "conflict");
-    for (const table of ["talk", "session", "job"]) {
-      requireEvidence(!db.query(`SELECT 1 FROM ${table} LIMIT 1`).get(), "unavailable");
-    }
+  return setup(app, turns, credential, (owner, _, allowed) => app.writes.run(() => {
+    requireEvidence(allowed() && !owner.initial, "conflict");
+    empty(app, false);
     owner.publish(undefined, []);
   }));
+}
+
+// A new install has no page yet. Authenticate the original sign-in under
+// the serving lock, before creating any proof key or opening a Pi writer.
+async function firstOwner(app: App, stop: AbortSignal, check: CheckInstallation) {
+  requireEvidence(!creating.has(app), "conflict");
+  creating.add(app);
+  try {
+    const owner = await creator(app, stop, check);
+    try {
+      await app.writes.run(() => {
+        empty(app, true);
+        owner.publish(undefined, []);
+      });
+    } finally { await owner.close(); }
+  } finally { creating.delete(app); }
 }
 
 export function createRetainedThread(app: App, turns: Turns, credential: CallAuth, chat: string | null) {
@@ -252,18 +291,31 @@ async function verifyFiles(app: App, source: Creator, added: readonly Birth[], s
   requireEvidence(!pending.size && !remaining && held() && same(source.current(), prior), "stale");
 }
 
+// A cold observer can create an empty WAL and shared memory. Pin the
+// observed pair until publication. Never accept an unobserved sidecar.
+function sidecars(path: string) {
+  const wal = lstatSync(path + "-wal", { bigint: true, throwIfNoEntry: false });
+  const shm = lstatSync(path + "-shm", { bigint: true, throwIfNoEntry: false });
+  requireEvidence(!lstatSync(path + "-journal", { throwIfNoEntry: false }) &&
+    (!wal && !shm || wal?.isFile() && wal.nlink === 1n && wal.size === 0n && shm?.isFile() && shm.nlink === 1n), "conflict");
+  return wal && shm ? [wal.dev, wal.ino, wal.ctimeNs, shm.dev, shm.ino, shm.ctimeNs].join("/") : undefined;
+}
+
 function publisher(app: App, source: Creator, owner: RetentionOwner, control: RetentionControl,
-  signal: AbortSignal, initialize?: InitializeWriter): CreatedControl["thread"] {
+  signal: AbortSignal, initialize?: InitializeWriter, select?: Installation["chat"]): CreatedControl["thread"] {
   const disk = owner.durable;
   requireEvidence(disk && disk === retainedDurable(app.db), "unavailable");
   return async (credential, chat, stop = signal) => {
     const auth = structuredClone(credential);
     const cancel = AbortSignal.any([stop, signal, app.builds.stopping]);
-    const authorized = () => !cancel.aborted && !removing(app.db, auth.user) && authenticated(app, auth)
+    let selected: Awaited<ReturnType<Installation["chat"]>> | undefined;
+    const authorized = () => !cancel.aborted && (!selected || selected.current()) &&
+      !removing(app.db, auth.user) && authenticated(app, auth)
       && disk === retainedDurable(app.db) && !!source.current();
     requireEvidence(authorized() && (chat === null || typeof chat === "string" && !!chat.trim()
       && chat.isWellFormed() && !chat.includes("\0") && Buffer.byteLength(chat) <= app.config.workers.readBytes), "forbidden");
-    placed(app, chat);
+    const unplaced = chat !== null && !app.db.query("SELECT 1 FROM chat WHERE user=? AND id=?").get(auth.user, chat);
+    if (!unplaced) placed(app, chat);
     requireEvidence(!creating.has(app), "conflict");
     requireEvidence(initialize || chat !== null && source.catalog(chat), "unavailable");
     creating.add(app);
@@ -272,7 +324,16 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
       await control.refresh(async (barred, publish) => {
         const writer = owner.issuingWriter?.();
         requireEvidence(writer && authorized(), "stale");
-        const held = () => barred() && authorized() && owner.issuingWriter?.() === writer;
+        const { file, earlier, earlierSessions } = disk;
+        const sealed: (() => boolean)[] = [];
+        const held = () => barred() && authorized() && owner.issuingWriter?.() === writer &&
+          !disk.readOnly && disk.file === file && disk.earlier === earlier && disk.earlierSessions === earlierSessions &&
+          sealed.every(unchanged => unchanged());
+        if (unplaced) {
+          requireEvidence(selected && owner.placeChat && held(), "stale");
+          await owner.placeChat(chat, selected.place);
+          requireEvidence(held() && placed(app, chat), "stale");
+        }
         result = await provision(app, {
           disk,
           publish,
@@ -288,24 +349,52 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
               original: () => undefined,
             };
             await initialize(disk, { current: reservation.current }, cancel);
+            const path = fileOf(app, item);
+            const initialized = stamp(path);
+            requireEvidence(current() && initialized && !sidecars(path), "conflict");
             // An initializer cannot attest its own work. Check the unopened
             // file with the installed observer before signing any membership.
             const observed = await observeWriter(disk, reservation, cancel);
             try {
               const page = await observed.pending(source.scope.generation, undefined, 1, app.config.workers.readBytes, cancel);
-              requireEvidence(page.done && !page.items.length && observed.writer.current(), "unresolved");
+              const identity = { user: source.scope.user, chat: item.chat ?? undefined, session,
+                generation: source.scope.generation, store, writer, attempt };
+              const held = observed.writer.current();
+              requireEvidence(page.done && !page.items.length && held && Object.hasOwn(held, "chat") && same(held, identity), "unresolved");
             } finally { observed.close(); }
+            const pair = sidecars(path);
+            sealed.push(() => stamp(path) === initialized && sidecars(path) === pair);
+            requireEvidence(current(), "stale");
           },
         }, source, auth, chat, held);
-      }, authorized);
+      }, authorized, unplaced ? async () => {
+        requireEvidence(select && owner.placeChat, "unavailable");
+        selected = await select(chat, cancel);
+        requireEvidence(selected.current(), "forbidden");
+      } : undefined);
       requireEvidence(result && authorized(), "stale");
       return result;
     } finally { creating.delete(app); }
   };
 }
 
+// Explicit installation for the signed page producer. The host still
+// supplies its own registry, activity, policy and recovery ports.
+type AssistantInputs = Omit<Parameters<typeof originalAuthority>[1], "owner" | "thread">;
+export function assistantRetention(inputs: (app: App, owner: RetentionOwner) => AssistantInputs): RetentionConnect {
+  return async (app, stop, installation) => {
+    if (!app.db.query("SELECT 1 FROM retention_owner LIMIT 1").get()) {
+      requireEvidence(installation, "unavailable");
+      await firstOwner(app, stop, installation.check);
+    }
+    const connect = createdRetention((at, owner, thread) =>
+      originalAuthority(at, { ...inputs(at, owner), owner, thread }), undefined, initializeWriter, installation?.chat);
+    return connect(app, stop);
+  };
+}
+
 export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"]) => RetentionAuthority,
-  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter): RetentionConnect {
+  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"]): RetentionConnect {
   return piRetention(async (app, signal) => {
     const source = await creator(app, signal);
     try {
@@ -320,6 +409,11 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         account: auth => app.auth === auth ? source.current()?.scope : undefined,
         inventory: {
           current: source.current, enrolled: source.enrolled, close: source.close,
+          continuity(store) {
+            const cut = source.current();
+            const birth = cut && source.byStore(store);
+            if (birth) return source.sign(["thread-receipt", cut, birth]);
+          },
           original: (store, op, index) => lookup(store, op, index)?.approval,
         },
         record,
@@ -358,7 +452,7 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
         },
         installed(control) {
           requireEvidence(physical, "unavailable");
-          publish = publisher(app, source, physical, control, signal, initialize);
+          publish = publisher(app, source, physical, control, signal, initialize, select);
           installed?.({ thread });
         },
       };

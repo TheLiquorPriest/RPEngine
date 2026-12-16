@@ -52,6 +52,7 @@ export interface CreatorInventory {
   // A missing or unverifiable original cannot be replaced by a file lookup.
   current(): { scope: HostUserScope; stamp: string; stores: number } | undefined;
   enrolled(file: FileId): FileEnrollment | undefined;
+  continuity?(store: string): string | undefined;
   original(store: string, op: string, index: number): OriginalApproval | undefined;
   close(): Promise<void>;
 }
@@ -99,7 +100,7 @@ export function piPhysicalOwner(app: App, account: AccountReader, inventory: Cre
 async function openPhysical(app: App, account: AccountReader, inventory: CreatorInventory, signal: AbortSignal,
   observe: (port: DurablePort, hold: WriterHold, stop: AbortSignal) => Promise<ObservedWriter>): Promise<RetentionOwner> {
   const { auth, builds, db, writes, config, paths } = app;
-  const stopped = AbortSignal.any([builds.stopping, signal]);
+  const stopped = AbortSignal.any([builds.withdrawing, signal]);
   let active = new Set<() => void>(), previous = new Set<() => void>();
   let closed = false, opened = false, lost = false;
   async function close() {
@@ -147,14 +148,34 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
     }
     return {
       current, durable: disk,
+      ...(inventory.continuity && {
+        continuity: (lease: string, store: string) => opened && !builds.barred && lease === writer && current()
+          ? inventory.continuity?.(store) : undefined,
+      }),
       issuingWriter: () => opened && builds.barred && current() ? writer : undefined,
+      // The lane creates exactly a new chat and its folder mapping. Existing
+      // roots, replacements and all other placement changes stay fenced.
+      async placeChat(chat, place) {
+        const held = () => opened && builds.barred && !builds.stopping.aborted && !db.inTransaction && !writes.waiting;
+        const present = db.query<{ chat: number; folder: number }, [string, string]>(`
+          SELECT EXISTS(SELECT 1 FROM chat WHERE user=?1 AND id=?2) AS chat,
+            EXISTS(SELECT 1 FROM tree_chat WHERE user=?1 AND chat=?2) AS folder`);
+        const before = pinned;
+        requireEvidence(held() && before && current() && same(present.get(user, chat), { chat: 0, folder: 0 }), "conflict");
+        await place();
+        const next = cut();
+        requireEvidence(held() && next && pinned === before && next.stamp === before.stamp &&
+          next.stores === before.stores && next.additions === before.additions + 2 &&
+          same(present.get(user, chat), { chat: 1, folder: 1 }), "stale");
+        pinned = next;
+      },
       opened() {
         requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");
         opened = true;
       },
       refresh() {
         const next = cut();
-        requireEvidence(opened && builds.barred && next && pinned && next.stamp !== pinned.stamp &&
+        requireEvidence(!builds.stopping.aborted && opened && builds.barred && next && pinned && next.stamp !== pinned.stamp &&
           next.stores >= pinned.stores && !db.inTransaction && !writes.waiting, "unresolved");
         pinned = next;
         revision = randomUUID();
@@ -168,7 +189,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
       async resolve(location, stop, file, member) {
         const cancel = AbortSignal.any([stopped, stop]);
         const barred = () => !opened || builds.barred;
-        requireEvidence(barred() && current() && !cancel.aborted, "unavailable");
+        requireEvidence(!builds.stopping.aborted && barred() && current() && !cancel.aborted, "unavailable");
         const enrollment = inventory.enrolled({ ...file });
         requireEvidence(enrollment && Object.hasOwn(enrollment, "chat") && same(enrollment.scope, scope) &&
           enrollment.file.dev === file.dev && enrollment.file.ino === file.ino, "unavailable");
@@ -225,7 +246,7 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
               file: { ...file }, barred: barred() };
           },
           original(op, index) {
-            if (!named(op) || !Number.isSafeInteger(index) || index < 0 || !held() || !barred()) return;
+            if (builds.stopping.aborted || !named(op) || !Number.isSafeInteger(index) || index < 0 || !held() || !barred()) return;
             const approval = structuredClone(inventory.original(store, op, index));
             if (!approval || approval.store !== store || approval.root !== session || !same(approval.account, scope)) return;
             const { scope: original, intent, work } = approval;

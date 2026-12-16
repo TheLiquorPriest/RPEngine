@@ -35,6 +35,9 @@ export interface RetentionOwner {
   readonly durable?: DurablePort;
   /** Only the held physical writer can attest a new file before publication. */
   issuingWriter?(): string | undefined;
+  placeChat?(chat: string, place: () => Promise<void>): Promise<void>;
+  // Original birth and signed inventory under the currently held writer.
+  continuity?(writer: string, store: string): string | undefined;
   current(): { scope: HostUserScope; revision: string; stores: number } | undefined;
   resolve(location: Location, signal: AbortSignal, file: RetentionRoot["file"],
     member: (session: string, work: WorkRef) => boolean): Promise<PhysicalWriter | undefined>;
@@ -65,10 +68,12 @@ export async function* locations(app: App, user: string, size: number, bytes: nu
     signal.throwIfAborted();
     const file = join(folder, SESSION_DATABASE);
     const found = await entry(file);
-    if (!found) {
-      requireEvidence(!await entry(file + "-wal") && !await entry(file + "-shm"), "unavailable");
-      return;
+    requireEvidence(!await entry(file + "-journal"), "unavailable");
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = await entry(file + suffix);
+      requireEvidence(!sidecar || found && sidecar.isFile() && sidecar.nlink === 1n, "unavailable");
     }
+    if (!found) return;
     requireEvidence(found.isFile() && found.nlink === 1n, "unavailable");
     yield { location, file: { dev: found.dev, ino: found.ino } };
   }
@@ -149,7 +154,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
   let closed = false, lost = false;
   let account: HostUserScope | undefined;
   const current = () => {
-    if (closed || lost || app.builds.stopping.aborted || auth !== app.auth || db !== app.db) return;
+    if (closed || lost || app.builds.withdrawing.aborted || auth !== app.auth || db !== app.db) return;
     const now = owner.current();
     if (now && now.scope.user === auth.owner && now.scope.user === config.lumiverse.user &&
         now.revision.trim() && Number.isSafeInteger(now.stores) && now.stores >= 0 &&

@@ -971,4 +971,9 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
   },
   TRACE_STEP,
   ORIGINAL_STEP,
+  {
+    version: 41,
+    name: "job_by_chat",
+    sql: "CREATE INDEX job_by_chat ON job(user,chat);",
+  },
 ];

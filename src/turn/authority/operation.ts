@@ -2,7 +2,7 @@
 // stack. Each instance closes over one hold and rechecks it inside the write.
 import { isDeepStrictEqual } from "node:util";
 import type {
-  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, TrustedScope, WorkRef,
+  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, TrustedScope, WorkRef,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
@@ -11,7 +11,7 @@ import { EvidenceService } from "../evidence";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
-import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, Held, ProducerPort, TraceTarget } from "./types";
+import type { Admission, ApprovalPlan, CancelAdapter, Catalog, ChildPlacement, Held, ProducerPort, TraceTarget, Unit } from "./types";
 
 function selection(a: Admission) {
   if (!a.beats) return [];
@@ -128,6 +128,21 @@ export class Operation {
   // The public port re-enters the writer after awaiting its seat. Recheck
   // every approval made during this lease, including concurrent dispatches.
   readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
+  // Tied to this enrollment only. A command or second producer cannot
+  // borrow an automatic placement in place of a dispatched tool.
+  leadBinding?: string;
+  draft?: Ref;
+  placement?: { request: ReplyRequest; candidate: ReplyReleaseCandidate; unit: Unit; bindingRev: string };
+  #verified = false;
+
+  verifiedDraft() {
+    const draft = this.draft;
+    if (draft && this.held.draftRevision?.(this.evidence.db) === draft.rev) {
+      this.#verified = true;
+      return draft;
+    }
+    if (this.#verified) this.#live = false;
+  }
   #step = 0;
   #live = true;
   #admitted = false;
@@ -135,6 +150,7 @@ export class Operation {
   #effect = false;
   #closed = false;
   #completed = false;
+  readonly #stopping: AbortSignal;
   get open() { return !this.#closed; }
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
@@ -142,6 +158,7 @@ export class Operation {
     readonly sponsor?: { parent: Operation; child?: Operation }) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
+    this.#stopping = app.builds.stopping;
     const recovery = use.kind === "recover";
     const provenance = held.provenance;
     const evidence = this.evidence = new EvidenceService({
@@ -211,11 +228,23 @@ export class Operation {
   }
 
   current(): boolean {
+    return !this.#stopping.aborted && this.checkpoint();
+  }
+
+  // Existing leases recheck every dependency through final settlement.
+  // The installation permits that path only for the exact stored post.
+  checkpoint(): boolean {
     if (!this.#live) return false;
     const { scope, basis, use, origin, binding } = this.facts;
     // compare() calls the same synchronous authority check before walking refs.
     if (use.kind === "recover") return this.valid();
     const refs = [scope.grant, ...basis.sources];
+    if (this.draft) {
+      try {
+        const head = this.verifiedDraft();
+        if (head) refs.push(head);
+      } catch { return this.#live = false; }
+    }
     if ("root" in origin) refs.push(origin.root);
     const record = this.facts.enrollment?.record;
     if (record) {
@@ -240,7 +269,7 @@ export class Operation {
       || !this.current()) return false;
     if (phase === "admission") this.#admitted = true;
     if (phase === "effect") {
-      if (!this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
+      if (this.facts.receiptOnly || !this.#admitted || this.facts.live && !same(this.held.head?.(), this.facts.live.head)) return false;
       this.#effect = true;
       return this.current();
     }
@@ -311,7 +340,7 @@ export class Operation {
     let live = true;
     const current = () => {
       try {
-        if (live && this.current() && (!registered || registered(this.evidence)) && this.approvalsSince(start)
+        if (live && this.checkpoint() && (!registered || registered(this.evidence)) && this.approvalsSince(start)
           && (registered ? isDeepStrictEqual(data, snapshot) : sameScope(data.scope, snapshot.scope) && same(data, snapshot)) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }

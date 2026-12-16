@@ -30,6 +30,7 @@ import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { Auth } from "./auth";
 import { AuthRefused, bearerOf } from "./auth";
+import { Presses } from "./presses";
 import type { Answers } from "./answers";
 import type { AppConfig } from "./config";
 import { OWNER_ONLY_FILE } from "./disk";
@@ -51,6 +52,7 @@ function addressOf(server: Server<LiveSocketData> | null, request: Request): str
 }
 
 export interface ServerParts {
+  presses?: Presses;
   recovery?: (request: Request) => Promise<Response>;
   stopping?: () => boolean;
   /** An accepted long request may outlive its socket, but only until the stop deadline. */
@@ -273,6 +275,8 @@ function restOf(pattern: string, pathname: string): { decoded: string | null; se
 
 /** What a route in the form is asked, before its handler is given it. */
 interface Asked {
+  presses: Presses;
+  request: Request;
   path: string;
   params: Record<string, string>;
   search: URLSearchParams;
@@ -354,7 +358,11 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     const handle = async (): Promise<unknown> => {
       signal.throwIfAborted();
       asked.admit();
-      return await route.handle({ params: asked.params, query, body, user: asked.user, auth: asked.auth, signal });
+      const call = { params: asked.params, query, body, user: asked.user, auth: asked.auth, signal };
+      if (route.method === "POST" && route.path === "/api/v1/talks" && route.access === "page" &&
+          asked.auth.listener === "tcp" && asked.auth.credential)
+        return await asked.presses.dispatch(asked.request, call, () => route.handle(call));
+      return await route.handle(call);
     };
     return route.method === "GET" ? await awayAgain(handle) : await handle();
   };
@@ -422,14 +430,13 @@ export function startServer(parts: ServerParts): RunningServer {
   let stopped = false;
   const stopping = () => stopped || parts.stopping?.() === true;
   const pending = new Set<Promise<unknown>>();
-  let presses = 0;
+  const presses = parts.presses ?? new Presses();
   const track = <T>(work: Promise<T>, request: Request): Promise<T> => {
-    const press = request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS";
+    const release = presses.track(request);
     pending.add(work);
-    if (press) presses++;
     const end = (): void => {
       pending.delete(work);
-      if (press) presses--;
+      release();
     };
     void work.then(end, end);
     return work;
@@ -585,7 +592,7 @@ export function startServer(parts: ServerParts): RunningServer {
       const start = (work: Promise<Response>): Response => parts.answers.start(track(work, request).catch((error: unknown) => failure(error, path, at, placed.area)), waiting);
       const later = on === "tcp" ? (work: (signal: AbortSignal) => Promise<Response>): Response => start(work(new AbortController().signal)) : null;
       const late = on === "tcp" && route.access === "page" ? { ms: config.server.answerLateSeconds * 1000, preparing: () => (waiting?.() ?? null) !== null, start } : null;
-      const asked: Asked = { path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
+      const asked: Asked = { request, presses, path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
       return withCors(await answerDeclared(route, asked, cursorKey), origin);
     } catch (error) {
       // Only the admission gate and the update reservation can vouch for non-delivery.
@@ -685,7 +692,7 @@ export function startServer(parts: ServerParts): RunningServer {
     url: `http://${shown}:${listening}`,
     loopback: `http://127.0.0.1:${listening}`,
     commandSocket: socket,
-    get presses() { return presses; },
+    get presses() { return presses.count; },
     async drained() {
       while (pending.size > 0) await Promise.allSettled([...pending]);
     },

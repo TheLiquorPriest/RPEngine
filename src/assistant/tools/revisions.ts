@@ -10,12 +10,14 @@
 import type { JsonValue } from "rp-harness/contract";
 import type { Reply } from "../../iface/kit";
 import { TEXT } from "../../iface/kit";
+import type { CorrectionPreview } from "../../turn/correction-preview";
 import type { RevisionOps, RevisionShown } from "../../turn/revise";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { plain } from "../plain";
 
 declare module "../../app/hooks" {
   interface AssistantServices {
+    correctionPreview: () => CorrectionPreview | undefined;
     /** The revisions of past turns over the turn lane, which the turn area gives once it is mounted; throws before then. */
     revise: () => RevisionOps;
   }
@@ -69,6 +71,36 @@ function refused(call: AssistantCall, why: string): Reply {
 export const family: AssistantFamily = {
   name: "revisions",
   tools: [
+    {
+      name: "correction_preview",
+      tier: "read",
+      replay: "safe",
+      at: "chat",
+      properties: { ref: TEXT, rev: TEXT, cursor: TEXT },
+      required: ["ref", "rev"],
+      example: { ref: "hint-7", rev: "2" },
+      async run(args, call, origin) {
+        const fail = (code: string) => call.reply().line(code).refusedWith({ code }).fail();
+        const { ref, rev, cursor } = args;
+        if (typeof ref !== "string" || typeof rev !== "string" || (cursor !== undefined && typeof cursor !== "string")
+          || Object.keys(args).some(key => !["ref", "rev", "cursor"].includes(key))) return fail("correction_invalid");
+        if (call.company || !call.deps.services.correctionPreview) return fail("correction_unavailable");
+        const { scope, agent, callId, signal } = call;
+        try {
+          const preview = call.deps.services.correctionPreview();
+          if (!preview) return fail("correction_unavailable");
+          const page = await preview.read({ kind: "assistant", scope, agent, callId, ...origin }, chatOf(call), { ref, rev, cursor }, signal);
+          if ("code" in page) return fail(page.code);
+          const { edges, uncertain } = page.items[0];
+          return call.reply().line("correction_preview", {
+            ref, rev, n: edges.length, one: edges.length === 1, more: page.next !== null, uncertain,
+          }).data(plain(page), { pretty: false });
+        } catch {
+          signal.throwIfAborted();
+          return fail("correction_unavailable");
+        }
+      },
+    },
     {
       name: "turn_revise",
       tier: "write",

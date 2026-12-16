@@ -26,6 +26,8 @@ import { Preparer, type Store } from "../store";
 import { storyCoverage } from "../story";
 import { firstHeld, historyWindowWithTokens, type WindowCut, type WindowSettings } from "../story/window";
 import { takeAuthority } from "./authority";
+import { mountCorrection } from "./correction-reader";
+import { evidenceRoutes } from "./evidence-routes";
 import { boardBinding } from "./board/mount";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
@@ -181,6 +183,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
   let reads: TurnReads | null = null;
   /** The revisions of past turns, made when the lane is. */
   let revisions: RevisionOps | null = null;
+  let correction: ReturnType<typeof mountCorrection> | undefined;
   const made = (): Turns => {
     if (turns === null) throw new Error("RPE's turn lane is not mounted yet.");
     return turns;
@@ -304,6 +307,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       // What the routes of a chat's turns and of the usage read, as functions, which the Assistant's tools of turns and usage call as the
       // pages do; and the revisions of past turns, which the Assistant's family of revisions calls.
       assistant: {
+        correctionPreview: () => correction,
         turnReads: () => {
           if (reads === null) throw new Error("The turn routes are not made yet.");
           return reads;
@@ -518,6 +522,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
         const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
         reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
         at.routes.add("turn", turnRoutes(turnDeps));
+        correction = mountCorrection(at, turns, authority);
+        at.routes.add("turn", evidenceRoutes(correction));
         at.routes.add("jobs", jobRoutes({ turns, shared }));
         at.routes.add("usage", usageRoutes(usageDeps));
         at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
@@ -548,9 +554,14 @@ export function turnArea(takes: TurnTakes): TurnArea {
       finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
-      await closeLane();
-      await Promise.allSettled([finishing, ...told.values(), ...talks]);
-      await turns?.lane.wound();
+      try {
+        // Harness drains stored posts before closing the installed authority.
+        await closeLane();
+      } finally {
+        if (turns?.authority) app?.builds.withdraw();
+        await Promise.allSettled([finishing, ...told.values(), ...talks]);
+        await turns?.lane.wound();
+      }
     },
   };
   return { area, turns: () => turns, revisions: () => revisions };
