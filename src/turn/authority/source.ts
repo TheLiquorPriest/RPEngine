@@ -7,10 +7,12 @@ import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
+import { retainedAddress } from "../retention";
 import { waitingApproval } from "../steer";
 import { jobOwner } from "./job-owner";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
+import { stopReader } from "./thread-commands";
 import type { Admission, AuthorityMount, AuthoritySource, Catalog, JobObserver, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
 
 const installations = new WeakMap<App, AuthorityMount | null>();
@@ -100,10 +102,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return view;
   }
 
+  const installed = retainedAddress(app.db, input);
   function address(owner: SeatOwner) {
     const { user, chat, session } = owner;
-    const id = input.store({ user, chat, session });
-    const writer = input.seat({ user, chat, session })?.current();
+    const sample = installed?.({ user, chat, session });
+    const id = installed ? sample?.store : input.store({ user, chat, session });
+    const writer = installed ? sample?.writer : input.seat({ user, chat, session })?.current();
     if (nonblank(id) && writer && Object.hasOwn(writer, "chat") && writer.user === owner.user
       && writer.chat === owner.chat && writer.session === owner.session && writer.store === id
       && nonblank(writer.writer) && writer.generation === inventory(owner.user).scope.generation) return writer;
@@ -128,9 +132,21 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     return { scope, root: session, store: writer.store };
   }
 
-  function catalog(user: string, chat: string | undefined) {
+  // Pair the path and writer from one physical sample. A chatless
+  // thread and its catalog always require separate samples.
+  function locate(owner: SeatOwner) {
+    const held = address(owner);
+    requireEvidence(held, "forbidden");
+    return { at: resolve(owner, undefined, held), writer: held.writer };
+  }
+
+  function catalogSeat(user: string, chat: string | undefined) {
     const session = input.catalog(user, chat);
-    if (session && !thread.get(user, session)) return resolve({ user, chat, session });
+    if (session && !thread.get(user, session)) return locate({ user, chat, session });
+  }
+
+  function catalog(user: string, chat: string | undefined) {
+    return catalogSeat(user, chat)?.at;
   }
 
   function selectedWriter(seat: Writer, { scope, store }: Catalog, writer: string) {
@@ -144,9 +160,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     const { scope: { user, chat, session } } = at;
     requireEvidence(auth.credential, "forbidden");
     const credential = sign(["credential", auth.credential.hash]);
-    const aggregate = chat === undefined ? catalog(user, undefined) : undefined;
-    const catalogWriter = aggregate && address(aggregate.scope)?.writer;
-    requireEvidence(chat !== undefined || aggregate && catalogWriter && aggregate.store !== at.store, "forbidden");
+    const root = chat === undefined ? catalogSeat(user, undefined) : undefined;
+    const aggregate = root?.at;
+    requireEvidence(chat !== undefined || aggregate && aggregate.store !== at.store, "forbidden");
     return {
       ...structuredClone(at), writer, catalog: aggregate,
       live() {
@@ -159,8 +175,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const held = selectedWriter(seat, at, writer);
           return !!held && same(at, resolve({ user, chat, session }, undefined, held, view.scope));
         }
-        return same(at, resolve({ user, chat, session })) && address(at.scope)?.writer === writer
-          && (!aggregate || same(aggregate, catalog(user, undefined)) && address(aggregate.scope)?.writer === catalogWriter);
+        const now = locate({ user, chat, session });
+        return now.writer === writer && same(now.at, at) && (!root || same(root, catalogSeat(user, undefined)));
       },
       seal: (value: unknown) => sign(["talk", credential, opened, writer, at, value]),
       verifyClosedCorrection(previous: string, run: string, original: string, binding: string, seal: string) {
@@ -197,15 +213,13 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     const row = thread.get(owner, session);
     if (!row || !available()) return;
     const chat = row.chat ?? undefined;
-    const at = resolve({ user: owner, chat, session });
-    const writer = address(at.scope)?.writer;
-    if (!writer || !at.scope.path.attempt) return;
+    const { at, writer } = locate({ user: owner, chat, session });
+    if (!at.scope.path.attempt) return;
     const proof = { scope: at.scope, store: at.store, writer, opened: row.opened };
     if (chat !== undefined) return proof;
-    const root = catalog(owner, undefined);
-    const other = root && address(root.scope)?.writer;
-    if (root && other && root.store !== at.store && root.root !== session)
-      return { ...proof, catalog: { ...root, writer: other } };
+    const root = catalogSeat(owner, undefined);
+    if (root && root.at.store !== at.store && root.at.root !== session)
+      return { ...proof, catalog: { ...root.at, writer: root.writer } };
   }
   let watching: ObserveTalk | undefined;
   let activeTalks: AuthoritySource["activeTalks"];
@@ -242,9 +256,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       const { session } = key, { user } = auth;
       const row = thread.get(user, session);
       if (!row || row.chat !== key.chat) return false;
-      const at = resolve({ user, chat: row.chat ?? undefined, session });
-      const writer = address(at.scope)?.writer;
-      if (!writer) return false;
+      const { at, writer } = locate({ user, chat: row.chat ?? undefined, session });
       const ticket = origin(auth, at, row.opened, writer, signal);
       return ticket.live() && await input.receipt(ticket, key, action, signal) && !app.builds.barred && ticket.live();
     },
@@ -311,6 +323,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       requireEvidence(match !== "ambiguous", "conflict");
       const press = match;
       const read = press?.current;
+      const readStop = press && stopReader(press, currentThread);
       const witness = locator.kind === "page" ? locator.witness : undefined;
       const post = locator.kind === "post" ? locator : undefined;
       const target = locator.kind === "page" ? locator.target : undefined;
@@ -328,7 +341,8 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       function current(): Admission | undefined {
         if (closed || signal.aborted || !auth || !authenticated(app, auth)) return;
         if (press && (other !== input.original || press.current !== read)) return;
-        const original = press?.current();
+        const sample = readStop?.();
+        const original = readStop ? sample?.original : press?.current();
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         const closing = original?.variant.kind === "closeTalk";
         const prior = press?.prior;
@@ -349,14 +363,23 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           if (digest(original) !== witness) return;
         }
         let selected: Catalog | undefined;
-        let observed: ReturnType<typeof address>;
+        let observed: { writer: string } | undefined;
         let record: unknown;
         const jobId = original?.live
           ? "job" in original.live.action ? original.live.action.job : original.live.view?.what === "job" ? target?.run : undefined
           : target?.run;
         const saved = jobId && job.get(user, jobId, input.limits().documentBytes);
         if (original?.live && jobId && !saved) return;
-        if (saved && target) {
+        if (sample) {
+          // currentThread already checked availability, the exact thread
+          // row and both physical seats in this synchronous Stop read.
+          const { scope, store, opened } = sample.place;
+          if (original?.variant.kind !== "stopTalk" || scope.user !== user || scope.session !== target?.session
+            || (scope.chat ?? null) !== target.chat) return;
+          selected = { scope, store, root: scope.session };
+          observed = sample.place;
+          record = { chat: scope.chat ?? null, opened };
+        } else if (saved && target) {
           const chat = saved.chat || undefined;
           if (!nonblank(saved.session) || !Number.isSafeInteger(saved.started) || saved.turn !== (target.turn ?? null)
             || saved.chat !== (target.chat ?? "") || !chat && saved.turn !== null || target.session !== saved.session) return;
@@ -393,11 +416,17 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
           const row = thread.get(user, session);
           if (!row || target && row.chat !== target.chat) return;
           record = row;
+          const owner = { user, chat: row.chat ?? undefined, session };
           if (seat) {
-            observed = request && selectedWriter(seat, request, request.writer);
-            if (!observed || observed.chat !== row.chat || observed.session !== session) return;
-          }
-          selected = resolve({ user, chat: row.chat ?? undefined, session }, undefined, observed);
+            const pinned = request && selectedWriter(seat, request, request.writer);
+            if (!pinned || pinned.chat !== row.chat || pinned.session !== session) return;
+            observed = pinned;
+            selected = resolve(owner, undefined, pinned);
+          } else if (post || !original && (target?.kind === "talk" || target?.kind === "run")) {
+            const here = locate(owner);
+            observed = here;
+            selected = here.at;
+          } else selected = resolve(owner);
         }
         if (!selected || !record) return;
         const { scope } = selected;
@@ -406,7 +435,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (original?.live && (!same(original.live.scope, scope) || !jobReceipt && original.live.writer !== writer.writer
           || original.live.store !== selected.store)) return;
         const threadCommand = closing || original?.variant.kind === "stopTalk";
-        const aggregate = threadCommand && scope.chat === undefined ? catalog(user, undefined) : undefined;
+        const rootSeat = sample?.place.catalog;
+        const aggregate = rootSeat ? { scope: rootSeat.scope, store: rootSeat.store, root: rootSeat.root }
+          : !sample && threadCommand && scope.chat === undefined ? catalog(user, undefined) : undefined;
         if (threadCommand && (scope.chat === undefined && !aggregate || scope.turn || target?.kind !== "talk"
           || target.session !== scope.session || target.id !== scope.session)) return;
         if (closing) {
@@ -463,14 +494,12 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const row = thread.get(user, post.session);
         if (!row || !definition) return;
         opened = row.opened;
-        const at = resolve({ user, chat: row.chat ?? undefined, session: post.session });
+        const { at, writer } = locate({ user, chat: row.chat ?? undefined, session: post.session });
         const { chat, session } = at.scope;
         const selection: RunScope = { user, chat, session };
-        const writer = address(at.scope)?.writer;
         lead = await definition(selection);
-        if (!writer || !at.scope.path.attempt || !authenticated(app, auth) || signal.aborted
-          || !same(row, thread.get(user, session)) || !same(at, resolve({ user, chat, session }))
-          || address(at.scope)?.writer !== writer) return;
+        if (!at.scope.path.attempt || !authenticated(app, auth) || signal.aborted
+          || !same(row, thread.get(user, session)) || !same({ at, writer }, locate({ user, chat, session }))) return;
         const agent = input.lead?.(structuredClone(at.scope), lead);
         if (!agent || agent.definition !== lead) return;
         request = structuredClone({ ...at, writer, run: post.run, agent,
@@ -503,17 +532,31 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         }
       }
       const provenance = runner?.provenance;
+      function pageRefs(now: Admission) {
+        const refs = [now.scope.grant];
+        if ("root" in now.origin) refs.push(now.origin.root);
+        if (now.catalog) refs.push(now.catalog.scope.grant);
+        return refs;
+      }
       function known(ref: Ref) {
         if (request) return !closed && !signal.aborted && !!auth && authenticated(app, auth)
           && approved.some(grant => same(grant, ref));
         const now = current();
-        return !!now && (same(now.scope.grant, ref) || "root" in now.origin && same(now.origin.root, ref)
-          || !!now.catalog && same(now.catalog.scope.grant, ref));
+        return !!now && pageRefs(now).some(item => same(item, ref));
       }
       return {
-        current: () => {
+        current: (db, witness) => {
           const now = current();
-          if (now && (!initial || initial === digest(now))) return now;
+          if (!now || initial && initial !== digest(now)) return;
+          // The signed Stop reader just checked both placements, the sealed
+          // original and its owner. These are the same exact refs admitted
+          // by visible and external below, for this principal alone.
+          if (witness && installed && readStop) {
+            if (db !== app.db || closed || signal.aborted || !authenticated(app, auth)
+              || now.scope.user !== user || now.scope.principal !== now.recipient) return;
+            witness.refs = pageRefs(now);
+          }
+          return now;
         },
         liveActor: runner?.liveActor,
         head() {

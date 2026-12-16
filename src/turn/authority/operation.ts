@@ -7,7 +7,7 @@ import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
 import type { Entry } from "../evidence/journal";
 import { EvidenceService } from "../evidence";
-import { digest, requireEvidence, same } from "../evidence/scope";
+import { digest, type ReadWitness, requireEvidence, same } from "../evidence/scope";
 import { type press, sameScope } from "./owner";
 import { beatProof } from "./proof";
 import type { Admission, ApprovalPlan, CancelAdapter, Catalog, Held, ProducerPort, TraceTarget, Unit } from "./types";
@@ -149,7 +149,7 @@ export class Operation {
   get open() { return !this.#closed; }
 
   constructor(app: App, clock: Clock, readonly facts: Admission, readonly held: Held, peer: ContractFences,
-    private readonly check: (placing?: string) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
+    private readonly check: (placing?: string, witness?: ReadWitness) => boolean, readonly retained: () => boolean, readonly candidate?: ReturnType<typeof press>, private readonly deliver?: () => boolean) {
     const { scope, store, use, recipient, limits, binding, producer } = facts;
     this.scope = candidate?.scope ?? scope;
     this.#stopping = app.builds.stopping;
@@ -158,7 +158,7 @@ export class Operation {
     const evidence = this.evidence = new EvidenceService({
       db: app.db, writes: app.writes, now: () => clock.now(), rows: limits.rows, bytes: limits.bytes,
       scope: this.scope, store, recipient,
-      authorize: (db, s, action) => db === app.db && sameScope(s, this.scope) && this.valid()
+      authorize: (db, s, action, witness) => db === app.db && sameScope(s, this.scope) && this.valid(undefined, witness)
         && (action === "recover" ? !!binding : !recovery && (action === "read" || !!producer && this.current())),
       provenance: (db, s, origin) => {
         if (db !== app.db || !db.inTransaction || !sameScope(s, this.scope) || !(producer || recovery)) return;
@@ -214,9 +214,9 @@ export class Operation {
     }
   }
 
-  valid(placing?: string): boolean {
+  valid(placing?: string, witness?: ReadWitness): boolean {
     try {
-      if (this.#live && this.check(placing) && !this.#closed) return true;
+      if (this.#live && this.check(placing, witness) && !this.#closed) return true;
     } catch { /* Lost or unreadable authority is terminal for this operation. */ }
     return this.#live = false;
   }
