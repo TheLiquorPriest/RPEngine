@@ -280,12 +280,15 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
         });
         updated = applyBoard(updated, { ...page, runs }, rows, repair ? "repair" : cursor ? "next" : "snapshot",
           chars, target || turn ? undefined : chat ?? undefined);
-        // A partial inventory still confirms this reader and can be paged.
-        // It cannot authorize actions, even after a historical append.
+        // A partial inventory can still contain individually verified
+        // controls. Retain them across history pages. A gap on the
+        // original read cannot be repaired by appending history.
         if (updated.board && (page.activeComplete === false || (cursor || repair) && before?.activeComplete === false)) {
           updated.board.activeComplete = false;
-          updated.board.choices = undefined;
-          updated.board.waiting = undefined;
+          if (page.activeComplete === false ? page.gaps.length : !before?.waiting) {
+            updated.board.choices = undefined;
+            updated.board.waiting = undefined;
+          }
         }
         if (!repair || !page.more) break;
         if (n >= parallel) {

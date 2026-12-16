@@ -553,7 +553,7 @@ describe("board recovery boundaries", () => {
     const press = { chat: CHAT, generation: key.generation, epoch: path.epoch, rev: "one", sessionIncarnation: "one" };
     const cut = page();
     cut.choices = [{ kind: "session", key: "boxes", idle: true, press }];
-    client.asked[0]!.answer({ ...cut, more: true, next: "history", activeComplete: false });
+    client.asked[0]!.answer({ ...cut, more: true, next: "history", activeComplete: false, gaps: [{ reason: "unknown" }] });
     await flush();
     timers.advance(10);
     const first = seen.at(-1)!;
