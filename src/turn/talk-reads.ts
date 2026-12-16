@@ -383,6 +383,26 @@ export function talkReader(turns: Turns, call: PageCall) {
         const cap = await turns.talks.threadLimit(scope);
         const count = Math.min(limit ?? cap, cap, scan);
         signal.throwIfAborted();
+        // Local threads of no chat each have their own seat. Page the owner's
+        // openings first, then read each indexed head at its actual session.
+        if (!authority && turns.talks.recent) {
+          const page = turns.talks.recent.list(call, chat, count, after);
+          let used = size(page);
+          for (const [index, item] of page.items.entries()) {
+            const target = destination(item.id);
+            if (target.chat !== chat) return refuse("removed");
+            const current = await read({ ...target, operation: "talk-head", depth: "summary" }, async owner => {
+              const value = await head(owner);
+              if (!("unavailable" in value)) return shown(value, owner.path.epoch);
+              if (value.unavailable === "unknown" && "kind" in item) return item;
+              return refuse(value.unavailable);
+            });
+            used += size(current) - size(item);
+            if (used > bytes) return refuse("overloaded");
+            page.items[index] = current;
+          }
+          return page;
+        }
         if (empty) {
           if (after !== undefined || !empty()) return refuse("stale");
           return { items: [], next: null };

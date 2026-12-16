@@ -56,6 +56,41 @@ async function answered(b: TurnBed, id: string, text: string): Promise<Read> {
 const sent = (b: TurnBed, from: number): string => JSON.stringify(b.model.requests.slice(from).map((r) => r.messages));
 
 describe("the Assistant's threads", () => {
+  test("default startup lists empty chats and reopens Assistant threads with and without a chat", async () => {
+    const b = await bed();
+    expect(b.turns.authority).toBeUndefined();
+    const base = "/api/v1/talks";
+    for (const suffix of ["/missing", "/missing/work"]) expect((await b.page("GET", base + suffix)).status).toBe(404);
+    const threads = [];
+    for (const chat of [null, CHAT]) {
+      const list = base + "?chat=" + (chat ?? "none");
+      expect(await b.page("GET", list)).toEqual({ status: 200, body: { items: [], next: null } });
+      b.model.add({ pieces: [{ text: "At the dock." }], end: "stop" });
+      const opened = await b.page<Talk>("POST", base, { chat, message: "Where?" });
+      expect(opened.status).toBe(200);
+      const { id } = opened.body.talk;
+      await answered(b, id, "At the dock.");
+      await b.until("the run's final trace record", async () =>
+        (await b.page<ApiRoutes["GET /api/v1/talks/:talk/work"]["reply"]>("GET", base + "/" + id + "/work")).body.ended);
+      threads.push({ id, chat, list });
+    }
+    await b.restart();
+    expect(b.turns.authority).toBeUndefined();
+    const api = b.turns.harness.talks!;
+    api.list = api.read = b.turns.trace.records = async (): Promise<never> => { throw Error("sweep"); };
+    for (const { id, chat, list } of threads) {
+      const path = base + "/" + id;
+      const catalog = await b.page<Listed>("GET", list);
+      const detail = await b.page<Read>("GET", path);
+      expect(detail).toMatchObject({ status: 200, body: { talk: { id, chat }, entries: [{ text: "Where?" }, { text: "At the dock." }] } });
+      expect(catalog).toEqual({ status: 200, body: { items: [detail.body.talk], next: null } });
+      expect(await b.page("GET", path + "/work")).toMatchObject({ status: 200, body: { run: expect.any(String), ended: true } });
+      b.model.add({ pieces: [{ text: "At dawn." }], end: "stop" });
+      expect((await b.page("POST", path + "/messages", { message: "When?" })).status).toBe(202);
+      await answered(b, id, "At dawn.");
+    }
+  }, 30_000);
+
   test("a thread of a chat and one of no chat are each opened, answered, listed and told it is a thread; a tool of the chats family is called in one", async () => {
     const b = await bed();
     b.model.add({ pieces: [{ call: "tool_use", args: { name: "chats_list", args: {} } }] }, { pieces: [{ text: "You have one chat." }], end: "stop" });
@@ -155,10 +190,13 @@ describe("the Assistant's threads", () => {
     expect((await b.page("POST", `${path}/messages`, { message: "Sent too late." })).status).toBe(500);
   }, 60_000);
 
-  test("bounded Assistant uses only delivered unconfigured rows and refuses missing history", async () => {
+  test("bounded Assistant without indexed reads uses only delivered rows and refuses missing history", async () => {
     const b = await bed();
     b.model.add({ pieces: [{ text: "Harbor" }] });
     const api = b.turns.harness.talks!;
+    delete api.heads;
+    delete api.head;
+    delete api.page;
     const broad = async (): Promise<never> => { throw Error("sweep"); };
     api.list = api.read = broad;
     b.turns.trace.records = broad;

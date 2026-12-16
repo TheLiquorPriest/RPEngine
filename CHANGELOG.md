@@ -2,6 +2,14 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.05 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- The Assistant opens on a standard RPE server even when you have no threads yet. Threads of no chat and threads of the current chat now appear in their own lists after a restart, without the “Assistant is not available here: unknown” banner.
+
 ## 3.2.2.5.04 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.
