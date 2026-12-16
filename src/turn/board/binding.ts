@@ -2,7 +2,7 @@
 // supplied at composition. No field from a request is a TrustedRunScope.
 import type { Ref, RunHead, RunScope, RunView, ScopeRef, TrustedRunScope, Usage } from "rp-harness/contract";
 import type { CallAuth } from "../../app";
-import type { BoardChoice, BoardDecision, BoardMissing, BoardStream } from "../../shared/board";
+import type { BoardActivity, BoardChoice, BoardDecision, BoardMissing, BoardRun, BoardStream } from "../../shared/board";
 
 export interface BoardLimits {
   boardReadRows: number;
@@ -40,7 +40,10 @@ export interface BoardSelection {
 export interface BoardProjection {
   choices?: BoardChoice[];
   decisions?: BoardDecision[];
-  omitted?: "oversize";
+  activity?: BoardActivity;
+  kind?: BoardRun["kind"];
+  waits?: BoardRun["waits"];
+  omitted?: "oversize" | "unknown";
   what: RunView["what"];
   live?: Pick<RunView, "run" | "scope" | "what" | "generation"> & Partial<RunView>;
   streams?: BoardStream[];

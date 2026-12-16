@@ -41,7 +41,18 @@ export interface BoardStream extends BoardKey {
   thinkingAt?: number;
 }
 
+/** Observations for this execution only, at its authenticated board cut. */
+export interface BoardActivity {
+  lead?: string;
+  chosen?: { workflow: string; phase?: string; seq: number };
+  lanes?: { lane: string | null; count: number }[];
+  progress?: { line: number; text: string; truncated: boolean };
+  release?: { message: string; at: number; kind: TurnRunKind };
+  waiting?: { count: number; oldest?: { kind: "player" | "approval" | "threshold"; id: string; at: number; agent: string } };
+}
+
 export interface BoardRun extends BoardKey {
+  activity?: BoardActivity;
   path: BoardPath;
   what: RunView["what"];
   source: "live" | "history" | "legacy";

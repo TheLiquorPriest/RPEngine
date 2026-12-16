@@ -9,6 +9,7 @@ import { compose } from "../../src/app/compose";
 import { bindAuthority, type Admission, type AuthorityMount, type Original } from "../../src/turn/authority";
 import type { RunObservation } from "../../src/turn/board/observations";
 import { controls } from "../../src/turn/board/choices";
+import type { Run } from "../../src/turn/runs";
 import { steerPlan } from "../../src/turn/steer";
 import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
@@ -129,10 +130,12 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
       return route.handle({ auth: account, user: OWNER, params: { chat, run }, signal, body: undefined, query });
     }
     async function produce(run: string, job: boolean, call: (scope: TrustedRunScope,
-      send: (seq: number, event: StockTraceRecord["event"], change?: Partial<StockTraceRecord>) => void) => Promise<void>) {
+      send: (seq: number, event: StockTraceRecord["event"], change?: Partial<StockTraceRecord>) => void) => Promise<void>, turn?: string) {
       const authority = turns.authority!;
       const signal = new AbortController().signal;
-      const held = await authority.read(auth, job
+      const held = await authority.read(auth, turn
+        ? { kind: "run", operation: "run-heads", chat, session, turn, run, id: run, generation: epoch, depth: "summary" }
+        : job
         ? { kind: "talks", operation: "talk-heads", chat: null, id: OWNER, depth: "summary" }
         : { kind: "talk", operation: "talk-page", chat, session, id: session, depth: "summary" }, signal, async s => s);
       const root = job ? "solo" : session;
@@ -141,7 +144,8 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
       // The disposable issuer owns this producer grant separately from
       // the catalog used to locate its branch.
       const grant = { space: path.space, kind: "producer", id: root, rev: epoch, digest: digest([store, run, path, epoch]) };
-      const scope: TrustedRunScope = { ...held, path, session: root, grant };
+      // A held turn uses the same owner grant on its independently admitted producer.
+      const scope: TrustedRunScope = turn ? held : { ...held, path, session: root, grant };
       const producer = { store, checkpoint: "entry", submission: "ticket", attempt: path.attempt, run };
       const agent = { id: "lead", definition: "assistant" };
       state.admitted = {
@@ -154,7 +158,7 @@ async function fixture(enabled: boolean, existing?: Bed, epoch = generation, tin
         } },
       };
       return authority.produce(producer, signal, async trusted => {
-        const at = job ? { user: OWNER, session: root } : { user: OWNER, chat, session: root };
+        const at = job ? { user: OWNER, session: root } : { user: OWNER, chat, session: root, turn };
         await call(trusted, (seq, event, change) => turns.env.trace.record!({
           scope: at, generation: trusted.generation, path: trusted.path, run, agent, attempt: 1, at: seq, seq, event, ...change,
         }));
@@ -357,7 +361,7 @@ test("the mounted intake reports cursor exhaustion without borrowing another run
 
 async function history(m: Awaited<ReturnType<typeof fixture>>, run: string) {
   const page = await m.read("run", undefined, m.auth, run);
-  expect(page).toMatchObject({ runs: [{ run, generation, source: "history", state: "ended", what: "talk" }], gaps: [] });
+  expect(page).toMatchObject({ runs: [{ run, generation, source: "history", state: "ended", what: "talk" }], gaps: [], streamHeads: [] });
   const exact = { session, chat, generation };
   const trace = await m.turns.authority!.read(m.auth, { ...exact, kind: "run", operation: "trace-page", depth: "summary",
     id: run, run }, new AbortController().signal, scope => m.turns.harness.watches.tracePage!({ scope, run, generation }, { limit: 50 }));
@@ -386,6 +390,7 @@ test("an enrolled talk is visible to a separate page while held and persists acr
   const record = port.record!;
   const stream = port.stream!;
   const feed: (StockTraceRecord | StreamPiece)[] = [];
+  const prefix = Promise.withResolvers<StreamPiece>();
   const observed: { facts?: Admission } = {};
   port.record = item => {
     observed.facts ??= m.facts();
@@ -395,6 +400,7 @@ test("an enrolled talk is visible to a separate page while held and persists acr
   port.stream = piece => {
     feed.push(structuredClone(piece));
     stream(piece);
+    prefix.resolve(piece);
   };
   try {
     const { posted } = await m.post();
@@ -402,6 +408,8 @@ test("an enrolled talk is visible to a separate page while held and persists acr
     const authority = m.turns.authority!;
     try {
       await Promise.race([m.model.received(1), posted.then(() => { throw Error("premature"); })]);
+      const { agent, call, attempt, text, textAt } = await Promise.race([prefix.promise, posted.then(() => { throw Error("ended"); })]);
+      expect({ text, textAt }).toEqual({ text: "A", textAt: 0 });
       const { run, scope } = m.state.enrolled!;
       const hint = m.turns.trace[boardLifecycle]!.snapshot(scope);
       expect(hint.get(scope, run)).toMatchObject({ run, generation, what: "talk" });
@@ -409,6 +417,23 @@ test("an enrolled talk is visible to a separate page while held and persists acr
       const active = await m.read("chat");
       expect(active).toMatchObject({ runs: [{ generation, run, source: "live", state: "active", what: "talk" }] });
       if (!isRecord(active)) throw Error("missing");
+      const positioned = { agent, call, attempt, run, generation, textAt: 1, thinkingAt: 0, scope: { user: OWNER, chat, session } };
+      expect(active.streamHeads).toEqual([positioned]);
+      expect(hint.details(scope, run, 1, 1)).toEqual({ omitted: "oversize" });
+      expect(hint.details(scope, run, 0, 1024)).toEqual({ omitted: "oversize" });
+      expect(await m.read("chat")).toMatchObject({ asOf: active.asOf, streamHeads: [positioned] });
+      expect(await m.read("run", signal, m.auth, run, { chat, session, generation })).toMatchObject({ streamHeads: [positioned] });
+      const slice = { chat, session, generation, agent, call, attempt, field: "text", from: 0, to: 1 };
+      const recovered = await m.read("stream", signal, m.auth, run, slice);
+      if (!isRecord(recovered)) throw Error("stream");
+      expect(recovered).toMatchObject({ agent, call, attempt, run, generation, from: 0 });
+      // The writer can still have an uncommitted prefix. A high is never material.
+      if (recovered.unavailable === "unknown") {
+        expect(recovered.to).toBe(0);
+        expect(recovered.text).toBeUndefined();
+      } else expect(recovered).toMatchObject({ scope: scope.path, to: 1, text: "A", missing: [] });
+      expect(await m.read("stream", signal, m.auth, run, { ...slice, attempt: attempt + 1 }))
+        .toMatchObject({ attempt: attempt + 1, to: 0, unavailable: "unknown" });
       const heads = await authority.read(m.auth, { kind: "run", operation: "run-heads", depth: "summary",
         session, chat, run, id: run, generation }, signal, page => {
         expect(page.path).toEqual(scope.path);
@@ -460,7 +485,7 @@ test("an enrolled talk is visible to a separate page while held and persists acr
       await posted;
     }
     const { run } = m.state.enrolled!;
-    expect(await m.read("chat")).toMatchObject({ runs: [], rows: [], gaps: [{ reason: "unknown" }] });
+    expect(await m.read("chat")).toMatchObject({ runs: [], rows: [], streamHeads: [], gaps: [{ reason: "unknown" }] });
     const saved = await history(m, run);
     expect(m.model.requests).toHaveLength(1);
     const { facts } = observed;
@@ -669,7 +694,12 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
         agents: [{ agent: agent.id, rev: "seat", attempt: actual, change: true, retry: "now",
           current: { model: "1" }, pending: { connection: "2" }, applied: { effort: "off" } }],
         windows: [{ name: "glass", rev: "pane" }, { name: "old", rev: "past", expires: 1 }],
-        waiting: { rev: "questions", player: [
+        waiting: { rev: "questions", records: [
+          { run, scope: member.scope, what: "talk", id: "wait", rev: "asked", agent, since: 10,
+            reason: { on: "approval", call: approval.callId, id: approval.id } },
+          { run, scope: member.scope, what: "talk", id: "player", rev: "asking", agent, since: 11,
+            reason: { on: "player", call: "ask", question: "q" } },
+        ], player: [
           { run, agent, call: "ask", state: "open", id: "q", rev: "p", at: 11, text, attach: ["file"] },
           { run, agent, call: "other", state: "open", id: "expired", rev: "x", at: 2, text: "9", expires: 1 },
         ], approvals: [{ target: approval, text: "0", summary: "3", at: 10 }] },
@@ -682,6 +712,8 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       const pin = { chat, epoch, run, attempt, generation };
       expect(page).toMatchObject({ runs: [{ run, state: "active", liveRev: "free", held: false, holds: [],
         asking: [{ id: "q", preview: text.slice(0, 64), size: 80, attach: ["file"] }] }] });
+      expect(page).toMatchObject({ runs: [{ waits: [{ id: "wait", since: 10 }, { id: "player", since: 11 }],
+        activity: { waiting: { count: 2, oldest: { kind: "approval", id: "check", at: 10, agent: agent.id } } } }] });
       expect(page.waiting).toMatchObject({ rev: waitingRev, items: [
         { kind: "player", id: "q", press: { ...pin, rev: "p" }, text, attach: ["file"] },
         { kind: "approval", id: "check", args: "3", press: { ...pin, rev: "ask" } },
@@ -724,6 +756,11 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       await expect(first.read("chat", signal, first.auth, run, { cursor: page.next })).rejects.toMatchObject({ status: 409 });
       facts = { ...current, scope: { ...scope, session: "other" } };
       await expect(first.read("chat")).rejects.toMatchObject({ status: 409 });
+      facts = { ...current, waiting: { rev: "questions", records: [], player: [], approvals: [] } };
+      expect(await first.read("chat")).toMatchObject({ runs: [{ waits: [], asking: [], activity: { waiting: { count: 0 } } }] });
+      facts = { ...current, waiting: { rev: "questions", records: [{ run: "other", scope: member.scope,
+        what: "talk", rev: "w", id: "outside", since: 1, reason: { on: "held" } }], player: [], approvals: [] } };
+      expect(JSON.stringify(await first.read("chat"))).not.toContain("outside");
       facts = { ...current, complete: false, waiting: { ...current.waiting, rev: "old" } };
       expect(await first.read("chat")).toMatchObject({ runs: [{ liveRev: undefined, asking: undefined }],
         choices: [{ kind: "session" }, { kind: "window" }], waiting: { items: [] } });
@@ -735,7 +772,7 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       expect(await first.read("chat")).toMatchObject({ waitingRev: null, runs: [{ liveRev: undefined }] });
       blocked = false;
       await first.app.writes.run(db => db.run("UPDATE approval SET args='{}' WHERE user=? AND id=?", [OWNER, approval.id]));
-      expect(await first.read("chat")).toMatchObject({ waiting: { items: [{ kind: "player" }] } });
+      expect(await first.read("chat")).toMatchObject({ runs: [{ waits: undefined }], waiting: { items: [{ kind: "player" }] } });
       for (const kind of ["pause", "letGo"] as const) {
         const press = { ...pin, rev: facts.runHold!.rev, op: kind };
         const action = { kind, run };
@@ -767,7 +804,7 @@ test("an enrolled page binds commands and waiting items to the reader, writer an
       expect(parked.stoppable).toEqual({ run, generation });
       facts = { ...current, scope: parked.scope, state: "parked", members: [], talk: { rev: parked.rev } };
       const exact = () => next.read("run", signal, next.auth, run, { chat, session, generation });
-      expect(await exact()).toMatchObject({ runs: [{ source: "live", state: "parked", agents: undefined, liveRev: undefined }],
+      expect(await exact()).toMatchObject({ streamHeads: [], runs: [{ source: "live", state: "parked", agents: undefined, liveRev: undefined }],
         choices: [{ kind: "talk", press: { rev: parked.rev }, stop: { lead: null } }], waiting: { items: [] } });
       facts = { ...facts, talk: { rev: "old" } };
       expect(await exact()).toMatchObject({ runs: [{ source: "history", state: "parked" }] });
@@ -850,4 +887,222 @@ test("the writer's complete membership proves the lead, descendants, survivors a
       expect(project().decisions).toBeUndefined();
     });
   } finally { await m.close(); }
+});
+
+test("only a tied, unambiguous current turn supplies the board release and ordered activity", async () => {
+  const run = "work", turn = TURN;
+  const root = { user: OWNER, chat, session, turn };
+  const over = Promise.withResolvers<void>();
+  const adapter: Run = {
+    ...root, traceRun: run, id: "turn-run", generation: "adapter", lead: "assistant", target: "reply", swipe: null, kind: "new",
+    status: "running", received: 1, started: 2, firstWord: 8, released: 8, finished: 10, ended: null,
+    intent: null, thinking: [], withoutIntent: false, intake: null, wait: null, folder: null, usage: null,
+    lookups: { searches: 0, reads: 0 }, reply: "", progress: ["1", "2".repeat(63) + "🌊"], error: null,
+    stoppedBy: null, lastText: false, notGiven: [], base: "", saved: null, settled: null, held: null, mark: null,
+    intentRecord: null, stop: new AbortController(), over: over.promise, firstCall: 2, leadCall: { failed: null, open: { heard: false } },
+  };
+  let facts: RunObservation | undefined;
+  const signal = new AbortController().signal;
+  const m = await fixture(true, undefined, generation, false, input => {
+    input.original = async () => undefined;
+    input.live = {
+      activation: () => ({ lifetime: "pin", signal }),
+      board: () => ({ rev: "open", waitingRev: "clear", current: () => true, read: async () => facts }),
+    };
+  });
+  try {
+    const { watches } = m.turns.harness;
+    // This fixture has an enrolled trace producer but no second Stock turn
+    // runner. Supply just its bounded head and empty summary page.
+    let high = 1;
+    let change: (() => void) | undefined;
+    watches.runHeads = async (scope, id) => {
+      expect(id).toBe(run);
+      return { generation, scope: scope.path, epoch: scope.path.epoch, asOf: "heads", oldest: "1", high: "1",
+        through: "1", more: false, gaps: [], items: [{ run, generation, state: "active", high, rev: String(high) }] };
+    };
+    watches.tracePage = async ({ scope }) => {
+      change?.();
+      return { run, generation, scope: scope.path, epoch: scope.path.epoch, asOf: "rows",
+        oldest: 1, high, through: high, more: false, gaps: [], items: [] };
+    };
+    await m.app.writes.run(db => {
+      db.run("INSERT INTO turn(user,id,chat,node,depth,kind,status,created,generation,message) VALUES(?,?,?,'node',1,'new','done',1,'adapter','reply')",
+        [OWNER, turn, chat]);
+      db.run("INSERT INTO path_node(user,key,turn,depth) VALUES(?,'node',?,1)", [OWNER, turn]);
+      db.run("UPDATE chat SET head='node' WHERE user=? AND id=?", [OWNER, chat]);
+      db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,?,'{}',1)", [OWNER, turn, chat, session]);
+      db.run(`INSERT INTO turn_ledger_piece(user,turn,id,run,agent,definition,operation,state,started)
+        VALUES(?,?,'piece',?,'lead','assistant','lead','working',2)`, [OWNER, turn, run]);
+      m.turns.runs.put(db, adapter);
+    });
+    m.turns.runs.hold(adapter);
+    await m.produce(run, false, async (scope, send) => {
+      const agent = { id: "lead", definition: "assistant" };
+      const lead: LiveSelection = { id: "one", scope: root, tag: turn, generation, run, agent, kind: "lead" };
+      facts = { run, scope, store: "dock", writer: "first", state: "active", complete: true,
+        members: [lead, { ...lead, id: "two", kind: "helper", agent: { ...agent, id: "b", agentLane: "blue" } },
+          { ...lead, id: "three", kind: "stretch", incarnation: "one", agent: { ...agent, id: "c", key: "c", agentLane: "blue" } }],
+        turn: { rev: "turn", adapterGeneration: "adapter", lead: { key: "assistant", standing: false } },
+        waiting: { rev: "clear", records: [], approvals: [], player: [] },
+      };
+      send(1, { kind: "run_started", run: "turn", lead: "assistant" });
+      send(++high, { kind: "workflow", by: "chosen", workflow: "1", phase: "1" });
+      send(++high, { kind: "workflow", by: "chosen", workflow: "1", phase: "2" });
+      send(++high, { kind: "workflow", by: "situation", workflow: "other", phase: "3" });
+      const reads = spyOn(m.app.db, "query");
+      const active = await m.read("chat");
+      const release = new Set(reads.mock.calls.map(([sql]) => sql).filter(s => /SELECT t.message FROM chat|AS exact/.test(s)));
+      reads.mockRestore();
+      expect(release.size).toBe(2);
+      const plans = [...release].flatMap(sql => m.app.db.query<{ detail: string }, null[]>("EXPLAIN QUERY PLAN " + sql)
+        .all(...Array.from(sql.matchAll(/\?/g), () => null)).map(row => row.detail));
+      expect(plans.some(p => p.includes("turn_run_turn"))).toBeTrue();
+      expect(plans.some(p => /SCAN |TEMP B-TREE/.test(p))).toBeFalse();
+      expect(active).toMatchObject({ scope: { turn }, runs: [{ generation, run, kind: "new", waits: [], asking: [],
+        activity: { lead: agent.id, chosen: { workflow: "1", phase: "2", seq: 3 }, lanes: [{ lane: "blue", count: 2 }],
+          progress: { line: 1, text: "2".repeat(63), truncated: true }, release: { message: "reply", at: 8, kind: "new" } } }] });
+      expect(JSON.stringify(active)).not.toContain("situation");
+      change = () => adapter.progress.push("4");
+      await expect(m.read("chat")).rejects.toMatchObject({ status: 409 });
+      change = undefined;
+      const check = async () => {
+        const page = await m.read("chat");
+        expect(page).toMatchObject({ runs: [{ activity: { progress: { line: 2, text: "4" } } }] });
+        expect(JSON.stringify(page)).not.toContain('"release":');
+      };
+      await m.app.writes.run(db => db.run("UPDATE turn_run SET generation='other' WHERE user=? AND id=?", [OWNER, adapter.id]));
+      await check();
+      await m.app.writes.run(db => {
+        db.run("UPDATE turn_run SET generation='adapter' WHERE user=? AND id=?", [OWNER, adapter.id]);
+        m.turns.runs.put(db, { ...adapter, id: "ambiguous", traceRun: "other" });
+      });
+      await check();
+      await m.app.writes.run(db => {
+        db.run("DELETE FROM turn_run WHERE user=? AND id='ambiguous'", [OWNER]);
+        for (let i = 0; i < 50; i++) {
+          db.run("INSERT INTO turn_run(user,id,turn,chat,session,trace_run,kind,status,received) VALUES(?,?,?,?,?,?,'new','done',?)",
+            [OWNER, "past-" + i, turn, chat, session, "before-" + i, i + 10]);
+        }
+      });
+      await check();
+      await m.app.writes.run(db => {
+        db.run("DELETE FROM turn_run WHERE user=? AND turn=? AND status='done'", [OWNER, turn]);
+        db.run("UPDATE chat SET head=NULL WHERE user=? AND id=?", [OWNER, chat]);
+      });
+      expect(await m.read("chat")).toMatchObject({ runs: [], streamHeads: [], gaps: [{ reason: "forbidden" }, { reason: "unknown" }] });
+    }, turn);
+  } finally {
+    over.resolve();
+    await m.close();
+  }
+});
+
+test("an unavailable trace page withholds even an enrolled stream's positions", async () => {
+  const m = await fixture(true);
+  const port = m.turns.env.trace;
+  const stream = port.stream!;
+  const opened = Promise.withResolvers<StreamPiece>();
+  port.stream = piece => {
+    stream(piece);
+    opened.resolve(piece);
+  };
+  // Install before the first read. Harness binds its readers on first use.
+  m.turns.harness.watches.tracePage = async ({ run, scope, generation }) => ({
+    run, generation, scope: scope.path, epoch: scope.path.epoch, asOf: "rows", oldest: null,
+    high: null, through: null, items: [], gaps: [], more: false, unavailable: "redacted",
+  });
+  try {
+    const { posted } = await m.post();
+    try {
+      const { run } = await Promise.race([opened.promise, posted.then(() => { throw Error("ended"); })]);
+      for (const denied of [await m.read("chat"), await m.read("run", undefined, m.auth, run, { chat, session, generation })]) {
+        expect(denied).toMatchObject({ runs: [], rows: [], streamHeads: [], watermarks: [], gaps: [{ reason: "redacted" }] });
+        expect(JSON.stringify(denied)).not.toContain(run);
+      }
+    } finally {
+      m.hold.open();
+      await posted;
+    }
+  } finally {
+    port.stream = stream;
+    await m.close();
+  }
+});
+
+test("a replaced enrolled attempt never borrows the first stream's committed prefix", async () => {
+  const m = await fixture(true);
+  const port = m.turns.env.trace;
+  const record = port.record!, stream = port.stream!;
+  const opened = Promise.withResolvers<StreamPiece>();
+  const advance = Promise.withResolvers<void>();
+  const displaced = Promise.withResolvers<void>();
+  let started: StockTraceRecord | undefined;
+  let replaced: Promise<void> | undefined;
+  let gap: Promise<void> | undefined;
+  port.record = row => {
+    if (row.event.kind === "call_started") started = structuredClone(row);
+    record(row);
+  };
+  port.stream = piece => {
+    port.stream = stream;
+    stream(piece);
+    stream(piece);
+    // Keep the original authenticated callback. Only this test's second
+    // attempt is synthetic. Stock has no stored bytes for that attempt.
+    const seq = started!.seq + 1;
+    const attempt = piece.attempt + 1;
+    const { agent, call, generation, run, scope, path, at } = piece;
+    const next = { agent, call, generation, run, scope, path, at, attempt, fromSeq: seq, toSeq: seq };
+    replaced = advance.promise.then(() => {
+      record({ ...started!, attempt, seq });
+      const both = { ...next, text: "🌊", textAt: 0, thinking: "1🌊", thinkingAt: 0 };
+      stream(both);
+      stream(both);
+      record(started!);
+      stream({ ...next, thinking: "2", thinkingAt: 3 });
+    });
+    gap = displaced.promise.then(() => stream({ ...next, text: "3", textAt: 5 }));
+    opened.resolve(piece);
+  };
+  try {
+    const { posted } = await m.post();
+    try {
+      const piece = await Promise.race([opened.promise, posted.then(() => { throw Error("ended"); })]);
+      const { run, agent, call } = piece;
+      const query = { session, chat, generation };
+      const exact = () => m.read("run", undefined, m.auth, run, query);
+      expect(await exact()).toMatchObject({ streamHeads: [{ attempt: piece.attempt, textAt: 1, thinkingAt: 0 }] });
+      const authority = m.turns.authority!;
+      const read = authority.read;
+      authority.read = async (auth, target, signal, call) => {
+        const answer = await read(auth, target, signal, call);
+        if (target.operation === "trace-page") {
+          advance.resolve();
+          await replaced;
+        }
+        return answer;
+      };
+      try { await expect(exact()).rejects.toMatchObject({ status: 409 }); }
+      finally { authority.read = read; }
+      const attempt = piece.attempt + 1;
+      const head = { run, agent, call, attempt, textAt: 2, thinkingAt: 4, generation };
+      expect(await exact()).toMatchObject({ streamHeads: [head] });
+      expect(await m.read("chat")).toMatchObject({ streamHeads: [head] });
+      const absent = await m.read("stream", undefined, m.auth, run,
+        { ...query, agent, call, attempt, field: "text", from: 0, to: 2 });
+      expect(absent).toMatchObject({ attempt, to: 0, unavailable: "unknown" });
+      displaced.resolve();
+      await gap;
+      expect(await m.read("chat")).toMatchObject({ runs: [], streamHeads: [], gaps: [{ reason: "unavailable" }] });
+      expect(await exact()).toMatchObject({ streamHeads: [], gaps: [{ reason: "unknown" }] });
+    } finally {
+      m.hold.open();
+      await posted;
+    }
+  } finally {
+    port.record = record;
+    port.stream = stream;
+    await m.close();
+  }
 });

@@ -78,7 +78,7 @@ async function generation(
       if (file) return { file };
     } else {
       const trace = await reader.rows({ scope: trusted, run, generation }, key, filter, scan, cursor.trace, page, head);
-      if (live && (projection.choices || projection.decisions)) {
+      if (live && page.runs.length) {
         requireEvidence(view.what === projection.what && view.state === head?.state, "stale");
         if (projection.choices?.length) page.choices = projection.choices;
         if (pin.waitingRev && projection.decisions?.length) page.waiting = { rev: pin.waitingRev, items: projection.decisions };

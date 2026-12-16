@@ -9,6 +9,7 @@ import type { AuthoritySource, SeatOwner } from "../authority";
 import { authenticated } from "../authority/owner";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
+import { adapterActivity } from "./activity";
 import { boardLifecycle } from "./active";
 import type { BoardBinding, BoardProjection, BoardSelection } from "./binding";
 import { controls, idleChoices } from "./choices";
@@ -155,7 +156,7 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
         return true;
       };
       return {
-        path, access, idle, asOf: cut, turn: selected.turn, waitingRev, current: check,
+        path: selected.turn ? { ...path, turn: selected.turn } : path, access, idle, asOf: cut, turn: selected.turn, waitingRev, current: check,
         callerGeneration: async () => owner.generation,
         writerRev: scope => stamp({ user, chat: scope.chat, session: scope.session }),
         active: async after => active?.next(after) ?? null,
@@ -171,8 +172,15 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
           if (!head || generation !== owner.generation || head.generation !== generation || head.run !== run) return { what };
           const parked = head.state === "parked" && what === "talk";
           const hint = head.state === "active" && active?.get(scope, run);
-          if (!parked && (!hint || hint.what !== what)) return { what };
-          const plain: BoardProjection = hint ? { what, live: hint } : { what };
+          if (!parked && (!hint || hint.what !== what)) return head.state === "active" ? { what, omitted: "unknown" } : { what };
+          const detail = hint ? active?.details(scope, run, limits.boardReadRows, limits.boardReadBytes) : undefined;
+          const plain: BoardProjection = hint ? { what, live: hint, streams: detail?.streams, started: detail?.started,
+            omitted: detail?.omitted } : { what };
+          if (detail?.lead) {
+            const chosen = detail.chosen;
+            plain.activity = { lead: detail.lead, chosen: chosen && chosen.workflow.length <= limits.traceShownChars
+              && (chosen.phase?.length ?? 0) <= limits.traceShownChars ? chosen : undefined };
+          }
           if (!board || !activated(scope) || !parked && !activated(scope, { kind: "run", id: run, generation })) return plain;
           const observed = await board.read(scope, run, signal);
           signal.throwIfAborted();
@@ -195,14 +203,22 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
               && talk.view.run === (parked ? undefined : run)) talkRev = talk.rev;
           }
           const { turn } = scope;
-          const current = turn && observed.turn && turns.runs.running(user, turn);
+          const current = hint && turn && observed.turn && turns.runs.running(user, turn);
           const adapter = () => !!current && !!turn && turns.runs.running(user, turn) === current
             && current.user === user && current.turn === turn && current.session === scope.session
             && current.chat === scope.chat && current.traceRun === run && current.lead === observed.turn?.lead.key
-            && current.generation === observed.turn?.adapterGeneration && current.finished === null && !current.stop.signal.aborted;
-          const canStop = !!observed.turn && fresh(observed.turn) && adapter()
+            && current.generation === observed.turn?.adapterGeneration && current.status === "running"
+            && current.ended === null && !current.stop.signal.aborted;
+          if (current && observed.turn && fresh(observed.turn) && adapter()) {
+            const activity = () => adapterActivity(db, limits, current, selected.turn);
+            const original = activity();
+            const saved = digest([current.kind, current.finished, original]);
+            checks.push(() => adapter() && saved === digest([current.kind, current.finished, activity()]));
+            plain.kind = current.kind;
+            plain.activity = { ...plain.activity, ...original };
+          }
+          const canStop = !!current && current.finished === null && !!observed.turn && fresh(observed.turn) && adapter()
             && !!scope.chat && !!turn && activated(scope, { kind: "turn", chat: scope.chat, id: turn });
-          if (canStop) checks.push(adapter);
           const projected = controls(app, limits, observed, parked ? { what, live: { run, scope: { user, chat: scope.chat,
             session: scope.session }, generation, what } } : plain, board.waitingRev, fresh, valid => checks.push(valid),
             selector => activated(scope, selector), canStop, talkRev);

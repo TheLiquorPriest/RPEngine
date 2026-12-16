@@ -1,7 +1,7 @@
 // §5.1. The original issuer, never a press or the trace, supplies visible
 // destinations. Missing observations do not grant the corresponding action.
 import type { ApprovalTarget, JobQuestionTarget, JobTarget, LiveSelection, PlayerAsk,
-  RunOnChange, RunView, TrustedRunScope } from "rp-harness/contract";
+  RunOnChange, RunView, TrustedRunScope, WaitRecord } from "rp-harness/contract";
 import type { SteerCall } from "../steer-binding";
 
 type Revision = { rev: string; expires?: number };
@@ -30,6 +30,8 @@ export interface RunObservation {
     current?: RunOnChange; pending?: RunOnChange; applied?: RunOnChange })[];
   waiting?: {
     rev: string;
+    /** A complete, independently approved wait projection at this revision. */
+    records?: readonly WaitRecord[];
     /** The issuer authorizes the full question and every attachment reference together. */
     player?: readonly (PlayerAsk & { expires?: number })[];
     approvals?: readonly (Decision & { target: ApprovalTarget; summary: string; job?: string })[];

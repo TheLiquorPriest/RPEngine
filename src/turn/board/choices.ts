@@ -1,9 +1,9 @@
 // §5.1. A visible destination is an observation, never an owner intent.
 // Project only named fields. The command issuer still compares the entire
 // selection and the actual operation under its writer at the press.
-import type { AgentRef, LiveSelection, LiveSelector, RunOnChange, TrustedRunScope } from "rp-harness/contract";
+import type { AgentRef, LiveSelection, LiveSelector, RunOnChange, TrustedRunScope, WaitRecord } from "rp-harness/contract";
 import type { App } from "../../app";
-import type { BoardChoice, BoardDecision, BoardImpact, BoardPress } from "../../shared/board";
+import type { BoardActivity, BoardChoice, BoardDecision, BoardImpact, BoardPress } from "../../shared/board";
 import { isRecord } from "../../shared/json";
 import { nonblank } from "../evidence/journal";
 import { digest, same } from "../evidence/scope";
@@ -15,6 +15,52 @@ type Deadline = { expires?: number };
 const named = (name: string) => nonblank(name) && name.isWellFormed();
 function visible({ id, definition, key, agentLane, tier, plays, parent, job }: AgentRef) {
   return { id, definition, key, agentLane, tier, plays, parent, job };
+}
+
+function reason(r: WaitRecord["reason"]): WaitRecord["reason"] {
+  switch (r.on) {
+    case "answer": return { on: r.on, call: r.call, tool: r.tool, from: [...r.from] };
+    case "approval": return { on: r.on, call: r.call, id: r.id };
+    case "carry": return { on: r.on, root: r.root, done: r.done, of: r.of, bytes: r.bytes };
+    case "join": return { on: r.on, join: r.join, pieces: [...r.pieces] };
+    case "player": return { on: r.on, call: r.call, question: r.question };
+    case "hold": return { on: r.on, reason: r.reason };
+    case "held": case "place": case "taken-up": return { on: r.on };
+  }
+}
+
+// A missing wait projection cannot certify an empty queue. A player or
+// approval wait must also match a visible, current decision on this page.
+function waits(result: BoardProjection, facts: RunObservation, actors: LiveSelection[], decisions: BoardDecision[]) {
+  const { waiting, run, scope } = facts;
+  if (!waiting?.records || !waiting.player || !waiting.approvals || !facts.complete) return;
+  const list: NonNullable<BoardProjection["waits"]> = [];
+  const ids = new Set<string>();
+  for (const w of waiting.records) {
+    const { id, since, ended, rev, agent, reason: r } = w;
+    if (!named(id) || !named(rev) || ids.has(id) || w.run !== run || w.what !== result.what
+      || !same(w.scope, { user: scope.user, session: scope.session, chat: scope.chat, turn: scope.turn })
+      || !Number.isSafeInteger(since) || ended !== undefined && (!Number.isSafeInteger(ended) || ended < since)
+      || agent && !actors.some(m => same(m.agent, agent))) return;
+    ids.add(id);
+    if (ended === undefined && (r.on === "player" || r.on === "approval")
+      && !decisions.some(d => d.kind === r.on && d.agent === agent?.id && d.call === r.call
+        && d.id === (r.on === "player" ? r.question : r.id))) return;
+    list.push({ id, since, ended, rev, agent: agent && visible(agent), reason: reason(r) });
+  }
+  const summary: NonNullable<BoardActivity["waiting"]> = { count: 0 };
+  const seen = new Set<string>();
+  for (const d of decisions) {
+    const agent = d.kind === "threshold" ? actors.find(a => a.kind === "job")?.agent.id : d.agent;
+    const key = digest([d.kind, d.id]);
+    if (!agent || !Number.isSafeInteger(d.at) || seen.has(key)) return;
+    seen.add(key);
+    summary.count++;
+    if (!summary.oldest || d.at < summary.oldest.at) summary.oldest = { kind: d.kind, id: d.id, at: d.at, agent };
+  }
+  result.waits = list;
+  result.activity = { ...result.activity, waiting: summary };
+  if (result.live) result.live.asking ??= [];
 }
 
 function model(on?: RunOnChange) {
@@ -74,11 +120,15 @@ export function controls(app: Pick<App, "db">, limits: BoardLimits, facts: RunOb
   const over = { ...info, omitted: "oversize" } satisfies BoardProjection;
   let count = 0;
   for (const list of [members, facts.agents, facts.sessions, facts.lanes, facts.windows, facts.runHold?.holds,
-    waiting?.player, waiting?.approvals]) {
+    waiting?.player, waiting?.approvals, waiting?.records]) {
     count += list?.length ?? 0;
     if (count > rows) return over;
   }
   for (const q of waiting?.player ?? []) if ((count += q.attach?.length ?? 0) > rows) return over;
+  for (const { reason } of waiting?.records ?? []) {
+    count += reason.on === "join" ? reason.pieces.length : reason.on === "answer" ? reason.from.length : 0;
+    if (count > rows) return over;
+  }
   const sourceBytes = Buffer.byteLength(JSON.stringify(facts));
   if (sourceBytes > bytes) return over;
   let remaining = bytes - sourceBytes;
@@ -115,7 +165,15 @@ export function controls(app: Pick<App, "db">, limits: BoardLimits, facts: RunOb
   }
   if (facts.state === "parked") return choices.length ? result : info;
   if (!local.length) return info;
-  if (facts.complete) view.agents = local.map(m => visible(m.agent));
+  if (facts.complete) {
+    view.agents = local.map(m => visible(m.agent));
+    const lanes = new Map<string | null, number>();
+    for (const { agent, kind } of local) {
+      const lane = agent.agentLane ?? null;
+      if (lane || kind !== "lead") lanes.set(lane, (lanes.get(lane) ?? 0) + 1);
+    }
+    result.activity = { ...result.activity, lanes: [...lanes].map(([lane, count]) => ({ lane, count })) };
+  }
   const hold = facts.runHold;
   if (hold && named(hold.rev) && facts.complete) {
     view.rev = hold.rev;
@@ -172,6 +230,7 @@ export function controls(app: Pick<App, "db">, limits: BoardLimits, facts: RunOb
       current: model(a.current), pending: model(a.pending), applied: model(a.applied) });
   }
   const job = facts.job;
+  let threshold = false;
   if (what === "job") {
     if (!job || !fresh(job) || !named(job.target.rev) || !active({ kind: "job", id: run, generation })
       || !same(job.target, { job: run, run, generation, rev: job.target.rev })) return info;
@@ -194,6 +253,7 @@ export function controls(app: Pick<App, "db">, limits: BoardLimits, facts: RunOb
       ? { affected: [run], survivors: [], lead: null } : undefined;
     add({ kind: "job", press: pin, expires: job.expires, job: run, stop });
     const q = waiting?.threshold;
+    threshold = record.state === "asking";
     if (waitingRev && waiting?.rev === waitingRev && q && fresh(q) && record.state === "asking" && isRecord(record.asks)
       && same(record.asks.target, q.target) && q.threshold === record.asks.at && q.spent === record.asks.tokens
       && named(q.target.question) && named(q.target.questionRev) && same(q.target, {
@@ -232,5 +292,10 @@ export function controls(app: Pick<App, "db">, limits: BoardLimits, facts: RunOb
     decisions.push({ kind: "approval", press: press(t.rev, member.incarnation), expires, id: t.id, agent: t.agent,
       call: t.callId, tool: t.tool, lane: t.lane, args: summary, job, at, text });
   }
+  // Only certify the count (including zero) when every current item was
+  // resolved. A failed digest or missing threshold is not an empty queue.
+  const expected = (waiting.player?.filter(fresh).length ?? 0) + (waiting.approvals?.filter(fresh).length ?? 0)
+    + Number(threshold || !!waiting.threshold);
+  if (decisions.length === expected) waits(result, facts, local, decisions);
   return decisions.length + choices.length > rows || Buffer.byteLength(JSON.stringify(result)) > bytes ? over : result;
 }
