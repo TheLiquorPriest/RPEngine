@@ -11,6 +11,7 @@ import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, EvidenceError, requireEvidence, same } from "../evidence/scope";
 import { deferred, liveAuthority, presented } from "./live";
+import { jobApprovals } from "./job-approval";
 import { Operation } from "./operation";
 import { authenticated, chatStamp, press, readDestination, sameScope } from "./owner";
 import { correction, enrolled, producerPort, requestBasis } from "./producer";
@@ -28,6 +29,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const local = new AsyncLocalStorage<Operation>();
   const stop = new AbortController();
   const active = new Set<Operation>();
+  const questions = jobApprovals(app, source, active);
   source.observeTalk?.((scope, run) => {
     if (!ready || draining || active.size > source.limits().scan) return;
     const matching = [...active].filter(op => op.facts.enrollment && op.facts.run === run && sameScope(op.scope, scope));
@@ -51,6 +53,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const drained = Promise.withResolvers<void>();
 
   async function close() {
+    // Harness has drained its seats. A stored post may still be sealing
+    // the original after talk() returned. Its signal includes withdrawal
+    // and the caller's cancellation, even while we wait for that write.
+    if (draining && opening && app.builds.stopping.aborted && !app.builds.writerBarred) await drained.promise;
     stop.abort();
     ready = false;
     peer = undefined;
@@ -104,7 +110,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     },
     seat(owner: SeatOwner) {
       try {
-        if (!(starting || ready) || owner.user !== user() || !Object.hasOwn(owner, "chat")) return;
+        if (app.builds.stopping.aborted || !(starting || ready) || owner.user !== user() || !Object.hasOwn(owner, "chat")) return;
         const frozen = structuredClone(owner);
         const writer = source.seat(structuredClone(frozen));
         if (writer) {
@@ -132,7 +138,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       try {
         const op = local.getStore();
         if (!op) return false;
-        if (op.candidate) return op.authorize(candidate, phase);
+        if (op.candidate) return (phase !== "effect" || questions.allowed(op)) && op.authorize(candidate, phase);
         return !!source.activation && phase === "effect" && !draining && deferred(op, candidate);
       }
       catch { return false; }
@@ -144,9 +150,10 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     settled: (scope, id, how) => approvals.settled(scope, id, how),
     async asked(scope, ask) {
       const op = local.getStore();
-      presented(op, scope, ask);
+      const proof = presented(op, scope, ask);
       const immediate = await approvals.asked(scope, ask);
-      requireEvidence(immediate === undefined && op?.current(), "forbidden");
+      requireEvidence(immediate === undefined && op && op.current(), "forbidden");
+      if (proof.member.job) questions.shown.set(op, proof);
       return undefined;
     },
   };
@@ -183,13 +190,16 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     async decision(s, op, i) { return bound(s).match(s, op, i).decision(s, op, i); },
   };
 
-  async function run<T>(locator: Lookup, signal: AbortSignal, call: (op: Operation) => Promise<T>, page?: Page, auth = page?.auth) {
+  async function run<T>(locator: Lookup, signal: AbortSignal,
+    call: (op: Operation, markStored: () => void) => Promise<T>, page?: Page, auth = page?.auth) {
     const resolver = source;
     const handle = peer;
     const recovery = locator.kind === "recover";
     requireEvidence(!draining && handle && (recovery ? starting : ready && !app.builds.barred), "unavailable");
+    let stored = false;
     const allowed = (placing?: string) => {
-      if (!(recovery ? starting : ready) || handle !== peer || recovery && app.builds.stopping.aborted
+      if (app.builds.stopping.aborted && (!stored || app.builds.writerBarred)) return false;
+      if (!(recovery ? starting : ready) || handle !== peer
         || locator.user !== user() || signal.aborted || stop.signal.aborted || auth && !authenticated(app, auth)
         || Buffer.compare(cursorKey, resolver.cursorKey) !== 0) return false;
       const inventory = resolver.inventory(locator.user);
@@ -207,9 +217,13 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     requireEvidence(allowed(), "forbidden");
     if (!recovery) app.builds.admitted();
     opening++;
+    // Only a post that already received its storage callback keeps the
+    // original hold. Cancel an opening still awaiting its owner or grant.
+    const pending = locator.kind === "post" ? new AbortController() : undefined;
+    const cancel = () => { if (!stored) pending?.abort(); };
+    if (pending) app.builds.stopping.addEventListener("abort", cancel, { once: true });
     try {
-      const interrupts = [signal, stop.signal];
-      if (page || recovery) interrupts.push(app.builds.stopping);
+      const interrupts = [signal, stop.signal, app.builds.withdrawing, pending?.signal ?? app.builds.stopping];
       const held = await resolver.hold(structuredClone(locator), AbortSignal.any(interrupts), auth, definition);
       requireEvidence(held, "forbidden");
       let op: Operation | undefined;
@@ -248,15 +262,18 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         };
         const candidate = page && "control" in page ? press(facts, page.target, page.control, page.variant) : undefined;
         if (page && !("control" in page)) readDestination(facts, page.target);
-        const retained = () => peer === handle && writer(facts) === owner && address(resolver, facts)
+        const retained = () => !app.builds.stopping.aborted && peer === handle && writer(facts) === owner && address(resolver, facts)
           && same(installation, resolver.inventory(locator.user).scope);
         const deliver = () => !draining && allowed() && retained()
           && chatStamp(store, facts.scope) === original && held.delivery?.(app.db) === true;
         op = new Operation(app, clock, facts, held, handle, check, retained, candidate, deliver);
         requireEvidence(op.current(), "forbidden");
         active.add(op);
-        const result = await local.run(op, call, op);
-        if (auth) requireEvidence(op.current(), "stale");
+        const result = await local.run(op, call, op, () => {
+          requireEvidence(pending && !stored && op?.current(), "stale");
+          stored = true;
+        });
+        if (auth) requireEvidence(op.checkpoint(), "stale");
         completed = true;
         return result;
       } finally {
@@ -267,7 +284,8 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         held.release();
       }
     } finally {
-      if (--opening === 0 && stop.signal.aborted) drained.resolve();
+      if (pending) app.builds.stopping.removeEventListener("abort", cancel);
+      if (--opening === 0 && (draining || stop.signal.aborted)) drained.resolve();
     }
   }
 
@@ -289,7 +307,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     }),
     steering: source.steering, closeIntent: source.closeIntent,
     current() {
-      if (!ready || draining) return;
+      if (!ready || draining || app.builds.stopping.aborted) return;
       try {
         const view = source.inventory(user());
         if (view.state === "ready" && same(installation, view.scope)) return structuredClone(view.scope);
@@ -361,7 +379,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     },
     async post(auth, session, message, sink, signal, stored, read) {
       const locator = { kind: "post", user: user(), session, run: crypto.randomUUID(), message, read: structuredClone(read) } satisfies Lookup;
-      await run(locator, signal, async op => {
+      await run(locator, signal, async (op, markStored) => {
         const api = harness();
         const { user, chat, session } = op.scope;
         requireEvidence(api.talk && op.facts.agent, "unavailable");
@@ -369,12 +387,21 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
         await api.talk({ user, session, ...(chat && { chat }) }, op.facts.agent.definition, message, sink, signal,
           { stored: () => {
             requireEvidence(!placed && op.current(), "stale");
+            markStored();
             placed = true;
             stored?.();
           } });
         requireEvidence(placed, "unavailable");
-        await op.held.finishTalk?.(() => op.current());
+        // A dispatch attempt is durable before its last authorization
+        // check. Seal a read only after this operation pinned that grant.
+        await op.held.finishTalk?.(readOp => op.checkpoint() && (readOp === undefined || !!op.dispatched(readOp)));
       }, undefined, structuredClone(auth));
+    },
+    async jobApproval(call, job) {
+      const op = local.getStore();
+      if (!op) return;
+      try { return await questions.select(op, call, job, lane.jobReadLimits()); }
+      catch { call.signal.throwIfAborted(); }
     },
     jobReadLimits() {
       const { rows, scan, bytes, preview, documentBytes } = source.limits();

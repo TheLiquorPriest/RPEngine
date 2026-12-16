@@ -81,7 +81,18 @@ export interface BoardSnapshot {
   current(): boolean;
 }
 
+/** Reader identity only. No control, intent, or credential is transferable. */
+export interface PageReader {
+  user: string;
+  chat: string | null;
+  access: string;
+  scope: BoardSnapshot["path"];
+  expires?: number;
+  target?: { session: string; run: string; generation: string };
+}
+
 export interface BoardBinding {
+  reader?(auth: CallAuth, selection: BoardSelection, signal: AbortSignal): Promise<{ value: PageReader; current(): boolean }>;
   limits: BoardLimits;
   authority: BoardAuthority;
   /** Pin the visible inventory. Respect both limits at source for active and project. */

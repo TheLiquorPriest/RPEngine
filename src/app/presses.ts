@@ -1,0 +1,50 @@
+// A late reply and its original HTTP request have separate drain lifetimes.
+// Keep both visible, but recognize their common origin during thread creation.
+type Dispatch = <T>(open: () => T) => T;
+const openings = new WeakMap<object, Dispatch>();
+
+export function openingThread<T>(call: object, open: () => T): T {
+  const dispatch = openings.get(call);
+  if (!dispatch) return open();
+  openings.delete(call);
+  return dispatch(open);
+}
+
+export class Presses {
+  readonly #tracked = new WeakMap<Request, { live: number }>();
+  #count = 0;
+  #opening?: () => boolean;
+
+  get count() { return this.#count; }
+
+  track(request: Request): () => void {
+    if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return () => {};
+    const current = this.#tracked.get(request);
+    const press = current?.live ? current : { live: 0 };
+    if (press !== current) this.#tracked.set(request, press);
+    press.live++;
+    this.#count++;
+    return () => {
+      this.#count--;
+      press.live--;
+    };
+  }
+
+  // Only the original validated call can pass this check into the synchronous
+  // start of the owner's refresh. Neither a clone nor a continuation can claim it.
+  dispatch<T>(request: Request, call: { signal: AbortSignal }, handle: () => T): T {
+    const press = this.#tracked.get(request);
+    const { signal } = call;
+    openings.set(call, open => {
+      this.#opening = () => !signal.aborted && !!press && press.live > 0 && press.live === this.#count;
+      try { return open(); } finally { this.#opening = undefined; }
+    });
+    try { return handle(); } finally { openings.delete(call); }
+  }
+
+  takeOpening(): (() => boolean) | undefined {
+    const check = this.#opening;
+    this.#opening = undefined;
+    return check;
+  }
+}

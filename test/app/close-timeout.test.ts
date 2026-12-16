@@ -144,7 +144,11 @@ describe("app.close() bounded stopping hook timeout", () => {
     const start = performance.now();
     const closing = app.close({ stopTimeoutMs: 50 });
     expect(app.close()).toBe(closing);
+    expect(app.builds.barred).toBeTrue();
+    expect(app.builds.withdrawing.aborted).toBeFalse();
     await closing;
+    expect(app.builds.withdrawing.aborted).toBeTrue();
+    expect(app.builds.writerBarred).toBeTrue();
     expect(performance.now() - start).toBeLessThan(600);
     expect(bed.logs.filter((line) => line.includes('"phase":"stopping"'))).toHaveLength(hooks.length);
   });

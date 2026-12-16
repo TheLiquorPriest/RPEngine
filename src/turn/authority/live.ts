@@ -219,6 +219,7 @@ export function presented(op: Operation | undefined, scope: RunScope, ask: Appro
     && ask.tool === t.tool && ask.callId === t.callId && ask.lane === t.lane && nonblank(t.rev)
     && Buffer.byteLength(encode(ask)) <= op.facts.limits.documentBytes && digest(ask.args) === t.argsDigest
     && actor.approval?.(structuredClone(t)) && op.current(), "forbidden");
+  return structuredClone({ member: m, target: t, at: ask.at });
 }
 
 export function deferred(op: Operation, c: OwnerCandidate) {

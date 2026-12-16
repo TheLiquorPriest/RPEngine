@@ -176,6 +176,7 @@ export function waitingApproval(db: Database, scope: TrustedRunScope, action: Ex
 async function current(turns: Turns, scope: Scope, action: SteerAction, { control, variant, lead }: Plan, choice: SteerChoice) {
   if (variant.kind === "approval" && action.kind === "approval") {
     check(choice.bytes && waitingApproval(turns.store.db, scope, action, variant.target, choice.bytes));
+    if ("job" in action) return; // The waiting cut pins the committed job under the decision writer.
   }
   if ("job" in action) {
     const job = await turns.harness.jobs.get(scope.user, action.job);
@@ -284,6 +285,7 @@ export function steerOps(turns: Turns) {
         if (prior.state !== "effective" && !reconcile) return { receipt: prior };
       } else {
         const cancel = await current(turns, scope, action, planned, choice);
+        if (action.kind === "approval" && "job" in action) await authority.jobApproval(call, action.job);
         if (cancel) bindStop(current => cancel(() => !call.signal.aborted && current()));
       }
       page(call);

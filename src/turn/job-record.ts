@@ -49,6 +49,30 @@ function checked(job: Job, query: Selection) {
   return active && job.ended === undefined && (state !== "asking" || asks?.target !== undefined);
 }
 
+export function jobPoint(store: JobRoutesDeps["turns"]["store"], user: string, id: string, bytes: number) {
+  // Bound the value before it crosses SQLite. The lane independently
+  // validates the indexed owner, start, placement, session and turn.
+  const seek = store.db.query<{ value: string | null; matches: number | null }, [number, string, string]>(
+    `SELECT CASE WHEN octet_length(value)<=?1 THEN value END AS value,
+      CASE WHEN octet_length(value)<=?1 THEN
+        json_extract(value,'$.state')=state AND json_extract(value,'$.started')=started
+        AND json_extract(value,'$.scope.chat') IS nullif(chat,'') AND json_extract(value,'$.scope.turn') IS turn
+      END AS matches FROM job WHERE user=?2 AND id=?3 AND value IS NOT NULL`);
+  const row = seek.get(bytes, user, id);
+  if (!row) throw new RouteError(404, "absent");
+  if (row.value === null) throw new RouteError(413, "oversize");
+  requireEvidence(row.matches === 1, "stale");
+  const value: unknown = JSON.parse(row.value);
+  requireEvidence(isRecord(value), "unavailable");
+  const { memberIds: _members, transcript: _transcript, carried: _carried, work: _work, ...job } = value;
+  requireEvidence(publicJob(job) && job.id === id && job.scope.user === user, "unavailable");
+  const size = Buffer.byteLength(row.value);
+  return { job, size, current() {
+    const end = seek.get(size, user, id);
+    return end?.matches === 1 && end.value === row.value;
+  } };
+}
+
 export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { auth: CallAuth; user: string; signal: AbortSignal },
   id: string, query: Selection): Promise<Reply> {
   const { user, auth, signal } = call;
@@ -67,29 +91,13 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
     const input = Buffer.byteLength(JSON.stringify([id, query]));
     if (input > bytes) throw new RouteError(413, "oversize");
 
-    // Bound the value before it crosses SQLite. The lane independently
-    // validates the indexed owner, start, placement, session and turn.
-    const seek = store.db.query<{ value: string | null; matches: number | null }, [number, string, string]>(
-      `SELECT CASE WHEN octet_length(value)<=?1 THEN value END AS value,
-        CASE WHEN octet_length(value)<=?1 THEN
-          json_extract(value,'$.state')=state AND json_extract(value,'$.started')=started
-          AND json_extract(value,'$.scope.chat') IS nullif(chat,'') AND json_extract(value,'$.scope.turn') IS turn
-        END AS matches FROM job WHERE user=?2 AND id=?3 AND value IS NOT NULL`);
-    const row = seek.get(Math.min(bytes, limits?.documentBytes ?? bytes), user, id);
-    if (!row) throw new RouteError(404, "absent");
-    if (row.value === null) throw new RouteError(413, "oversize");
-    requireEvidence(row.matches === 1, "stale");
-    const value: unknown = JSON.parse(row.value);
-    requireEvidence(isRecord(value), "unavailable");
-    const { memberIds: _members, transcript: _transcript, carried: _carried, work: _work, ...job } = value;
-    requireEvidence(publicJob(job) && job.id === id && job.scope.user === user, "unavailable");
+    const { job, size, current } = jobPoint(store, user, id, Math.min(bytes, limits?.documentBytes ?? bytes));
     const { session, chat, turn } = job.scope;
     if (!authority) {
       checked(job, query);
       return bounded({ job, observation: null, lastCallError: null });
     }
     requireEvidence(owner, "forbidden");
-    const size = Buffer.byteLength(row.value);
     const result = await authority.read(auth, {
       kind: "run", operation: "run-heads", depth: "summary", id, run: id, session, turn, chat: chat ?? null,
       generation: owner.generation,
@@ -118,8 +126,7 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
           ...(turn && { turn }), ...(target.run && { run: target.run }) } } };
     });
     signal.throwIfAborted();
-    const end = seek.get(size, user, id);
-    requireEvidence(end?.matches === 1 && end.value === row.value && same(owner, authority.current())
+    requireEvidence(current() && same(owner, authority.current())
       && !result?.pin?.signal.aborted, "stale");
     return bounded({ job, observation: result?.observation ?? null, lastCallError: result?.diagnostic?.() ?? null });
   } catch (error) {

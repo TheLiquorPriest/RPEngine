@@ -10,7 +10,12 @@ import { JoinedTurnError, LANES, type Report, type UserStore } from "../store";
 import { RPE_GUIDANCE } from "../tree";
 import { relaySteer, type SteerContext } from "./steer";
 import { pressShape, receiptShape } from "./steer-routes";
-import { answerOf, type ApprovalRow } from "./approvals";
+import { answerOf, jobQuestions, type ApprovalRow } from "./approvals";
+import { SERVER_SETTING_DEFS } from "../app/config";
+import { EvidenceError, requireEvidence, same } from "./evidence/scope";
+import { jobPoint } from "./job-record";
+import type { JobRoutesDeps } from "./job-routes";
+import type { SteerCall } from "./steer-binding";
 import type { Turns } from "./lane";
 import { changeWords, engineAnswers, reportWords, undoWords } from "./card-words";
 
@@ -191,7 +196,56 @@ export function reviewOps(turns: Turns) {
   };
 }
 
-export function reviewRoutes(turns: Turns) {
+const approval = shape.object({ id: T, call: T, press: shape.object({
+  generation: T, epoch: T, attempt: T, rev: T, run: T, turn: opt(T), chat: nullable(T), sessionIncarnation: opt(T),
+}) });
+
+async function questionsFor(turns: Turns, shared: JobRoutesDeps["shared"] | undefined, call: SteerCall, id: string) {
+  const { authority, store } = turns;
+  const { user, auth, signal } = call;
+  try {
+    signal.throwIfAborted();
+    const owner = authority?.current();
+    requireEvidence(auth.user === user && (!authority || auth.credential && owner?.user === user), "forbidden");
+    const limits = authority?.jobReadLimits();
+    const settings = !authority ? shared?.() : undefined;
+    const rows = limits?.rows ?? settings?.value(SERVER_SETTING_DEFS.boardReadRows);
+    const bytes = limits?.bytes ?? settings?.value(SERVER_SETTING_DEFS.boardReadBytes);
+    requireEvidence(typeof rows === "number" && rows > 0 && Number.isSafeInteger(rows)
+      && typeof bytes === "number" && bytes > 0 && Number.isSafeInteger(bytes), "unavailable");
+    if (Buffer.byteLength(id) > bytes) throw new RouteError(413, "oversize");
+    const { job, current } = jobPoint(store, user, id, Math.min(bytes, limits?.documentBytes ?? bytes));
+    const { session, chat, turn } = job.scope;
+    const proof = authority && owner && await authority.read(auth, {
+      kind: "run", operation: "run-heads", depth: "summary", id, run: id, session, turn, chat: chat ?? null,
+      generation: owner.generation,
+    }, signal, async scope => {
+      requireEvidence(scope.user === user && scope.session === session && scope.chat === chat && scope.turn === turn
+        && scope.generation === owner.generation, "stale");
+      if (job.target?.generation === owner.generation && job.target.run === id && job.ended === undefined)
+        return authority.jobApproval(call, id);
+    });
+    signal.throwIfAborted();
+    requireEvidence(current() && (!authority || same(owner, authority.current())), "stale");
+    const page = jobQuestions(store.db, job.scope, id, rows, bytes);
+    if (!page) throw new RouteError(413, "oversize");
+    const questions = page.map(questionOf);
+    let selected;
+    try { if (proof?.current(page)) selected = proof.selection; }
+    catch { signal.throwIfAborted(); }
+    const reply = { questions, ...(selected && { approval: selected }) };
+    if (Buffer.byteLength(JSON.stringify(reply)) > bytes) throw new RouteError(413, "oversize");
+    return reply;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof RouteError) throw error;
+    if (error instanceof EvidenceError && error.code === "forbidden") throw new RouteError(403, error.code);
+    if (error instanceof EvidenceError && error.code === "stale") throw new RouteError(409, error.code);
+    throw new RouteError(503, "unavailable");
+  }
+}
+
+export function reviewRoutes(turns: Turns, shared?: JobRoutesDeps["shared"]) {
   const ops = reviewOps(turns);
 
   return [
@@ -231,8 +285,8 @@ export function reviewRoutes(turns: Turns) {
       access: "page",
       group: "jobs",
       does: "The questions a job of his asked: each call held for his word (in a job he started himself, the Assistant's tools that destroy or stop wait for it), waiting first, then in the order asked, with his answer once given.",
-      reply: shape.object({ questions: shape.list(question) }),
-      handle: ({ user, params }) => ({ questions: ops.ofJob(user, params.job) }),
+      reply: shape.object({ questions: shape.list(question), approval: opt(approval) }),
+      handle: call => questionsFor(turns, shared, call, call.params.job),
     }),
     route({
       method: "POST",
