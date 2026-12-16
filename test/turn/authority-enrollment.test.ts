@@ -25,6 +25,7 @@ import { isRecord } from "../../src/shared/json";
 import { createClient, webConnector } from "../../src/ui/client";
 import { browserDeps } from "../../src/ui/roads";
 import { watchChat } from "../../src/ui/live-watch";
+import type { BoardRow } from "../../src/shared/board";
 import type { BoardWatch } from "../../src/ui/board/watch";
 import { readBoardReader } from "../../src/ui/board/reader";
 import { commandSource } from "../../src/ui/board/command-source";
@@ -1688,14 +1689,12 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
     const op = crypto.randomUUID();
     const decision = { go: false, reason: "low tide" };
     let question: string | undefined;
-    if (selected) {
-      await Promise.race([waiting.promise, ended.promise.then(view => { throw Error(view.state); })]);
-      const reader = await page(app, start.server);
-      const { approval } = await request(reader, route + "/questions");
-      if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
-      question = approval.id;
+    let generation: string | undefined;
+    let observed: string | undefined;
+    let pending: BoardRow["kind"][] = [];
+    let dropped = 0;
+    async function board(reader: typeof start, chat: string) {
       const deps = browserDeps();
-      let dropped = 0;
       const client = createClient(webConnector(reader.server.loopback, { get: () => reader.token, set() {} }, {
         ...deps, async fetch(url, init) {
           const reply = await fetch(url, init);
@@ -1708,7 +1707,7 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
         },
       }));
       const ready = Promise.withResolvers<BoardWatch>();
-      const stop = watchChat(client, selected, deps.timers, watch => {
+      const stop = watchChat(client, chat, deps.timers, watch => {
         if (watch.loading) return;
         if (watch.problem) ready.reject(Error(watch.problem));
         else if (!watch.stale && watch.model.board) {
@@ -1716,12 +1715,31 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
           else ready.resolve(watch);
         }
       }, () => ({ renderMs: 1, keepRuns: 4, keepFailures: 3 }));
+      const close = () => { stop(); client.close(); };
       try {
-        const selection = { chat: selected };
+        const selection = { chat };
         const grant = { ...await readBoardReader(client, selection, signal), signal };
-        const watch = await ready.promise;
-        const source = commandSource({ selection, watch, grant }, app.now());
-        expect(source.page?.gaps).toEqual([]);
+        const source = commandSource({ selection, watch: await ready.promise, grant }, app.now());
+        const cut = source.page;
+        if (!cut) throw Error("missing board");
+        expect(cut.gaps).toEqual([]);
+        expect(cut.rows.map(row => row.seq)).toEqual(cut.rows.map((_, n) => n + 1));
+        expect(cut.watermarks).toMatchObject([{ run: id, high: cut.rows.length, through: cut.rows.length }]);
+        return { client, source, cut, close };
+      } catch (error) { close(); throw error; }
+    }
+    if (selected) {
+      await Promise.race([waiting.promise, ended.promise.then(view => { throw Error(view.state); })]);
+      const reader = await page(app, start.server);
+      const { approval, questions } = await request(reader, route + "/questions");
+      if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
+      question = approval.id;
+      expect(questions).toMatchObject([{ id: question, state: "waiting" }]);
+      const { client, source, cut, close } = await board(reader, selected);
+      try {
+        pending = cut.rows.map(row => row.kind);
+        expect(pending.slice(0, 2)).toEqual(["run_started", "agent_started"]);
+        expect(pending.slice(-2)).toEqual(["tool_started", "approval_asked"]);
         expect(source.page?.runs).toMatchObject([{ what: "job", run: id, source: "live",
           activity: { waiting: { count: 1 } } }]);
         const menu = menuOf(source, app.now());
@@ -1729,6 +1747,9 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
         expect(menu.decisions).toMatchObject([{ kind: "approval", job: id, id: approval.id, call: approval.call, press: approval.press }]);
         const [target] = menu.decisions;
         if (target?.kind !== "approval") throw Error("missing control");
+        generation = target.press.generation;
+        observed = target.press.rev;
+        expect(cut.rows.every(r => r.run === id && r.generation === generation)).toBeTrue();
         expect(await client.call("GET /api/v1/talks", {}, { query: { chat: selected } })).toMatchObject({ items: [] });
         await expect(dispatch(steerCall(client), { kind: "approval", target, ...decision }, op, signal)).rejects.toThrow();
         expect(dropped).toBe(1);
@@ -1738,7 +1759,7 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
           kind: "talk", session, press: { ...target.press, op },
         })).rejects.toThrow();
         expect(app.db.query("SELECT 1 FROM talk_authorization WHERE run LIKE 'press:%'").get()).toBeNull();
-      } finally { stop(); client.close(); }
+      } finally { close(); }
     }
     updates.stop();
     expect((await ended.promise).state).toBe("done");
@@ -1751,7 +1772,17 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
     const next = await bed.open({ areas: again.areas, config });
     const later = await page(next);
     if (selected) {
-      expect(await request(later, "live/receipts/" + op)).toMatchObject({ receipt: { state: "effective", target: question } });
+      const { client, cut, close } = await board(later, selected);
+      try {
+        expect(await client.call("GET /api/v1/live/receipts/:op", { op }, { singleAttempt: true })).toMatchObject({
+          receipt: { op, state: "effective", requested: "approval", observed, generation, target: question },
+        });
+        expect(cut.runs).toMatchObject([{ what: "job", run: id, generation, source: "history", state: "ended" }]);
+        expect(cut.waiting?.items).toEqual([]);
+        expect(cut.rows.map(row => row.kind).slice(0, pending.length)).toEqual(pending);
+        expect(cut.rows.filter(row => row.kind === "approval_answered")).toHaveLength(1);
+        expect(cut.rows.at(-1)?.kind).toBe("run_ended");
+      } finally { close(); }
       expect(next.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
     }
     expect(await request(later, route + "/record")).toMatchObject({ job: { id, state: "done", report: "B" } });
