@@ -2,7 +2,7 @@
 // None carries a credential, a grant, a proposed action or a caller's proof.
 import type { Database } from "bun:sqlite";
 import type {
-  TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyReleaseCandidate, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
+  Check, TurnRequest, ProducerTurn, ProducerLeadSession, ContractRegistration, ReplyReleaseCandidate, ReplyRequest, ReplyPermit, WindowDirectoryEntry, AuthorityUse, ContractPermission,
   AgentRef, ApprovalTarget, ArtifactRevision, AuthorityLease, AuthorityLimits, AuthorityPort, ContractsPort, Control, EffectIntent, HostUserScope, InventoryState, OwnerCommand, OwnerScope, Ref,
   LiveAuthority, LiveObservation, LiveSelection, RunOnChange, RunView, JsonValue, ReplySink, ToolAdmission, RunScope, StockTraceRecord, TrustedRunScope, TrustedScope, WorkPort, WorkRef,
 } from "rp-harness/contract";
@@ -83,7 +83,7 @@ export interface LeadTicket {
 export type LeadLaunch = (run: Run, request: TurnRequest, sink: Omit<ReplySink, "accepted" | "content">,
   emit: (text: string, current: () => boolean) => "enqueued" | "buffered" | undefined) => ReturnType<import("rp-harness/contract").Harness["answer"]>;
 export interface LeadIssuer {
-  first?(user: string, chat: string, generation: string): { check(): void; launch: LeadLaunch };
+  first?(user: string, chat: string, generation: string): { check(): void; workflow(name: string): void; launch: LeadLaunch };
   launch?: LeadLaunch;
   connect?(seal: (value: unknown) => string, address: (s: TurnRequest["scope"]) => Catalog | undefined): void;
   fresh?: true;
@@ -101,6 +101,7 @@ export interface LeadAccess {
   // the cut, exact content hash and corresponding release unit separately.
   output?: {
     form: "message" | "tags"; op: string; sources: Ref[];
+    // The workflow file can prove absence only after ContractsApi.resolve.
     binding: { op: string; workflow: Ref; comparison: Ref; empty: Ref };
   };
   make: { request: ReplyRequest; permit: ReplyPermit };
@@ -113,7 +114,7 @@ export interface Destinations extends Pick<EvidenceHost, "provenance"> {
   placeLead?(current: () => boolean, ...part: Parameters<NonNullable<ReplySink["accepted"]>>):
     ReturnType<NonNullable<ReplySink["accepted"]>>;
   draftRevision?(db: Database): string | undefined;
-  releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string, candidate: ReplyReleaseCandidate): Unit | undefined;
+  releaseUnit?(db: Database, request: ReplyRequest, bindingRev: string, candidate: ReplyReleaseCandidate, check?: Check): Unit | undefined;
   admitLead?(input: ProducerTurn, signal: AbortSignal): Promise<LeadTicket | undefined>;
   liveActor?: ActorProof;
   // The writer resolves the effective invocation against the original approval.

@@ -7,7 +7,7 @@ import type {
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { automatic } from "../../src/turn/authority/lead-release";
-import { issueLeads, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
+import { issueLeads, leadChoice, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
 import * as applicationAuthority from "../../src/turn/authority";
 import type { RetentionConnect } from "../../src/turn/retention-install";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -4486,7 +4486,7 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
   }
 });
 
-for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
+for (const mode of ["line", "scene", "production", "stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
   const b = await bed();
   using cleanup = new DisposableStack();
   const source = new StandInDb();
@@ -4520,14 +4520,18 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   }
   await seed.app.close();
   const form = mode === "message" ? "message" : "tags";
+  const pending = mode === "scene" || mode === "production";
+  const selected = pending || mode === "line";
+  const workflow = selected ? mode : "request";
   await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\nturn: { lead: co-gm }\n" +
     (form === "message" ? "reply: { form: two-step }\n" : ""));
   const { dev, ino } = await lstat(path, { bigint: true });
   const session = scene.id;
   const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
   const generation = crypto.randomUUID();
-  const registry = { rev: "active", roles: [], predicates: [],
-    actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release"] };
+  const registry = { rev: "active", roles: selected ? ["author"] : [], predicates: selected ? ["beatCount"] : [],
+    actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release",
+      ...(selected ? ["phase.play", "table.seat", "beat.dispatch", "beat.resolve", "draft.accept", "draft.edit"] : [])] };
   const tag: TaggedTurn = {
     tag: { v: 1, user: OWNER, chat, generation, kind: "new", target: { message: null, swipe: null }, speaker: { id: null, name: null },
       connection: "dock", preset: null, persona: null, cut: { answered: false }, secrecy: { by: "rpe" }, question: null, messages: [] },
@@ -4539,7 +4543,7 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   let installed!: ReturnType<typeof issueLeads>;
   const plan: FirstAssignment = { scope: { user: OWNER, chat, session }, principal: account.principal, assignment: "voyage",
     lead: "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
-    store: "dock", generation: account.generation, attempt: "one", workflow: "request", rights: ["read", "create", "release"],
+    store: "dock", generation: account.generation, attempt: "one", workflow, rights: ["read", "create", "release"],
     policy: { rev: "approved", registry: digest(registry), registration: digest(registration) },
     output: { form, approval: "release" } };
   let assignment: LeadApproval | undefined;
@@ -4579,7 +4583,7 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
           if (db !== app.db || scope.user !== OWNER || scope.chat !== chat || scope.session !== session) return;
           if (offer && !assignment) {
             const run = turns()?.runs.running(OWNER, scope.turn);
-            if (!run || run.id !== offer.run || run.generation !== generation || run.lead !== "co-gm") return;
+            if (!run || run.id !== offer.run || run.generation !== generation || run.lead !== plan.lead) return;
             assignment = { ...plan, scope, run: offer.run, inputDigest: offer.inputDigest };
           }
           if (assignment && same(assignment.scope, scope)) return { auth: credential, approval: assignment, signal };
@@ -4587,8 +4591,11 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
         approve(db, proposal) {
           approvals++;
           if (proposal.candidate.form !== form || db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
+            || proposal.workflow.id !== workflow || selected && proposal.workflow.digest !== plan.policy.workflow
             || proposal.writer !== request.writer || proposal.command.run !== request.run
             || proposal.candidate.sha256 !== new Bun.CryptoHasher("sha256").update(output).digest("hex")) return;
+          if (mode === "line" && (!same(proposal.unit.empty, proposal.workflow) || !proposal.unit.approval.bindingRev
+            || proposal.unit.approval.checks.length || !same(proposal.unit.request.intent.basis.contracts, [proposal.workflow]))) return;
           decision = digest(mode === "changed" ? { ...proposal, writer: "other" } : proposal);
           return ticket;
         },
@@ -4612,6 +4619,11 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   }
   const first = await start();
   credential = first.auth;
+  if (selected) {
+    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow }, facts().limits, () => !first.app.builds.barred);
+    expect(choice.contracts).toBeTrue();
+    plan.policy.workflow = choice.source.digest;
+  }
   const meta = { id: generation, model: "A", created: 1 };
   const blocked = mode === "prior" || mode === "parked" || mode === "ledger";
   if (mode === "ledger" || mode === "parked") await first.app.writes.run(db => {
@@ -4666,8 +4678,17 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
     const text = await bytes;
     await run.over;
     expect(first.model.requests).toHaveLength(1);
+    if (pending) {
+      expect(approvals).toBe(0);
+      expect(offered).toBe(0);
+      expect(text).not.toContain(output);
+      expect(run.reply).toBe("");
+      expect(run.firstWord).toBeNull();
+      expect(installed.status(scope)).toBe("unresolved");
+      return;
+    }
     expect(approvals).toBe(mode === "stop" ? 0 : 1);
-    const accepted = mode === "stream" || mode === "whole" || mode === "message";
+    const accepted = mode === "stream" || mode === "whole" || mode === "message" || mode === "line";
     expect(text.split(output)).toHaveLength(accepted || mode === "lost" ? 2 : 1);
     expect(offered).toBe(accepted || mode === "lost" || mode === "closed" || mode === "dropped" ? 1 : 0);
     expect(run.error?.text).toBeUndefined();
@@ -4683,10 +4704,10 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
     const reopened = await start();
     try {
       credential = reopened.auth;
-      const state = mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
+      const state = mode === "line" || mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
         mode === "lost" || mode === "closed" || mode === "dropped" ? "uncertain" : "unresolved";
       expect(installed.status(scope)).toBe(mode === "withdraw" ? undefined : state);
-      if (mode === "stream" || mode === "lost") {
+      if (mode === "line" || mode === "stream" || mode === "lost") {
         const replay = await wholeReply((out, stop) => reopened.lane.play(tag, out, stop), meta, signal);
         expect(replay.ok).toBe(false);
         expect(await replay.text()).not.toContain(output);

@@ -123,7 +123,7 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       && use.intent.kind === use.action && index === 0 && parent.placement?.unit.request.intent.op === op
       ? parent.placement : undefined;
     const original = () => placement ? held.releaseUnit?.(app.db, structuredClone(placement.request), placement.bindingRev,
-      structuredClone(placement.candidate))
+      structuredClone(placement.candidate), structuredClone(parent.leadBinding?.release))
       : held.unit?.(app.db, op, index);
     const binding = structuredClone(original());
     const next: Admission = { ...facts, use, binding, beats: binding?.beats, catalog: undefined };
@@ -206,6 +206,26 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       if (!approved || !same(approved.call, call) || !op.current()) return;
       op.evidence.bounded(approved);
       const { plan, read } = approved;
+      if (op.leadBinding && call.from === "rph" && read) {
+        // These tools run in the read tier, but their corresponding draft
+        // and release operations still belong to the selected workflow.
+        const action = call.name === "write_reply" ? "draft.accept" : call.name === "reply_edit" ? "draft.edit"
+          : call.name === "reply_release" ? "reply.release" : undefined;
+        if (action) {
+          const check = await op.leadBinding.before(action);
+          if (!op.current() || check && check.status !== "satisfied") return;
+        }
+      }
+      if (op.leadBinding && call.name === "workflow") {
+        const args = call.args;
+        if (!read || !args || typeof args !== "object" || Array.isArray(args)
+          || args.name !== op.facts.leadAccess?.output?.binding.workflow.id) return;
+        if (args.phase !== undefined) {
+          if (typeof args.phase !== "string" || !nonblank(args.phase) || args.phase !== args.phase.trim()) return;
+          const check = await op.leadBinding.before("phase." + args.phase);
+          if (!op.current() || check && check.status !== "satisfied") return;
+        }
+      }
       if (call.name === "correction_preview" && (!read?.correction || plan.units.length)) return;
       const refs = [...plan.approvals];
       if (!plan.units.length) {
@@ -228,7 +248,13 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
         if (!op.facts.registry.actions.includes(unit.action) || call.actions && !call.actions.includes(unit.action)
           || unit.target.space !== op.scope.path.space
           || unit.bindingRev && typeof unit.local !== "boolean") return;
+        if (op.leadBinding) {
+          if (unit.bindingRev !== undefined && unit.bindingRev !== op.leadBinding.revision) return;
+          const check = await op.leadBinding.before(unit.action);
+          if (!op.current() || check && (check.status !== "satisfied" || unit.bindingRev !== check.bindingRev)) return;
+        }
       }
+      if (op.leadBinding && !same(approved, op.held.approved?.(app.db, structuredClone(call)))) return;
       if (refs.length && op.evidence.compare({ ...op.facts.basis, sources: refs }).status !== "current") return;
       if (!op.current()) return;
       const prior = op.approval(call.op);

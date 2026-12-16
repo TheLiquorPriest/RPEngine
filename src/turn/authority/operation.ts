@@ -1,7 +1,7 @@
 // §5.revisions, §5.recovery. The write queue may drain on another request's
 // stack. Each instance closes over one hold and rechecks it inside the write.
 import type {
-  AuthorityLease, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, TrustedScope, WorkRef,
+  AuthorityLease, Check, Clock, ContractFences, EffectIntent, Fence, OwnerCandidate, Receipt, Ref, ReplyReleaseCandidate, ReplyRequest, TrustedScope, WorkRef,
 } from "rp-harness/contract";
 import type { App } from "../../app";
 import { EffectService, type EffectPolicy } from "../effects";
@@ -125,7 +125,12 @@ export class Operation {
   readonly #plans = new Map<string, { approved: ApprovalPlan; step: number; dispatched: boolean }>();
   // Tied to this enrollment only. A command or second producer cannot
   // borrow an automatic placement in place of a dispatched tool.
-  leadBinding?: string;
+  leadBinding?: {
+    revision: string;
+    declared: boolean;
+    before(action: string): Promise<Check | undefined>;
+    release?: Check;
+  };
   draft?: Ref;
   placement?: { request: ReplyRequest; candidate: ReplyReleaseCandidate; unit: Unit; bindingRev: string };
   #verified = false;

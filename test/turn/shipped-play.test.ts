@@ -12,7 +12,7 @@
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
@@ -35,6 +35,7 @@ import { storySliceOf } from "../../src/story/fold";
 import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
 import { CHATS_FOLDER, TreeChats, turnFolderName } from "../../src/tree";
+import { leadChoice } from "../../src/turn/authority/lead-issuer";
 import { SESSION_DATABASE } from "../../src/tree/session-database";
 import { REAL_CLOCK } from "../ext/rig";
 import { world } from "../iface/rig";
@@ -227,6 +228,8 @@ async function openGracefulShippedBed(options: { answers: Answer[]; global?: str
 
 describe("shipped folder definitions rig play (4.76 Done when)", () => {
   test("plays a `scene` turn on the shipped folder definitions: reply released by Author, owed work begun and closed for keeper and clerk, zero generalRuns", () => runWithBed(async (bed) => {
+    const calls: { tool: string; error: boolean }[] = [];
+    let early: string[] = [];
     let authorStep = 0;
     let gmStep = 0;
     let narratorStep = 0;
@@ -258,6 +261,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           clerkStep += 1;
           return words("Clerk reconciled the scene turn's world record.");
         }
+        calls.push(...toolResultsOf(req));
         // Standing Author on shipped folder definition:
         authorStep += 1;
         if (authorStep === 1) {
@@ -273,6 +277,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           return call("write_reply", { part: "p1", brief: "Write Wren unlatching the unlocked quay gate at low tide." }, "wr-scene-1");
         }
         if (authorStep === 3) {
+          early = b.turns.runs.ofChat(USER, CHAT).map(run => run.reply);
           return {
             pieces: [
               { call: "reply_release", args: {}, id: "rel-scene-1" },
@@ -319,6 +324,32 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     expect(led.owed.find((o) => o.item === "story")?.status).toBe("closed");
     expect(led.owed.find((o) => o.item === "cast")?.status).toBe("closed");
     expect(led.owed.find((o) => o.item === "engine")?.status).toBe("closed");
+
+    expect(early).toEqual([""]);
+    expect(gen.reply?.content.split("Cold salt spray")).toHaveLength(2);
+    for (const tool of ["workflow", "write_reply", "reply_release"]) {
+      expect(calls.filter(c => c.tool === tool).map(c => c.error)).toEqual([false]);
+    }
+    // Inspect the same choice through the issuer's file reader. A nearer
+    // source with identical bytes must still invalidate the earlier pin.
+    const request = b.requests.find(item => item.scope.turn === turn.id)!;
+    const { scope, lead, purpose } = request;
+    const limits = { nodes: 1000, scan: 120, documentBytes: 262144 };
+    const read = (session?: string) => leadChoice(b.turns, scope, { lead, session, purpose, workflow: "scene" },
+      limits, () => !b.app.builds.barred);
+    await expect(read()).rejects.toMatchObject({ code: "forbidden" });
+    const original = await read(lead);
+    expect(original.workflowTool).toBeTrue();
+    expect(original.contracts).toBeTrue();
+    expect(original.actor.key).toBe(lead);
+    const dir = join(b.app.paths.files, ".workflows");
+    await mkdir(dir, { recursive: true });
+    const file = await b.turns.files.readBytes(scope, "@shipped/workflows/scene.md", { offset: 0, length: limits.documentBytes });
+    if (file.status !== "bytes") throw Error(file.status);
+    await writeFile(join(dir, "scene.md"), file.data);
+    const changed = await read(lead);
+    expect(changed.source.rev).toBe(original.source.rev);
+    expect(changed.source.digest).not.toBe(original.source.digest);
 
     // Zero runs fell back to unsectioned general keys!
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);

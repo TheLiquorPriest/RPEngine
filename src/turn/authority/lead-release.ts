@@ -1,7 +1,7 @@
 // §5.contracts. The host retains the approved bytes and destination
 // independently. Only a committed release on the exact cut can place them.
 import { createHash } from "node:crypto";
-import type { AcceptedPart, Ref, ReplyReleaseCandidate, ReplyRequest } from "rp-harness/contract";
+import type { AcceptedPart, Check, Ref, ReplyReleaseCandidate, ReplyRequest } from "rp-harness/contract";
 import { digest, same } from "../evidence/scope";
 import type { Admission, Unit } from "./types";
 
@@ -14,7 +14,7 @@ export function automatic(a: Admission, request: ReplyRequest, candidate?: Reply
     && request.digest === digest([form, true, [], candidate.sha256, lead.conversation, null, null]);
 }
 
-export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: string, revision: string, candidate: ReplyReleaseCandidate): Unit | undefined {
+export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: string, revision: string, candidate: ReplyReleaseCandidate, check?: Check): Unit | undefined {
   if (!automatic(a, request, candidate)) return;
   const hash = candidate.sha256;
   const { agent, run, origin, scope, basis, leadAccess, enrollment } = a;
@@ -35,8 +35,15 @@ export function releaseUnit(a: Admission, request: ReplyRequest, bindingRev: str
   const intent = { op: output.op, index: 0, actor: scope.principal, origin, basis, kind: action,
     target: part.id, argsDigest: digest([part, 0]) };
   const { policy } = leadAccess;
-  const { empty } = output.binding;
-  return { request: { mode: "peer", action, intent }, policy, empty,
+  const { empty, workflow } = output.binding;
+  const beats = a.beats;
+  if (check) {
+    if (check.status !== "satisfied" || check.missing.length || check.action !== action
+      || check.bindingRev !== bindingRev || !same(check.work, origin) || !same(check.source, workflow)) return;
+    return { request: { mode: "peer", action, intent }, policy, beats,
+      approval: { checks: [check], bindingRev, resources: [part.id], pinned: [policy, workflow], release: { part, order: 0 } } };
+  }
+  return { request: { mode: "peer", action, intent }, policy, beats, empty,
     approval: { checks: [], bindingRev, resources: [part.id], pinned: [policy, empty], release: { part, order: 0 } } };
 }
 

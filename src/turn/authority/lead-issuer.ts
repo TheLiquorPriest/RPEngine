@@ -2,7 +2,7 @@
 // approved application run. Harness supplies its actual actor and session.
 // A new process can inspect an old placement but cannot send it again.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { ContractRegistration, ProducerLeadSession, Ref, ReplyReleaseCandidate, ReplyRequest, TurnRequest } from "rp-harness/contract";
 import type { App } from "../../app";
@@ -15,7 +15,7 @@ import type { Run } from "../runs";
 import { placementStatus, registered, reservation } from "./lead-receipt";
 import { matchesRelease, releaseUnit } from "./lead-release";
 import { authenticated } from "./owner";
-import type { Admission, Catalog, Held, LeadIssuer, LeadLaunch, Unit } from "./types";
+import type { Admission, Catalog, Held, LeadIssuer, LeadLaunch, ProducerCall, Unit } from "./types";
 
 type Scope = TurnRequest["scope"];
 type Turn = Extract<Parameters<RetentionAuthority["hold"]>[0], { kind: "turn" }>;
@@ -35,7 +35,11 @@ export interface LeadApproval {
   attempt: string;
   inputDigest: string;
   lead: string;
-  policy: { rev: string; registry: string; registration: string };
+  policy: { rev: string; registry: string; registration: string; workflow?: string };
+  // A standing assignment pins the session definition, independently
+  // of the transient turn ID, producer and conversation opened by Pi.
+  standing?: { key: string; version: string };
+  workflowTool?: true;
   workflow: string;
   rights: ["read", "create", "release"];
   output: { form: "message" | "tags" } & ({ sha256: string } | { approval: "release" });
@@ -69,29 +73,63 @@ export interface LeadOwner {
 }
 
 type Active = {
-  run: Run; approval: LeadApproval; valid(): boolean; closed: boolean;
+  run: Run; approval: LeadApproval; purpose?: string; valid(): boolean; closed: boolean;
   emit: Parameters<LeadLaunch>[3]; pending?: Held; entered?: { facts: Admission; held: Held };
 };
 
-async function declaration(lane: Turns, approval: LeadApproval, space: string, limits: Admission["limits"], valid: () => boolean) {
-  const { scope, lead, workflow } = approval;
+// The owner can inspect the effective inputs before issuing an assignment.
+// This read does not issue any rights or identify a running conversation.
+export async function leadChoice(lane: Turns, scope: Omit<Scope, "turn"> & { turn?: string },
+  choice: { lead: string; workflow: string; session?: string; purpose?: string },
+  limits: Pick<Admission["limits"], "nodes" | "scan" | "documentBytes">, valid: () => boolean) {
+  const { lead, workflow, session, purpose } = choice;
+  requireEvidence(valid() && (!session || session === lead), "forbidden");
   const definitions = lane.harness.definitions;
-  const list = await definitions.list(scope);
+  const list = await definitions.list(scope, {
+    ...(session && { session, ways: ["session"] }),
+    ...(purpose !== undefined && { purpose }),
+  });
   requireEvidence(valid() && list.length <= limits.nodes, "forbidden");
   const found = list.filter(d => d.name === lead);
   const actor = found[0];
-  requireEvidence(found.length === 1 && actor && !actor.off && !actor.standing && Buffer.byteLength(encode(actor)) <= limits.documentBytes, "forbidden");
+  requireEvidence(found.length === 1 && actor && !actor.off && Buffer.byteLength(encode(actor)) <= limits.documentBytes, "forbidden");
+  requireEvidence(actor.standing ? session === actor.name : session === undefined, "forbidden");
   const workflows = await definitions.workflows(scope);
   requireEvidence(valid() && workflows.length <= limits.nodes, "forbidden");
   const selected = workflows.filter(w => w.name === workflow);
   const entry = selected[0];
-  requireEvidence(selected.length === 1 && entry && !entry.header.contracts, "forbidden");
+  requireEvidence(selected.length === 1 && entry && entry.phases.length <= limits.scan, "forbidden");
   const file = await lane.env.files.readBytes(scope, entry.path, { offset: 0, length: limits.documentBytes });
-  requireEvidence(valid() && file.status === "bytes" && file.size === file.data.length, "unresolved");
-  const ref = { space, kind: "workflow", id: workflow, rev: file.hash,
-    digest: digest({ path: entry.path, level: entry.level, hash: file.hash }) };
-  return { ref, actor: { definition: lead, key: lead, agentLane: actor.lane === "none" ? undefined : actor.lane, tier: actor.tier },
-    version: digest(actor) };
+  requireEvidence(valid() && file.status === "bytes" && file.path === entry.path && file.size === file.data.length
+    && file.size <= limits.documentBytes && createHash("sha256").update(file.data).digest("hex") === file.hash, "unresolved");
+  return { source: { kind: "workflow", id: workflow, rev: file.hash,
+    digest: digest({ path: entry.path, level: entry.level, hash: file.hash }) },
+    contracts: Object.hasOwn(entry.header, "contracts"), version: digest(actor),
+    phases: entry.phases.map(p => p.name), workflowTool: actor.tools.includes("workflow"),
+    actor: { definition: actor.name, key: session ?? actor.name,
+      agentLane: actor.lane === "none" ? undefined : actor.lane, tier: actor.tier === "none" ? undefined : actor.tier } };
+}
+
+async function declaration(lane: Turns, job: Active, space: string, limits: Admission["limits"], valid: () => boolean) {
+  const { scope, lead, workflow, standing, workflowTool, policy } = job.approval;
+  const { source, ...choice } = await leadChoice(lane, scope, { lead, workflow, session: standing?.key, purpose: job.purpose }, limits, valid);
+  requireEvidence(valid() && (!standing || standing.version === choice.version)
+    && (!workflowTool || workflowTool === true && choice.workflowTool), "forbidden");
+  requireEvidence(policy.workflow === source.digest || !standing && !workflowTool && !choice.contracts && policy.workflow === undefined, "stale");
+  return { ...choice, ref: { space, ...source } };
+}
+
+// The configured choice is an upper bound on this read. Neither a
+// situation handed in the briefing nor a model argument can replace it.
+function selectedWorkflow(call: ProducerCall, selected: Awaited<ReturnType<typeof declaration>>) {
+  const { args, gateArgs } = call;
+  if (!selected.workflowTool || call.name !== "workflow" || call.from !== "rph" || call.tier !== "read" || call.parent !== undefined
+    || call.requiredRight !== undefined || call.right !== undefined || gateArgs !== undefined && !same(args, gateArgs)
+    || !args || typeof args !== "object" || Array.isArray(args)) return false;
+  const { name, phase } = args;
+  return name === selected.ref.id && same(args, { name, phase })
+    && (phase === undefined || typeof phase === "string" && phase.trim() === phase && nonblank(phase)
+      && selected.phases.filter(p => p === phase).length === 1);
 }
 
 export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadOwner) {
@@ -146,7 +184,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     const lifetime = initial.signal;
     const signal = AbortSignal.any([abort, lifetime, app.builds.stopping]);
     const job: Active = {
-      run, approval, emit, closed: false,
+      run, approval, emit, purpose: req.purpose, closed: false,
       valid() {
         if (job.closed || signal.aborted) return false;
         const now = authorized(where);
@@ -222,7 +260,9 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           return current();
         });
       };
-      return { check, launch };
+      return { check, launch, workflow(name) {
+        requireEvidence(current() && name === held.assignment.workflow, "forbidden");
+      } };
     },
     registration: () => owner.registration(),
     connect(seal, address) {
@@ -263,7 +303,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
       return false;
     }
     requireEvidence(current(), "conflict");
-    const declared = await declaration(lane, approval, path.space, limits, current);
+    const declared = await declaration(lane, job, path.space, limits, current);
     requireEvidence(current(), "stale");
     const origin = { assignment, session, attempt };
     const basis: Admission["basis"] = { scope: path, reads: [], contracts: [declared.ref], sources: [] };
@@ -301,7 +341,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
       if (!current() || signal.aborted || !same(input.scope, scope) || digest([input.request]) !== inputDigest
         || !same(agent, { ...declared.actor, id: agent.id })) return;
       const valid = () => current() && !signal.aborted;
-      if (!same(declared, await declaration(lane, approval, path.space, limits, valid)) || !valid()) return;
+      if (!same(declared, await declaration(lane, job, path.space, limits, valid)) || !valid()) return;
       return {
         current: valid,
         release() { job.closed = true; },
@@ -322,6 +362,9 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
             digest: digest([member, request, lead]) };
           const action = { kind: "make", name: "reply", by: agent, made: { life: "turn", members: [] } };
           const a: Admission = { ...prior, actor: agent.id, recipient: agent.id, agent, origin: work, run, producer, checkpoint,
+            // The fresh binding has no artifact yet. This cannot establish
+            // a predicate value, including a single beat.
+            beats: null,
             enrollment: { request, basis, checkpoint, origin: work, submission,
               record: { lead, role: "lead", session, parts: [], proofs: [membership, policy], withdrawn: [] } },
             use: { kind: "evidence", action: "record", target: { ...target, rev: run } },
@@ -344,18 +387,27 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
           if (!valid() || cancel.aborted || !same(a.leadAccess?.member, liveActor.member())) return;
           const entered = hold(a);
           entered.liveActor = liveActor;
+          if (approval.workflowTool) {
+            entered.prepareRead = async (call, stamp, _dispatch, live) => stamp === checkpoint && selectedWorkflow(call, declared)
+              && live() && valid() && same(declared, await declaration(lane, job, path.space, limits, valid)) && live() && valid();
+            entered.approved = (db, call) => {
+              if (db === app.db && valid() && selectedWorkflow(call, declared)) {
+                return { call, read: { policy }, plan: { approvals: [policy, declared.ref], units: [] } };
+              }
+            };
+          }
           entered.inspectDraft = async () => {
             if (head) return;
-            requireEvidence(valid() && same(declared, await declaration(lane, approval, path.space, limits, valid)) && valid(), "stale");
+            requireEvidence(valid() && same(declared, await declaration(lane, job, path.space, limits, valid)) && valid(), "stale");
             const read = await lane.harness.windows.head?.({ ...scope, chat }, "reply");
             requireEvidence(valid() && read && !("unavailable" in read) && nonblank(read.revision)
               && (!head || head === read.revision), "unresolved");
             head = read.revision;
           };
           entered.draftRevision = db => db === app.db && valid() ? head : undefined;
-          entered.releaseUnit = (db, command, bindingRev, candidate) => {
+          entered.releaseUnit = (db, command, bindingRev, candidate, check) => {
             if (db !== app.db || !valid() || !head) return;
-            const next = releaseUnit(a, command, bindingRev, head, candidate);
+            const next = releaseUnit(a, command, bindingRev, head, candidate, check);
             if (!next || unit && !same(next, unit)) return;
             if ("sha256" in output) {
               if (candidate.sha256 !== output.sha256) return;
@@ -383,7 +435,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
             const receipt = digest([part, span]);
             if (saved.placement) return saved.placement.receipt !== receipt ? "refused"
               : saved.placement.state === "uncertain" ? "uncertain" : "duplicate";
-            const latest = await declaration(lane, approval, path.space, limits, live);
+            const latest = await declaration(lane, job, path.space, limits, live);
             if (!live() || !same(declared, latest)) return "refused";
             await app.writes.run(db => {
               requireEvidence(live() && !saved.placement && !job.run.reply, "stale");

@@ -8,6 +8,7 @@ import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same, sources } from "../evidence/scope";
 import { automatic } from "./lead-release";
 import { Operation } from "./operation";
+import { validate } from "./proof";
 import type { Admission, LeadIssuer } from "./types";
 
 function covered(a: Admission, ref: Ref) {
@@ -53,8 +54,8 @@ export function leadCurrent(a: Admission, issuer: LeadIssuer, registration: Cont
     && use.target.id === scope.turn && use.target.rev === run && use.target.digest === enrollment.request.inputDigest;
 }
 
-// The owner has pinned the exact declaration and explicit evidence for
-// an empty selection. No previous selection or guessed revision is accepted.
+// Resolve the owner's exact effective file. A use starts pending even
+// when conditional. Only the Harness can verify a bound predicate.
 export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage<Operation>, parent: Operation,
   connection: () => ContractFences | undefined, harness: Harness) {
   const { leadAccess, origin, basis, scope } = parent.facts;
@@ -62,11 +63,14 @@ export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage
   const peer = connection();
   const api = harness.contracts;
   requireEvidence(api && peer && !("root" in origin), "forbidden");
-  async function call<T>(action: "resolve" | "rebind", args: unknown[], run: () => Promise<T>) {
+  async function call<T>(action: "resolve" | "rebind" | "bindings" | "check", args: unknown[], run: () => Promise<T>) {
     requireEvidence(peer && parent.open && parent.current(), "forbidden");
     const use: AuthorityUse = { kind: "artifact", action, target: { space: scope.path.space, kind: "artifact-call",
       id: action, rev: scope.generation, digest: digest([action, ...args]), part: leadAccess?.role?.name } };
-    const child = new Operation(app, clock, { ...parent.facts, use }, parent.held,
+    const next = { ...parent.facts, use };
+    requireEvidence(next.producer, "forbidden");
+    validate(next, { kind: "producer", user: scope.user, producer: next.producer });
+    const child = new Operation(app, clock, next, parent.held,
       peer, () => connection() === peer && parent.open && parent.current(), parent.retained);
     try {
       requireEvidence(child.current(), "forbidden");
@@ -77,13 +81,49 @@ export async function bindReply(app: App, clock: Clock, local: AsyncLocalStorage
   }
   const { workflow, op, comparison, empty } = leadAccess.output.binding;
   const result = await call("resolve", [workflow], () => api.resolve(scope, workflow));
-  requireEvidence(result.status === "resolved", "unresolved");
-  const selection: Parameters<typeof api.rebind>[3] = {
-    work: origin, workflow, basis, contractDigest: result.digest, state: "empty", proof: empty, comparison,
-  };
+  requireEvidence(result.status === "resolved" && same(result.source, workflow) && nonblank(result.digest), "unresolved");
+  const base = { work: origin, workflow, basis, contractDigest: result.digest, comparison };
+  const uses = result.effective.uses;
+  requireEvidence(uses.length <= parent.facts.limits.scan, "unavailable");
+  const [first, ...rest] = uses;
+  const selection: Parameters<typeof api.rebind>[3] = first
+    ? { ...base, state: "declared", requirements: [{ state: "pending", use: first.id },
+      ...rest.map(({ id }): { state: "pending"; use: string } => ({ state: "pending", use: id }))] }
+    : { ...base, state: "empty", proof: empty };
   const bound = await call("rebind", [op, null, selection], () => api.rebind(scope, op, null, selection));
   requireEvidence(bound.ok && nonblank(bound.bindingRev) && parent.current(), "unresolved");
-  parent.leadBinding = bound.bindingRev;
+  const revision = bound.bindingRev;
+  // Read the current book, without "at" (which could recover an old
+  // selection). Compare every row, including the affirmative empty row.
+  const query = { limit: uses.length || 1 };
+  let seen = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await call("bindings", [origin, query], () => api.bindings(scope, origin, { ...query, cursor }));
+    requireEvidence(!page.unavailable && !page.gaps.length && page.items.length && same(page.scope, scope.path)
+      && page.epoch === scope.path.epoch && page.generation === scope.generation && page.bindingRev === revision, "stale");
+    for (const row of page.items) {
+      requireEvidence(seen < query.limit && same(row.work, origin) && same(row.basis, basis)
+        && same(row.scope, scope.path) && same(row.workflow, workflow) && row.rev === revision
+        && row.contractDigest === result.digest && (first ? row.state === "pending" && same(row.use, uses[seen])
+          : row.state === "empty" && same(row.proof, empty)), "stale");
+      seen++;
+    }
+    cursor = page.next;
+    requireEvidence(!page.more || seen < query.limit && nonblank(cursor), "unresolved");
+  } while (cursor);
+  requireEvidence(seen === query.limit && parent.current(), "unresolved");
+  parent.leadBinding = {
+    revision, declared: !!first,
+    async before(action) {
+      if (action !== "reply.release" && !result.effective.uses.some(u => u.before.includes(action))) return;
+      const check = await call("check", [origin, action, revision], () => api.check(scope, origin, action, revision));
+      requireEvidence(same(check.work, origin) && check.action === action && check.bindingRev === revision, "stale");
+      if (check.status === "satisfied") requireEvidence(same(check.source, workflow) && !check.missing.length, "unresolved");
+      return check;
+    },
+  };
+  if (first) parent.leadBinding.release = await parent.leadBinding.before("reply.release");
 }
 
 export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<Operation>,
@@ -95,7 +135,9 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
   function release(op: Operation, request: ReplyRequest, candidate?: ReplyReleaseCandidate): ReplyPermit | undefined {
     const { agent, run, scope, leadAccess, enrollment } = op.facts;
     const output = leadAccess?.output;
-    const bindingRev = op.leadBinding;
+    const bindingRev = op.leadBinding?.revision;
+    const check = op.leadBinding?.release;
+    if (op.leadBinding?.declared && check?.status !== "satisfied") return;
     const lead = enrollment?.record.lead;
     const head = request.expected;
     if (!automatic(op.facts, request, candidate) || !bindingRev || !lead || !output || !leadAccess || !head || !same(op.verifiedDraft(), head)
@@ -105,7 +147,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     const { key, incarnation, conversation } = lead;
     const permit = { op: output.op, sources: output.sources, release: { bindingRev,
       sessions: [{ key, incarnation, conversation }], lead: key, windows: ["reply"] } };
-    const unit = structuredClone(op.held.releaseUnit?.(app.db, structuredClone(request), bindingRev, structuredClone(candidate)));
+    const unit = structuredClone(op.held.releaseUnit?.(app.db, structuredClone(request), bindingRev, structuredClone(candidate), structuredClone(check)));
     const hash = unit?.approval.release?.part.digest;
     if (!unit || !hash || hash !== candidate.sha256 || !/^[a-f0-9]{64}$/.test(hash)
       || digest([output.form, true, [], hash, conversation, null, null]) !== request.digest) return;
@@ -116,7 +158,8 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
       basis: op.facts.basis, kind: action, target: part.id, argsDigest: digest([part, 0]) };
     if (!same(unit.request, { mode: "peer", action, intent }) || unit.approval.bindingRev !== bindingRev
       || !same(unit.approval.release, { part, order: 0 }) || !same(unit.policy, leadAccess.policy)
-      || !same(unit.empty, output.binding.empty) || !op.current()) return;
+      || (check ? unit.empty || !same(unit.approval.checks, [check]) : !same(unit.empty, output.binding.empty))
+      || !op.current()) return;
     const pin = { request, unit, bindingRev, candidate };
     if (op.placement && !same(op.placement, pin)) return;
     op.placement ??= structuredClone(pin);
@@ -132,7 +175,7 @@ export function contractTools(app: App, clock: Clock, local: AsyncLocalStorage<O
     const { draft, make } = access;
     const record = use.kind === "evidence" && use.action === "record";
     const placing = use.kind === "effect" && use.local && use.action === "reply.release" && a.binding?.approval.release;
-    const selecting = access.output && use.kind === "artifact" && (use.action === "resolve" || use.action === "rebind");
+    const selecting = access.output && use.kind === "artifact" && (use.action === "resolve" || use.action === "rebind" || use.action === "bindings" || use.action === "check");
     if (!record && !placing && !selecting && !access.reads.some(read => same(read, use))) return;
     const snapshot = { scope, store, root, actor, agent, run, origin, basis, use, limits, checkpoint,
       entries: [draft], role: access.role?.name };
