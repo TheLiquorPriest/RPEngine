@@ -758,7 +758,7 @@ function pageRoutes({ app, auth, http }: Pick<Awaited<ReturnType<typeof fixture>
 }) {
   const routes = app.routes.fix();
   type Paths = ReturnType<typeof talkRoutes>;
-  return async function call<S extends string>(method: "GET" | "POST", suffix: S, talk: string, query = {}, body?: unknown,
+  return async function call<M extends "GET" | "POST", S extends string>(method: M, suffix: S, talk: string, query = {}, body?: unknown,
     op = "", stop = signal) {
     const path = "/api/v1/talks" + suffix;
     const route = routes.get(path)?.get(method)?.route;
@@ -787,7 +787,7 @@ function pageRoutes({ app, auth, http }: Pick<Awaited<ReturnType<typeof fixture>
       const reply = await route.handle({ params: { talk, op }, query, body, user: OWNER, auth, signal: stop });
       sent = JSON.parse(JSON.stringify(reply));
     }
-    type Reply = RouteReply<S extends "" ? Paths[1] : Extract<Paths[number], { path: `/api/v1/talks${S}` }>>;
+    type Reply = RouteReply<S extends "" ? Paths[M extends "GET" ? 0 : 1] : Extract<Paths[number], { path: `/api/v1/talks${S}` }>>;
     function valid(value: unknown): value is Reply {
       const problems = replyProblems(app, method + " " + path, value);
       expect(problems).toEqual([]);
@@ -1420,7 +1420,7 @@ for (const root of ["chat", "chatless"] as const) test("a signed " + root + " pa
     const again = pageRoutes(after);
     const reopened = after.turns.harness.talks!;
     after.turns.harness.talks = { ...reopened, async closeThread() { writes++; throw Error("duplicate"); } };
-    await expect(pageRoutes({ app: after.app, auth: current })("GET", "/:talk/close/:op", id, {}, undefined, close.op))
+    await expect(pageRoutes({ app: after.app, auth: current, http: next.token })("GET", "/:talk/close/:op", id, {}, undefined, close.op))
       .rejects.toThrow("stale");
     const thread = await again("GET", "/:talk", id, { limit: 1 });
     expect(thread.talk).toMatchObject({ id, generation, epoch, state: "closed" });
@@ -1737,15 +1737,17 @@ test.each(["bound", "dispatched"])("normal shutdown bars dispatch during the ori
   }
 });
 
-test.each(["chat", "chatless", "forced"])("a signed shutdown retains only the admitted checkpoint (%s)", async mode => {
+test.each(["chat", "chatless", "forced", "active chat", "active chatless"])("a signed shutdown retains only the admitted checkpoint (%s)", async mode => {
   const bed = await makeBed();
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
   const held = gate();
   const release = Promise.withResolvers<void>();
   try {
     const { setup, first, auth, config, local } = await initialOwner(bed);
-    const selected = mode === "chatless" ? null : chat;
-    const { session: id } = await createRetainedThread(setup, first, auth, selected);
+    const active = mode.startsWith("active ");
+    const selected = mode.endsWith("chatless") ? null : chat;
+    const prior = active ? undefined : await createRetainedThread(setup, first, auth, selected);
+    if (active) await prepareRetainedOwner(setup, first, auth);
     await setup.close();
     const entered = Promise.withResolvers<void>();
     const model = scriptedModel([() => {
@@ -1754,14 +1756,15 @@ test.each(["chat", "chatless", "forced"])("a signed shutdown retains only the ad
     }], { contextWindow: 128_000, maxTokens: 4000 });
     const open = async () => {
       let turns: Turns | undefined;
-      const retention = createdRetention((app, owner, thread) =>
-        originalAuthority(app, { ...authorityInputs(owner, () => turns, () => true), thread }));
+      const retention = assistantRetention((_, owner) => authorityInputs(owner, () => turns, () => true));
       const composition = compose({ ...local, retention,
         harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
       const app = await bed.open({ areas: composition.areas, config });
       turns = composition.turns()!;
       const token = await app.auth.mintSession("web shell");
-      return { app, auth: app.auth.answer("page", token.token, "tcp")!, turns, lane: turns.authority! };
+      if (active) await app.start();
+      return { app, auth: app.auth.answer("page", token.token, "tcp")!, turns, lane: turns.authority!,
+        http: active ? token.token : undefined };
     };
     const before = await open();
     const { app, lane } = before;
@@ -1774,15 +1777,25 @@ test.each(["chat", "chatless", "forced"])("a signed shutdown retains only the ad
       queued.push(result);
       return result;
     });
-    await call("POST", "/:talk/messages", id, {}, { message: "bay" });
+    const id = prior ? prior.session : (await call("POST", "", "", {}, { chat: selected, message: "bay" })).talk.id;
+    if (prior) await call("POST", "/:talk/messages", id, {}, { message: "bay" });
+    expect(queued).toHaveLength(1);
     await Promise.race([entered.promise, queued[0].then(() => { throw Error("ended"); })]);
     const row = app.db.query<{ run: string; original: string }, [string]>(
       "SELECT run,original FROM talk_authorization WHERE user=?").get(OWNER)!;
     const { original }: { original: OriginalTalk } = JSON.parse(row.original);
     const { run } = row;
     const { generation } = original.request.scope;
+    const catalog = (mounted: typeof app) => mounted.db.query<{ store: string }, [string, string]>(
+      "SELECT store FROM retention_store WHERE user=? AND catalog=?").get(OWNER, digest(selected));
+    const shelf = catalog(app);
+    expect(original.request.scope.session).toBe(id);
+    expect(original.request.scope.chat ?? null).toBe(selected);
+    expect(original.request.run).toBe(run);
+    expect(shelf).not.toBeNull();
+    expect(shelf!.store === original.request.store).toBe(selected !== null);
     if (mode === "forced") app.builds.stopping.addEventListener("abort", () => app.builds.close(), { once: true });
-    else {
+    else if (!active) {
       // Finish the actual reply, then start shutdown while the writer
       // is still checking the role for its final signed transaction.
       const checking = Promise.withResolvers<void>();
@@ -1805,17 +1818,44 @@ test.each(["chat", "chatless", "forced"])("a signed shutdown retains only the ad
     expect(end.status).toBe("fulfilled");
     expect(refused.status).toBe("rejected");
     expect(placed).toBe(1);
+    expect(model.requests).toHaveLength(1);
+    // HTTP bars the late request before dispatch. Direct handlers reach
+    // the lane, where the second post must reject before storage.
+    if (active) {
+      expect(held.isOpen).toBeFalse();
+      expect(queued).toHaveLength(1);
+    } else expect(await Promise.allSettled(queued.slice(1))).toMatchObject([{ status: "rejected" }]);
     expect(app.builds.withdrawing.aborted).toBeTrue();
     if (mode === "forced") expect(result.status).toBe("rejected");
     else if (result.status === "rejected") throw result.reason;
     const after = await open();
     try {
-      expect(after.app.db.query("SELECT run,state FROM talk_authorization WHERE user=? LIMIT 2").all(OWNER))
-        .toEqual([{ run, state: mode === "forced" ? "issued" : "closed" }]);
-      const trace = await after.lane.read(after.auth, { kind: "run", id: run, session: id, chat: selected, run, generation,
-        depth: "summary", operation: "trace-page" }, signal, scope => after.turns.harness.watches.tracePage!({ scope, run, generation }, {}));
+      expect(after.app.db.query("SELECT run,original,state FROM talk_authorization WHERE user=? LIMIT 2").all(OWNER))
+        .toEqual([{ ...row, state: mode === "forced" ? "issued" : "closed" }]);
+      expect(catalog(after.app)).toEqual(shelf);
+      expect(after.auth.credential!.hash).not.toBe(before.auth.credential!.hash);
+      const target = { kind: "run", id: run, session: id, chat: selected, run, generation, depth: "summary" } as const;
+      const { watches } = after.turns.harness;
+      if (active) {
+        const heads = await after.lane.read(after.auth, { ...target, operation: "run-heads" }, signal,
+          scope => watches.runHeads!(scope, run, { limit: 1, signal }));
+        expect(heads.items).toMatchObject([{ run, generation, state: "parked", high: 3 }]);
+      }
+      const trace = await after.lane.read(after.auth, { ...target, operation: "trace-page" }, signal,
+        scope => watches.tracePage!({ scope, run, generation }, { limit: 16, signal }));
       expect(trace.items.length).toBeGreaterThan(0);
-      expect(trace.items.some(item => item.kind === "run_ended")).toBe(mode !== "forced");
+      expect(trace.items.some(item => item.kind === "run_ended")).toBe(!active && mode !== "forced");
+      if (active) {
+        expect(trace).toMatchObject({ run, generation, more: false });
+        expect(trace.items.map(item => item.kind)).toEqual(["run_started", "agent_started", "call_started"]);
+        const read = pageRoutes(after);
+        const page = await read("GET", "/:talk", id, { limit: 2 });
+        expect(page.talk).toMatchObject({ id, generation, state: "open" });
+        expect(page.entries).toMatchObject([{ kind: "user", text: "bay" }]);
+        const list = await read("GET", "", "", { chat: selected ?? "none", limit: 2 });
+        expect(list.items).toMatchObject([{ id, generation, state: "open" }]);
+        expect(held.isOpen).toBeFalse();
+      }
       expect(model.requests).toHaveLength(1);
     } finally { await after.app.close(); }
   } finally {
