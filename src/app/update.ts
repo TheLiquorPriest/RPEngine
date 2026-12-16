@@ -422,6 +422,15 @@ export class Builds {
     return this.#reserving || !!this.#reservation || this.#arrivals > 0 || this.#restart === "waiting" || this.#restart === "restarting";
   }
 
+  // Placement already sampled idle before queueing its write. During
+  // that transaction the inventory cannot be idle. Check continuity of
+  // the same barrier only, never use this to admit a new operation.
+  placementEpoch(id: string): boolean {
+    const barrier = this.#barrier;
+    return !!barrier?.sampled && barrier.id === id && this.#blocked && !this.stopping.aborted &&
+      !this.maintenance && this.#barrier === barrier && barrier.epoch === this.#epoch;
+  }
+
   held(id: string): boolean {
     const barrier = this.#barrier;
     if (!barrier || barrier.id !== id || !barrier.sampled) return false;

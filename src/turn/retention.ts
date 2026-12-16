@@ -209,6 +209,28 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     }
     type View = Awaited<ReturnType<typeof load>>;
     let view = await load(revision);
+    let lease = Symbol();
+
+    // Harness holds the task observer for as long as the physical seat
+    // stays open. Only an authenticated append with every old binding
+    // verified below may advance that observer to the new inventory.
+    function seat(owner: Owner): RetentionWriter | undefined {
+      const found = lookup(owner);
+      if (!found) return;
+      const at = lease, address = key(owner.chat, owner.session);
+      const store = found.root.store;
+      function bound() {
+        if (at !== lease || refreshing) return;
+        const next = view.seats.get(address);
+        if (next?.root.store === store) return next.writer;
+      }
+      return {
+        current: () => bound()?.current(),
+        check: task => bound()?.check(task) ?? "unknown",
+        until: task => bound()?.until?.(task),
+        interrupted: run => bound()?.interrupted(run) === true,
+      };
+    }
 
     function lookup(owner: Owner) {
       if (owner.user !== user || !Object.hasOwn(owner, "chat") || !valid(owner.session) ||
@@ -300,7 +322,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       const hold = { id: randomUUID(), until: app.now() + app.config.service.drainWaitMs };
       let placing = false;
       const held = () => placing && builds.barred && !builds.maintenance && !stopped.aborted &&
-        performance.now() < deadline && app.now() < hold.until && (refreshing || preparing && builds.held(hold.id));
+        performance.now() < deadline && app.now() < hold.until &&
+        (refreshing ? builds.placementEpoch(hold.id) : preparing && builds.held(hold.id));
       // The existing inventory stays barred and intact during exclusive
       // reservation. Resample its exact activity lease before queueing the
       // transaction. Once the write begins only the new cut can certify idle.
@@ -339,6 +362,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           }
         }
         for await (const batch of walk(changed, rows, stopped)) complete(batch.length === 0);
+        if (!authorized) lease = Symbol();
         issuer.refreshed?.();
         view = changed;
         refreshing = false;
@@ -454,7 +478,7 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
     return {
       inventory, pending, provenance, close, refresh,
       store: (owner: Owner) => lookup(owner)?.root.store,
-      seat: (owner: Owner) => lookup(owner)?.writer,
+      seat,
       catalog(account: string, chat: string | undefined) {
         const session = view.catalogs.get(chat);
         if (session && lookup({ user: account, chat, session })) return session;

@@ -3,13 +3,14 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
-import { observeWriter, type WriterHold } from "rp-harness";
+import { initializeWriter, observeWriter, type WriterHold } from "rp-harness";
 import type { DurablePort, HostUserScope } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { removing, retainedBackup } from "../app/retained";
 import type { CallAuth } from "../app/routes";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
+import { originalAuthority } from "./authority/original";
 import { authenticated } from "./authority/owner";
 import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
@@ -252,6 +253,16 @@ async function verifyFiles(app: App, source: Creator, added: readonly Birth[], s
   requireEvidence(!pending.size && !remaining && held() && same(source.current(), prior), "stale");
 }
 
+// A cold observer can create an empty WAL and shared memory. Pin the
+// observed pair until publication. Never accept an unobserved sidecar.
+function sidecars(path: string) {
+  const wal = lstatSync(path + "-wal", { bigint: true, throwIfNoEntry: false });
+  const shm = lstatSync(path + "-shm", { bigint: true, throwIfNoEntry: false });
+  requireEvidence(!lstatSync(path + "-journal", { throwIfNoEntry: false }) &&
+    (!wal && !shm || wal?.isFile() && wal.nlink === 1n && wal.size === 0n && shm?.isFile() && shm.nlink === 1n), "conflict");
+  return wal && shm ? [wal.dev, wal.ino, wal.ctimeNs, shm.dev, shm.ino, shm.ctimeNs].join("/") : undefined;
+}
+
 function publisher(app: App, source: Creator, owner: RetentionOwner, control: RetentionControl,
   signal: AbortSignal, initialize?: InitializeWriter): CreatedControl["thread"] {
   const disk = owner.durable;
@@ -272,7 +283,11 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
       await control.refresh(async (barred, publish) => {
         const writer = owner.issuingWriter?.();
         requireEvidence(writer && authorized(), "stale");
-        const held = () => barred() && authorized() && owner.issuingWriter?.() === writer;
+        const { file, earlier, earlierSessions } = disk;
+        const sealed: (() => boolean)[] = [];
+        const held = () => barred() && authorized() && owner.issuingWriter?.() === writer &&
+          !disk.readOnly && disk.file === file && disk.earlier === earlier && disk.earlierSessions === earlierSessions &&
+          sealed.every(unchanged => unchanged());
         result = await provision(app, {
           disk,
           publish,
@@ -288,13 +303,22 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
               original: () => undefined,
             };
             await initialize(disk, { current: reservation.current }, cancel);
+            const path = fileOf(app, item);
+            const initialized = stamp(path);
+            requireEvidence(current() && initialized && !sidecars(path), "conflict");
             // An initializer cannot attest its own work. Check the unopened
             // file with the installed observer before signing any membership.
             const observed = await observeWriter(disk, reservation, cancel);
             try {
               const page = await observed.pending(source.scope.generation, undefined, 1, app.config.workers.readBytes, cancel);
-              requireEvidence(page.done && !page.items.length && observed.writer.current(), "unresolved");
+              const identity = { user: source.scope.user, chat: item.chat ?? undefined, session,
+                generation: source.scope.generation, store, writer, attempt };
+              const held = observed.writer.current();
+              requireEvidence(page.done && !page.items.length && held && Object.hasOwn(held, "chat") && same(held, identity), "unresolved");
             } finally { observed.close(); }
+            const pair = sidecars(path);
+            sealed.push(() => stamp(path) === initialized && sidecars(path) === pair);
+            requireEvidence(current(), "stale");
           },
         }, source, auth, chat, held);
       }, authorized);
@@ -302,6 +326,14 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
       return result;
     } finally { creating.delete(app); }
   };
+}
+
+// Explicit installation for the signed page producer. The host still
+// supplies its own registry, activity, policy and recovery ports.
+type AssistantInputs = Omit<Parameters<typeof originalAuthority>[1], "owner" | "thread">;
+export function assistantRetention(inputs: (app: App, owner: RetentionOwner) => AssistantInputs): RetentionConnect {
+  return createdRetention((app, owner, thread) =>
+    originalAuthority(app, { ...inputs(app, owner), owner, thread }), undefined, initializeWriter);
 }
 
 export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"]) => RetentionAuthority,
