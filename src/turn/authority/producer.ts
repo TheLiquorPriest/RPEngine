@@ -133,6 +133,9 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
       : held.unit?.(app.db, op, index);
     const binding = structuredClone(original());
     const next: Admission = { ...facts, use, binding, beats: binding?.beats, catalog: undefined };
+    const outline = !binding && use.kind === "recover" && approval?.plan.units.length ? held.outline : undefined;
+    const settlement = () => !!outline && !!approval && parent.dispatched(op) === approval
+      && outline === held.outline && outline.settles(approval) && parent.current();
     if (use.kind === "effect") {
       const unit = approval?.plan.units[index];
       requireEvidence((placement ? same(binding, placement.unit) && same(binding?.request.intent, use.intent)
@@ -143,14 +146,14 @@ export function producerPort(app: App, clock: Clock, local: AsyncLocalStorage<Op
     } else if (binding) {
       validate(next, { kind: "recover", user: facts.scope.user, key: { store: facts.store, op, index } });
     } else {
-      requireEvidence(index === 0 && approval && !approval.plan.units.length, "unresolved");
+      requireEvidence(index === 0 && approval && (!approval.plan.units.length || settlement()), "unresolved");
     }
     // Only the original held owner can reconcile a reserved key. Harness
     // independently checks its durable invocation, memo and custody first.
     const approved = () => placement ? same(binding, placement.unit)
       : !!approval && same(approval, held.approved?.(app.db, structuredClone(approval.call)));
     const check = (placing?: string) => connection() === peer && parent.open && parent.retained()
-      && (use.kind === "recover" || approved()
+      && (use.kind === "recover" ? !outline || settlement() : approved()
         && (placing ? parent.valid(placing) : parent.current()))
       && same(binding ?? null, original() ?? null) && parent.open && parent.retained();
     const child = new Operation(app, clock, checkedCut(next, placement && parent.held.outline ? binding?.beats : undefined),

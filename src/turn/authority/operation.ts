@@ -332,7 +332,8 @@ export class Operation {
     if (start === this.#step) return true;
     for (const { approved, step } of this.#plans.values()) {
       if (step <= start) continue;
-      if (!same(approved, this.held.approved?.(this.evidence.db, structuredClone(approved.call)))) return false;
+      const current = this.held.approved?.(this.evidence.db, structuredClone(approved.call));
+      if (!(this.held.outline ? Bun.deepEquals(approved, current, true) : same(approved, current))) return false;
       if (approved.read && this.evidence.compare({ ...this.facts.basis,
         sources: [approved.read.policy, ...approved.plan.approvals] }).status !== "current") return false;
     }
@@ -351,12 +352,18 @@ export class Operation {
     const snapshot = { scope: this.scope, root, store, actor: id ?? actor, run, agent: selected?.agent ?? agent,
       origin: custody?.origin ?? origin, checkpoint: custody?.checkpoint ?? checkpoint, basis, use, limits, catalog };
     const data = structuredClone(snapshot);
+    // A lead's original JSON cut has already passed the canonical
+    // comparison. Compare its complete structure on each lease check
+    // without sorting and serializing the same two trees again.
+    const lead = !!this.facts.leadAccess;
+    if (lead) requireEvidence(sameScope(data.scope, snapshot.scope) && same(data, snapshot), "forbidden");
     const cursorKey = Uint8Array.from(key);
     let live = true;
     const current = () => {
       try {
-        if (live && this.checkpoint() && this.approvalsSince(start) && sameScope(data.scope, snapshot.scope)
-          && same(data, snapshot) && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
+        if (live && this.checkpoint() && this.approvalsSince(start)
+          && (lead ? Bun.deepEquals(data, snapshot, true) : sameScope(data.scope, snapshot.scope) && same(data, snapshot))
+          && (!data.catalog || Object.hasOwn(data.catalog.scope, "chat"))
           && Buffer.compare(key, cursorKey) === 0) return live;
       } catch { /* Invalidated below. */ }
       return live = false;

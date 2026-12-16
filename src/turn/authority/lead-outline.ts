@@ -55,6 +55,7 @@ export class LeadOutline {
   check?: Check;
   readonly calls = new Map<string, ApprovalPlan>();
   readonly writes = new Map<string, Edit>();
+  private readonly receipts = new Map<string, Ref>();
   private readonly heads = new Map<string, Ref>();
   private readonly changes = new Map<string, { digest: string; sources: Ref[] }>();
 
@@ -218,7 +219,18 @@ export class LeadOutline {
         && row.contractDigest === this.resolution?.digest && nonblank(row.rev) && this.content, "stale");
       this.revision = this.content.chosen.bindingRev = row.rev;
     }
+    this.receipts.set(edit.call.op, structuredClone(target));
     this.writes.delete(digest(artifactCall(a, edit.action, [edit.input])));
+  }
+
+  // Harness settles local writes under the originating producer. It
+  // independently checks the Pi operation, custody and stored receipt.
+  settles(approval: ApprovalPlan) {
+    const { call, plan } = approval;
+    const [unit] = plan.units;
+    const target = this.receipts.get(call.op);
+    return !!target && !!unit && plan.units.length === 1 && unit.bindingRev === undefined
+      && unit.local === undefined && Bun.deepEquals(unit.target, target, true) && Bun.deepEquals(this.calls.get(call.op), approval, true);
   }
 
   private edit(call: ProducerCall, args: Record<string, JsonValue>): Edit | undefined {

@@ -2938,6 +2938,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     id: digest([scope, intent, "post", "original"]), scope: scope.path, basis, grant: scope.grant, pinned: [] }));
   const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents, fences };
   let allowed = true;
+  let bound = false;
   const { authority, port, state } = await mounted(await bed(), input => {
     const issue = input.hold;
     input.hold = async (...args) => {
@@ -2947,7 +2948,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
       const binding = effect(true, scope.principal).admission.binding!;
       const unit = { ...binding, beats: null, request: { ...binding.request, intent: intents[0]! } };
       held.provenance = placement({ ...admitted, binding: unit });
-      held.unit = (_, op, i) => op === call.op && i === 0 ? unit : undefined;
+      held.unit = (_, op, i) => bound && op === call.op && i === 0 ? unit : undefined;
       return held;
     };
   });
@@ -2958,6 +2959,10 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     const dispatch = (await port.acquire())!;
     expect(await service.authorize(call, admission)).toEqual(plan);
     expect(dispatch.current()).toBe(true);
+    // Dispatch alone cannot settle a write without its original binding.
+    await expect(service.recover(call.op, 0, async () => true)).rejects.toThrow("unresolved");
+    bound = true;
+    await expect(service.recover(call.op, 1, async () => true)).rejects.toThrow("unresolved");
     for (const wrong of [[fences[0]!, { ...fences[1]!, index: 7 }], [fences[0]!, fences[0]!],
       [...fences].reverse(), [fences[0]!, { ...fences[1]!, id: "other" }]]) {
       expect(await service.authorize(call, { ...admission, fences: wrong })).toBeUndefined();

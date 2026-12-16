@@ -157,7 +157,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
   function original(scope: Scope) {
     const run = owner.turns()?.runs.running(scope.user, scope.turn);
     const job = run && active.get(run);
-    if (job && !job.closed && same(job.approval.scope, scope)) return structuredClone(job.entered?.facts.producer);
+    if (job && !job.closed && Bun.deepEquals(job.approval.scope, scope, true)) return structuredClone(job.entered?.facts.producer);
   }
 
   function authorized(s: Scope, offer?: { run: string; inputDigest: string }) {
@@ -342,14 +342,18 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
     const prior: Admission = { registry, limits, scope, store, root, origin, basis, actor: principal, recipient: principal,
       checkpoint: digest(["absent", path, origin]), use: { kind: "evidence", action: "record", target } };
     let outline: LeadOutline | undefined;
+    // Only pass immutable scalar address fields to the owner's repeated
+    // reads. Each observation must supply and prove the bytes again.
+    const address = Object.freeze({ user, chat, session, turn });
     const read = owner.reference;
     const received = owner.received;
     function available(recipient: string, into?: SourceMaterial[]) {
       for (const source of references) {
-        const bytes = read?.call(owner, app.db, structuredClone(where), recipient, structuredClone(source));
-        if (read !== owner.reference || !nonblank(bytes) || !bytes.isWellFormed() || Buffer.byteLength(bytes) > limits.documentBytes
-          || createHash("sha256").update(bytes).digest("hex") !== source.digest) return false;
-        into?.push({ source, mode: "reference", size: Buffer.byteLength(bytes), unit: "bytes" });
+        const bytes = read?.call(owner, app.db, address, recipient, structuredClone(source));
+        if (read !== owner.reference || !nonblank(bytes) || !bytes.isWellFormed()) return false;
+        const size = Buffer.byteLength(bytes);
+        if (size > limits.documentBytes || Bun.SHA256.hash(bytes, "hex") !== source.digest) return false;
+        into?.push({ source, mode: "reference", size, unit: "bytes" });
       }
       return true;
     }
@@ -484,7 +488,7 @@ export function issueLeads(app: App, authority: RetentionAuthority, owner: LeadO
                 return { call, read: { policy }, plan: { approvals: [policy, declared.ref], units: [] } };
               }
               const plan = outline?.calls.get(call.op);
-              if (plan && same(call, plan.call)) return plan;
+              if (plan && Bun.deepEquals(call, plan.call, true)) return plan;
             };
           }
           entered.inspectDraft = async () => {
