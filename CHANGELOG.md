@@ -2,6 +2,21 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.07 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.03 "Stock" on Pi 1.10.0.
+
+### Changed
+
+- Turns loads older carried turns on request. The Turns list and the World turn picker still use `pages.turnsPage` (30 as shipped). Requests that leave the page size to the server now get 10 entries by default, down from 50. This also applies to Rules and Prompts. Your own `turns.page` setting stays in effect.
+
+### Mended
+
+- Live and the chat’s activity line share their first Board read. Opening a long chat no longer waits for every standing session’s history. A gap in older records no longer hides verified current activity.
+- Stop recognizes the standing Author’s current turn. RPE checks the turn attempt and the session you saw before acting.
+- A hidden drawer pauses its reads and keeps your drafts. Visible pinned panes and the chat keep working.
+- Opening the GM outline, World or Turns leaves RPE free to answer other requests.
+
 ## 3.2.2.5.06 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.
