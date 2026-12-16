@@ -183,6 +183,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   const issue: AuthorityMount["original"] = jobs ? async (call, op) => {
     const action = call.selection?.action;
     if (jobs.owns(op) || action?.kind === "approval" && "job" in action) return jobs.original(call, op);
+    if (input.jobRegistration && action) return;
     return other?.call(input, call, op);
   } : other;
   input.leadIssuer?.connect?.(value => sign(["lead", owner, value]), ({ user, chat, session, turn }) =>
@@ -319,7 +320,9 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         if (op !== undefined && (!original || original.control.op !== op || !same(original.target, target))) return;
         const closing = original?.variant.kind === "closeTalk";
         const prior = press?.prior;
-        if (!!prior !== !!original?.lookup || prior && !closing) return;
+        const jobReceipt = prior && original?.variant.kind === "approval" && original.live?.action.kind === "approval"
+          && "job" in original.live.action && jobs?.owns(original.control.op) && prior.writer === original.live.writer;
+        if (!!prior !== !!original?.lookup || prior && !closing && !jobReceipt) return;
         if (closing) {
           if (original.live || !original.close || !available() || !witness || witness !== digest(original)) return;
         } else if (original?.close || witness !== undefined && (!live || !original?.live)
@@ -347,6 +350,10 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
             || saved.chat !== (target.chat ?? "") || !chat && saved.turn !== null || target.session !== saved.session) return;
           record = saved;
           selected = resolve({ user, chat, session: saved.session }, saved.turn ?? undefined);
+          if (input.jobRegistration) {
+            const cut = jobCut.get(user, saved.id, input.limits().documentBytes);
+            if (!cut || !input.jobRegistration.verify(selected.scope, JSON.parse(cut.value))) return;
+          }
         } else if (target?.kind === "talks") {
           selected = catalog(user, target.chat ?? undefined);
           record = selected?.scope.grant;
@@ -384,7 +391,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const { scope } = selected;
         const writer = observed ?? address(scope);
         if (!writer) return;
-        if (original?.live && (!same(original.live.scope, scope) || original.live.writer !== writer.writer
+        if (original?.live && (!same(original.live.scope, scope) || !jobReceipt && original.live.writer !== writer.writer
           || original.live.store !== selected.store)) return;
         const threadCommand = closing || original?.variant.kind === "stopTalk";
         const aggregate = threadCommand && scope.chat === undefined ? catalog(user, undefined) : undefined;
@@ -407,7 +414,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
         const principal = scope.principal;
         // Only the receipt uses the prior writer's custody. The page
         // witness and destination above always belong to the live lease.
-        const identity = closing ? prior?.witness ?? witness : credential;
+        const identity = prior?.witness ?? (closing ? witness : credential);
         const root = { space: scope.path.space, kind: "page", id: scope.session, rev: scope.generation,
           digest: sign([identity, scope.grant, record, prior?.writer ?? writer.writer, run ?? null]) };
         const common = { ...selected, recipient: principal, actor: principal, origin: { root }, run,

@@ -62,12 +62,30 @@ export function installedAssistant(turns: () => Turns | null, work: AuthorityMou
       if (authority.openThread && typeof at.talks.send === "function" && typeof authority.post === "function")
         actions.push("post");
       if (authority.closeIntent && at.harness.talks?.closeThread) actions.push("closeTalk");
-      if (authority.steering && at.harness.talks?.stop) actions.push("stopTalk");
+      // Jobs activation does not register new Assistant commands.
       const roles = actions.includes("post") ? [TALK_ROLE] : [];
       const predicates = typeof authority.beatCount === "function" ? ["beatCount"] : [];
       return { rev: digest({ actions, roles, predicates }), actions, roles, predicates };
     }
     const policy = { limits: () => limits, registry };
-    return { ...policy, turns: lane, work, ...originalRecovery(app, lookup, policy) };
-  });
+    return { ...policy, turns: lane, work, ...originalRecovery(app, lookup, policy),
+      live: {
+        activation(scope, selector) {
+          const account = owner.current();
+          if (!account || app.builds.barred || account.scope.user !== scope.user
+            || account.scope.generation !== scope.generation || account.scope.principal !== scope.principal) return;
+          return { signal: app.builds.withdrawing, lifetime: digest([account.revision, scope.grant, selector ?? null]) };
+        },
+        // Harness enrolls every running root when Live is present. The
+        // existing thread registration retains its own policy and commands.
+        actor({ scope, agent, run }) {
+          if (agent.job || scope.turn || agent.parent) return;
+          const { user, chat, session, generation } = scope;
+          return {
+            member: () => ({ kind: "talk", id: agent.id, agent, scope: { user, chat, session }, generation, run }),
+            observe: () => () => {}, retained: () => undefined,
+          };
+        },
+      } };
+  }, true);
 }

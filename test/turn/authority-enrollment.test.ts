@@ -4,9 +4,9 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { initializeWriter } from "rp-harness";
-import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
+import type { JobView, HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
-import { problemsOf, type RouteReply } from "../../src/app";
+import { LIVE_JOBS, problemsOf, type RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import type { App } from "../../src/app";
 import type { CallAuth } from "../../src/app/routes";
@@ -1220,8 +1220,8 @@ async function installation(bed: Bed) {
     },
   };
   const local = { fetch: host.fetch, open: () => ({ send() {}, close() {} }) };
-  async function page(app: Awaited<ReturnType<Bed["open"]>>) {
-    const server = await app.start();
+  async function page(app: Awaited<ReturnType<Bed["open"]>>, listening?: Awaited<ReturnType<App["start"]>>) {
+    const server = listening ?? await app.start();
     const reply = await fetch(server.loopback + "/api/v1/signin/lumiverse", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: token }),
     });
@@ -1631,6 +1631,88 @@ for (const fault of faults) test("an interrupted first page cannot sign a root a
     await app.close();
     const retry = compose({ ...local, retention });
     await expect(bed.open({ areas: retry.areas, config })).rejects.toThrow();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
+for (const selected of [chat, null]) test("installed Jobs recovers " +
+  (selected ? "a lost helper answer" : "a chatless result") + " after reopening", async () => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    await mkdir(bed.paths.files, { recursive: true });
+    await writeFile(bed.paths.globalConfig, "permissions:\n  engine: confirm\n");
+    const model = scriptedModel([
+      { pieces: [{ call: "roll", args: { sum: "2+2" }, id: "write" }] },
+      { pieces: [{ text: "B" }] },
+    ], { contextWindow: 128_000, maxTokens: 4000 });
+    const retention = { work };
+    const live = compose({ ...local, retention,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: live.areas, config });
+    const start = await page(app);
+    async function request({ server, headers }: typeof start, path: string, value?: unknown, signal?: AbortSignal) {
+      const response = await fetch(server.loopback + "/api/v1/" + path, {
+        method: value ? "POST" : "GET", headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(value), signal,
+      });
+      const result: unknown = await response.json();
+      if (!response.ok || !isRecord(result)) throw Error(path + " " + JSON.stringify(result));
+      return result;
+    }
+    const ended = Promise.withResolvers<JobView>();
+    live.turns()!.onJob(view => { if (view.ended !== undefined) ended.resolve(view); });
+    const waiting = Promise.withResolvers<void>();
+    const updates = app.live.follow(LIVE_JOBS, { take() {
+      if (app.db.query("SELECT 1 FROM approval WHERE user=? AND state='waiting'").get(OWNER)) waiting.resolve();
+      return true;
+    } });
+    const controller = new AbortController();
+    const path = selected ? "chats/" + selected + "/jobs" : "jobs";
+    const { job } = await request(start, path, { definition: "co-gm", brief: "A" }, controller.signal);
+    controller.abort();
+    if (!isRecord(job) || typeof job.id !== "string") throw Error("missing job");
+    const id = job.id;
+    const route = "jobs/" + id;
+    const op = crypto.randomUUID();
+    const decision = { go: false, reason: "low tide" };
+    let question: string | undefined;
+    if (selected) {
+      await Promise.race([waiting.promise, ended.promise.then(view => { throw Error(view.state); })]);
+      const reader = await page(app, start.server);
+      const { approval } = await request(reader, route + "/questions");
+      if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
+      question = approval.id;
+      const answer = await fetch(reader.server.loopback + "/api/v1/" + route + "/questions/" + question + "/answer", {
+        method: "POST", headers: { ...reader.headers, "content-type": "application/json" },
+        body: JSON.stringify({ ...decision, press: { ...approval.press, op } }),
+      });
+      if (!answer.ok) throw Error(await answer.text());
+      await answer.body?.cancel();
+    }
+    updates.stop();
+    expect((await ended.promise).state).toBe("done");
+    expect(model.requests).toHaveLength(2);
+    await live.turns()!.harness.jobs.get(OWNER, job.id);
+    expect(app.db.query("SELECT count(*) AS n FROM talk").get()).toEqual({ n: 0 });
+    expect(app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-ended:%'").get()).toEqual({ n: 1 });
+    await app.close();
+    const again = compose({ ...local, retention });
+    const next = await bed.open({ areas: again.areas, config });
+    const later = await page(next);
+    if (selected) {
+      expect(await request(later, "live/receipts/" + op)).toMatchObject({ receipt: { state: "effective", target: question } });
+      expect(next.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+    }
+    expect(await request(later, route + "/record")).toMatchObject({ job: { id, state: "done", report: "B" } });
+    expect(await request(later, route + "/questions")).toMatchObject({
+      questions: selected ? [{ id: question, state: "answered", answer: decision }] : [],
+    });
+    await next.writes.run(db => db.run("UPDATE job SET value=json_set(value,'$.report','other') WHERE user=? AND id=?", [OWNER, id]));
+    await expect(request(later, route + "/record")).rejects.toThrow("forbidden");
+    await next.close();
   } finally {
     try { await bed.remove(); } finally { lock.release(); }
   }

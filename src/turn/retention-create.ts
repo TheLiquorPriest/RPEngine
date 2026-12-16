@@ -82,13 +82,13 @@ async function fresh(app: App, prepare: Prepare, owner: Creator, allowed: () => 
 }
 
 export async function provision(app: App, prepare: Prepare, owner: Creator, auth: CallAuth, chat: string | null,
-  allowed: () => boolean) {
+  allowed: () => boolean, job?: { session: string; reserve(store: string): void }) {
   const { user } = owner.scope;
   const existing = owner.catalog(chat);
   requireEvidence(!existing || existing.chat === chat && existing.catalog, "conflict");
   const at = owner.initial && owner.current();
   requireEvidence(allowed() && authenticated(app, auth) && (!owner.initial || at), "stale");
-  const attempt = existing?.attempt ?? randomUUID(), session = TALK_SESSION + randomUUID();
+  const attempt = existing?.attempt ?? randomUUID(), session = job?.session ?? TALK_SESSION + randomUUID();
   const opened = app.now();
   const catalog = existing ?? await fresh(app, prepare, owner, allowed, chat, randomUUID(), attempt);
   const added = existing ? [] : [catalog];
@@ -99,8 +99,9 @@ export async function provision(app: App, prepare: Prepare, owner: Creator, auth
   await app.writes.run(db => {
     requireEvidence(allowed() && authenticated(app, auth) && owner.valid() && same(placed(app, chat), catalog.placement)
       && same(owner.catalog(chat), existing), "stale");
-    db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [user, session, chat, opened]);
+    if (!job) db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [user, session, chat, opened]);
     owner.publish(at, added, thread ? undefined : { catalog, session, opened });
+    job?.reserve(thread?.store ?? catalog.store);
   });
   return { session, store: thread?.store ?? catalog.store, attempt };
 }

@@ -18,8 +18,9 @@ type Actor = {
 // Only actor observations enter this index. A client can name a gate but
 // cannot supply its tool, argument digest, membership or writer placement.
 export function jobDecisions(app: App, store: Store, mount: AuthorityMount, resolve: (owner: SeatOwner) => Catalog,
-  available: () => boolean) {
+  available: () => boolean, sign: (input: unknown) => string) {
   const active = new Map<string, Actor>();
+  const register = mount.jobRegistration;
   const commands = new Map<string, { original: Original; credential: string }>();
 
   function actor(request: RunnerRequest, custody: Actor["custody"], current: () => boolean): ActorProof & { release(): void } {
@@ -86,7 +87,10 @@ export function jobDecisions(app: App, store: Store, mount: AuthorityMount, reso
     if (!credential || !valid()) return;
     const { action, press } = selection ?? {};
     const limits = mount.limits();
-    let saved = commands.get(op);
+    const receipt = register?.read(op, auth);
+    let saved = receipt ? { original: receipt.original, credential } : commands.get(op);
+    const prior = receipt && saved?.original.live && (receipt.original.live?.writer !== mount.seat(saved.original.live.scope)?.current()?.writer
+      || receipt.credential !== sign(["credential", credential])) ? { writer: saved.original.live.writer, witness: receipt.credential } : undefined;
     if (!saved && action?.kind === "approval" && "job" in action && press && !selection?.mandate) {
       const run = action.job;
       const held = active.get(run);
@@ -107,6 +111,10 @@ export function jobDecisions(app: App, store: Store, mount: AuthorityMount, reso
           head: { generation, epoch, rev, attempt, run, target: id, members: [member], approval: target, job: view.job.target } },
       };
       if (Buffer.byteLength(encode(original)) > limits.bytes) return;
+      if (register) {
+        await register.save(original, auth, signal, () => cut.current() && valid());
+        if (!valid() || !cut.current()) return;
+      }
       saved = { original: structuredClone(original), credential };
       if (commands.size >= limits.scan) commands.delete(commands.keys().next().value!);
       commands.set(op, saved);
@@ -114,11 +122,15 @@ export function jobDecisions(app: App, store: Store, mount: AuthorityMount, reso
     if (!saved || saved.credential !== credential) return;
     const entry = saved;
     const live = entry.original.live!;
-    const current = () => commands.get(op) === entry && valid() && same(resolve(live.scope), {
+    const current = () => valid() && (register ? same(register.read(op, auth)?.original, entry.original)
+      : commands.get(op) === entry) && same(resolve(live.scope), {
       scope: live.scope, store: live.store, root: live.scope.session });
     return {
-      current: () => current() ? structuredClone(entry.original) : undefined,
+      prior,
+      current: () => current() ? structuredClone({ ...entry.original,
+        ...(prior && { lookup: sign(["job-lookup", op, credential, prior]) }) }) : undefined,
       head() {
+        if (prior) return;
         const held = active.get(live.head.run!);
         if (current() && held?.current() && same(held.custody, live.custody)
           && same(held.gate?.target, live.head.approval)) return structuredClone(live.head);
@@ -126,5 +138,5 @@ export function jobDecisions(app: App, store: Store, mount: AuthorityMount, reso
       release() {},
     };
   }
-  return { actor, waiting, original, owns: (op: string) => commands.has(op) };
+  return { actor, waiting, original, owns: (op: string) => register ? register.owns(op) : commands.has(op) };
 }

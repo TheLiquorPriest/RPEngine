@@ -33,7 +33,6 @@ import { observer } from "../../src/turn/authority/recovery";
 import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-reader";
 import { EvidenceService } from "../../src/turn/evidence";
 import { family } from "../../src/assistant/tools/revisions";
-import { isRecord } from "../../src/shared/json";
 import { traceScope } from "../../src/turn/trace-projection";
 import { digest, same } from "../../src/turn/evidence/scope";
 import { h, render } from "preact";

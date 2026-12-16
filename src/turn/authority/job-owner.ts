@@ -3,7 +3,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { AgentRef, JobResumeOptions, JobStart, JobTarget, JobView, ProducerJob, ProducerJobStart, Scope, UserScope } from "rp-harness/contract";
-import type { App } from "../../app";
+import type { App, CallAuth } from "../../app";
+import { jobOpening } from "../../app/presses";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
@@ -15,7 +16,8 @@ import { authenticated } from "./owner";
 import type { Admission, AuthorityMount, Catalog, Held, LaneAuthority, Producer, ProducerPort, SeatOwner } from "./types";
 
 type Previous = { placement: ProducerJob; target: JobTarget; writer: string; store: string; request: string };
-export type ReserveJob = (owner: SeatOwner, run: string, signal: AbortSignal, previous?: Previous) => Promise<{
+export type ReserveJob = (owner: SeatOwner, run: string, signal: AbortSignal, previous: Previous | undefined,
+  auth: CallAuth, request: string) => Promise<{
   current(): boolean;
   placed(input: ProducerJob): boolean;
   approved?: Held["approved"];
@@ -31,7 +33,7 @@ type Binding = {
   placed(input: ProducerJob): boolean;
   approved?: Held["approved"];
 };
-type Start = { call: SteerCall; account: Catalog; start: JobStart; request: string; own: OwnJobs; claimed: boolean };
+type Start = { call: SteerCall; chat?: string; account?: Catalog; opening?: ReturnType<typeof jobOpening>; start: JobStart; request: string; own: OwnJobs; claimed: boolean };
 
 export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve: ReserveJob,
   catalog: (user: string, chat?: string) => Catalog | undefined, resolve: (owner: SeatOwner) => Catalog,
@@ -39,7 +41,7 @@ export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve:
   const starts = new AsyncLocalStorage<Start>();
   const prior = new AsyncLocalStorage<Binding>();
   const issued = new AsyncLocalStorage<{ held: Held; producer: Producer; taken: boolean }>();
-  const placements = new Map<string, Omit<Previous, "target">>();
+  const placements = new Map<string, Omit<Previous, "target"> & { ended?: string }>();
   const failed = new Map<string, Previous>();
   // The terminal notification and the subsequent point read must agree.
   // A public job row alone cannot enroll a replacement or an older seat.
@@ -49,21 +51,32 @@ export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve:
     if (!saved || view.ended === undefined || !target || target.generation !== saved.placement.scope.generation
       || view.scope.session !== saved.placement.scope.session || view.scope.user !== saved.placement.scope.user
       || view.scope.chat !== saved.placement.scope.chat || view.startedBy !== "user" || view.scope.turn) return;
-    placements.delete(view.id);
+    // The writer queues its terminal commit before notifying the host,
+    // then retires the actor. Carry only that exact notification to commit.
+    if (mount.jobRegistration) saved.ended = digest(view);
+    else placements.delete(view.id);
     if (view.state === "failed" && target.job === view.id && target.run === view.id) {
       if (failed.size >= mount.limits().scan) failed.delete(failed.keys().next().value!);
       failed.set(view.id, { ...saved, target: structuredClone(target) });
     }
   }
-  const decisions = jobDecisions(app, store, mount, resolve, available);
+  const decisions = jobDecisions(app, store, mount, resolve, available, sign);
   const valid = ({ auth, user, signal }: SteerCall) => !signal.aborted && available() && user === auth.user
     && mount.reserveJob === reserve && authenticated(app, auth);
 
   async function start<T>(call: SteerCall, at: Scope | UserScope, request: JobStart, own: OwnJobs, launch: () => Promise<T>) {
-    const account = catalog(at.user, "chat" in at ? at.chat : undefined);
-    requireEvidence(valid(call) && call.user === at.user && account && !("turn" in at && at.turn)
+    const chat = "chat" in at ? at.chat : undefined;
+    const account = catalog(at.user, chat);
+    const opening = jobOpening(call);
+    requireEvidence(valid(call) && call.user === at.user && (account || opening) && !("turn" in at && at.turn)
       && Buffer.byteLength(encode(request)) <= mount.limits().inputBytes, "forbidden");
-    return starts.run({ call: { user: call.user, signal: call.signal, auth: structuredClone(call.auth) }, account, start: structuredClone(request),
+    const registration = mount.jobRegistration;
+    if (registration) {
+      requireEvidence(opening, "forbidden");
+      if (chat !== undefined) await opening.chat(() => registration.prepare(call.auth, chat, call.signal));
+      requireEvidence(valid(call), "stale");
+    }
+    return starts.run({ call: { user: call.user, signal: call.signal, auth: structuredClone(call.auth) }, chat, account, opening, start: structuredClone(request),
       own, request: digest([at, request]), claimed: false }, launch);
   }
 
@@ -104,23 +117,34 @@ export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve:
 
     async function reserveStart(start: Start, run: string, session: string, stop: AbortSignal,
       resume?: { saved: Previous; options: JobResumeOptions; row: ReturnType<typeof jobPoint>; retire(): void }) {
-      const { call, account, own } = start;
-      const { user, chat } = account.scope;
+      const { call, own, chat } = start;
+      const { user } = call;
       const owner = { user, chat, session };
-      const signal = AbortSignal.any([stop, call.signal, app.builds.stopping, app.builds.withdrawing]);
-      if (signal.aborted || !nonblank(run) || !nonblank(session) || session === account.root) return;
+      const pending = new AbortController();
+      const cancel = () => pending.abort();
+      const signal = AbortSignal.any([stop, pending.signal, app.builds.stopping, app.builds.withdrawing]);
+      if (signal.aborted || !valid(call) || !nonblank(run) || !nonblank(session) || session === start.account?.root) return;
       if (!resume && (mount.store(owner) || app.db.query("SELECT 1 FROM job WHERE user=? AND id=?").get(user, run))) return;
-      const seat = await reserve.call(mount, structuredClone(owner), run, signal, structuredClone(resume?.saved));
-      if (!seat) return;
+      const claim = () => reserve.call(mount, structuredClone(owner), run, signal, structuredClone(resume?.saved),
+        structuredClone(call.auth), start.request);
+      call.signal.addEventListener("abort", cancel, { once: true });
+      const seat = await (start.opening ? start.opening.seat(claim) : claim()).catch(error => {
+        call.signal.removeEventListener("abort", cancel);
+        throw error;
+      });
+      if (!seat) { call.signal.removeEventListener("abort", cancel); return; }
       let released = false;
       let forget: (() => void) | undefined;
       function release() {
         if (released) return;
         released = true;
+        call.signal.removeEventListener("abort", cancel);
         forget?.();
         seat?.release();
       }
       try {
+        const account = catalog(user, chat);
+        requireEvidence(account && account.root !== session && (!start.account || same(account, start.account)), "stale");
         const at = resolve(owner);
         const { scope, store } = at;
         const writer = mount.seat(owner)?.current()?.writer;
@@ -130,7 +154,7 @@ export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve:
           && (chat === undefined ? store !== account.store : store === account.store), "forbidden");
         if (resume) requireEvidence(resume.row.current() && failed.get(run) === resume.saved
           && same(resume.saved.placement.scope, scope) && resume.saved.store === store && resume.saved.writer === writer, "stale");
-        const current = () => !released && !signal.aborted && valid(call) && seat.current()
+        const current = () => !released && !signal.aborted && available() && authenticated(app, call.auth) && seat.current()
           && same(account, catalog(user, chat)) && same(at, resolve(owner)) && writer === mount.seat(owner)?.current()?.writer;
         requireEvidence(current(), "stale");
         const assignment = randomUUID(), submission = randomUUID();
@@ -155,6 +179,7 @@ export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve:
           const binding: Binding = { facts, current, request: digest(normalized), previous: resume?.saved.placement,
             restore: resume?.retire, approved: seat.approved?.bind(seat), placed: placement => seat.placed(placement) };
           await prior.run(binding, () => enter(binding, signal, bind));
+          call.signal.removeEventListener("abort", cancel);
         } };
       } catch (error) { release(); throw error; }
     }
@@ -204,7 +229,7 @@ export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve:
         && old.scope.session === scope.session && same(old.target, saved.target) && digest(request) === saved.request, "stale");
       const stop = new AbortController();
       const retire = () => stop.abort();
-      const assignment = await reserveStart({ call, account, start: request, request: digest([saved, options]), own, claimed: true },
+      const assignment = await reserveStart({ call, account, chat: scope.chat, start: request, request: digest([saved, options]), own, claimed: true },
         run, scope.session, stop.signal, { saved, row, options, retire });
       requireEvidence(assignment, "unavailable");
       try {
@@ -220,7 +245,18 @@ export function jobOwner(app: App, store: Store, mount: AuthorityMount, reserve:
     return { assignJob, job, resume };
   }
 
-  return { start, port, told, ...decisions, hold(producer: Producer) {
+  const registration = mount.jobRegistration;
+  const commit = registration && ((db: App["db"], job: JobView, fresh: boolean) => {
+    const saved = placements.get(job.id);
+    if (!saved) return;
+    if (job.ended !== undefined) {
+      placements.delete(job.id);
+      const { memberIds: _, ...view } = job;
+      requireEvidence(saved.ended === digest(view), "stale");
+    }
+    registration.commit(db, job, fresh, saved.placement);
+  });
+  return { start, port, told, commit, ...decisions, hold(producer: Producer) {
     const saved = issued.getStore();
     if (!saved || !same(saved.producer, producer)) return;
     requireEvidence(!saved.taken && saved.held.current(app.db), "forbidden");

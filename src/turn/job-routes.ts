@@ -812,6 +812,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
     route({
       method: "POST",
       path: "/api/v1/chats/:chat/jobs",
+      // The installed writer verifies and places this chat under its
+      // admission barrier. An earlier insert would invalidate the pin.
+      ...(turns.authority?.startJob && { takesChat: false }),
       access: "page",
       group: "jobs",
       does: "He starts a job of the chat, as his own and tied to no turn, with any agent definition, its brief, what it is given and limits of its own.",

@@ -110,6 +110,7 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
   }
 
   const threads: ThreadOwner = {
+    issued: fresh,
     connect(source) {
       requireEvidence(!writer, "conflict");
       writer = source;

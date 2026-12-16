@@ -359,7 +359,8 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
       signal.throwIfAborted();
       asked.admit();
       const call = { params: asked.params, query, body, user: asked.user, auth: asked.auth, signal };
-      if (route.method === "POST" && route.path === "/api/v1/talks" && route.access === "page" &&
+      if (route.method === "POST" && (route.path === "/api/v1/talks" || route.path === "/api/v1/jobs"
+        || route.path === "/api/v1/chats/:chat/jobs") && route.access === "page" &&
           asked.auth.listener === "tcp" && asked.auth.credential)
         return await asked.presses.dispatch(asked.request, call, () => route.handle(call));
       return await route.handle(call);

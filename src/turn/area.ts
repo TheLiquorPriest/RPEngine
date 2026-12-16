@@ -42,6 +42,7 @@ import { reviseRoutes } from "./revise-routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
+import { assigningJob } from "./retention-job";
 import { RETENTION_MIGRATIONS } from "./retention-tables";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
@@ -91,7 +92,12 @@ export function bindHostActivity(turns: ActivityHost, current: () => HostUserSco
     }
     const result = activity.call(harness, now);
     if (!installed(host, owner)) return "unknown";
-    if (result.state === "busy") return "busy";
+    if (result.state === "busy") {
+      // Harness charges the exact pending owner start before assignJob.
+      // Only that admission can be present while it reserves its own seat.
+      return app && assigningJob(app.db) && result.uncheckpointed === 1
+        && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "busy";
+    }
     return result.state === "idle" && result.uncheckpointed === 0 && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "unknown";
   };
   bindings.set(harness, read);

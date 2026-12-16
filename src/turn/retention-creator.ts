@@ -16,6 +16,7 @@ import { digest, encode, requireEvidence, same } from "./evidence/scope";
 import type { Turns } from "./lane";
 import { placed, provision } from "./retention-create";
 import { piRetention, type CheckInstallation, type Installation, type RetentionAuthority, type RetentionConnect, type RetentionControl } from "./retention-install";
+import { retainedJobs, reservedSeat } from "./retention-job";
 import { retainedDurable } from "./retention";
 import { locations, type RetentionOwner } from "./retention-issuer";
 import { approvals, type OriginalLookup } from "./retention-original";
@@ -131,7 +132,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
     const { session, store, attempt, placement, members } = item;
     return { scope: structuredClone(scope), chat: item.chat ?? undefined, file, session, store,
       attempt, placement, members, earlier: false, history: [],
-      origin: item.catalog ? { kind: "catalog" } : { kind: "talk", opened: item.opened! },
+      origin: item.catalog ? { kind: "catalog" } : reservedSeat(app, scope, sign, item, session) ?? { kind: "talk", opened: item.opened! },
       async aliases(after, size, budget, stop) {
         const items = [];
         type Row = { session: string; opened: number; seal: string };
@@ -145,7 +146,7 @@ async function creator(app: App, signal: AbortSignal, setup?: CallAuth | CheckIn
           if (!row) return { items, done: true };
           requireEvidence(row.session && row.seal === sign(["alias", scope, store, row.session, row.opened]) &&
             (budget -= Buffer.byteLength(row.session) + 64) >= 0, "unavailable");
-          items.push({ session: row.session, origin: { kind: "talk" as const, opened: row.opened } });
+          items.push({ session: row.session, origin: reservedSeat(app, scope, sign, item, row.session) ?? { kind: "talk" as const, opened: row.opened } });
           after = row.session;
         }
         return { items, done: false };
@@ -264,6 +265,8 @@ export function createRetainedThread(app: App, turns: Turns, credential: CallAut
 export type CreatedControl = {
   thread(auth: CallAuth, chat: string | null, signal?: AbortSignal): ReturnType<typeof provision>;
 };
+export type Publisher = (auth: CallAuth, chat: string | null, signal?: AbortSignal,
+  job?: Parameters<typeof provision>[6]) => ReturnType<typeof provision>;
 
 // Only a public Harness initializer may populate this reserved inode. The
 // callback has no authority over an existing store or an earlier generation.
@@ -302,10 +305,10 @@ function sidecars(path: string) {
 }
 
 function publisher(app: App, source: Creator, owner: RetentionOwner, control: RetentionControl,
-  signal: AbortSignal, initialize?: InitializeWriter, select?: Installation["chat"]): CreatedControl["thread"] {
+  signal: AbortSignal, initialize?: InitializeWriter, select?: Installation["chat"]): Publisher {
   const disk = owner.durable;
   requireEvidence(disk && disk === retainedDurable(app.db), "unavailable");
-  return async (credential, chat, stop = signal) => {
+  return async (credential, chat, stop = signal, job) => {
     const auth = structuredClone(credential);
     const cancel = AbortSignal.any([stop, signal, app.builds.stopping]);
     let selected: Awaited<ReturnType<Installation["chat"]>> | undefined;
@@ -366,7 +369,7 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
             sealed.push(() => stamp(path) === initialized && sidecars(path) === pair);
             requireEvidence(current(), "stale");
           },
-        }, source, auth, chat, held);
+        }, source, auth, chat, held, job);
       }, authorized, unplaced ? async () => {
         requireEvidence(select && owner.placeChat, "unavailable");
         selected = await select(chat, cancel);
@@ -381,26 +384,26 @@ function publisher(app: App, source: Creator, owner: RetentionOwner, control: Re
 // Explicit installation for the signed page producer. The host still
 // supplies its own registry, activity, policy and recovery ports.
 type AssistantInputs = Omit<Parameters<typeof originalAuthority>[1], "owner" | "thread">;
-export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup) => AssistantInputs): RetentionConnect {
+export function assistantRetention(inputs: (app: App, owner: RetentionOwner, lookup: OriginalLookup) => AssistantInputs, jobs = false): RetentionConnect {
   return async (app, stop, installation) => {
     if (!app.db.query("SELECT 1 FROM retention_owner LIMIT 1").get()) {
       requireEvidence(installation, "unavailable");
       await firstOwner(app, stop, installation.check);
     }
     const connect = createdRetention((at, owner, thread, lookup) =>
-      originalAuthority(at, { ...inputs(at, owner, lookup), owner, thread }), undefined, initializeWriter, installation?.chat);
+      originalAuthority(at, { ...inputs(at, owner, lookup), owner, thread }), undefined, initializeWriter, installation?.chat, jobs);
     return connect(app, stop);
   };
 }
 
 export function createdRetention(authority: (app: App, owner: RetentionOwner, thread: CreatedControl["thread"], lookup: OriginalLookup) => RetentionAuthority,
-  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"]): RetentionConnect {
+  installed?: (control: CreatedControl) => void, initialize?: InitializeWriter, select?: Installation["chat"], jobs = false): RetentionConnect {
   return piRetention(async (app, signal) => {
     const source = await creator(app, signal);
     try {
       const { lookup, record } = approvals(app, source);
       let physical: RetentionOwner | undefined;
-      let publish: CreatedControl["thread"] | undefined;
+      let publish: Publisher | undefined;
       const thread: CreatedControl["thread"] = (auth, chat, stop) => {
         requireEvidence(publish, "unavailable");
         return publish(auth, chat, stop);
@@ -422,6 +425,10 @@ export function createdRetention(authority: (app: App, owner: RetentionOwner, th
           const inputs = authority(app, owner, thread, lookup);
           return {
             ...inputs,
+            ...(jobs && retainedJobs(app, source, owner, inputs, select, (...args) => {
+              requireEvidence(publish, "unavailable");
+              return publish(...args);
+            })),
             async hold(locator, stop) {
               if (locator.kind !== "recover") return inputs.hold(locator, stop);
               const { store, op, index } = locator.key;

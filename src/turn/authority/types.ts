@@ -216,6 +216,7 @@ export interface ThreadWriter {
   seal(value: unknown): string;
 }
 export interface ThreadOwner {
+  issued?(auth: SteerCall["auth"]): boolean;
   connect(writer: ThreadWriter): void;
   open(auth: CallAuth, chat: string | null, signal: AbortSignal): Promise<{ session: string; store: string; attempt: string }>;
   withdraw(call: SteerCall, op: string): Promise<boolean>;
@@ -230,6 +231,7 @@ export type PressRequest = SteerCall & { close?: CloseSelection; selection?: { a
 
 export interface AuthorityMount {
   reserveJob?: ReserveJob;
+  jobRegistration?: import("../retention-job").JobRegistration;
   leadIssuer?: LeadIssuer;
   limits(): AuthorityLimits;
   registry(): Admission["registry"];
