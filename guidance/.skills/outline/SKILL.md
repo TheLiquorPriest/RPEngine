@@ -6,7 +6,7 @@ description: The plan of one turn, worked back from where the reply ends to what
 
 An outline is the plan of one turn: how this reply gets from what the player did to where it ends. It is not prose, it is not dialogue, and it is not what anyone will decide: those are the telling's and the people's. Locked, it is the anchor of everything after it. The director seats tables by it, the GM builds and rules by it, the Co-writer settles those who are told by it, and the narrator tells from it.
 
-The outline lives in the window `outline` for this turn. Only you write it. Let the heads, the narrator and the editor read it. Use `contract_check` to resolve the workflow and read this work’s bindings. Look for `anchor` and the definition `plan@1`. Use the references the tools return. A name alone cannot tell you which version you have.
+The outline lives in the window `outline` for this turn. Only you write it. Let the heads, the narrator and the editor read it. Use `contract_check` to resolve the workflow and read this work’s bindings. Look for `anchor` and the definition `plan@1`. Use the full references given at the start of this turn or returned by the tools for this work. Each identifies a particular revision. To learn what the record says, read it or ask whoever holds it.
 
 ## Work it back from the end
 
