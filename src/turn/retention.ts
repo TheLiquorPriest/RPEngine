@@ -60,7 +60,15 @@ export interface RetentionIssuer {
   close(): Promise<void>;
 }
 
+type Inventory = {
+  store(owner: Owner): string | undefined;
+  seat(owner: Owner): RetentionWriter | undefined;
+  catalog(user: string, chat: string | undefined): string | undefined;
+};
+
 const mounts = new WeakMap<Database, {
+  inventory: Inventory;
+  address(owner: Owner): { store: string; writer: NonNullable<ReturnType<RetentionWriter["current"]>> } | undefined;
   durable?: DurablePort;
   admit(): Promise<BackupAdmission>;
   owner(path: string): CopyOwner | undefined;
@@ -91,6 +99,20 @@ export function backupOwner(app: Installation, path: string) {
 // Harness observes the same port identity it uses for guarded seat opens.
 export function retainedDurable(db: Database) {
   return mounts.get(db)?.durable;
+}
+
+// Only the original mounted ports can join a store and its physical
+// writer in one lookup. Long-lived observers still use seat().current().
+export function retainedAddress(db: Database, ports: Inventory) {
+  const mount = mounts.get(db);
+  if (!mount) return;
+  const installed = () => mounts.get(db) === mount && ports.seat === mount.inventory.seat
+    && ports.store === mount.inventory.store && ports.catalog === mount.inventory.catalog;
+  if (!installed()) return;
+  return (owner: Owner) => {
+    const sample = installed() && mount.address(owner);
+    if (sample && installed()) return sample;
+  };
 }
 
 export async function mountRetention(app: Installation, issuer: RetentionIssuer, signal: AbortSignal, durable?: DurablePort) {
@@ -198,31 +220,35 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
           complete(!catalogs.has(chat));
           catalogs.set(chat, session);
         }
-        function current(name: string) {
+        function current(name: string, observer: RetentionWriter, expected: typeof pinned) {
           if (!live() || revision !== epoch || (member && !member(name))) return false;
-          const now = writer.current();
+          const now = observer.current();
           if (chat !== undefined && !same(placement.get(user, chat), placed)) failed = true;
-          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, pinned);
+          return !failed && !!now && Object.hasOwn(now, "chat") && same(now, expected);
         }
-        complete(current(session));
+        complete(current(session, writer, pinned));
         if (root.earlier) continue;
         for (const name of [session, ...aliases]) {
           if (++visited % rows === 0) await new Promise<void>(resolve => setImmediate(resolve));
           complete(live() && (remaining -= 32) >= 0);
           const address = key(chat, name);
           complete(!seats.has(address));
-          const comparison = root.comparison ? root.comparison(name) : writer;
-          requireEvidence(comparison, "unavailable");
+          // The same signed member must witness a history opening and
+          // answer the physical comparison. Never mix observer identities.
+          const observer = name !== session && root.comparison ? root.comparison(name) : writer;
+          requireEvidence(observer, "unavailable");
+          const identity = { ...pinned, session: name };
+          const held = () => current(name, observer, root.comparison ? identity : pinned);
           seats.set(address, { root, writer: {
-            current: () => current(name) ? { ...pinned, session: name } : undefined,
+            current: () => held() ? { ...identity } : undefined,
             check(task) {
-              if (!current(name)) return "unknown";
-              const state = writer.check(task);
-              return current(name) ? state : "unknown";
+              if (!held()) return "unknown";
+              const state = observer.check(task);
+              return held() ? state : "unknown";
             },
-            ...workObserver(comparison, () => current(name)),
-            until: task => current(name) ? writer.until?.(task) : undefined,
-            interrupted: run => current(name) && writer.interrupted(run) === true && current(name),
+            ...workObserver(observer, held),
+            until: task => held() ? observer.until?.(task) : undefined,
+            interrupted: run => held() && observer.interrupted(run) === true && held(),
           } });
         }
       }
@@ -267,7 +293,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       if (owner.user !== user || !Object.hasOwn(owner, "chat") || !valid(owner.session) ||
           (owner.chat !== undefined && !valid(owner.chat))) return;
       const found = view.seats.get(key(owner.chat, owner.session));
-      if (found?.writer.current()) return found;
+      const identity = found?.writer.current();
+      if (found && identity) return { ...found, identity };
     }
     function heldRoot(root: RetentionRoot) {
       const now = root.writer.current();
@@ -515,19 +542,28 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
       }
     }
     let opening: "open" | "return" | undefined;
-    mounts.set(db, {
-      durable,
-      admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
-      opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
-    });
-    return {
-      inventory, pending, provenance, close, refresh,
+    const ports = {
       store: (owner: Owner) => lookup(owner)?.root.store,
       seat,
       catalog(account: string, chat: string | undefined) {
         const session = view.catalogs.get(chat);
         if (session && lookup({ user: account, chat, session })) return session;
       },
+    };
+    mounts.set(db, {
+      inventory: ports,
+      address(owner) {
+        const at = view;
+        const found = !refreshing && lookup(owner);
+        if (found && !refreshing && view === at && !stopped.aborted && !failed)
+          return { store: found.root.store, writer: found.identity };
+      },
+      durable,
+      admit, owner: path => !admitted ? undefined : admitted.valid() ? view.owners.get(path) ?? null : null,
+      opening: () => opening !== undefined && !stopped.aborted && builds.inventoryStartup === opening,
+    });
+    return {
+      inventory, pending, provenance, close, refresh, ...ports,
       open() {
         complete(scanned && !opened && !opening);
         complete(live() && inventory(user).state === "ready");

@@ -182,7 +182,7 @@ export function registerWork(app: App, source: WorkMount, authority: Pick<Author
       const matches = (query: WriterWork) => {
         if (!writerSeat || !lease()) return false;
         const state = service.compare({ ...seat }, writer, structuredClone(query), writerSeat);
-        return (state === "live" || state === "completed") && lease();
+        return (state === "completed" || !pin.approval.task?.settlement && state === "live") && lease();
       };
       const identity = (p: Producer, who: string, current: TrustedRunScope, agent?: AssignmentMember["agent"]) => {
         const live = source.member(p, who);

@@ -7,8 +7,8 @@ import { useEffect, useState } from "preact/hooks";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import type { JobLimitShown, SettingView } from "../../../shared/api";
-import { useRead } from "../../reading";
-import { counted, errorWords } from "../../words";
+import { useJobRead, useJobRequest } from "./requests";
+import { counted } from "../../words";
 import { useSettings } from "../settings";
 import { LevelBar } from "../settings/levelbar";
 import { type ChangeLevel, numberWords, valueWords } from "../settings/model";
@@ -28,26 +28,27 @@ function usedWords(s: SettingView, limit: JobLimitShown, used: number): string {
 
 export function SwitchesSection(props: { chat: string | null; reload: number; onChanged(): void }) {
   const app = useApp();
-  const state = useRead(() => app.client.call("GET /api/v1/jobs/switches", {}, { query: props.chat === null ? {} : { chat: props.chat } }), [props.reload, props.chat]);
+  const state = useJobRead(signal => app.client.call("GET /api/v1/jobs/switches", {}, { signal, singleAttempt: true, query: props.chat === null ? {} : { chat: props.chat } }), [props.reload, props.chat]);
   // A change to a limit is for every chat until he chooses this chat alone; the use is read again after it.
   const { shown, actions } = useSettings(props.chat, () => state.again());
   const [level, setLevel] = useState<ChangeLevel>("global");
   useEffect(() => setLevel("global"), [props.chat]);
   const [busy, setBusy] = useState(false);
+  const request = useJobRequest();
   const [problem, setProblem] = useState<string | null>(null);
   const press = (body: { off?: boolean; held?: boolean }): void => {
     if (busy) return;
     setBusy(true);
     setProblem(null);
-    app.client.call("POST /api/v1/jobs/switches", {}, { body }).then(
+    void request(signal => app.client.call("POST /api/v1/jobs/switches", {}, { signal, singleAttempt: true, body }),
       () => {
         setBusy(false);
         state.again();
         props.onChanged();
       },
-      (error: unknown) => {
+      words => {
         setBusy(false);
-        setProblem(errorWords(error));
+        setProblem(words);
       },
     );
   };

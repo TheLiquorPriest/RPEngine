@@ -11,6 +11,7 @@ import { globalConfig } from "../settings";
 import { TALK_ROLE } from "./enrollment";
 import type { AssistantParent } from "./original";
 import { originalRecovery } from "./recovery";
+import { signedLive } from "./signed-live";
 import type { Admission, AuthorityMount } from "./types";
 
 export function serviceLimits(app: App): AuthorityLimits {
@@ -99,11 +100,11 @@ export function installedAssistant(turns: () => Turns | null, work: InstalledWor
     const policy = { limits: () => limits, registry };
     const installTasks = installAssistantWork(work, app, owner, birth, lane);
     const continuity = owner.continuity;
-    return { ...policy, turns: lane, work: bind, observeParent, installTasks, ...originalRecovery(app, lookup, policy),
+    return { ...policy, turns: lane, work: bind, live: signedLive(app, owner, lane, policy.limits), observeParent, installTasks, ...originalRecovery(app, lookup, policy),
       history(writer, store) {
         if (continuity && continuity === owner.continuity && lane()?.harness.talks?.backfill)
           return continuity.call(owner, writer, store);
       },
     };
-  });
+  }, true);
 }

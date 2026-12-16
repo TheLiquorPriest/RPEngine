@@ -122,7 +122,7 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     db.run("RELEASE incomplete");
     const joined = { ...options, version: "joined" };
     const current = migrate(db, registry(), joined);
-    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["retention", 1]]);
+    expect(current.applied.map(s => [s.area, s.version])).toEqual([["harness", 36], ["harness", 37], ["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["harness", 42], ["retention", 1]]);
     expect(await readdir(options.backups)).toHaveLength(2);
     db.close();
     db = openDatabase(file, 2000);
@@ -130,7 +130,7 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     expect(db.query("SELECT value FROM kv WHERE user=? AND key='original'").get(USER)).toEqual({ value: '{ "amount":25 }' });
     for (const object of ["INDEX work_high", "TRIGGER reclaim_work", "TABLE work_link", "INDEX dependency_required",
       "TRIGGER retain_dependency_choice", "TABLE dependency_choice", "TABLE retention_alias", "TABLE retention_original",
-      "TABLE retention_store", "TABLE retention_owner", "INDEX job_by_state", "INDEX job_by_chat", "INDEX call_dedup",
+      "TABLE retention_store", "TABLE retention_owner", "INDEX job_by_state", "INDEX job_by_chat", "INDEX approval_by_job", "INDEX call_dedup",
       "INDEX turn_ledger_speech_source", "TABLE trace_projection", "INDEX talk_authorization_op",
       "TRIGGER immutable_talk_authorization", "TABLE talk_authorization"]) {
       db.run("SAVEPOINT damaged");
@@ -149,10 +149,12 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
 test("either area can finish the joined upgrade without losing the other area's retained history", () => {
   const options = { user: USER, version: "joined", backups: null, now: () => 1 };
   for (const [version, retained, pending] of [
-    [39, true, [["harness", 40], ["harness", 41]]],
-    [40, true, [["harness", 41]]],
-    [40, false, [["harness", 41], ["retention", 1]]],
-    [41, false, [["retention", 1]]],
+    [39, true, [["harness", 40], ["harness", 41], ["harness", 42]]],
+    [40, true, [["harness", 41], ["harness", 42]]],
+    [40, false, [["harness", 41], ["harness", 42], ["retention", 1]]],
+    [41, true, [["harness", 42]]],
+    [41, false, [["harness", 42], ["retention", 1]]],
+    [42, false, [["retention", 1]]],
   ] satisfies [number, boolean, ["harness" | "retention", number][]][]) {
     const db = openDatabase(":memory:", 2000);
     try {
@@ -161,6 +163,8 @@ test("either area can finish the joined upgrade without losing the other area's 
       migrate(db, prior, options);
       expect(retainedBackup(db, USER)).toBeFalse();
       db.run("INSERT INTO trace_projection VALUES(?,'scope','one',7)", [USER]);
+      db.run(`INSERT INTO approval(user,id,chat,turn,job,agent,call,tool,lane,args,asked,state)
+        VALUES(?,'one','',NULL,'haul','{}','call','move','assistant','{}',1,'waiting')`, [USER]);
       expect(retainedBackup(db, USER)).toBeTrue();
       expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version]))
         .toEqual(pending);
@@ -173,6 +177,13 @@ test("either area can finish the joined upgrade without losing the other area's 
         "DELETE FROM migration WHERE area='harness' AND version=39",
         "DELETE FROM migration WHERE area='harness' AND version=40",
         "DELETE FROM migration WHERE area='harness' AND version=41",
+        "DELETE FROM migration WHERE area='harness' AND version=42",
+        "DROP INDEX approval_by_job",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,job,turn,state)",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state) WHERE state='waiting'",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,turn,job COLLATE NOCASE,state)",
+        "DROP INDEX approval_by_job; CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state DESC)",
+        "DROP INDEX approval_by_job; CREATE UNIQUE INDEX approval_by_job ON approval(user,chat,turn,job,state)",
         "DROP INDEX job_by_chat",
         "DROP INDEX job_by_chat; CREATE INDEX job_by_chat ON job(chat,user)",
         "DROP INDEX job_by_chat; CREATE UNIQUE INDEX job_by_chat ON job(user,chat)",
@@ -193,6 +204,18 @@ test("either area can finish the joined upgrade without losing the other area's 
         db.run("RELEASE damaged");
         expect(retainedBackup(db, USER)).toBeTrue();
       }
+      // Finish the destructive schema checks before preparing an indexed read.
+      const lookup = "SELECT id FROM approval INDEXED BY approval_by_job WHERE user=? AND chat='' AND turn IS NULL AND job='haul' AND state='waiting'";
+      const read = db.prepare<{ id: string }, [string]>(lookup);
+      const plan = db.prepare<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + lookup);
+      try {
+        expect(read.all(USER)).toEqual([{ id: "one" }]);
+        expect(plan.all(USER).map(r => r.detail))
+          .toEqual(["SEARCH approval USING INDEX approval_by_job (user=? AND chat=? AND turn=? AND job=? AND state=?)"]);
+      } finally {
+        plan.finalize();
+        read.finalize();
+      }
       db.run("INSERT INTO trace_projection VALUES('another','scope','one',7)");
       expect(() => retainedBackup(db, USER)).toThrow("forbidden");
     } finally { db.close(); }
@@ -211,7 +234,7 @@ test("fresh and upgraded recovery lookups seek only the owner's queued and runni
       db.run("INSERT INTO job(user,id,state) VALUES('other','one','running'),('other','two','queued')");
       if (upgrade) {
         expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_state'").get()).toBeNull();
-        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["retention", 1]]);
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 38], ["harness", 39], ["harness", 40], ["harness", 41], ["harness", 42], ["retention", 1]]);
       }
       expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
       expect(db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + sql).all(USER).map(r => r.detail))
@@ -243,7 +266,7 @@ test("fresh and upgraded first-turn lookups seek the exact chat across all job h
       const prior = rows.all();
       if (upgrade) {
         expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='job_by_chat'").get()).toBeNull();
-        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 41], ["retention", 1]]);
+        expect(migrate(db, registry(), options).applied.map(s => [s.area, s.version])).toEqual([["harness", 41], ["harness", 42], ["retention", 1]]);
       }
       expect(migrate(db, registry(), options)).toEqual({ applied: [], backup: null });
       expect(rows.all()).toEqual(prior);
@@ -278,6 +301,7 @@ for (const [step, collision, created] of [
   [36, "work_by_attempt", "work_link"], [37, "dependency_required", "dependency_choice"],
   [38, "job_by_state", "trace_projection"], [39, "trace_projection", "turn_ledger_speech_source"],
   [40, "talk_authorization_op", "talk_authorization"], [41, "job_by_chat", "retention_store"],
+  [42, "approval_by_job", "retention_store"],
 ] as const) {
   test("a failed harness migration " + step + " preserves the earlier prefix and its copy", async () => {
     const root = await mkdtemp(join(tmpdir(), "collision-"));

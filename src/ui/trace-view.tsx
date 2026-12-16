@@ -5,6 +5,7 @@
 
 import type { ComponentChildren } from "preact";
 import type { ReleaseForm, RunStatus } from "rp-harness/contract";
+import { labels } from "./board/feed-words";
 import { Icon, type IconName } from "./icons";
 import { Markdown, Written } from "./markdown";
 import type { LimitHit, PromptNotice, RunOutcome, ToolResult, TraceRecord, TurnRunKind } from "../shared/api";
@@ -746,6 +747,7 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
       );
     case "rule_fired": {
       const f = event.firing;
+      if (f === null) return <NoteHead icon="bolt" title={labels.rule_fired} />;
       return (
         <div class="lre-stack">
           <NoteHead icon="bolt" title={`Rule fired: ${f.title === undefined ? f.rule : `${f.title} (${f.rule})`}`}>

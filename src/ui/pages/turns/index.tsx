@@ -829,7 +829,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
       onTogglePiece={togglePiece}
       onOpenCharacter={(id) => app.go({ page: "cast", chat, at: [id] })}
       onBack={back}
-      onLive={() => app.go({ page: "live", chat })}
+      onLive={() => app.go({ page: "live", chat, at: ["turn", turn] })}
       onRead={() => setReads((n) => n + 1)}
       onStop={stopTurn}
       onPause={() => pauseOrResume(false)}

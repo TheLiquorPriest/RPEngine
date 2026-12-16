@@ -63,6 +63,7 @@ export function readDestination(facts: Admission, target: ReadTarget) {
     requireEvidence(target.id === scope.session && target.session === scope.session && !parts && !run && !scope.turn
       && (generation === undefined || generation === scope.generation)
       && (kind === "talk-entry" ? id === target.entry && target.rev === rev && field && generation
+        : kind === "waits" ? id === scope.path.branch && rev === scope.generation && generation && target.depth === "summary"
         : (kind === "talk-head" || kind === "talk-page") && id === scope.session && rev === scope.generation), "forbidden");
   } else {
     requireEvidence(target.kind === "run" && id === run && id === target.id && rev === generation

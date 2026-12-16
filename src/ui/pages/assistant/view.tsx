@@ -8,6 +8,7 @@
 
 import type { TalkAsk, TalkEntryShown, TalkShown } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Empty, IconButton, PageHeader, Pre, Section } from "../../../frontend/components";
+import { words as liveWords } from "../../board/desktop-words";
 import { Icon } from "../../icons";
 import { markdown } from "../../markdown";
 import { counted, duration, json, when } from "../../words";
@@ -35,6 +36,7 @@ export interface AssistantViewProps {
   onDraft(text: string): void;
   onInChat(inChat: boolean): void;
   onOpen(id: string | null): void;
+  onLive?(session: string, run: string, generation: string): void;
   onStart(): void;
   onSend(): void;
   onMore(list: ListName): void;
@@ -491,6 +493,19 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
   );
 }
 
+// Only a completed detail read can offer this location. Socket updates
+// and list items alone cannot establish the current thread generation.
+function liveLink(props: AssistantViewProps, thread: ThreadShown) {
+  const talk: TalkShown & { generation?: string; epoch?: string; rev?: string;
+    stoppable?: { run: string; generation: string; epoch: string; rev: string } } = thread.talk;
+  const { id, run, generation, stoppable } = talk;
+  if (!props.onLive || props.offline || props.shown.open !== id || thread.stale !== false || thread.loading || thread.problem
+    || talk.chat !== null || talk.state !== "open" || !run || !generation || !talk.rev || !talk.epoch
+    || stoppable?.run !== run || stoppable.generation !== generation || stoppable.rev !== talk.rev
+    || stoppable.epoch !== talk.epoch || thread.work.run === run && thread.work.ended) return null;
+  return <Button size="sm" onClick={() => props.onLive?.(id, run, generation)}>{liveWords.live}</Button>;
+}
+
 function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
   const { thread } = props;
   const working = atWork(thread.talk);
@@ -498,6 +513,7 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
   const { work } = thread;
   return (
     <div class="lre-stack" data-talk-open={thread.talk.id}>
+      {liveLink(props, thread)}
       {thread.problem === null ? null : <p class="lre-neg rpe-line">{thread.problem}</p>}
       {thread.before === null ? null : (
         <Button size="sm" onClick={props.onEarlier}>

@@ -153,6 +153,16 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           ? inventory.continuity?.(store) : undefined,
       }),
       issuingWriter: () => opened && builds.barred && current() ? writer : undefined,
+      // Only the Jobs writer calls this after its first insert, inside
+      // the transaction which also signs the actual committed placement.
+      placedJob(account, job, session) {
+        const next = cut();
+        requireEvidence(opened && !closed && !lost && db.inTransaction && account === user && next && pinned
+          && next.stamp === pinned.stamp && next.stores === pinned.stores && next.additions === pinned.additions + 1
+          && db.query("SELECT 1 FROM job WHERE user=? AND id=? AND json_extract(value,'$.scope.session')=?")
+            .get(user, job, session), "conflict");
+        pinned = next;
+      },
       // The lane creates exactly a new chat and its folder mapping. Existing
       // roots, replacements and all other placement changes stay fenced.
       async placeChat(chat, place) {

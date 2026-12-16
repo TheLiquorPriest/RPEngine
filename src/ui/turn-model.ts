@@ -12,10 +12,10 @@ export function viewOf(views: readonly RunShown[], run: RunNode): RunShown | und
   return views.find((view) => (view.run ?? view.id) === run.run);
 }
 
-/** The run the turn's head and reply are of: that of its latest view; the last the page holds where the read names none. */
+/** The run the turn's head and reply are of: that of its latest view; an absent named run must stay absent. */
 export function latestOf(detail: TurnReply, runs: readonly RunNode[]): RunNode | undefined {
   const last = detail.runs.at(-1);
-  return (last === undefined ? undefined : runs.find((run) => run.run === (last.run ?? last.id))) ?? runs.at(-1);
+  return last ? runs.find(run => run.turn === detail.id && run.run === (last.run ?? last.id)) : runs.findLast(run => run.turn === detail.id);
 }
 
 /**
@@ -24,7 +24,7 @@ export function latestOf(detail: TurnReply, runs: readonly RunNode[]): RunNode |
  * its earlier runs' spending added (a read gives what all its runs spent together).
  */
 export function liveTurn(detail: TurnReply, run: RunNode | undefined): TurnReply {
-  if (run === undefined) return detail;
+  if (run === undefined || run.turn !== detail.id || latestOf(detail, [run]) !== run) return detail;
   const { timings } = detail;
   const live = run.outcome?.usage ?? runTotals(run).usage;
   return {

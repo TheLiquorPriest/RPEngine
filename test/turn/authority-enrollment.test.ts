@@ -8,9 +8,9 @@ import type { ApiRoutes } from "../../src/shared/api";
 import { createClient, webConnector } from "../../src/ui/client";
 import { browserDeps } from "../../src/ui/roads";
 import { initializeWriter } from "rp-harness";
-import type { HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
+import type { JobView, HostTool, JsonObject, Ref, ToolAdmission, TrustedRunScope } from "rp-harness/contract";
 import { gate, rigModels, scriptedModel, type Gate } from "rp-harness/testing/rig";
-import { problemsOf, type RouteReply } from "../../src/app";
+import { LIVE_JOBS, problemsOf, type RouteReply } from "../../src/app";
 import type { talkRoutes } from "../../src/turn/talk-routes";
 import type { App } from "../../src/app";
 import type { CallAuth } from "../../src/app/routes";
@@ -21,12 +21,23 @@ import { admitBackup, retainedDurable } from "../../src/turn/retention";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { assistantRetention, createRetainedThread, createdRetention, prepareRetainedOwner, type CreatedControl } from "../../src/turn/retention-creator";
 import { assistantWork } from "../../src/turn/work";
+import type { IssuedTask, TaskSelection } from "../../src/turn/work/issuance";
 import { compose } from "../../src/app/compose";
 import type { LaneAuthority, Original, ProducerCall, RunnerRequest, TalkRead } from "../../src/turn/authority";
 import { retainedBackup, retainedLink, retainedSources } from "../../src/app/retained";
 import { originalAuthority, type AssistantParent } from "../../src/turn/authority/original";
 import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { isRecord } from "../../src/shared/json";
+import { createClient, webConnector } from "../../src/ui/client";
+import { browserDeps } from "../../src/ui/roads";
+import { watchChat } from "../../src/ui/live-watch";
+import type { BoardRow } from "../../src/shared/board";
+import type { BoardWatch } from "../../src/ui/board/watch";
+import { readBoardReader } from "../../src/ui/board/reader";
+import { commandSource } from "../../src/ui/board/command-source";
+import { menuOf } from "../../src/ui/board/command-menu";
+import { dispatch } from "../../src/ui/board/command-wire";
+import { steerCall } from "../../src/ui/board/command-client";
 import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-reader";
 import { EvidenceService } from "../../src/turn/evidence";
 import { digest, same } from "../../src/turn/evidence/scope";
@@ -1228,8 +1239,8 @@ async function installation(bed: Bed) {
     },
   };
   const local = { fetch: host.fetch, open: () => ({ send() {}, close() {} }) };
-  async function page(app: Awaited<ReturnType<Bed["open"]>>) {
-    const server = app.listening() ?? await app.start();
+  async function page(app: Awaited<ReturnType<Bed["open"]>>, listening?: Awaited<ReturnType<App["start"]>>) {
+    const server = listening ?? app.listening() ?? await app.start();
     const reply = await fetch(server.loopback + "/api/v1/signin/lumiverse", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: token }),
     });
@@ -1237,7 +1248,7 @@ async function installation(bed: Bed) {
     const body: unknown = await reply.json();
     if (!isRecord(body) || typeof body.session !== "string") throw Error("unavailable");
     const auth = app.auth.answer("page", body.session, "tcp")!;
-    return { call: pageRoutes({ app, auth, http: body.session }), auth, server, headers: bearer(body.session) };
+    return { call: pageRoutes({ app, auth, http: body.session }), auth, server, headers: bearer(body.session), token: body.session };
   }
   return { local, config: { lumiverse }, host, page };
 }
@@ -1873,6 +1884,173 @@ for (const root of [chat, null]) test("the installed history pass restores a pre
   }
 });
 
+for (const selected of [chat, null]) test("installed Jobs recovers " +
+  (selected ? "a lost helper answer" : "a chatless result") + " after reopening", async () => {
+  const bed = await makeBed();
+  const { config, local, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    await mkdir(bed.paths.files, { recursive: true });
+    await writeFile(bed.paths.globalConfig, "permissions:\n  engine: confirm\n");
+    const model = scriptedModel([
+      { pieces: [{ call: "roll", args: { sum: "2+2" }, id: "write" }] },
+      { pieces: [{ text: "B" }] },
+    ], { contextWindow: 128_000, maxTokens: 4000 });
+    const retention = { work };
+    const live = compose({ ...local, retention,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const app = await bed.open({ areas: live.areas, config });
+    const start = await page(app);
+    async function request({ server, headers }: typeof start, path: string, value?: unknown, signal?: AbortSignal) {
+      const response = await fetch(server.loopback + "/api/v1/" + path, {
+        method: value ? "POST" : "GET", headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(value), signal,
+      });
+      const result: unknown = await response.json();
+      if (!response.ok || !isRecord(result)) throw Error(path + " " + JSON.stringify(result));
+      return result;
+    }
+    const ended = Promise.withResolvers<JobView>();
+    live.turns()!.onJob(view => { if (view.ended !== undefined) ended.resolve(view); });
+    const waiting = Promise.withResolvers<void>();
+    const updates = app.live.follow(LIVE_JOBS, { take() {
+      if (app.db.query("SELECT 1 FROM approval WHERE user=? AND state='waiting'").get(OWNER)) waiting.resolve();
+      return true;
+    } });
+    const controller = new AbortController();
+    const path = selected ? "chats/" + selected + "/jobs" : "jobs";
+    const { job } = await request(start, path, { definition: "co-gm", brief: "A" }, controller.signal);
+    controller.abort();
+    if (!isRecord(job) || typeof job.id !== "string") throw Error("missing job");
+    const id = job.id;
+    const route = "jobs/" + id;
+    const op = crypto.randomUUID();
+    const decision = { go: false, reason: "low tide" };
+    let question: string | undefined;
+    let generation: string | undefined;
+    let observed: string | undefined;
+    let pending: BoardRow["kind"][] = [];
+    let dropped = 0;
+    function noTalk({ db }: App) {
+      expect(db.query("SELECT 1 FROM talk WHERE user=? AND chat=?").get(OWNER, selected)).toBeNull();
+      // The shared authorization table may contain only the job's own records.
+      expect(db.query(`SELECT 1 FROM talk_authorization WHERE user=? AND
+        substr(run,1,instr(run,':')) NOT IN ('job-seat:', 'job-placement:', 'job-press:', 'job-ended:')`).get(OWNER)).toBeNull();
+    }
+    async function board(reader: typeof start, chat: string) {
+      const deps = browserDeps();
+      const client = createClient(webConnector(reader.server.loopback, { get: () => reader.token, set() {} }, {
+        ...deps, async fetch(url, init) {
+          const reply = await fetch(url, init);
+          if (reply.ok && init.method === "POST" && url.endsWith("/questions/" + question + "/answer")) {
+            await reply.body?.cancel();
+            dropped++;
+            throw Error("lost answer");
+          }
+          return reply;
+        },
+      }));
+      const ready = Promise.withResolvers<BoardWatch>();
+      let continued = false;
+      const stop = watchChat(client, chat, deps.timers, watch => {
+        if (watch.loading) return;
+        if (watch.problem) ready.reject(Error(watch.problem));
+        else if (!watch.stale && watch.model.board) {
+          if (watch.model.board.more) {
+            continued = true;
+            watch.next();
+          } else ready.resolve(watch);
+        }
+      }, () => ({ renderMs: 1, keepRuns: 4, keepFailures: 3 }));
+      const close = () => { stop(); client.close(); };
+      try {
+        const selection = { chat };
+        const grant = { ...await readBoardReader(client, selection, signal), signal };
+        const source = commandSource({ selection, watch: await ready.promise, grant }, app.now());
+        const cut = source.page;
+        if (!cut) throw Error("missing board");
+        expect(cut.more).toBeFalse();
+        expect(cut.gaps).toEqual([]);
+        expect(cut.rows.map(row => row.seq)).toEqual(cut.rows.map((_, n) => n + 1));
+        expect(cut.watermarks).toMatchObject([{ run: id, high: cut.rows.length, through: cut.rows.length }]);
+        return { client, source, cut, continued, close };
+      } catch (error) { close(); throw error; }
+    }
+    if (selected) {
+      await Promise.race([waiting.promise, ended.promise.then(view => { throw Error(view.state); })]);
+      const reader = await page(app, start.server);
+      const { approval, questions } = await request(reader, route + "/questions");
+      if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
+      question = approval.id;
+      expect(questions).toMatchObject([{ id: question, state: "waiting" }]);
+      const { client, source, cut, continued, close } = await board(reader, selected);
+      try {
+        expect(continued).toBeTrue();
+        pending = cut.rows.map(row => row.kind);
+        expect(pending.slice(0, 3)).toEqual(["run_started", "agent_started", "rule_fired"]);
+        expect(pending.slice(-2)).toEqual(["tool_started", "approval_asked"]);
+        expect(source.page?.runs).toMatchObject([{ what: "job", run: id, source: "live",
+          activity: { waiting: { count: 1 } } }]);
+        const menu = menuOf(source, app.now());
+        expect(menu.choices).toEqual([]);
+        expect(menu.decisions).toMatchObject([{ kind: "approval", job: id, id: approval.id, call: approval.call, press: approval.press }]);
+        const [target] = menu.decisions;
+        if (target?.kind !== "approval") throw Error("missing control");
+        generation = target.press.generation;
+        observed = target.press.rev;
+        expect(cut.rows.every(r => r.run === id && r.generation === generation)).toBeTrue();
+        // No Assistant head has been indexed. The service cannot certify an empty list.
+        await expect(client.call("GET /api/v1/talks", {}, { query: { chat: selected } }))
+          .rejects.toMatchObject({ status: 503, message: "unknown" });
+        noTalk(app);
+        await expect(dispatch(steerCall(client), { kind: "approval", target, ...decision }, op, signal)).rejects.toThrow();
+        expect(dropped).toBe(1);
+        const session = source.page?.runs[0]?.scope.session;
+        if (!session) throw Error("missing session");
+        await expect(request(reader, "runs/" + id + "/stop", {
+          kind: "talk", session, press: { ...target.press, op },
+        })).rejects.toThrow();
+        expect(app.db.query("SELECT 1 FROM talk_authorization WHERE run LIKE 'press:%'").get()).toBeNull();
+        noTalk(app);
+      } finally { close(); }
+    }
+    updates.stop();
+    expect((await ended.promise).state).toBe("done");
+    expect(model.requests).toHaveLength(2);
+    await live.turns()!.harness.jobs.get(OWNER, job.id);
+    expect(app.db.query("SELECT count(*) AS n FROM talk").get()).toEqual({ n: 0 });
+    expect(app.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-ended:%'").get()).toEqual({ n: 1 });
+    await app.close();
+    const again = compose({ ...local, retention });
+    const next = await bed.open({ areas: again.areas, config });
+    const later = await page(next);
+    if (selected) {
+      const { client, cut, close } = await board(later, selected);
+      try {
+        expect(await client.call("GET /api/v1/live/receipts/:op", { op }, { singleAttempt: true })).toMatchObject({
+          receipt: { op, state: "effective", requested: "approval", observed, generation, target: question },
+        });
+        expect(cut.runs).toMatchObject([{ what: "job", run: id, generation, source: "history", state: "ended" }]);
+        expect(cut.waiting?.items).toEqual([]);
+        expect(cut.rows.map(row => row.kind).slice(0, pending.length)).toEqual(pending);
+        expect(cut.rows.filter(row => row.kind === "approval_answered")).toHaveLength(1);
+        expect(cut.rows.at(-1)?.kind).toBe("run_ended");
+      } finally { close(); }
+      expect(next.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+      noTalk(next);
+    }
+    expect(await request(later, route + "/record")).toMatchObject({ job: { id, state: "done", report: "B" } });
+    expect(await request(later, route + "/questions")).toMatchObject({
+      questions: selected ? [{ id: question, state: "answered", answer: decision }] : [],
+    });
+    await next.writes.run(db => db.run("UPDATE job SET value=json_set(value,'$.report','other') WHERE user=? AND id=?", [OWNER, id]));
+    await expect(request(later, route + "/record")).rejects.toThrow("forbidden");
+    await next.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a serving page issues " +
   targets.map(id => id ? "chat" : "chatless").join(" then ") + " over HTTP", async () => {
   const bed = await makeBed();
@@ -2007,7 +2185,7 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
   }
 });
 
-test("the signed Assistant delivers its kept Task through the registered writer", async () => {
+test.each(["live", "reopen", "withdrawn", "receipt"])("the signed Assistant delivers its kept Task through the registered writer on %s", async mode => {
   const bed = await makeBed();
   const { config, local, page } = await installation(bed);
   const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
@@ -2024,34 +2202,41 @@ test("the signed Assistant delivers its kept Task through the registered writer"
     let session: string;
     const deliveries = (app: App) => app.db.query<{ recipient: string; request: string; stage: string }, []>(
       "SELECT recipient,request,json_extract(body,'$.status') AS stage FROM delivery ORDER BY seq").all();
+    const interrupt = new AbortController();
+    const actors = new Set<string>();
+    const received: { status: string; deliveryDigest?: string }[] = [];
     let rows;
+    let definition: string;
     try {
-      const { call } = await page(app);
+      const { call, auth } = await page(app);
       const decisions = spyOn(turns.env.authority!.producer!, "authorize");
       const evidence = turns.env.evidence!;
       const send = evidence.publish;
-      const actors = new Set<string>();
-      const received: { status: string; deliveryDigest?: string }[] = [];
       evidence.publish = async (scope, event) => {
         const receipt = await send(scope, event);
         if (receipt.deliveryDigest) {
           expect(event.audience).toEqual([scope.principal]);
           actors.add(scope.principal);
           received.push(receipt);
-          if (received.length === 1) throw Error("lost");
+          if (received.length === 1) {
+            if (mode !== "live") interrupt.abort();
+            throw Error("lost");
+          }
         }
         return receipt;
       };
       const post = turns.authority!.post.bind(turns.authority);
       const queued: Promise<void>[] = [];
       spyOn(turns.authority!, "post").mockImplementation((...args) => {
+        args[4] = AbortSignal.any([args[4], interrupt.signal]);
         const result = post(...args);
         queued.push(result);
         return result;
       });
       session = (await call("POST", "", "", {}, { chat, message: "shore" })).talk.id;
       expect(queued).toHaveLength(1);
-      await queued[0];
+      if (mode !== "live") await expect(queued[0]).rejects.toThrow();
+      else await queued[0];
       expect(model.requests).toHaveLength(3);
       expect(model.requests[2].messages.findLast(m => m.role === "toolResult")).toMatchObject({ isError: false });
       expect(JSON.stringify(model.requests[2].messages.at(-1))).toContain("inlet");
@@ -2064,30 +2249,86 @@ test("the signed Assistant delivers its kept Task through the registered writer"
         expect(proof).toEqual(calls[0][2]);
         if (admission) expect(admission.invocation).toBe(call.invocation);
       }
-      const signed = app.db.query<{ original: string }, []>(
-        "SELECT original FROM talk_authorization WHERE state='closed'").get()!;
+      const signed = app.db.query<{ original: string }, [string]>(
+        "SELECT original FROM talk_authorization WHERE state=?").get(mode !== "live" ? "issued" : "closed")!;
       const { original }: { original: OriginalTalk } = JSON.parse(signed.original);
+      definition = original.request.agent.definition;
       expect(original.request.agent.id).not.toBe(original.account.scope.principal);
       expect(actors.size).toBe(1);
       expect(actors.has(original.account.scope.principal)).toBeFalse();
       expect(actors.has(original.request.agent.id)).toBeFalse();
-      expect(received.map(a => a.status)).toEqual(["recorded", "duplicate", "recorded", "recorded"]);
-      expect(received[1].deliveryDigest).toBe(received[0].deliveryDigest);
+      expect(received.map(a => a.status)).toEqual(mode !== "live" ? ["recorded"] : ["recorded", "duplicate", "recorded", "recorded"]);
       rows = deliveries(app);
       expect(new Set(rows.map(row => row.recipient))).toEqual(actors);
       expect(new Set(rows.map(row => row.request)).size).toBe(1);
-      expect(rows).toMatchObject([{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(rows).toMatchObject(mode !== "live" ? [{ stage: "offered" }] : [{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
       expect(app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: rows.length });
       expect(app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: rows.length + 2 });
+      expect(app.db.query(`SELECT 1 FROM work_issuance WHERE body LIKE '%"args"%' OR body LIKE '%"grant"%'
+        OR body LIKE '%"bay"%'`).get()).toBeNull();
+      if (mode !== "live") await app.auth.endSession(auth.credential!.hash);
     } finally { await app.close(); }
+    if (mode === "withdrawn") {
+      const dir = join(bed.paths.files, ".agents", definition);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "permissions.yml"), 'start:\n  "*": "no"\n');
+    }
     const next = await open();
     try {
       const { call } = await page(next.app);
+      if (mode === "receipt") await next.app.writes.run(db => {
+        // Retain the real committed inbox and link but invalidate their
+        // signed packet receipt. The inbox alone cannot justify an ack.
+        expect(db.run("UPDATE work_issuance SET withdrawn='lost' WHERE entry LIKE 'event.%'").changes).toBe(1);
+      });
+      const authorizations = spyOn(next.turns.env.authority!.producer!, "authorize");
+      const starts = spyOn(next.turns.harness, "talk");
+      const evidence = next.turns.env.evidence!;
+      const publish = evidence.publish;
+      evidence.publish = async (scope, event) => {
+        const ack = await publish(scope, event);
+        if (ack.deliveryDigest) received.push(ack);
+        return ack;
+      };
       const thread = await call("GET", "/:talk", session, { limit: 2 });
       expect(thread.talk.id).toBe(session);
       expect(thread.entries.filter(item => item.kind === "agent").map(item => item.text)).toEqual(["coast"]);
-      expect(deliveries(next.app)).toEqual(rows);
+      const again = await call("GET", "/:talk", session, { limit: 2 });
+      expect(again.entries).toEqual(thread.entries);
+      expect(authorizations).not.toHaveBeenCalled();
+      expect(starts).not.toHaveBeenCalled();
       expect(model.requests).toHaveLength(3);
+      if (mode === "withdrawn" || mode === "receipt") {
+        expect(received.map(a => a.status)).toEqual(["recorded"]);
+        expect(deliveries(next.app)).toEqual(rows);
+        return;
+      }
+      expect(received.map(a => a.status)).toEqual(["recorded", "duplicate", "recorded", "recorded"]);
+      expect(received[1].deliveryDigest).toBe(received[0].deliveryDigest);
+      const after = deliveries(next.app);
+      expect(after.slice(0, rows.length)).toEqual(rows);
+      expect(after).toMatchObject([{ stage: "offered" }, { stage: "admitted" }, { stage: "request-visible" }]);
+      expect(new Set(after.map(row => row.recipient))).toEqual(actors);
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_link").get()).toEqual({ n: 3 });
+      expect(next.app.db.query("SELECT count(*) AS n FROM work_issuance").get()).toEqual({ n: 5 });
+      // Inspect the new holder independently. No caller-supplied slot or
+      // material is provided to the service during settlement.
+      const issued = next.app.db.query<{ body: string }, []>(
+        "SELECT body FROM work_issuance WHERE entry='dispatch'").all();
+      expect(issued).toHaveLength(1);
+      const { dispatch, selection }: { dispatch: IssuedTask; selection: TaskSelection } = JSON.parse(issued[0].body);
+      const row = next.app.db.query<{ original: string }, []>("SELECT original FROM talk_authorization").get()!;
+      const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+      const { run, agent, scope } = original.request;
+      const address = { user: scope.user, chat: scope.chat, session: scope.session };
+      const holder = next.turns.env.authority!.seat!(address)!;
+      const generation = next.app.db.query<{ task: number }, []>(
+        "SELECT json_extract(body,'$.task') AS task FROM work_issuance WHERE entry LIKE 'launch.%'").get()!;
+      const { parent, task, slot, conversation, call: id } = dispatch;
+      const child = { scope: address, run, parent, call: id, task, slot, conversation, session: dispatch.session,
+        agent: { id: selection.agent, definition: agent.definition, parent: agent.id }, kept: true, fork: false, role: "task" as const };
+      expect(holder.work?.({ kind: "launch", child, task: generation.task })).toBe("completed");
+      expect(holder.work?.({ kind: "launch", child: { ...child, slot: slot + 1 }, task: generation.task })).toBe("unknown");
     } finally { await next.app.close(); }
   } finally {
     try { await bed.remove(); } finally { lock.release(); }

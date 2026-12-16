@@ -120,7 +120,7 @@ function supervised(parent: Enrollment, member: NonNullable<AssignmentProof["mem
       !same(scope.grant, supervisor.grant) && !same(issuer.grant, supervisor.grant) && !same(issuer.grant, member.scope.grant));
 }
 
-export function enrolled(a: Admission, writer: string, session = a.scope.session) {
+export function enrolled(a: Admission, writer: string, session = a.scope.session, settlement = false) {
   const { enrollment, producer, origin, use, scope, agent, run } = a;
   if (!enrollment) {
     requireEvidence(!a.deliveryProof, "forbidden");
@@ -139,6 +139,13 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
       const { launch: pin, approval, parent } = child;
       const member = launch?.member;
       const piece = taskPlan(a, approval)?.[pin.slot];
+      // A detached approval is only a commitment to an already completed
+      // launch. It can never stand in for executable arguments at capture.
+      const selected = approval.task?.settlement
+        ? settlement && !admission && !child.replay && a.registry.actions.includes("start") &&
+          approval.call.args === null && agent.definition === parent.request.agent.definition
+        : piece && typeof piece === "object" && !Array.isArray(piece) &&
+          (piece.agent ?? parent.request.agent.definition) === agent.definition && digest(piece) === request.inputDigest;
       const { user, chat, session: rootSession, turn } = scope;
       requireEvidence(!lead && member && launch && supervised(parent, member, launch.issuer) && index(launch.task) && launch.task > 0 && launch.task !== pin.task &&
         agent.parent && agent.parent !== agent.id && agent.id === scope.principal &&
@@ -147,8 +154,7 @@ export function enrolled(a: Admission, writer: string, session = a.scope.session
         same(pin.scope, { user, chat, session: rootSession, turn }) && pin.call === approval.task?.call &&
         index(pin.slot) && index(pin.task) && pin.task > 0 && nonblank(approval.call.op) &&
         approval.call.invocation === digest([parent.request.scope, pin.parent, pin.task]) &&
-        piece && typeof piece === "object" && !Array.isArray(piece) &&
-        (piece.agent ?? parent.request.agent.definition) === agent.definition && digest(piece) === request.inputDigest && !same(parent.request.scope.grant, member.scope.grant) &&
+        selected && !same(parent.request.scope.grant, member.scope.grant) &&
         !same(parent.request.scope.grant, scope.grant) &&
         parent.request.writer === writer && parent.request.store === a.store && parent.request.root === a.root &&
         parent.request.agent.id === agent.parent && parent.request.run === run && parent.origin.run === run &&
@@ -300,7 +306,7 @@ export function correction(op: Operation | undefined, admission: ToolAdmission) 
 // destination effects. Only this exact, independently approved call can do so.
 function taskPlan(a: Admission, { call, task, plan }: ApprovalPlan) {
   const { args } = call;
-  if (!task || call.name !== "task" || call.from !== "rph" || call.tier !== "read" || call.parent !== undefined ||
+  if (!task || task.settlement || call.name !== "task" || call.from !== "rph" || call.tier !== "read" || call.parent !== undefined ||
     call.requiredRight !== "start" || call.right !== "yes" || call.gateArgs !== undefined || call.switchable ||
     call.actions || call.permission || call.permissions || !a.registry.actions.includes("start") || plan.units.length ||
     !nonblank(task.call) || !nonblank(call.invocation) ||

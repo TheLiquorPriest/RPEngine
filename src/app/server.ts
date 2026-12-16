@@ -362,9 +362,11 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     const handle = async (): Promise<unknown> => {
       signal.throwIfAborted();
       asked.admit();
-      const call = { params: asked.params, query, body, user: asked.user, auth: asked.auth, signal };
+      // Only automatic paging consumes the cursor. Other routes validate their own continuations.
+      const call = { params: asked.params, query: route.paged === undefined ? read.value : query, body, user: asked.user, auth: asked.auth, signal };
       if (inspection) inspectOnce(call, hold => { view = hold; });
-      if (route.method === "POST" && route.path === "/api/v1/talks" && route.access === "page" &&
+      if (route.method === "POST" && (route.path === "/api/v1/talks" || route.path === "/api/v1/jobs"
+        || route.path === "/api/v1/chats/:chat/jobs") && route.access === "page" &&
           asked.auth.listener === "tcp" && asked.auth.credential)
         return await asked.presses.dispatch(asked.request, call, () => route.handle(call));
       return await route.handle(call);

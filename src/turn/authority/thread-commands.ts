@@ -9,7 +9,7 @@ import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import type { SteerCall } from "../steer-binding";
 import type { EnrollmentOwner } from "./enrollment";
 import { authenticated, sameScope } from "./owner";
-import type { Original, PressRequest, TalkActor, ThreadOwner, ThreadWriter } from "./types";
+import type { Original, PressHold, PressRequest, TalkActor, ThreadOwner, ThreadWriter } from "./types";
 
 type Location = NonNullable<Original["close"]>;
 type SignedPress = {
@@ -19,6 +19,17 @@ type SignedPress = {
 };
 type Inputs = Omit<EnrollmentOwner, "retain"> & { thread?: ThreadOwner["open"] };
 type Place = (db: Database, location: Location, run: string | undefined, row: number | bigint) => void;
+
+// Only the installed thread issuer can pair a Stop with the physical
+// placement it just checked. Keep a reader, never its result. Delegated
+// presses continue through the independent destination checks.
+type StopSample = { original: Original; place: Location };
+const stops = new WeakMap<PressHold, (observe: ThreadWriter["current"]) => StopSample | undefined>();
+
+export function stopReader(hold: PressHold, observe: ThreadWriter["current"]) {
+  const read = stops.get(hold);
+  if (read) return () => read(observe);
+}
 
 // UUIDs name submissions. A separate key space in the same authorization
 // table names immutable command approvals. No synthetic task or receipt.
@@ -76,6 +87,7 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
 
   function read(user: string, op: string, auth?: SteerCall["auth"]) {
     requireEvidence(writer && nonblank(op) && !op.includes("\0") && Buffer.byteLength(op) <= input.limits().inputBytes, "forbidden");
+    const observe = writer.current;
     const row = app.db.query<{ body: string | null; seal: string; state: string }, [number, string, string]>(
       `SELECT CASE WHEN octet_length(original)<=? THEN original END AS body,
         CASE WHEN octet_length(seal)=64 THEN seal END AS seal,state FROM talk_authorization
@@ -84,15 +96,16 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     requireEvidence(!app.db.query("SELECT 1 FROM talk_authorization WHERE user=? AND op=?").get(user, op), "conflict");
     requireEvidence(row.body && row.state === "closed" && row.seal === writer.seal([user, op, row.body, row.state]), "forbidden");
     const saved: SignedPress = JSON.parse(row.body);
-    const current = writer.current(saved.place.scope.session);
     const account = input.owner.current();
-    requireEvidence(current && account && current.scope.user === user && saved.op === op
-      && digest(input.registry()) === saved.registry, "stale");
+    requireEvidence(account && saved.op === op && digest(input.registry()) === saved.registry, "stale");
     const binding = saved.continuity;
     if (attest && auth) requireEvidence(fresh(auth), "stale");
+    const current = observe.call(writer, saved.place.scope.session);
+    requireEvidence(current && writer.current === observe && current.scope.user === user, "stale");
     if (binding) requireEvidence(binding.proof === continuity(current), "stale");
     const original = project(saved, current);
-    if (same(saved.place, current) && digest(account) === saved.owner) return { original, seal: row.seal };
+    if (same(saved.place, current) && digest(account) === saved.owner)
+      return { original, seal: row.seal, place: saved.stop ? current : undefined };
 
     // A new lease can verify an earlier Close, never execute it. Rebuild
     // both original identities from the current cut and the sealed lease.
@@ -110,6 +123,8 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
   }
 
   const threads: ThreadOwner = {
+    issued: fresh,
+    owns: (user, op) => !!app.db.query("SELECT 1 FROM talk_authorization WHERE user=? AND run=?").get(user, key(op)),
     connect(source) {
       requireEvidence(!writer, "conflict");
       writer = source;
@@ -143,7 +158,7 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     const { bytes, scan } = input.limits();
     const owner = digest(account), registry = digest(input.registry());
     const issuedBy = writer.seal(["credential", auth.credential.hash]);
-    const current = () => valid(call) && (!attest || fresh(auth))
+    const current = () => valid(call) && !writer?.jobPress?.(op) && (!attest || fresh(auth))
       && lane === input.turns() && same(here, writer?.current(session))
       && owner === digest(input.owner.current() ?? null) && registry === digest(input.registry());
     const head = await lane.authority.read(auth, { kind: "talk", operation: "talk-head", depth: "summary",
@@ -214,12 +229,13 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     requireEvidence(matches(call, saved.original), "stale");
     const pinned = saved;
     let held = true;
-    const current = () => {
+    const sample = () => {
       const now = held && valid(call) && read(user, op, call.auth);
-      if (now && same(now, pinned)) return structuredClone(pinned.original);
+      if (now && same(now, pinned)) return now;
       held = false;
     };
-    return {
+    const current = () => sample()?.original;
+    const hold: PressHold = {
       current, prior: pinned.prior,
       head() {
         const live = current()?.live;
@@ -230,6 +246,13 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
       },
       release() { held = false; },
     };
+    if (pinned.original.variant.kind === "stopTalk") stops.set(hold, observe => {
+      if (writer?.current !== observe || hold.current !== current) return;
+      const now = sample();
+      if (now?.place && writer.current === observe && hold.current === current)
+        return { original: now.original, place: now.place };
+    });
+    return hold;
   };
   return { threads, original, retained: (user: string, op: string) => read(user, op)?.original };
 }

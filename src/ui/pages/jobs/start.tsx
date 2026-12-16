@@ -8,8 +8,8 @@ import { useState } from "preact/hooks";
 import type { JobLimits, JobView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Banner, Button, Section } from "../../../frontend/components";
-import { useRead } from "../../reading";
-import { counted, errorWords } from "../../words";
+import { useJobRead, useJobRequest } from "./requests";
+import { counted } from "../../words";
 import { JobFollow } from "./follow";
 
 /** The limits a job may be given of its own: each by the key the route takes it under, and as its field is labelled. */
@@ -38,14 +38,15 @@ export function limitsOf(typed: Readonly<Record<string, string>>): { limits: Job
 export function StartSection(props: { chat: string | null; onStarted(job: JobView): void }) {
   const app = useApp();
   const { chat } = props;
-  const agents = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }), [chat]);
-  const handed = useRead(chat === null ? null : () => app.client.call("GET /api/v1/chats/:chat/given", { chat }), [chat]);
+  const agents = useJobRead(signal => app.client.call("GET /api/v1/agents", {}, { signal, singleAttempt: true, query: chat === null ? {} : { chat } }), [chat]);
+  const handed = useJobRead(chat === null ? null : signal => app.client.call("GET /api/v1/chats/:chat/given", { chat }, { signal, singleAttempt: true }), [chat]);
   const [definition, setDefinition] = useState("");
   const [purpose, setPurpose] = useState("");
   const [brief, setBrief] = useState("");
   const [given, setGiven] = useState("");
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const request = useJobRequest();
   const [problem, setProblem] = useState<string | null>(null);
   const [started, setStarted] = useState<JobView | null>(null);
   if (chat === null) {
@@ -64,15 +65,16 @@ export function StartSection(props: { chat: string | null; onStarted(job: JobVie
     setBusy(true);
     setProblem(null);
     const names = given.split(",").map((n) => n.trim()).filter((n) => n !== "");
-    app.client.call("POST /api/v1/chats/:chat/jobs", { chat }, { body: { definition, brief, ...(names.length === 0 ? {} : { given: names }), ...(purpose === "" ? {} : { for: purpose }), ...(Object.keys(limits).length === 0 ? {} : { limits }) } }).then(
+    void request(signal => app.client.call("POST /api/v1/chats/:chat/jobs", { chat }, { signal, singleAttempt: true, body: { definition, brief, ...(names.length === 0 ? {} : { given: names }), ...(purpose === "" ? {} : { for: purpose }), ...(Object.keys(limits).length === 0 ? {} : { limits }) } }),
       (answer) => {
         setBusy(false);
+        if (!answer?.job || answer.job.agent !== definition || answer.job.scope.chat !== chat) return setProblem("uncertain");
         setStarted(answer.job);
         props.onStarted(answer.job);
       },
-      (error: unknown) => {
+      words => {
         setBusy(false);
-        setProblem(errorWords(error));
+        setProblem(words);
       },
     );
   };

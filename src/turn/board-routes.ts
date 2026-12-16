@@ -17,6 +17,13 @@ const cursor = shape.optional(text);
 const turn = shape.optional(shape.turnId());
 const where = { chat: shape.optional(text), session: text, turn };
 const span = { ...where, generation: text, from: offset, to: offset, cursor };
+const optional = shape.optional(text);
+const reader = shape.object({
+  user: text, chat: shape.nullable(text), access: text, expires: shape.optional(positive),
+  scope: shape.object({ space: text, branch: text, epoch: text, reality: optional, scene: optional,
+    input: optional, turn: optional, attempt: optional, take: optional }),
+  target: shape.optional(shape.object({ session: text, run: text, generation: text })),
+});
 const board = shape.carried<BoardRead>("BoardRead", "../board", "The visible runs and their scanned positions at one inventory revision.",
   "a board page", (v): v is BoardRead => isRecord(v) && isRecord(v.scope) && typeof v.asOf === "string"
     && Array.isArray(v.rows) && Array.isArray(v.watermarks) && Array.isArray(v.streamHeads) && Array.isArray(v.runs)
@@ -116,6 +123,35 @@ export function boardRoutes(sources: BoardSources, binding?: BoardBinding) {
       does: "Recover a missing text or thinking span of one call attempt.",
       query: { ...span, agent: text, call: offset, attempt: offset, field: shape.oneOf("text", "thinking") }, reply: range,
       handle: ({ auth, signal, params, query }) => field(auth, signal, selection(params.run, query), query),
+    }),
+    route({
+      method: "GET", path: "/api/v1/live/board-reader", access: "page", group: "live",
+      does: "Whose the page's credential is, where the board can be read and when access ends.",
+      query: { chat: optional, turn, session: optional, run: optional, generation: optional }, reply: reader,
+      async handle({ auth, signal, query }) {
+        if (!binding?.reader) throw new RouteError(503, "unavailable");
+        const { boardReadRows: rows, boardReadBytes: bytes } = binding.limits;
+        if (![rows, bytes].every(n => Number.isSafeInteger(n) && n > 0)) throw new RouteError(503, "unavailable");
+        if (size(query) > bytes) throw new RouteError(413, "oversize");
+        const { chat, turn, run, session, generation } = query;
+        if (turn && !chat || (run === undefined ? session !== undefined || generation !== undefined : !session || !generation))
+          throw new RouteError(400, "invalid");
+        try {
+          signal.throwIfAborted();
+          const grant = await binding.reader(auth, { chat: chat ?? null, turn, session, run, generation }, signal);
+          signal.throwIfAborted();
+          requireEvidence(grant.current(), "stale");
+          if (size(grant.value) > bytes) throw new RouteError(413, "oversize");
+          return grant.value;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error instanceof RouteError) throw error;
+          if (error instanceof JoinedTurnError || error instanceof EvidenceError && error.code === "stale")
+            throw new RouteError(409, "stale");
+          if (error instanceof EvidenceError && error.code === "forbidden") throw new RouteError(403, "forbidden");
+          throw new RouteError(503, "unavailable");
+        }
+      },
     }),
   ] as const;
 }

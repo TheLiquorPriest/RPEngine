@@ -1,7 +1,7 @@
-// The Live page, drawn as a browser would draw it:
+// The ledger component retained for old consumers. The registered route is mounted in board-desktop.test.tsx.
 // 1. Live turn lifecycle, Stop, and opening the Turn page on a run with an id of its own.
 // 2. `useThrottledRead` single-flight + 750 ms trailing throttle + unmount cleanup.
-// 3. Mobile-safe ledger-first LivePage on a 250-piece turn: never requests full turn trace (`trace=all`),
+// 3. Mobile-safe ledger-first ChatLivePage on a 250-piece turn: never requests full turn trace (`trace=all`),
 //    opens only one `client.follow` subscription, renders Phase badges (`Writing reply`,
 //    `Settling post-reply work`, `Settled — ready for next message`), top Pause/Stop/Stop-owed/Steer
 //    controls, aggregated `Owed` settling progress (29 character take-ins collapsed), active pieces at top
@@ -15,8 +15,7 @@ import type { LedgerOwedItem, LedgerPiece, PieceTraceReply, TraceRecord, TurnLed
 import { PAGE_DEFAULTS } from "../../src/shared/page-settings";
 import { type Route, AppContext, type UiApp } from "../../src/ui/app";
 import type { LiveListener, RpeClient } from "../../src/ui/client";
-import { LivePage } from "../../src/ui/pages/live";
-import { LIVE_PIECE_TRACE_TAIL } from "../../src/ui/pages/live/ledger-live";
+import { ChatLivePage, LIVE_PIECE_TRACE_TAIL } from "../../src/ui/pages/live/ledger-live";
 import { LIVE_REFETCH_THROTTLE_MS, useThrottledRead } from "../../src/ui/pages/live/throttled-read";
 import type { Timers } from "../../src/ui/roads";
 import { settle } from "./asking";
@@ -175,7 +174,7 @@ describe("the Live page on a run with an id of its own", () => {
 
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: app }, h(LivePage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: app }, h(ChatLivePage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       // Midway through the run, Stop.
@@ -283,7 +282,7 @@ describe("the Live page on a run with an id of its own", () => {
   });
 });
 
-describe("mobile-safe ledger-first LivePage on a 250-piece settling turn", () => {
+describe("mobile-safe ledger-first ChatLivePage on a 250-piece settling turn", () => {
   test("never fetches full turn trace, collapses 247 completed pieces and 29 take-ins, loads Turn files and bounded piece traces lazily, and wires top controls", async () => {
     const page = openPage();
     try {
@@ -379,7 +378,7 @@ describe("mobile-safe ledger-first LivePage on a 250-piece settling turn", () =>
 
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: app }, h(LivePage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: app }, h(ChatLivePage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
 
@@ -527,7 +526,7 @@ describe("mobile-safe ledger-first LivePage on a 250-piece settling turn", () =>
 
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: app }, h(LivePage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: app }, h(ChatLivePage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
 

@@ -739,7 +739,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
   });
   // RPH's small durable state, which also keeps an indexing job's plan with the job (plan 3.2 §7.5).
-  const durable = kvStore(app.db, app.writes);
+  const durable = kvStore(app.db, app.writes, options.authority?.jobs?.commit);
   // The index's readable file is written at the top of the chat's folder, worded by the lore's lines in force for the chat.
   const loreIndex = new LoreIndex({
     lore,
@@ -1572,6 +1572,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       },
       // RPH's first word of a job comes as it is queued, before its run builds its tools: a job of his own is known from it (`OwnJobs.told`).
       job: async (scope, job) => {
+        options.authority?.jobs?.told(job);
         ownJobs.told(job);
         const at = joined(scope);
         ledger.onJob(at, job);

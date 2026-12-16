@@ -3,6 +3,23 @@
 type Dispatch = <T>(open: () => T) => T;
 const openings = new WeakMap<object, Dispatch>();
 
+// Harness names the job after dispatch. Carry only this request's
+// separate chat placement and seat openings into that exact assignment.
+export function jobOpening(call: object) {
+  const dispatch = openings.get(call);
+  openings.delete(call);
+  if (!dispatch) return;
+  function once(run: Dispatch): Dispatch {
+    let used = false;
+    return open => {
+      if (used) throw Error("conflict");
+      used = true;
+      return run(open);
+    };
+  }
+  return { chat: once(dispatch), seat: once(dispatch) };
+}
+
 export function openingThread<T>(call: object, open: () => T): T {
   const dispatch = openings.get(call);
   if (!dispatch) return open();

@@ -15,7 +15,12 @@ import type { WorkMount } from "./mount";
 export type Dispatch = { invocation: string; slot: number; op: string; parent: number; task: number; conversation: number };
 export type IssuedTask = Dispatch & { lead: Producer; runner: Producer; session: string; call: string };
 export type WorkSelection = SeatOwner & Pick<Dispatch, "invocation" | "slot"> & { store: string; generationTask: number };
+export type TaskSelection = {
+  original: string; declaration: string; supervisor: string; agent: string; source: Ref;
+  expires: number; inputDigest: string; plan: string; approval: string;
+};
 export interface WorkSeal {
+  selection?(pin: ChildProof): TaskSelection;
   continuity(writer: string, store: string): string | undefined;
   seal(store: string, value: unknown): string | undefined;
 }
@@ -31,10 +36,11 @@ function dispatch(pin: ChildProof): IssuedTask {
 
 // A fresh issuer must bind both enrollments to the new holder. Compare
 // everything else to the original, whose own writer is sealed separately.
-function commitment(pin: ChildProof) {
+function commitment(pin: ChildProof, selection?: TaskSelection) {
   const { parent, enrollment } = pin;
   const strip = (entry: typeof parent) => ({ ...entry, request: { ...entry.request, writer: undefined } });
-  return digest({ ...pin, parent: strip(parent), enrollment: strip(enrollment) });
+  const approval = selection ? pin.approval.task?.settlement?.approval ?? digest(pin.approval) : pin.approval;
+  return digest({ ...pin, approval, parent: strip(parent), enrollment: strip(enrollment) });
 }
 
 function placementProof(item: ChildPlacement) {
@@ -64,7 +70,7 @@ function savedProof({ task, member, issuer }: SavedLaunch, supervisor?: Assignme
   return { task, proof: digest({ task, member, issuer }), supervisor: supervisor && digest(supervisor) };
 }
 
-type Start = { dispatch: IssuedTask; proof: string; writer: string; receipt: string };
+type Start = { selection?: TaskSelection; dispatch: IssuedTask; proof: string; writer: string; receipt: string };
 type Generation = ReturnType<typeof placement>;
 type Row = { body: string; seal: string; withdrawn: number };
 
@@ -81,6 +87,10 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
     const cut = signing.continuity(file.writer, store);
     requireWork(cut && nonblank(cut));
     const key = [user, store, digest([invocation, slot])];
+    // Installed launches are addressable by the authenticated thread.
+    // Their logical sealing key still includes the invocation and slot.
+    const address = (entry: string) => signing.selection && entry === "launch"
+      ? [user, store, digest(["launch", session]), "launch." + key[2]] : [...key, entry];
     const account = source.inventory(user).scope;
     const seal = (entry: string, body: string) => {
       const signed = signing.seal(store, ["work.issuance", account, seat, cut, key, entry, body]);
@@ -97,7 +107,7 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
       const row = db.query<Row, (string | number)[]>(`SELECT
         CASE WHEN octet_length(body)<=? THEN body END AS body, CASE WHEN octet_length(seal)<=? THEN seal END AS seal,
         withdrawn IS NOT NULL AS withdrawn FROM work_issuance WHERE user=? AND store=? AND child=? AND entry=?`)
-        .get(limits.inputBytes, limits.inputBytes, ...key, entry);
+        .get(limits.inputBytes, limits.inputBytes, ...address(entry));
       if (row) requireWork(!row.withdrawn && row.body && row.seal && row.seal === seal(entry, row.body));
       return row;
     };
@@ -111,7 +121,7 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
         requireWork(body === prior.body, "conflict");
         return;
       }
-      const row = db.run("INSERT INTO work_issuance VALUES(?,?,?,?,?,?,NULL)", [...key, entry, body, seal(entry, body)]);
+      const row = db.run("INSERT INTO work_issuance VALUES(?,?,?,?,?,?,NULL)", [...address(entry), body, seal(entry, body)]);
       const insert = db.query("INSERT OR IGNORE INTO evidence_retention VALUES(?,?,?,?,?)");
       for (const [kind, item] of [["placement", ""], ["session", session], ["session", pin.launch.session], ["run", pin.launch.run]]) {
         insert.run(user, path, chat ?? "", kind, item);
@@ -135,7 +145,7 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
     };
     const verify = (pin: ChildProof) => {
       const prior = start();
-      requireWork(prior.proof === commitment(pin) && same(prior.dispatch, dispatch(pin)) &&
+      requireWork(prior.proof === commitment(pin, prior.selection) && same(prior.dispatch, dispatch(pin)) &&
         pin.parent.request.writer === file.writer && pin.enrollment.request.writer === file.writer &&
         pin.parent.request.scope.principal === account.principal && pin.launch.agent.parent === pin.parent.request.agent.id &&
         pin.parent.request.store === store &&
@@ -158,7 +168,10 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
   return {
     capture(db: Database, pin: ChildProof, receipt: string, path: string) {
       const journal = at(db, pin);
-      journal.put("dispatch", { dispatch: dispatch(pin), proof: commitment(pin), writer: digest(journal.file.writer), receipt }, pin, path);
+      requireWork(!pin.approval.task?.settlement);
+      const selection = signing.selection?.(pin);
+      journal.put("dispatch", { dispatch: dispatch(pin), proof: commitment(pin, selection), selection,
+        writer: digest(journal.file.writer), receipt }, pin, path);
       journal.check();
     },
     place(db: Database, { pin, saved, placements }: Sponsorship, target: Ref, path: string, supervisor?: AssignmentMember) {
@@ -182,10 +195,12 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
       const journal = at(db, pin);
       journal.verify(pin);
       const launch = journal.get("launch");
-      if (launch) requireWork(launch.body === encode(savedProof(saved, supervisor)));
+      const proof = { ...savedProof(saved, supervisor), ...(signing.selection && {
+        invocation: pin.approval.call.invocation, slot: pin.launch.slot, run: pin.launch.run }) };
+      if (launch) requireWork(launch.body === encode(proof));
       else {
         requireWork(!items);
-        if (path) journal.put("launch", savedProof(saved, supervisor), pin, path);
+        if (path) journal.put("launch", proof, pin, path);
       }
       for (const item of items ?? []) requireWork(
         journal.generation(item.admission.locator.generationTask!)?.proof === placementProof(item));
@@ -199,6 +214,26 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
         }
       }
       journal.check();
+    },
+    // Only locators leave this bounded range. select reopens the signed
+    // dispatch and exact launch on the current file before either is used.
+    candidates(auth: CallAuth, seat: SeatOwner & { store: string }, after: string) {
+      const { user, session, store } = seat;
+      requireWork(signing.selection && authenticated(app, auth) && auth.user === user);
+      const { scan, documentBytes, inputBytes } = source.limits();
+      const rows = app.db.query<{ body: string; entry: string }, [number, string, string, string, string, number]>(
+        `SELECT CASE WHEN octet_length(body)<=? THEN body END AS body,entry FROM work_issuance
+         WHERE user=? AND store=? AND child=? AND entry>? ORDER BY entry LIMIT ?`)
+        .iterate(inputBytes, user, store, digest(["launch", session]), after, scan);
+      const result: { key: WorkSelection; run: string; entry: string }[] = [];
+      let bytes = documentBytes;
+      for (const { body, entry } of rows) {
+        if (!body || (bytes -= Buffer.byteLength(body)) < 0) return { result, more: true };
+        const { invocation, slot, task, run }: Pick<Dispatch, "invocation" | "slot" | "task"> & { run: string } = JSON.parse(body);
+        requireWork(entry === "launch." + digest([invocation, slot]));
+        result.push({ key: { ...seat, invocation, slot, generationTask: task }, run, entry });
+      }
+      return { result, more: result.length === scan };
     },
     select(auth: CallAuth, key: WorkSelection) {
       requireWork(authenticated(app, auth) && auth.user === key.user &&
@@ -221,7 +256,8 @@ export function workJournal(app: App, source: WorkMount, signing: WorkSeal) {
         task = item.prior;
       }
       journal.check();
-      return { dispatch: initial.dispatch, receipt: initial.receipt, writer: journal.file.writer, launch, placements };
+      return { dispatch: initial.dispatch, receipt: initial.receipt, writer: journal.file.writer, previous: initial.writer,
+        selection: initial.selection, launch, placements };
     },
     async withdraw(auth: CallAuth, key: WorkSelection) {
       requireWork(authenticated(app, auth) && auth.user === key.user && fits(key, source.limits().inputBytes));

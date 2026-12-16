@@ -33,6 +33,7 @@ import { type ConfigRead, portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
 import { toldRows } from "./events";
 import { jobRowOf } from "./jobs";
+import { readJobRecord, recordQuery, recordReply } from "./job-record";
 import type { Turns } from "./lane";
 import { readLiveDoc, readTaskGraph, summarizeLiveDoc, summarizeTaskGraph } from "./watches";
 import type { Expected } from "./own-jobs";
@@ -420,24 +421,23 @@ export function jobOps(deps: JobRoutesDeps) {
    * He starts a job, as his own and tied to no turn (R-27): of the chat the scope names, or of none, which the job's first word from
    * RPH claims (`OwnJobs`).
    */
-  const start = async (scope: Scope | UserScope, ask: Infer<typeof jobStartAsk>): Promise<{ job: JobView }> => {
+  const start = async (scope: Scope | UserScope, ask: Infer<typeof jobStartAsk>, call?: SteerCall): Promise<{ job: JobView }> => {
     // Claimed as his only once the chat is placed, as RPH starts it: no other job of the chat built meanwhile takes his start's place.
     let expected: Expected | undefined;
     try {
-      const view = await jobs.start(
-        scope,
-        {
-          agent: ask.definition,
-          brief: ask.brief,
-          ...(ask.given !== undefined ? { attach: ask.given } : {}),
-          ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
-          ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
-          ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
-        },
-        () => {
+      const request = {
+        agent: ask.definition,
+        brief: ask.brief,
+        ...(ask.given !== undefined ? { attach: ask.given } : {}),
+        ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
+        ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
+        ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
+      };
+      const view = call && turns.authority?.startJob
+        ? await turns.authority.startJob(call, scope, request, turns.ownJobs, () => jobs.start(scope, request))
+        : await jobs.start(scope, request, () => {
           expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition });
-        },
-      );
+        });
       return { job: viewOrThrow(view, "No job was started") };
     } finally {
       if (expected !== undefined) turns.ownJobs.forget(expected);
@@ -807,17 +807,20 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "He starts a job of no chat, as his own and tied to no turn, with any agent definition, its brief, what it is given and limits of its own.",
       body: jobStartAsk,
       reply: jobReply,
-      handle: ({ user, body }) => start({ user }, body),
+      handle: call => start({ user: call.user }, call.body, call),
     }),
     route({
       method: "POST",
       path: "/api/v1/chats/:chat/jobs",
+      // The installed writer verifies and places this chat under its
+      // admission barrier. An earlier insert would invalidate the pin.
+      ...(turns.authority?.startJob && { takesChat: false }),
       access: "page",
       group: "jobs",
       does: "He starts a job of the chat, as his own and tied to no turn, with any agent definition, its brief, what it is given and limits of its own.",
       body: jobStartAsk,
       reply: jobReply,
-      handle: ({ user, params, body }) => start({ user, chat: params.chat, session: NO_SESSION }, body),
+      handle: call => start({ user: call.user, chat: call.params.chat, session: NO_SESSION }, call.body, call),
     }),
     route({
       method: "POST",
@@ -898,10 +901,18 @@ export function jobRoutes(deps: JobRoutesDeps) {
       },
       reply: jobShownReply,
       long: true,
-      handle: async ({ user, params, query }) => {
+      handle: async call => {
+        const { user, params, query } = call;
+        const traceMode = query.trace ?? "all";
+        if (turns.authority) {
+          // The legacy aggregate has no authenticated agent breakdown,
+          // wait inventory or trace. Only the record can answer this mode.
+          if (traceMode !== "none") throw new RouteError(503, "unavailable");
+          const { job } = await readJobRecord(deps, call, params.job, {});
+          return { job, trace: [], usage: null, windows: [] };
+        }
         const job = await jobOf(user, params.job);
         const { scope } = job;
-        const traceMode = query.trace ?? "all";
         const JOB_LINE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended", "job"]);
         // A job's run is traced under its own id: in its turn's folder for a job a turn started, in its own session's for his own (a job of no chat's at the user's level).
         const readTrace =
@@ -950,8 +961,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart.",
-      reply: jobReply,
-      handle: async ({ user, params }) => ({ job: await jobOf(user, params.job) }),
+      query: recordQuery,
+      reply: recordReply,
+      handle: call => readJobRecord(deps, call, call.params.job, call.query),
     }),
     route({
       method: "GET",
@@ -1028,7 +1040,11 @@ export function jobRoutes(deps: JobRoutesDeps) {
         more: opt(jobLimitsAsk, "More of its limits, added to what it had."),
       }),
       reply: jobReply,
-      handle: ({ user, params, body }) => ops.resume(user, params.job, body),
+      handle: call => {
+        const resume = () => ops.resume(call.user, call.params.job, call.body);
+        return turns.authority?.resumeJob
+          ? turns.authority.resumeJob(call, call.params.job, call.body, turns.ownJobs, resume) : resume();
+      },
     }),
     route({
       method: "POST",

@@ -1,6 +1,7 @@
 // §5.3. Page wire for the two Live layouts. RunScope describes the recorded
 // work. BoardPath identifies the visible branch, never the caller's grant.
-import type { AgentRef, HaltCause, RunOutcome, RunScope, RunView, SessionAtWork, TraceEvent, TurnRunKind, Usage, WaitOn } from "./api";
+import type { SteerPress } from "./steer";
+import type { AgentRef, Effort, HaltCause, RunOutcome, RunScope, RunView, SessionAtWork, TraceEvent, TurnRunKind, Usage, WaitOn } from "./api";
 
 export interface BoardPath {
   space: string;
@@ -40,7 +41,18 @@ export interface BoardStream extends BoardKey {
   thinkingAt?: number;
 }
 
+/** Observations for this execution only, at its authenticated board cut. */
+export interface BoardActivity {
+  lead?: string;
+  chosen?: { workflow: string; phase?: string; seq: number };
+  lanes?: { lane: string | null; count: number }[];
+  progress?: { line: number; text: string; truncated: boolean };
+  release?: { message: string; at: number; kind: TurnRunKind };
+  waiting?: { count: number; oldest?: { kind: "player" | "approval" | "threshold"; id: string; at: number; agent: string } };
+}
+
 export interface BoardRun extends BoardKey {
+  activity?: BoardActivity;
   path: BoardPath;
   what: RunView["what"];
   source: "live" | "history" | "legacy";
@@ -95,7 +107,35 @@ export interface BoardWatermark extends BoardKey {
   through: number | null;
 }
 
+export type BoardPress = Omit<SteerPress, "op" | "confirmTurn">;
+export interface BoardImpact {
+  affected: string[];
+  survivors: string[];
+  lead: { run: string; turn: string } | null;
+}
+export interface BoardModel { connection?: string; model?: string; effort?: Effort }
+export type BoardChoice = { press: BoardPress; expires?: number } & (
+  | { kind: "session"; key: string; idle: boolean; lead?: boolean; held?: boolean; stop?: BoardImpact }
+  | { kind: "lane"; lane: string; held?: boolean; stop?: BoardImpact }
+  | { kind: "window"; name: string }
+  | { kind: "job"; job: string; stop?: BoardImpact }
+  | { kind: "talk" | "turn"; stop: BoardImpact }
+  | { kind: "stretch"; key: string; stop: BoardImpact }
+  | { kind: "lead"; agent: string }
+  | { kind: "agent"; agent: string; retry?: "now" | "again"; change?: boolean;
+      current?: BoardModel; pending?: BoardModel; applied?: BoardModel; character?: string }
+);
+export type BoardDecision = { press: BoardPress; id: string; at: number; expires?: number; text: string } & (
+  | { kind: "player"; agent: string; call: string; attach?: string[] }
+  | { kind: "approval"; agent: string; call: string; tool: string; lane: string; args: string; job?: string }
+  | { kind: "threshold"; job: string; questionRev: string; spent: number; threshold: number }
+);
+
 export interface BoardRead {
+  /** Opaque reader identity for clearing drafts and merging pages, never a credential. */
+  access?: string;
+  choices?: BoardChoice[];
+  waiting?: { rev: string; items: BoardDecision[] };
   scope: BoardPath;
   epoch: string;
   asOf: string;
