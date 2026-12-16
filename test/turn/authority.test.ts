@@ -8,6 +8,8 @@ import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { automatic } from "../../src/turn/authority/lead-release";
 import { issueLeads, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
+import { originalAuthority } from "../../src/turn/authority/original";
+import type { PlayedOwner } from "../../src/turn/authority/lead-receipt";
 import * as applicationAuthority from "../../src/turn/authority";
 import type { RetentionConnect } from "../../src/turn/retention-install";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -84,6 +86,7 @@ async function mounted(
   configure?: (input: AuthorityMount, at: App, turns: () => Turns | null) => void,
   options: {
     database?: string; generation?: string; appFile?: AppFile; after?: Area; file?: RetentionRoot["file"]; retained?: ReadonlyMap<string, FileEnrollment>;
+    played?: PlayedOwner;
     pending?(app: App, state: WriterState, owner: RetentionOwner,
       after: Parameters<PhysicalWriter["pending"]>[1]): ReturnType<PhysicalWriter["pending"]>;
   } = {},
@@ -229,6 +232,11 @@ async function mounted(
       },
       close: input.close,
     }, stop);
+    if (options.played) {
+      const { leadIssuer, limits, registry, hold, recover, work, live } = input;
+      Object.assign(input, originalAuthority(at, { owner, turns: () => composition.turns() ?? undefined,
+        played: options.played, leadIssuer, limits, registry, hold, recover, work, live }));
+    }
     return { owner, authority: input };
   };
   const composition = compose({ resumeOnStart: false, open: () => { throw Error("offline"); },
@@ -4671,6 +4679,7 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   const seed = await mounted(b);
   const scene = await seed.app.writes.run(() => {
     const store = seed.store.user(OWNER);
+    if (mode === "stream") seed.app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [OWNER, "talk-bay", chat, 30]);
     const turn = store.beginTurn({ chat, kind: "new" }).id;
     store.record({ kind: "turn", turn }, [{ lane: "story", op: "story.write", by: "keeper",
       value: { part: "scene", item: "sc-bay", value: { title: "Bay" } } }]);
@@ -4698,6 +4707,18 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   const { dev, ino } = await lstat(path, { bigint: true });
   const session = scene.id;
   const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
+  const history = mode === "stream";
+  if (history) {
+    const dir = join(b.paths.files, ".agents", "assistant");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "tools.yml"), 'tools:\n  correction_preview: "held"\n');
+    const root = fileEnrollment("fleet", { dev, ino }, seed.placement);
+    const members = [{ session, origin: { kind: "session" as const, scene: scene.scene, openedBy: scene.openedBy } },
+      ...["second", "thread", "talk-bay"].map(session => ({ session, origin: { kind: "talk" as const, opened: 30 } }))];
+    members.sort((a, b) => a.session < b.session ? -1 : 1);
+    retained.clear();
+    retained.set("fleet", { ...root, members: members.length + 1, async aliases() { return { items: members, done: true }; } });
+  }
   const generation = crypto.randomUUID();
   const registry = { rev: "active", roles: [], predicates: [],
     actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release"] };
@@ -4716,6 +4737,13 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
     policy: { rev: "approved", registry: digest(registry), registration: digest(registration) },
     output: { form, approval: "release" } };
   let assignment: LeadApproval | undefined;
+  let disclose = true;
+  const selected = { ref: "", rev: "" };
+  const played: PlayedOwner | undefined = history ? {
+    status: scope => installed.status(scope),
+    assistant: (_, hash) => disclose && assignment && hash === digest(assignment)
+      ? { id: "assistant-1", definition: "assistant" } : undefined,
+  } : undefined;
   let credential: Mounted["auth"];
   let decision: string | undefined;
   const permission = new AbortController();
@@ -4734,12 +4762,19 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
       issued = liveInputs(input);
       input.registry = () => registry;
       input.live!.actor = (actual, lead) => {
+        if (history && !lead && actual.scope.session === "talk-bay" && actual.scope.chat === chat
+          && actual.agent.definition === "assistant" && actual.store === plan.store) {
+          const { scope: { user, session, generation }, agent, run } = actual;
+          const id = crypto.randomUUID();
+          return { member: () => ({ id, kind: "talk", agent, run, scope: { user, chat, session }, generation }),
+            observe: () => () => {}, retained: () => undefined };
+        }
         if (!assignment || !lead || lead.key !== session || actual.scope.turn !== assignment.scope.turn || actual.agent.definition !== assignment.lead) return;
         request = actual;
         const scope = assignment.scope;
         member = { kind: "lead", scope, tag: scope.turn, id: actual.agent.id, generation: actual.scope.generation,
           agent: actual.agent, run: actual.run, incarnation: lead.incarnation };
-        return { member: () => member, observe() { first.placed.set(session, null); return () => {}; },
+        return { member: () => member, observe() { first.placed.set(history ? "fleet" : session, null); return () => {}; },
           retained(op) { const original = issued.saved.get(op); if (original) return { original }; } };
       };
       installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => registration,
@@ -4774,7 +4809,9 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
         },
       });
       Object.assign(input, installed.authority);
-    }, { retained, database: source.path }, false, undefined, { answers: [() => {
+    }, { retained, database: source.path, played }, false, undefined, { answers: history && assignment ? [
+      () => ({ pieces: [{ call: "correction_preview", args: selected }] }), { pieces: [{ text: "B" }] },
+    ] : [() => {
       if (!assignment || !request) throw Error("missing");
       output = crypto.randomUUID() + "Ω";
       const reply = form === "message" ? { pieces: [{ text: output }] } : replying(output, "A");
@@ -4852,6 +4889,40 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
       return;
     }
     if (mode === "withdraw") expect(permission.signal.aborted).toBe(true);
+    const path = "/api/v1/chats/:chat/evidence";
+    async function page(b: Mounted, impact = false) {
+      const address = path + (impact ? "/:id/impact" : "");
+      const route = b.app.routes.fix().get(address)!.get("GET")!.route;
+      if (!("handle" in route)) throw Error();
+      const reply: unknown = await route.handle({ auth: b.auth, user: OWNER, params: { chat, id: selected.ref },
+        query: { rev: selected.rev }, body: undefined, signal });
+      expect(replyProblems(b.app, "GET " + address, reply)).toEqual([]);
+      if (!isRecord(reply) || !Array.isArray(reply.items)) throw Error();
+      return reply.items;
+    }
+    if (history) {
+      await expect(page(first)).rejects.toMatchObject({ status: 404 });
+      source.insert("messages", { id: "reply", chat_id: chat, index_in_chat: 1, name: "A", content: "quay",
+        send_date: 2, swipes: '["quay"]', swipe_dates: "[2]" });
+      const end = { kind: "generation-ended" as const, chat, generation, message: "reply" };
+      first.lane.changed(end);
+      await first.lane.settled();
+      const choices = await page(first);
+      expect(choices.map(c => c.type)).toEqual(["input", "release", "saved"]);
+      selected.ref = choices[1].id;
+      selected.rev = choices[1].rev;
+      first.lane.changed(end);
+      await first.lane.settled();
+      expect(await page(first)).toEqual(choices);
+      const [impact] = await page(first, true);
+      expect(impact.coverageUnknown).toBeTrue();
+      expect(impact.edges).toMatchObject([
+        { related: { type: "saved" }, relation: "replacement", category: "unknown" },
+        { related: { type: "input" }, relation: "use", category: "dependent" },
+      ]);
+      expect(JSON.stringify(impact)).not.toContain(output);
+      expect(JSON.stringify(impact)).not.toContain("quay");
+    }
     await first.app.close();
     const reopened = await start();
     try {
@@ -4869,12 +4940,34 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
       expect(reopened.model.requests).toHaveLength(0);
       expect(approvals).toBe(mode === "stop" ? 0 : 1);
       if (accepted) {
+        if (history) {
+          expect((await page(reopened))[1]).toEqual({ type: "release", id: selected.ref, rev: selected.rev });
+          const send = () => reopened.authority.post(reopened.auth, "talk-bay", "bay", {
+            progress() {}, content() {}, finish() {}, error(e) { throw Error(e.code); },
+          }, signal, () => { reopened.placed.set("fleet", null); reopened.continuation.add("fleet"); },
+          { kind: "correction", chat, selection: { id: selected.ref, rev: selected.rev } });
+          disclose = false;
+          await expect(send()).rejects.toThrow();
+          expect(reopened.model.requests).toHaveLength(0);
+          disclose = true;
+          await send();
+          const answer = reopened.model.requests[1].messages.findLast(m => m.role === "toolResult");
+          expect(answer).toMatchObject({ isError: false });
+          expect(JSON.stringify(answer)).toContain(selected.rev);
+          expect(JSON.stringify(answer)).not.toContain(output);
+        }
         const prior = decision;
         decision = digest("other");
         expect(installed.status(scope)).toBeUndefined();
+        if (history) await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });
         decision = prior;
         expect(installed.status(scope)).toBe(state);
         if (mode === "stream") {
+          reopened.lane.changed({ kind: "message-edited", chat, message: "reply", hidden: true,
+            shown: { date: 2, hash: textHash("quay") } });
+          await reopened.lane.settled();
+          await expect(page(reopened)).rejects.toMatchObject({ status: 404 });
+          await expect(page(reopened, true)).rejects.toMatchObject({ status: 404 });
           await reopened.app.writes.run(db => {
             db.run("UPDATE turn_run SET reply=? WHERE user=? AND id=?", ["C", OWNER, run.id]);
           });

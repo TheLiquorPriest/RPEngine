@@ -41,6 +41,7 @@ import type { Setting } from "../app/setting-list";
 import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UNDERSTUDY, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, objectionsOf, playerMindOf, type SourceReader, understudyOf } from "../cast";
 import { groupAt, type JobMembers, nearAt, obsoletePersonal, playedAt, playsGroup } from "../cast/ensemble";
 import { mountAuthority, type AuthoritySource, type LaneAuthority } from "./authority";
+import { observeSave } from "./authority/lead-receipt";
 import { castJobReads, groupJobMembers } from "./group-jobs";
 import { RecentTalks } from "./talk-recent";
 import type { TalkReadBinding } from "./talk-reads";
@@ -482,7 +483,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const suggestions = new TreeSuggestions({ db: app.db, writes: app.writes, now: () => clock.now(), limits: (user, chat) => chats.suggestionLimits(user, chat) });
   // The tool calls of the agents that play a character, as the trace hears them: each reads its own calls' kept answers.
   const characterCalls = new CharacterCalls();
-  const runs = new Runs(app.db, app.writes);
+  const runs = new Runs(app.db, app.writes, options.authority?.leadIssuer && observeSave(app));
   // A file written with a turn named is told on the chat's live socket, so the Live page shows the turn's folder as it is written.
   const files = servedFiles(
     owner,

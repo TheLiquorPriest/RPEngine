@@ -14,12 +14,14 @@ import type { RetentionAuthority } from "../retention-install";
 import { registration, retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding,
   type ReadTemplate, type RetainedTalk } from "./enrollment";
 import { threadCommands } from "./thread-commands";
+import { bindPlayed, playedView, type PlayedOwner } from "./lead-receipt";
 import { chatStamp, sameScope } from "./owner";
 import type { Catalog, RunnerRequest, TalkOrigin, TalkRead, ThreadOwner } from "./types";
 
-type Projection = { source: Ref; version: string; rows: number; bytes: number };
+type Projection = { source: Ref; version: string; rows: number; bytes: number; played?: TrustedRunScope["path"] };
 type Inputs = Omit<EnrollmentOwner, "retain" | "submit" | "receipt" | "threads"> & {
   thread?: ThreadOwner["open"];
+  played?: PlayedOwner;
   // Independently resolve the page choice for the current recipient. Use
   // the same authority, projection stamp and limits as the held reader.
   correction?(db: Database, scope: TrustedRunScope, recipient: string, id: string, rev: string): Projection | undefined;
@@ -141,7 +143,11 @@ function closed(db: Database, page: TalkOrigin, run: string, bytes: number, cont
 
 // The private send context exists only during the installed enroll call.
 // A later locator, including a recovered call, cannot issue another original.
-export function originalAuthority(app: App, { correction, ...input }: Inputs): RetentionAuthority {
+export function originalAuthority(app: App, { correction, played, ...input }: Inputs): RetentionAuthority {
+  if (played) {
+    requireEvidence(!correction && input.leadIssuer, "conflict");
+    bindPlayed(app, played, input.limits);
+  }
   const sending = new AsyncLocalStorage<Send>();
   const { owner, turns, thread, ...ports } = input;
   const attest = owner.continuity;
@@ -151,7 +157,8 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
     const { scope, agent } = request;
     if (!scope.chat || !nonblank(id) || id.trim() !== id || !nonblank(rev) || rev.trim() !== rev
       || !app.hooks.assistant.correctionPreview?.()) return;
-    const view = correction?.(app.db, structuredClone(scope), agent.id, id, rev);
+    const view = played ? playedView(app, scope, request.store, agent)?.projection(id, rev)
+      : correction?.(app.db, structuredClone(scope), agent.id, id, rev);
     const limits = input.limits();
     if (view && Number.isSafeInteger(view.rows) && view.rows > 0 && view.rows <= Math.min(limits.rows, limits.scan)
       && Number.isSafeInteger(view.bytes) && view.bytes > 0 && view.bytes <= limits.bytes
@@ -354,7 +361,12 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
       },
       visible: (db, who, to, ref) => db === app.db && live() && sameScope(who, scope) && to === request.agent.id
         && (same(policy, ref) || !!source && same(source, ref)),
-      external: (db, ref) => db === app.db && live() && same(policy, ref) ? "current" : "unknown",
+      external(db, ref) {
+        if (db !== app.db || !live()) return "unknown";
+        if (same(policy, ref)) return "current";
+        if (played && view?.played && source && same(source, ref)) return { played: view.played };
+        return "unknown";
+      },
       provenance: () => undefined,
       delivery: db => !stale && db === app.db && current(page, original, registryDigest)
         && lookup(db, page, run, limits.bytes)?.row.state === "closed",

@@ -193,7 +193,9 @@ export class CorrectionPreview {
   readonly #pageKey = randomBytes(32);
   readonly #cursorKey?: Uint8Array;
 
-  constructor(private readonly authenticate: Authenticate, cursorKey?: Uint8Array) {
+  constructor(private readonly authenticate: Authenticate, cursorKey?: Uint8Array,
+    readonly choices?: (auth: CallAuth, chat: string, signal: AbortSignal) =>
+      { message: string; items: { type: RevisionRecord["type"]; id: string; rev: string }[] } | undefined) {
     this.#cursorKey = cursorKey;
   }
 
