@@ -127,7 +127,7 @@ export function useReaderBoard(selection: Selection, attachment?: CommandSource[
     }
     async function read() {
       const { phase } = client.state.get();
-      if (phase !== "direct" && phase !== "relay") return;
+      if (client.visible?.get() === false || client.missing.get()?.length || phase !== "direct" && phase !== "relay") return;
       request?.abort();
       publish(false);
       const attempt = request = new AbortController();
@@ -187,8 +187,22 @@ export function useReaderBoard(selection: Selection, attachment?: CommandSource[
         request = undefined;
       }
     });
+    const shown = client.visible?.subscribe(visible => {
+      if (visible) void read();
+      else {
+        request?.abort();
+        request = undefined;
+        publish(false);
+      }
+    });
+    const permissions = client.missing.subscribe(missing => {
+      if (missing?.length) revoke();
+      else if (!current && !request) void read();
+    });
     void read();
     return () => {
+      permissions();
+      shown?.();
       off();
       delete owner.read;
       delete owner.observe;

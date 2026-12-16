@@ -5,6 +5,7 @@
 import type { BoardKey, BoardPath, BoardRead } from "../../../shared/board";
 import type { Activity } from "../../../shared/turn-activity";
 import type { HaltedTurn, LiveEvent, TurnReply } from "../../../shared/api";
+import { sourceId } from "../../board/read";
 import { endedWords } from "../../trace-view";
 
 /** Keep only the oldest wait's summary and count on the line. */
@@ -228,17 +229,40 @@ export interface RunSnapshot {
 }
 
 /** Consume one authorized page. Never keep the page, its previews, attachment ids or agent payloads. */
-export function boardLine(chat: string, page: BoardRead): RunSnapshot {
+export function boardLine(chat: string, page: BoardRead & { activeComplete?: boolean }): RunSnapshot {
   const { scope, epoch, asOf, runs, rows, watermarks, waitingRev } = page;
-  if (!scope.space || !scope.branch || !epoch || scope.epoch !== epoch || !asOf || page.more || page.next ||
-      page.gaps.length) throw new Error(page.gaps[0]?.reason ?? "unavailable");
+  if (!page.access?.trim() || !scope.space || !scope.branch || !epoch || scope.epoch !== epoch || !asOf ||
+      page.more !== !!page.next || page.waiting && page.waiting.rev !== waitingRev) throw new Error("stale");
   const live = runs.filter(r => r.source === "live");
+  // Earlier servers visited active candidates first. Missing active heads
+  // and projections were anonymous. History named its run and scope, and
+  // an unknown projection could also name a generation. Oversize could be either.
+  const user = runs[0]?.scope.user ?? page.gaps.find(g => g.scope)?.scope?.user;
+  const historical = new Set(runs.filter(r => r.source === "history" || r.source === "legacy").map(sourceId));
+  const complete = page.activeComplete;
+  for (const g of page.gaps) {
+    if (g.reason === "forbidden" || g.reason === "expired" || g.reason === "stale" ||
+        g.scope && (g.scope.chat !== chat || !g.scope.user || g.scope.user !== user || !g.scope.session) ||
+        live.some(r => r.run === g.run && (!g.generation || g.generation === r.generation))) throw new Error(g.reason);
+    if (complete === true) continue;
+    if (!g.run?.trim() || !g.scope) throw new Error(g.reason);
+    if (g.generation !== undefined && (!g.generation.trim() ||
+        !(g.reason === "unknown" && g.from === undefined && g.to === undefined) &&
+        !historical.has(sourceId({ scope: g.scope, run: g.run, generation: g.generation })))) throw new Error(g.reason);
+  }
+  if (complete !== undefined && complete !== true ||
+      complete === undefined && page.more && !historical.size && !page.gaps.length) throw new Error("unknown");
+  const keys = new Set(runs.map(sourceId));
+  if (keys.size !== runs.length || [...watermarks, ...rows, ...page.streamHeads].some(k => !keys.has(sourceId(k)))) throw new Error("stale");
   const seen = new Set<string>();
   for (const head of runs) {
     if (head.scope.chat !== chat || !head.scope.user || !head.scope.session || !head.run?.trim() || !head.generation?.trim() ||
         head.path.space !== scope.space || head.path.branch !== scope.branch || head.path.epoch !== epoch ||
         head.scope.user !== runs[0]?.scope.user) throw new Error("stale");
-    if (head.source !== "live") continue;
+    if (head.source !== "live") {
+      if (head.source !== "history" && head.source !== "legacy" || head.state === "active" || head.state === "preparing") throw new Error("unknown");
+      continue;
+    }
     if (seen.has(head.run) || head.state !== "active" || head.ended !== undefined ||
         !head.liveRev?.trim() || !Array.isArray(head.asking) || !Array.isArray(head.waits)) throw new Error("stale");
     seen.add(head.run);
@@ -247,11 +271,15 @@ export function boardLine(chat: string, page: BoardRead): RunSnapshot {
   if (!turns.length) {
     const last = runs.findLast(r => r.what === "turn" && (!scope.turn || r.turn === scope.turn));
     if (!last) return { line: NO_RUN };
-    if (!last.turn || last.state !== "ended") throw new Error("unknown");
+    if (!last.turn || last.state !== "ended") {
+      if (complete === true || page.more || page.gaps.length) return { line: NO_RUN };
+      throw new Error("unknown");
+    }
     const end = rows.findLast(row => sameRun(row, last) && row.lifecycle?.kind === "run_ended");
     const outcome = end?.lifecycle;
     const position = { run: last.run, generation: last.generation, scope: last.scope, path: last.path, through: end?.seq ?? 0, ended: true };
-    if (outcome?.kind !== "run_ended" || !end) return { line: NO_RUN, position, halted: last.turn };
+    if (outcome?.kind !== "run_ended" || !end)
+      return { line: NO_RUN, position, halted: page.more || page.gaps.length ? undefined : last.turn };
     if (outcome.status !== "failed" && outcome.status !== "limit") {
       return { line: NO_RUN, position, halted: outcome.status === "stopped" ? last.turn : undefined };
     }
@@ -274,7 +302,7 @@ export function boardLine(chat: string, page: BoardRead): RunSnapshot {
   let released = false;
   for (const row of rows) {
     if (!sameRun(row, head)) continue;
-    if (!Number.isSafeInteger(row.seq) || row.seq <= previous || row.seq > position.through || row.kind === "run_ended") throw new Error("stale");
+    if (!Number.isSafeInteger(row.seq) || row.seq <= previous || row.seq > position.through || row.kind === "run_ended" || row.lifecycle?.kind === "run_ended") throw new Error("stale");
     previous = row.seq;
     if (row.lifecycle?.kind === "run_started" || row.lifecycle?.kind === "resumed" && "run" in row.lifecycle) lead = row.agent?.id;
     if (row.kind === "released" && head.kind !== "settle") released = true;
@@ -302,6 +330,8 @@ export function boardLine(chat: string, page: BoardRead): RunSnapshot {
   // The selected path and live head must agree. A trace revision is not a control revision.
   const { attempt } = head.path;
   const target = scope.turn === head.turn && head.path.turn === head.turn && attempt?.trim() &&
+      (scope.take === undefined || scope.take === head.path.take) && (scope.input === undefined || scope.input === head.path.input) &&
+      (scope.scene === undefined || scope.scene === head.path.scene) && (scope.reality === undefined || scope.reality === head.path.reality) &&
       (scope.attempt === undefined || scope.attempt === attempt) && epoch.trim() && head.liveRev?.trim()
     ? Object.freeze({ chat, turn: head.turn, run: head.run, generation: head.generation, epoch, attempt, rev: head.liveRev })
     : undefined;

@@ -109,7 +109,7 @@ export function board(chat: string, turn?: string, run = "run-1", generation = "
   const agent = { id: "lead", definition: "author" };
   const head: BoardRun = { ...key, path, turn, what: "turn", source: "live", liveRev: "active", state: "active", started: 1, agents: [agent], held: false, sessions: [], waits: [], asking: [] };
   return {
-    scope: { ...path }, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", gaps: [], more: false, streamHeads: [],
+    access: "reader", scope: { ...path }, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", gaps: [], more: false, streamHeads: [],
     runs: turn ? [head] : [],
     watermarks: turn ? [{ ...key, epoch: path.epoch, asOf: "scan", oldest: through ? 1 : null, high: through || null, through: through || null }] : [],
     rows: turn && through ? [{ ...key, agent, at: 1, seq: 1, kind: "run_started", lifecycle: { kind: "run_started", run: "turn" } }] : [],

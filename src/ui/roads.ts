@@ -26,6 +26,7 @@ export type LiveUpdate =
   | ({ type: "events" } & LiveBatch)
   /** Updates were lost that no batch names: for one chat after its socket came back, or for every chat followed. */
   | { type: "reset"; chat?: string }
+  | { type: "suspended"; chat: string }
   | { type: "refused"; message: string }
   | { type: "ended" };
 
@@ -40,7 +41,7 @@ export interface RoadAnswer {
 export interface Road {
   readonly kind: "direct" | "relay";
   /** A request under RPE's API, with the page's credential. Rejects when RPE was not reached at all. */
-  request(method: string, path: string, body: string | undefined, token: string, options?: { binary?: boolean }): Promise<RoadAnswer>;
+  request(method: string, path: string, body: string | undefined, token: string, options?: { binary?: boolean; signal?: AbortSignal }): Promise<RoadAnswer>;
   /** Follows a chat's live events; resolves once RPE follows it for this page, rejects with RPE's words. */
   follow(chat: string): Promise<void>;
   unfollow(chat: string): Promise<void>;
@@ -331,6 +332,7 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
       const from = fresh.from.get(chat);
       if (from === undefined) {
         lost.add(chat);
+        emit({ type: "suspended", chat });
         continue;
       }
       confirmed.add(chat);
@@ -393,7 +395,10 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
       fresh.handle?.close();
     }
     socket = null;
-    for (const chat of confirmed) lost.add(chat);
+    for (const chat of confirmed) {
+      lost.add(chat);
+      if (!closed) emit({ type: "suspended", chat });
+    }
     confirmed.clear();
     if (closed || followed.size === 0) return;
     // RPE closes an open socket with its own code when the credential it opened with runs out or is replaced.
@@ -443,7 +448,7 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
     kind: "direct",
     async request(method, path, body, token, options) {
       const headers = options?.binary === true ? { authorization: `Bearer ${token}` } : headersFor(token, body);
-      const answer = await deps.fetch(new URL(path, base).toString(), { method, headers, ...(method === "GET" ? {} : { redirect: "error" }), ...(body === undefined ? {} : { body }) });
+      const answer = await deps.fetch(new URL(path, base).toString(), { method, headers, ...(method === "GET" ? options?.signal && { signal: options.signal } : { redirect: "error" }), ...(body === undefined ? {} : { body }) });
       if (options?.binary === true && typeof answer.arrayBuffer === "function") {
         const bytes = new Uint8Array(await answer.arrayBuffer());
         const contentType = answer.headers?.get?.("content-type") ?? undefined;

@@ -1,13 +1,14 @@
 // The HUD and reply marker share the chat's state follower. Startup and gap recovery
-// read one board page. A change during the read sets one invalidation bit. No live
-// records, approval contents, job payloads or model traffic are queued for replay.
+// read one board page. Buffer bounded live changes over that cut and repair
+// once if they cannot be applied at its scanned watermark.
 
+import { PAGE_DEFAULTS } from "../../../shared/page-settings";
 import type { Activity } from "../../../shared/turn-activity";
 import type { SyncState } from "../../../frontend/protocol-client";
 import type { LiveEvent } from "../../../shared/api";
 import type { StateView } from "../../../shared/state-view";
 import { createStore, type Readable } from "../../store";
-import { replyOf, type RpeClient, RpeError } from "../../client";
+import { replyOf, type RpeClient } from "../../client";
 import { errorWords } from "../../words";
 import { boardLine, foldRun, NO_RUN, samePath, sameRun, type Position, type RunLine, type RunSnapshot } from "./activity";
 
@@ -24,31 +25,36 @@ export interface ChatState extends Readable<SyncState> {
   stop(): void;
 }
 
-/** Each client's reads of a chat's state: the one out now, and the one asked for after it. */
-const FLIGHTS = new WeakMap<object, Map<string, { now: Promise<StateView>; after: Promise<StateView> | null }>>();
+// One state read per client, chat and reality. Release the underlying
+// request only when its last surface goes away.
+type StateRead = { now: Promise<StateView>; cancel: AbortController; readers: number };
+const FLIGHTS = new WeakMap<object, Map<string, StateRead>>();
 
-/**
- * The chat's state, read once at a time however many of the page's parts ask (the chat's own surfaces and a page of the drawer each
- * hold one): one asked while a read is out is answered by one read after it, which every part that asked meanwhile shares, since the
- * read out may have begun before the change that made them ask. A read of another reality (the GM page's pick) is a read of its own.
- */
-function stateRead(client: Pick<RpeClient, "call">, chat: string, reality: string | null): Promise<StateView> {
+function stateRead(client: Pick<RpeClient, "call">, chat: string, reality: string | null, signal: AbortSignal) {
   let flights = FLIGHTS.get(client);
-  if (flights === undefined) FLIGHTS.set(client, (flights = new Map()));
-  const out = flights;
-  const key = reality === null ? chat : `${chat}\u0000${reality}`;
-  const begin = (): Promise<StateView> => {
-    const flight = { now: (reality === null ? client.call("GET /api/v1/chats/:chat/state", { chat }) : client.call("GET /api/v1/chats/:chat/state", { chat }, { query: { reality } })).then(replyOf), after: null as Promise<StateView> | null };
-    out.set(key, flight);
-    const over = (): void => {
-      if (out.get(key) === flight && flight.after === null) out.delete(key);
-    };
-    flight.now.then(over, over);
-    return flight.now;
+  if (!flights) FLIGHTS.set(client, flights = new Map());
+  const key = JSON.stringify([chat, reality]);
+  let flight = flights.get(key);
+  const forget = () => { if (flights.get(key) === flight) flights.delete(key); };
+  if (!flight) {
+    const cancel = new AbortController();
+    const now = client.call("GET /api/v1/chats/:chat/state", { chat },
+      { signal: cancel.signal, query: reality === null ? undefined : { reality } }).then(replyOf);
+    flights.set(key, flight = { now, cancel, readers: 0 });
+    now.then(forget, forget);
+  }
+  flight.readers++;
+  const stop = () => {
+    if (--flight.readers === 0) {
+      forget();
+      flight.cancel.abort();
+    }
   };
-  const flight = out.get(key);
-  if (flight === undefined) return begin();
-  return (flight.after ??= flight.now.then(begin, begin));
+  signal.addEventListener("abort", stop, { once: true });
+  return flight.now.finally(() => {
+    signal.removeEventListener("abort", stop);
+    if (!signal.aborted) flight.readers--;
+  });
 }
 
 // The kept transport is local. An observation can be consumed once, by the
@@ -64,11 +70,15 @@ export function takeStop(client: object, chat: string, turn: string, target: Tar
 }
 
 /** The chat's state as the page shows it: the scene's reality's, or, with `reality`, that one's (the GM page's pick), which the page only looks at. */
-export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: string, heard?: (events: readonly LiveEvent[]) => void, reality: string | null = null): ChatState {
+export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSettings">, chat: string, heard?: (events: readonly LiveEvent[]) => void, reality: string | null = null): ChatState {
   // Before anything is read: no view, and a read on its way.
   const state = createStore<SyncState>({ chatId: chat, rev: null, view: null, status: "syncing", resyncs: 0, activity: null, canStop: null, failed: null });
   let alive = true;
-  let reading = false;
+  let attached = false;
+  let reading: AbortController | undefined;
+  let buffered: LiveEvent[] = [];
+  let bytes = 0;
+  const encoder = new TextEncoder();
   let again = false;
   /** The chat's run as the trace told it, and the state as RPE last gave it: the view shows Paused while the run's call is held by his pause. */
   let run: RunLine = NO_RUN;
@@ -141,17 +151,17 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
   };
 
   const read = (): void => {
-    if (!alive || refused !== null) return;
+    if (!alive || !attached || refused !== null) return;
     if (reading) {
       again = true;
       return;
     }
-    reading = true;
+    const { signal } = (reading = new AbortController());
     const mine = version;
     if (base) state.update(held => ({ ...held, status: "resyncing" }));
     const done = (view: StateView | null, error?: unknown): void => {
-      reading = false;
-      if (!alive) return;
+      if (!alive || signal.aborted) return;
+      reading = undefined;
       if (mine === version && refused === null) {
         if (view && view.chatId !== chat) {
           view = null;
@@ -172,7 +182,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
         } else {
           pending?.abort();
           pending = null;
-          if (error instanceof RpeError && (error.status === 401 || error.status === 403)) base = null;
+          if (error instanceof Error && "status" in error && (error.status === 401 || error.status === 403)) suspend(error.message);
           stateProblem = errorWords(error);
           discard();
         }
@@ -183,15 +193,15 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
         read();
       }
     };
-    stateRead(client, chat, reality).then(view => done(view), error => done(null, error));
+    stateRead(client, chat, reality, signal).then(view => done(view), error => done(null, error));
   };
 
   const snapshot = async (signal: AbortSignal): Promise<RunSnapshot> => {
-    const page = replyOf(await client.call("GET /api/v1/chats/:chat/board", { chat }, { signal }));
+    const page = replyOf(await client.call("GET /api/v1/chats/:chat/board", { chat }, { signal, singleAttempt: true }));
     signal.throwIfAborted();
     const result = boardLine(chat, page);
     const turn = result.halted;
-    if (!turn) return result;
+    if (!turn || dirty) return result;
     const { halted } = replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn/halted", { chat, turn }, { signal }));
     const h = halted.find(item => item.turn === turn);
     if (h) result.line = foldRun(chat, result.line, [{ chat, seq: 0, at: h.at, kind: "turn_halted", data: { turn, message: h.message, cause: h.cause } }]);
@@ -199,12 +209,14 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
   };
 
   const catchUp = (): void => {
-    if (!alive || refused !== null) return;
+    if (!alive || !attached || refused !== null) return;
     if (pending) {
       dirty = true;
       return;
     }
     dirty = false;
+    buffered = [];
+    bytes = 0;
     problem = null;
     const { signal } = (pending = new AbortController());
     discard();
@@ -218,97 +230,142 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
       run = result.line;
     }).catch(error => {
       if (signal.aborted) return;
-      dirty = false;
+      if (error instanceof Error && "status" in error && (error.status === 403 || error.status === 401)) {
+        suspend(error.message);
+        return;
+      }
       problem = errorWords(error);
     }).finally(() => {
       if (signal.aborted) return;
       pending = null;
+      const held = buffered;
+      buffered = [];
       if (dirty) catchUp();
-      else publish();
+      else {
+        if (!problem && held.length) receive(held, null, true);
+        publish();
+        tie();
+      }
     });
   };
 
+  function receive(events: readonly LiveEvent[], missed: { from: number; to: number } | null, replay = false) {
+    if (!alive || !attached || refused !== null) return;
+    if (!replay) heard?.(events);
+    let refresh = missed !== null;
+    let reload = refresh;
+    let released = false;
+    const before = run;
+    for (const event of events) {
+      if (event.chat !== chat) continue;
+      if (!replay && (!Number.isSafeInteger(event.seq) || event.seq < lastEvent)) {
+        refresh = true;
+        continue;
+      }
+      if (!replay && event.seq === lastEvent) continue;
+      if (!replay) lastEvent = event.seq;
+      if (event.kind === STATE_CHANGED || event.kind === REQUESTS_CHANGED) {
+        reload = true;
+        refresh = true;
+        continue;
+      }
+      if (pending) {
+        if (refresh || dirty) continue;
+        if (event.kind === "job") refresh = true;
+        else if (event.kind === "trace" || event.kind === "delta" || event.kind === "released" ||
+            event.kind === "history_hide" || event.kind === "turn_halted" || event.kind === "empty_reply") {
+          const limits = client.pageSettings?.get() ?? PAGE_DEFAULTS;
+          bytes += encoder.encode(JSON.stringify(event)).length;
+          if (buffered.length >= limits.boardRows || bytes > limits.filePieceBytes) refresh = true;
+          else buffered.push(event);
+        }
+        continue;
+      }
+      if (event.kind === "delta") {
+        const d = event.data;
+        if (refresh || !position || position.ended || d.run !== position.run || !d.scope ||
+            !d.generation || !sameRun(position, { run: d.run, scope: d.scope, generation: d.generation }) ||
+            (d.path && !samePath(position.path, d.path))) continue;
+      } else if (event.kind === "trace") {
+        const r = event.data;
+        if (r.scope?.chat !== chat) continue;
+        const kind = r.event.kind;
+        if (!position || r.run !== position.run) {
+          if (kind === "run_started" || kind === "resumed" && "run" in r.event ||
+              kind === "run_ended" && run.beside?.includes(r.run) ||
+              kind === "approval_asked" || kind === "approval_answered" || kind === "player_answered") refresh = true;
+          continue;
+        }
+        if (!r.generation || !sameRun(position, { run: r.run, generation: r.generation, scope: r.scope }) ||
+            (r.path && !samePath(position.path, r.path)) || !Number.isSafeInteger(r.seq)) {
+          refresh = true;
+          continue;
+        }
+        if (position.ended || r.seq <= position.through) continue;
+        if (r.seq !== position.through + 1 || kind === "run_started" || kind === "resumed" ||
+            kind === "paused" || kind === "approval_asked" || kind === "approval_answered" ||
+            kind === "job" || kind === "player_answered") refresh = true;
+        position.through = r.seq;
+        if (kind === "run_ended") {
+          position.ended = true;
+          marker?.abort();
+          marker = undefined;
+          release = undefined;
+        }
+      } else if (event.kind === "released") {
+        if (!position || position.ended || position.run !== event.data.run || event.data.at < (run.activity?.since ?? Infinity)) continue;
+        if (release !== undefined && release !== event.data.at) refresh = true;
+        else if (release === undefined && Number.isFinite(event.data.at)) {
+          release = event.data.at;
+          released = true;
+        }
+      } else if (event.kind === "job") {
+        refresh = true;
+      } else if (event.kind === "turn_halted" || event.kind === "empty_reply") {
+        // These notifications carry a turn, but no generation. Recover a cut if the run still appears live.
+        if (position && position.scope.turn !== event.data.turn) continue;
+        else if (run.activity?.state === "running" && !("gone" in event.data)) refresh = true;
+      } else if (event.kind !== "history_hide") continue;
+      if (!refresh && !problem) run = foldRun(chat, run, [event]);
+    }
+    if (refresh) catchUp();
+    else if (run !== before || released) {
+      publish();
+      if (released) tie();
+    }
+    if (reload) read();
+  }
+
+  function suspend(words?: string) {
+    if (!alive) return;
+    version++;
+    attached = ready = again = false;
+    refused = words ?? null;
+    if (words !== undefined) {
+      base = null;
+      position = undefined;
+    }
+    reading?.abort();
+    reading = undefined;
+    pending?.abort();
+    pending = null;
+    buffered = [];
+    discard();
+  }
+
   const unfollow = client.follow(chat, {
-    events(events, missed) {
-      if (!alive || refused !== null) return;
-      heard?.(events);
-      let refresh = missed !== null;
-      let reload = refresh;
-      let released = false;
-      const before = run;
-      for (const event of events) {
-        if (event.chat !== chat) continue;
-        if (!Number.isSafeInteger(event.seq) || event.seq < lastEvent) {
-          refresh = true;
-          continue;
-        }
-        if (event.seq === lastEvent) continue;
-        lastEvent = event.seq;
-        if (event.kind === STATE_CHANGED || event.kind === REQUESTS_CHANGED) {
-          reload = true;
-          if (event.kind === STATE_CHANGED && (!run.activity || problem)) refresh = true;
-          continue;
-        }
-        if (event.kind === "delta") {
-          const d = event.data;
-          if (refresh || pending || !position || position.ended || d.run !== position.run || !d.scope ||
-              !d.generation || !sameRun(position, { run: d.run, scope: d.scope, generation: d.generation }) ||
-              (d.path && !samePath(position.path, d.path))) continue;
-        } else if (event.kind === "trace") {
-          const r = event.data;
-          if (r.scope?.chat !== chat) continue;
-          const kind = r.event.kind;
-          if (!position || r.run !== position.run) {
-            if (pending || kind === "run_started" || kind === "resumed" && "run" in r.event ||
-                kind === "run_ended" && run.beside?.includes(r.run) ||
-                kind === "approval_asked" || kind === "approval_answered" || kind === "player_answered") refresh = true;
-            continue;
-          }
-          if (!r.generation || !sameRun(position, { run: r.run, generation: r.generation, scope: r.scope }) ||
-              (r.path && !samePath(position.path, r.path)) || !Number.isSafeInteger(r.seq)) {
-            refresh = true;
-            continue;
-          }
-          if (position.ended || r.seq <= position.through) continue;
-          if (r.seq !== position.through + 1 || pending || !ready || kind === "run_started" || kind === "resumed" ||
-              kind === "paused" || kind === "approval_asked" || kind === "approval_answered" ||
-              kind === "job" || kind === "player_answered") refresh = true;
-          position.through = r.seq;
-          if (kind === "run_ended") {
-            position.ended = true;
-            marker?.abort();
-            marker = undefined;
-            release = undefined;
-          }
-        } else if (event.kind === "released") {
-          if (pending) refresh = true;
-          if (!position || position.ended || position.run !== event.data.run || event.data.at < (run.activity?.since ?? Infinity)) continue;
-          if (release !== undefined && release !== event.data.at) refresh = true;
-          else if (release === undefined && Number.isFinite(event.data.at)) {
-            release = event.data.at;
-            released = true;
-          }
-        } else if (event.kind === "job") {
-          refresh = true;
-        } else if (event.kind === "turn_halted" || event.kind === "empty_reply") {
-          // These notifications carry a turn, but no generation. Recover a cut if the run still appears live.
-          if (pending) refresh = true;
-          else if (position && position.scope.turn !== event.data.turn) continue;
-          else if (run.activity?.state === "running" && !("gone" in event.data)) refresh = true;
-        } else if (event.kind === "history_hide") {
-          if (pending) refresh = true;
-        } else continue;
-        if (!refresh && !pending && ready && !problem) run = foldRun(chat, run, [event]);
-      }
-      if (refresh) catchUp();
-      else if (run !== before || released) {
-        publish();
-        if (released) tie();
-      }
-      if (reload) read();
+    events: receive,
+    suspended(reason) {
+      if (reason === "disconnected") base = null;
+      suspend();
     },
+    refused: suspend,
     reset() {
       if (!alive) return;
+      attached = true;
+      reading?.abort();
+      reading = undefined;
+      again = false;
       version++;
       lastEvent = 0;
       ready = false;
@@ -316,17 +373,10 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
       pending?.abort();
       pending = null;
       catchUp();
-      read();
-    },
-    refused(words) {
-      if (!alive) return;
-      version++;
-      ready = false;
-      refused = words;
-      base = null;
-      pending?.abort();
-      pending = null;
-      discard();
+      // Let the other observers leave the old state read before joining
+      // the replacement after a reset on the same client.
+      const mine = version;
+      queueMicrotask(() => { if (mine === version && !reading) read(); });
     },
   });
 
@@ -340,6 +390,8 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
     stop() {
       if (!alive) return;
       alive = false;
+      reading?.abort();
+      buffered = [];
       if (target) targets.delete(target);
       pending?.abort();
       marker?.abort();
