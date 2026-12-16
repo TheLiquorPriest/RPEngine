@@ -63,7 +63,7 @@ export function installedAssistant(turns: () => Turns | null, work: AuthorityMou
       if (authority.openThread && typeof at.talks.send === "function" && typeof authority.post === "function")
         actions.push("post");
       if (authority.closeIntent && at.harness.talks?.closeThread) actions.push("closeTalk");
-      // Jobs activation does not register new Assistant commands.
+      if (authority.steering && at.harness.talks?.stop) actions.push("stopTalk");
       const roles = actions.includes("post") ? [TALK_ROLE] : [];
       const predicates = typeof authority.beatCount === "function" ? ["beatCount"] : [];
       return { rev: digest({ actions, roles, predicates }), actions, roles, predicates };

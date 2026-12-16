@@ -111,6 +111,7 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
 
   const threads: ThreadOwner = {
     issued: fresh,
+    owns: (user, op) => !!app.db.query("SELECT 1 FROM talk_authorization WHERE user=? AND run=?").get(user, key(op)),
     connect(source) {
       requireEvidence(!writer, "conflict");
       writer = source;
@@ -144,7 +145,7 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     const { bytes, scan } = input.limits();
     const owner = digest(account), registry = digest(input.registry());
     const issuedBy = writer.seal(["credential", auth.credential.hash]);
-    const current = () => valid(call) && (!attest || fresh(auth))
+    const current = () => valid(call) && !writer?.jobPress?.(op) && (!attest || fresh(auth))
       && lane === input.turns() && same(here, writer?.current(session))
       && owner === digest(input.owner.current() ?? null) && registry === digest(input.registry());
     const head = await lane.authority.read(auth, { kind: "talk", operation: "talk-head", depth: "summary",

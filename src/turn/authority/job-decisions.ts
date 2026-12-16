@@ -83,7 +83,8 @@ export function jobDecisions(app: App, store: Store, mount: AuthorityMount, reso
   async function original(call: PressRequest, op: string) {
     const { auth, selection, signal } = call;
     const credential = auth.credential?.hash;
-    const valid = () => !signal.aborted && available() && call.user === auth.user && authenticated(app, auth);
+    const valid = () => !signal.aborted && available() && call.user === auth.user && authenticated(app, auth)
+      && !mount.threads?.owns?.(call.user, op);
     if (!credential || !valid()) return;
     const { action, press } = selection ?? {};
     const limits = mount.limits();

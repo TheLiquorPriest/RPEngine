@@ -26,7 +26,7 @@ export interface RunObservation {
   talk?: Revision;
   /** Resolve the revision through the enrolled thread's own Stock head. */
   signedTalk?: true;
-  job?: { target: JobTarget; stamp: string; stop?: boolean; expires?: number };
+  job?: { target: JobTarget; stamp: string; approvalOnly?: true; stop?: boolean; expires?: number };
   /** Only independently eligible actions. An exhausted standing stretch needs its own checkpoint. */
   agents?: readonly (Revision & { agent: string; attempt: string; retry?: "now" | "again"; change?: boolean;
     current?: RunOnChange; pending?: RunOnChange; applied?: RunOnChange })[];
@@ -44,6 +44,7 @@ export interface RunObservation {
 export interface BoardCut {
   rev: string;
   waitingRev?: string;
+  jobs?: number;
   idle?: readonly Inbox[];
   /** Invalidated synchronously by any change to visibility, membership, revision or waiting state. */
   current(): boolean;

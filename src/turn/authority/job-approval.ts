@@ -1,7 +1,9 @@
-import { createHmac } from "node:crypto";
-import type { LiveSelector, TrustedRunScope } from "rp-harness/contract";
+import { createHmac, randomUUID } from "node:crypto";
+import type { LiveSelector, TrustedRunScope, TrustedScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import { type ApprovalRow, jobQuestions } from "../approvals";
+import { boardGroup } from "../board/active";
+import type { BoardLookup } from "../board/observations";
 import { controls } from "../board/choices";
 import { digest, same } from "../evidence/scope";
 import type { SteerCall } from "../steer-binding";
@@ -17,13 +19,22 @@ export function jobApprovals(app: App, source: AuthoritySource) {
   const shown = new WeakMap<Operation, ReturnType<typeof presented>>();
   const guards = new WeakMap<Operation, () => boolean>();
 
+  const groups = new Map<string, { count: number; rev: string }>();
+  function changed(scope: TrustedRunScope, delta: number) {
+    const key = boardGroup(scope);
+    const count = (groups.get(key)?.count ?? 0) + delta;
+    if (count) groups.set(key, { count, rev: randomUUID() });
+    else groups.delete(key);
+  }
+
   // Index the held enrollments, never the page operations. A second owner
-  // of the same scope and run makes that selection ambiguous until release.
+  // of the same seat makes that selection ambiguous until release.
   function track(op: Operation, open: boolean) {
     const { enrollment, run, agent, scope } = op.facts;
     if (!enrollment || !run || agent?.job !== run) return;
-    const key = digest([scope, run]);
+    const key = digest(scope);
     const owners = jobs.get(key);
+    changed(scope, open ? 1 : -1);
     if (open) {
       if (owners) owners.add(op);
       else jobs.set(key, new Set([op]));
@@ -33,20 +44,29 @@ export function jobApprovals(app: App, source: AuthoritySource) {
     }
   }
 
-  async function select(op: Operation, call: SteerCall, run: string, limits: ReturnType<LaneAuthority["jobReadLimits"]>) {
-    const { scope, live } = op.facts;
-    const { user, chat, session, generation, path } = scope;
-    const { rows, preview } = limits;
-    const bytes = Math.min(limits.bytes, limits.documentBytes);
-    if (!path.attempt || !op.current() || user !== call.user || (live ? live.head.run : op.facts.run) !== run) return;
-    const key = digest([scope, run]);
-    const find = () => {
-      const owners = jobs.get(key);
-      if (owners?.size === 1) return owners.values().next().value;
-    };
+  function unique(scope: TrustedScope) {
+    const owners = jobs.get(digest(scope));
+    if (owners?.size === 1) return owners.values().next().value;
+  }
+
+  // Stock pins a chat actor's lane before attaching its observer. Only
+  // the committed producer can establish this lifetime, never a question.
+  function lane(scope: TrustedScope, id: string) {
+    const producer = unique(scope);
+    if (!producer || !sameScope(producer.scope, scope) || !producer.current()) return;
+    const { agent, run, checkpoint } = producer.facts;
+    const member = producer.held.liveActor?.member();
+    if (run && agent?.job === run && agent.agentLane === id && member?.kind === "job"
+      && member.run === run && member.job === run && same(member.agent, agent) && producer.current())
+      return digest([run, member.id, checkpoint]);
+  }
+
+  function held(scope: TrustedRunScope, run: string) {
+    const { path, session } = scope;
+    const find = () => unique(scope);
     const producer = find();
     const proof = producer && shown.get(producer);
-    if (!producer || !proof || producer.facts.run !== run || !sameScope(producer.scope, scope)) return;
+    if (!path.attempt || !producer || !proof || producer.facts.run !== run || !sameScope(producer.scope, scope)) return;
     const { member, target, at } = proof;
     const { actor, origin, basis, checkpoint } = producer.facts;
     const { id, callId } = target;
@@ -62,6 +82,57 @@ export function jobApprovals(app: App, source: AuthoritySource) {
     };
     if (!enrolled()) return;
 
+    function matches(page: ApprovalRow[]) {
+      const pending = page.filter(row => row.state === "waiting");
+      const [row] = pending;
+      return pending.length === 1 && row.id === id && row.answer === null && row.answered === null
+        && same(row.agent, member.agent) && row.call === callId && row.asked === at && row.tool === target.tool
+        && row.lane === target.lane && digest(row.args) === target.argsDigest;
+    }
+    return { producer, member, target, at, enrolled, matches, custody: { actor, origin, basis, checkpoint } };
+  }
+
+  // A signed board sees the very same gate as Jobs. Pin the independent
+  // producer and its one committed question through the end of the read.
+  const board: BoardLookup = (catalog, budget) => {
+    const group = boardGroup(catalog);
+    const at = groups.get(group);
+    const rev = at?.rev ?? digest([group, 0]);
+    const pins: (() => boolean)[] = [];
+    const current = () => !budget.signal.aborted && groups.get(group) === at && pins.every(check => check());
+    return {
+      rev, jobs: at?.count ?? 0, current,
+      async read(scope, run, signal) {
+        if (!at || !current() || boardGroup(scope) !== group || pins.length >= budget.rows) return;
+        const proof = held(scope, run);
+        if (!proof) return;
+        const bytes = Math.min(budget.bytes, source.limits().documentBytes);
+        const cut = source.jobs?.waiting(scope, run, bytes);
+        const view = await cut?.read(scope, run, signal);
+        const gates = view?.waiting?.approvals;
+        if (!cut || !view?.job || !view.waiting || view.waiting.rev !== cut.waitingRev
+          || !same(view.members, [proof.member]) || gates?.length !== 1 || gates[0].at !== proof.at
+          || !same(gates[0].target, proof.target)) return;
+        const valid = () => !signal.aborted && proof.enrolled() && cut.current()
+          && proof.matches(jobQuestions(app.db, proof.member.scope, run, 1, bytes, "waiting") ?? []);
+        if (!valid()) return;
+        pins.push(valid);
+        view.job.approvalOnly = true;
+        return view;
+      },
+    };
+  };
+
+  async function select(op: Operation, call: SteerCall, run: string, limits: ReturnType<LaneAuthority["jobReadLimits"]>) {
+    const { scope, live } = op.facts;
+    const { user, chat, generation, path } = scope;
+    const { rows, preview } = limits;
+    const bytes = Math.min(limits.bytes, limits.documentBytes);
+    if (!path.attempt || !op.current() || user !== call.user || (live ? live.head.run : op.facts.run) !== run) return;
+    const proof = held(scope, run);
+    if (!proof) return;
+    const { producer, member, target, at, enrolled, custody } = proof;
+    const { id, callId } = target;
     const account = source.catalog(user, chat);
     if (!account || account.scope.user !== user || account.scope.chat !== chat || account.scope.generation !== generation
       || account.scope.host !== scope.host || account.scope.principal !== scope.principal || account.root !== account.scope.session
@@ -96,7 +167,7 @@ export function jobApprovals(app: App, source: AuthoritySource) {
       || waiting.threshold || waiting.approvals[0].at !== at || !same(waiting.approvals[0].target, target)) return;
     if (live && (!same(live.head.approval, target) || !same(live.head.job, job.target) || live.jobStamp !== job.stamp
       || !same(live.head.members, observed.members) || live.head.sessionIncarnation !== member.incarnation
-      || !same(live.custody, { actor, origin, basis, checkpoint }))) return;
+      || !same(live.custody, custody))) return;
     let expires = Infinity;
     const view = controls(app, { boardReadRows: rows, boardReadBytes: bytes, traceShownChars: preview }, observed,
       { what: "job", live: { what: "job", run, generation, scope: member.scope } }, cut.waitingRev, item => {
@@ -113,17 +184,17 @@ export function jobApprovals(app: App, source: AuthoritySource) {
       if (signal.aborted || !authenticated(app, call.auth) || !enrolled() || !cut.current()
         || !same(account, source.catalog(user, chat)) || writer !== source.writer(account.scope)
         || source.store(account.scope) !== account.store || !checks.every(check => check()) || app.now() >= expires) return false;
-      const pending = page.filter(row => row.state === "waiting");
-      const [row] = pending;
-      return pending.length === 1 && row.id === id && row.answer === null && row.answered === null
-        && same(row.agent, member.agent) && row.call === callId && row.asked === at && row.tool === target.tool
-        && row.lane === target.lane && digest(row.args) === target.argsDigest;
+      return proof.matches(page);
     };
     if (live) guards.set(op, () => current(jobQuestions(app.db, member.scope, run, rows, bytes, "waiting") ?? []));
     return { selection: { id, call: callId, press: { ...decision.press, run, attempt: path.attempt } }, current };
   }
 
-  return { shown, track, select, allowed(op: Operation) {
+  function show(op: Operation, proof: ReturnType<typeof presented>) {
+    shown.set(op, proof);
+    changed(op.scope, 0);
+  }
+  return { show, board, lane, track, select, allowed(op: Operation) {
     const action = op.facts.live?.action;
     return action?.kind !== "approval" || !("job" in action) || guards.get(op)?.() === true;
   } };

@@ -7,11 +7,12 @@ import { boardGroup } from "../board/active";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
 import type { RetentionOwner } from "../retention-issuer";
-import type { LiveInputs, ObserveTalk, TalkActor } from "./types";
+import type { JobObserver, LiveInputs, ObserveTalk, TalkActor } from "./types";
 
 export function signedLive(app: App, owner: RetentionOwner, turns: () => Turns | undefined,
   limits: () => AuthorityLimits): LiveInputs {
   let read: ObserveTalk | undefined;
+  let jobs: JobObserver | undefined;
   let signal: AbortSignal | undefined;
   const observed = new Map<string, { writer: string; store: string; actor: TalkActor }>();
   const revisions = new Map<string, { count: number; rev: string }>();
@@ -25,9 +26,10 @@ export function signedLive(app: App, owner: RetentionOwner, turns: () => Turns |
   }
 
   return {
-    observeTalk(active, stop) {
+    observeTalk(active, stop, jobBoard) {
       requireEvidence(!read, "conflict");
       read = active;
+      jobs = jobBoard;
       signal = AbortSignal.any([stop, app.builds.withdrawing, app.builds.stopping]);
       signal.addEventListener("abort", () => {
         observed.clear();
@@ -36,8 +38,14 @@ export function signedLive(app: App, owner: RetentionOwner, turns: () => Turns |
       return scope => revisions.get(boardGroup(scope))?.count ?? 0;
     },
     activation(scope, selector) {
-      if (!signal || signal.aborted || app.builds.barred || scope.user !== app.auth.owner
-        || selector && (selector.kind !== "run" || selector.generation !== scope.generation)) return;
+      if (!signal || signal.aborted || app.builds.barred || scope.user !== app.auth.owner) return;
+      if (selector?.kind === "lane") {
+        const actor = selector.chat === scope.chat && jobs?.lane(scope, selector.id);
+        if (!actor) return;
+        return { signal, lifetime: digest([scope.grant, selector, actor]) };
+      }
+      if (selector && (selector.kind !== "run" && selector.kind !== "job" || selector.generation !== scope.generation
+        || selector.kind === "job" && !jobs)) return;
       // source.activation has re-resolved the signed seat and path. Bind
       // the address, never the credential or an individual command intent.
       return { signal, lifetime: digest([scope.host, scope.generation, scope.grant, selector ?? null]) };
@@ -85,21 +93,24 @@ export function signedLive(app: App, owner: RetentionOwner, turns: () => Turns |
         || budget.bytes > ceiling.bytes) return;
       const group = boardGroup(catalog);
       const at = revisions.get(group);
-      const rev = digest([original.revision, group, at?.rev ?? null]);
+      const cut = jobs?.board(catalog, budget);
+      const rev = digest([original.revision, group, at?.rev ?? null, cut?.rev ?? null]);
       const pins: (() => boolean)[] = [];
       const current = () => !budget.signal.aborted && at === revisions.get(group)
-        && same(original, account(catalog)) && pins.every(valid => valid());
+        && (!cut || cut.current()) && same(original, account(catalog)) && pins.every(valid => valid());
       return {
-        rev, current,
-        // No signed answer issuer is installed. The authorized decision
-        // set is empty, independently of any visible wait records.
-        waitingRev: rev,
+        rev, current, jobs: cut?.jobs, waitingRev: rev,
         async read(scope, run, stop) {
           stop.throwIfAborted();
           requireEvidence(current() && boardGroup(scope) === group && pins.length < budget.rows, "stale");
           const live = read?.(scope, run);
           const found = live && observed.get(live.member.id);
-          if (!found || !live || !same(live, found.actor)) return;
+          if (!live) {
+            const view = await cut?.read(scope, run, stop);
+            if (view?.waiting) return { ...view, waiting: { ...view.waiting, rev } };
+            return;
+          }
+          if (!found || !same(live, found.actor)) return;
           const { writer, store } = found;
           pins.push(() => observed.get(live.member.id) === found && same(read?.(scope, run), live));
           return { scope, writer, store, run, state: "active", members: [live.member], complete: true, signedTalk: true };

@@ -11,7 +11,7 @@ import { waitingApproval } from "../steer";
 import { jobOwner } from "./job-owner";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
-import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
+import type { Admission, AuthorityMount, AuthoritySource, Catalog, JobObserver, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
 
 const installations = new WeakMap<App, AuthorityMount | null>();
 
@@ -173,17 +173,22 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   const other = input.original;
   const reserve = input.reserveJob;
   const threads = input.threads;
+  const registration = input.jobRegistration;
   const available = () => {
     const view = inventory(owner);
-    return threads === input.threads && live === input.live && other === input.original
+    return registration === input.jobRegistration && threads === input.threads && live === input.live && other === input.original
       && reserve === input.reserveJob && !app.builds.barred && !app.builds.stopping.aborted
       && !view.barred && view.state === "ready";
   };
   const jobs = live && reserve && jobOwner(app, store, input, reserve, catalog, resolve, available, sign);
   const issue: AuthorityMount["original"] = jobs ? async (call, op) => {
     const action = call.selection?.action;
-    if (jobs.owns(op) || action?.kind === "approval" && "job" in action) return jobs.original(call, op);
-    if (input.jobRegistration && action) return;
+    const approval = action?.kind === "approval" && "job" in action;
+    const job = jobs.owns(op);
+    const thread = threads?.owns?.(call.user, op);
+    if (job && thread || thread && approval || job && (call.close || action && !approval)) return "ambiguous";
+    if (job || approval) return jobs.original(call, op);
+    if (registration && !call.close && (action ? action.kind !== "stopTalk" : !thread)) return;
     return other?.call(input, call, op);
   } : other;
   input.leadIssuer?.connect?.(value => sign(["lead", owner, value]), ({ user, chat, session, turn }) =>
@@ -204,7 +209,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
   }
   let watching: ObserveTalk | undefined;
   let activeTalks: AuthoritySource["activeTalks"];
-  threads?.connect({ current: currentThread, seal: value => sign(["thread-command", owner, value]),
+  threads?.connect({ current: currentThread, jobPress: jobs?.owns, seal: value => sign(["thread-command", owner, value]),
     active: (scope, run) => watching?.(scope, run) });
   const jobCut = app.db.query<{ value: string; state: string }, [string, string, number]>(
     "SELECT value,state FROM job WHERE user=? AND id=? AND octet_length(value)<=? AND json_valid(value) AND json_extract(value,'$.state')=state");
@@ -212,10 +217,10 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
     get leadIssuer() { return input.leadIssuer; },
     ...(threads && {
       activeTalks: (scope: TrustedRunScope) => available() ? activeTalks?.(scope) : undefined,
-      observeTalk(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number) {
+      observeTalk(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number, jobBoard: JobObserver) {
         requireEvidence(!watching, "conflict");
         watching = read;
-        const attached = live?.observeTalk?.(read, stop);
+        const attached = live?.observeTalk?.(read, stop, jobs && jobBoard);
         if (attached) activeTalks = scope => {
           const held = count(scope);
           if (!stop.aborted && !input.leadIssuer && held === attached(scope)) return held;
@@ -248,7 +253,7 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       const { user, auth, signal } = call;
       const valid = () => !signal.aborted && available() && user === auth.user && authenticated(app, auth);
       requireEvidence(valid() && nonblank(op), "forbidden");
-      const held = await input.original?.({ user, auth: structuredClone(auth), signal, close: structuredClone(close) }, op);
+      const held = await issue?.call(input, { user, auth: structuredClone(auth), signal, close: structuredClone(close) }, op);
       requireEvidence(held !== "ambiguous", "conflict");
       if (!held) {
         requireEvidence(valid(), "forbidden");

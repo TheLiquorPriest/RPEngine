@@ -153,7 +153,7 @@ export function steering(app: App, input: AuthorityMount, available: () => boole
       const cut = board(structuredClone(catalog), budget);
       if (!cut) return;
       return {
-        rev: cut.rev, waitingRev: cut.waitingRev, idle: cut.idle,
+        rev: cut.rev, waitingRev: cut.waitingRev, idle: cut.idle, jobs: cut.jobs,
         current: () => valid(call) && input.live?.board === board && cut.current(),
         read: (scope, run, signal) => cut.read(structuredClone(scope), run, signal),
       };

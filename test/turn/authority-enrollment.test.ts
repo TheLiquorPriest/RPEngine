@@ -22,6 +22,15 @@ import { retainedBackup, retainedLink, retainedSources } from "../../src/app/ret
 import { originalAuthority } from "../../src/turn/authority/original";
 import { retentionAuthority, type EnrollmentOwner, type OriginalTalk, type ReadBinding, type ReadTemplate } from "../../src/turn/authority/enrollment";
 import { isRecord } from "../../src/shared/json";
+import { createClient, webConnector } from "../../src/ui/client";
+import { browserDeps } from "../../src/ui/roads";
+import { watchChat } from "../../src/ui/live-watch";
+import type { BoardWatch } from "../../src/ui/board/watch";
+import { readBoardReader } from "../../src/ui/board/reader";
+import { commandSource } from "../../src/ui/board/command-source";
+import { menuOf } from "../../src/ui/board/command-menu";
+import { dispatch } from "../../src/ui/board/command-wire";
+import { steerCall } from "../../src/ui/board/command-client";
 import { bindCorrection, type CorrectionHold } from "../../src/turn/correction-reader";
 import { EvidenceService } from "../../src/turn/evidence";
 import { digest, same } from "../../src/turn/evidence/scope";
@@ -1229,7 +1238,7 @@ async function installation(bed: Bed) {
     const body: unknown = await reply.json();
     if (!isRecord(body) || typeof body.session !== "string") throw Error("unavailable");
     const auth = app.auth.answer("page", body.session, "tcp")!;
-    return { call: pageRoutes({ app, auth, http: body.session }), server, headers: bearer(body.session) };
+    return { call: pageRoutes({ app, auth, http: body.session }), server, headers: bearer(body.session), token: body.session };
   }
   return { local, config: { lumiverse }, host, page };
 }
@@ -1685,12 +1694,51 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
       const { approval } = await request(reader, route + "/questions");
       if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
       question = approval.id;
-      const answer = await fetch(reader.server.loopback + "/api/v1/" + route + "/questions/" + question + "/answer", {
-        method: "POST", headers: { ...reader.headers, "content-type": "application/json" },
-        body: JSON.stringify({ ...decision, press: { ...approval.press, op } }),
-      });
-      if (!answer.ok) throw Error(await answer.text());
-      await answer.body?.cancel();
+      const deps = browserDeps();
+      let dropped = 0;
+      const client = createClient(webConnector(reader.server.loopback, { get: () => reader.token, set() {} }, {
+        ...deps, async fetch(url, init) {
+          const reply = await fetch(url, init);
+          if (reply.ok && init.method === "POST" && url.endsWith("/questions/" + question + "/answer")) {
+            await reply.body?.cancel();
+            dropped++;
+            throw Error("lost answer");
+          }
+          return reply;
+        },
+      }));
+      const ready = Promise.withResolvers<BoardWatch>();
+      const stop = watchChat(client, selected, deps.timers, watch => {
+        if (watch.loading) return;
+        if (watch.problem) ready.reject(Error(watch.problem));
+        else if (!watch.stale && watch.model.board) {
+          if (watch.model.board.more) watch.next();
+          else ready.resolve(watch);
+        }
+      }, () => ({ renderMs: 1, keepRuns: 4, keepFailures: 3 }));
+      try {
+        const selection = { chat: selected };
+        const grant = { ...await readBoardReader(client, selection, signal), signal };
+        const watch = await ready.promise;
+        const source = commandSource({ selection, watch, grant }, app.now());
+        expect(source.page?.gaps).toEqual([]);
+        expect(source.page?.runs).toMatchObject([{ what: "job", run: id, source: "live",
+          activity: { waiting: { count: 1 } } }]);
+        const menu = menuOf(source, app.now());
+        expect(menu.choices).toEqual([]);
+        expect(menu.decisions).toMatchObject([{ kind: "approval", job: id, id: approval.id, call: approval.call, press: approval.press }]);
+        const [target] = menu.decisions;
+        if (target?.kind !== "approval") throw Error("missing control");
+        expect(await client.call("GET /api/v1/talks", {}, { query: { chat: selected } })).toMatchObject({ items: [] });
+        await expect(dispatch(steerCall(client), { kind: "approval", target, ...decision }, op, signal)).rejects.toThrow();
+        expect(dropped).toBe(1);
+        const session = source.page?.runs[0]?.scope.session;
+        if (!session) throw Error("missing session");
+        await expect(request(reader, "runs/" + id + "/stop", {
+          kind: "talk", session, press: { ...target.press, op },
+        })).rejects.toThrow();
+        expect(app.db.query("SELECT 1 FROM talk_authorization WHERE run LIKE 'press:%'").get()).toBeNull();
+      } finally { stop(); client.close(); }
     }
     updates.stop();
     expect((await ended.promise).state).toBe("done");

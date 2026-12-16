@@ -209,13 +209,19 @@ export interface ActorProof {
   retained(op: string): { original: Original; on?: Required<RunOnChange> } | undefined;
 }
 export type TalkActor = { member: LiveSelection; custody: NonNullable<LiveRecord["custody"]> };
+export interface JobObserver {
+  board: BoardLookup;
+  lane(scope: TrustedScope, id: string): string | undefined;
+}
 export type ObserveTalk = (scope: TrustedRunScope, run: string) => TalkActor | undefined;
 export interface ThreadWriter {
   active: ObserveTalk;
+  jobPress?(op: string): boolean;
   current(session: string): NonNullable<Original["close"]> | undefined;
   seal(value: unknown): string;
 }
 export interface ThreadOwner {
+  owns?(user: string, op: string): boolean;
   issued?(auth: SteerCall["auth"]): boolean;
   connect(writer: ThreadWriter): void;
   open(auth: CallAuth, chat: string | null, signal: AbortSignal): Promise<{ session: string; store: string; attempt: string }>;
@@ -224,7 +230,7 @@ export interface ThreadOwner {
 export interface LiveInputs {
   board?: BoardLookup;
   /** Return the count of attached members at this catalog, independently of trace intake. */
-  observeTalk?(read: ObserveTalk, stop: AbortSignal): (scope: TrustedRunScope) => number;
+  observeTalk?(read: ObserveTalk, stop: AbortSignal, jobs?: JobObserver): (scope: TrustedRunScope) => number;
   actor?(request: RunnerRequest, lead?: ProducerLeadSession): ActorProof | undefined;
   activation: LiveAuthority["activation"];
   mandate?(user: string, ref: Ref, action: SteerAction, press: SteerPress): Promise<SteerCall | undefined>;
@@ -262,7 +268,7 @@ export interface AuthorityMount {
 
 export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "seat" | "work" | "open" | "close" | "limits" | "registry"> {
   jobs?: ReturnType<typeof jobOwner>;
-  observeTalk?(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number): void;
+  observeTalk?(read: ObserveTalk, stop: AbortSignal, count: (scope: TrustedRunScope) => number, jobs: JobObserver): void;
   activeTalks?(scope: TrustedRunScope): number | undefined;
   openThread?: ThreadOwner["open"];
   withdrawThread?: ThreadOwner["withdraw"];

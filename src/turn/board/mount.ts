@@ -241,7 +241,7 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
           const entry = active?.next(after);
           // The signed installation has completed its startup barrier. A
           // missing start, index loss or unfinished admission stays a gap.
-          if (entry?.reason === "unknown" && enrolled !== undefined && enrolled === active?.count) return null;
+          if (entry?.reason === "unknown" && enrolled !== undefined && enrolled + (board?.jobs ?? 0) === active?.count) return null;
           return entry ?? null;
         },
         async project(scope, run, generation, head) {

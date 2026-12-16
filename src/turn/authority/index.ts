@@ -38,7 +38,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
   const talks = new Map<string, Set<Operation>>();
   const counts = new Map<string, number>();
   function track(op: Operation) {
-    if (!source.observeTalk || !op.facts.enrollment || !op.facts.run) return;
+    if (!source.observeTalk || !op.facts.enrollment || !op.facts.run || op.facts.agent?.job) return;
     const group = boardGroup(op.scope);
     const key = digest([op.scope, op.facts.run]);
     const set = talks.get(key) ?? new Set<Operation>();
@@ -63,7 +63,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
     if (!member || !same(member.agent, agent) || member.kind !== "talk" || member.run !== run
       || "root" in origin || !op.current()) return;
     return structuredClone({ member, custody: { actor, basis, checkpoint, origin } });
-  }, stop.signal, scope => counts.get(boardGroup(scope)) ?? 0);
+  }, stop.signal, scope => counts.get(boardGroup(scope)) ?? 0, questions);
   const legacy = env.trace;
   let peer: ContractFences | undefined;
   requireEvidence(env.durable && !env.durable.readOnly && source.cursorKey.length >= 32, "unavailable");
@@ -203,7 +203,7 @@ export function mountAuthority(app: App, store: Store, clock: Clock, env: Enviro
       const proof = presented(op, scope, ask);
       const immediate = await approvals.asked(scope, ask);
       requireEvidence(immediate === undefined && op && op.current(), "forbidden");
-      if (proof.member.job) questions.shown.set(op, proof);
+      if (proof.member.job) questions.show(op, proof);
       return undefined;
     },
   };

@@ -251,7 +251,7 @@ export function controls(app: Pick<App, "db">, limits: BoardLimits, facts: RunOb
     const pin = press(job.target.rev);
     const stop = job.stop && facts.complete && local.some(m => m.kind === "job" && m.job === run)
       ? { affected: [run], survivors: [], lead: null } : undefined;
-    add({ kind: "job", press: pin, expires: job.expires, job: run, stop });
+    if (!job.approvalOnly) add({ kind: "job", press: pin, expires: job.expires, job: run, stop });
     const q = waiting?.threshold;
     threshold = record.state === "asking";
     if (waitingRev && waiting?.rev === waitingRev && q && fresh(q) && record.state === "asking" && isRecord(record.asks)
