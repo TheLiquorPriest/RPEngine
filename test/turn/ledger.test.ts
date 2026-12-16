@@ -122,7 +122,7 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
       latest.add("store", STORE_MIGRATIONS);
       latest.add("harness", HARNESS_MIGRATIONS);
       const upgraded = migrate(db, latest, { user: USER, version: "test", backups: null, now: () => 3000 });
-      expect(upgraded.applied.map(m => m.version)).toEqual([39, 40, 41, 42]);
+      expect(upgraded.applied.map(m => m.version)).toEqual([39, 40, 41, 42, 43, 44]);
       for (const [index, table] of history.entries()) {
         expect(db.query(`SELECT rowid AS original, * FROM ${table}`).all()).toEqual([
           { ...before[index], trace_scope: "", ...(table === "turn_ledger_speech" && { source_seq: null }) },
@@ -859,7 +859,7 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     });
   });
 
-  test("pure ruling turn (composer workflow: 'ruling' or workflow tool call with 0 world/story/cast writes) opens zero owed items and settles immediately", async () => {
+  test("a pure ruling settles even with the Author's intent record, while a real change opens owed work", async () => {
     const b = await openTurnBed({
       contextWindow: AUTHOR_WINDOW,
       answers: [replying("Out of character: the ferry leaves at dawn.")],
@@ -872,9 +872,14 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     const authorRef: AgentRef = { id: "author-1", definition: "author", key: "author" };
     const release = { by: authorRef, form: "tags" as const, length: 11 };
 
-    // Case 1: Composer set `workflow: "ruling"` on intake (`turn_ledger.message.workflow === "ruling"`).
+    const intent = (turn: string) => ({
+      lane: "story" as const, op: "story.write", by: "author",
+      value: { part: "record", item: `rec:${turn}`, value: { intent: "Answer out of character.", decided: "The ferry leaves at dawn.", why: "The timetable.", rulings: "None." } },
+    });
+    // Case 1: The composer chose ruling and the Author wrote the reply's own record.
     const t1 = await b.app.writes.run((db) => {
       const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.addChanges(begun.id, [intent(begun.id)]);
       b.turns.ledger.beginTurn(db, {
         user: USER,
         turn: begun.id,
@@ -884,6 +889,7 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
       });
       return begun;
     });
+    expect(u.changes(t1.id).map((c) => c.applied)).toEqual([true]);
     await b.turns.ledger.onReleased({ user: USER, chat: CHAT, session: "s-ruling-1", turn: t1.id }, release, 10_500);
     await b.turns.ledger.settled();
     const l1 = await b.turns.ledger.read(USER, CHAT, t1.id);
@@ -937,6 +943,7 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     // Case 4: A `ruling` turn that DOES record an engine/world change keeps normal owed items.
     const t4 = await b.app.writes.run((db) => {
       const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.addChanges(begun.id, [intent(begun.id)]);
       u.addChanges(begun.id, engine(tick(10)));
       b.turns.ledger.beginTurn(db, {
         user: USER,
@@ -953,6 +960,20 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     expect(l4.owed.map((o) => o.item)).toEqual(expect.arrayContaining(["story", "cast", "engine", "close"]));
     expect(l4.state).toBe("replied");
     expect(b.turns.ledger.untoldOwedLanes(USER, CHAT, t4.id)).toEqual(expect.arrayContaining(["keeper", "clerk"]));
+
+    // Writing an earlier turn's record is a change to the story, even by the Author.
+    const t5 = await b.app.writes.run((db) => {
+      const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.addChanges(begun.id, [intent(t1.id)]);
+      b.turns.ledger.beginTurn(db, {
+        user: USER, turn: begun.id, chat: CHAT, session: "s-ruling-5",
+        message: { text: "((Correct the first entry))", id: "m-r5", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "ruling", feedback: null, received: 50_000 },
+      });
+      return begun;
+    });
+    await b.turns.ledger.onReleased({ user: USER, chat: CHAT, session: "s-ruling-5", turn: t5.id }, release, 50_500);
+    await b.turns.ledger.settled();
+    expect((await b.turns.ledger.read(USER, CHAT, t5.id)).owed.map((o) => o.item)).toEqual(expect.arrayContaining(["story", "cast", "close"]));
   });
 });
 

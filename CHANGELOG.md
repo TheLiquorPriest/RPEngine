@@ -22,6 +22,8 @@ Carries RPH 1.2.2.5.01 "Stock" on Pi 1.10.0.
 
 - After a restart, a saved answer stays with the question that asked for it. Reopening an old question cannot answer a newer one.
 - Undo on the GM’s desk checks the saved change and its receipt together. If someone has changed the same record since, Undo leaves their work in place.
+- An out-of-character ruling can settle as soon as the Author records the answer. The Keeper still follows up when play changes the story, cast or world.
+- A crowded scene can include many people and objects without losing the cast’s views from the turn folder.
 
 **To know before you update**
 

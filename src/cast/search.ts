@@ -46,7 +46,13 @@ export class MemorySearch {
       );
       for (const m of stale) this.#fed.set(`${user}\u0000${m.id}`, revisionOf(m));
     }
-    const found = await Promise.all(asked.map((word) => this.#index.search("memories", user, word, { scope: character, limit: Number.MAX_SAFE_INTEGER })));
-    return new Set(found.flatMap((hits) => hits.map((h) => h.id)));
+    // A crowded stage can supply more words than the shared worker pool has places.
+    // Keep one search in flight per reading and retain only the distinct memory ids.
+    const found = new Set<string>();
+    for (const word of asked) {
+      const hits = await this.#index.search("memories", user, word, { scope: character, limit: Number.MAX_SAFE_INTEGER });
+      for (const hit of hits) found.add(hit.id);
+    }
+    return found;
   }
 }

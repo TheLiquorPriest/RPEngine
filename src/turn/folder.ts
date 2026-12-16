@@ -196,7 +196,7 @@ export async function writeTurnFolder(d: FolderDeps, ask: FolderAsk): Promise<st
   try {
     cast = await ask.cast;
   } catch (error) {
-    failed.add(`The cast's views of those on stage could not be read for the turn's folder: ${error instanceof Error ? error.message : String(error)}`);
+    failed.add(`The cast's views of those on stage could not be read for the turn's folder: ${error instanceof Error ? error.message || error.name : String(error)}`);
   }
   const settled = await Promise.allSettled([
     write(TURN_FILES.lore, lorePart?.render(loreFields(ask, loreMap)).text),

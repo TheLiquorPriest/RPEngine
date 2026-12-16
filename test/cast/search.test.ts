@@ -72,6 +72,20 @@ async function recalled(b: Bench, cue: string): Promise<string[]> {
 }
 
 describe("memories found by words through the index", () => {
+  test("a stage with more cue words than the pool can queue still finds the first and last cues", async () => {
+    const { port, sent } = await openIndex();
+    const search = new MemorySearch(port);
+    const b = await openBench({ search });
+    const who = await bram(b);
+    await write(b, [memory(who, { text: "The ferry left." }), memory(who, { text: "A bell rang." }), memory(who, { text: "The mill closed." })]);
+    const record = b.t.record();
+    const cues = ["ferry", "oak table", "north gate", "brass key", "bell"];
+    const scanned = record.of(who, "memory").filter((m) => touches(m, cues)).map((m) => m.id);
+    expect(scanned).toHaveLength(2);
+    expect(await search.candidates(USER, record, who, cues)).toEqual(new Set(scanned));
+    expect(sent.searches).toBe(8);
+  });
+
   test("a memory written, changed and struck is found, found by its new words, and not found", async () => {
     const { port } = await openIndex();
     const b = await openBench({ search: new MemorySearch(port) });

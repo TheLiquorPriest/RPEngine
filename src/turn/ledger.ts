@@ -37,7 +37,8 @@ import { landedItem, perceivedTurn } from "../cast/perceive";
 import { isGone } from "../engine/scope";
 import { own } from "../engine/pack-kit";
 import { PLACE_OPS, placeSliceOf } from "../places/fold";
-import { StoryRecord, untoldCommitments, type UntoldCommitment } from "../story/record";
+import { STORY_OPS } from "../story/fold";
+import { keyedItemId, StoryRecord, untoldCommitments, type UntoldCommitment } from "../story/record";
 import { storyAt } from "../story/path";
 import { FINANCE_EVENTS } from "../shared/finance";
 import { isRecord } from "../shared/json";
@@ -850,6 +851,14 @@ export function postingEvidence(change: ChangeRow) {
   if (change.op !== FINANCE_EVENTS.txn || !isRecord(v) || !isRecord(v.data)) return undefined;
   const { payer, counterparty, kind, status, settles, unpaid, move, memo } = v.data;
   return { group: v.group, payer, counterparty, kind, status, settles, unpaid, move, memo };
+}
+
+/** The Author can record the answer to a ruling without changing the story. A correction to another turn still counts. */
+function ownRulingRecord(change: ChangeRow, turn: string): boolean {
+  if (change.by !== "author" || change.job !== null || change.lane !== "story" || change.op !== STORY_OPS.write || !change.applied) return false;
+  const write = change.value;
+  if (!isRecord(write) || write.part !== "record" || write.item !== keyedItemId("record", turn) || !isRecord(write.value)) return false;
+  return Object.entries(write.value).every(([field, text]) => ["intent", "decided", "why", "rulings", "next"].includes(field) && typeof text === "string");
 }
 
 /** Canonical head lane order for `turn.owed.untold.names` and summaries. */
@@ -2831,7 +2840,7 @@ export class TurnLedgerStore {
       // cast, or world owes no post-reply work (`workflows/ruling.md`).
       const pureRuling =
         workflow === "ruling" &&
-        changes.length === 0 &&
+        changes.every((change) => ownRulingRecord(change, turn)) &&
         !stagedAnything &&
         !promisedAnything &&
         !clockMoved &&
