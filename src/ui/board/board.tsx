@@ -3,6 +3,12 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "../icons";
+import { commandWords } from "./command-words";
+import { Controls, CommandStatus } from "./controls";
+import type { useBoard } from "./data";
+import { acceptsShortcut, laneFocus, runFocus, sessionFocus, waitingKnown } from "./desktop-focus";
+import { CommandLine } from "./line";
+import { Waiting } from "./waiting";
 import { Head, SessionName } from "./head";
 import { changeTab, focusScope, guarded, listKey, named } from "./keys";
 import { budget, laneName, nameOf, rail, running, useRoom } from "./layout";
@@ -10,7 +16,8 @@ import type { BoardItem, BoardProps, BoardSession, BoardTarget } from "./model";
 import { Sidecar } from "./sidecar";
 import { brief, legend, type Pane, tabs, words } from "./desktop-words";
 
-export interface DesktopProps extends BoardProps {
+export interface DesktopProps extends Omit<ReturnType<typeof useBoard>,
+  "line" | "sessionControls" | "laneControls" | "runControls" | "waiting" | "commands"> {
   mode: "wide" | "split";
   drawer: boolean;
   columnPx: number;
@@ -21,7 +28,6 @@ export interface DesktopProps extends BoardProps {
   focus(id: string): void;
   show(pane: Exclude<Pane, "compare"> | "waiting", target?: BoardTarget): void;
   inspect(item: BoardItem): void;
-  shortcut(key: string, target: BoardTarget | null): boolean;
   column(props: {
     data: BoardProps; id: string; title: string; rows: readonly BoardItem[];
     active: boolean; limit: number; lines: number; selected?: string;
@@ -30,7 +36,19 @@ export interface DesktopProps extends BoardProps {
 }
 
 export function Board(data: DesktopProps) {
-  const { board, focusId, mode, columnPx, panePx } = data;
+  const { steer } = data;
+  const access = steer.source.page?.access;
+  const lifetime = useRef({ steer, access, version: 0 });
+  const prior = lifetime.current;
+  if (prior.steer !== steer || access && access !== prior.access)
+    lifetime.current = { steer, access, version: prior.version + 1 };
+  if (steer.source.signal?.aborted || steer.problem === commandWords.access)
+    return <div class="rpe-desktop" role="alert">{commandWords.access}</div>;
+  return <Workspace key={lifetime.current.version} {...data} />;
+}
+
+function Workspace(data: DesktopProps) {
+  const { board, steer, focusId, mode, columnPx, panePx } = data;
   const root = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const room = useRoom(root, data.drawer);
@@ -40,7 +58,13 @@ export function Board(data: DesktopProps) {
   const [feed, merge] = useState(false);
   const [help, explain] = useState(false);
   const [filter, choose] = useState<string>();
-  const [pin, hold] = useState<string>();
+  const [pin, hold] = useState<{ id: string; head?: string; stamp?: string }>();
+  const [composePin, setComposePin] = useState(false);
+  const [revision, reselect] = useState(0);
+  const prefix = useRef<string | undefined>(undefined);
+  const opener = useRef<HTMLElement | undefined>(undefined);
+  // Keep the first observed execution for an id until an explicit re-selection.
+  const observed = useRef<{ id?: string; stamp?: string; revision?: number }>({});
   const [pane, switchPane] = useState<Pane>("agent");
   const [comparison, compare] = useState<string>();
   const [issue, say] = useState("");
@@ -64,12 +88,37 @@ export function Board(data: DesktopProps) {
   const current = sessions.find(s => s.id === (selected?.sessionId ?? focusId));
   const lane = lanes.find(l => l.id === focusId || current && l.sessions.includes(current));
   const active = current ?? lane?.sessions.find(s => included.has(s)) ?? sessions[0];
-  const target = current ?? selected?.head ?? lane ?? (run && run.id === focusId ? run : null);
-  const pinned = board.sessions.find(s => s.id === pin);
+  const pinned = board.sessions.find(s => s.id === pin?.id);
+  const ready = safe && !data.loading && !steer.stale && steer.board === board;
+  const decisions = ready && waitingKnown(steer);
+  const position = ready && current ? sessionFocus(steer, current, run, selected) : undefined;
+  const head = selected?.head ?? board.heads.find(h => h.id === focusId);
+  const selectedRun = ready && !current && !selected?.agent && !selected?.sessionId && head && (!run || head === run)
+    ? runFocus(steer, head) : undefined;
+  const selectedLane = ready && lane && lane.id === focusId ? laneFocus(steer, lane, run) : undefined;
+  const stamp = position?.stamp ?? (selectedRun ? JSON.stringify([head?.id, head?.path.attempt]) :
+    selectedLane?.stamp);
+  const changed = observed.current.id === focusId && observed.current.revision === revision &&
+    observed.current.stamp !== stamp;
+  useLayoutEffect(() => {
+    if (!ready) return;
+    if (observed.current.id !== focusId || observed.current.revision !== revision)
+      observed.current = { id: focusId, stamp, revision };
+    else if (changed) observed.current.stamp = undefined;
+  }, [ready, focusId, stamp, revision, changed]);
+  const mainFocus = changed ? undefined : position?.focus ?? selectedRun;
+  const otherHead = pinned?.heads.find(h => h.id === pin?.head);
+  const otherRow = pinned?.rows.find(r => r.id === comparison);
+  const other = ready && pinned && otherHead && (!comparison || otherRow)
+    ? sessionFocus(steer, pinned, otherHead, otherRow) : undefined;
+  const pinnedFocus = other && pin?.stamp === other.stamp ? other.focus : undefined;
+  // Numbered answers cannot shift to a remaining decision on a partial cut.
+  const canCompose = decisions || !steer.menu.decisions.length;
+  const lineFocus = canCompose ? composePin ? pinnedFocus : mainFocus : undefined;
   const inspecting = pane === "compare" && pinned && (expanded || !narrow);
   const merged = sessions.length ? feed : rows.length > 0;
   const feedId = JSON.stringify(["feed", run?.id]);
-  const compareId = JSON.stringify(["compare", pin]);
+  const compareId = JSON.stringify(["compare", pin?.id]);
   const bands = rail(lanes, included, columnPx, room.tap, active?.id);
   const cursor = bands.bands.flatMap(b => b.cells).find(cell => cell.session === active);
   const left = Math.max(0, Math.min(offset, bands.end - available));
@@ -81,8 +130,57 @@ export function Board(data: DesktopProps) {
     shown.flatMap(b => b.cells.filter(c => !c.folded).map(c => c.session.id));
   if (inspecting) mounted.push(compareId);
   const shares = budget(mounted, data.rows, merged ? feedId : active?.id);
-  const view: DesktopProps = safe ? data : { ...data, stale: true, commands: undefined, laneControls: undefined,
-    runControls: undefined, sessionControls: undefined };
+  const exit = () => {
+    (opener.current?.isConnected ? opener.current : root.current)?.focus();
+    opener.current = undefined;
+    setComposePin(false);
+  };
+  const view = {
+    board, mode, stale: !safe, loading: data.loading, problem: data.problem, behind: data.behind,
+    failures: data.failures, streams: data.streams, whole: data.whole, more: data.more,
+    next: data.next, refresh: data.refresh, panes: data.panes,
+    runControls(h: typeof board.heads[number]) {
+      const focus = ready && runFocus(steer, h);
+      if (!focus || !steer.menu.run(focus) && !steer.menu.stop(focus)) return null;
+      return <details data-run={h.id}><summary>{words.runControls}</summary><Controls steer={steer} kind="run" focus={focus} /></details>;
+    },
+    sessionControls(session: BoardSession) {
+      const focus = ready && (session === current ? mainFocus : sessionFocus(steer, session, run)?.focus);
+      if (!focus) return null;
+      const standing = focus.key && steer.menu.session(focus);
+      const actor = focus.agent && steer.menu.model(focus);
+      if (!standing && !actor) return null;
+      return <details><summary>{words.controls}</summary>
+        {standing && <Controls steer={steer} kind="session" focus={focus} />}
+        {actor && <Controls steer={steer} kind="agent" focus={focus} />}
+      </details>;
+    },
+    laneControls(group: typeof board.lanes[number]) {
+      const match = ready && laneFocus(steer, group, run);
+      return match ? <Controls steer={steer} kind="lane" focus={match.focus} /> : null;
+    },
+    waiting: decisions ? () => <Waiting steer={steer} onExit={exit} /> : undefined,
+  };
+
+  function selectOther(id: string) {
+    const row = pinned?.rows.find(r => r.id === id);
+    if (!pinned || !row) return;
+    const binding = ready ? sessionFocus(steer, pinned, row.head, row) : undefined;
+    hold({ id: pinned.id, head: row.head.id, stamp: binding?.stamp });
+    compare(id);
+  }
+
+  function select(id: string) {
+    if (id === focusId && changed) reselect(n => n + 1);
+    setComposePin(false);
+    data.focus(id);
+  }
+
+  useLayoutEffect(() => {
+    const key = prefix.current;
+    prefix.current = undefined;
+    if (key && lineFocus && !steer.shortcut(key, lineFocus)) say(words.unavailable);
+  });
 
   function focusSession(id: string, move = true) {
     if (!sessions.some(s => s.id === id)) choose(undefined);
@@ -94,12 +192,15 @@ export function Board(data: DesktopProps) {
     expand(false);
     merge(false);
     say("");
-    data.focus(id);
+    select(id);
   }
 
   function changePane(next: Pane) {
     switchPane(next);
-    if (next !== "compare") data.show(next, current ?? run);
+    if (next !== "compare") {
+      setComposePin(false);
+      data.show(next, current ?? run);
+    }
     if (narrow) expand(true);
   }
 
@@ -121,18 +222,20 @@ export function Board(data: DesktopProps) {
     const doc = el.ownerDocument;
     const scope = focusScope(el);
     const from = scope.activeElement;
-    if ((!from || from === doc.body || from.closest("nav")) &&
+    if ((!from || !from.isConnected || from === doc.body || from.closest("nav")) &&
       !scope.querySelector('[aria-modal="true"]') && !scope.querySelector("dialog[open]"))
       el.focus({ preventScroll: true });
   }, []);
   useLayoutEffect(() => {
+    if (data.loading) return;
     if (filter && !run) choose(undefined);
     if (pin && !pinned) {
+      setComposePin(false);
       hold(undefined);
       compare(undefined);
       if (pane === "compare") switchPane("agent");
     }
-  }, [filter, run, pin, pinned, pane]);
+  }, [filter, run, pin, pinned, pane, data.loading]);
   useLayoutEffect(() => {
     if (help) root.current?.querySelector<HTMLElement>(".desk-legend button")?.focus();
     else if (returnTo.current) {
@@ -221,8 +324,8 @@ export function Board(data: DesktopProps) {
     } else if (list && listKey(key, list, from, visibleRows.map(r => r.id), id => {
       if (!named(list, "data-board-row", id))
         pending.current = list.getAttribute("data-session-column") ?? undefined;
-      if (inCompare) compare(id);
-      else data.focus(id);
+      if (inCompare) selectOther(id);
+      else select(id);
     })) {
       // Use the mounted list's own disclosure and follow state.
     } else if (key === "Escape") {
@@ -233,10 +336,29 @@ export function Board(data: DesktopProps) {
       else if (from !== el) el.focus();
       else return;
     } else if (["/", "@", "#", "a", "p", "P", "s", "S", "r", "m"].includes(key)) {
-      const session = origin && owner ? owner : current;
-      const group = session ? board.lanes.find(l => l.sessions.includes(session)) : lane;
-      const dest = key === "P" || key === "S" ? group : key === "a" ? null : session ?? target;
-      if (!safe || !data.shortcut(key, dest ?? null)) {
+      const rowId = from.closest("[data-board-row]")?.getAttribute("data-board-row");
+      const row = rowId ? visibleRows.find(r => r.id === rowId) : undefined;
+      const laneKey = key === "P" || key === "S";
+      const choice = inCompare ? pinnedFocus : mainFocus ?? (laneKey && !changed ? selectedLane?.focus : undefined);
+      const decision = key === "a" && decisions ? steer.menu.decisions.find(d => !steer.blocked(d)) : undefined;
+      const focus = decision?.press.run ? { run: decision.press.run, generation: decision.press.generation } : choice;
+      const compose = ["/", "@", "#"].includes(key);
+      const group = from.closest("[data-lane]")?.getAttribute("data-lane");
+      const runId = from.closest("[data-run]")?.getAttribute("data-run");
+      const wrongList = (origin && !inCompare && owner && owner !== current) ||
+        (group && group !== lane?.id) || (runId && runId !== (position?.head.id ?? head?.id));
+      const wrongRow = rowId && (!row || row.head.run !== choice?.run || row.head.generation !== choice.generation ||
+        row.agent?.id !== choice.agent);
+      if (!ready || !focus || wrongList || wrongRow || (key === "a" && !decision) ||
+          (compose && !canCompose) || !acceptsShortcut(steer, key, focus)) {
+        say(words.unavailable);
+        return;
+      }
+      if (compose || key === "a") opener.current = from instanceof HTMLElement ? from : el;
+      if (compose && composePin !== inCompare) {
+        prefix.current = key;
+        setComposePin(inCompare);
+      } else if (!steer.shortcut(key, focus)) {
         say(words.unavailable);
         return;
       }
@@ -258,11 +380,11 @@ export function Board(data: DesktopProps) {
         <button type="button" class="desk-key" aria-pressed={current === session} onClick={() => focusSession(session.id)}>
           <SessionName session={session} />
         </button>
-        {view.sessionControls && <details><summary>{words.controls}</summary>{view.sessionControls(session)}</details>}
+        {view.sessionControls(session)}
       </div>}
       {limit ? <div class="desk-list">{data.column({ data: view, id, title, rows: items, limit, lines: data.lines,
         active: session ? running(session) && (other || !run || run.active) : run ? run.active : board.heads.some(h => h.active),
-        selected: other ? comparison : selected?.id, pick: other ? compare : data.focus, inspect: data.inspect })}</div> :
+        selected: other ? comparison : selected?.id, pick: other ? selectOther : select, inspect: data.inspect })}</div> :
         <p>{words.budget} {other ? words.expandSide : words.pickSession}</p>}
     </section>;
   }
@@ -272,9 +394,9 @@ export function Board(data: DesktopProps) {
     tabIndex={0} onKeyDown={keydown} onFocusIn={e => {
       if (e.target instanceof HTMLElement) focused.current = e.target;
     }} style={{ height: room.height > 0 ? room.height + "px" : undefined }}>
-    <Head data={view} filter={filter} choose={id => {
+    <Head data={view} decisions={decisions} filter={filter} choose={id => {
       choose(id);
-      if (id) data.focus(id);
+      if (id) select(id);
     }} />
     <div class="desk-tools">
       <button type="button" class="desk-key" disabled={!sessions.length} aria-pressed={merged} onClick={() => toggleFeed(!merged)}>
@@ -319,7 +441,7 @@ export function Board(data: DesktopProps) {
             <div aria-hidden="true" style={{ flex: "0 0 " + (shown[0]?.cells[0]?.left ?? 0) + "px" }} />
             {shown.map(({ lane, cells }) => <section key={lane.id} class="desk-band" aria-label={laneName(lane)}
               style={{ width: cells[cells.length - 1].end - cells[0].left + "px" }}>
-              <div class="desk-lane" style={{ maxWidth: available + "px" }}>
+              <div class="desk-lane" data-lane={lane.id} style={{ maxWidth: available + "px" }}>
                 <strong>{laneName(lane)}</strong>{view.laneControls?.(lane)}
               </div>
               <div class="desk-cells">
@@ -335,10 +457,20 @@ export function Board(data: DesktopProps) {
           </div>}
       </div>}
       {(!narrow || expanded) && <Sidecar data={view} current={current} pinned={pinned} select={focusSession}
-        pin={id => { hold(id); compare(undefined); if (!id) changePane("agent"); else switchPane("compare"); }}
+        pin={id => {
+          hold(id ? { id, head: position?.head.id, stamp: changed ? undefined : stamp } : undefined);
+          compare(undefined);
+          setComposePin(false);
+          if (!id) changePane("agent");
+          else switchPane("compare");
+        }}
         expanded={expanded} expand={() => expand(!expanded)} pane={pane} switchTo={changePane}
         min={min} max={max} width={side} resize={resize} comparison={inspecting ? column(pinned, true) : null} />}
     </div>
-    {data.line && <footer class="desk-foot"><fieldset disabled={!safe}>{data.line(target)}</fieldset></footer>}
+    <footer class="desk-foot">
+      {steer.source.signal && <CommandStatus steer={steer} />}
+      {lineFocus ? <CommandLine steer={steer} focus={lineFocus} onExit={exit} /> :
+        <span class="rpe-meta">{ready && !focusId ? commandWords.missing : words.unavailable}</span>}
+    </footer>
   </div>;
 }

@@ -16,7 +16,7 @@ function RunFacts({ head, data, now }: { head: BoardHead; data: BoardProps; now:
   const turn = head.scope.turn;
   const usage = head.usage;
   const outcome = data.board.rows.findLast(row => row.head.id === head.id && row.lifecycle?.kind === "run_ended")?.lifecycle;
-  return <div class="desk-line">
+  return <div class="desk-line" data-run={head.id}>
     <strong>{head.what} {brief(head.run)}</strong>
     <span>{head.state}{outcome?.kind === "run_ended" && " · " + outcome.status}</span>
     {head.phase && <strong>{brief(head.phase)}</strong>}
@@ -36,25 +36,26 @@ function RunFacts({ head, data, now }: { head: BoardHead; data: BoardProps; now:
       <span class="desk-warn" key={w.id}>{dependency(w.reason)} {words.since} <Stamp at={w.since} /></span>)}
     {turn && head.scope.chat && <button type="button" class="desk-key"
       onClick={() => app.go({ page: "turns", chat: head.scope.chat, at: [turn] })}>{words.turn} {brief(turn)}</button>}
-    {data.runControls && <details><summary>{words.runControls}</summary>{data.runControls(head)}</details>}
+    {data.runControls?.(head)}
   </div>;
 }
 
-export function Head({ data, filter, choose }: {
-  data: BoardProps; filter?: string; choose(id?: string): void;
+export function Head({ data, filter, choose, decisions }: {
+  data: BoardProps; decisions: boolean; filter?: string; choose(id?: string): void;
 }) {
   const { heads, gaps } = data.board;
   const active = heads.filter(h => h.active);
   const now = useNow(active.length > 0 && !data.stale);
   const current = heads.find(h => h.id === filter);
   const working = data.board.sessions.filter(s => s.streams.length || s.work.length && s.heads.some(h => h.active));
-  const questions = heads.flatMap(h => h.asking ?? []);
+  const questions = decisions && active.every(h => h.asking !== undefined)
+    ? active.flatMap(h => h.asking ?? []) : undefined;
   return <header class="desk-head" aria-label={words.status} tabIndex={0}>
     <div class="desk-line">
       <Icon name="pulse" />
       <strong role="status">{data.loading ? words.reading : data.stale ? words.stale : words.live} · {active.length} {words.active}
         {" · "}{counted(working.length, words.work)}</strong>
-      <span>{data.board.waitingRev === null ? words.noDecisions : counted(questions.length, words.question)}</span>
+      <span>{questions ? counted(questions.length, words.question) : words.noDecisions}</span>
       {data.behind > 0 && <span class="desk-warn">{counted(data.behind, words.missed)}</span>}
       {gaps.length > 0 && <span class="desk-warn">{counted(gaps.length, words.gap)} · {[...new Set(gaps.map(g => g.reason))].join(", ")}</span>}
       <button type="button" class="desk-key" onClick={data.refresh} disabled={data.loading}><Icon name="refresh" /> {words.refresh}</button>
@@ -67,7 +68,7 @@ export function Head({ data, filter, choose }: {
     </details>}
     <div class="desk-tabs" role="group" aria-label={words.filter} data-roving="">
       <button type="button" class="desk-key" aria-pressed={!current} tabIndex={current ? -1 : 0} onClick={() => choose()}>{words.all} · {heads.length}</button>
-      {heads.map(h => <button class="desk-key" type="button" key={h.id} aria-pressed={current === h}
+      {heads.map(h => <button class="desk-key" type="button" key={h.id} data-run={h.id} aria-pressed={current === h}
         tabIndex={current === h ? 0 : -1} onClick={() => choose(h.id)}>
         {h.what} {brief(h.run)} · {h.state}{h.phase && " · " + brief(h.phase)}
       </button>)}

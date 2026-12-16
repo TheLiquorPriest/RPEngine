@@ -44,7 +44,12 @@ export const words = {
 // Keep a stable suffix for distinguishing long names. Ids passed to actions stay intact.
 export function brief(value: string, limit = 96) {
   if (value.length <= limit) return value;
-  return value.slice(0, limit - 13) + "…" + value.slice(-12);
+  const suffix = Math.min(12, Math.floor(limit / 2));
+  let start = Math.max(0, limit - suffix - 1);
+  let end = value.length - suffix;
+  if (start && /[\uD800-\uDBFF]/.test(value[start - 1])) start--;
+  if (end < value.length && /[\uDC00-\uDFFF]/.test(value[end])) end++;
+  return value.slice(0, start) + "…" + value.slice(end);
 }
 
 export function dependency(reason: NonNullable<BoardHead["waits"]>[number]["reason"]) {

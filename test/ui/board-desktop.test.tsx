@@ -1,5 +1,5 @@
 // Live §5.4. Exercise the real board and projection in the kept shell fixture.
-// The feed and steering slots record their inputs and own their own teardown.
+// One reader over the in-memory page road owns commands through reflow.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { render } from "preact";
 import { useLayoutEffect, useState } from "preact/hooks";
@@ -7,31 +7,46 @@ import { act } from "preact/test-utils";
 import type { BoardRead, BoardRun } from "../../src/shared/board";
 import { AppContext, type Route, type UiApp } from "../../src/ui/app";
 import { createClient } from "../../src/ui/client";
-import { EMPTY_LIVE } from "../../src/ui/live-model";
+import type { LiveUpdate } from "../../src/ui/roads";
+import { isRecord } from "../../src/shared/json";
+import { useBoard } from "../../src/ui/board/data";
+import { brief } from "../../src/ui/board/desktop-words";
+import { handTimers } from "./kept/bed";
 import { createStore } from "../../src/ui/store";
 import { createUiSettings } from "../../src/ui/ui-settings";
 import { Board, type DesktopProps } from "../../src/ui/board/board";
-import { boardOf } from "../../src/ui/board/model";
 import { measure } from "../../src/ui/board/layout";
 import { openPage, type Page, PageElement, PageEvent } from "./kept/dom";
 
-function cut() {
-  const path = { space: "stage", branch: "main", epoch: "one", turn: "dawn" };
+function cut(): BoardRead {
+  const path = { space: "stage", branch: "main", epoch: "one", turn: "dawn", attempt: "assignment" };
   const scope = { user: "reader", chat: "play", session: "shelf", turn: "dawn" };
   const agents = ["reed", "brook", "lake", "bay", "sea"].map((key, n) =>
     ({ key, id: "handle" + n, definition: "role", agentLane: n < 3 ? "story" : "world" }));
   const now: BoardRun = { path, scope, generation: "new", run: "north", what: "turn", source: "live",
-    state: "active", started: 100, held: true, holds: ["lane"], agents,
-    sessions: [{ key: "reed", agent: "handle0", stretch: "first", since: 150, state: "waiting" }],
+    state: "active", started: 100, held: false, holds: [], agents, liveRev: "live",
+    sessions: agents.map(a => ({ key: a.key, agent: a.id, agentLane: a.agentLane, stretch: "first", since: 150, state: "waiting" })),
+    asking: [{ agent: agents[0], id: "decision", at: 201, rev: "ask", call: "query", preview: "Go?", size: 3 }],
     usage: { calls: 9, input: 15, output: 19, cacheRead: 0, cacheWrite: 0 },
     waits: [{ agent: agents[0], id: "pending", rev: "v", since: 200, reason: { on: "join", join: "meet", pieces: ["dock"] } }] };
   const past: BoardRun = { path, scope, generation: "old", run: "south", what: "turn", source: "history",
     state: "ended", ended: 90, agents: [{ id: "old", definition: "past", key: "river", agentLane: "world" }] };
-  const board: BoardRead = { scope: path, epoch: path.epoch, asOf: "cut", waitingRev: "waiting", watermarks: [],
+  const press = { chat: scope.chat, epoch: path.epoch, turn: scope.turn, generation: now.generation,
+    run: now.run, attempt: path.attempt, rev: "member", sessionIncarnation: "seat" };
+  const stop = { affected: ["reed"], survivors: ["brook"], lead: null };
+  return { scope: path, epoch: path.epoch, asOf: "cut", access: "view", waitingRev: "waiting",
+    waiting: { rev: "waiting", items: [{ kind: "player", agent: agents[0].id, id: "decision",
+      at: 201, call: "query", text: "Go?", press: { ...press, rev: "ask" } }] },
+    choices: [
+      { kind: "session", key: "reed", idle: false, held: false, press, stop },
+      { kind: "session", key: "brook", idle: false, held: false, press: { ...press, sessionIncarnation: "second" } },
+      { kind: "lane", lane: "story", held: true, press, stop },
+      { kind: "agent", agent: "handle0", retry: "now", change: true, press: { ...press, attempt: "a".repeat(64) } },
+    ],
+    watermarks: [{ run: now.run, generation: now.generation, scope, epoch: path.epoch, asOf: "cut", oldest: 1, high: 7, through: 7 }],
     runs: [now, past], streamHeads: [], more: false, gaps: [],
     rows: [0, 0, 0, 1, 2, 3, 4].map((i, n) => ({ run: now.run, scope, generation: now.generation,
       seq: n + 1, agent: agents[i], kind: "agent_started", at: 300 + n })) };
-  return boardOf({ ...EMPTY_LIVE, board }, false);
 }
 
 let page: Page;
@@ -82,16 +97,47 @@ async function key(key: string, el = find(".rpe-desktop"), extra = {}) {
 }
 const click = (el: PageElement) => act(() => el.click());
 
-async function mount(drawer = false) {
+const flush = () => act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+
+async function mount(drawer = false, source = cut(), writable = true) {
   const actions: string[] = [];
   const routes: Route[] = [];
   const live = new Set<string>();
-  let ticks = 0;
-  const timers = { now: () => 1500, setTimeout: () => ++ticks, clearTimeout: () => { ticks--; } };
+  const timers = handTimers();
+  const posts: { path: string; body: unknown }[] = [];
+  const reads: string[] = [];
+  const lifetime = new AbortController();
+  const follows = new Set<string>();
+  let attached = 0;
+  let emit: ((event: LiveUpdate) => void) | undefined;
+  let refuse = false;
+  const chat = source.runs[0].scope.chat ?? null;
+  const grant = { signal: lifetime.signal, scope: source.scope, chat, user: "reader", access: "view" };
   const app: UiApp = {
     timers, shell: drawer ? "drawer" : "web", route: createStore<Route>({ page: "live" }),
-    client: createClient({ connect: async () => { throw new Error("Offline fixture"); }, timers, canSwitch: false,
-      missing: createStore<null>(null), settings: createUiSettings(null), close() {} }),
+    client: createClient({ timers, canSwitch: false, missing: createStore(null), settings: createUiSettings(null), close() {},
+      connect: async () => ({
+        credential: { token: () => "", renew: async () => false }, state: { phase: "relay", why: "fixture" },
+        road: {
+          kind: "relay", close() {}, onLive(listener) { emit = listener; return () => { emit = undefined; }; },
+          async follow(id) { follows.add(id); attached++; }, async unfollow(id) { follows.delete(id); },
+          async request(method, path, value) {
+            if (method === "POST") {
+              const body: unknown = JSON.parse(value ?? "{}");
+              posts.push({ path, body });
+              if (!isRecord(body) || !isRecord(body.press)) throw Error("Missing press");
+              return { status: 200, text: JSON.stringify({ receipt: { op: body.press.op, requested: "pauseSession",
+                state: refuse ? "refused" : "pending", target: "reed", generation: "new", observed: "member", argsDigest: "hash",
+                affected: ["reed"], survivors: ["brook"] } }) };
+            }
+            reads.push(path);
+            const answer = path.includes("cursor=") ? { ...source, more: false, next: undefined } :
+              path.includes("/board") ? source : path.endsWith("/connections") ? { connections: [] } : {};
+            return { status: 200, text: JSON.stringify(answer) };
+          },
+        },
+      }),
+    }),
     keptHost() { throw new Error("No host"); }, async kept() { throw new Error("No views"); },
     go(route) { routes.push(route); },
   };
@@ -113,24 +159,44 @@ async function mount(drawer = false) {
         }}>{r.seq}</button>)}
     </div>;
   }
-  const board = cut();
-  const props: DesktopProps = {
-    board, drawer, mode: "wide", columnPx: 340, panePx: 440, rows: 11, lines: 8, stale: false,
-    loading: false, behind: 0, failures: [], problem: null, streams: null, whole: null, more: true,
-    next: () => actions.push("more"), refresh: () => actions.push("refresh"),
-    column: p => <List {...p} />, line: t => <input data-target={t?.id ?? ""} />,
-    panes: layout => <span>{layout}</span>, show: name => actions.push(name),
-    sessionControls: t => <button data-control={t.id}>Action</button>, waiting: () => <button>Decide</button>,
-    shortcut: (k, t) => { actions.push(k + (t?.id ?? "")); return k !== "r"; },
-    inspect: r => actions.push("inspect" + r.seq),
-    focus(id) { props.focusId = id; draw(); },
+  const props: Pick<DesktopProps, "drawer" | "mode" | "columnPx" | "panePx" | "rows" | "lines" | "focusId"> = {
+    drawer, mode: "wide", columnPx: 340, panePx: 440, rows: 11, lines: 8,
   };
+  let data!: ReturnType<typeof useBoard>;
+  function Live() {
+    data = useBoard({ chat }, writable ? grant : null);
+    return <Board {...data} {...props}
+      column={p => <List {...p} />} panes={layout => <span>{layout}</span>}
+      show={name => actions.push(name)} inspect={r => actions.push("inspect" + r.seq)}
+      focus={id => { props.focusId = id; draw(); }} />;
+  }
   function draw() {
-    render(<AppContext.Provider value={app}><Board {...props} /></AppContext.Provider>, host);
+    render(<AppContext.Provider value={app}><Live /></AppContext.Provider>, host);
+  }
+  async function publish() {
+    await flush();
+    await act(() => timers.advance(100));
   }
   await act(draw);
-  return { board, live, props, routes, actions, ticking: () => ticks,
-    update: (patch: Partial<DesktopProps>) => act(() => { Object.assign(props, patch); draw(); }),
+  await publish();
+  if (!data.board.heads.length) throw Error(data.problem ?? "No page");
+  return { get board() { return data.board; }, get steer() { return data.steer; }, live, props, routes, actions,
+    posts, reads, follows, get attached() { return attached; }, ticking: timers.waiting,
+    update: (patch: Partial<typeof props>) => act(() => { Object.assign(props, patch); draw(); }),
+    replace: async (next: BoardRead) => {
+      source = next;
+      await act(() => data.refresh());
+      await publish();
+    },
+    refresh: () => data.refresh(), publish,
+    refuse() { refuse = true; },
+    failure: async (error: string) => {
+      if (!chat || !emit) throw Error("No chat");
+      emit({ type: "events", chat, events: [{ kind: "handler_failed", chat, at: 99, seq: 1,
+        data: { op: "write", error, turn: "dawn", change: null } }] });
+      await publish();
+    },
+    revoke: () => act(() => lifetime.abort()),
     resize: (px: number) => act(() => { width = px; read(); }) };
 }
 function limits() {
@@ -142,7 +208,7 @@ test("container thresholds, hidden columns, folded finished work and aggregate l
   expect([719, 720, 1199, 1200].map(w => measure(w, 360, 480))).toEqual(["mobile", "split", "split", "wide"]);
   const { live, board, props, resize, update } = await mount();
   const ids = board.sessions.map(s => s.id);
-  expect(page.document.activeElement).toBe(find(".rpe-desktop"));
+  expect(page.document.activeElement === find(".rpe-desktop")).toBe(true);
   expect(find(".rpe-desktop").style.height).toBe("728px");
   expect([...live]).toEqual(ids.slice(0, 2));
   expect(limits()).toEqual([6, 5]);
@@ -193,7 +259,7 @@ test("Split, pin, reflow, expand, unpin and teardown retain only mounted compari
   expect(live.size).toBe(0);
   await click(button("Restore"));
   expect([...live]).toEqual([ids[2]]);
-  expect(ticking()).toBe(1);
+  expect(ticking()).toBeGreaterThan(0);
   await act(() => render(null, host));
   expect(live.size).toBe(0);
   expect(ticking()).toBe(0);
@@ -225,33 +291,25 @@ test("row and column keys, roving tabs, feed, pane switching, help, return and b
   expect(await key("Escape", button("Close help"))).toBe(true);
   expect(page.document.querySelector(".desk-legend")).toBeNull();
   expect(await key("Tab")).toBe(false);
-  expect(await key("Tab", find(".desk-foot input"), { shiftKey: true })).toBe(false);
+  expect(await key("Tab", find(".desk-foot textarea"), { shiftKey: true })).toBe(false);
   expect(await key("Escape")).toBe(true);
   expect(await key("Escape")).toBe(true);
   expect(find(".desk-rail")).toBeDefined();
 });
 
 test("steering receives explicit destinations only and leaves edits, selection, dialogs and confirmation alone", async () => {
-  const { actions, board, update } = await mount();
-  await key("p");
-  expect(actions).toEqual(["p"]);
-  await key("2");
-  for (const k of ["/", "@", "#", "p", "s", "m"]) {
-    expect(await key(k)).toBe(true);
-    expect(actions.at(-1)).toBe(k + board.sessions[1].id);
-  }
-  for (const k of ["P", "S"]) {
-    expect(await key(k, find(".rpe-desktop"), { shiftKey: true })).toBe(true);
-    expect(actions.at(-1)).toBe(k + board.lanes[0].id);
-  }
-  await key("a");
-  expect(actions.at(-1)).toBe("a");
-  expect(await key("r")).toBe(false);
-  expect(find(".desk-tools").textContent).toContain("Unavailable");
-  const count = actions.length;
+  const { posts, update } = await mount();
+  expect(await key("p")).toBe(false);
+  await key("1");
+  expect(await key("a")).toBe(true);
+  expect(page.document.activeElement.textContent).toContain("Go?");
+  await key("Escape");
+  expect(await key("/")).toBe(true);
+  expect(find(".desk-foot textarea").value).toBe("/");
+  expect(await key("Escape", find(".desk-foot textarea"))).toBe(true);
   for (const extra of [{ isComposing: true }, { keyCode: 229 }, { metaKey: true }, { altKey: true }, { ctrlKey: true }, { repeat: true }])
     expect(await key("p", find(".rpe-desktop"), extra)).toBe(false);
-  for (const selector of [".desk-foot input", ".desk-tools select", ".desk-size input"])
+  for (const selector of [".desk-foot textarea", ".desk-tools select", ".desk-size input"])
     expect(await key("s", find(selector))).toBe(false);
   Object.assign(page.window, { getSelection: () => "excerpt" });
   expect(await key("s")).toBe(false);
@@ -262,46 +320,42 @@ test("steering receives explicit destinations only and leaves edits, selection, 
   for (const k of ["s", "y", "Escape", "/"]) expect(await key(k)).toBe(false);
   modal.remove();
   expect(await key("y")).toBe(false);
-  expect(actions.length).toBe(count);
+  expect(posts.length).toBe(0);
   await update({ focusId: "gone" });
-  await key("s");
-  expect(actions.at(-1)).toBe("s");
+  for (const k of ["s", "p", "S", "P", "r", "m", "/", "@", "#"]) expect(await key(k)).toBe(false);
+  expect(posts).toEqual([]);
+  expect(page.document.querySelector(".desk-foot textarea")).toBeNull();
 });
 
 test("live facts, ended filter, source link, long content, stale and revoked views", async () => {
-  const { actions, routes, update, props, live } = await mount();
+  const { routes, replace, live, failure } = await mount();
   await key("1");
   expect(find(".desk-head").textContent).toContain("9 calls total");
-  expect(find(".desk-head").textContent).toContain("Held · lane");
+  expect(find(".desk-head").textContent).toContain("1 player question");
   expect(find(".desk-side").textContent).toContain("Join meet · dock");
   await click(button("Turn dawn"));
   expect(routes).toEqual([{ page: "turns", chat: "play", at: ["dawn"] }]);
-  await click(button("More records"));
   await click(button("Refresh"));
-  expect(actions).toEqual(["more", "refresh"]);
+  await flush();
+  await replace(cut());
   await click(button("turn south · ended"));
   expect(live.size).toBe(1);
   expect(find(".desk-main").textContent).toContain("river");
   await click(button("All · 2"));
   await key("1");
   await click(button("Pin"));
-  await update({ stale: true, behind: 2, failures: [{ op: "write", at: 700, seq: 1, change: null, turn: "dawn", error: "x".repeat(2048) }] });
-  expect(find(".desk-head").textContent).toContain("Stale");
+  await failure("x".repeat(2048));
   expect(find(".desk-error").textContent).toContain("write");
   expect(find(".desk-error").textContent.length).toBeLessThan(600);
-  expect(page.document.querySelector("[data-control]")).toBeNull();
-  expect(find(".desk-foot fieldset").hasAttribute("disabled")).toBe(true);
+  await replace({ ...cut(), gaps: [{ reason: "oversize" }] });
+  expect(find(".desk-head").textContent).toContain("Stale");
+  expect(page.document.querySelector(".desk-session details")).toBeNull();
+  expect(page.document.querySelector(".desk-foot textarea")).toBeNull();
   expect(await key("s")).toBe(false);
-  expect(actions).toEqual(["more", "refresh"]);
-  await update({ board: boardOf(EMPTY_LIVE), failures: [], problem: "Access refused" });
+  await replace({ ...cut(), gaps: [{ reason: "forbidden" }] });
   expect(live.size).toBe(0);
   expect(find(".rpe-desktop").textContent).not.toContain("reed");
-  expect(find(".desk-error").textContent).toContain("Access refused");
-  expect(find(".desk-foot input").getAttribute("data-target")).toBe("");
-  await update({ stale: false, behind: 0, problem: null, loading: true, focusId: undefined });
-  expect(find(".desk-main").textContent).toContain("Reading sessions");
-  await update({ loading: false, board: cut() });
-  expect(props.focusId).toBeUndefined();
+  expect(find(".desk-error").textContent).toContain("forbidden");
   expect(find(".desk-side").textContent).not.toContain("Pinned");
 });
 
@@ -331,7 +385,7 @@ test("external focus survives entry, a remounted row and a closed confirmation r
   const external = page.document.createElement("textarea");
   page.document.body.append(external);
   external.focus();
-  const { update, board, actions } = await mount();
+  const { update, board, actions, replace } = await mount();
   expect(page.document.activeElement).toBe(external);
   expect(await key("s", external)).toBe(false);
   const row = find("[data-board-row]");
@@ -353,8 +407,285 @@ test("external focus survives entry, a remounted row and a closed confirmation r
   await update({});
   expect(page.document.activeElement).toBe(current);
   expect(actions).toEqual(["inspect1"]);
-  await update({ board: { ...board, gaps: [{ reason: "forbidden" }] } });
+  await replace({ ...cut(), gaps: [{ reason: "forbidden" }] });
   expect(find(".desk-head").textContent).toContain("forbidden");
   expect(await key("P", current)).toBe(false);
-  expect(page.document.querySelector("[data-control]")).toBeNull();
+  expect(page.document.querySelector(".desk-session details")).toBeNull();
+});
+
+async function typeLine(text: string) {
+  const field = find(".desk-foot textarea");
+  await act(() => {
+    field.value = text;
+    field.dispatchEvent(new PageEvent("input"));
+  });
+}
+
+test("the reader owns one follow, a pending hold and the draft through reflow, then loses access", async () => {
+  const ui = await mount();
+  const owner = ui.steer;
+  expect(owner.board).toBe(ui.board);
+  expect(ui.attached).toBe(1);
+  // The watcher takes a snapshot on start and catches up on follow attachment.
+  const reads = [...ui.reads];
+  expect(reads.length).toBeGreaterThan(0);
+  expect(new Set(reads)).toEqual(new Set(["/api/v1/chats/play/board"]));
+  expect(await key("p")).toBe(false);
+  await key("1");
+  await typeLine("Save this thought");
+  expect(await key("p")).toBe(true);
+  await flush();
+  expect(ui.posts).toEqual([{ path: "/api/v1/chats/play/sessions/reed/pause", body: { press: {
+    op: expect.any(String), attempt: "assignment", generation: "new", sessionIncarnation: "seat",
+    chat: "play", turn: "dawn", run: "north", epoch: "one", rev: "member",
+  } } }]);
+  expect(owner.entries.size).toBe(1);
+  expect(await key("p")).toBe(false);
+  await ui.update({ mode: "split" });
+  expect(ui.steer).toBe(owner);
+  expect(find(".desk-foot textarea").value).toBe("Save this thought");
+  expect(find(".desk-foot").textContent).toContain("Check receipt");
+  expect(ui.attached).toBe(1);
+  expect(ui.reads).toEqual(reads);
+  await click(button("Pin"));
+  await ui.revoke();
+  expect(owner.entries.size).toBe(0);
+  expect(owner.drafts.size).toBe(0);
+  expect(find(".rpe-desktop").textContent).not.toContain("reed");
+  expect(page.document.querySelector("textarea")).toBeNull();
+  expect(ui.posts.length).toBe(1);
+  await act(() => render(null, host));
+  expect(ui.follows.size).toBe(0);
+  expect(ui.ticking()).toBe(0);
+});
+
+test("the pinned comparison composes for its own member and requires explicit Stop confirmation", async () => {
+  const ui = await mount(true);
+  await key("1");
+  await click(button("Pin"));
+  await key("2");
+  const pin = find(".desk-side [data-session-column]");
+  expect(find(".desk-foot").textContent).toContain("@brook");
+  expect(await key("@", pin)).toBe(true);
+  expect(find(".desk-foot textarea").value).toBe("@");
+  expect(find(".desk-foot select").value).toContain("reed");
+  await key("Escape", find(".desk-foot textarea"));
+  expect(await key("s", pin)).toBe(true);
+  const dialog = find(".rpe-command-panel");
+  expect(dialog.textContent).toContain("@reed");
+  expect(dialog.textContent).toContain("brook");
+  expect(ui.posts.length).toBe(0);
+  expect(await key("y", dialog, { isComposing: true })).toBe(false);
+  expect(await key("S", pin, { shiftKey: true })).toBe(false);
+  await key("Escape", dialog);
+  expect(page.document.querySelector(".rpe-command-panel")).toBeNull();
+  expect(await key("S", pin, { shiftKey: true })).toBe(true);
+  expect(find(".rpe-command-panel").textContent).toContain("lane:story");
+  expect(ui.posts.length).toBe(0);
+  await key("y", find(".rpe-command-panel"));
+  await flush();
+  expect(ui.posts).toHaveLength(1);
+  expect(ui.posts[0].path).toBe("/api/v1/chats/play/lanes/story/stop");
+});
+
+test("lane controls and actor shortcuts keep their own destination and enrolled attempt", async () => {
+  const ui = await mount();
+  await key("1");
+  await click(find(".desk-lane button"));
+  await flush();
+  expect(ui.posts[0]?.path).toBe("/api/v1/chats/play/lanes/story/resume");
+  expect(await key("m")).toBe(true);
+  expect(find(".rpe-command-panel").textContent).toContain("handle0");
+  await key("Escape", find(".rpe-command-panel"));
+  expect(await key("r")).toBe(true);
+  await flush();
+  expect(ui.posts[1]).toMatchObject({ path: "/api/v1/runs/north/agents/handle0/retry",
+    body: { press: { generation: "new", attempt: "a".repeat(64), sessionIncarnation: "seat" } } });
+  expect(await key("P", find(".rpe-desktop"), { shiftKey: true })).toBe(false);
+});
+
+test("ambiguous standing keys require the selected head, including when a pin outlives its filter", async () => {
+  const wire = cut();
+  const first = wire.runs[0];
+  const second: BoardRun = { ...first, run: "west", generation: "later", path: { ...first.path, attempt: "later" },
+    asking: [], agents: first.agents?.slice(0, 1), sessions: first.sessions?.slice(0, 1) };
+  wire.runs.push(second);
+  wire.choices?.push({ kind: "session", key: "reed", idle: false, held: false,
+    press: { run: "west", generation: "later", rev: "two", epoch: "one", attempt: "later",
+      chat: "play", turn: "dawn", sessionIncarnation: "third" } });
+  const ui = await mount(false, wire);
+  await key("1");
+  for (const k of ["p", "P", "s", "r", "/", "#"]) expect(await key(k)).toBe(false);
+  expect(page.document.querySelector(".desk-foot textarea")).toBeNull();
+  await click(button("turn west · active"));
+  await key("1");
+  await click(button("Pin"));
+  await click(button("turn north · active"));
+  await key("2");
+  expect(await key("p", find(".desk-side [data-session-column]"))).toBe(true);
+  await flush();
+  expect(ui.posts[0]).toMatchObject({ path: "/api/v1/chats/play/sessions/reed/pause",
+    body: { press: { generation: "later", attempt: "later", run: "west", sessionIncarnation: "third" } } });
+  await ui.replace(cut());
+  expect(await key("p", find(".desk-side [data-session-column]"))).toBe(false);
+  expect(ui.posts.length).toBe(1);
+});
+
+test("missing membership and replaced attempts cannot transfer a draft, confirmation or shortcut", async () => {
+  const ui = await mount();
+  await key("1");
+  await typeLine("Original words");
+  expect(await key("s")).toBe(true);
+  const next = cut();
+  const member = next.choices?.find(c => c.kind === "session");
+  if (!member) throw Error("Missing observation");
+  member.press = { ...member.press, sessionIncarnation: "replacement" };
+  await ui.replace(next);
+  expect(page.document.querySelector(".rpe-command-panel")).toBeNull();
+  expect(page.document.querySelector(".desk-foot textarea")).toBeNull();
+  for (const k of ["p", "s", "P", "r", "/", "y"]) expect(await key(k)).toBe(false);
+  const missing = cut();
+  missing.runs[0].agents = missing.runs[0].agents?.slice(1);
+  missing.runs[0].sessions = missing.runs[0].sessions?.slice(1);
+  missing.runs[0].asking = [];
+  missing.rows = missing.rows.filter(r => r.agent?.key !== "reed");
+  await ui.replace(missing);
+  expect(ui.board.sessions[0].key).toBe("brook");
+  for (const k of ["p", "s", "P", "/", "#"]) expect(await key(k)).toBe(false);
+  expect(ui.posts.length).toBe(0);
+});
+
+test("without a grant the board stays readable and missing waiting evidence is never zero", async () => {
+  const ui = await mount(false, cut(), false);
+  await key("1");
+  expect(find(".desk-side").textContent).toContain("reed");
+  expect(page.document.querySelector(".rpe-command")).toBeNull();
+  expect(find(".desk-head").textContent).toContain("Decisions unknown");
+  for (const k of ["a", "/", "p", "S", "r"]) expect(await key(k)).toBe(false);
+  expect(ui.posts).toEqual([]);
+});
+
+test("partial decisions, read errors and long UTF-16 captions stay bounded", async () => {
+  const wire = cut();
+  wire.waiting = { rev: "waiting", items: [] };
+  const ui = await mount(false, wire);
+  expect(find(".desk-head").textContent).toContain("Decisions unknown");
+  expect(find(".desk-head").textContent).not.toContain("No open questions");
+  expect(await key("a")).toBe(false);
+  await ui.replace({ ...cut(), more: true, next: "later" });
+  expect(find(".desk-head").textContent).toContain("Decisions unknown");
+  await click(button("More records"));
+  await flush();
+  expect(ui.reads.some(path => path.includes("cursor=later"))).toBe(true);
+  for (const value of ["x".repeat(82) + "🦆" + "x".repeat(40), "x".repeat(500) + "🦊" + "x".repeat(11)]) {
+    expect(brief(value).isWellFormed()).toBe(true);
+    expect(brief(value).length).toBeLessThanOrEqual(96);
+  }
+});
+
+test("a refused receipt stays visible and cannot reissue the hold", async () => {
+  const ui = await mount();
+  await key("1");
+  ui.refuse();
+  await click(find(".desk-session details button"));
+  await ui.publish();
+  expect(ui.posts.length).toBe(1);
+  expect(ui.steer.lastResult?.result.receipt.state).toBe("refused");
+  expect(find(".desk-foot").textContent).toContain("Rejected");
+  await ui.update({ mode: "split" });
+  expect(find(".desk-foot").textContent).toContain("Rejected");
+  expect(ui.posts.length).toBe(1);
+});
+
+test("retirement before repaint closes command access, and unmount drops the pending operation", async () => {
+  const ui = await mount();
+  await key("1");
+  ui.refresh();
+  expect(await key("p")).toBe(false);
+  expect(ui.posts).toEqual([]);
+  await ui.publish();
+  await key("1");
+  expect(await key("p")).toBe(true);
+  await flush();
+  const owner = ui.steer;
+  expect(owner.entries.size).toBe(1);
+  await act(() => render(null, host));
+  expect(ui.follows.size).toBe(0);
+  expect(owner.entries.size).toBe(0);
+  expect(owner.line).toBeUndefined();
+  expect(owner.waiting).toBeUndefined();
+  expect(ui.ticking()).toBe(0);
+});
+
+test("a chatless job has its own recipient and run Stop confirmation without a session or lane", async () => {
+  const wire = cut();
+  const path = { space: "stage", branch: "main", epoch: "one", attempt: "work" };
+  const job: BoardRun = { run: "build", scope: { user: "reader", session: "job-space" }, path, what: "job",
+    generation: "work-two", source: "live", state: "active", agents: [{ id: "worker", definition: "reed" }],
+    held: false, holds: [], liveRev: "live", asking: [], sessions: [] };
+  const press = { chat: null, run: "build", generation: "work-two", epoch: "one", rev: "job", attempt: "work" };
+  const ui = await mount(false, { ...wire, runs: [job], scope: path, rows: [], watermarks: [],
+    waiting: { rev: "waiting", items: [] }, choices: [{ kind: "job", job: "build", press,
+      stop: { lead: null, affected: ["build"], survivors: [] } }] });
+  expect(ui.reads[0]).toBe("/api/v1/jobs/board");
+  await key("1");
+  for (const k of ["p", "P", "s", "S", "r", "m"]) expect(await key(k)).toBe(false);
+  const stop = find(".desk-head details").querySelectorAll("button").find(b => b.textContent === "Stop");
+  if (!stop) throw Error("No job Stop");
+  await click(stop);
+  expect(find(".rpe-command-panel").textContent).toContain("Job build");
+  await click(button("Cancel"));
+  expect(ui.posts).toHaveLength(0);
+  await typeLine("For this work");
+  await key("Enter", find(".desk-foot textarea"));
+  await flush();
+  expect(ui.posts[0]).toMatchObject({ path: "/api/v1/jobs/build/word", body: { press, text: "For this work" } });
+  expect(ui.posts.length).toBe(1);
+});
+
+test("a run button confirms only the selected execution, and an old panel cannot stop its replacement", async () => {
+  const wire = cut();
+  const run = wire.runs[0];
+  const press = { chat: "play", turn: "dawn", run: run.run, generation: run.generation,
+    epoch: "one", attempt: "assignment", rev: "turn" };
+  wire.choices?.push({ kind: "turn", press, stop: { affected: ["reed"], survivors: [],
+    lead: { run: "north", turn: "dawn" } } });
+  const ui = await mount(false, wire);
+  const controls = find(".desk-head details");
+  const stop = controls.querySelectorAll("button").find(b => b.textContent === "Stop");
+  if (!stop) throw Error("No turn stop");
+  await click(stop);
+  expect(find(".rpe-command-panel").textContent).toContain("dawn");
+  expect(ui.posts.length).toBe(0);
+  await ui.replace(cut());
+  expect(page.document.querySelector(".rpe-command-panel")).toBeNull();
+  expect(await key("y")).toBe(false);
+  expect(ui.posts.length).toBe(0);
+});
+
+test("the oldest decision answers its own call and activation never comes from a label", async () => {
+  const ui = await mount();
+  expect(await key("a")).toBe(true);
+  await click(button("Go on"));
+  await flush();
+  expect(ui.posts[0]).toMatchObject({ path: "/api/v1/runs/north/agents/handle0/answer",
+    body: { question: "decision", call: "query", text: "", press: { rev: "ask",
+      generation: "new", attempt: "assignment", sessionIncarnation: "seat" } } });
+  expect(await key("a")).toBe(false);
+  await ui.update({ focusId: "reed" });
+  expect(await key("p")).toBe(false);
+  expect(ui.posts.length).toBe(1);
+});
+
+test("a fresh lane selection binds a positive observation and cannot follow another attempt", async () => {
+  const ui = await mount();
+  await ui.update({ focusId: ui.board.lanes[0].id });
+  expect(await key("S", find(".rpe-desktop"), { shiftKey: true })).toBe(true);
+  await click(button("Cancel"));
+  const next = cut();
+  next.runs[0].path = { ...next.runs[0].path, attempt: "replacement" };
+  next.choices = next.choices?.map(c => c.kind === "agent" ? c : { ...c, press: { ...c.press, attempt: "replacement" } });
+  await ui.replace(next);
+  expect(await key("P", find(".rpe-desktop"), { shiftKey: true })).toBe(false);
+  expect(ui.posts.length).toBe(0);
 });

@@ -4,12 +4,11 @@ import { Icon } from "../icons";
 import { counted } from "../words";
 import { SessionName, Stamp } from "./head";
 import { nameOf } from "./layout";
-import type { BoardSession } from "./model";
-import type { DesktopProps } from "./board";
+import type { BoardProps, BoardSession } from "./model";
 import { brief, dependency, type Pane, tabs, words } from "./desktop-words";
 
 function Facts({ session, data, select }: {
-  session: BoardSession; data: DesktopProps; select(id: string): void;
+  session: BoardSession; data: BoardProps; select(id: string): void;
 }) {
   const link = (s: BoardSession, relation: string) => <button key={s.id} type="button" class="desk-key"
     onClick={() => select(s.id)}>{relation} · {nameOf(s)}</button>;
@@ -36,7 +35,7 @@ function Facts({ session, data, select }: {
 }
 
 interface SideProps {
-  data: DesktopProps;
+  data: BoardProps & { mode: "wide" | "split" };
   current?: BoardSession;
   pinned?: BoardSession;
   select(id: string): void;
