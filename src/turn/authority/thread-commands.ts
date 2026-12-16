@@ -2,6 +2,7 @@
 // original, and only Harness can decide whether that command took effect.
 import type { Database } from "bun:sqlite";
 import type { App } from "../../app";
+import { observePageIssues } from "../../app/auth";
 import { removing, unplaced } from "../../app/retained";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
@@ -13,6 +14,7 @@ import type { Original, PressRequest, TalkActor, ThreadOwner, ThreadWriter } fro
 type Location = NonNullable<Original["close"]>;
 type SignedPress = {
   op: string; rev: string; place: Location; owner: string; registry: string; issuedBy: string;
+  continuity?: { revision: string; proof: string };
   stop?: TalkActor;
 };
 type Inputs = Omit<EnrollmentOwner, "retain"> & { thread?: ThreadOwner["open"] };
@@ -56,7 +58,23 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     && !app.builds.barred && user === auth.user && authenticated(app, auth) && app.auth.owner === user
     && other === input.original && live === input.live && thread === input.thread && !removing(app.db, user) && !unplaced(app.db, user);
 
-  function read(user: string, op: string) {
+  const physical = input.owner;
+  const attest = physical.continuity;
+  const issuer = app.auth, connection = app.db;
+  const issued = attest && observePageIssues(issuer, connection);
+  function fresh({ credential }: SteerCall["auth"]) {
+    return app.auth === issuer && app.db === connection && !!credential && issued?.(credential, app.now()) === true;
+  }
+  function continuity(place: Location) {
+    requireEvidence(attest && input.owner === physical && attest === physical.continuity, "stale");
+    const primary = attest.call(physical, place.writer, place.store);
+    const other = place.catalog;
+    const catalog = other && attest.call(physical, other.writer, other.store);
+    requireEvidence(primary && (!other || other.writer === place.writer && catalog), "stale");
+    return digest([primary, catalog ?? null]);
+  }
+
+  function read(user: string, op: string, auth?: SteerCall["auth"]) {
     requireEvidence(writer && nonblank(op) && !op.includes("\0") && Buffer.byteLength(op) <= input.limits().inputBytes, "forbidden");
     const row = app.db.query<{ body: string | null; seal: string; state: string }, [number, string, string]>(
       `SELECT CASE WHEN octet_length(original)<=? THEN original END AS body,
@@ -68,9 +86,27 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     const saved: SignedPress = JSON.parse(row.body);
     const current = writer.current(saved.place.scope.session);
     const account = input.owner.current();
-    requireEvidence(current && account && current.scope.user === user && same(saved.place, current)
-      && saved.op === op && digest(account) === saved.owner && digest(input.registry()) === saved.registry, "stale");
-    return { original: project(saved, current), seal: row.seal };
+    requireEvidence(current && account && current.scope.user === user && saved.op === op
+      && digest(input.registry()) === saved.registry, "stale");
+    const binding = saved.continuity;
+    if (attest && auth) requireEvidence(fresh(auth), "stale");
+    if (binding) requireEvidence(binding.proof === continuity(current), "stale");
+    const original = project(saved, current);
+    if (same(saved.place, current) && digest(account) === saved.owner) return { original, seal: row.seal };
+
+    // A new lease can verify an earlier Close, never execute it. Rebuild
+    // both original identities from the current cut and the sealed lease.
+    const credential = auth?.credential;
+    const previous = saved.place.writer;
+    requireEvidence(!saved.stop && binding && previous !== current.writer && binding.revision !== account.revision
+      && saved.owner === digest({ ...account, revision: binding.revision })
+      && same(saved.place, { ...current, writer: previous,
+        ...(current.catalog && { catalog: { ...current.catalog, writer: previous } }) })
+      && credential?.kind === "page"
+      && saved.issuedBy !== writer.seal(["credential", credential.hash]), "stale");
+    original.lookup = writer.seal(["lookup", row.seal, current, account, credential.hash]);
+    const prior = { writer: previous, witness: digest(project(saved, saved.place)) };
+    return { original, seal: row.seal, prior };
   }
 
   const threads: ThreadOwner = {
@@ -87,8 +123,8 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
       if (!valid(call)) return false;
       return app.writes.run(db => {
         if (!writer || !valid(call)) return false;
-        const saved = read(user, op);
-        if (!saved) return false;
+        const saved = read(user, op, call.auth);
+        if (!saved || saved.prior) return false;
         return db.run("UPDATE talk_authorization SET state='withdrawn',seal=? WHERE user=? AND run=? AND seal=?",
           [writer.seal([saved.seal, "withdrawn"]), user, key(op), saved.seal]).changes === 1;
       }, undefined, signal);
@@ -107,7 +143,8 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     const { bytes, scan } = input.limits();
     const owner = digest(account), registry = digest(input.registry());
     const issuedBy = writer.seal(["credential", auth.credential.hash]);
-    const current = () => valid(call) && lane === input.turns() && same(here, writer?.current(session))
+    const current = () => valid(call) && (!attest || fresh(auth))
+      && lane === input.turns() && same(here, writer?.current(session))
       && owner === digest(input.owner.current() ?? null) && registry === digest(input.registry());
     const head = await lane.authority.read(auth, { kind: "talk", operation: "talk-head", depth: "summary",
       id: session, session, chat: scope.chat ?? null }, signal, async at => {
@@ -127,8 +164,6 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     }
     const original = project(saved, here);
     requireEvidence(matches(call, original), "stale");
-    const body = encode(saved);
-    requireEvidence(Buffer.byteLength(body) <= bytes, "unavailable");
     return app.writes.run(db => {
       requireEvidence(writer && db.inTransaction && current() && (!saved.stop
         || same(saved.stop, writer.active(scope, saved.stop.member.run))), "stale");
@@ -137,6 +172,9 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
         requireEvidence(same(previous.original, original), "conflict");
         return previous;
       }
+      if (!saved.stop && attest) saved.continuity = { revision: account.revision, proof: continuity(here) };
+      const body = encode(saved);
+      requireEvidence(Buffer.byteLength(body) <= bytes, "unavailable");
       const inserted = db.run(`INSERT INTO talk_authorization(user,run,original,seal,state)
         VALUES(?,?,?,?,'closed')`, [user, key(op), body, writer.seal([user, op, body, "closed"])]);
       place(db, here, saved.stop?.member.run, inserted.lastInsertRowid);
@@ -152,7 +190,7 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     const call = { user, ...structuredClone({ auth, close, selection }), signal };
     requireEvidence(valid(call), "forbidden");
     const selected = !!call.close || call.selection?.action.kind === "stopTalk";
-    let saved = read(user, op);
+    let saved = read(user, op, call.auth);
     const outside = await other?.(saved || selected ? { user, auth: call.auth, signal } : call, op);
     if (outside) {
       if (outside === "ambiguous") return outside;
@@ -177,11 +215,12 @@ export function threadCommands(app: App, input: Inputs, place: Place) {
     const pinned = saved;
     let held = true;
     const current = () => {
-      if (held && valid(call) && read(user, op)?.seal === pinned.seal) return structuredClone(pinned.original);
+      const now = held && valid(call) && read(user, op, call.auth);
+      if (now && same(now, pinned)) return structuredClone(pinned.original);
       held = false;
     };
     return {
-      current,
+      current, prior: pinned.prior,
       head() {
         const live = current()?.live;
         const run = live?.head.run;

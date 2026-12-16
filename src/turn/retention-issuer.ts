@@ -2,7 +2,7 @@
 // candidate must independently resolve through the installed writer lease.
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
-import type { HostUserScope } from "rp-harness/contract";
+import type { DurablePort, HostUserScope, WorkRef } from "rp-harness/contract";
 import type { App } from "../app/app";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "../tree/layout";
 import { SESSION_DATABASE } from "../tree/session-database";
@@ -32,8 +32,14 @@ export interface PhysicalWriter {
 }
 
 export interface RetentionOwner {
+  readonly durable?: DurablePort;
+  /** Only the held physical writer can attest a new file before publication. */
+  issuingWriter?(): string | undefined;
+  // Original birth and signed inventory under the currently held writer.
+  continuity?(writer: string, store: string): string | undefined;
   current(): { scope: HostUserScope; revision: string; stores: number } | undefined;
-  resolve(location: Location, signal: AbortSignal, file: RetentionRoot["file"]): Promise<PhysicalWriter | undefined>;
+  resolve(location: Location, signal: AbortSignal, file: RetentionRoot["file"],
+    member: (session: string, work: WorkRef) => boolean): Promise<PhysicalWriter | undefined>;
   opened(): void;
   refresh(): void;
   refreshed(): void;
@@ -50,7 +56,7 @@ async function entry(path: string) {
   }
 }
 
-async function* locations(app: App, user: string, size: number, bytes: number, signal: AbortSignal) {
+export async function* locations(app: App, user: string, size: number, bytes: number, signal: AbortSignal) {
   const { files } = app.paths;
   async function directory(path: string) {
     const found = await entry(path);
@@ -61,10 +67,12 @@ async function* locations(app: App, user: string, size: number, bytes: number, s
     signal.throwIfAborted();
     const file = join(folder, SESSION_DATABASE);
     const found = await entry(file);
-    if (!found) {
-      requireEvidence(!await entry(file + "-wal") && !await entry(file + "-shm"), "unavailable");
-      return;
+    requireEvidence(!await entry(file + "-journal"), "unavailable");
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = await entry(file + suffix);
+      requireEvidence(!sidecar || found && sidecar.isFile() && sidecar.nlink === 1n, "unavailable");
     }
+    if (!found) return;
     requireEvidence(found.isFile() && found.nlink === 1n, "unavailable");
     yield { location, file: { dev: found.dev, ino: found.ino } };
   }
@@ -174,9 +182,20 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
       let count = 0, left = bytes;
       for await (const { location, file } of locations(app, scope.user, rows, bytes, signal)) {
         check();
-        const proof = await owner.resolve({ ...location }, signal, { ...file });
-        const first = structuredClone(proof?.writer.current());
         const { chat, session } = location;
+        const membership = new Map<string, Member>();
+        // The observer consults this same map only after every alias page
+        // has passed placement checks. Never infer membership from a scope.
+        const member = (name: string, work?: WorkRef) => {
+          const item = membership.get(name);
+          if (item && (work?.job === undefined || item.origin.kind === "job" && item.origin.job === work.job) &&
+              (work?.talk === undefined || item.origin.kind === "talk" && work.talk === name) &&
+              placedMember(app, scope.user, chat, item, item.origin.kind === "catalog")) return true;
+          lost = true;
+          return false;
+        };
+        const proof = await owner.resolve({ ...location }, signal, { ...file }, member);
+        const first = structuredClone(proof?.writer.current());
         requireEvidence(proof && first && Object.hasOwn(first, "chat") && first.user === scope.user && first.chat === chat &&
           first.generation === scope.generation && (!session || session === first.session) &&
           file.dev === proof.file.dev && file.ino === proof.file.ino && typeof proof.catalog === "boolean" &&
@@ -187,7 +206,6 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
           requireEvidence(typeof id === "string" && (left -= Buffer.byteLength(id) + 16) >= 0, "unavailable");
         }
         const root = { user: scope.user, chat, session: first.session };
-        const membership = new Map<string, Member>();
         const add = (item: Member, catalog: boolean) => {
           requireEvidence(part(item.session) && !membership.has(item.session) &&
             (left -= Buffer.byteLength(item.session) + Buffer.byteLength(JSON.stringify(item.origin)) + 32) >= 0 &&
@@ -224,13 +242,7 @@ export function retentionIssuer(app: App, owner: RetentionOwner): RetentionIssue
         };
         records.set(writer, proof);
         yield { owner: root, writer, store: first.store, generation: first.generation, history: proof.history, file,
-          aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog,
-          member(session) {
-            const item = membership.get(session);
-            if (item && placedMember(app, scope.user, chat, item, proof.catalog && session === first.session)) return true;
-            lost = true;
-            return false;
-          } };
+          aliases: [...membership.keys()].slice(1), earlier, catalog: proof.catalog, member };
       }
       check();
       requireEvidence(count === initial.stores, "unresolved");
