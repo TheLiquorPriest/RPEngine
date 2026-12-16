@@ -4,11 +4,14 @@ import { expect, test } from "bun:test";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import type { BoardRun } from "../../src/shared/board";
+import { isRecord } from "../../src/shared/json";
 import type { SteerReply } from "../../src/shared/steer";
 import { AppContext, type Route, type UiApp } from "../../src/ui/app";
 import { createClient, RpeError } from "../../src/ui/client";
 import { createStore } from "../../src/ui/store";
 import { createUiSettings } from "../../src/ui/ui-settings";
+import { boardOf } from "../../src/ui/board/model";
+import { EMPTY_LIVE } from "../../src/ui/live-model";
 import { CommandLine, QuickSteer } from "../../src/ui/board/line";
 import { Controls, CommandStatus } from "../../src/ui/board/controls";
 import { Waiting } from "../../src/ui/board/waiting";
@@ -18,6 +21,7 @@ import { openPage, PageElement, PageEvent } from "./kept/dom";
 
 const focus = { run: "r1", generation: "g1", key: "alder", agent: "speaker", lane: "stage" };
 const press = { chat: "room", run: focus.run, generation: focus.generation, epoch: "e", rev: "v", turn: "turn", attempt: "first" };
+const agentPress = { ...press, attempt: "a".repeat(64) };
 const agent = { id: focus.agent, key: focus.key, agentLane: focus.lane, definition: "author" };
 const head: BoardRun = {
   run: focus.run, generation: focus.generation, scope: { user: "reader", session: "root", chat: "room", turn: "turn" },
@@ -33,16 +37,17 @@ const source: CommandSource = {
     { kind: "lane", lane: "stage", press, held: true, stop },
     { kind: "turn", press, stop },
     { kind: "window", name: "room/two", press },
-    { kind: "agent", agent: "speaker", press, retry: "now", change: true,
+    { kind: "agent", agent: "speaker", press: agentPress, retry: "now", change: true,
       current: { connection: "port", model: "small" }, pending: { model: "large" }, applied: { effort: "high" } },
   ],
 };
 type Request = Parameters<SteerCall>;
-function receipt(op: string, requested: SteerReply["receipt"]["requested"], state: SteerReply["receipt"]["state"], rev = "v"): SteerReply {
+function receipt(op: string, requested: SteerReply["receipt"]["requested"], state: SteerReply["receipt"]["state"], target: string, rev = "v"): SteerReply {
   return { receipt: { op, requested, state, generation: "g1", observed: rev,
-    affected: ["speaker"], survivors: [], argsDigest: "digest", target: "r1" } };
+    affected: ["speaker"], survivors: [], argsDigest: "digest", target } };
 }
-async function mount(compact = false, initial = source, answer?: SteerCall) {
+async function mount(compact = false, initial = source, answer?: SteerCall,
+  road?: (method: string, path: string, body?: string) => unknown) {
   const page = openPage();
   const timers = handTimers();
   const calls: Request[] = [];
@@ -53,8 +58,9 @@ async function mount(compact = false, initial = source, answer?: SteerCall) {
       state: { phase: "relay", why: "fixture" }, credential: { token: () => "", renew: async () => false },
       road: {
         kind: "relay", close() {}, onLive: () => () => {}, follow: async () => {}, unfollow: async () => {},
-        async request(_, path) {
+        async request(method, path, body) {
           reads.push(path);
+          if (road) return { status: 200, text: JSON.stringify(road(method, path, body)) };
           const data = path.endsWith("/connections") ? { connections: [{ id: "port", name: "Port", model: "small" }] }
             : { connection: "port", models: [{ id: "small", name: "Small", efforts: ["high"], maxReply: 410, maxReplySource: "override" }] };
           return { status: 200, text: JSON.stringify(data) };
@@ -73,7 +79,7 @@ async function mount(compact = false, initial = source, answer?: SteerCall) {
     return Promise.reject(new Error("Connection lost"));
   };
   function Live({ view }: { view: CommandSource }) {
-    steer = useSteering(view, call);
+    steer = useSteering(view, road ? undefined : call);
     const props = { steer, focus: view.chat === null ? { run: focus.run, generation: focus.generation } : focus, onExit };
     return <>
       {compact ? <QuickSteer {...props} onWaiting={() => steer.shortcut("a", focus)} /> : <>
@@ -166,19 +172,21 @@ test("lead confirmation names the whole turn, survives no replacement and return
 
 test("pending to effective checks one scoped receipt, an uncertain response never retries a mutation", async () => {
   const ui = await mount(false, source, async (...req) => {
-    if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, "runOn", "effective");
-    return receipt(req[2].body.press.op, "runOn", "pending");
+    if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, "runOn", "effective", "speaker");
+    return receipt(req[2].body.press.op, "runOn", "pending", "speaker");
   });
   try {
     await ui.type("/model @alder port large high");
     await ui.key("Enter");
-    expect(ui.calls[0][2]).toMatchObject({ body: { connection: "port", model: "large", effort: "high", press } });
+    expect(ui.calls[0][2]).toMatchObject({ body: { connection: "port", model: "large", effort: "high", press: agentPress } });
     expect(ui.steer.entries.size).toBe(1);
     await ui.draw({ ...source, stale: true });
     await ui.draw(source);
     await act(async () => {});
     expect(ui.calls).toHaveLength(2);
     expect(ui.calls[1][0]).toBe("GET /api/v1/live/receipts/:op");
+    if (!ui.steer.lastResult) throw Error();
+    expect(ui.calls[1][1]).toEqual({ op: ui.steer.lastResult.pin.op });
     expect(ui.steer.lastResult?.result.receipt.state).toBe("effective");
     expect(ui.element("textarea").value).toBe("");
     await ui.type("/retry @alder");
@@ -206,7 +214,7 @@ test("an empty Go on answers only the observed player call and numbered text can
 
 test("address completion, manual timing, encoded windows and safe recall", async () => {
   const ui = await mount(false, source, async (...req) => {
-    if ("body" in req[2]) return { ...receipt(req[2].body.press.op, "tell", "effective"), became: "window" };
+    if ("body" in req[2]) return { ...receipt(req[2].body.press.op, "tell", "effective", "room/two"), became: "window" };
   });
   try {
     await ui.type("#room");
@@ -236,7 +244,7 @@ test("the model editor uses actual connection limits and cancels on close", asyn
     expect(ui.root.textContent).toContain("Supported by model");
     await ui.type("custom", 'input[aria-label="Model"]');
     await act(() => ui.button("Apply from next request").click());
-    expect(ui.calls[0][2]).toMatchObject({ body: { press, model: "custom" } });
+    expect(ui.calls[0][2]).toMatchObject({ body: { press: agentPress, model: "custom" } });
   } finally { await ui.close(); }
 });
 
@@ -269,7 +277,7 @@ test("chatless job words, spending and helper permissions have disjoint targets"
     ] },
   };
   const ui = await mount(false, view, async (...req) => {
-    if (req[0] === "POST /api/v1/jobs/:job/answer") return receipt(req[2].body.press.op, "answerJob", "effective", "job-rev");
+    if (req[0] === "POST /api/v1/jobs/:job/answer") return receipt(req[2].body.press.op, "answerJob", "effective", "job-1", "job-rev");
   });
   try {
     await ui.type("/go");
@@ -304,7 +312,7 @@ test("explicit run, expired and absent controls, keyboard effort and unmount", a
     expect(ui.calls[0]).toMatchObject(["POST /api/v1/runs/:run/pause", { run: "r1" }, { body: { press } }]);
     await ui.type("/effort @alder high");
     await ui.key("Enter");
-    expect(ui.calls[1][2]).toMatchObject({ body: { press, effort: "high" } });
+    expect(ui.calls[1][2]).toMatchObject({ body: { press: agentPress, effort: "high" } });
   } finally { await ui.close(); }
   expect(ui.calls.every(c => c[2].signal.aborted)).toBe(true);
 });
@@ -336,8 +344,8 @@ test("explicit idle delivery requires a matching incarnation and wake never move
 
 test("a numbered decision stays frozen before typing words and while its receipt is missing", async () => {
   const ui = await mount(false, source, async (...req) => {
-    if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, "answer", "effective", "q");
-    return receipt(req[2].body.press.op, "answer", "pending", "q");
+    if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, "answer", "effective", "ask", "q");
+    return receipt(req[2].body.press.op, "answer", "pending", "ask", "q");
   });
   try {
     await ui.type("/answer 1");
@@ -360,7 +368,7 @@ test("an effective approval cannot be answered twice before refresh", async () =
   const ui = await mount(true, { ...source, waiting: { rev: "w", items: [
     { kind: "approval", id: "grant", agent: "speaker", call: "a", tool: "read", lane: "stage", args: "part", at: 1, text: "Allow?", press },
   ] } }, async (...req) => {
-    if ("body" in req[2]) return { ...receipt(req[2].body.press.op, "approval", "effective"), answered: true };
+    if ("body" in req[2]) return { ...receipt(req[2].body.press.op, "approval", "effective", "grant"), answered: true };
   });
   try {
     const allow = ui.button("Allow");
@@ -398,7 +406,7 @@ test("talk and stretch Stop repeat their own observed session instead of using a
     const view: CommandSource = { ...source,
       heads: [{ ...head, what, scope: { ...head.scope, turn: undefined }, path: { ...head.path, turn: undefined },
         sessions: [{ key: "alder", stretch: "one", agent: "speaker", state: "working", since: 1 }], asking: [] }],
-      choices: [what === "talk" ? { kind: what, press: target, stop: { ...stop, lead: null } }
+      choices: [what === "talk" ? { kind: what, session: "root", press: { ...target, rev: "talk-rev" }, stop: { ...stop, lead: null } }
         : { kind: what, key: "alder", press: target, stop: { ...stop, lead: null } }],
     };
     const ui = await mount(false, view);
@@ -421,7 +429,7 @@ test("agent-only completion, lane resume and missing active proof", async () => 
     await ui.key("Tab");
     await ui.key("Enter");
     expect(ui.calls[0]).toMatchObject(["POST /api/v1/runs/:run/agents/:agent/retry", { run: "r1", agent: "speaker" },
-      { body: { press } }]);
+      { body: { press: agentPress } }]);
     await act(() => { ui.steer.shortcut("P", focus); });
     expect(ui.calls[1][0]).toBe("POST /api/v1/chats/:chat/lanes/:lane/resume");
     const inactive = { ...head, active: false };
@@ -430,5 +438,219 @@ test("agent-only completion, lane resume and missing active proof", async () => 
     await ui.key("Enter");
     expect(ui.calls).toHaveLength(2);
     expect(ui.steer.menu.decisions).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+test("unrelated, incomplete and refused receipts cannot settle a message on send or lookup", async () => {
+  let op = "";
+  let reads = 0;
+  let refreshed = 0;
+  const ui = await mount(false, { ...source, refresh() { refreshed++; } }, async (...req) => {
+    if (req[0] === "POST /api/v1/chats/:chat/say") {
+      op = req[2].body.press.op;
+      return receipt(op, "tell", "effective", "alder");
+    }
+    if (req[0] !== "GET /api/v1/live/receipts/:op") throw Error();
+    const expected = receipt(op, "tell", "effective", "@alder");
+    return [
+      {}, { receipt: null },
+      receipt(op, "tell", "effective", ""), receipt(op, "tell", "effective", "@alder", "new"),
+      receipt(op, "tell", "refused", "@other"), receipt(op, "tell", "refused", "", "other"),
+      receipt(op, "tell", "refused", "@alder", "other"),
+      { receipt: { ...expected.receipt, generation: "next" } },
+      receipt(op, "tell", "refused", ""),
+    ][reads++];
+  });
+  try {
+    await ui.type("Words");
+    await ui.key("Enter");
+    for (let n = 0; n < 9; n++) {
+      expect(ui.steer.entries.size).toBe(1);
+      expect(ui.steer.lastResult).toBeUndefined();
+      expect(ui.element("textarea").value).toBe("Words");
+      expect(refreshed).toBe(0);
+      expect(ui.root.textContent).toContain("Uncertain");
+      await act(async () => { ui.button("Check receipt").click(); });
+    }
+    expect(ui.steer.lastResult?.result.receipt.state).toBe("refused");
+    expect(ui.element("textarea").value).toBe("Words");
+    expect(ui.steer.entries.size).toBe(0);
+    expect(refreshed).toBe(1);
+    expect(ui.calls.slice(1).every(c => c[0] === "GET /api/v1/live/receipts/:op" && c[1].op === op)).toBe(true);
+  } finally { await ui.close(); }
+});
+
+test("swapped operations cannot credit either pending draft after reconnect", async () => {
+  const pending: SteerReply[] = [];
+  const ui = await mount(false, source, async (...req) => {
+    if (req[0] === "POST /api/v1/chats/:chat/say") {
+      const value = receipt(req[2].body.press.op, "tell", "pending", req[2].body.to === "@alder" ? "@alder" : "room/two");
+      pending.push(value);
+      return value;
+    }
+    if (req[0] !== "GET /api/v1/live/receipts/:op") throw Error();
+    const other = pending.find(p => p.receipt.op !== req[1].op);
+    return { receipt: { ...other?.receipt, state: "effective" } };
+  });
+  try {
+    await ui.type("First");
+    await ui.key("Enter");
+    await ui.type("#room%2Ftwo Second");
+    await ui.key("Enter");
+    expect(pending).toHaveLength(2);
+    await ui.draw({ ...source, stale: true });
+    await ui.draw(source);
+    await act(async () => {});
+    expect(ui.steer.entries.size).toBe(2);
+    expect(ui.steer.lastResult).toBeUndefined();
+    expect(ui.element("textarea").value).toBe("#room%2Ftwo Second");
+    expect(ui.calls.map(c => c[0].split(" ")[0])).toEqual(["POST", "POST", "GET", "GET"]);
+  } finally { await ui.close(); }
+});
+
+test("the real page client keeps the original target, revision, digest and operation across reconnect", async () => {
+  const methods: string[] = [];
+  let op = "";
+  const ui = await mount(false, source, undefined, (method, path, body) => {
+    methods.push(method);
+    if (method === "POST") {
+      const sent: unknown = JSON.parse(body ?? "{}");
+      if (!isRecord(sent) || !isRecord(sent.press) || typeof sent.press.op !== "string") throw Error();
+      op = sent.press.op;
+      return receipt(op, "tell", "pending", "room/two");
+    }
+    const correct = receipt(op, "tell", "effective", "room/two");
+    if (methods.length === 2) return receipt(op, "tell", "effective", "#room%2Ftwo");
+    if (methods.length === 3) return receipt(op, "tell", "effective", "room/two", "replaced");
+    if (methods.length === 4) return { receipt: { ...correct.receipt, argsDigest: "replaced" } };
+    return correct;
+  });
+  const flush = () => act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  try {
+    await ui.type("#room%2Ftwo Message");
+    await ui.key("Enter");
+    await flush();
+    expect(op).toBeTruthy();
+    expect(ui.reads).toEqual(["/api/v1/chats/room/say"]);
+    await ui.draw({ ...source, stale: true });
+    await ui.draw({ ...source, choices: source.choices?.map(t => ({ ...t, press: { ...t.press, rev: "replaced" } })) });
+    await flush();
+    for (let n = 2; n <= 4; n++) {
+      expect(ui.steer.entries.size).toBe(1);
+      expect(ui.steer.lastResult).toBeUndefined();
+      expect(ui.element("textarea").value).toBe("#room%2Ftwo Message");
+      expect(ui.reads[n - 1]).toBe("/api/v1/live/receipts/" + op);
+      await act(() => ui.button("Check receipt").click());
+      await flush();
+    }
+    expect(ui.element("textarea").value).toBe("");
+    expect(ui.steer.lastResult?.result.receipt.target).toBe("room/two");
+    expect(methods).toEqual(["POST", "GET", "GET", "GET", "GET"]);
+  } finally { await ui.close(); }
+});
+
+test("boardOf suppresses parked work, missing question cuts and stale or gapped commands", async () => {
+  const page = { scope: head.path, epoch: "e", asOf: "one", waitingRev: "w", watermarks: [], runs: [head],
+    rows: [], streamHeads: [], gaps: [], more: false };
+  const active = boardOf({ ...EMPTY_LIVE, board: page }, false);
+  const parked: BoardRun = { ...head, state: "parked" };
+  const held = boardOf({ ...EMPTY_LIVE, board: { ...page, runs: [parked] } }, false);
+  const ui = await mount(false, { ...source, heads: active.heads });
+  try {
+    expect(active.heads[0].active).toBe(true);
+    expect(ui.steer.menu.decisions).toHaveLength(1);
+    expect(ui.steer.menu.run(focus)?.press).toMatchObject(press);
+    expect(held.heads[0].active).toBe(false);
+    for (const heads of [held.heads, [parked], boardOf({ ...EMPTY_LIVE, board: page }, true).heads]) {
+      await ui.draw({ ...source, heads });
+      await ui.type("/pause");
+      await ui.key("Enter");
+      expect(ui.steer.menu.decisions).toHaveLength(0);
+      expect(ui.calls).toHaveLength(0);
+    }
+    await ui.draw({ ...source, waitingRev: null });
+    expect(ui.steer.menu.decisions).toHaveLength(0);
+    await ui.draw({ ...source, gaps: [{ reason: "stale" }] });
+    expect(ui.steer.shortcut("s", focus)).toBe(false);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+test("a press rechecks eligibility, replacement and ambiguous observations before the next paint", async () => {
+  const view = structuredClone({ heads: [head], choices: source.choices });
+  const ui = await mount(false, { ...source, ...view });
+  try {
+    const choice = view.choices?.find(t => t.kind === "agent");
+    if (!choice) throw Error();
+    delete choice.retry;
+    await act(() => { ui.steer.shortcut("r", focus); });
+    const key = view.choices?.find(t => t.kind === "session");
+    if (!key) throw Error();
+    await ui.type("Hello");
+    key.press.rev = "different";
+    await ui.key("Enter");
+    expect(ui.element("textarea").value).toBe("Hello");
+    await ui.draw({ ...source, choices: [...source.choices ?? [], key] });
+    await act(() => { ui.steer.shortcut("p", focus); });
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(0);
+    await ui.draw({ ...source, heads: [head, { ...head, scope: { ...head.scope, session: "other" } }] });
+    expect(ui.steer.menu.run(focus)).toBeUndefined();
+    expect(ui.steer.menu.decisions).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+test("standing lead Stop credits the confirmed turn only, and lane Stop still credits the lane", async () => {
+  for (const key of ["s", "S"]) {
+    const request = key === "s" ? "stopTurn" : "stopLane";
+    const target = key === "s" ? "turn" : "stage";
+    const ui = await mount(false, source, async (...req) => {
+      if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, request, "effective", target);
+      return receipt(req[2].body.press.op, request, "effective", key === "s" ? "alder" : "turn");
+    });
+    try {
+      await act(() => { ui.steer.shortcut(key, focus); });
+      await act(async () => { ui.button("Confirm Stop (y)").click(); });
+      expect(ui.steer.lastResult).toBeUndefined();
+      expect(ui.steer.entries.size).toBe(1);
+      await act(async () => { ui.button("Check receipt").click(); });
+      expect(ui.steer.lastResult?.result.receipt.target).toBe(target);
+    } finally { await ui.close(); }
+  }
+});
+
+test("retry needs the enrolled attempt and never borrows the writer path", async () => {
+  const ui = await mount();
+  try {
+    await ui.draw({ ...source, choices: source.choices?.map(t => t.kind === "agent" ? { ...t, press } : t) });
+    expect(ui.steer.shortcut("r", focus)).toBe(false);
+    await ui.type("/model @alder port");
+    await ui.key("Enter");
+    expect(ui.calls).toHaveLength(0);
+    await ui.draw(source);
+    await act(() => { ui.steer.shortcut("r", focus); });
+    expect(ui.calls[0][2]).toMatchObject({ body: { press: agentPress } });
+  } finally { await ui.close(); }
+});
+
+test("a helper approval refuses a job receipt and waits for its own original question", async () => {
+  const approval = { ...press, rev: "approval-rev" };
+  const ui = await mount(false, { ...source, heads: [{ ...head, what: "job" }], waiting: { rev: "w", items: [
+    { kind: "approval", id: "permission", agent: "helper", job: "job", call: "a", tool: "read", lane: "stage",
+      args: "part", at: 1, text: "Allow?", press: approval },
+  ] } }, async (...req) => {
+    if (req[0] === "GET /api/v1/live/receipts/:op") return receipt(req[1].op, "approval", "effective", "permission", "approval-rev");
+    return receipt(req[2].body.press.op, "approval", "effective", "job", "approval-rev");
+  });
+  try {
+    await ui.type("Later", "section textarea");
+    await act(async () => { ui.button("Refuse").click(); });
+    expect(ui.exits()).toBe(0);
+    expect(ui.element("section textarea").value).toBe("Later");
+    expect(ui.steer.lastResult).toBeUndefined();
+    await act(async () => { ui.button("Check receipt").click(); });
+    expect(ui.exits()).toBe(1);
+    expect(ui.steer.drafts.size).toBe(0);
+    expect(ui.calls).toHaveLength(2);
   } finally { await ui.close(); }
 });

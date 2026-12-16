@@ -10,9 +10,11 @@ import { siteStorage, useUiSetting } from "../ui-settings";
 import type { Timers } from "../roads";
 import { address, identity, menuOf, safeStop, type ModelTarget, type StopTarget, type Target } from "./command-menu";
 import type { CommandSource, Focus, SteerCall } from "./command-types";
-import { dispatch, replyFor, requested, type Intent, type Pending } from "./command-wire";
+import { steerCall } from "./command-client";
+import { destination, dispatch, replyFor, type Intent, type Pending } from "./command-wire";
 import { ALL_EFFORTS } from "../model-picker";
 
+export { steerCall };
 export type { CommandSource, Focus, SteerCall, Choice, Decision, Impact } from "./command-types";
 type Panel = { kind: "stop"; target: StopTarget; draft?: string } | { kind: "model"; target: ModelTarget };
 type Entry = { pin: Pending; complete?: () => void; result?: SteerReply; controller?: AbortController; problem?: string };
@@ -48,7 +50,7 @@ export class Steering {
   private last = false;
   get updates() { return this.changes; }
   get signal() { return this.stopReads.signal; }
-  get stale() { return this.closed || this.source.stale || !this.source.access; }
+  get stale() { return this.closed || this.source.stale || !!this.source.gaps?.length || !this.source.access; }
   constructor(public source: CommandSource, public call: SteerCall, readonly timers: Timers,
     public limit: number, public timeout: number) {
     try { this.urgent = siteStorage(() => window.localStorage)?.getItem(timingKey) !== "after"; }
@@ -160,7 +162,9 @@ export class Steering {
 
   private dispatch(i: Intent, draft?: string, resolved?: () => void) {
     const t = i.target;
-    const current = this.menu.current(t);
+    // A press can land between a source update and the next board redraw.
+    const fresh = menuOf(this.source, this.timers.now());
+    const current = fresh.current(t);
     if (this.blocked(t) || !current || JSON.stringify(current) !== JSON.stringify(t))
       return this.issue(words.checkWork);
     if ((i.kind === "pause" && i.target.held !== false) || (i.kind === "resume" && i.target.held !== true) ||
@@ -172,9 +176,13 @@ export class Steering {
       return this.issue(words.unavailableAction);
     if (this.entries.size >= this.limit) return this.issue(words.checkPending);
     const key = identity(t);
-    const pin: Pending = { key, label: address(t), request: requested(i), op: crypto.randomUUID(),
+    const head = fresh.head(t.press);
+    const shown = this.menu.head(t.press);
+    const expected = destination(i);
+    if (!expected?.target.trim() || head?.scope.session !== shown?.scope.session ||
+        head?.path.attempt !== shown?.path.attempt || head?.liveRev !== shown?.liveRev) return this.issue(words.checkWork);
+    const pin: Pending = { key, label: address(t), ...expected, op: crypto.randomUUID(),
       generation: t.press.generation, rev: t.press.rev };
-    const session = this.menu.head(t.press)?.scope.session;
     const saved = draft ? this.drafts.get(draft) : undefined;
     const entry: Entry = { pin };
     this.entries.set(key, entry);
@@ -192,7 +200,7 @@ export class Steering {
       if (answering) this.answered.add(key);
       resolved?.();
     };
-    this.watch(entry, signal => dispatch(this.call, i, pin.op, signal, session), true);
+    this.watch(entry, signal => dispatch(this.call, i, pin.op, signal), true);
   }
 
   private watch(entry: Entry, action: (signal: AbortSignal) => Promise<unknown>, mutation = false) {
@@ -224,7 +232,7 @@ export class Steering {
       if (entry.controller !== ctrl) return;
       if (error instanceof RpeError && (error.status === 401 || error.status === 403)) {
         this.revoke();
-      } else if (mutation && error instanceof RpeError && [400, 404, 409].includes(error.status)) {
+      } else if (mutation && error instanceof RpeError && [400, 404].includes(error.status)) {
         this.entries.delete(pin.key);
         finish(undefined, words.rejected);
         this.issue(words.rejectSelection);
@@ -251,8 +259,9 @@ export class Steering {
   }
 }
 
-export function useSteering(source: CommandSource, call: SteerCall): Steering {
+export function useSteering(source: CommandSource, transport?: SteerCall): Steering {
   const { timers, client } = useApp();
+  const call = useMemo(() => transport ?? steerCall(client), [client, transport]);
   const limit = useUiSetting("boardRows");
   const timeout = useUiSetting("startMs");
   const steer = useMemo(() => new Steering(source, call, timers, limit, timeout), [source.access, source.chat, client]);
@@ -261,7 +270,7 @@ export function useSteering(source: CommandSource, call: SteerCall): Steering {
   steer.source = source;
   steer.timeout = timeout;
   steer.limit = limit;
-  steer.menu = menuOf(steer.stale ? { ...source, heads: [], choices: [], waiting: undefined } : source, timers.now());
+  steer.menu = menuOf(steer.stale ? { ...source, stale: true } : source, timers.now());
   useLayoutEffect(() => {
     const off = client.onReset(() => steer.reconnect());
     const revoke = () => {

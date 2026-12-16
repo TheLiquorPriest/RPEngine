@@ -16,21 +16,37 @@ export type Intent =
   | { kind: "answerJob"; target: Extract<Decision, { kind: "threshold" }>; go: "on" | "end"; askAt?: number };
 
 type Receipt = SteerReply["receipt"];
-export function requested(i: Intent): Receipt["requested"] {
-  const t = i.target;
-  if (i.kind === "tell") return t.kind === "job" || t.kind === "lead" ? "say" : "tell";
-  if (i.kind === "stop") {
-    if (t.kind === "lane") return "stopLane";
-    if (t.kind === "talk") return "stopTalk";
-    if (t.kind === "job") return "cancelJob";
-    return t.kind === "turn" || i.target.stop?.lead ? "stopTurn" : "stopSession";
+// Match steerPlan's destination, not the label or URL parameter. Only a
+// standing lead's session/stretch Stop changes the requested operation.
+export function destination(i: Intent): Pick<Pending, "request" | "target"> | undefined {
+  const { run, turn } = i.target.press;
+  switch (i.kind) {
+    case "tell":
+      if (i.target.kind === "window") return { request: "tell", target: i.target.name };
+      if (i.target.kind === "session") return { request: "tell", target: "@" + i.target.key };
+      return run ? { request: "say", target: run } : undefined;
+    case "pause": case "resume": {
+      const t = i.target;
+      const pause = i.kind === "pause";
+      if (t.kind === "lane") return { request: pause ? "pauseLane" : "letGoLane", target: t.lane };
+      if (t.kind === "session") return { request: pause ? "pauseSession" : "letGoSession", target: t.key };
+      return run ? { request: pause ? "pause" : "letGo", target: run } : undefined;
+    }
+    case "stop": {
+      const t = i.target;
+      if (t.kind === "lane") return { request: "stopLane", target: t.lane };
+      if (t.kind === "job") return { request: "cancelJob", target: t.job };
+      if (t.kind === "talk") return { request: "stopTalk", target: t.session };
+      if (t.kind === "turn" || t.stop?.lead) return turn ? { request: "stopTurn", target: turn } : undefined;
+      return { request: "stopSession", target: t.key };
+    }
+    case "retry": case "runOn": return { request: i.kind, target: i.target.agent };
+    case "approval": case "answer": return { request: i.kind, target: i.target.id };
+    case "answerJob": return { request: "answerJob", target: i.target.job };
   }
-  if (i.kind === "pause") return t.kind === "lane" ? "pauseLane" : t.kind === "session" ? "pauseSession" : "pause";
-  if (i.kind === "resume") return t.kind === "lane" ? "letGoLane" : t.kind === "session" ? "letGoSession" : "letGo";
-  return i.kind;
 }
 
-export function dispatch(call: SteerCall, i: Intent, op: string, signal: AbortSignal, session?: string) {
+export function dispatch(call: SteerCall, i: Intent, op: string, signal: AbortSignal) {
   const { chat, run, turn, generation, epoch, rev, attempt, sessionIncarnation } = i.target.press;
   const press: SteerPress = { op, chat, generation, epoch, rev, ...(run && { run }), ...(turn && { turn }),
     ...(attempt && { attempt }), ...(sessionIncarnation && { sessionIncarnation }) };
@@ -51,7 +67,7 @@ export function dispatch(call: SteerCall, i: Intent, op: string, signal: AbortSi
       const route = "POST /api/v1/runs/:run/stop";
       if (t.kind === "turn") return call(route, { run }, post({ kind: t.kind }));
       if (t.kind === "job") return call(route, { run }, post({ kind: t.kind, job: t.job }));
-      if (t.kind === "talk" && session) return call(route, { run }, post({ kind: t.kind, session }));
+      if (t.kind === "talk") return call(route, { run }, post({ kind: t.kind, session: t.session }));
       if (t.kind === "stretch") return call(route, { run }, post({ kind: t.kind, key: t.key }));
     }
   }
@@ -78,6 +94,7 @@ export interface Pending {
   generation: string;
   rev: string;
   request: Receipt["requested"];
+  target: string;
   digest?: string;
   key: string;
   label: string;
@@ -91,8 +108,8 @@ export function replyFor(p: Pending, raw: unknown): SteerReply | undefined {
   const r = raw.receipt;
   const { state, observed, argsDigest, target, affected, survivors } = r;
   if (r.op !== p.op || r.requested !== p.request || r.generation !== p.generation ||
-      typeof argsDigest !== "string" || !argsDigest || (p.digest && argsDigest !== p.digest) ||
-      typeof target !== "string" || typeof observed !== "string" || (observed !== p.rev && state !== "refused") ||
+      typeof argsDigest !== "string" || !argsDigest.trim() || (p.digest && argsDigest !== p.digest) ||
+      observed !== p.rev || (target !== p.target && !(state === "refused" && target === "")) ||
       !names(affected) || !names(survivors) || (state !== "effective" && state !== "refused" &&
       state !== "pending" && state !== "requested" && state !== "uncertain")) return;
   const { did, became, done, answered } = raw;

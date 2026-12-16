@@ -1,6 +1,7 @@
 // Live §5.1, §5.6. A bounded page of visible choices, never an owner credential.
 import type { Effort } from "../../shared/api";
 import type { BoardRead, BoardRun } from "../../shared/board";
+import type { BoardHead } from "./model";
 import type { SteerPress } from "../../shared/steer";
 
 export type Observation = Omit<SteerPress, "op" | "confirmTurn">;
@@ -32,7 +33,8 @@ export type Choice = { press: Observation; expires?: number } & (
   | { kind: "agent"; agent: string; retry?: "now" | "again"; change?: boolean;
       current?: RunOn; pending?: RunOn; applied?: RunOn; character?: string }
   | { kind: "job"; job: string; stop?: Impact }
-  | { kind: "talk" | "turn"; stop: Impact }
+  | { kind: "talk"; session: string; stop: Impact }
+  | { kind: "turn"; stop: Impact }
   | { kind: "stretch"; key: string; stop: Impact }
   | { kind: "lead"; agent: string }
 );
@@ -53,7 +55,8 @@ export interface CommandSource {
   chat: string | null;
   /** Stable only for one authenticated reader, grant, space, branch and epoch. */
   access: string;
-  heads: readonly BoardRun[];
+  heads: readonly (BoardRun & Partial<Pick<BoardHead, "active" | "commands">>)[];
+  gaps?: BoardRead["gaps"];
   stale: boolean;
   waitingRev: BoardRead["waitingRev"];
   choices?: readonly Choice[];
@@ -73,7 +76,7 @@ type Request =
     | { kind: "talk"; session: string } | { kind: "stretch"; key: string }>
   | Post<`chats/:chat/sessions/:session/${Act}`, { chat: string; session: string }>
   | Post<`chats/:chat/lanes/:lane/${Act}`, { chat: string; lane: string }>
-  | Post<"chats/:chat/say", { chat: string }, { to: string; text: string; urgent: boolean; wake: boolean }>
+  | Post<"chats/:chat/say", { chat: string }, { to: string; text: string; urgent?: boolean; wake?: boolean }>
   | Post<"chats/:chat/turns/:turn/say", { chat: string; turn: string }, { text: string }>
   | Post<"jobs/:job/word", { job: string }, { text: string }>
   | Post<"runs/:run/agents/:agent/retry", Agent>
@@ -81,9 +84,8 @@ type Request =
   | Post<"runs/:run/agents/:agent/answer", Agent, { question: string; call: string; text: string }>
   | Post<"chats/:chat/approvals/:approval/answer", { chat: string; approval: string }, Approval>
   | Post<"jobs/:job/questions/:question/answer", { job: string; question: string }, Approval>
-  | Post<"jobs/:job/answer", { job: string }, { question: string; questionRev: string; go: "on" | "end"; askAt?: number }>
+  | Post<"jobs/:job/answer", { job: string }, { question: string; questionRev: string } & ({ go: "on"; askAt?: number } | { go: "end" })>
   | ["GET /api/v1/live/receipts/:op", { op: string }, { signal: AbortSignal; singleAttempt: true }];
 
-// The composition root supplies client.call after route generation. Verify the
-// actual response, including older servers returning only a positional answer.
+// Verify the response before crediting any result, even on a typed road.
 export type SteerCall = (...request: Request) => Promise<unknown>;
