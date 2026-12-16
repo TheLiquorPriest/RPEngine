@@ -325,7 +325,8 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
 
     // Place through the original writer while admission is barred. Only an
     // append is safe in place. A loss or a new pending operation needs startup.
-    async function refresh(place: (held: () => boolean, publish: () => void) => Promise<void>, authorized?: () => boolean) {
+    async function refresh(place: (held: () => boolean, publish: () => void) => Promise<void>, authorized?: () => boolean,
+      inspect?: () => Promise<void>) {
       complete(opened && !admitted && !preparing && !refreshing && !builds.barred && live());
       const deadline = performance.now() + app.config.service.drainWaitMs;
       const hold = { id: randomUUID(), until: app.now() + app.config.service.drainWaitMs };
@@ -346,6 +347,12 @@ export async function mountRetention(app: Installation, issuer: RetentionIssuer,
         if (authorized) {
           await verify(view);
           complete(authorized() && live() && builds.held(hold.id));
+          // Take the original HTTP press synchronously. An unavailable
+          // read before placement has not changed the current inventory.
+          if (inspect) {
+            await inspect();
+            complete(authorized() && live() && builds.held(hold.id));
+          }
         }
         placing = true;
         if (authorized) preparing = true;

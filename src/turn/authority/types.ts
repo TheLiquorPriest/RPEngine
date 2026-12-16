@@ -30,13 +30,16 @@ export type Producer = { store: string; checkpoint: string; submission: string; 
 export type Recovery = { store: string; op: string; index: number };
 // A page can request one specific read with its send. It never supplies a
 // plan, work assignment, template, grant or invocation.
-export type TalkRead = { kind: "guide"; tool: string } | { kind: "correction"; source: Ref };
+export type CorrectionSelection = { id: string; rev: string; continuation?: { run: string; cursor: string } };
+export type TalkRead = { kind: "guide"; tool: string }
+  | { kind: "correction"; chat: string; selection: CorrectionSelection };
 export type TalkReceipt = { session: string; chat: string | null; run: string; op: string; invocation: string; checkpoint: string };
 export type TalkOrigin = Catalog & {
   catalog?: Catalog;
   writer: string;
   live(): boolean;
   seal(value: unknown): string;
+  verifyClosedCorrection(writer: string, run: string, original: string, binding: string, seal: string): boolean;
 };
 export type Lookup =
   | { kind: "page"; user: string; target: ReadTarget | Press; op?: string; witness?: string }
@@ -72,7 +75,7 @@ export type Enrollment = {
   request: RunnerRequest; origin: WorkRef; submission: string; checkpoint: string; basis: AuthorityLease["basis"];
   record: NonNullable<ReturnType<ProducerPort["record"]>>;
 };
-export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string };
+export type CorrectionGrant = { source: Ref; version: string; firstInvocation: string; firstWriter?: string; rows: number; bytes: number };
 export type ReadApproval = { policy: Ref; requiredRight?: string; right?: string; correction?: CorrectionGrant };
 export type ApprovalPlan = { call: ProducerCall; plan: ProducerPlan; read?: ReadApproval };
 export type Unit = Binding & { beats?: BeatProof | null; args?: JsonValue };
@@ -237,7 +240,7 @@ export interface AuthorityMount {
   catalog(user: string, chat: string | undefined): string | undefined;
   seat(owner: SeatOwner): Writer | undefined;
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
-  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  recover(scope: TrustedRunScope, key: Recovery, settle: (id: number) => Promise<void>): Promise<"settled" | "unresolved">;
   hold(locator: Background, signal: AbortSignal): Promise<Held | undefined>;
   work(current: () => { facts: Admission; evidence: EvidenceService; effects: EffectService; current(): boolean } | undefined): WorkPort;
   // The destination retains the independently observed press and revision.
@@ -272,7 +275,7 @@ export interface AuthoritySource extends Pick<AuthorityMount, "leadIssuer" | "se
   // Enumerate every authenticated root and journal family under the startup
   // barrier. Empty batches are progress. A partial walk must throw.
   pending(user: string, scan: number, signal: AbortSignal): AsyncIterable<readonly Recovery[]>;
-  recover(scope: TrustedRunScope, key: Recovery): Promise<"settled" | "unresolved">;
+  recover: AuthorityMount["recover"];
   // state covers the validity of the ledger, including its active writers.
   // The lane separately checks the barrier and outstanding work for idle.
   inventory(user: string): { scope: HostUserScope; barred: boolean; state: InventoryState };

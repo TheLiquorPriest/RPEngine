@@ -153,6 +153,22 @@ async function openPhysical(app: App, account: AccountReader, inventory: Creator
           ? inventory.continuity?.(store) : undefined,
       }),
       issuingWriter: () => opened && builds.barred && current() ? writer : undefined,
+      // The lane creates exactly a new chat and its folder mapping. Existing
+      // roots, replacements and all other placement changes stay fenced.
+      async placeChat(chat, place) {
+        const held = () => opened && builds.barred && !builds.stopping.aborted && !db.inTransaction && !writes.waiting;
+        const present = db.query<{ chat: number; folder: number }, [string, string]>(`
+          SELECT EXISTS(SELECT 1 FROM chat WHERE user=?1 AND id=?2) AS chat,
+            EXISTS(SELECT 1 FROM tree_chat WHERE user=?1 AND chat=?2) AS folder`);
+        const before = pinned;
+        requireEvidence(held() && before && current() && same(present.get(user, chat), { chat: 0, folder: 0 }), "conflict");
+        await place();
+        const next = cut();
+        requireEvidence(held() && next && pinned === before && next.stamp === before.stamp &&
+          next.stores === before.stores && next.additions === before.additions + 2 &&
+          same(present.get(user, chat), { chat: 1, folder: 1 }), "stale");
+        pinned = next;
+      },
       opened() {
         requireEvidence(!opened && current() && !db.inTransaction && !writes.waiting && openingRetention(db), "unresolved");
         opened = true;
