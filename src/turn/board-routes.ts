@@ -27,6 +27,7 @@ const reader = shape.object({
 const board = shape.carried<BoardRead>("BoardRead", "../board", "The visible runs and their scanned positions at one inventory revision.",
   "a board page", (v): v is BoardRead => isRecord(v) && isRecord(v.scope) && typeof v.asOf === "string"
     && Array.isArray(v.rows) && Array.isArray(v.watermarks) && Array.isArray(v.streamHeads) && Array.isArray(v.runs)
+    && (v.activeComplete === undefined || typeof v.activeComplete === "boolean")
     && Array.isArray(v.gaps) && typeof v.more === "boolean" && v.more === (typeof v.next === "string"));
 const range = shape.carried<BoardRange>("BoardRange", "../board", "One authorized field with UTF-16 positions, omissions and continuation.",
   "a field range", (v): v is BoardRange => isRecord(v) && typeof v.run === "string" && isRecord(v.scope)
@@ -56,6 +57,7 @@ export function boardRoutes(sources: BoardSources, binding?: BoardBinding) {
       reader.check();
       const answer = await read(reader);
       reader.check();
+      requireEvidence(pin.settled?.() ?? true, "stale");
       if (size(answer) > bytes) throw new RouteError(413, "oversize");
       return answer;
     } catch (error) {
@@ -90,7 +92,7 @@ export function boardRoutes(sources: BoardSources, binding?: BoardBinding) {
   return [
     route({
       method: "GET", path: "/api/v1/chats/:chat/board", access: "page", group: "live", joined: true,
-      does: "Read active work, the selected or latest turn and the newest job in this chat.",
+      does: "Read active work, the selected or latest turn and the newest job in this chat. The first page reports whether active discovery is complete independently of historical gaps.",
       query: { turn, cursor }, reply: board,
       handle: ({ auth, signal, params, query }) => page(auth, signal, { chat: params.chat, turn: query.turn }, query),
     }),

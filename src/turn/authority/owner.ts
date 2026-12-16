@@ -1,12 +1,13 @@
 // §5.revisions. Preserve the original page press apart from the destination's
 // current view. A tool argument, an account id or a copied scope is insufficient.
 import { localScope } from "rp-harness";
-import type { Control, OwnerCandidate, OwnerCommand, RunView, StandingView, TrustedScope } from "rp-harness/contract";
+import type { Control, OwnerCandidate, OwnerCommand, RunView, StandingSummary, TrustedScope } from "rp-harness/contract";
 import type { App } from "../../app";
 import type { CallAuth } from "../../app/routes";
 import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, requireEvidence, same } from "../evidence/scope";
+import type { Run, Runs } from "../runs";
 import type { Read } from "../panes/selection";
 import type { Admission, Destination, Press, ReadTarget } from "./types";
 
@@ -148,20 +149,37 @@ export function ownerScope({ user, session, chat, turn }: { user: string; sessio
   return localScope("rpe", chat === undefined ? { user, session, chat } : { user, session, chat, turn });
 }
 
-export function livePress(view: RunView) {
+export function turnAttempt(runs: Runs, view: RunView) {
+  const { user, chat, session, turn } = view.scope;
+  if (!turn || !chat || view.what !== "turn" && view.what !== "stretch") return;
+  const active = runs.running(user, turn);
+  const sessions = view.sessions.filter(s => s.key === active?.lead);
+  if (view.what === "stretch" || sessions.length) {
+    if (sessions.length !== 1 || !sessions[0].stretch.trim()
+      || !view.agents.some(a => a.id === sessions[0].agent && a.key === sessions[0].key)) return;
+  }
+  if (active && active.user === user && active.chat === chat && active.session === session && active.turn === turn
+    && active.traceRun === view.run && active.status === "running" && active.ended === null && !active.stop.signal.aborted)
+    return active;
+}
+
+export function livePress(view: RunView, active?: Run) {
   const { generation, path } = ownerScope(view.scope);
   const { chat, turn } = view.scope;
   return { chat: chat ?? null, turn, run: view.run, generation: view.generation ?? generation,
-    epoch: path.epoch, attempt: path.attempt ?? (view.what === "job" ? view.generation ?? generation : undefined), rev: view.rev ?? digest(view) };
+    epoch: path.epoch, attempt: active?.id ?? path.attempt ?? (view.what === "job" ? view.generation ?? generation : undefined),
+    rev: active ? digest([view, active.id, active.generation, active.finished, active.lead ?? null]) : view.rev ?? digest(view) };
 }
 
-export function idlePress(user: string, chat: string, view: StandingView) {
+export function idlePress(user: string, chat: string, view: StandingSummary, asOf: string) {
   const { path, generation } = ownerScope({ user, chat, session: view.session });
-  return { chat, generation, epoch: path.epoch, attempt: path.attempt, rev: digest(view),
-    sessionIncarnation: digest([view.session, view.key, view.stretches, view.last?.stretch ?? null]) };
+  // Stock owns the session stamps. The page generation also pins the
+  // reader and selected path, neither of which the session can attest.
+  return { chat, generation: digest([generation, asOf, view.key, view.session]), epoch: path.epoch,
+    attempt: path.attempt, rev: view.rev, sessionIncarnation: view.incarnation };
 }
 
-export function ownerApproval(app: App, view: RunView, id: string) {
+export function ownerApproval(app: App, view: RunView, id: string, active?: Run) {
   const wait = view.waits?.find(w => !w.ended && w.run === view.run && w.reason.on === "approval" && w.reason.id === id);
   if (!wait?.agent || wait.reason.on !== "approval" || !same(wait.scope, view.scope)) return;
   const { user, chat, turn } = view.scope;
@@ -173,5 +191,5 @@ export function ownerApproval(app: App, view: RunView, id: string) {
     .get(user, id, chat ?? "", turn ?? null, job ?? null, wait.reason.call, app.config.live.boardReadBytes, wait.agent.id);
   if (!row) return;
   return { ...row, kind: "approval" as const, id, agent: wait.agent.id, call: wait.reason.call, job,
-    text: row.tool, press: { ...livePress(view), rev: digest([view.run, id, wait.rev, row]) } };
+    text: row.tool, press: { ...livePress(view, active), rev: digest([view.run, id, wait.rev, row]) } };
 }

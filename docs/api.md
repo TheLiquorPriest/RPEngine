@@ -5686,7 +5686,7 @@ Read an existing operation state without repeating the change.
 
 ### `GET /api/v1/chats/:chat/board`
 
-Read active work, the selected or latest turn and the newest job in this chat.
+Read active work, the selected or latest turn and the newest job in this chat. The first page reports whether active discovery is complete independently of historical gaps.
 
 | | |
 |---|---|

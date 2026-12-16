@@ -3,7 +3,8 @@
 // hold reasons, wake and replay. Never retry a refusal through a positional API.
 import type { Database } from "bun:sqlite";
 import type { ApprovalTarget, CommandReceipt, CommandResult, Control, JobTarget, JobView, LiveCommand, OwnerCommand, OwnerScope, Ref, TrustedRunScope } from "rp-harness/contract";
-import { idlePress, livePress, ownerApproval, ownerPage, ownerScope } from "./authority/owner";
+import { idlePress, livePress, ownerApproval, ownerPage, ownerScope, turnAttempt } from "./authority/owner";
+import { ownerCut, ownerSelection } from "./board/selection";
 import { RouteError } from "../app";
 import type { SteerPress, SteerReply } from "../shared/steer";
 import { JoinedTurnError } from "../store";
@@ -424,11 +425,29 @@ async function ownerControl(turns: Turns, call: Pick<SteerCall, "user" | "signal
   if (chat) check(turns.store.user(user).chat(chat)?.deleted === null, "forbidden");
   if (view) check(view.scope.chat === chat && (!job || view.what === "job" && same(job.scope, view.scope)));
   const turn = "turn" in a ? a.turn : view?.scope.turn ?? job?.scope.turn;
-  const standing = async () => chat && key ? (await turns.harness.sessions.standing(user, chat))
-    .find(s => s.key === key && (s.state === "idle" || s.state === "paused")) : undefined;
-  const idle = p && !view && !run ? await standing() : undefined;
+  const active = view && turnAttempt(turns.runs, view);
+  const local = auth && active;
+  const idleCut = () => {
+    check(auth && chat && key);
+    const { busyKeys, missing, asOf } = ownerCut(turns, user, { chat }, ownerSelection(app.db, auth, { chat }));
+    check(!missing && !busyKeys().has(key));
+    return asOf;
+  };
+  const standing = async () => {
+    if (!chat || !key) return;
+    const item = await turns.harness.sessions.standingSummary(user, chat, key, signal).catch(() => {
+      signal.throwIfAborted();
+      check(false, "unavailable");
+    });
+    checkPage();
+    check(item?.key === key && (item.state === "idle" || item.state === "paused"));
+    return item;
+  };
+  const cut = p && !view && !run && key ? idleCut() : undefined;
+  const idle = cut ? await standing() : undefined;
   const scope = p && job && !view ? ownerScope(job.scope) : undefined;
-  const press = idle && chat ? { ...idlePress(user, chat, idle), run: undefined, turn: undefined } : view && p ? livePress(view) : { generation: job?.target?.generation ?? scope?.generation ?? view?.generation ?? digest({ user, job: job?.started, started: view?.started, run }), chat: chat ?? null,
+  const press = idle && chat && cut ? { ...idlePress(user, chat, idle, cut), run: undefined, turn: undefined }
+    : view && p ? livePress(view, local) : { generation: job?.target?.generation ?? scope?.generation ?? view?.generation ?? digest({ user, job: job?.started, started: view?.started, run }), chat: chat ?? null,
     turn, run: job?.target?.run ?? undefined, epoch: scope?.path.epoch, rev: job?.target?.rev ?? point?.stamp ?? view?.rev ?? digest(view ?? job ?? a), attempt: scope?.path.attempt ?? job?.target?.generation ?? scope?.generation };
   const requested = a.kind === "sayJob" || a.kind === "sayTurn" ? "say" : a.kind === "holdJob" ? "pauseJob"
     : a.kind === "stopStretch" ? "stopSession" : a.kind;
@@ -442,10 +461,10 @@ async function ownerControl(turns: Turns, call: Pick<SteerCall, "user" | "signal
   const agent = "agent" in a ? view?.agents.find(v => v.id === a.agent) : undefined;
   const ask = a.kind === "answer" && view?.asking?.find(q => q.id === a.question && q.agent.id === a.agent
     && q.call === a.call && q.run === run && q.state === "open");
-  const approval = p && a.kind === "approval" && view ? ownerApproval(app, view, a.id) : undefined;
-  const session = view?.sessions.find(s => s.key === key);
-  const active = turn && turns.runs.running(user, turn);
-  const lead = active && active.traceRun === run ? active.lead : undefined;
+  const approval = p && a.kind === "approval" && view ? ownerApproval(app, view, a.id, local) : undefined;
+  const lead = active?.lead;
+  const sessionKey = local && (a.kind === "stopTurn" || "turn" in a) ? lead : key;
+  const session = view?.sessions.find(s => s.key === sessionKey);
   const stopLead = a.kind === "stopTurn" || !!lead && (a.kind === "stopSession" || a.kind === "stopStretch"
     ? key === lead : a.kind === "stopLane" && view?.agents.some(v => (v.key ?? v.definition) === lead && v.agentLane === a.lane));
   if (view && "turn" in a) check(view.scope.turn === a.turn);
@@ -454,7 +473,7 @@ async function ownerControl(turns: Turns, call: Pick<SteerCall, "user" | "signal
     const attempt = auth && (a.kind === "retry" || a.kind === "runOn") ? digest([press, a.agent]) : press.attempt;
     check(p.chat === press.chat && p.turn === press.turn && p.generation === press.generation && p.run === press.run
       && p.epoch === press.epoch && p.attempt === attempt && p.rev === (ask ? ask.rev : approval?.press.rev ?? press.rev)
-      && p.sessionIncarnation === (idle && chat ? idlePress(user, chat, idle).sessionIncarnation : session?.stretch));
+      && p.sessionIncarnation === (idle?.incarnation ?? session?.stretch));
     if (key) check(session || idle);
     if ("lane" in a) check(view?.agents.some(v => v.agentLane === a.lane));
     if ("agent" in a) check(agent && (a.kind !== "answer" || ask));
@@ -470,16 +489,19 @@ async function ownerControl(turns: Turns, call: Pick<SteerCall, "user" | "signal
   if (a.kind === "tell") check(to && to !== "@player" && a.text.trim(), "invalid");
   const validate = () => {
     checkPage();
-    if (view) check(same(view, live.running(user).find(v => v.run === run && v.scope.user === user)));
-    if (approval && view) check(same(approval, ownerApproval(app, view, approval.id)));
+    if (cut) check(cut === idleCut());
+    if (view) {
+      check(same(view, live.running(user).find(v => v.run === run && v.scope.user === user)));
+      if (active) check(turnAttempt(turns.runs, view) === active && (!p || same(press, livePress(view, local))));
+    }
+    if (approval && view) check(same(approval, ownerApproval(app, view, approval.id, local)));
     if (a.kind === "approval") check(app.db.query(`SELECT 1 FROM approval WHERE user=? AND id=? AND chat=? AND job IS ?
       AND (? IS NULL OR turn=?) AND state='waiting'`).get(user, a.id, chat ?? "", job?.id ?? null, turn ?? null, turn ?? null));
     if (point) check(point.current());
     if (job) check(app.db.query("SELECT 1 FROM job WHERE user=? AND id=? AND started=? AND state=?").get(user, job.id, job.started, job.state));
   };
   if (p) await saveControl(turns, user, reply, validate);
-  if (idle) check(same(idle, await standing()) && !live.running(user).some(v =>
-    v.scope.chat === chat && v.sessions.some(s => s.key === key)));
+  if (idle) check(same(idle, await standing()));
   validate();
   async function apply() {
     if (stopLead && turn) return turns.lane.stop(user, turn);

@@ -185,14 +185,23 @@ async function selected(reader: BoardReader, candidate: Candidate, filter: Filte
 }
 
 export async function boardPage(reader: BoardReader, q: BoardSelection, filter: Filter, token?: string): Promise<BoardRead> {
-  const { auth, pin, binding } = reader;
-  const { boardReadBytes: bytes, boardReadRows: rows } = binding.limits;
-  const query = Buffer.from(digest([auth.user, auth.credential?.hash ?? null, q, filter, pin.path, pin.turn ?? null, pin.asOf, pin.waitingRev,
-    bytes, rows, binding.limits.traceShownChars]));
+  const { pin, binding } = reader;
+  const initial = !token && !q.run && q.chat !== null;
   const page = empty(reader);
   const base = size(page);
   if (pin.waitingRev) page.waiting = { rev: pin.waitingRev, items: [] };
-  if (!token && pin.idle?.length) page.choices = [...pin.idle];
+  if (initial) page.activeComplete = false;
+  const pending = initial ? pin.startIdle?.(binding.limits.boardReadRows, binding.limits.boardReadBytes - size(page)) : undefined;
+  try { return await assemble(reader, q, filter, page, base, token); }
+  finally { pending?.abort(); }
+}
+
+async function assemble(reader: BoardReader, q: BoardSelection, filter: Filter, page: BoardRead, base: number, token?: string) {
+  const { auth, pin, binding } = reader;
+  const initial = page.activeComplete !== undefined;
+  const { boardReadBytes: bytes, boardReadRows: rows } = binding.limits;
+  const query = Buffer.from(digest([auth.user, auth.credential?.hash ?? null, q, filter, pin.path, pin.turn ?? null, pin.asOf, pin.waitingRev,
+    bytes, rows, binding.limits.traceShownChars]));
   let used = size(page);
   let cursor: Cursor | undefined = token ? resume(query, token) : { position: { source: q.run ? "single" : "active" } };
   for (let work = 0; cursor && work < rows;) {
@@ -206,11 +215,6 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
     // Charge each child page once. Allow for a joining comma per array.
     const cost = size(part) - base + 5;
     if (used + cost + overhead > bytes || (page.choices?.length ?? 0) + (part.choices?.length ?? 0) + (part.waiting?.items.length ?? 0) > rows) {
-      if (page.choices?.length && !page.next) {
-        const next = seal(query, cursor);
-        if (used + size({ next }) <= bytes && size([q, { ...ask, cursor: next }]) <= bytes)
-          return { ...page, next, more: true };
-      }
       if (page.next) break;
       const skipped = part.runs[0];
       const gap = { reason: "oversize" as const, size: size(part) };
@@ -220,6 +224,17 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
       // Skip the charged child only if its continuation also fits.
       if (continuation && size(compact) + overhead <= bytes) return { ...compact, more: true, next: continuation };
       return compact;
+    }
+    // Discovery always starts with active work. Only a proven end of
+    // that source can certify quiet. A later gap, even without a run id,
+    // says nothing about the already completed active inventory.
+    if (initial && cursor.position.source === "active" && !part.gaps.length && !page.gaps.length) {
+      if (next?.position.source !== "active") page.activeComplete = true;
+      else if (part.runs.length === 1 && part.runs[0].source === "live" && part.runs[0].state === "active"
+        && !next.candidate && next.position.after) {
+        page.activeComplete = await pin.active(next.position.after) === null;
+        reader.check();
+      }
     }
     used += cost;
     if (part.choices) (page.choices ??= []).push(...part.choices);
@@ -236,6 +251,20 @@ export async function boardPage(reader: BoardReader, q: BoardSelection, filter: 
     // scan budget on additional sources after a partial or filtered read.
     work += Math.max(1, part.rows.length + part.gaps.length, part.streamHeads.length);
     if (fetched || filter.agent || filter.seqs || used >= bytes / 2) break;
+  }
+  if (initial && pin.idle) {
+    const remaining = rows - page.rows.length - (page.choices?.length ?? 0) - (page.waiting?.items.length ?? 0);
+    let budget = bytes - size(page) - (page.choices ? 0 : size({ choices: [] }));
+    if (remaining > 0 && budget > 0) {
+      const idle = await pin.idle(remaining, budget);
+      reader.check();
+      const offered = [];
+      for (const item of idle ?? []) {
+        if (offered.length === remaining || (budget -= size(item) + 1) < 0) break;
+        offered.push(item);
+      }
+      if (offered.length) page.choices = offered.concat(page.choices ?? []);
+    }
   }
   return page;
 }

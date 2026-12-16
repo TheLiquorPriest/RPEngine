@@ -7546,7 +7546,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Read active work, the selected or latest turn and the newest job in this chat. */
+  /** Read active work, the selected or latest turn and the newest job in this chat. The first page reports whether active discovery is complete independently of historical gaps. */
   "GET /api/v1/chats/:chat/board": {
     params: { chat: string };
     query: { turn?: TurnId; cursor?: string };

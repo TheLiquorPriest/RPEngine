@@ -73,7 +73,7 @@ export function idleChoices(cut: BoardCut, scope: TrustedRunScope, limits: Board
   const choices: BoardChoice[] = [];
   const { chat, generation, path: { epoch } } = scope;
   const idle = cut.idle;
-  if (!chat || !idle || idle.length > limits.boardReadRows) return;
+  if (!chat || !idle) return;
   let budget = limits.boardReadBytes / 4;
   const keys = idle.map(item => item.key);
   if (new Set(keys).size !== idle.length) return;
@@ -82,7 +82,7 @@ export function idleChoices(cut: BoardCut, scope: TrustedRunScope, limits: Board
     if (!fresh(item) || ![key, incarnation, rev].every(named) || key === "player") continue;
     const choice: BoardChoice = { kind: "session", key, idle: true, held, expires, press: { chat, generation, epoch, rev, sessionIncarnation: incarnation } };
     budget -= Buffer.byteLength(JSON.stringify(choice)) + 1;
-    if (budget < 0) return;
+    if (budget < 0 || choices.length >= limits.boardReadRows) break;
     choices.push(choice);
   }
   return choices;
@@ -182,11 +182,17 @@ export function controls(app: Pick<App, "db">, limits: BoardLimits, facts: RunOb
   }
   const current = local.filter(m => !turn || m.tag === turn);
   const turnStop = adapter && turn && facts.turn && fresh(facts.turn) ? impact(facts, current, adapter) : undefined;
-  if (chat && turn && what === "turn" && facts.turn && named(facts.turn.rev) && turnStop?.lead) {
-    const pin = press(facts.turn.rev, facts.turn.lead.standing ? current.find(m => m.kind === "lead")?.incarnation : undefined);
-    add({ kind: "turn", press: pin, stop: turnStop, expires: facts.turn.expires });
+  // A standing lead has a stretch head. The same confirmed turn Stop
+  // requires the adapter, its unique lead and the exact session observed.
+  if (chat && turn && facts.turn && named(facts.turn.rev) && turnStop?.lead) {
     const lead = current.find(m => m.kind === "lead");
-    if (lead && !facts.turn.lead.standing) add({ kind: "lead", press: pin, agent: lead.agent.id, expires: facts.turn.expires });
+    const standing = facts.turn.lead.standing;
+    if (lead && (what === "turn" || what === "stretch" && standing)
+      && (!standing || lead.agent.key === facts.turn.lead.key && lead.incarnation)) {
+      const pin = press(facts.turn.rev, standing ? lead.incarnation : undefined);
+      add({ kind: "turn", press: pin, stop: turnStop, expires: facts.turn.expires });
+      if (!standing) add({ kind: "lead", press: pin, agent: lead.agent.id, expires: facts.turn.expires });
+    }
   }
   if (chat) for (const s of facts.sessions ?? []) {
     const { key, incarnation, rev, held, work, expires } = s;
