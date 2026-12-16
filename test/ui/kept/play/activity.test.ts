@@ -6,7 +6,7 @@ import { whyEnded } from "../../../../src/ui/trace-view";
 import { elapsedText, runningWords } from "../../../../src/frontend/play/activity";
 import { calls } from "../../../../src/ui/kept/calls/play";
 import { foldRun, NO_RUN, runOfTurn } from "../../../../src/ui/kept/play/activity";
-import { BOARD, board, recordedRpe, trace } from "./bed";
+import { BOARD, board, recordedRpe, stopReply, trace } from "./bed";
 import { CHAT, recordedView } from "./recorded";
 
 async function settle(): Promise<void> {
@@ -62,6 +62,31 @@ describe("the HUD's run line", () => {
     rpe.reset();
     await settle();
     rpe.publish([trace(CHAT, 1, start)]);
+    expect(state.get().activity).toBeNull();
+    state.stop();
+  });
+
+  test("a halt during a run invalidates Stop and a late empty reply keeps the same turn's Resume", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const page = active();
+    const halt = { turn: "turn-1", message: "empty", cause: "stopped" } satisfies Extract<LiveEvent, { kind: "turn_halted" }>["data"];
+    rpe.answer = key => key === BOARD ? page : { halted: [{ ...halt, at: 3 }] };
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    const current = state.get().activity!.target!;
+    rpe.publish([{ kind: "turn_halted", data: { ...halt, turn: "other" } }]);
+    expect(state.get().activity?.target).toBe(current);
+    const head = page.runs[0]!;
+    head.source = "history";
+    head.state = "ended";
+    page.rows.push({ ...page.rows[0]!, at: 2, seq: 2, kind: "run_ended", lifecycle: { kind: "run_ended", status: "stopped", released: false } });
+    rpe.publish([{ kind: "turn_halted", data: halt }]);
+    expect(state.get().activity?.target).toBeUndefined();
+    await settle();
+    rpe.publish([{ kind: "empty_reply", data: { turn: halt.turn, message: halt.message, off: true } }]);
+    expect(state.get().activity).toMatchObject({ state: "failed", halted: { turn: halt.turn } });
+    expect(state.get().activity?.label).toContain("Its empty reply stays in your chat");
+    rpe.publish([{ kind: "turn_halted", data: { turn: halt.turn, gone: true } }]);
     expect(state.get().activity).toBeNull();
     state.stop();
   });
@@ -295,10 +320,12 @@ describe("the HUD's run line", () => {
     const state = chatState(rpe.client, CHAT);
     await settle();
     const old = state.get().activity!.target!;
-    const stop = (chatId: string, turn: string, target = old) => calls.serve({ type: "lre.cancel", chatId, turn, target }, { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
+    const stop = (chatId: string, turn: string, target = old, confirmTurn = turn) => calls.serve({ type: "lre.cancel", chatId, turn, target, confirmTurn }, { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
     await expect(stop("elsewhere", "turn-1")).rejects.toThrow();
     await expect(stop(CHAT, "")).rejects.toThrow();
     await expect(stop(CHAT, "changed")).rejects.toThrow();
+    expect(Object.isFrozen(old)).toBe(true);
+    await expect(stop(CHAT, "turn-1", old, "other")).rejects.toThrow();
     await expect(stop(CHAT, "turn-1", { ...old })).rejects.toThrow();
     rpe.reset();
     await settle();
@@ -306,7 +333,61 @@ describe("the HUD's run line", () => {
     const current = state.get().activity!.target!;
     await expect(stop(CHAT, "turn-1", current)).rejects.toThrow("joined");
     await expect(stop(CHAT, "turn-1", current)).rejects.toThrow();
-    expect(rpe.asked.filter(c => c.key === post)).toEqual([{ key: post, chat: CHAT, turn: "turn-1", singleAttempt: true, body: undefined }]);
+    expect(rpe.asked.filter(c => c.key === post)).toEqual([{ key: post, chat: CHAT, turn: "turn-1", singleAttempt: true, body: undefined,
+      query: { run: "run-1", generation: "gen", confirmTurn: "turn-1", epoch: "path", attempt: "attempt", rev: "active", op: expect.any(String) } }]);
+    state.stop();
+  });
+
+  test("Stop needs the selected visible turn, path attempt and live revision, even for a unique head", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    let page = active();
+    delete page.scope.turn;
+    rpe.answer = () => page;
+    const state = chatState(rpe.client, CHAT);
+    await settle();
+    expect(state.get().activity?.cancellable).toBe(false);
+    for (const change of [
+      () => { delete page.runs[0]!.path.attempt; },
+      () => { page.scope.attempt = "other"; },
+      () => { page.scope.turn = "other"; },
+      () => { delete page.runs[0]!.liveRev; },
+      () => { delete page.runs[0]!.path.turn; },
+      () => { page = board(CHAT); },
+    ]) {
+      page = active();
+      change();
+      rpe.reset();
+      await settle();
+      expect(state.get().activity?.target).toBeUndefined();
+    }
+    state.stop();
+  });
+
+  test("only a matching receipt can answer one press, even on a refusal or a lost result", async () => {
+    const rpe = recordedRpe(CHAT, VIEW);
+    const state = chatState(rpe.client, CHAT);
+    const kinds: ("legacy" | "op" | "generation" | "target" | "observed" | "pending" | "uncertain" | "refused")[] =
+      ["legacy", "op", "generation", "target", "observed", "pending", "uncertain", "refused"];
+    for (const kind of kinds) {
+      rpe.answer = (key, _, query) => {
+        if (key === BOARD) return active();
+        if (kind === "legacy") return { stopped: true };
+        if (kind === "pending" || kind === "uncertain" || kind === "refused") return stopReply(query, kind);
+        const reply = stopReply(query);
+        reply.receipt[kind] = "other";
+        return reply;
+      };
+      rpe.reset();
+      await settle();
+      const target = state.get().activity!.target!;
+      const stop = () => calls.serve({ type: "lre.cancel", chatId: CHAT, turn: target.turn, target, confirmTurn: target.turn },
+        { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
+      if (kind === "pending" || kind === "uncertain" || kind === "refused")
+        expect(await stop()).toMatchObject({ cancelled: false, receipt: { state: kind } });
+      else await expect(stop()).rejects.toThrow();
+      await expect(stop()).rejects.toThrow();
+    }
+    expect(rpe.asked.filter(c => c.key.endsWith("/stop"))).toHaveLength(kinds.length);
     state.stop();
   });
 

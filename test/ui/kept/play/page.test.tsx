@@ -17,7 +17,7 @@ import { buildCatalog } from "../../../../src/frontend/ui-registry";
 import type { StateView } from "../../../../src/shared/state-view";
 import { type HandTimers, handTimers } from "../bed";
 import { openPage, type Page, PageElement } from "../dom";
-import { BOARD, board, type RecordedRpe, recordedRpe, trace } from "./bed";
+import { BOARD, board, type RecordedRpe, recordedRpe, stopReply, trace } from "./bed";
 import { button, leave, openPlay, until, words } from "./mount";
 import { CHAT, LATER, recordedView, refused } from "./recorded";
 
@@ -111,7 +111,13 @@ describe("the Play page", () => {
     let stopped = true;
     const post = "POST /api/v1/chats/:chat/turns/:turn/stop";
     let active = board(CHAT, "turn-1");
-    rpe.answer = (key) => key === post ? { stopped } : active;
+    const operations = new Set<string>();
+    rpe.answer = (key, _, query) => {
+      if (key !== post) return active;
+      const result = stopReply(query, stopped ? "effective" : "refused");
+      operations.add(result.receipt.op);
+      return result;
+    };
     const { root, route } = await openPlay(page.document, rpe.client, handTimers(), CHAT);
     try {
       await until("HUD", () => !!root.querySelector(".lre-hud"));
@@ -144,7 +150,8 @@ describe("the Play page", () => {
       await until("different turn", () => !!stop() && !stop().disabled);
       await act(() => { stop().click(); stop().click(); });
       await until("Stop receipt", () => words(root).includes("Stop requested."));
-      expect(sent()).toEqual([{ key: post, chat: CHAT, turn: "turn-2", singleAttempt: true, body: undefined }]);
+      expect(sent()).toEqual([{ key: post, chat: CHAT, turn: "turn-2", singleAttempt: true, body: undefined,
+        query: { run: "next", generation: "gen", confirmTurn: "turn-2", epoch: "path", attempt: "attempt", rev: "active", op: expect.any(String) } }]);
       expect(stop().disabled).toBe(true);
       active = board(CHAT, "turn-3", "third");
       await act(() => rpe.publish([trace(CHAT, 4, start, undefined, "third", "turn-3")]));
@@ -153,18 +160,27 @@ describe("the Play page", () => {
       await act(() => stop().click());
       await until("negative receipt", () => words(root).includes("No turn was stopped."));
       expect(sent()).toHaveLength(2);
+      expect(operations.size).toBe(2);
       // The successful stop can take down the line before the route answers.
-      const receipt = Promise.withResolvers<unknown>();
+      const receipt = Promise.withResolvers<void>();
       active = board(CHAT, "turn-4", "last", "gen", 5);
-      rpe.answer = key => key === post ? receipt.promise : active;
+      rpe.answer = (key, _, query) => key === post ? receipt.promise.then(() => stopReply(query)) : active;
       await act(() => rpe.publish([trace(CHAT, 5, start, undefined, "last", "turn-4")]));
       await until("last turn", () => !!stop() && !stop().disabled);
       await act(() => stop().click());
       const outcome = { status: "stopped", released: false, usage: { calls: 1, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } } satisfies import("../../../../src/shared/api").RunOutcome;
       await act(() => rpe.publish([trace(CHAT, 6, { kind: "run_ended", outcome }, undefined, "last", "turn-4")]));
       expect(line()).toBeNull();
-      receipt.resolve({ stopped: true });
+      receipt.resolve();
       await until("late Stop receipt", () => words(root).split("Stop requested.").length === 3);
+      active = board(CHAT, "turn-5", "fifth");
+      rpe.answer = (key, _, query) => key === post ? stopReply(query, "uncertain") : active;
+      await act(() => rpe.reset());
+      await until("uncertain turn", () => !!stop() && !stop().disabled);
+      await act(() => stop().click());
+      await until("uncertain Stop", () => words(root).includes("uncertain"));
+      expect(stop().disabled).toBe(true);
+      expect(sent()).toHaveLength(4);
     } finally {
       page.window.answer = true;
       await leave(root);

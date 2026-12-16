@@ -20,7 +20,8 @@ import type { GmThingExtras, GmThingsList, KeepResult, MadeInPlay, TidyRun } fro
 import type { ActionId, BoundMode, ChatId, ChipId, DomainId, EntityId, FieldId, Level, MessageId, PanelId, PlaceId, RevisionId, SlotId, TableId, WorldId } from "./ids";
 import type { EventRef, JournalNote, PathHash, ResolveScope, TimeControl, TimeScope, UpgradePicks } from "./ledger";
 import type { BuiltLoreIndex, LoreBookEntryView, LoreBookView, LoreIndexView, LoreMarkChange, LorePinsView, SecrecyBookPlan, SecrecyBookView } from "./lore-views";
-import type { Activity } from "./turn-activity";
+import type { Activity, StopTarget } from "./turn-activity";
+import type { SteerReply } from "./steer";
 import type { GenerateAs, GmView, SheetSectionView, StateView } from "./state-view";
 import type { AdjudicationDef, EditorAnswer, EditorRequest, FeedScope, KindDef, LorePin, MapDisplay, RelationTypeDef, RevisionNote, StepPurpose, WorldDoc, WorldIndex } from "./world";
 import type { EditOp } from "./edit-ops";
@@ -576,7 +577,8 @@ export type MindsRequest = Request<"lre.minds"> & { chatId: ChatId } & ({ op: "r
 export interface CancelTurnRequest extends Request<"lre.cancel"> {
   chatId: ChatId;
   turn: string;
-  target: { run: string; generation: string };
+  target: StopTarget;
+  confirmTurn: string;
 }
 
 /**
@@ -968,7 +970,7 @@ export interface ResultBodies {
   /** The run started, cancelled or asked about; null when the chat has had none since the extension started. */
   "lre.minds": { run: MindsRunView | null };
   /** Whether a run or read was under way to stop. */
-  "lre.cancel": { cancelled: boolean };
+  "lre.cancel": { cancelled: boolean; receipt: SteerReply["receipt"] };
   "lre.routine": RoutineReadResult;
   "lre.character": CharacterResult;
   /**

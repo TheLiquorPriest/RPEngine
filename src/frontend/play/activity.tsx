@@ -115,11 +115,16 @@ export function ActivityLine(props: { compact?: boolean }) {
     try {
       if (!(await app.host.confirm("Stop this turn?", activity.label, "warning", "Stop"))) return;
       if (!mounted.current || !current(app, activity)) return;
-      const receipt = await app.request({ type: "lre.cancel", chatId, turn, target: activity.target });
+      const result = await app.request({ type: "lre.cancel", chatId, turn, target: activity.target, confirmTurn: turn });
       // The end event can remove the line before the receipt arrives. The chat App owns its toasts.
-      if (receipt && app.sync.get().chatId === chatId) {
+      const now = app.sync.get();
+      if (result && now.chatId === chatId && (!now.activity ||
+          (now.activity.state === "failed" ? now.activity.turn === turn : now.activity.target === activity.target))) {
         if (mounted.current) setReceived(activity.target);
-        app.toast(receipt.cancelled ? "Stop requested." : "No turn was stopped.", receipt.cancelled ? "info" : "error");
+        const { state } = result.receipt;
+        if (state === "uncertain") app.toast(state, "error");
+        else if (state === "refused" || state === "effective" && !result.cancelled) app.toast("No turn was stopped.", "error");
+        else app.toast("Stop requested.", "info");
       }
     } finally {
       pending.current = false;

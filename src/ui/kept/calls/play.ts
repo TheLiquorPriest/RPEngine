@@ -91,11 +91,18 @@ export const calls: CallFile = {
     switch (request.type) {
       case "lre.cancel": {
         const { chatId: chat, turn } = request;
-        if (ctx.looking() || !chat?.trim() || chat !== ctx.chat() || !turn?.trim() || !takeStop(ctx.client, chat, turn, request.target)) throw new Refusal("conflict", "This turn is no longer available to stop.");
+        if (ctx.looking() || !chat?.trim() || chat !== ctx.chat() || !turn?.trim() || request.confirmTurn !== turn || !takeStop(ctx.client, chat, turn, request.target)) throw new Refusal("conflict", "This turn is no longer available to stop.");
         // A joined answer belongs to a different target. Never redirect or repeat this press.
-        const receipt = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn }, { singleAttempt: true }));
-        if (typeof receipt.stopped !== "boolean") throw new Refusal("internal", "No Stop receipt was returned.");
-        return { cancelled: receipt.stopped };
+        const { run, generation, epoch, attempt, rev } = request.target;
+        const op = crypto.randomUUID();
+        const query = { run, generation, epoch, attempt, rev, op, confirmTurn: turn };
+        const { stopped, receipt } = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn }, { query, singleAttempt: true }));
+        if (typeof stopped !== "boolean" || !receipt || receipt.op !== op || receipt.requested !== "stopTurn" ||
+            receipt.generation !== generation || receipt.observed !== rev || !receipt.argsDigest ||
+            (receipt.target !== turn && !(receipt.state === "refused" && receipt.target === "")) ||
+            !["requested", "pending", "effective", "refused", "uncertain"].includes(receipt.state) ||
+            (stopped && receipt.state !== "effective")) throw new Refusal("internal", "No Stop receipt was returned.");
+        return { cancelled: stopped, receipt };
       }
       case "lre.action": {
         const chat = chatOf(request, ctx);

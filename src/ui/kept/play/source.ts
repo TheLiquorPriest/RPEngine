@@ -290,7 +290,12 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
           }
         } else if (event.kind === "job") {
           refresh = true;
-        } else if (event.kind === "history_hide" || event.kind === "turn_halted" || event.kind === "empty_reply") {
+        } else if (event.kind === "turn_halted" || event.kind === "empty_reply") {
+          // These notifications carry a turn, but no generation. Recover a cut if the run still appears live.
+          if (pending) refresh = true;
+          else if (position && position.scope.turn !== event.data.turn) continue;
+          else if (run.activity?.state === "running" && !("gone" in event.data)) refresh = true;
+        } else if (event.kind === "history_hide") {
           if (pending) refresh = true;
         } else continue;
         if (!refresh && !pending && ready && !problem) run = foldRun(chat, run, [event]);

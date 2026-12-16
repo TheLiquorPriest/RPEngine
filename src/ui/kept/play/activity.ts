@@ -148,7 +148,8 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
         ? "Its empty reply stays in your chat: swipe it or delete it in Lumiverse. RPE takes such replies away itself only where “Take away an empty reply a failed or stopped turn left” is on in Settings, and only once Lumiverse says their generation ended."
         : "Its empty reply stays in your chat, as RPE could not take it away: swipe it or delete it in Lumiverse.";
       const ended = line.activity?.state === "failed" && line.activity.turn === turn ? line.activity.label : ENDED_EMPTY;
-      line = { run: line.run, held: false, activity: { chatId: chat, turn, state: "failed", label: `${ended} ${words}`, since: event.at }, empty: { turn, words } };
+      const halted = line.activity?.halted;
+      line = { run: line.run, held: false, activity: { chatId: chat, turn, state: "failed", label: `${ended} ${words}`, since: event.at, ...(halted && { halted }) }, empty: { turn, words } };
       continue;
     }
     if (event.kind === "turn_halted") {
@@ -298,9 +299,14 @@ export function boardLine(chat: string, page: BoardRead): RunSnapshot {
   }
   const agents = Object.fromEntries((head.agents ?? []).map(a => [a.id, a.definition]));
   const atWork = Object.fromEntries((head.sessions ?? []).map(s => [s.agent, s.agentLane ?? null]));
-  const target = { run: head.run, generation: head.generation };
+  // The selected path and live head must agree. A trace revision is not a control revision.
+  const { attempt } = head.path;
+  const target = scope.turn === head.turn && head.path.turn === head.turn && attempt?.trim() &&
+      (scope.attempt === undefined || scope.attempt === attempt) && epoch.trim() && head.liveRev?.trim()
+    ? Object.freeze({ chat, turn: head.turn, run: head.run, generation: head.generation, epoch, attempt, rev: head.liveRev })
+    : undefined;
   const label = `${agentWords(lead ? agents[lead] : undefined)} is at work`;
-  const activity: Activity = { chatId: chat, turn: head.turn, state: "running", since: head.started, run: head.run, target, label, released, cancellable: true };
+  const activity: Activity = { chatId: chat, turn: head.turn, state: "running", since: head.started, run: head.run, target, label, released, cancellable: !!target };
   const beside = live.filter(r => r !== head).map(r => r.run);
   if (beside.length) activity.beside = beside.length;
   const first = [...waiting.values()].sort((a, b) => a.at - b.at)[0];

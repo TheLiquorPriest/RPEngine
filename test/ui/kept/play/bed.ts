@@ -4,6 +4,7 @@
 
 import type { BoardRead, BoardRun } from "../../../../src/shared/board";
 import type { AgentRef, LiveEvent, TraceEvent } from "../../../../src/shared/api";
+import type { SteerPress, SteerReply } from "../../../../src/shared/steer";
 import type { FrontendToBackend } from "../../../../src/shared/protocol";
 import type { StateView } from "../../../../src/shared/state-view";
 import { type LiveListener, type RpeClient, RpeError } from "../../../../src/ui/client";
@@ -24,7 +25,7 @@ export interface RecordedRpe {
   /** What the state route answers now: RPE's state of the chat, or the failure of the road the client says. */
   state: StateView | RpeError;
   /** What the action routes answer a message, by the route it came to. */
-  answer: (route: string, message: FrontendToBackend) => unknown;
+  answer: (route: string, message: FrontendToBackend, query?: Partial<SteerPress>) => unknown;
   /** The chat's live events, as the hub tells whoever follows it; `missed` as for a page that fell behind. */
   publish(events: readonly Pick<LiveEvent, "kind" | "data">[], missed?: { from: number; to: number }): void;
   /** Tells the followers that following began again, as the client does after a lost road. */
@@ -53,7 +54,7 @@ export function recordedRpe(chat: string, first: StateView): RecordedRpe {
           if (rpe.state instanceof RpeError) throw rpe.state;
           return JSON.parse(JSON.stringify(rpe.state));
         }
-        return JSON.parse(JSON.stringify(await rpe.answer(key, body)));
+        return JSON.parse(JSON.stringify(await rpe.answer(key, body, query)));
       }) as RpeClient["call"],
       follow(followed, listener) {
         if (followed !== chat) throw new Error(`The page followed ${followed}, not ${chat}`);
@@ -103,14 +104,22 @@ export const BOARD = "GET /api/v1/chats/:chat/board";
 
 /** A complete page at one inventory cut. A trace watermark is independent of the inventory revision. */
 export function board(chat: string, turn?: string, run = "run-1", generation = "gen", through = 1): BoardRead {
-  const path = { space: "shelf", branch: "main", epoch: "path", turn };
+  const path = { space: "shelf", branch: "main", epoch: "path", turn, attempt: "attempt" };
   const key = { scope: { chat, user: "quill", session: "session", turn }, run, generation };
   const agent = { id: "lead", definition: "author" };
   const head: BoardRun = { ...key, path, turn, what: "turn", source: "live", liveRev: "active", state: "active", started: 1, agents: [agent], held: false, sessions: [], waits: [], asking: [] };
   return {
-    scope: path, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", gaps: [], more: false, streamHeads: [],
+    scope: { ...path }, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", gaps: [], more: false, streamHeads: [],
     runs: turn ? [head] : [],
     watermarks: turn ? [{ ...key, epoch: path.epoch, asOf: "scan", oldest: through ? 1 : null, high: through || null, through: through || null }] : [],
     rows: turn && through ? [{ ...key, agent, at: 1, seq: 1, kind: "run_started", lifecycle: { kind: "run_started", run: "turn" } }] : [],
   };
+}
+
+export function stopReply(query: Partial<SteerPress> = {}, state: SteerReply["receipt"]["state"] = "effective") {
+  const { op, rev, generation, confirmTurn } = query;
+  if (!op || !rev || !generation || !confirmTurn) throw new Error("missing observation");
+  return { stopped: state === "effective", receipt: {
+    op, generation, observed: rev, target: confirmTurn, argsDigest: "digest", requested: "stopTurn", state, affected: [], survivors: [],
+  } satisfies SteerReply["receipt"] };
 }

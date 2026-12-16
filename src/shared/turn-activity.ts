@@ -2,6 +2,9 @@
 // or what failed last. Folded by the kept Play page from RPE's live trace (`ui/kept/play/activity.ts`).
 
 import type { ChatId } from "./ids";
+import type { SteerPress } from "./steer";
+
+export type StopTarget = Readonly<Required<Pick<SteerPress, "turn" | "run" | "generation" | "epoch" | "attempt" | "rev">> & { chat: ChatId }>;
 
 /** The in-flight line: what the engine is doing for the chat now, or what failed last. */
 export interface Activity {
@@ -18,7 +21,7 @@ export interface Activity {
   message?: string;
   cancellable?: boolean;
   /** Local observation, replaced on every new cut even when the turn id is reused. */
-  target?: { run: string; generation: string };
+  target?: StopTarget;
   /** The phase of its workflow the turn's lead entered last (build 2's newest `workflow` record it chose with a phase). */
   phase?: string;
   /** Open agents grouped by their assigned lane, in board order. */
