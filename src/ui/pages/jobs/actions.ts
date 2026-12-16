@@ -15,11 +15,11 @@ const requested: Record<Action, Receipt["requested"]> = {
   word: "say", on: "answerJob", end: "answerJob",
 };
 
-/** The issuer owns the helper call and its grant. */
+/** The registered questions read owns the helper selection. */
 export interface JobControls {
   signal?: AbortSignal;
   observation(row: JobRow): { job: string; scope: JobRow["scope"]; press: Observed } | undefined;
-  approval?(job: JobView, question: CardQuestion): { id: string; call: string; press: Observed } | undefined;
+  approval?(job: JobView, question: CardQuestion, selection?: unknown): { id: string; call: string; press: Observed } | undefined;
   change(action: JobSwitch, id: string, press: SteerPress, signal: AbortSignal): Promise<{ job: JobView } | SteerReply & { job?: JobView }>;
   receipt(op: string, signal: AbortSignal): Promise<Pick<SteerReply, "receipt">>;
 }
@@ -39,11 +39,17 @@ export function jobControls(client: Pick<RpeClient, "call">, job: JobView, obser
   return {
     signal: owner?.signal,
     observation: observed,
-    approval(view, question) {
+    approval(view, question, selection) {
       const pin = observed(view)?.press;
-      if (!pin?.run || question.state !== "waiting") return;
-      const choice = owner?.approval?.(view, question);
-      if (choice?.press.epoch === pin.epoch && choice.press.attempt === pin.attempt) return choice;
+      if (!pin?.run || pin.run !== view.id || !pin.attempt || question.state !== "waiting" || question.answer !== null
+        || !isRecord(selection) || selection.id !== question.id || !question.id.trim()
+        || typeof selection.call !== "string" || !selection.call.trim() || !isRecord(selection.press)) return;
+      const { generation, epoch, attempt, run, turn, chat, rev, sessionIncarnation } = selection.press;
+      if (chat !== null && typeof chat !== "string" || turn !== undefined && typeof turn !== "string"
+        || generation !== pin.generation || epoch !== pin.epoch || attempt !== pin.attempt || run !== pin.run
+        || chat !== pin.chat || turn !== pin.turn || typeof rev !== "string" || !rev.trim()
+        || sessionIncarnation !== undefined && (typeof sessionIncarnation !== "string" || !sessionIncarnation.trim())) return;
+      return { id: selection.id, call: selection.call, press: { generation, epoch, attempt, run, turn, chat, rev, sessionIncarnation } };
     },
     change(action, id, press, signal) {
       const pin = observed(job)?.press;

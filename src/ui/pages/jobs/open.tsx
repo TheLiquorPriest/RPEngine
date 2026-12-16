@@ -304,8 +304,7 @@ function JobShown(props: Shown & { run?: BoardProps }) {
       {unresolved.current && <Button size="sm" busy={busy === "receipt"} onClick={() => {
         if (unresolved.current) check(unresolved.current);
       }}>{commandWords.receipt}</Button>}
-      <JobQuestions job={job} stamp={props.stamp + job.usage.calls} controls={controls}
-        lifetime={props.record.request} unresolved={props.approval} />
+      <JobQuestions job={job} record={props.record} controls={controls} unresolved={props.approval} />
       {can.answer && bootstrap && typeof job.scope.chat === "string" ? <BootstrapAsk key={jobTarget(job)?.rev} chat={job.scope.chat} job={job} stamp={props.stamp} busy={busy !== null} onAnswer={(go, at) => control(go, go === "on" ? "It goes on." : "It ends with what it has.", at)} /> : null}
       <div class="lre-inline rpe-wrap" data-controls>
         {can.cancel ? (
