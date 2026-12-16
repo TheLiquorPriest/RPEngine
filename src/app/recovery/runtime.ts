@@ -75,12 +75,13 @@ export class RuntimeControl {
   }
 
   async start() {
-    if (!this.pulse.invocation || this.builds.stopping.aborted) return;
+    if (this.builds.stopping.aborted) return;
     this.active = true;
     this.builds.stopping.addEventListener("abort", () => {
       this.active = false;
       clearTimeout(this.timer);
     }, { once: true });
+    if (!this.pulse.invocation) return;
     const tick = async () => {
       const next = { ...this.pulse, sequence: this.pulse.sequence + 1 };
       try {
@@ -141,6 +142,10 @@ export class RuntimeControl {
     const no = () => new Response(null, { status: 409 });
     if (!this.active || request.method !== "POST" || this.builds.stopping.aborted) return no();
     const op = request.headers.get("x-operation");
+    // A foreground server can report its work on the owner socket. It has
+    // no service heartbeat and cannot accept any management operation.
+    const foreground = !this.pulse.invocation;
+    if (foreground && op !== "ready") return no();
     const id = request.headers.get("x-id") ?? "";
     if (!/^[a-f0-9]{32}$/.test(id)) return no();
     if (op === "rotate" || op === "erase") {
@@ -192,7 +197,7 @@ export class RuntimeControl {
       return Response.json(true);
     }
     const holding = op === "hold" || op === "recheck";
-    if (!this.written || (!holding && op !== "ready")) return no();
+    if ((!foreground && !this.written) || (!holding && op !== "ready")) return no();
     const until = Number(request.headers.get("x-until"));
     if (holding && (!Number.isSafeInteger(until) || until <= Date.now() || until > Date.now() + this.config.service.managerStopMs)) return no();
     const owner = holding ? await activeOwner(this.data) : null;
@@ -213,7 +218,7 @@ export class RuntimeControl {
         }
         this.outside = { id, owner, until, lease: lease(this.data) };
       }
-      return this.active && this.written ? Response.json({ ...this.pulse, work, updating: this.builds.maintenance, returning: this.builds.returning, id }) : no();
+      return this.active && (foreground || this.written) ? Response.json({ ...this.pulse, work, updating: this.builds.maintenance, returning: this.builds.returning, id }) : no();
     } finally {
       this.checking = false;
     }

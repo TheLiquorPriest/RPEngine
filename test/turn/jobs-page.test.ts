@@ -17,6 +17,33 @@ afterEach(async () => {
 
 const BRIEF = "Tally the keeper's log for the storm nights.";
 
+test("a queued off-screen director recovers on startup while Jobs and the busy check answer", async () => {
+  const held = gate();
+  const b = await openTurnBed({ answers: [{ pieces: [{ hold: held }, { text: "The lamps are lit." }] }] });
+  beds.push(b);
+  await b.turns.take(USER, CHAT);
+  const scope = { user: USER, chat: CHAT, session: "offstage" };
+  await b.turns.env.store.jobs.set(scope, {
+    id: "lamps", scope, agent: "director", for: "offscreen", attach: ["offscreen:due"], brief: "Light the lamps.", state: "queued",
+    startedBy: "user", started: Date.now(), usage: { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  });
+  await b.restart();
+  try {
+    const [page, busy] = await Promise.all([
+      b.page<{ items: JobView[] }>("GET", "/api/v1/jobs"),
+      fetch("http://rpe.local/api/v1/command/busy", { unix: b.listening.commandSocket!, signal: AbortSignal.timeout(3000) }),
+    ]);
+    expect(page.status).toBe(200);
+    expect(page.body.items[0]).toMatchObject({ id: "lamps", state: "running" });
+    expect((await busy.json()).busy).toBeGreaterThan(0);
+    await b.until("the director to call", () => b.model.requests.length > 0);
+    expect(JSON.stringify(b.model.requests[0]!.messages)).toContain("Tables off stage under way");
+  } finally {
+    held.open();
+  }
+  await b.until("the director to finish", async () => (await b.turns.harness.jobs.get(USER, "lamps"))?.state === "done");
+});
+
 /** The script, its calls answered from the Author's list or the job's, whatever order they come in: the Author holds `write_reply`, which no historian does. */
 function bySpeaker(author: Answer[], job: Answer[]): Answer[] {
   const route: Answer = (request) => {

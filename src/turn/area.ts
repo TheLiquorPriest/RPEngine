@@ -487,7 +487,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         }
         at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
         at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
-        const { harness, lane, runs } = turns;
+        const { env, harness, lane, runs } = turns;
         at.stoppingWords = await turnErrorWords(turns.files, { user: owner(), chat: NO_CHAT }, "rpe_stopping");
         at.builds.stopping.addEventListener("abort", () => lane.stopping(), { once: true });
         // A talk may give its caller a storage receipt before the work and final save end. Follow the
@@ -508,9 +508,6 @@ export function turnArea(takes: TurnTakes): TurnArea {
         }
         const installed = turns.authority;
         const original = owner();
-        if (!installed) {
-          at.builds.counts(async () => (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
-        }
         const pending = () => {
           const known = runs.going + lane.activity + told.size + talks.size + (finishing === undefined ? 0 : 1);
           if (known) return known;
@@ -522,7 +519,31 @@ export function turnArea(takes: TurnTakes): TurnArea {
           return -1;
         };
         at.builds.pending(pending);
-        at.builds.recoveryActivity(recoveryActivity(turns, owner, pending), installed ? "paired" : "legacy");
+        if (installed) {
+          at.builds.recoveryActivity(recoveryActivity(turns, owner, pending), "paired");
+        } else {
+          let closed = false;
+          disconnectActivity = () => { closed = true; };
+          // Listing jobs would wait for startup recovery. Read the queue in place, counting
+          // running jobs even when RPH's switches keep the next queued job from starting.
+          const count = at.db.query<{ n: number }, [string, string]>(`
+            SELECT count(*) AS n FROM job INDEXED BY job_by_state
+            WHERE user = ? AND state IN ('running', 'queued')
+              AND (state = 'running' OR NOT EXISTS (
+                SELECT 1 FROM kv WHERE user = ? AND key = 'jobs/switches'
+                  AND (json_type(value, '$.off') = 'true' OR json_type(value, '$.held') = 'true')
+              ))`);
+          const activeJobs = () => {
+            if (closed || owner() !== original || turns?.env !== env || turns?.harness !== harness) return -1;
+            return count.get(original, original)!.n;
+          };
+          at.builds.counts(activeJobs);
+          at.builds.recoveryActivity(() => {
+            const jobs = activeJobs();
+            if (jobs < 0) return "unknown";
+            return jobs > 0 || pending() > 0 ? "busy" : "idle";
+          }, "legacy");
+        }
         const shared = () => globalConfig(at.paths.files, at.log);
         // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
         const weights = async (user: string) => {

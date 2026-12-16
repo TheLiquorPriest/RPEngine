@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { loadConfig } from "../../src/app/config";
 import { runCli } from "../../src/app/cli";
+import { compose } from "../../src/app/compose";
 import { appCopyPlaces } from "../../src/app/app-copy";
 import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recordRecoverySwap, refreshPin, repository, restoreRecoverySwap, verifyPin, type Consent } from "../../src/app/recovery/enrollment";
 import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
@@ -36,7 +37,7 @@ import { LocalRecovery, type Dispatch, type Manager } from "../../src/app/recove
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
 import { RECOVERY, signRecovery, verifyRecovery, type RecoveryAnswer, type RecoveryRoute } from "../../src/shared/recovery-wire";
 import { hex, pinned, recoveryPin, type RecoveryBinding } from "../../src/shared/recovery";
-import { cliIo, makeBed, type Bed } from "./helpers";
+import { cliIo, makeBed, OWNER, type Bed } from "./helpers";
 
 test("update paths accept 0775 only for the owner's private or primary group and always reject world write", () => {
   const owner = 501, primary = 20;
@@ -58,6 +59,56 @@ beforeEach(async () => {
   await mkdir(operationRoot(bed.paths.root), { recursive: true, mode: 0o700 });
 });
 afterEach(async () => { await bed.remove(); });
+
+test.each(["foreground", "managed"])("default startup reports runnable jobs without listing the queue (%s)", async mode => {
+  const original = process.env.INVOCATION_ID;
+  if (mode === "managed") process.env.INVOCATION_ID = newId();
+  else delete process.env.INVOCATION_ID;
+  try {
+    const composition = compose();
+    const app = await bed.open({ areas: composition.areas });
+    const { commandSocket } = await app.start();
+    const { env, harness } = composition.turns()!;
+    const list = spyOn(harness.jobs, "list");
+    const check = async (busy: number) => {
+      expect(await control(bed.paths.root, 3000, "ready")).toMatchObject({ work: busy ? "busy" : "idle" });
+      const response = await fetch("http://rpe.local/api/v1/command/busy", { unix: commandSocket!, signal: AbortSignal.timeout(3000) });
+      expect(await response.json()).toEqual({ busy });
+    };
+    await check(0);
+    await exclusive(bed.paths.root, "recovery", async () => {
+      const id = newId(), until = Date.now() + 10000;
+      if (mode === "foreground") {
+        expect(() => app.runtime!.identity()).toThrow();
+        await expect(control(bed.paths.root, 3000, "hold", id, until)).rejects.toThrow();
+        return;
+      }
+      for (const op of ["hold", "recheck"] as const) {
+        expect(await control(bed.paths.root, 3000, op, id, until)).toMatchObject({ work: "idle" });
+      }
+      await control(bed.paths.root, 3000, "release", id);
+    });
+    const scope = { user: OWNER, chat: "harbour", session: "session" };
+    const job = {
+      id: "waiting", scope, agent: "historian", brief: "Count the ships.", startedBy: "user" as const,
+      started: bed.clock.now, usage: { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    await env.store.jobs.set(scope, { ...job, state: "queued" });
+    await check(1);
+    await env.store.set(scope, "jobs/switches", { off: false, held: true });
+    await check(0);
+    await env.store.set(scope, "jobs/switches", { off: true, held: false });
+    await check(0);
+    await env.store.jobs.set(scope, { ...job, state: "running" });
+    await check(1);
+    expect(list).not.toHaveBeenCalled();
+    app.config.lumiverse.user = "another";
+    expect(await control(bed.paths.root, 3000, "ready")).toMatchObject({ work: "unknown" });
+  } finally {
+    if (original === undefined) delete process.env.INVOCATION_ID;
+    else process.env.INVOCATION_ID = original;
+  }
+});
 
 test("no implicit consent, no enrollment or monitor without the transport", async () => {
   const io = cliIo();

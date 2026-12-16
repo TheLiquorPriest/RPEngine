@@ -684,8 +684,11 @@ export function startServer(parts: ServerParts): RunningServer {
       // The owner's alone from its first moment, whatever the process's umask, and said again in its mode.
       const umask = process.umask(0o177);
       try {
-        // The owner's own socket: a Unix socket has no idle bound in Bun, and no client of anyone else's can hold it open.
-        command = Bun.serve({ ...common, unix: socket, routes: socketRoutes, fetch: (request) => onSocket(request, null, {}) });
+        // A local command can be silent longer than Bun's idle timeout while it waits for work to settle.
+        // Bun applies idleTimeout to Unix sockets too, though its declarations list it only for TCP.
+        const options = { ...common, unix: socket, routes: socketRoutes, fetch: (request: Request) => onSocket(request, null, {}) };
+        Object.assign(options, { idleTimeout: 0 });
+        command = Bun.serve(options);
       } finally {
         process.umask(umask);
       }

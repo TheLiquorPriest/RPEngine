@@ -418,8 +418,8 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         if (builds.stopping.aborted) return server;
         // This version has started: the copies taken before migrations are kept to the setting, the oldest let go.
         await pruneCopies(paths.backups, config.database.copiesKept, log);
-        if (recovery && process.env.INVOCATION_ID && !failed) {
-          await ownerOnlyFolder(operationRoot(paths.root));
+        if (recovery && !failed) {
+          if (process.env.INVOCATION_ID) await ownerOnlyFolder(operationRoot(paths.root));
           await recovery.start();
         }
         return server;

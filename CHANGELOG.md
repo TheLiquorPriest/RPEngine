@@ -2,6 +2,16 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.02 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.02 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- After a restart, an off-screen job can read the queue as it resumes without freezing the Jobs page or the end of a turn.
+- Updates and recovery can tell when RPE is idle while the queue is loading. Running jobs still count as busy. Queued jobs count only when jobs are enabled and the queue is free to run.
+- Local commands stay connected when RPE takes more than ten seconds to answer.
+
 ## 3.2.2.5.01 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.01 "Stock" on Pi 1.10.0.
