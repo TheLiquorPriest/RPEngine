@@ -16,6 +16,7 @@ import { changeUnits, type ChangeLimits, type ChangeUnit } from "../store/change
 import type { TalkAsk } from "../shared/api";
 import { harnessSettings } from "../app/setting-list";
 import { type CallAuth, RouteError, shape } from "../app";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { RecentTalks } from "./talk-recent";
 import type { CorrectionSelection, LaneAuthority, TalkRead } from "./authority";
 import { portTexts, readConfig, type ConfigRead } from "../app/config-read";
@@ -89,6 +90,7 @@ interface PostingPage {
   auth: CallAuth;
   signal: AbortSignal;
   correction?: CorrectionSelection;
+  checkSelection?(): Promise<boolean>;
   view?(id: string): Promise<TalkShown>;
 }
 
@@ -143,6 +145,18 @@ export class Talks {
   readonly #d: TalksDeps;
   readonly #opening = new WeakMap<AbortSignal, Opening>();
   /** Per thread, only until the last message is stored, not until its answer comes. */
+  // A selection is private to this send. It must never enter the prompt,
+  // the durable message or a different run on the same Assistant thread.
+  readonly #selected = new AsyncLocalStorage<{ page: PostingPage; scope: RunScope; used: boolean }>();
+
+  selected(scope: RunScope) {
+    const grant = this.#selected.getStore();
+    if (!grant || grant.used || grant.scope.user !== scope.user || grant.scope.chat !== scope.chat
+      || grant.scope.session !== scope.session || scope.turn !== undefined) return;
+    grant.used = true;
+    return grant.page;
+  }
+
   readonly #sending = new Map<string, Promise<unknown>>();
 
   constructor(deps: TalksDeps) {
@@ -246,7 +260,7 @@ export class Talks {
     const authority = this.#d.authority();
     let read: TalkRead | undefined;
     if (page?.correction !== undefined) {
-      if (!scope.chat || !authority?.correction) throw new RouteError(404, "correction_unavailable");
+      if (!scope.chat || authority && !authority.correction || !authority && (page.auth.user !== scope.user || page.correction.continuation)) throw new RouteError(404, "correction_unavailable");
       read = { kind: "correction", chat: scope.chat, selection: page.correction };
     }
     const receipt = Promise.withResolvers<void>();
@@ -287,12 +301,19 @@ export class Talks {
       const agent = await this.agent(scope, await this.#config(scope));
       page?.signal.throwIfAborted();
       delivery = this.recent?.delivery(scope, agent, message, this.#d.now);
-      going = talk(scope, agent, message, this.#sink(scope, delivery), undefined, {
+      const post = () => talk(scope, agent, message, this.#sink(scope, delivery), undefined, {
         stored: () => {
           accept();
           delivery?.stored();
         },
       });
+      if (page?.correction) {
+        if (!await page.checkSelection?.()) throw new RouteError(404, "correction_unavailable");
+        page.signal.throwIfAborted();
+        if (harness().live.running(scope.user).some(v => v.scope.session === scope.session)) throw new RouteError(409, "busy");
+        const grant = { page, scope, used: false };
+        going = this.#selected.run(grant, post).finally(() => { grant.used = true; });
+      } else going = post();
     }
     void going.then(
       () => {

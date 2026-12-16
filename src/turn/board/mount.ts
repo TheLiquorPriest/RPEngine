@@ -2,20 +2,21 @@
 // the activated lane and its original held writers may supply a board cut.
 import { createHmac } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import type { LiveSelector, TrustedRunScope } from "rp-harness/contract";
+import type { RunView, LiveSelector, TrustedRunScope } from "rp-harness/contract";
 import type { App, CallAuth } from "../../app";
 import { JoinedTurnError } from "../../store";
 import type { AuthoritySource, SeatOwner } from "../authority";
-import { authenticated } from "../authority/owner";
+import { authenticated, idlePress, livePress, ownerApproval, ownerPage, ownerScope } from "../authority/owner";
 import { digest, requireEvidence, same } from "../evidence/scope";
 import type { Turns } from "../lane";
+import { NO_SESSION } from "../turns";
 import { adapterActivity } from "./activity";
 import { boardLifecycle } from "./active";
 import type { BoardBinding, BoardProjection, BoardSelection, PageReader } from "./binding";
 import { controls, idleChoices } from "./choices";
 import { exact } from "./inventory";
 
-function selection(db: Database, user: string, q: BoardSelection) {
+function selection(db: Database, user: string, q: BoardSelection, inherited = false) {
   if (q.chat === null) return { turn: undefined, head: null };
   const chat = db.query<{ head: string | null; turn: string | null }, [string, string]>(`
     SELECT c.head, n.turn FROM chat c LEFT JOIN path_node n ON n.user=c.user AND n.key=c.head
@@ -26,6 +27,7 @@ function selection(db: Database, user: string, q: BoardSelection) {
   if (turn) {
     const row = db.query<{ chat: string; joined: string | null }, [string, string]>(
       "SELECT chat, joined FROM turn WHERE user=? AND id=?").get(user, turn);
+    if (inherited && !q.turn && row && row.chat !== q.chat) return { turn: undefined, head: chat.head };
     requireEvidence(row && row.chat === q.chat, "forbidden");
     if (!q.run && row.joined) throw new JoinedTurnError(turn, row.joined);
   }
@@ -61,9 +63,10 @@ function kind(db: Database, scope: TrustedRunScope, run: string, bytes: number):
   if (piece && piece.turn === turn && piece.chat === chat && piece.session === session) return piece.operation === "stretch" ? "stretch" : "turn";
 }
 
-export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" | "harness" | "runs">,
+export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" | "harness" | "runs"> & Partial<Pick<Turns, "take">>,
   source?: AuthoritySource): BoardBinding | undefined {
   const lane = turns.authority;
+  if (!lane && !source) return ownerBoard(app, turns);
   if (!lane || !source) return;
   const owner = lane.current();
   requireEvidence(owner, "unavailable");
@@ -327,6 +330,134 @@ export function boardBinding(app: App, turns: Pick<Turns, "authority" | "trace" 
             session: scope.session }, generation, what } } : plain, board.waitingRev, fresh, valid => checks.push(valid),
             selector => activated(scope, selector), canStop, talkRev);
           return parked && !projected.choices?.length ? plain : projected;
+        },
+      };
+    },
+  };
+}
+
+function ownerBoard(app: App, turns: Pick<Turns, "harness" | "runs"> & Partial<Pick<Turns, "take">>): BoardBinding {
+  const { db, config: { live: limits } } = app;
+  function running(user: string, chat: string | null) {
+    return turns.harness.live.running(user).filter(v => v.scope.user === user && (v.scope.chat ?? null) === chat);
+  }
+  function pin(auth: CallAuth, q: BoardSelection, signal: AbortSignal) {
+    const { user } = auth;
+    ownerPage(app, auth, user, signal);
+    const selected = selection(db, user, q, true);
+    const session = q.session ?? (selected.turn && db.query<{ session: string }, [string, string]>(`
+      SELECT session FROM turn_run WHERE user=? AND turn=? ORDER BY received DESC,rowid DESC LIMIT 1`)
+      .get(user, selected.turn)?.session) ?? NO_SESSION;
+    const { path } = ownerScope({ user, chat: q.chat ?? undefined, session, turn: selected.turn });
+    const access = digest([auth.credential?.hash, user, path.space, path.epoch]);
+    const current = () => {
+      ownerPage(app, auth, user, signal);
+      return same(selected, selection(db, user, q, true));
+    };
+    return { path, access, selected, current };
+  }
+  function identify(scope: TrustedRunScope, run: string, views: RunView[]) {
+    const { user, chat, session, turn } = scope;
+    const live = views.find(v => v.run === run && v.scope.session === session && v.scope.turn === turn);
+    if (live) return { live, what: live.what };
+    const what = kind(db, scope, run, limits.boardReadBytes);
+    if (what) return { what };
+    if (turn && db.query(`SELECT 1 FROM turn_run WHERE user=? AND chat=? AND session=?
+      AND COALESCE(held,turn)=? AND trace_run=?`).get(user, chat!, session, turn, run)) return { what: "turn" as const };
+  }
+  return {
+    limits,
+    authority: {
+      async read(auth, target, signal, read) {
+        const { user } = auth;
+        const { session, chat, turn, run } = target;
+        ownerPage(app, auth, user, signal);
+        requireEvidence(session && run && target.id === run, "forbidden");
+        const scope = ownerScope({ user, session, chat: chat ?? undefined, turn });
+        requireEvidence(identify(scope, run, running(user, chat)), "forbidden");
+        const result = await read(scope);
+        ownerPage(app, auth, user, signal);
+        return result;
+      },
+    },
+    async reader(auth, q, signal) {
+      const { path, access, current } = pin(auth, q, signal);
+      const { chat, run, session, generation, turn } = q;
+      const user = auth.user;
+      const value: PageReader = { user, chat, scope: path, access, expires: auth.credential?.until ?? undefined };
+      if (run) {
+        requireEvidence(session && generation, "forbidden");
+        const id = identify(ownerScope({ user, session, chat: chat ?? undefined, turn }), run, running(user, chat));
+        requireEvidence(id?.live && livePress(id.live).generation === generation, "forbidden");
+        value.target = { session, generation, run };
+      }
+      return { value, current };
+    },
+    async snapshot(auth, q, signal) {
+      const { user } = auth;
+      ownerPage(app, auth, user, signal);
+      if (q.chat && !q.run && !q.turn && !db.query("SELECT 1 FROM chat WHERE user=? AND id=?").get(user, q.chat))
+        await turns.take?.(user, q.chat);
+      const { path, access, current, selected } = pin(auth, q, signal);
+      const standing = q.chat && !q.run ? await turns.harness.sessions.standing(user, q.chat) : [];
+      const views = running(user, q.chat);
+      const liveOnly = !turns.harness.watches.runHeads || !turns.harness.watches.tracePage;
+      const idle = standing.filter(s => s.key !== "player" && (s.state === "idle" || s.state === "paused")
+        && !views.some(v => v.sessions.some(active => active.key === s.key))).slice(0, limits.boardReadRows)
+        .map(s => ({ kind: "session" as const, key: s.key, idle: true, held: s.state === "paused", press: idlePress(user, q.chat!, s) }));
+      const asOf = digest([access, selected, idle, views.map(livePress)]);
+      return {
+        path, access, current, asOf, liveOnly, idle, turn: selected.turn, waitingRev: asOf,
+        callerGeneration: async scope => ownerScope(scope).generation,
+        async active(after) {
+          const index = Number(after ?? 0);
+          const view = views[index];
+          return view ? { view: { ...view, generation: livePress(view).generation }, key: String(index + 1) } : null;
+        },
+        async project(scope, run, target, head) {
+          const id = identify(scope, run, views);
+          if (!id) return null;
+          const { what, live } = id;
+          if (!live || !liveOnly && head?.state !== "active" || target !== livePress(live).generation) return { what };
+          const press = livePress(live);
+          const { turn, chat } = scope;
+          const active = turn && turns.runs.running(user, turn);
+          const lead = active && active.traceRun === run ? active.lead : undefined;
+          const impact = { affected: live.agents.map(a => a.id), survivors: [], lead: lead && turn ? { run, turn } : null };
+          const choices: NonNullable<BoardProjection["choices"]> = [];
+          if ((what === "turn" || what === "stretch") && lead) choices.push({ kind: "turn", press, stop: impact });
+          if (what === "job") choices.push({ kind: "job", job: run, press, stop: impact });
+          if (what === "talk") choices.push({ kind: "talk", press, stop: impact });
+          for (const agent of live.agents) {
+            const attempt = digest([press, agent.id]);
+            choices.push({ kind: "agent", agent: agent.id, press: { ...press, attempt }, change: true, retry: live.held ? undefined : "now" });
+            if (chat && agent.agentLane && !choices.some(c => c.kind === "lane" && c.lane === agent.agentLane))
+              choices.push({ kind: "lane", lane: agent.agentLane, press, held: live.holds?.includes("lane") });
+          }
+          for (const { key, stretch, state } of live.sessions) {
+            const p = { ...press, sessionIncarnation: stretch };
+            choices.push({ kind: "session", key, press: p, idle: false, held: state === "paused", lead: lead === key, stop: impact });
+            if (what === "stretch") choices.push({ kind: "stretch", key, press: p, stop: impact });
+          }
+          const decisions: NonNullable<BoardProjection["decisions"]> = live.asking?.filter(q => q.state === "open" && q.run === run)
+            .map(({ id, agent, call, text, attach, at, rev }) => ({ kind: "player" as const, id, call, agent: agent.id,
+              text, attach, at, press: { ...press, rev } })) ?? [];
+          for (const wait of live.waits ?? []) {
+            if (wait.reason.on !== "approval" || wait.ended !== undefined) continue;
+            const approval = ownerApproval(app, live, wait.reason.id);
+            if (approval) decisions.push(approval);
+          }
+          if (what === "job") {
+            const job = await turns.harness.jobs.get(user, run);
+            const ask = job?.asks;
+            if (job?.state === "asking" && same(job.scope, live.scope) && ask?.target && ask.target.run === run
+              && ask.target.job === run && ask.target.generation === press.generation) {
+              decisions.push({ kind: "threshold", job: run, id: ask.target.question, questionRev: ask.target.questionRev,
+                text: job.agent, at: job.started, spent: ask.tokens, threshold: ask.at, press });
+            }
+          }
+          return { what, choices, decisions, live: { ...live, generation: target, rev: press.rev },
+            activity: lead ? { lead } : undefined };
         },
       };
     },

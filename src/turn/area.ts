@@ -32,6 +32,9 @@ import { boardBinding } from "./board/mount";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
 import { FOLDER_KIND } from "./live-routes";
+import { ownerWork } from "./work/reads";
+import { workRoutes } from "./work-routes";
+import { storeUsers } from "./kv";
 import { jobRoutes } from "./job-routes";
 import { JOB_KIND } from "./jobs";
 import { REQUESTS_KIND } from "./requests";
@@ -475,6 +478,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
           await turns.authority.activate();
           disconnectActivity = bindHostActivity(turns, turns.authority.current, at);
         }
+        // Listing wakes interrupted jobs. Wait until the configured lane
+        // has activated before allowing recovery to open any sessions.
+        if (options.resumeOnStart !== false) for (const user of storeUsers(at.db)) {
+          if (user !== at.auth.owner) continue;
+          turns.harness.jobs.list({ user, limit: 1 }).catch((error: unknown) =>
+            at.log.error("The jobs interrupted by a restart could not be listed.", { user, error: error instanceof Error ? error.message : String(error) }));
+        }
         at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
         at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
         const { harness, lane, runs } = turns;
@@ -531,6 +541,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         at.routes.add("turn", turnRoutes(turnDeps));
         correction = mountCorrection(at, turns, authority);
         at.routes.add("turn", evidenceRoutes(correction));
+        if (!turns.authority) at.routes.add("turn", workRoutes(ownerWork(turns)));
         at.routes.add("jobs", jobRoutes({ turns, shared }));
         at.routes.add("usage", usageRoutes(usageDeps));
         at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));

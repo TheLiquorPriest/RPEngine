@@ -10,10 +10,13 @@ import { openingThread } from "../app/presses";
 import { agentRef } from "../app/live";
 import { isRecord } from "../shared/json";
 import type { Turns } from "./lane";
-import { shown, talkReader } from "./talk-reads";
+import { previewReader } from "./authority/enrollment";
+import { serviceLimits } from "./authority/service";
+import { ownerPage } from "./authority/owner";
+import { ownerThreadView, shown, talkReader } from "./talk-reads";
 import { undoAnswer, undoReply } from "./review";
 import { changeDescriptions } from "../play/gm-read";
-import { talkShown, type DisplayedCall } from "./talk";
+import type { DisplayedCall } from "./talk";
 import { steerOps } from "./steer";
 import { receiptShape } from "./steer-routes";
 import { NO_SESSION } from "./turns";
@@ -93,8 +96,18 @@ export function talkRoutes(turns: Turns) {
   const send = async (call: { user: string; auth: CallAuth; signal: AbortSignal }, message: string,
     target: { chat: string | null } | { id: string; correction?: Infer<typeof correction> }) => {
     const auth = structuredClone(call.auth);
+    if (!turns.authority) ownerPage(turns.app, auth, call.user, call.signal);
     const reader = turns.authority && talkReader(turns, { user: call.user, auth, signal: call.signal });
-    const page = { auth, signal: call.signal, view: reader?.view };
+    const page = { auth, signal: call.signal, view: reader?.view, async checkSelection() {
+      if (turns.authority || !("id" in target) || !target.correction) return false;
+      const { user } = call;
+      const { chat, session } = thread(user, target.id);
+      if (!chat) return false;
+      const { id, rev } = target.correction;
+      const current = await previewReader(turns, { user, chat, session }, serviceLimits(turns.app));
+      const choices = turns.app.hooks.assistant.correctionPreview?.()?.choices?.(auth, chat, call.signal);
+      return !!current && !!choices?.items.some(item => item.id === id && item.rev === rev);
+    } };
     const posted = "id" in target ? turns.talks.send(thread(call.user, target.id), message,
       { ...page, correction: structuredClone(target.correction) })
       : openingThread(call, () => turns.talks.open(call.user, target.chat, message, page));
@@ -115,10 +128,26 @@ export function talkRoutes(turns: Turns) {
       paged: { filtered: true },
       handle: async call => {
         const chat = call.query.chat === "none" ? null : call.query.chat;
-        if (!turns.authority && turns.talks.recent) {
+        if (!turns.authority && !turns.harness.talks?.heads && turns.talks.recent) {
           turns.talks.recent.check(call, chat);
           const limit = await turns.talks.threadLimit({ user: call.user, chat: chat ?? undefined, session: NO_SESSION });
-          return turns.talks.recent.list(call, chat, Math.min(limit, call.query.limit ?? limit), call.query.after);
+          const recent = turns.talks.recent;
+          const page = recent.list(call, chat, Math.min(limit, call.query.limit ?? limit), call.query.after);
+          const items = [];
+          let bytes = Buffer.byteLength(JSON.stringify(page));
+          for (const item of page.items) {
+            const scope = turns.talks.scopeOf(call.user, item.id);
+            const current = scope && (scope.chat ?? null) === chat && await turns.harness.talks?.get(scope);
+            recent.check(call, chat);
+            if (current && current.session === item.id && (current.chat ?? null) === chat
+              && turns.talks.scopeOf(call.user, item.id)?.session === item.id) {
+              const value = ownerThreadView(call.user, current);
+              bytes += Buffer.byteLength(JSON.stringify(value)) - Buffer.byteLength(JSON.stringify(item));
+              if (bytes > turns.app.config.live.boardReadBytes) throw new RouteError(503, "overloaded");
+              items.push(value);
+            } else items.push(item);
+          }
+          return { ...page, items };
         }
         return talkReader(turns, call).list(chat, call.query.after, call.query.limit);
       },
@@ -165,13 +194,30 @@ export function talkRoutes(turns: Turns) {
       handle: async call => {
         const { user, params, query, signal } = call;
         if (query.before !== undefined && query.after !== undefined) throw new RouteError(409, "stale");
-        if (!turns.authority && turns.talks.recent) {
+        if (!turns.authority && !turns.harness.talks?.page && turns.talks.recent) {
           signal.throwIfAborted();
           const scope = thread(user, params.talk);
           turns.talks.recent.check(call, scope.chat ?? null);
           if (query.changeEntry !== undefined || query.changeAfter !== undefined) throw new RouteError(503, "unavailable");
           const { entries } = await turns.talks.limits(scope);
-          return turns.talks.recent.detail(call, scope, Math.min(entries, query.limit ?? entries), query.before ?? query.after);
+          const limit = Math.min(entries, query.limit ?? entries, turns.app.config.live.boardReadRows);
+          const before = query.before ?? query.after;
+          const api = turns.harness.talks;
+          const current = turns.talks.recent;
+          const view = await api?.get(scope);
+          if (!api || !view) return current.detail(call, scope, limit, before);
+          const batch = await api.read(scope, { before, limit }).catch(() => undefined);
+          current.check(call, scope.chat ?? null);
+          if (thread(user, params.talk).chat !== scope.chat || view.session !== scope.session || view.chat !== scope.chat)
+            throw new RouteError(404, "removed");
+          if (!batch) return current.detail(call, scope, limit, before);
+          const answer = { talk: ownerThreadView(user, view), before: batch.before ?? null,
+            entries: batch.entries.map((entry): Infer<typeof entryShape> => entry.kind !== "tool" ? entry : {
+              ...entry, changes: [], undone: [], worded: [], changeState: "uncertain",
+            }) };
+          if (answer.entries.length > limit || Buffer.byteLength(JSON.stringify(answer)) > turns.app.config.live.boardReadBytes)
+            throw new RouteError(503, "overloaded");
+          return answer;
         }
         const reader = talkReader(turns, call);
         return reader.read({ ...reader.destination(params.talk), operation: "talk-head", depth: "summary" }, async scope => {
@@ -302,14 +348,16 @@ export function talkRoutes(turns: Turns) {
       access: "page",
       group: "talks",
       does: "TalkStopped",
-      query: { op: T, run: T, generation: T, rev: T, epoch: T },
+      query: { op: opt(T), run: opt(T), generation: opt(T), rev: opt(T), epoch: opt(T) },
       reply: stopped,
       handle: async call => {
         const reader = talkReader(turns, call);
         const { talk: session } = call.params;
         const { run, op, rev, generation, epoch } = call.query;
         const { authority } = turns;
-        if (authority?.openThread && authority.steering) {
+        if (!authority) return reader.ownerThread(session, "stopTalk", Object.keys(call.query).length ? call.query : undefined);
+        if (!run || !op || !rev || !generation || !epoch) throw new RouteError(400, "invalid");
+        if (authority.openThread && authority.steering) {
           // A lost successful Stop no longer has a stoppable head. Authenticate
           // the immutable selection before looking up that receipt, without
           // issuing another Stop against the replacement run.
@@ -324,7 +372,7 @@ export function talkRoutes(turns: Turns) {
             return { stopped: receipt.state === "effective", talk, op, state: receipt.state, receipt };
           }
         }
-        return reader.stop(session, call.query);
+        return reader.stop(session, { run, op, rev, generation, epoch });
       },
     }),
     route({
@@ -343,12 +391,9 @@ export function talkRoutes(turns: Turns) {
           if (!op || !generation || !rev || !epoch) throw new RouteError(400, "invalid");
           return talkReader(turns, call).close(scope.session, op, { generation, rev, epoch });
         }
-        if (Object.keys(call.query).length) throw new RouteError(503, "unavailable");
-        const api = turns.harness.talks;
-        if (!api) throw new RouteError(503, "unavailable");
-        const talk = talkShown(await api.close(scope));
-        turns.talks.recent?.closed(call.user, talk);
-        return { talk };
+        const { talk, receipt } = await talkReader(turns, call).ownerThread(scope.session, "closeTalk",
+          Object.keys(call.query).length ? call.query : undefined);
+        return { talk, receipt };
       },
     }),
     route({

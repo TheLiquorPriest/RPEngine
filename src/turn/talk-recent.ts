@@ -15,6 +15,7 @@ interface Recent {
   chat: string | null;
   opened: number;
   talk?: TalkShown;
+  latest?: string;
   entries: Entry[];
   bytes: number;
 }
@@ -92,6 +93,7 @@ export class RecentTalks {
         const thread = live();
         if (!thread || talk.id !== session || talk.chat !== chat) return;
         thread.talk = talk;
+        if (talk.run) thread.latest = talk.run;
         this.#keep(session, thread);
       },
       content: (delta: string) => {
@@ -130,10 +132,29 @@ export class RecentTalks {
       throw new RouteError(404, "forbidden");
   }
 
-  closed(user: string, talk: TalkShown) {
+  latest(call: Page, scope: RunScope, run?: string) {
+    this.check(call, scope.chat ?? null);
+    const row = this.#threads.get(scope.session);
+    if (row && row.user === call.user && row.chat === (scope.chat ?? null) && this.#owned(scope.session, row)) {
+      if (run) {
+        row.latest = run;
+        if (row.talk) row.talk.run = run;
+      }
+      return row.latest;
+    }
+  }
+
+  closed(user: string, talk: TalkShown, stopped = false) {
     const row = this.#threads.get(talk.id);
     if (row && row.user === user && row.chat === talk.chat) {
       row.talk = talk;
+      if (stopped) {
+        for (let i = row.entries.length - 1; i >= 0; i--) {
+          const entry = row.entries[i];
+          if (entry.kind !== "user") break;
+          entry.unanswered = true;
+        }
+      }
       this.#keep(talk.id, row);
     }
   }

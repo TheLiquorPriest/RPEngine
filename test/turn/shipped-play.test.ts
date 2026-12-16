@@ -31,6 +31,7 @@ import { castAt } from "../../src/cast/path";
 import { contentId } from "../../src/engine/ledger/path";
 import { startExtension } from "../../src/ext/start";
 import type { ApiRoutes, HousekeepingPreviewReply } from "../../src/shared/api";
+import type { BoardRead } from "../../src/shared/board";
 import { hashJson } from "../../src/shared/hash";
 import { storySliceOf } from "../../src/story/fold";
 import { StoryRecord } from "../../src/story/record";
@@ -84,7 +85,7 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
 
 // Only the request and returned tool results feed the next call. The
 // application verifies placement independently of this scripted provider.
-function sceneSteps(): Answer[] {
+function sceneSteps(local = false): Answer[] {
   let resolved: { workflow: JsonObject; definitions: { definition: JsonObject }[]; contractDigest: string };
   let created: { rev: string; digest: string; parts: JsonObject[]; definition: JsonObject };
   let pending: string;
@@ -106,7 +107,7 @@ function sceneSteps(): Answer[] {
         typeof m.content === "string" ? [m.content] : m.content.flatMap(c => c.type === "text" ? [c.text] : [])).join("\n");
       expect(input).toContain("A Ω");
       refs = input.split("\n").filter(line => line.startsWith("{") && line.includes('"space":')).map(line => JSON.parse(line));
-      expect(refs.map(r => r.kind)).toEqual(["place", "session", "person"]);
+      if (!local) expect(refs.map(r => r.kind)).toEqual(["place", "session", "person"]);
       for (const ref of refs) expect(Object.keys(ref).sort()).toEqual(["digest", "id", "kind", "rev", "space"]);
       return call("workflow", { name: "scene", phase: "plan" }, "choice");
     },
@@ -124,7 +125,7 @@ function sceneSteps(): Answer[] {
       artifact = selected.window;
       role = selected.role;
       use = selected.id;
-      const [place, teller, who] = refs;
+      const [place, teller, who] = local ? [resolved.workflow, resolved.workflow, resolved.workflow] : refs;
       if (!place || !teller || !who || !artifact || !role) throw Error("missing");
       const beat = { mode: "told", people: [who], place, teller };
       return call("tool_use", { name: "artifact_create", args: { artifact, definition: resolved.definitions[0]!.definition, parts: [
@@ -155,6 +156,49 @@ function sceneSteps(): Answer[] {
     },
   ];
 }
+
+test("ordinary composer runs twice with board steering and a locked outline", () => runWithBed(async bed => {
+  const b = await bed({ allRules: true, answers: [] });
+  await playsWorld(b, world());
+  const path = `/api/v1/chats/${CHAT}`;
+  const board = async () => {
+    const result = await b.page<BoardRead>("GET", path + "/board");
+    expect(result.status).toBe(200);
+    return result.body;
+  };
+  const generate = () => b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  const gate = b.model.gate();
+  b.model.add({ pieces: [{ hold: gate }, { call: "workflow", args: { name: "line" }, id: "line" }] }, replying("The bell rings."));
+  b.host.send(CHAT, "I pull the bell rope.");
+  const first = generate();
+  try {
+    await b.model.received(1);
+    for (const action of ["pause", "resume"]) {
+      const snapshot = await board();
+      const choice = snapshot.choices?.find(c => c.kind === "agent");
+      expect(choice?.press.run).toBeTruthy();
+      const { run, chat, turn, epoch, rev, generation } = choice!.press;
+      const target = snapshot.runs.find(v => v.run === run)!;
+      const press = { run, chat, turn, epoch, rev, generation, attempt: target.path.attempt, op: crypto.randomUUID() };
+      const url = `/api/v1/runs/${run}/${action}`;
+      expect((await b.page("POST", url, { press: { ...press, rev: "old" } })).status).toBe(409);
+      expect((await b.page("POST", url, { press })).body).toMatchObject({ done: true });
+    }
+  } finally { gate.open(); }
+  const one = await first;
+  expect(one.error).toBeNull();
+  await settledTurn(b, one.generationId!);
+  b.model.add(...sceneSteps(true), replying("Two more bells answer."));
+  b.host.send(CHAT, "A Ω");
+  const two = await generate();
+  expect(two.error).toBeNull();
+  expect(two.reply?.content).toContain("Two more bells answer.");
+  await settledTurn(b, two.generationId!);
+  await b.restart();
+  await board();
+  const evidence = await b.page<{ message: string }>("GET", path + "/evidence");
+  expect(evidence.body.message).toBe(two.messageId!);
+}), 30_000);
 
 for (const mode of ["release", "replacement", "withdraw", "sign out", "scene", "missing", "selected", "withdraw read"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
   let reply = "";

@@ -29,7 +29,7 @@ export interface CorrectionReader {
 }
 
 type Authenticate = (caller: CorrectionCaller, chat: string, signal: AbortSignal, query: CorrectionQuery | null) =>
-  CorrectionReader | undefined | Promise<CorrectionReader | undefined>;
+  CorrectionReader | undefined | Promise<CorrectionReader | { impact: CorrectionImpact } | undefined>;
 type Failure = { code: "correction_invalid" | "correction_stale" | "correction_unavailable" };
 type Page = { items: [CorrectionImpact]; next: string | null };
 type Link = ReturnType<EvidenceService["previewCorrection"]>["items"][number];
@@ -242,7 +242,10 @@ export class CorrectionPreview {
     let held: CorrectionReader | undefined;
     try {
       signal.throwIfAborted();
-      const reader = held = await this.authenticate(caller, chat, signal, requested);
+      const reader = await this.authenticate(caller, chat, signal, requested);
+      signal.throwIfAborted();
+      if (reader && "impact" in reader) return project(reader.impact, null);
+      held = reader;
       const user = caller.kind === "page" ? caller.auth.user : caller.scope.user;
       if (!reader || reader.evidence.user !== user || reader.evidence.scope.chat !== chat) return { code: "correction_unavailable" };
       const query = requested ?? reader.selected;
