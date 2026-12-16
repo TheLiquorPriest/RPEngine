@@ -7,6 +7,8 @@ import { CommandStatus } from "../controls";
 import { commandWords } from "../command-words";
 import { Waiting } from "../waiting";
 import { focusOf, mobilePin, quickFocus, waitingCut } from "./selection";
+import { acceptsShortcut } from "../desktop-focus";
+import { useBindings, useLocations, type Place } from "../locations";
 import { Icon } from "../../icons";
 import { useUiSetting } from "../../ui-settings";
 import { cut as shorten } from "../../words";
@@ -18,17 +20,6 @@ import { OperatorStrip, Scene, Status } from "./scene";
 
 export { mobilePin } from "./selection";
 export { type MobileProps, MobileStatus, useMobileNavigation } from "./navigation";
-
-interface Place {
-  screen: Screen;
-  id?: string;
-  selected?: string;
-  selectedPin?: string;
-  anchor?: string;
-  top?: number;
-  pin?: string;
-  cut?: string;
-}
 
 // A drawer may occupy only part of the visual viewport. Follow the same
 // keyboard and bottom-bar limits as the Assistant without scrolling the host.
@@ -98,42 +89,72 @@ export function Mobile(data: MobileProps) {
 function Theater(data: MobileProps) {
   const status = useContext(MobileStatus);
   const { steer, board } = data;
+  const view = useLocations();
+  const saved = view.phone;
   const cut = waitingCut(steer);
   const limit = Math.min(data.rows, useUiSetting("rowsAtOnce"));
   const chars = useUiSetting("titleChars");
   const root = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const history = useRef<Place[]>([]);
+  const history = useRef<Place[]>(saved?.history ?? []);
   const opener = useRef<HTMLElement | null>(null);
   const [place, visit] = useState<Place>(() => {
     const id = data.focusId || undefined;
     const pin = data.focusPin;
-    if (status.pane) return { screen: status.pane, id, pin, cut };
-    if (id) return { screen: board.rows.some(row => row.id === id) ? "record" : "detail", id, pin };
+    if (saved) return saved.place;
+    if (view.pane) return { screen: view.pane, id, pin, head: data.focusHead };
+    if (status.pane) return { screen: status.pane, id, pin, cut, head: data.focusHead };
+    if (id) return { screen: board.rows.some(row => row.id === id) ? "record" : "detail", id, pin, head: data.focusHead };
     return { screen: "campfire" };
   });
-  const spectator = useRef<"campfire" | "tabletop">(place.screen === "tabletop" ? "tabletop" : "campfire");
-  const [pinned, pin] = useState(new Map<string, string>());
-  const pins = [...pinned.keys()].filter(k => mobilePin(board, k) === pinned.get(k));
+  const spectator = useRef<"campfire" | "tabletop">(saved?.spectator ?? (place.screen === "tabletop" ? "tabletop" : "campfire"));
+  const [pinned, pin] = useState(saved?.pinned ?? new Map<string, string>());
+  const pins = [...pinned.keys()].filter(k => mobilePin(steer, k) === pinned.get(k));
   const [sheet, setSheet] = useState<{ pin: string; prefix?: string }>();
   const { screen, id } = place;
   const [{ selected, selectedPin }, select] = useState({ selected: data.focusId, selectedPin: data.focusPin });
   const row = board.rows.find(r => r.id === (screen === "record" ? id : selected));
-  const current = screen === "record" || screen === "feed" && row
-    ? row?.sessionId ?? row?.head.id : id;
-  const replaced = !!id && (!place.pin || mobilePin(board, id) !== place.pin);
+  const record = screen === "record" || screen === "feed" || id === row?.id ? row : undefined;
+  const current = record ? record.sessionId ?? record.head.id : id;
+  const replaced = data.retired || !!id && (!place.pin || mobilePin(steer, id, place.head) !== place.pin);
   const target = replaced ? null : destination(board, current);
-  const filter = destination(board, id);
-  const missingRow = screen === "feed" && !!selected && selected !== id && (!row || mobilePin(board, selected) !== selectedPin);
+  const filter = destination(board, record && id === record.id ? current : id);
+  const missingRow = screen === "feed" && !!selected && selected !== id && (!row || mobilePin(steer, selected) !== selectedPin);
   const lost = replaced || (screen === "record" ? !row || !target : (screen === "agent" && !id) || (!!id && !filter));
   const blocked = !ready(data) || lost || !!missingRow;
-  const focus = !blocked ? focusOf(steer, target, screen === "feed" || screen === "record" ? row : undefined) : undefined;
+  const head = place.head ? board.heads.find(h => h.id === place.head) : undefined;
+  const focus = !blocked && (!place.head || head) ? focusOf(steer, target, record, head) : undefined;
   const quickTarget = !blocked && cut ? quickFocus(steer, focus, !!current || screen === "window") : undefined;
-  const sheetPin = JSON.stringify([quickTarget, current, row?.id, cut]);
+  const sheetPin = JSON.stringify([quickTarget, current, row?.id, cut, place.pin, selectedPin,
+    quickTarget && !current && mobilePin(steer, steer.menu.heads[0].id)]);
   const visible = !!sheet && sheet.pin === sheetPin && quickTarget !== undefined;
   const previous = useRef(place);
 
-  useLayoutEffect(() => measure(root.current!), []);
+  useBindings(view, steer, quickTarget, record?.id ?? current, head?.id);
+  useLayoutEffect(() => {
+    if (saved) body.current!.scrollTop = saved.top;
+    return measure(root.current!);
+  }, []);
+  useLayoutEffect(() => {
+    const area = body.current!;
+    const snapshot = { place, history: history.current, spectator: spectator.current, pinned, top: area.scrollTop };
+    view.phone = snapshot;
+    return () => { snapshot.top = area.scrollTop; };
+  });
+  useLayoutEffect(() => {
+    if (!data.loading && !data.stale && !data.problem) {
+      // A missing member returning with the same id is still a new selection.
+      if (replaced && place.pin) {
+        previous.current = { ...place, pin: undefined };
+        visit(previous.current);
+      }
+      if (missingRow && selectedPin) select({ selected, selectedPin: undefined });
+      for (const past of history.current) {
+        if (past.id && mobilePin(steer, past.id, past.head) !== past.pin) past.pin = undefined;
+        if (past.selected && mobilePin(steer, past.selected) !== past.selectedPin) past.selectedPin = undefined;
+      }
+    }
+  }, [board, data.loading, data.stale, data.problem, replaced, missingRow]);
   useLayoutEffect(() => {
     if (!visible && opener.current) {
       const before = opener.current;
@@ -145,7 +166,7 @@ function Theater(data: MobileProps) {
     if (!data.loading && pins.length !== pinned.size) pin(new Map([...pinned].filter(([k]) => pins.includes(k))));
   }, [visible, board, pinned, sheet, steer, lost, missingRow, data.loading]);
   useLayoutEffect(() => {
-    if (place === previous.current) return;
+    if (place === previous.current || replaced) return;
     previous.current = place;
     const area = body.current!;
     area.scrollTop = place.top ?? 0;
@@ -157,7 +178,7 @@ function Theater(data: MobileProps) {
   }, [place]);
 
   function pick(value: string) {
-    const pin = value ? mobilePin(board, value) : undefined;
+    const pin = value ? mobilePin(steer, value) : undefined;
     select({ selected: value, selectedPin: pin });
     data.focus(value, pin);
   }
@@ -166,7 +187,7 @@ function Theater(data: MobileProps) {
     if (steer.panel) steer.dismiss();
     setSheet(undefined);
     visit(to);
-    if (to.id && (!to.pin || mobilePin(board, to.id) !== to.pin)) {
+    if (to.id && (!to.pin || mobilePin(steer, to.id, to.head) !== to.pin)) {
       pick("");
       return;
     }
@@ -174,7 +195,7 @@ function Theater(data: MobileProps) {
     if (to.screen === "campfire" || to.screen === "tabletop") spectator.current = to.screen;
     const cursor = to.screen === "detail" ? to.id ?? "" : to.selected ?? to.id ?? "";
     if (to.screen === "feed" && to.selected && to.selected !== to.id &&
-      (!to.selectedPin || mobilePin(board, to.selected) !== to.selectedPin)) {
+      (!to.selectedPin || mobilePin(steer, to.selected) !== to.selectedPin)) {
       select({ selected: to.selected, selectedPin: to.selectedPin });
       data.focus("");
     } else pick(destination(board, cursor) || board.rows.some(r => r.id === cursor) ? cursor : "");
@@ -186,8 +207,8 @@ function Theater(data: MobileProps) {
     }
   }
   function go(screen: Screen, id?: string) {
-    const pin = id ? mobilePin(board, id) : undefined;
-    if (screen === place.screen && id === place.id && place.pin === pin) {
+    const pin = id ? mobilePin(steer, id) : undefined;
+    if (!replaced && screen === place.screen && id === place.id && place.pin === pin) {
       if (screen === "waiting" && place.cut !== cut) visit({ screen, cut });
       setSheet(undefined);
       return;
@@ -201,7 +222,7 @@ function Theater(data: MobileProps) {
     const anchor = screen === "record" || screen === "detail" ? id : undefined;
     const restore = screen === "record" || (screen === "detail" && ["operators", "detail"].includes(place.screen)) ? id : selected;
     history.current.push({ ...place, top: body.current?.scrollTop, selected: restore, anchor,
-      selectedPin: restore && restore !== selected ? mobilePin(board, restore) : selectedPin });
+      selectedPin: restore && restore !== selected ? mobilePin(steer, restore) : selectedPin });
     move({ screen, id, pin, cut: screen === "waiting" ? cut : undefined });
   }
   const back = () => move(history.current.pop() ?? { screen: "campfire" });
@@ -223,7 +244,7 @@ function Theater(data: MobileProps) {
     blocked, limit, brief: text => shorten(text, chars).toWellFormed(),
     open, go, back, close: () => setSheet(undefined), waiting, pick, pins,
     pin: key => {
-      const token = mobilePin(board, key);
+      const token = mobilePin(steer, key);
       if (!token) return;
       const next = new Map(pinned);
       if (next.get(key) === token) next.delete(key);
@@ -247,7 +268,7 @@ function Theater(data: MobileProps) {
       else if (e.key === "a") waiting();
       else if (e.key === "0") go("feed");
       else if (["/", "@", "#"].includes(e.key) && quickTarget !== undefined) quick(e.key);
-      else if (!focus || !["p", "P", "s", "S", "r", "m"].includes(e.key) || !steer.shortcut(e.key, focus)) return;
+      else if (!focus || !["p", "P", "s", "S", "r", "m"].includes(e.key) || !acceptsShortcut(steer, e.key, focus) || !steer.shortcut(e.key, focus)) return;
       e.preventDefault();
       e.stopPropagation();
     }}>

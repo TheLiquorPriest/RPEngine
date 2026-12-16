@@ -52,7 +52,7 @@ export function QuickSheet({ steer, focus, prefix }: { steer: Steering; focus: F
     };
   }, []);
   return <div class="rm-cover">
-    <div class="rm-sheet" ref={sheet} role="dialog" aria-modal="true" aria-label={words.quick} tabIndex={-1}
+    <div class="rm-sheet" ref={sheet} role={panel ? undefined : "dialog"} aria-modal={panel ? undefined : "true"} aria-label={words.quick} tabIndex={-1}
       onKeyDown={event => {
         if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.altKey || event.metaKey) return;
         if (event.key === "Escape" && !event.shiftKey) {

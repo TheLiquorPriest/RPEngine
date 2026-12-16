@@ -13,7 +13,7 @@ const scenes: Pane[] = ["campfire", "tabletop", "window", "reply"];
 const artifacts: Pane[] = ["outline", "library"];
 const titles: Record<Pane, string> = words;
 
-export function Scene({ data, pane }: { data: MobileProps; pane: Pane }) {
+export function Scene({ data, pane }: { data: MobileProps; pane: Exclude<Pane, "waiting"> }) {
   const nav = useMobileNavigation();
   const tabs = artifacts.includes(pane) ? artifacts : pane === "agent" ? [] : scenes;
   return <>
@@ -21,7 +21,7 @@ export function Scene({ data, pane }: { data: MobileProps; pane: Pane }) {
       {tabs.map(p => <button type="button" key={p} aria-pressed={pane === p}
         onClick={() => nav.go(p)}>{titles[p]}</button>)}
     </nav>}
-    {data.panes?.("mobile") ?? <p class="rpe-line">{titles[pane]} · {words.unavailable}</p>}
+    {data.renderPane?.("mobile", pane, nav.target ?? undefined) ?? data.panes?.("mobile") ?? <p class="rpe-line">{titles[pane]} · {words.unavailable}</p>}
   </>;
 }
 

@@ -39,6 +39,7 @@ function read(size = 1, generation = "one"): BoardRead {
     runs: [{ ...key, path: execution, held: false, source: "live", state: "active", what: "turn", holds: [], liveRev: "revision",
       agents: [agent, { id: "echo", definition: "helper", parent: agent.id }],
       sessions: [{ agent: agent.id, key: "aster", agentLane: "cast", since: 1, stretch: "first", state: "working" }],
+      waits: [], activity: { waiting: { count: 1, oldest: { kind: "player", id: "ask", at: 2, agent: agent.id } } },
       asking: [{ agent, id: "ask", call: "say", at: 2, rev: "asked", size: 12 }] }],
     watermarks: [{ ...key, epoch: path.epoch, asOf: "cut", oldest: 1, high: size, through: size }],
     rows: Array.from({ length: size }, (_, i) => ({ ...key, seq: i + 1, at: i + 1, agent, kind: "call_failed", gist: "Small note" })),
@@ -329,7 +330,7 @@ test("keyboard viewport, measured drawer offsets and reflow preserve a scoped de
     const view = Object.assign(new EventTarget(), { height: 600, offsetTop: 0 });
     Object.assign(page.window, { visualViewport: view });
     props.focusId = data().board.sessions[0].id;
-    props.focusPin = mobilePin(data().board, props.focusId);
+    props.focusPin = mobilePin(data().steer, props.focusId);
     await draw("deep");
     const mobile = root.querySelector(".rpe-mobile")!;
     mobile.getBoundingClientRect = () => ({ top: 48, left: 0, right: page.window.innerWidth,
@@ -420,7 +421,7 @@ test("a replacement generation cannot inherit the operator, keyboard press, shee
     props.focusPin = oldPin;
     await draw();
     expect(root.textContent).toContain("Selection unavailable");
-    props.focusPin = mobilePin(data().board, props.focusId);
+    props.focusPin = mobilePin(data().steer, props.focusId);
     await draw();
     expect(button("Pause @aster").disabled).toBe(false);
   }));
@@ -546,7 +547,8 @@ test("a chatless job has its own addressee and separate threshold revision", () 
     props.grant = { ...grant, chat: null };
     props.view = {
       ...read(0), runs: [{ scope, run: "garden", generation: "step", state: "active", source: "live", what: "job",
-        path: { ...grant.scope, attempt: "task" }, liveRev: "revision", holds: [], held: false }],
+        path: { ...grant.scope, attempt: "task" }, asking: [], waits: [],
+        activity: { waiting: { count: 1, oldest: { kind: "threshold", id: "funds", agent: "worker", at: 5 } } }, liveRev: "revision", holds: [], held: false }],
       choices: [{ kind: "job", job: "garden", press: pressAt }], watermarks: [],
       waiting: { rev: "question-set", items: [{ kind: "threshold", job: "garden", at: 5, text: "More?",
         id: "funds", press: pressAt, questionRev: "amount", spent: 2, threshold: 3 }] },
@@ -566,4 +568,45 @@ test("a chatless job has its own addressee and separate threshold revision", () 
     await press("Continue");
     expect(posts[1]?.path).toEndWith("/jobs/garden/answer");
     expect(posts[1]?.body).toMatchObject({ question: "funds", questionRev: "amount", press: pressAt });
+  }));
+
+for (const change of ["incarnation", "attempt"]) {
+  test("same run, new " + change + " retires the editor until a fresh selection", () =>
+    mounted(async ({ root, press, type, key, button, posts, reset }) => {
+      await press("Singer");
+      await press("Quick Steer");
+      await type("First draft");
+      const next = read();
+      for (const item of [...next.choices ?? [], ...next.waiting?.items ?? []]) {
+        if (change === "incarnation") item.press.sessionIncarnation = "next";
+        else if (item.kind === "agent") item.press.attempt = "b".repeat(64);
+      }
+      await reset(next);
+      expect(root.querySelectorAll(".rm-sheet")).toHaveLength(0);
+      expect(button("Quick Steer").disabled).toBe(true);
+      await key("p", button("Operators"));
+      expect(posts).toHaveLength(0);
+      await press("Singer");
+      await press("Quick Steer");
+      expect(root.querySelector("textarea")?.value).toBe("");
+    }));
+}
+
+test("uncertified and inconsistent decisions never enable Quick Steer or an empty queue", () =>
+  mounted(async ({ press, root, button, reset }) => {
+    const missing = read();
+    missing.runs[0].activity = undefined;
+    missing.runs[0].asking = [];
+    missing.waiting!.items = [];
+    const short = read();
+    short.runs[0].activity = { waiting: { count: 0 } };
+    const wrong = read();
+    wrong.runs[0].activity!.waiting!.oldest!.id = "another";
+    for (const view of [missing, short, wrong, { ...read(), more: true }]) {
+      await reset(view);
+      await press("Waiting on You");
+      expect(button("Quick Steer").disabled).toBe(true);
+      expect(root.textContent).not.toContain("Waiting on You · 0");
+      expect(root.querySelectorAll("textarea")).toHaveLength(0);
+    }
   }));

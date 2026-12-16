@@ -6,7 +6,9 @@ import { Icon } from "../icons";
 import { commandWords } from "./command-words";
 import { Controls, CommandStatus } from "./controls";
 import type { useBoard } from "./data";
-import { acceptsShortcut, laneFocus, runFocus, sessionFocus, waitingKnown } from "./desktop-focus";
+import { acceptsShortcut, laneFocus, runFocus, sessionFocus } from "./desktop-focus";
+import { useBindings, useLocations, type Locations } from "./locations";
+import { selectionPin, waitingCut } from "./selection";
 import { CommandLine } from "./line";
 import { Waiting } from "./waiting";
 import { Head, SessionName } from "./head";
@@ -25,7 +27,10 @@ export interface DesktopProps extends Omit<ReturnType<typeof useBoard>,
   rows: number;
   lines: number;
   focusId?: string;
-  focus(id: string): void;
+  focusHead?: string;
+  retired?: boolean;
+  renderPane?(layout: "wide" | "split", pane: Exclude<Pane, "compare">, target?: BoardTarget): ComponentChildren;
+  focus(id: string, head?: string): void;
   show(pane: Exclude<Pane, "compare"> | "waiting", target?: BoardTarget): void;
   inspect(item: BoardItem): void;
   column(props: {
@@ -52,25 +57,28 @@ function Workspace(data: DesktopProps) {
   const root = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const room = useRoom(root, data.drawer);
-  const [offset, scroll] = useState(0);
-  const [width, resize] = useState<number>();
-  const [expanded, expand] = useState(false);
-  const [feed, merge] = useState(false);
+  const locations = useLocations();
+  const saved = locations.desktop;
+  const [offset, scroll] = useState(saved?.offset ?? 0);
+  const [width, resize] = useState(saved?.width);
+  const [expanded, expand] = useState(saved?.expanded ?? false);
+  const [feed, merge] = useState(saved?.feed ?? false);
   const [help, explain] = useState(false);
-  const [filter, choose] = useState<string>();
-  const [pin, hold] = useState<{ id: string; head?: string; stamp?: string }>();
-  const [composePin, setComposePin] = useState(false);
+  const [filter, choose] = useState(data.focusHead ?? saved?.filter);
+  const [pin, hold] = useState<NonNullable<Locations["desktop"]>["pin"]>(saved?.pin);
+  const [composePin, setComposePin] = useState(saved?.composePin ?? false);
   const [revision, reselect] = useState(0);
   const prefix = useRef<string | undefined>(undefined);
   const opener = useRef<HTMLElement | undefined>(undefined);
   // Keep the first observed execution for an id until an explicit re-selection.
   const observed = useRef<{ id?: string; stamp?: string; revision?: number }>({});
-  const [pane, switchPane] = useState<Pane>("agent");
-  const [comparison, compare] = useState<string>();
+  const [pane, switchPane] = useState<Pane>(locations.pane ?? saved?.pane ?? "agent");
+  const [comparison, compare] = useState(saved?.comparison);
   const [issue, say] = useState("");
   const pending = useRef<string | undefined>(undefined);
   const returnTo = useRef<HTMLElement | undefined>(undefined);
   const focused = useRef<HTMLElement | undefined>(undefined);
+  const restoreOffset = useRef(saved?.offset);
   const dialog = useRef(false);
   const narrow = room.width < columnPx * 2;
   const min = Math.min(columnPx, panePx, room.width / 2);
@@ -90,31 +98,46 @@ function Workspace(data: DesktopProps) {
   const active = current ?? lane?.sessions.find(s => included.has(s)) ?? sessions[0];
   const pinned = board.sessions.find(s => s.id === pin?.id);
   const ready = safe && !data.loading && !steer.stale && steer.board === board;
-  const decisions = ready && waitingKnown(steer);
+  const decisions = ready && !!waitingCut(steer);
   const position = ready && current ? sessionFocus(steer, current, run, selected) : undefined;
   const head = selected?.head ?? board.heads.find(h => h.id === focusId);
   const selectedRun = ready && !current && !selected?.agent && !selected?.sessionId && head && (!run || head === run)
     ? runFocus(steer, head) : undefined;
   const selectedLane = ready && lane && lane.id === focusId ? laneFocus(steer, lane, run) : undefined;
-  const stamp = position?.stamp ?? (selectedRun ? JSON.stringify([head?.id, head?.path.attempt]) :
-    selectedLane?.stamp);
-  const changed = observed.current.id === focusId && observed.current.revision === revision &&
-    observed.current.stamp !== stamp;
+  const stamp = data.retired === undefined && focusId ? selectionPin(steer, focusId, run?.id) : undefined;
+  const changed = data.retired ?? (observed.current.id === focusId && observed.current.revision === revision &&
+    observed.current.stamp !== stamp);
   useLayoutEffect(() => {
-    if (!ready) return;
+    if (!ready || data.retired !== undefined) return;
     if (observed.current.id !== focusId || observed.current.revision !== revision)
       observed.current = { id: focusId, stamp, revision };
     else if (changed) observed.current.stamp = undefined;
-  }, [ready, focusId, stamp, revision, changed]);
+  }, [ready, focusId, stamp, revision, changed, data.retired]);
   const mainFocus = changed ? undefined : position?.focus ?? selectedRun;
   const otherHead = pinned?.heads.find(h => h.id === pin?.head);
   const otherRow = pinned?.rows.find(r => r.id === comparison);
   const other = ready && pinned && otherHead && (!comparison || otherRow)
     ? sessionFocus(steer, pinned, otherHead, otherRow) : undefined;
-  const pinnedFocus = other && pin?.stamp === other.stamp ? other.focus : undefined;
+  const pinnedFocus = other && pin?.stamp && pin.stamp === selectionPin(steer, pin.id, pin.head) ? other.focus : undefined;
   // Numbered answers cannot shift to a remaining decision on a partial cut.
-  const canCompose = decisions || !steer.menu.decisions.length;
-  const lineFocus = canCompose ? composePin ? pinnedFocus : mainFocus : undefined;
+  const lineFocus = decisions ? composePin ? pinnedFocus : mainFocus : undefined;
+  useBindings(locations, steer, lineFocus, composePin ? pin?.id : focusId, composePin ? pin?.head : run?.id);
+  const restoreTop = useRef(saved && { pane: saved.pane, top: saved.top });
+  useLayoutEffect(() => {
+    const el = root.current?.querySelector<HTMLElement>(".desk-content");
+    if (el && restoreTop.current) {
+      if (restoreTop.current.pane === pane) el.scrollTop = restoreTop.current.top;
+      restoreTop.current = undefined;
+    }
+    const snapshot = { width, expanded, feed, filter, pin, composePin, pane, comparison, offset, top: el?.scrollTop ?? 0 };
+    locations.desktop = snapshot;
+    return () => {
+      if (el) {
+        snapshot.top = el.scrollTop;
+        if (!el.isConnected) restoreTop.current = { pane, top: snapshot.top };
+      }
+    };
+  });
   const inspecting = pane === "compare" && pinned && (expanded || !narrow);
   const merged = sessions.length ? feed : rows.length > 0;
   const feedId = JSON.stringify(["feed", run?.id]);
@@ -138,7 +161,8 @@ function Workspace(data: DesktopProps) {
   const view = {
     board, mode, stale: !safe, loading: data.loading, problem: data.problem, behind: data.behind,
     failures: data.failures, streams: data.streams, whole: data.whole, more: data.more,
-    next: data.next, refresh: data.refresh, panes: data.panes,
+    next: data.next, refresh: data.refresh, panes: data.renderPane && pane !== "compare"
+      ? () => data.renderPane?.(mode, pane, changed ? undefined : current ?? head ?? run) : data.panes,
     runControls(h: typeof board.heads[number]) {
       const focus = ready && runFocus(steer, h);
       if (!focus || !steer.menu.run(focus) && !steer.menu.stop(focus)) return null;
@@ -166,14 +190,14 @@ function Workspace(data: DesktopProps) {
     const row = pinned?.rows.find(r => r.id === id);
     if (!pinned || !row) return;
     const binding = ready ? sessionFocus(steer, pinned, row.head, row) : undefined;
-    hold({ id: pinned.id, head: row.head.id, stamp: binding?.stamp });
+    hold({ id: pinned.id, head: row.head.id, stamp: binding && selectionPin(steer, pinned.id, row.head.id) });
     compare(id);
   }
 
-  function select(id: string) {
-    if (id === focusId && changed) reselect(n => n + 1);
+  function select(id: string, within: string | null = run?.id ?? null) {
+    if (data.retired === undefined && id === focusId && changed) reselect(n => n + 1);
     setComposePin(false);
-    data.focus(id);
+    data.focus(id, within ?? undefined);
   }
 
   useLayoutEffect(() => {
@@ -192,14 +216,15 @@ function Workspace(data: DesktopProps) {
     expand(false);
     merge(false);
     say("");
-    select(id);
+    select(id, sessions.some(s => s.id === id) ? run?.id : null);
   }
 
   function changePane(next: Pane) {
     switchPane(next);
-    if (next !== "compare") {
+    if (next === "compare") locations.pane = undefined;
+    else {
       setComposePin(false);
-      data.show(next, current ?? run);
+      data.show(next, changed ? undefined : current ?? run);
     }
     if (narrow) expand(true);
   }
@@ -218,7 +243,7 @@ function Workspace(data: DesktopProps) {
 
   useLayoutEffect(() => {
     const el = root.current;
-    if (!el || data.drawer || el.closest("[inert]")) return;
+    if (!el || saved || locations.phone || data.drawer || el.closest("[inert]")) return;
     const doc = el.ownerDocument;
     const scope = focusScope(el);
     const from = scope.activeElement;
@@ -229,13 +254,16 @@ function Workspace(data: DesktopProps) {
   useLayoutEffect(() => {
     if (data.loading) return;
     if (filter && !run) choose(undefined);
+    if (pin && ready && pin.stamp && selectionPin(steer, pin.id, pin.head) !== pin.stamp) {
+      hold({ id: pin.id });
+    }
     if (pin && !pinned) {
       setComposePin(false);
       hold(undefined);
       compare(undefined);
       if (pane === "compare") switchPane("agent");
     }
-  }, [filter, run, pin, pinned, pane, data.loading]);
+  }, [filter, run, pin, pinned, pane, data.loading, ready, board]);
   useLayoutEffect(() => {
     if (help) root.current?.querySelector<HTMLElement>(".desk-legend button")?.focus();
     else if (returnTo.current) {
@@ -246,6 +274,11 @@ function Workspace(data: DesktopProps) {
   useLayoutEffect(() => {
     const rail = track.current;
     if (!rail || !cursor || merged || !visible || mode === "split") return;
+    if (restoreOffset.current !== undefined) {
+      rail.scrollLeft = left;
+      restoreOffset.current = undefined;
+      return;
+    }
     const x = rail.scrollLeft || 0;
     const next = cursor.left < x ? cursor.left : cursor.end > x + available ? cursor.end - available : x;
     rail.scrollLeft = next;
@@ -350,7 +383,7 @@ function Workspace(data: DesktopProps) {
       const wrongRow = rowId && (!row || row.head.run !== choice?.run || row.head.generation !== choice.generation ||
         row.agent?.id !== choice.agent);
       if (!ready || !focus || wrongList || wrongRow || (key === "a" && !decision) ||
-          (compose && !canCompose) || !acceptsShortcut(steer, key, focus)) {
+          (compose && !decisions) || !acceptsShortcut(steer, key, focus)) {
         say(words.unavailable);
         return;
       }
@@ -384,7 +417,7 @@ function Workspace(data: DesktopProps) {
       </div>}
       {limit ? <div class="desk-list">{data.column({ data: view, id, title, rows: items, limit, lines: data.lines,
         active: session ? running(session) && (other || !run || run.active) : run ? run.active : board.heads.some(h => h.active),
-        selected: other ? comparison : selected?.id, pick: other ? selectOther : select, inspect: data.inspect })}</div> :
+        selected: other ? comparison : selected?.id, pick: other ? selectOther : id => select(id), inspect: data.inspect })}</div> :
         <p>{words.budget} {other ? words.expandSide : words.pickSession}</p>}
     </section>;
   }
@@ -396,7 +429,7 @@ function Workspace(data: DesktopProps) {
     }} style={{ height: room.height > 0 ? room.height + "px" : undefined }}>
     <Head data={view} decisions={decisions} filter={filter} choose={id => {
       choose(id);
-      if (id) select(id);
+      if (id) select(id, id);
     }} />
     <div class="desk-tools">
       <button type="button" class="desk-key" disabled={!sessions.length} aria-pressed={merged} onClick={() => toggleFeed(!merged)}>
@@ -456,9 +489,10 @@ function Workspace(data: DesktopProps) {
             <div aria-hidden="true" style={{ flex: "0 0 " + (bands.end - (shown.at(-1)?.cells.at(-1)?.end ?? 0)) + "px" }} />
           </div>}
       </div>}
-      {(!narrow || expanded) && <Sidecar data={view} current={current} pinned={pinned} select={focusSession}
+      {(!narrow || expanded) && <Sidecar data={view} current={changed ? undefined : current} pinned={pinned} select={focusSession}
         pin={id => {
-          hold(id ? { id, head: position?.head.id, stamp: changed ? undefined : stamp } : undefined);
+          locations.pane = undefined;
+          hold(id ? { id, head: position?.head.id, stamp: !changed && position ? selectionPin(steer, id, position.head.id) : undefined } : undefined);
           compare(undefined);
           setComposePin(false);
           if (!id) changePane("agent");

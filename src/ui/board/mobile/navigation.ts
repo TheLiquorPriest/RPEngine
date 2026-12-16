@@ -17,6 +17,9 @@ export interface MobileProps extends Reader {
   lines: number;
   focusId?: string;
   focusPin?: string;
+  focusHead?: string;
+  retired?: boolean;
+  renderPane?(layout: "mobile", pane: Exclude<Pane, "waiting">, target?: BoardTarget): ComponentChildren;
   focus(id: string, pin?: string): void;
   show(pane: Pane, target?: BoardTarget): void;
   inspect(item: BoardItem): void;

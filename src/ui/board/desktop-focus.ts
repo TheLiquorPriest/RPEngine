@@ -24,20 +24,14 @@ export function sessionFocus(steer: Steering, session: BoardSession, filter?: Bo
   const actor = row?.agent?.id ?? member?.agent ?? (!key ? one(session.agents)?.id : undefined);
   const agents = head.agents?.filter(a => actor ? a.id === actor : !!key && a.key === key) ?? [];
   const agent = one(agents);
-  if (agents.length > 1 || (!agent && !member) || (agent && agent.key !== key) ||
-      (member && actor !== member.agent) || (row?.agent?.key && row.agent.key !== key)) return;
-  if (agent && head.agents?.filter(a => a.id === agent.id).length !== 1) return;
-  const lane = member?.agentLane ?? agent?.agentLane;
-  if (lane && agent?.agentLane && lane !== agent.agentLane) return;
-  const focus: Focus = { ...run, key, agent: agent?.id ?? member?.agent, lane };
-  const standing = steer.menu.session(focus);
-  const model = steer.menu.model(focus);
-  if (key && !member && !model) return;
-  // Display ids can span generations. Keep command-bearing incarnations and
-  // enrolled attempts distinct even when a standing key survives a refresh.
-  const stamp = JSON.stringify([head.id, head.path.attempt, focus, standing?.press.sessionIncarnation,
-    model?.press.sessionIncarnation, model?.press.attempt]);
-  return { focus, stamp, head };
+  if (!agent || agent.key !== key || member && actor !== member.agent || row?.agent?.key && row.agent.key !== key) return;
+  if (head.agents?.filter(a => a.id === agent.id).length !== 1 ||
+    key && head.agents?.filter(a => a.key === key).length !== 1) return;
+  const lane = member?.agentLane ?? agent.agentLane;
+  if (lane && agent.agentLane && lane !== agent.agentLane) return;
+  const focus: Focus = { ...run, key, agent: agent.id, lane };
+  if (key && !steer.menu.session(focus) && !steer.menu.model(focus)) return;
+  return { focus, head };
 }
 
 export function laneFocus(steer: Steering, lane: BoardLane, filter?: BoardHead) {
@@ -48,7 +42,7 @@ export function laneFocus(steer: Steering, lane: BoardLane, filter?: BoardHead) 
   const focus: Focus = { run: head.run, generation: head.generation, lane: lane.name };
   const target = steer.menu.lane(focus);
   if (target?.kind === "lane" && target.lane === lane.name)
-    return { focus, stamp: JSON.stringify([head.id, head.path.attempt, lane.name, target.press.sessionIncarnation]) };
+    return { focus };
 }
 
 export function acceptsShortcut(steer: Steering, key: string, focus: Focus) {
@@ -67,18 +61,4 @@ export function acceptsShortcut(steer: Steering, key: string, focus: Focus) {
     return key === "s" || key === "S" ? !!target.stop : target.held !== undefined;
   }
   return true;
-}
-
-export function waitingKnown(steer: Steering) {
-  const { page, waiting, waitingRev } = steer.source;
-  if (!page || steer.stale || page.more || !waiting || waiting.rev !== waitingRev ||
-    waiting.items.length !== steer.menu.decisions.length) return false;
-  return steer.board.heads.every(h => {
-    if (!h.active) return true;
-    const items = steer.menu.decisions.filter(item => item.press.run === h.run && item.press.generation === h.generation);
-    const count = h.activity?.waiting?.count;
-    if (count !== undefined && count !== items.length) return false;
-    if (!h.asking) return count !== undefined || items.length > 0;
-    return h.asking.every(q => items.some(item => item.kind === "player" && item.id === q.id));
-  });
 }
