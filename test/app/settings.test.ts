@@ -8,7 +8,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SETTINGS as HARNESS_SETTINGS } from "rp-harness/helpers";
 import { createUiSettings } from "../../src/ui/ui-settings";
-import { NO_SESSION, turnFacts, turnSettings } from "../../src/turn";
+import { NO_SESSION, turnSettings } from "../../src/turn";
 import { CHAT_CONFIG, CHATS_FOLDER, GLOBAL_CONFIG, SHIPPED_FOLDER } from "../../src/tree";
 import type { SettingsReply, SettingView } from "../../src/app/settings-routes";
 import { HARNESS_DEFAULTS, keyFor, type Setting, setFor } from "../../src/app/setting-list";
@@ -296,16 +296,14 @@ test("the chat can override outline questions and Assistant change limits withou
   const b = await playedBed("");
   const scope = { user: USER, chat: CHAT, session: NO_SESSION };
   const next = () => turnSettings(b.turns.files, scope, b.turns.env.log);
-  const facts = turnFacts(b.turns.store, {
-    runs: () => [], stopped: () => 0, told: () => new Set(), unanswered: () => [],
-    story: async (at) => {
-      const s = await turnSettings(b.turns.files, at, b.turns.env.log);
-      return { from: s.storyFrom, newest: s.storyNewest, askAtOutline: s.askAtOutline };
-    },
-  });
-  const outline = () => facts.read(scope, ["player.asksOutline"]);
+  const other = { ...scope, chat: "chat-quay" };
+  b.host.addChat({ id: other.chat, user: USER, name: "The quay", character: CHARACTER, messages: [] });
+  expect((await settings(b, "PUT", "/many", { level: "chat", chat: other.chat, writes: [
+    { key: "story.from", value: "replies" }, { key: "story.newest", value: "leave_out" },
+  ] })).status).toBe(200);
+  const outline = (at = scope) => b.turns.facts.read(at, ["player.asksOutline"]);
   expect((await next()).askAtOutline).toBe(false);
-  expect(await b.turns.facts.read(scope, ["player.asksOutline"])).toEqual({ "player.asksOutline": { count: 0 } });
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 0 } });
   expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 50, members: 500, bytes: 65536 });
   const writes = [
     { key: "turn.askAtOutline", value: true }, { key: "assistant.changePage", value: 3 },
@@ -319,10 +317,21 @@ test("the chat can override outline questions and Assistant change limits withou
   }
   expect((await next()).askAtOutline).toBe(true);
   expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
+  expect(await b.turns.facts.read(other, ["player.asksOutline", "story.from", "story.newest"])).toMatchObject({
+    "player.asksOutline": { count: 0 },
+    "story.from": { by: { replies: 1 } },
+    "story.newest": { by: { leave_out: 1 } },
+  });
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
   expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 3, members: 8, bytes: 2048 });
+  expect((await settings(b, "PUT", "", { level: "character", chat: other.chat, key: "turn.askAtOutline", value: true })).status).toBe(200);
+  expect(await outline(other)).toEqual({ "player.asksOutline": { count: 1 } });
   expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "turn.askAtOutline", value: false })).status).toBe(200);
   expect((await next()).askAtOutline).toBe(false);
   expect(await outline()).toEqual({ "player.asksOutline": { count: 0 } });
+  expect(await outline(other)).toEqual({ "player.asksOutline": { count: 1 } });
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "turn.askAtOutline", value: null })).status).toBe(200);
+  expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
   expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "live.boardReadBytes", value: 1 })).status).toBe(400);
 });
 
@@ -334,6 +343,15 @@ test("the server's limits are listed under RPE-global.yml with their defaults, a
   for (const def of SERVER_SETTINGS) {
     expect(setting(listed, def.key)).toMatchObject({ key: def.key, default: def.default, effect: "start", levels: ["global"], name: def.name, about: def.about });
   }
+  const key = "service.recoveryRequestsPerSecond";
+  expect(setting(listed, key)).toMatchObject({ default: 4, value: 4, from: null, file: null, takes: { type: "whole", least: 1 } });
+  for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    expect((await settings(b, "PUT", "", { level: "global", key, value })).status).toBe(400);
+  expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key, value: 2 })).status).toBe(400);
+  const rate = await settings(b, "PUT", "", { level: "global", key, value: 6 });
+  expect(setting(rate.body, key)).toMatchObject({ value: 6, from: "global", file: "@global/RPE-global.yml",
+    set: [{ level: "global", file: "@global/RPE-global.yml", value: 6 }] });
+  expect((await loadConfig(b.app.paths, {})).service.recoveryRequestsPerSecond).toBe(6);
   // The one of Appendix D.1: RPE listens on loopback unless an address is set.
   expect(setting(listed, "server.address")).toMatchObject({ value: "127.0.0.1", row: "RPE listens on", effectWords: "from RPE's next start" });
 
@@ -346,6 +364,28 @@ test("the server's limits are listed under RPE-global.yml with their defaults, a
   expect(await readFile(b.app.paths.config, "utf8")).toBe(configBefore);
   // What RPE's next start reads.
   expect((await loadConfig(b.app.paths, {})).server.bodyBytes).toBe(2_097_152);
+});
+
+test("Settings checks managed readiness on the complete global batch, including removed overrides", async () => {
+  const b = await openTurnBed({ answers: [], global: "# keep\n" });
+  beds.push(b);
+  const write = (key: string, value: number | null) => settings<{ error: string }>(b, "PUT", "", { level: "global", key, value });
+  const start = { key: "commandLine.startMs", value: 2000 };
+  const pulse = { key: "service.heartbeatSeconds", value: 1 };
+  expect((await write(start.key, start.value)).status).toBe(400);
+  // The shorter budget is possible only with the new interval in the same batch.
+  expect((await settings(b, "PUT", "/many", { level: "global", writes: [start, pulse] })).status).toBe(200);
+  const before = await readFile(b.app.paths.globalConfig, "utf8");
+  expect(before).toContain("# keep");
+  expect((await write(pulse.key, null)).body.error).toContain(start.key);
+  expect((await write("commandLine.askEveryMs", 2000)).status).toBe(400);
+  const refused = await settings(b, "PUT", "/many", {
+    level: "global", writes: [{ key: "server.maxBodyBytes", value: 4096 }, { key: pulse.key, value: 2 }],
+  });
+  expect(refused.status).toBe(400);
+  expect(await readFile(b.app.paths.globalConfig, "utf8")).toBe(before);
+  expect((await write(start.key, null)).status).toBe(200);
+  expect((await write(pulse.key, null)).status).toBe(200);
 });
 
 test("config.json's facts are listed, and no route writes config.json", async () => {

@@ -72,6 +72,30 @@ describe("signing in", () => {
     expect(await read()).toMatchObject({ id: "chat-a", name: "The lighthouse" });
   });
 
+  test("a book reader stays bound to one authenticated owner and session, including on cancellation and expiry", async () => {
+    const { session, server } = bed();
+    const path = "/api/v1/chats/chat-a?messages=false";
+    expect(session.bookReader(USER)).toBeNull();
+    await session.signIn("tamsin", PASSWORD);
+    expect(session.bookReader("user-wren")).toBeNull();
+    const first = session.bookReader(USER)!;
+    const stop = new AbortController();
+    stop.abort();
+    const before = server.requests.length;
+    expect(await first.get(path, stop.signal).catch((error: unknown) => error)).toBe(stop.signal.reason);
+    expect(server.requests).toHaveLength(before);
+    await session.signIn("tamsin", PASSWORD);
+    const signal = new AbortController().signal;
+    expect(first.current()).toBe(false);
+    expect(await first.get(path, signal)).toBeNull();
+    const second = session.bookReader(USER)!;
+    expect(await (await second.get(path, signal))?.json()).toMatchObject({ id: "chat-a" });
+    server.endSessions(USER);
+    expect((await failure(second.get(path, signal))).problem).toBe("lost");
+    expect(second.current()).toBe(false);
+    expect(session.bookReader(USER)).toBeNull();
+  });
+
   test("a wrong password is refused in plain words, tried once, and leaves the sign-in it had", async () => {
     const { clock, server, session, saved, read } = bed();
     await session.signIn("tamsin", PASSWORD);

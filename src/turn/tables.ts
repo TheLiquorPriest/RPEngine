@@ -17,6 +17,12 @@
 // himself (`own_job`), the turns that stopped before they finished and can be gone on with (`turn_halted`), and the revisions of past
 // turns he asked for (`turn_revision`). A job's whole record is one row of the store area's `job`.
 
+import { EVIDENCE_STEP } from "./evidence-tables";
+import { WORK_ISSUANCE_STEP, WORK_STEP } from "./work-tables";
+import { DEPENDENCY_STEP } from "./dependency-tables";
+import { ORIGINAL_STEP } from "./authority/original-tables";
+import { TRACE_STEP } from "./trace-tables";
+
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
 
 export const PROMPT_MIGRATIONS: readonly TableStep[] = [
@@ -954,5 +960,31 @@ ALTER TABLE talk_change ADD COLUMN target TEXT;
 CREATE INDEX talk_change_call ON talk_change (user, talk, call, invocation, at, change);
 CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
 `,
+  },
+  EVIDENCE_STEP,
+  WORK_STEP,
+  DEPENDENCY_STEP,
+  {
+    version: 38,
+    name: "job_by_state",
+    sql: "CREATE INDEX job_by_state ON job(user,state);",
+  },
+  TRACE_STEP,
+  ORIGINAL_STEP,
+  {
+    version: 41,
+    name: "job_by_chat",
+    sql: "CREATE INDEX job_by_chat ON job(user,chat);",
+  },
+  {
+    version: 42,
+    name: "approval_by_job",
+    sql: "CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state);",
+  },
+  WORK_ISSUANCE_STEP,
+  {
+    version: 44,
+    name: "talk_by_opening",
+    sql: "CREATE INDEX talk_by_opening ON talk(user,chat,opened DESC,id);",
   },
 ];

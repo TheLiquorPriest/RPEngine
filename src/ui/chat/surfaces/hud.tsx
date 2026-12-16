@@ -8,8 +8,11 @@
 // the other layout's key (the surface's key says which).
 
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import { AppContext } from "../../../frontend/app";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Button } from "../../../frontend/components";
+import { useSelect } from "../../store";
+import { recoveryWords } from "../../recovery-words";
+import { AppContext, useApp } from "../../../frontend/app";
 import { Hud, type HudSize, StatusLine } from "../../../frontend/hud";
 import { hudCentreX, hudFloatRect, isMobile } from "../../../frontend/layout";
 import { chatPlay } from "../chat-play";
@@ -28,12 +31,45 @@ function useWaiting(env: FrameEnv): string | null {
   return now;
 }
 
+function outage(env: FrameEnv): boolean {
+  const { phase } = env.client.state.get();
+  return !!env.openRecovery && ((phase !== "direct" && phase !== "relay") || !!chatPlay(env)?.app.sync.get().failed);
+}
+
+function useOutage(env: FrameEnv) {
+  const disconnected = useSelect(env.client.state, (s) => s.phase !== "direct" && s.phase !== "relay");
+  const failed = useSelect(useApp().sync, (s) => !!s.failed);
+  return env.openRecovery && (disconnected || failed);
+}
+
+function Entry({ env, resize }: { env: FrameEnv; resize?(size: HudSize): void }) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = root.current;
+    if (!el || !resize) return;
+    const observer = new ResizeObserver(() => {
+      if (el.offsetWidth && el.offsetHeight) resize({ width: el.offsetWidth, height: el.offsetHeight });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [resize]);
+  return <div ref={root} style={{ width: "max-content" }}>
+    <Button onClick={(event) => env.openRecovery?.(event.currentTarget as HTMLElement)}>{recoveryWords.title}</Button>
+  </div>;
+}
+
 function Pill(props: { env: FrameEnv; resize(size: HudSize): void }) {
-  return <Hud resize={props.resize} waiting={useWaiting(props.env)} />;
+  const waiting = useWaiting(props.env);
+  return useOutage(props.env) ? <Entry {...props} /> : <Hud resize={props.resize} waiting={waiting} />;
 }
 
 function Line(props: { env: FrameEnv; chat: string }) {
-  return <StatusLine waiting={useWaiting(props.env)} extra={<Composer env={props.env} chat={props.chat} place="line" />} />;
+  const mobile = useSelect(props.env.host.viewport, isMobile);
+  const lost = useOutage(props.env);
+  return <>
+    {mobile && lost && <Entry env={props.env} />}
+    <StatusLine waiting={useWaiting(props.env)} extra={<Composer env={props.env} chat={props.chat} place="line" />} />
+  </>;
 }
 
 /** Whether the pill shows: the chat plays a world and the state has its values, or the HUD's place says why not yet; and a phone's status line does not already say it. */
@@ -41,7 +77,7 @@ function pillShown(env: FrameEnv): boolean {
   const play = chatPlay(env);
   const view = play?.app.sync.get().view ?? null;
   const world = view !== null && view.status !== "not_world" && view.hud !== null;
-  return (world || waitWords(env).get() !== null) && (!isMobile(env.host.viewport.get()) || (play?.statusLines.get() ?? 0) === 0);
+  return (outage(env) || world || waitWords(env).get() !== null) && (!isMobile(env.host.viewport.get()) || (play?.statusLines.get() ?? 0) === 0);
 }
 
 function drawPill(env: FrameEnv, handle: FloatHandle): () => void {
@@ -74,7 +110,7 @@ function drawPill(env: FrameEnv, handle: FloatHandle): () => void {
     handle.root,
   );
   const follow = (): void => handle.setVisible(pillShown(env));
-  const offs = [play.app.sync.subscribe(follow), play.statusLines.subscribe(follow), env.host.viewport.subscribe(follow), waitWords(env).subscribe(follow)];
+  const offs = [env.client.state.subscribe(follow), play.app.sync.subscribe(follow), play.statusLines.subscribe(follow), env.host.viewport.subscribe(follow), waitWords(env).subscribe(follow)];
   follow();
   return () => {
     for (const off of offs) off();

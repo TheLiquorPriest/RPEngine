@@ -1,79 +1,68 @@
-// The working marker (plan §14, PlanChatUI-6 item 3): under the newest reply, from its release to the
-// run's end, it says the Author is still working, with the run's newest progress line and a way to the Live
-// page. It draws in the `message_body_after` slot of the message the newest turn is tied to, once in either
-// display mode (a row and its card both carry the message id: the first slot of a message draws, the
-// other stays empty), and again whenever that row mounts.
+// A chat can have two anchors for one message. Draw once and promote the next anchor
+// on removal or when the host reuses a row for another message.
 
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import type { Readable } from "../../store";
-import { type Working, working } from "../working";
+import { releaseWorking, working } from "../working";
 import type { FrameEnv, SurfaceDef } from "../surface";
 
-/** The message id a `message_body_after` anchor is for: `message:<id>:<mode>:body-after`. */
 export function messageOfScope(scope: string): string | null {
   return /^message:(.+):(?:bubble|minimal)(?::[a-z-]+)?:body-after$/.exec(scope)?.[1] ?? null;
 }
 
-function useWorking(store: Readable<Working>): Working {
-  const [now, setNow] = useState(store.get());
-  useEffect(() => store.subscribe(setNow), [store]);
-  return now;
-}
-
-function Marker(props: { env: FrameEnv; message: string }) {
-  const now = useWorking(working(props.env));
-  const chat = props.env.chat.get();
-  if (!now.on || now.message !== props.message) return null;
-  return (
-    <div class="lre rpe-chat-marker" data-rpe-marker="working" role="status" aria-live="polite">
-      <span class="lre-chat-pulse" aria-hidden="true" />
-      <span class="rpe-chat-marker-text">{now.line ?? "The Author is still working."}</span>
-      {chat === null ? null : (
-        <button type="button" class="rpe-chat-marker-link" onClick={() => props.env.open({ page: "live", chat })}>
-          Live
+function placements(env: FrameEnv, chat: string) {
+  const roots = new Map<HTMLElement, string>();
+  let source: ReturnType<typeof working> | undefined;
+  let drawn: HTMLElement | undefined;
+  let off: (() => void) | undefined;
+  const draw = (): void => {
+    const store = source;
+    const now = store?.get();
+    const root = now?.chat === chat ? [...roots].find(([, id]) => id === now.message)?.[0] : undefined;
+    if (drawn && drawn !== root) render(null, drawn);
+    drawn = root;
+    if (!now || !root || !store) return;
+    render(
+      <div class="lre rpe-chat-marker" data-rpe-marker="working">
+        <button type="button" class="lre-activity" onClick={() => {
+          if (env.chat.get() === chat && store.get() === now) env.open({ page: "live", chat });
+        }}>
+          <span class="lre-chat-pulse" aria-hidden="true" />
+          <span class="rpe-chat-marker-text" role="status">{now.line}</span>
+          <span class="rpe-chat-marker-link">Live</span>
         </button>
-      )}
-    </div>
-  );
-}
-
-/**
- * The anchors of a message that have claimed it: in the display mode where a row and its card both carry the message id, the first
- * anchor to mount draws and the other stays empty, so the marker draws once; when the first is gone the next that mounts claims it.
- */
-const claimed = new Map<string, HTMLElement>();
-
-function claim(message: string, root: HTMLElement): boolean {
-  const holder = claimed.get(message);
-  if (holder !== undefined && holder !== root && holder.isConnected) return false;
-  claimed.set(message, root);
-  return true;
-}
-
-function draw(env: FrameEnv, root: HTMLElement, scope: string): void {
-  const message = messageOfScope(scope);
-  render(message === null || !claim(message, root) ? null : <Marker env={env} message={message} />, root);
+      </div>,
+      root,
+    );
+  };
+  const update = (root: HTMLElement, scope: string): void => {
+    const message = messageOfScope(scope);
+    if (message === null) roots.delete(root);
+    else roots.set(root, message);
+    if (roots.size && env.chat.get() === chat) {
+      source ??= working(env);
+      off ??= source.subscribe(draw);
+    } else {
+      off?.();
+      off = undefined;
+      if (source) releaseWorking(env, source);
+      source = undefined;
+    }
+    draw();
+  };
+  return {
+    mount: "message_body_after",
+    render(root: HTMLElement, ctx: { scope: string }) {
+      update(root, ctx.scope);
+      return () => update(root, "");
+    },
+    update: (root: HTMLElement, ctx: { scope: string }) => update(root, ctx.scope),
+  };
 }
 
 export const surface: SurfaceDef = {
   id: "working",
-  surfaces: (env) => [
-    {
-      key: "working",
-      placement: "dom-decorator",
-      options: {
-        mount: "message_body_after",
-        render(root, ctx) {
-          draw(env, root, ctx.scope);
-          return () => {
-            const message = messageOfScope(ctx.scope);
-            if (message !== null && claimed.get(message) === root) claimed.delete(message);
-            render(null, root);
-          };
-        },
-        update: (root, ctx) => draw(env, root, ctx.scope),
-      },
-    },
-  ],
+  surfaces(env) {
+    const chat = env.chat.get();
+    return chat === null ? [] : [{ key: `working:${chat}`, placement: "dom-decorator", options: placements(env, chat) }];
+  },
 };

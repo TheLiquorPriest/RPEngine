@@ -17,7 +17,7 @@
 //       work owed, hide Prepare once the session has lived anything, and refuse cleanly at `off`.
 // Every name is invented.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { h } from "preact";
@@ -544,11 +544,15 @@ describe("4. The three presses of the Cast page & Assistant tools (cast_weigh, c
     expect(prepareRes.body.job?.brief).toContain("understudy");
 
     // 3. Press Weigh what is carried via route: starts 3 jobs (`for: "weigh"`), grouping Ada & Tomas into 1 ensemble job!
+    const admitted = spyOn(b.turns.harness.jobs, "start");
     const weighRes = await b.page<{ jobs: { character: string; job: { id: string; agent: string; for?: string; brief: string } }[]; refused: unknown[] }>(
       "POST",
       `/api/v1/chats/${CHAT}/jobs/weigh`,
       { all: true },
     );
+    const ensemble = admitted.mock.calls.find(([, job]) => job.agent === "ensemble")?.[1];
+    admitted.mockRestore();
+    expect(ensemble?.memberIds).toEqual([seeded.ada.id, seeded.tomas.id]);
     expect(weighRes.status).toBe(200);
     expect(weighRes.body.jobs).toHaveLength(3);
     expect(weighRes.body.jobs.every((j) => j.job.for === "weigh")).toBe(true);
@@ -568,8 +572,13 @@ describe("4. The three presses of the Cast page & Assistant tools (cast_weigh, c
     expect(knownRes.body.job.for).toBe("known");
     expect(knownRes.body.job.brief).toContain("what people are recorded as knowing");
 
-    // Wait briefly for started jobs to settle so standing stretches / job rows are visible.
-    await Bun.sleep(150);
+    // The second press for Wren is eligible only after her first weigh job finishes.
+    const firstWeigh = weighRes.body.jobs.find((started) => started.character === seeded.wren.name)!;
+    const finished = await b.until("Wren's first weigh job to end", async () => {
+      const job = await b.turns.harness.jobs.get(USER, firstWeigh.job.id);
+      return job?.ended === undefined ? undefined : job;
+    });
+    expect(finished.state).toBe("done");
 
     // 5. All started Cast press jobs appear listed with the work owed on GET cast-presses.
     const preview2 = await b.page<CastPressesReply>("GET", `/api/v1/chats/${CHAT}/jobs/cast-presses`);

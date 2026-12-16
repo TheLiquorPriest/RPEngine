@@ -193,6 +193,7 @@ export function signinRoutes(deps: SigninDeps) {
         const accounts = deps.accounts;
         if (accounts === null) throw new RouteError(503, "RPE reaches no Lumiverse from here, so it cannot check a Lumiverse sign-in: sign in with the printed token.");
         const client = body.client ?? "web shell";
+        const issue = deps.auth.verifyingSession(client);
         let signed: AccountSignedIn;
         const byPassword = body.session === undefined;
         if (body.session !== undefined) {
@@ -219,7 +220,7 @@ export function signinRoutes(deps: SigninDeps) {
           await accounts.signOut(signed.token).catch(() => undefined);
           throw new RouteError(403, "This RPE belongs to another Lumiverse user: only that user signs in to its web app.");
         }
-        const made = await deps.auth.mintSession(client);
+        const made = await issue();
         // A sign-in by password made a Lumiverse session: handed back, and ended through the door when this session signs out.
         if (byPassword) await held((h) => h.set(secretHash(made.token), signed.token));
         return { session: made.token, ends: made.expires, user: made.user, ...(byPassword ? { lumiverse: { token: signed.token, username: signed.username } } : {}) };

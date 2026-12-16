@@ -7,6 +7,7 @@
 // the turn that started the job and when the store recorded its end): RPH's record is its `value`, kept nowhere else.
 
 import type { Database } from "bun:sqlite";
+import { expiryFilter } from "../app/retained";
 import type { JobPage, JobQuery, JobRecords, JobView, JsonValue, StorePort, UserScope } from "rp-harness/contract";
 
 /** How RPE's database takes a write: the application's write queue. */
@@ -61,7 +62,8 @@ export function placeIn(cursor: string): { started: number; id: string } {
  * start, chat, turn and state beside it so a page is chosen and ordered in the database and only that page is read. A row the store
  * made for a job's end alone (an old job RPE held no record of) is no record.
  */
-function jobRecords(db: Database, writes: Writes): JobRecords {
+type Commit = (db: Database, job: JobView, fresh: boolean) => void;
+function jobRecords(db: Database, writes: Writes, commit?: Commit): JobRecords {
   return {
     async get(scope, id) {
       const row = db.query<{ value: string }, [string, string]>("SELECT value FROM job WHERE user = ? AND id = ? AND value IS NOT NULL").get(userOf(scope), id);
@@ -73,11 +75,14 @@ function jobRecords(db: Database, writes: Writes): JobRecords {
       // The store's record of the job's end (`ended`) is the store's alone, never written here.
       const row = [user, job.id, job.started, job.scope.chat ?? "", job.scope.turn ?? null, job.state, JSON.stringify(job)];
       await writes.run(
-        (into) =>
+        (into) => {
+          const fresh = !!commit && !into.query("SELECT 1 FROM job WHERE user=? AND id=?").get(user, job.id);
           into.run(
             "INSERT INTO job (user, id, started, chat, turn, state, value) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user, id) DO UPDATE SET started = excluded.started, chat = excluded.chat, turn = excluded.turn, state = excluded.state, value = excluded.value",
             row,
-          ),
+          );
+          commit?.(into, job, fresh);
+        },
         "keeping a job's record",
       );
     },
@@ -116,19 +121,23 @@ function jobRecords(db: Database, writes: Writes): JobRecords {
     async prune(scope, before) {
       const user = userOf(scope);
       return await writes.run(
-        (into) => into.run("DELETE FROM job WHERE user = ? AND started < ? AND NOT EXISTS (SELECT 1 FROM change c WHERE c.user = job.user AND c.job = job.id)", [user, before]).changes,
+        (into) => into.run("DELETE FROM job WHERE user = ? AND started < ? AND NOT EXISTS (SELECT 1 FROM change c WHERE c.user = job.user AND c.job = job.id)"
+          + expiryFilter(into, user, "job"), [user, before]).changes,
         "removing old job records",
       );
     },
     async delete(scope, id) {
       const user = userOf(scope);
-      await writes.run((into) => into.run("DELETE FROM job WHERE user = ? AND id = ?", [user, id]), "removing a forgotten job's record");
+      await writes.run((into) => {
+        const removed = into.run("DELETE FROM job WHERE user = ? AND id = ?" + expiryFilter(into, user, "job"), [user, id]);
+        if (!removed.changes && into.query("SELECT 1 FROM job WHERE user=? AND id=?").get(user, id)) throw new Error("unresolved");
+      }, "removing a forgotten job's record");
     },
   };
 }
 
 /** The store port: each call kept under the user its scope names, never under the one this RPE serves by itself. */
-export function kvStore(db: Database, writes: Writes): StorePort {
+export function kvStore(db: Database, writes: Writes, commit?: Commit): StorePort {
   const read = (from: Database, user: string, key: string): JsonValue | undefined => {
     const row = from.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ? AND key = ?").get(user, key);
     return row === null ? undefined : (JSON.parse(row.value) as JsonValue);
@@ -168,6 +177,6 @@ export function kvStore(db: Database, writes: Writes): StorePort {
         .all(scope.user, prefix.length, prefix)
         .map((r) => r.key);
     },
-    jobs: jobRecords(db, writes),
+    jobs: jobRecords(db, writes, commit),
   };
 }

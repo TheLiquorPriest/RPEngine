@@ -112,6 +112,8 @@ describe("a character's session on its sheet", () => {
     expect((await after.session("Bram")).state).toBe("idle");
     // His pause stands over her parking: the two are kept apart.
     expect((await after.session("Odile")).state).toBe("paused");
+    await t.play([{ character: bram, part: "casting", item: castingItemId(bram), value: { parked: true } }]);
+    expect(await after.session("Bram")).toMatchObject({ state: "idle", settings: { parked: true } });
     await expect(after.session("Nobody")).rejects.toMatchObject({ status: 404, message: LINES.line("no_character", { who: "Nobody" }) });
   });
 

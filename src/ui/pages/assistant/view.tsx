@@ -10,6 +10,7 @@ import type { Ask as TalkAsk, Saved as TalkEntryShown, Head as TalkShown, Field,
 import { approvalOf, canAnswer, children, currentWork, stopTarget } from "./proof";
 import { labels } from "./words";
 import { Badge, Banner, Button, Disclosure, Empty, IconButton, PageHeader, Pre, Section } from "../../../frontend/components";
+import { words as liveWords } from "../../board/desktop-words";
 import { Icon } from "../../icons";
 import { markdown } from "../../markdown";
 import { bytesWords, counted, duration, json, when } from "../../words";
@@ -37,6 +38,7 @@ export interface AssistantViewProps {
   onDraft(text: string): void;
   onInChat(inChat: boolean): void;
   onOpen(id: string | null): void;
+  onLive?(session: string, run: string, generation: string): void;
   onStart(): void;
   onSend(): void;
   onMore(list: ListName): void;
@@ -549,6 +551,19 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
   );
 }
 
+// Only a completed detail read can offer this location. Socket updates
+// and list items alone cannot establish the current thread generation.
+function liveLink(props: AssistantViewProps, thread: ThreadShown) {
+  const talk: TalkShown & { generation?: string; epoch?: string; rev?: string;
+    stoppable?: { run: string; generation: string; epoch: string; rev: string } } = thread.talk;
+  const { id, run, generation, stoppable } = talk;
+  if (!props.onLive || props.offline || props.shown.open !== id || thread.stale !== false || thread.loading || thread.problem
+    || talk.chat !== null || talk.state !== "open" || !run || !generation || !talk.rev || !talk.epoch
+    || stoppable?.run !== run || stoppable.generation !== generation || stoppable.rev !== talk.rev
+    || stoppable.epoch !== talk.epoch || thread.work.run === run && thread.work.ended) return null;
+  return <Button size="sm" onClick={() => props.onLive?.(id, run, generation)}>{liveWords.live}</Button>;
+}
+
 type OpenProps = AssistantViewProps & { thread: ThreadShown };
 
 function Decisions(props: OpenProps & { clock: number }) {
@@ -656,6 +671,7 @@ function ThreadView(props: OpenProps) {
   }
   return (
     <div class="lre-stack" data-talk-open={thread.talk.id} data-layout={props.wide ? "wide" : "small"}>
+      {liveLink(props, thread)}
       {thread.problem && <div class="lre-spread"><p class="lre-neg rpe-line">{thread.problem}</p>
         {!props.wide && <Button size="sm" onClick={props.onRefresh}>{labels.refresh}</Button>}</div>}
       <div class="lre-stack" style={props.wide ? { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 40%)", alignItems: "start" } : undefined}>

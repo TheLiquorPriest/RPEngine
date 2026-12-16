@@ -1,7 +1,11 @@
 ---
-description: The sentences the Assistant's revisions tools answer with (turn_revise, turn_revision_read, turn_revision_apply, turn_revision_discard). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's revisions tools answer with (correction_preview, turn_revise, turn_revision_read, turn_revision_apply, turn_revision_discard). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
+correction_preview: For {{ref}} at revision {{rev}}, this page shows {{n}} visible {{#one}}link{{/one}}{{^one}}links{{/one}}.{{#more}} Read the next page with the same ref and rev.{{/more}}{{#uncertain}} Some effects remain uncertain.{{/uncertain}} Nothing changed.
+correction_invalid: Give the evidence id as ref and its exact revision as rev. For another page, use the preceding result's next value as cursor.
+correction_stale: That page no longer belongs to this view. Start again with the same ref and rev and leave out cursor.
+correction_unavailable: I could not check the effects of that revision here. Whether anything depends on it remains unknown.
 not_given: The revisions of past turns cannot be reached yet: RPE's turn lane has not started. Try again in a moment.
 revise_needs_turn: Nothing was started: give turn, the turn's id, and change, what the user asks changed in it.
 revision_needed: Nothing was changed: give revision, the revision's id.

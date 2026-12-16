@@ -20,6 +20,7 @@
 // credential, so a request there is held to no Host, Origin or key, and is given no CORS answers, which
 // no browser can use there.
 
+import { controlPath } from "./recovery/runtime";
 import type { BunRequest, Server } from "bun";
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, rmSync } from "node:fs";
@@ -29,6 +30,7 @@ import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { Auth } from "./auth";
 import { AuthRefused, bearerOf } from "./auth";
+import { inspectOnce, Presses } from "./presses";
 import type { Answers } from "./answers";
 import type { AppConfig } from "./config";
 import { OWNER_ONLY_FILE } from "./disk";
@@ -50,6 +52,8 @@ function addressOf(server: Server<LiveSocketData> | null, request: Request): str
 }
 
 export interface ServerParts {
+  presses?: Presses;
+  recovery?: (request: Request) => Promise<Response>;
   stopping?: () => boolean;
   /** An accepted long request may outlive its socket, but only until the stop deadline. */
   deadline?: AbortSignal;
@@ -271,6 +275,8 @@ function restOf(pattern: string, pathname: string): { decoded: string | null; se
 
 /** What a route in the form is asked, before its handler is given it. */
 interface Asked {
+  presses: Presses;
+  request: Request;
   path: string;
   params: Record<string, string>;
   search: URLSearchParams;
@@ -338,6 +344,8 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     const problem = bodyProblem(declared, body);
     if (problem !== null) return await refused(problem, `${at} does not take this body: ${problemsOf(declared, body, "body").slice(0, 3).join(" ")}`);
   }
+  const inspection = route.access === "page" && route.method === "POST" && route.path === "/api/v1/talks/:talk/earlier";
+  let view: { current(): boolean; release(): void } | undefined;
   const run = async (signal: AbortSignal): Promise<Response> => {
     const active = asked.deadline === undefined ? signal : AbortSignal.any([signal, asked.deadline]);
     await asked.before(active);
@@ -345,6 +353,8 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     if ((route.reply as AnyShape).kind === "nothing") return new Response(null, { status: 204 });
     // A page's `next` is the place of its last item; the page is handed it sealed, as its cursor.
     const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, scope, asked.params, reply.next) } : reply;
+    if (inspection && (active.aborted || !view?.current()))
+      return Response.json({ kind: "unavailable" }, { headers: { "cache-control": "no-store" } });
     return Response.json(answered, { status: route.accepted === true ? 202 : 200, headers: { "cache-control": "no-store" } });
   };
   // A GET, which only reads, has a fold too long for RPE's thread made on a worker thread and is asked again (`awayAgain`).
@@ -352,13 +362,23 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     const handle = async (): Promise<unknown> => {
       signal.throwIfAborted();
       asked.admit();
-      return await route.handle({ params: asked.params, query, body, user: asked.user, auth: asked.auth, signal });
+      // Only automatic paging consumes the cursor. Other routes validate their own continuations.
+      const call = { params: asked.params, query: route.paged === undefined ? read.value : query, body, user: asked.user, auth: asked.auth, signal };
+      if (inspection) inspectOnce(call, hold => { view = hold; });
+      if (route.method === "POST" && (route.path === "/api/v1/talks" || route.path === "/api/v1/jobs"
+        || route.path === "/api/v1/chats/:chat/jobs") && route.access === "page" &&
+          asked.auth.listener === "tcp" && asked.auth.credential)
+        return await asked.presses.dispatch(asked.request, call, () => route.handle(call));
+      return await route.handle(call);
     };
     return route.method === "GET" ? await awayAgain(handle) : await handle();
   };
   // A long route's work outlives the request it was asked by: it is never aborted with it.
   asked.signal.throwIfAborted();
   asked.admit();
+  if (inspection) {
+    try { return await run(asked.signal); } finally { view?.release(); }
+  }
   if (route.long === true && asked.later !== null) return asked.later(run);
   if (asked.late === null) return await run(asked.signal);
   // A page's request still running after `server.answerLateSeconds` is answered with an id and goes on: the relay's proxy would cut it at
@@ -420,14 +440,13 @@ export function startServer(parts: ServerParts): RunningServer {
   let stopped = false;
   const stopping = () => stopped || parts.stopping?.() === true;
   const pending = new Set<Promise<unknown>>();
-  let presses = 0;
+  const presses = parts.presses ?? new Presses();
   const track = <T>(work: Promise<T>, request: Request): Promise<T> => {
-    const press = request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS";
+    const release = presses.track(request);
     pending.add(work);
-    if (press) presses++;
     const end = (): void => {
       pending.delete(work);
-      if (press) presses--;
+      release();
     };
     void work.then(end, end);
     return work;
@@ -484,9 +503,15 @@ export function startServer(parts: ServerParts): RunningServer {
     const route = placed.route;
     const blocked = () => (stopping() && !(route.method === "GET" && route.path === "/api/v1/status")) || (route.method !== "GET" && parts.restarting?.());
     const words = parts.stoppingWords ?? "RPE is stopping in order: try again once it has started again.";
-    if (blocked()) return withCors(refusal(path, 503, words), origin);
+    // A returning process can still authenticate and validate an arrival to say exactly
+    // which digest it refused. Latch the gate across the body read. Never call the handler
+    // on that request, even if the hold has since ended, or open auth during shutdown.
+    const arrival = on === "tcp" && route.access === "extension" && route.method === "POST" && route.path === "/api/v1/ext/arrived" && !("raw" in route);
+    let digest: string | undefined;
+    let held = blocked();
+    if (held && (!arrival || stopping())) return withCors(refusal(path, 503, words), origin);
     const admit = (): void => {
-      if (blocked()) throw new RouteError(503, words);
+      if (held || blocked()) throw new RouteError(503, words, digest && !stopping() ? { taken: false } : {});
     };
     // Every call is the user's this RPE belongs to: it opens for no one before the install names him. On the owner's socket a page
     // route is the owner's own call: only his account can open it.
@@ -497,7 +522,9 @@ export function startServer(parts: ServerParts): RunningServer {
       if (route.access === "page" && on === "tcp") refused.refused(addressOf(server, request), "token");
       return withCors(refusal(path, 401, ACCESS_WORDS[route.access as "page" | "provider" | "extension"]), origin);
     }
-    if (route.method !== "GET") parts.admitted?.();
+    // Older extensions presented the owner's key alone.
+    if (arrival && request.headers.has("x-rpe-user") && request.headers.get("x-rpe-user") !== user) return withCors(refusal(path, 403, ACCESS_WORDS.extension), origin);
+    if (!held && route.method !== "GET") parts.admitted?.();
     // Every request's body is held to its route's limit, whatever its method. Bun hands no route the body of a
     // GET or a HEAD, and no route takes one, so what such a request's headers say of a body refuses it.
     let bytes: Uint8Array<ArrayBuffer> | null = null;
@@ -518,22 +545,28 @@ export function startServer(parts: ServerParts): RunningServer {
     const json = (handOver: boolean) => async (): Promise<unknown> => {
       signal.throwIfAborted();
       if (bytes === null || bytes.byteLength === 0) throw new SyntaxError("The request has no body.");
-      if (bytes.byteLength <= config.server.workerParseBytes) return JSON.parse(new TextDecoder().decode(bytes));
-      const pool = route.method === "POST" && route.access === "page" && CONTROL_POSTS.has(route.path) ? controls : parts.workers;
-      try {
-        const parsed = await pool.run("parseJson", bytes, handOver ? [bytes.buffer] : [], { signal });
-        signal.throwIfAborted();
-        return parsed;
-      } catch (error) {
-        // A raw provider can catch a JSON error itself. Capacity and cancellation
-        // failures must survive that catch and cannot trigger generation.
-        if (!invalidJson(error)) parseFailure = error;
-        throw error;
+      let body: unknown;
+      if (bytes.byteLength <= config.server.workerParseBytes) body = JSON.parse(new TextDecoder().decode(bytes));
+      else {
+        const pool = route.method === "POST" && route.access === "page" && CONTROL_POSTS.has(route.path) ? controls : parts.workers;
+        try {
+          const parsed = await pool.run("parseJson", bytes, handOver ? [bytes.buffer] : [], { signal });
+          signal.throwIfAborted();
+          body = parsed;
+        } catch (error) {
+          // A raw provider can catch a JSON error itself. Capacity and cancellation
+          // failures must survive that catch and cannot trigger generation.
+          if (!invalidJson(error)) parseFailure = error;
+          throw error;
+        }
       }
+      if (arrival && isRecord(body) && typeof body.hash === "string" && /^[a-f0-9]{64}$/i.test(body.hash)) digest = body.hash;
+      return body;
     };
     const rest = route.path.endsWith("/*") ? restOf(route.path, path) : null;
     try {
-      admit();
+      if (arrival) held ||= blocked();
+      else admit();
       // The chat a route names is waited for while RPE prepares it (after a start or an update), and taken on where the route keeps or
       // changes something of it: a chat Lumiverse does not have is refused in words. A route that only reads it answers a chat RPE does
       // not hold as an untouched chat reads, and makes nothing. A declared route does both inside its work, so a page's request answered
@@ -569,9 +602,13 @@ export function startServer(parts: ServerParts): RunningServer {
       const start = (work: Promise<Response>): Response => parts.answers.start(track(work, request).catch((error: unknown) => failure(error, path, at, placed.area)), waiting);
       const later = on === "tcp" ? (work: (signal: AbortSignal) => Promise<Response>): Response => start(work(new AbortController().signal)) : null;
       const late = on === "tcp" && route.access === "page" ? { ms: config.server.answerLateSeconds * 1000, preparing: () => (waiting?.() ?? null) !== null, start } : null;
-      const asked: Asked = { path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
+      const asked: Asked = { request, presses, path, params: rest === null ? params : { ...params, "*": rest.decoded ?? "" }, search: url.searchParams, user, auth: call, bytes, signal, json: json(true), later, late, before, admit, deadline: parts.deadline };
       return withCors(await answerDeclared(route, asked, cursorKey), origin);
     } catch (error) {
+      // Only the admission gate and the update reservation can vouch for non-delivery.
+      if (digest && !stopping() && error instanceof RouteError && (error.status === 503 || error.status === 409) && error.fields.taken === false) {
+        return withCors(refusal(path, error.status, error.message, undefined, { taken: false, hash: digest, user, retryAfterMs: config.service.heartbeatMs }), origin);
+      }
       // A Lumiverse sign-in that RPE or Lumiverse refused is told in the log, by the address it came from and never its password.
       if (route.path === LUMIVERSE_SIGNIN_PATH && error instanceof RouteError && (error.status === 401 || error.status === 403 || error.status === 429)) refused.refused(addressOf(server, request), "account");
       return withCors(failure(error, path, at, placed.area), origin);
@@ -592,6 +629,7 @@ export function startServer(parts: ServerParts): RunningServer {
     if (!access.has("command")) tcpRoutes[pattern] = (request, server) => answer("tcp", request, server, byMethod, request.params);
     if (!access.has("provider") && !access.has("extension")) socketRoutes[pattern] = (request) => onSocket(request, byMethod, request.params);
   }
+  if (parts.recovery) socketRoutes[controlPath] = request => parts.recovery!(request);
   const websocket = liveSockets(parts.live, {
     messageBytes: config.live.messageBytes,
     follows: config.live.follows,
@@ -664,7 +702,7 @@ export function startServer(parts: ServerParts): RunningServer {
     url: `http://${shown}:${listening}`,
     loopback: `http://127.0.0.1:${listening}`,
     commandSocket: socket,
-    get presses() { return presses; },
+    get presses() { return presses.count; },
     async drained() {
       while (pending.size > 0) await Promise.allSettled([...pending]);
     },
