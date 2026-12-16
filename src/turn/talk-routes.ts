@@ -51,7 +51,8 @@ const entryShape = shape.named(
   ),
 );
 const talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
-const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T),
+const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first. A recent page shows only words delivered during this service run. It cannot establish complete history or permission to act.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T),
+  source: opt(shape.literal("recent")),
   pageGeneration: opt(T), next: opt(T), asOf: opt(T), unavailable: opt(T), gaps: opt(shape.list(shape.object({ from: T, to: T, reason: T }))) }));
 const workAgent = shape.named(
   "TalkWorker",

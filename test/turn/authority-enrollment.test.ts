@@ -1277,6 +1277,7 @@ test("normal Assistant startup preserves unsigned history without enrolling it o
       const [question, answer] = read.entries;
       if (question?.kind !== "user" || answer?.kind !== "agent") throw Error("missing");
       displayed.push({ kind: "unverified", exchanges: [{ question: question.text, answer: answer.text }] });
+      expect(read.source).toBe("recent");
       expect(read.unavailable).toBe("unknown");
     }
     expect(displayed).toEqual([

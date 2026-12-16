@@ -214,7 +214,7 @@ export class RecentTalks {
     if (end < 0) throw new RouteError(409, "stale");
     const start = Math.max(0, end - Math.min(limit, this.#rows));
     const result = { talk: row.talk, entries: row.entries.slice(start, end),
-      before: start ? row.entries[start]!.id : null, unavailable: "unknown" };
+      before: start ? row.entries[start]!.id : null, source: "recent" as const, unavailable: "unknown" };
     if (size(result) > this.#bytes) throw new RouteError(503, "overloaded");
     return result;
   }
