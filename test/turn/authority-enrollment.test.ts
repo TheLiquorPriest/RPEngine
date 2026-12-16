@@ -1619,6 +1619,218 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
   }
 });
 
+test("a signed HTTP correction continues only the same page choice across physical writers", async () => {
+  const bed = await makeBed();
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    const { setup, first, auth, config, local } = await initialOwner(bed);
+    await prepareRetainedOwner(setup, first, auth);
+    await setup.close();
+    const dir = join(bed.paths.files, ".agents", "assistant");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "tools.yml"), 'tools:\n  correction_preview: "held"\n');
+    const choice = { id: "log", rev: "1" };
+    const args = { ref: choice.id, rev: choice.rev };
+    const next: JsonObject = {};
+    const finish = { pieces: [{ text: "B" }] };
+    const model = scriptedModel([finish, { pieces: [{ call: tool.name, args, id: "first" }] }, finish,
+      () => ({ pieces: [{ call: tool.name, args: next, id: "more" }] }), finish],
+      { contextWindow: 128_000, maxTokens: 4000 });
+
+    async function open(previous?: { id: string; token: string }) {
+      let turns: Turns | undefined;
+      let physical: RetentionOwner;
+      let control: RetentionControl;
+      let view: ReturnType<typeof reader> | undefined;
+      const connect = assistantRetention((app, owner) => {
+        physical = owner;
+        bindCorrection(app, async (request, stop) => view?.acquire(request, stop));
+        return {
+          ...authorityInputs(owner, () => turns, () => true),
+          correction: (...params) => view?.resolve(...params),
+        };
+      });
+      const retention: RetentionConnect = async (app, stop) => {
+        const mounted = await connect(app, stop);
+        return { ...mounted, installed(value) { mounted.installed?.(value); control = value; } };
+      };
+      const live = compose({ ...local, retention,
+        harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+      const app = await bed.open({ areas: live.areas, config });
+      turns = live.turns()!;
+      const lane = turns.authority!;
+      expect(retainedDurable(app.db)).toBe(physical!.durable);
+      expect(turns.env.durable).toBe(physical!.durable);
+      await app.start();
+      const token = previous?.token ?? (await app.auth.mintSession("web shell")).token;
+      const login = app.auth.answer("page", token, "tcp")!;
+      const call = pageRoutes({ app, auth: login, http: token });
+      let completion: Promise<void> | undefined;
+      const post = lane.post.bind(lane);
+      spyOn(lane, "post").mockImplementation((...params) => completion = post(...params));
+      const id = previous?.id ?? (await call("POST", "", "", {}, { chat, message: "bay" })).talk.id;
+      await completion;
+      const scope = await lane.read(login, { kind: "talk", operation: "talk-page", chat, session: id, id, depth: "summary" },
+        signal, async at => structuredClone(at));
+      const cut = await admitBackup(app);
+      const writer = physical!.issuingWriter!();
+      const [peer] = cut.peers;
+      try {
+        expect(cut.peers).toHaveLength(1);
+        expect(cut.valid()).toBeTrue();
+        expect(peer.generation).toBe(scope.generation);
+      } finally { cut.release(); }
+      if (!writer || !scope.path.attempt) throw Error();
+      const { store } = peer;
+      const continuity = physical!.continuity!(writer, store);
+      if (!continuity) throw Error();
+      const source = ref(scope.path.space, "log");
+      const note = ref(source.space, "note");
+      const revised = { ...source, rev: "2", digest: digest("revised") };
+      const audience = [agent.id, scope.principal];
+      const version = digest([continuity, source, note, audience]);
+      const producer = { assignment: "voyage", session: id, attempt: scope.path.attempt };
+      const basis = { scope: scope.path, sources: [], reads: [], contracts: [] };
+      const limits = { rows: 50, bytes: 65536 };
+      const alias = app.db.query("SELECT 1 FROM retention_alias WHERE user=? AND store=? AND session=?");
+      const current = () => physical.continuity!(writer, store) === continuity && !!alias.get(OWNER, store, id);
+      const evidence = new EvidenceService({
+        db: app.db, writes: app.writes, scope, recipient: agent.id, store, now: app.now, ...limits,
+        authorize: (db, who) => db === app.db && same(who, scope) && current(),
+        visible: (db, who, recipient, item) => db === app.db && same(who, scope) && audience.includes(recipient)
+          && (same(item, source) || same(item, note) || same(item, revised)),
+        provenance: control!.provenance((_, who) => same(who, scope) && current() ? { complete: true, sources: [],
+          peers: [{ chat, session: id, generation: scope.generation, store }] } : undefined),
+        external: () => "unknown", attest: (_, item) => same(item.producer, producer),
+        observed: () => false, producer: () => false, intake() { throw Error(); },
+      });
+      if (!previous) await app.writes.run(db => {
+        for (const item of [source, note]) evidence.append(db, { origin: item.digest, author: "captain", producer, audience,
+          material: { source: item, mode: "reference", unit: "utf16", size: 3 }, fields: [],
+          type: item === source ? "release" : "note", basis }, null);
+        evidence.link(db, { from: source, to: note, audience, producer, id: "derived", relation: "use", strength: "direct" });
+      });
+
+      const revise = () => app.writes.run(db => evidence.append(db, {
+        origin: revised.digest, author: "captain", producer, audience,
+        material: { source: revised, mode: "reference", unit: "utf16", size: 3 }, fields: [], type: "release", basis,
+      }, source));
+
+      // The reader checks the live dispatch against the original held by the
+      // writer. Its evidence comes from the indexed source on that store.
+      let dispatched: string | undefined;
+      function reader() {
+        const resolve: NonNullable<Parameters<typeof originalAuthority>[1]["correction"]> = (db, who, recipient, key, rev) => {
+          if (db === app.db && same(who, scope) && recipient === agent.id && key === source.id && rev === source.rev
+            && alias.get(OWNER, store, id)) {
+            return { source, ...limits, version };
+          }
+        };
+        const acquire: Parameters<typeof bindCorrection>[1] = async request => {
+          const { caller } = request;
+          if (caller.kind !== "assistant" || !caller.admission || !caller.run) return;
+          const { run, admission } = caller;
+          return {
+            evidence,
+            current(db) {
+              const row = db.query<{ original: string; binding: string }, [string, string, number]>(
+                "SELECT original,binding FROM talk_authorization WHERE user=? AND run=? AND state='dispatched' AND octet_length(original)+octet_length(binding)<=?"
+              ).get(OWNER, run, limits.bytes);
+              if (!row || !current() || db !== app.db || !evidence.readable(source) || !evidence.readable(source, scope.principal)) return;
+              const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+              const memo: ReadBinding = JSON.parse(row.binding);
+              const [read] = original.reads;
+              if (!same(original.request.scope, scope) || !same(original.request.agent, agent) || original.request.store !== store
+                || original.request.writer !== writer || !same(read.correction?.source, source) || memo.template !== read.id
+                || memo.invocation !== admission.invocation || memo.op !== admission.op) return;
+              const projection = resolve(db, scope, agent.id, request.query.ref, request.query.rev);
+              if (projection) dispatched = run;
+              if (projection) return { ...projection, request, scope, recipient: agent.id, store, writer,
+                basis: original.basis, checkpoint: memo.checkpoint, firstInvocation: read.correction?.firstInvocation ?? memo.invocation,
+                firstWriter: read.correction?.firstWriter, call: { ...read.call, op: memo.op, invocation: memo.invocation } };
+            },
+            coverage: () => ({ active: [], owed: [], unknown: true }), release() {},
+          };
+        };
+        return { resolve, acquire };
+      }
+      view = reader();
+      const send = (correction: unknown, page = call) => page("POST", "/:talk/messages", id, {}, { message: "inlet", correction });
+      async function select(correction: unknown) {
+        const sent = await send(correction);
+        await completion;
+        expect(sent.talk.id).toBe(id);
+        const run = previous ? dispatched : (await call("GET", "/:talk/work", id)).run;
+        if (!run || run !== dispatched) throw Error();
+        const row = app.db.query<{ original: string; binding: string }, [string, string]>(
+          "SELECT original,binding FROM talk_authorization WHERE user=? AND run=? AND state='closed'").get(OWNER, run);
+        if (!row?.binding) throw Error();
+        const binding: ReadBinding = JSON.parse(row.binding);
+        const { original }: { original: OriginalTalk } = JSON.parse(row.original);
+        return { run, binding, original };
+      }
+      return { app, call, id, token, select, send, revise, writer, store, continuity };
+    }
+
+    const before = await open();
+    const { id, token, call } = before;
+    await expect(before.send({ ...choice, rev: "other" })).rejects.toThrow("forbidden");
+    expect(model.requests).toHaveLength(1);
+    const initial = await before.select(choice);
+    const { entries, talk, pageGeneration } = await call("GET", "/:talk", id);
+    const item = entries.find(e => e.kind === "tool" && e.tool === tool.name);
+    if (item?.kind !== "tool" || !item.sizes?.answer) throw Error();
+    const range = await call("GET", "/:talk/entries/:entry/range", id, {
+      field: "answer", revision: item.revision, generation: pageGeneration, epoch: talk.epoch, from: 0, to: item.sizes.answer,
+    }, undefined, "", signal, item.id);
+    expect(range.missing).toEqual([]);
+    const cursor = range.text?.match(/"next":"([A-Za-z0-9_-]+)"/)?.[1];
+    if (!cursor) throw Error("missing position");
+    expect(range.text).toContain("derived");
+    expect(model.requests).toHaveLength(3);
+    await before.app.close();
+
+    const after = await open({ id, token });
+    expect(after.writer).not.toBe(before.writer);
+    expect(after.store).toBe(before.store);
+    expect(after.continuity).toBe(before.continuity);
+    const { app } = after;
+    const fresh = await app.auth.mintSession("web shell");
+    const other = pageRoutes({ app, auth: app.auth.answer("page", fresh.token, "tcp")!, http: fresh.token });
+    const selection = { ...choice, continuation: { run: initial.run, cursor } };
+    await expect(after.send(selection, other)).rejects.toThrow("forbidden");
+    await expect(after.send({ ...choice, continuation: { run: initial.run, cursor: cursor + "A" } })).rejects.toThrow("forbidden");
+    expect(model.requests).toHaveLength(3);
+    Object.assign(next, args, { cursor });
+    const second = await after.select(selection);
+    expect(second.original.request.writer).toBe(after.writer);
+    expect(second.original.projection?.firstRun).toBe(initial.run);
+    expect(second.original.reads[0].correction).toMatchObject({
+      firstInvocation: initial.binding.invocation, firstWriter: before.writer,
+    });
+    expect(second.run).not.toBe(initial.run);
+    expect(second.binding.op).not.toBe(initial.binding.op);
+    expect(second.binding.invocation).not.toBe(initial.binding.invocation);
+    expect(second.binding.checkpoint).not.toBe(initial.binding.checkpoint);
+    const result = model.requests[4].messages.findLast(m => m.role === "toolResult");
+    expect(result).toMatchObject({ isError: false });
+    expect(JSON.stringify(result)).toContain("derived");
+    const text = result?.content.flatMap(piece => piece.type === "text" ? [piece.text] : []).join("");
+    expect(text).toContain('"next":null');
+    expect(text).toContain('"path":["derived"]');
+    expect(JSON.stringify(result)).not.toMatch(/checkpoint|firstInvocation|firstWriter|continuity|digest|recipient/);
+    await after.revise();
+    await expect(after.send(selection)).rejects.toThrow("forbidden");
+    await app.auth.endSession(app.auth.answer("page", token, "tcp")!.credential!.hash);
+    expect(app.auth.answer("page", token, "tcp")).toBeNull();
+    await expect(after.send(selection)).rejects.toThrow();
+    await expect(after.send(selection, other)).rejects.toThrow("forbidden");
+    expect(model.requests).toHaveLength(5);
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 test("signed page issuance lasts through later sign-ins and their expiry", async () => {
   const bed = await makeBed();
   try {
