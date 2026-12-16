@@ -16,7 +16,7 @@ type ReceiptHook = (held: Admission | Enrollment, origin: Parameters<EvidenceHos
 export type CheckInstallation = () => Promise<{ current(): boolean; unchanged(): Promise<boolean> }>;
 export type Installation = {
   check: CheckInstallation;
-  chat(id: string, signal: AbortSignal): Promise<{ current(): boolean; place(): Promise<void> }>;
+  chat(id: string, signal: AbortSignal): Promise<{ current(): boolean; attached?(): boolean; place(): Promise<void> }>;
 };
 export type RetentionConnect = (app: App, signal: AbortSignal, installation?: Installation) => Promise<{
   owner: RetentionOwner;
@@ -78,20 +78,30 @@ export async function installRetention(app: App, connect: RetentionConnect) {
           requireEvidence(original && typeof prove === "function", "unavailable");
           const { scope, store, root } = "request" in original ? original.request : original;
           const owner = { user: scope.user, chat: scope.chat, session: root };
-          const writer = inventory.seat(owner)?.current();
-          requireEvidence(writer && writer.store === store && (!request ||
+          // Retain the original seat, never a fresh lease at the same address.
+          // Its bound current() revalidates the writer on every observation.
+          const seat = inventory.seat(owner);
+          const writer = seat?.current();
+          requireEvidence(seat && writer && writer.store === store && (!request ||
             "request" in original && same(request, original.request) && writer.writer === request.writer &&
             writer.generation === scope.generation && writer.attempt === scope.path.attempt), "forbidden");
           let withdrawn = false;
           const active = () => !withdrawn && !released && !stop.aborted && !signal.aborted &&
             held.current === read && held.provenance === prove && held.destination === destination;
-          function current(db: App["db"]) {
-            if (db !== app.db || !active()) return;
-            const now = read.call(held, db);
-            if (now && same(now, original) && same(inventory.seat(owner)?.current(), writer) && active()) return now;
+          const sampleWriter = () => {
+            const identity = active() && seat.current();
+            if (identity && Bun.deepEquals(identity, writer, true) && active()) return identity;
             withdrawn = true;
-          }
-          requireEvidence(current(app.db), "forbidden");
+          };
+          const observe = (db: App["db"]) => {
+            if (db !== app.db || !active()) return;
+            const facts = read.call(held, db);
+            const identity = facts && Bun.deepEquals(facts, original, true) && sampleWriter();
+            if (identity) return { facts, writer: identity };
+            withdrawn = true;
+          };
+          const current = (db: App["db"]) => observe(db)?.facts;
+          requireEvidence(same(current(app.db), original) && active(), "forbidden");
           const checked: EvidenceHost["provenance"] = (db, who, origin) => {
             if (!same(who, scope) || !current(db)) return;
             const closure = structuredClone(prove.call(held, db, who, origin));
@@ -104,7 +114,7 @@ export async function installRetention(app: App, connect: RetentionConnect) {
               if (current(db)) return proof;
             }
           };
-          return { current, provenance: checked, release };
+          return { methods: { current, provenance: checked, release }, observe, sampleWriter };
         } catch (error) {
           release();
           throw error;
@@ -115,16 +125,21 @@ export async function installRetention(app: App, connect: RetentionConnect) {
         ...authority, ...inventory, taskProvenance: provenance,
         async hold(locator, stop) {
           const held = await authority.hold(locator, stop);
-          if (held) return { ...held, ...guard(held, stop) };
+          if (held) return { ...held, ...guard(held, stop).methods };
         },
         async enroll(request, stop) {
           if (!enroll) return;
           const original = structuredClone(request);
           const held = await enroll.call(authority, request, stop);
-          if (held) return { ...held, ...guard(held, stop, original) };
+          if (held) return { ...held, ...guard(held, stop, original).methods };
         },
       };
-      bindAuthority(app, binding);
+      bindAuthority(app, binding, async (lookup, stop) => {
+        const held = await authority.hold(lookup, stop);
+        if (!held) return;
+        const { observe, methods, sampleWriter } = guard(held, stop);
+        return { held: { ...held, ...methods }, observe, sampleWriter };
+      });
       input.installed?.({ refresh, provenance, firstTalk });
       signal.throwIfAborted();
       return mounted.close;

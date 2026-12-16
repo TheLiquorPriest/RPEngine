@@ -11,6 +11,7 @@ import { globalConfig } from "../settings";
 import { TALK_ROLE } from "./enrollment";
 import type { AssistantParent } from "./original";
 import { originalRecovery } from "./recovery";
+import { installPlay } from "./lead-installed";
 import { signedLive } from "./signed-live";
 import type { Admission, AuthorityMount } from "./types";
 
@@ -106,5 +107,5 @@ export function installedAssistant(turns: () => Turns | null, work: InstalledWor
           return continuity.call(owner, writer, store);
       },
     };
-  }, true);
+  }, true, (app, owner, ports, select, publish) => installPlay(app, owner, ports, select, publish, () => turns() ?? undefined));
 }

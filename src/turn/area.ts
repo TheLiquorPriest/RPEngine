@@ -502,7 +502,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
           at.builds.counts(async () => (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
         }
         const pending = () => {
-          const known = runs.going + Number(lane.generating) + lane.pending + told.size + talks.size + (finishing === undefined ? 0 : 1);
+          const known = runs.going + lane.activity + told.size + talks.size + (finishing === undefined ? 0 : 1);
           if (known) return known;
           if (!installed) return harness.live.running(owner()).length;
           // Recheck after the barred snapshot as well. Never redirect a

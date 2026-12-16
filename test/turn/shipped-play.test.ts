@@ -12,7 +12,7 @@
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
@@ -35,6 +35,7 @@ import { storySliceOf } from "../../src/story/fold";
 import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
 import { CHATS_FOLDER, TreeChats, turnFolderName } from "../../src/tree";
+import { leadChoice } from "../../src/turn/authority/lead-issuer";
 import { SESSION_DATABASE } from "../../src/tree/session-database";
 import { REAL_CLOCK } from "../ext/rig";
 import { world } from "../iface/rig";
@@ -42,7 +43,7 @@ import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
 import { ADMIN, installRpe } from "../standin/install";
 import { StandIn } from "../standin/lumiverse";
-import { AUTHOR_WINDOW, CHARACTER, CHAT, CONNECTION, GREETING, type Logged, openTurnBed, playsWorld, PRESET, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+import { AUTHOR_WINDOW, CHARACTER, CHAT, CONNECTION, GREETING, type Logged, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 async function runWithBed(run: (bed: (options: TurnBedOptions) => Promise<TurnBed>) => Promise<void>): Promise<void> {
   const owned: TurnBed[] = [];
@@ -77,6 +78,62 @@ function toolResultsOf(request: RecordedRequest | undefined): { tool: string; er
       : [],
   );
 }
+
+for (const mode of ["release", "withdraw", "sign out", "missing"]) test("installed composer depth with standing Author " + mode, () => runWithBed(async bed => {
+  let reply = "";
+  let ended: number | undefined;
+  const b = await bed({ installed: true, allRules: true, answers: [
+    call("workflow", { name: "line" }, "choice"),
+    async (req, info) => {
+      if (mode === "sign out") ended = (await b.page("POST", "/api/v1/signin/end", {})).status;
+      reply = crypto.randomUUID();
+      const next = replying(reply);
+      return typeof next === "function" ? next(req, info) : next;
+    },
+  ] });
+  const choice = mode === "missing" ? "scene" : "line";
+  const depth = await b.page<{ request: { id: string } }>("POST", `/api/v1/chats/${CHAT}/requests`, { kind: "depth", choice });
+  expect(depth.status).toBe(200);
+  if (mode === "withdraw") {
+    const removed = await b.page("DELETE", `/api/v1/chats/${CHAT}/requests/${depth.body.request.id}`);
+    expect(removed.body).toEqual({ withdrawn: true });
+  }
+  b.host.send(CHAT, "A");
+  const result = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  if (mode === "withdraw" || mode === "missing") {
+    expect(result.error).not.toBeNull();
+    expect(b.requests).toHaveLength(0);
+    expect(b.model.requests).toHaveLength(0);
+    return;
+  }
+  expect(reply).not.toBe("");
+  expect(b.requests).toHaveLength(1);
+  expect(b.requests[0]?.lead).toBe("author");
+  expect(toolResultsOf(b.model.requests[1])[0]).toMatchObject({ tool: "workflow", error: false });
+  const scope = b.requests[0].scope;
+  const shown = () => b.host.chats.get(CHAT)?.messages.filter(m => m.content === reply).length;
+  if (mode === "sign out") {
+    expect(ended).toBe(204);
+    expect(result.error).not.toBeNull();
+    expect(JSON.stringify(result)).not.toContain(reply);
+    expect(shown()).toBe(0);
+    expect(b.turns.playOwner?.status(scope)).toBeUndefined();
+    return;
+  }
+  expect(result.error).toBeNull();
+  expect(result.reply?.content).toBe(reply);
+  const turn = await settledTurn(b, result.generationId!);
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
+  expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
+  expect(shown()).toBe(1);
+  expect(b.model.requests).toHaveLength(2);
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)?.status).toBe("released");
+  await b.restart();
+  expect(b.turns.runs.byGeneration(USER, result.generationId!)).toMatchObject({ reply, turn: turn.id });
+  expect(b.turns.playOwner?.status(scope)).toBe("enqueued");
+  expect(shown()).toBe(1);
+  expect(b.model.requests).toHaveLength(2);
+}));
 
 async function waitOwedLanded(b: TurnBed, agents: readonly string[], turnId?: string): Promise<void> {
   await b.until(`owed jobs (${agents.join(", ")}) to finish and land`, async () => {
@@ -227,6 +284,8 @@ async function openGracefulShippedBed(options: { answers: Answer[]; global?: str
 
 describe("shipped folder definitions rig play (4.76 Done when)", () => {
   test("plays a `scene` turn on the shipped folder definitions: reply released by Author, owed work begun and closed for keeper and clerk, zero generalRuns", () => runWithBed(async (bed) => {
+    const calls: { tool: string; error: boolean }[] = [];
+    let early: string[] = [];
     let authorStep = 0;
     let gmStep = 0;
     let narratorStep = 0;
@@ -258,6 +317,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           clerkStep += 1;
           return words("Clerk reconciled the scene turn's world record.");
         }
+        calls.push(...toolResultsOf(req));
         // Standing Author on shipped folder definition:
         authorStep += 1;
         if (authorStep === 1) {
@@ -273,6 +333,7 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
           return call("write_reply", { part: "p1", brief: "Write Wren unlatching the unlocked quay gate at low tide." }, "wr-scene-1");
         }
         if (authorStep === 3) {
+          early = b.turns.runs.ofChat(USER, CHAT).map(run => run.reply);
           return {
             pieces: [
               { call: "reply_release", args: {}, id: "rel-scene-1" },
@@ -319,6 +380,32 @@ describe("shipped folder definitions rig play (4.76 Done when)", () => {
     expect(led.owed.find((o) => o.item === "story")?.status).toBe("closed");
     expect(led.owed.find((o) => o.item === "cast")?.status).toBe("closed");
     expect(led.owed.find((o) => o.item === "engine")?.status).toBe("closed");
+
+    expect(early).toEqual([""]);
+    expect(gen.reply?.content.split("Cold salt spray")).toHaveLength(2);
+    for (const tool of ["workflow", "write_reply", "reply_release"]) {
+      expect(calls.filter(c => c.tool === tool).map(c => c.error)).toEqual([false]);
+    }
+    // Inspect the same choice through the issuer's file reader. A nearer
+    // source with identical bytes must still invalidate the earlier pin.
+    const request = b.requests.find(item => item.scope.turn === turn.id)!;
+    const { scope, lead, purpose } = request;
+    const limits = { nodes: 1000, scan: 120, documentBytes: 262144 };
+    const read = (session?: string) => leadChoice(b.turns, scope, { lead, session, purpose, workflow: "scene" },
+      limits, () => !b.app.builds.barred);
+    await expect(read()).rejects.toMatchObject({ code: "forbidden" });
+    const original = await read(lead);
+    expect(original.workflowTool).toBeTrue();
+    expect(original.contracts).toBeTrue();
+    expect(original.actor.key).toBe(lead);
+    const dir = join(b.app.paths.files, ".workflows");
+    await mkdir(dir, { recursive: true });
+    const file = await b.turns.files.readBytes(scope, "@shipped/workflows/scene.md", { offset: 0, length: limits.documentBytes });
+    if (file.status !== "bytes") throw Error(file.status);
+    await writeFile(join(dir, "scene.md"), file.data);
+    const changed = await read(lead);
+    expect(changed.source.rev).toBe(original.source.rev);
+    expect(changed.source.digest).not.toBe(original.source.digest);
 
     // Zero runs fell back to unsectioned general keys!
     expect(await b.turns.harness.definitions.generalRuns({ user: USER, chat: CHAT })).toEqual([]);

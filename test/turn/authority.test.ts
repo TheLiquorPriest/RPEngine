@@ -2,12 +2,14 @@
 // lane without listening. The inventory holds the test writers through startup and drain.
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type {
-  ProducerLeadSession, ReplySink, ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, Delivery, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, ToolAdmission, TrustedRunScope, WorkEvent,
+  JsonObject, ProducerLeadSession, ReplySink, ContractRegistration, ProducerRecord, TurnRequest, WindowTarget, ApprovalTarget, AuthorityLease, Control, Delivery, JobView, LiveSelection, OwnerCommand, Ref, StockTraceRecord, ToolAdmission, TrustedRunScope, WorkEvent,
 } from "rp-harness/contract";
 import { dirname, join } from "node:path";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
+import { CONFIG_DEFAULTS } from "../../src/app/config";
+import { serviceLimits } from "../../src/turn/authority/service";
 import { automatic } from "../../src/turn/authority/lead-release";
-import { issueLeads, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
+import { issueLeads, leadChoice, type FirstAssignment, type LeadApproval } from "../../src/turn/authority/lead-issuer";
 import * as applicationAuthority from "../../src/turn/authority";
 import type { RetentionConnect } from "../../src/turn/retention-install";
 import { takeFolderLock } from "../../src/app/data-folder";
@@ -103,14 +105,15 @@ async function mounted(
   } = {},
   tool = false,
   held?: Gate,
-  job?: { answers: Answer[]; reservations?: Map<string, string>; calls?: ProducerCall[];
+  job?: { answers: Answer[]; loads?: boolean; reservations?: Map<string, string>; calls?: ProducerCall[];
     compete?: { reserved: Gate; release: Gate }; ids?: () => string; stop?: (generation: string) => Promise<boolean> },
   correction?: Parameters<typeof bindCorrection>[1],
 ) {
   const model = scriptedModel(job?.answers ?? (tool ? [
     { pieces: [{ call: "todo", args: { items: [] } }] }, { pieces: [{ text: "B" }] },
   ] : [{ pieces: [...(held ? [{ hold: held }] : []), { text: "A" }, { text: "1" }] }, { pieces: [{ text: "B" }, { text: "2" }] }]),
-    { contextWindow: 128_000, maxTokens: 4000 });
+    { contextWindow: 128_000, maxTokens: 4000, speaks: job?.loads ? { api: "openai-completions",
+      compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true } } : undefined });
   const route: { prepare?: () => Promise<void> } = {};
   const state: WriterState & { admitted?: Admission; original?: Original; barred: boolean; revoked: boolean; batches: number;
     hidden?: boolean; closed: number; writer: string } = { barred: true, revoked: false, batches: 0,
@@ -2986,6 +2989,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     id: digest([scope, intent, "post", "original"]), scope: scope.path, basis, grant: scope.grant, pinned: [] }));
   const admission = { scope, work: origin, basis, op: call.op, invocation: call.invocation, approvals: [], intents, fences };
   let allowed = true;
+  let bound = false;
   const { authority, port, state } = await mounted(await bed(), input => {
     const issue = input.hold;
     input.hold = async (...args) => {
@@ -2995,7 +2999,7 @@ test("each bound unit needs its own fence and a live independent approval", asyn
       const binding = effect(true, scope.principal).admission.binding!;
       const unit = { ...binding, beats: null, request: { ...binding.request, intent: intents[0]! } };
       held.provenance = placement({ ...admitted, binding: unit });
-      held.unit = (_, op, i) => op === call.op && i === 0 ? unit : undefined;
+      held.unit = (_, op, i) => bound && op === call.op && i === 0 ? unit : undefined;
       return held;
     };
   });
@@ -3006,6 +3010,10 @@ test("each bound unit needs its own fence and a live independent approval", asyn
     const dispatch = (await port.acquire())!;
     expect(await service.authorize(call, admission)).toEqual(plan);
     expect(dispatch.current()).toBe(true);
+    // Dispatch alone cannot settle a write without its original binding.
+    await expect(service.recover(call.op, 0, async () => true)).rejects.toThrow("unresolved");
+    bound = true;
+    await expect(service.recover(call.op, 1, async () => true)).rejects.toThrow("unresolved");
     for (const wrong of [[fences[0]!, { ...fences[1]!, index: 7 }], [fences[0]!, fences[0]!],
       [...fences].reverse(), [fences[0]!, { ...fences[1]!, id: "other" }]]) {
       expect(await service.authorize(call, { ...admission, fences: wrong })).toBeUndefined();
@@ -5484,13 +5492,19 @@ for (const mode of ["release", "lost", "withdraw", "replace", "destination", "by
   }
 });
 
-for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
+for (const mode of ["line", "standing", "standing stop", "standing scene", "scene", "production", "stream", "whole", "message", "prior", "parked", "ledger", "closed", "dropped", "lost", "denied", "changed", "withdraw", "replaced", "stop"]) test("automatic output release " + mode, async () => {
   const b = await bed();
   using cleanup = new DisposableStack();
   const source = new StandInDb();
   cleanup.defer(() => source.close());
   const chat = "ship";
+  const playing = mode.startsWith("standing scene");
+  const limits = facts().limits;
+  if (playing) limits.scan = CONFIG_DEFAULTS.workers.readSources;
+  const person = { id: "char-a", name: "A", user_id: OWNER };
+  const place = { title: "Bay" };
   source.insert("user", { id: OWNER, name: "A", username: "bay", email: "a@example.invalid" });
+  if (playing) source.insert("characters", person);
   source.insert("chats", { id: chat, name: "Ship", user_id: OWNER });
   source.insert("messages", { id: "previous", chat_id: chat, index_in_chat: 0, name: "A", content: "A", send_date: 1 });
   const seed = await mounted(b);
@@ -5498,7 +5512,7 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
     const store = seed.store.user(OWNER);
     const turn = store.beginTurn({ chat, kind: "new" }).id;
     store.record({ kind: "turn", turn }, [{ lane: "story", op: "story.write", by: "keeper",
-      value: { part: "scene", item: "sc-bay", value: { title: "Bay" } } }]);
+      value: { part: "scene", item: "sc-bay", value: place } }]);
     const opened = store.openSession({ chat, scene: "sc-bay", turn });
     store.tieTurn(turn, { message: "previous", hash: textHash("A"), date: 1 });
     return opened;
@@ -5518,14 +5532,22 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   }
   await seed.app.close();
   const form = mode === "message" ? "message" : "tags";
-  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\nturn: { lead: co-gm }\n" +
+  const standing = mode.startsWith("standing");
+  const pending = playing || mode === "scene" || mode === "production";
+  const selected = standing || pending || mode === "line";
+  const workflow = playing ? "scene" : standing ? "line" : selected ? mode : "request";
+  await writeFile(b.paths.globalConfig, "stack: { off: [rules/owed] }\n" + (standing ? "" : "turn: { lead: co-gm }\n") +
     (form === "message" ? "reply: { form: two-step }\n" : ""));
   const { dev, ino } = await lstat(path, { bigint: true });
   const session = scene.id;
   const retained = new Map([[session, fileEnrollment(session, { dev, ino }, seed.placement, scene)]]);
   const generation = crypto.randomUUID();
-  const registry = { rev: "active", roles: [], predicates: [],
-    actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release"] };
+  const tools = structuredClone(registration);
+  if (playing) Object.assign(tools.rights, { artifact_create: "windows.outline", artifact_bind: "windows.outline",
+    artifact_lock: "windows.outline", contract_check: "windows.outline" });
+  const registry = { rev: "active", roles: selected ? ["author"] : [], predicates: selected ? ["beatCount"] : [],
+    actions: [...Object.values(registration.policy).flatMap(r => r.actions), "reply.release",
+      ...(selected ? ["phase.play", "table.seat", "beat.dispatch", "beat.resolve", "draft.accept", "draft.edit"] : [])] };
   const tag: TaggedTurn = {
     tag: { v: 1, user: OWNER, chat, generation, kind: "new", target: { message: null, swipe: null }, speaker: { id: null, name: null },
       connection: "dock", preset: null, persona: null, cut: { answered: false }, secrecy: { by: "rpe" }, question: null, messages: [] },
@@ -5536,10 +5558,20 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   };
   let installed!: ReturnType<typeof issueLeads>;
   const plan: FirstAssignment = { scope: { user: OWNER, chat, session }, principal: account.principal, assignment: "voyage",
-    lead: "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
-    store: "dock", generation: account.generation, attempt: "one", workflow: "request", rights: ["read", "create", "release"],
-    policy: { rev: "approved", registry: digest(registry), registration: digest(registration) },
+    lead: standing ? "author" : "co-gm", adapterGeneration: generation, destination: { target: null, swipe: null, connection: "dock", base: "" },
+    store: "dock", generation: account.generation, attempt: "one", workflow, rights: ["read", "create", "release"],
+    policy: { rev: "approved", registry: digest(registry), registration: digest(tools) },
     output: { form, approval: "release" } };
+  const inventory = [
+    { kind: "place", id: "sc-bay", bytes: JSON.stringify(place) },
+    { kind: "session", id: plan.lead, bytes: JSON.stringify([session, plan.lead]) },
+    { kind: "person", id: "@character:" + person.id, bytes: JSON.stringify(person) },
+  ];
+  const refs = inventory.map(({ kind, id, bytes }) =>
+    ({ kind, id, rev: "1", digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") }));
+  if (playing) plan.outline = { window: "outline", artifact: "bay", use: "anchor", role: "author", phases: ["plan", "tell"],
+    rights: ["read", "create", "lock", "pin", "release"],
+    sources: refs };
   let assignment: LeadApproval | undefined;
   let credential: Mounted["auth"];
   let decision: string | undefined;
@@ -5554,8 +5586,37 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   let issued!: ReturnType<typeof liveInputs>;
   let request!: applicationAuthority.RunnerRequest;
   let member!: LiveSelection;
+  const scriptFailed = Promise.withResolvers<never>();
   function start() {
+    const steps: Answer[] = [];
+    function step(call: string, id: string, args: () => JsonObject) {
+      steps.push(() => {
+        first.continuation.add(session);
+        expect(offered).toBe(0);
+        expect(approvals).toBe(0);
+        try {
+          return { pieces: [{ call, args: args(), id }] };
+        } catch (error) {
+          scriptFailed.reject(error);
+          throw error;
+        }
+      });
+    }
+    if (standing) step("workflow", "choice", () => {
+      const args: JsonObject = { name: workflow };
+      if (playing) args.phase = "plan";
+      return args;
+    });
+    if (playing) {
+      step("tool_search", "search", () => ({ words: "contract_check" }));
+      step("contract_check", "stale", () => ({ mode: "check", action: "reply.release", bindingRev: "earlier" }));
+    }
     return mounted(b, (input, app, turns) => {
+      if (playing) {
+        // Match the installed scan on both opens without raising the other ceilings.
+        expect(serviceLimits(app).scan).toBe(limits.scan);
+        input.limits = () => limits;
+      }
       issued = liveInputs(input);
       input.registry = () => registry;
       input.live!.actor = (actual, lead) => {
@@ -5563,11 +5624,11 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
         request = actual;
         const scope = assignment.scope;
         member = { kind: "lead", scope, tag: scope.turn, id: actual.agent.id, generation: actual.scope.generation,
-          agent: actual.agent, run: actual.run, incarnation: lead.incarnation };
+          agent: actual.agent, run: actual.run, incarnation: (lead.standing ?? lead).incarnation };
         return { member: () => member, observe() { first.placed.set(session, null); return () => {}; },
           retained(op) { const original = issued.saved.get(op); if (original) return { original }; } };
       };
-      installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => registration,
+      installed = issueLeads(app, input, { turns: () => turns() ?? undefined, registration: () => tools,
         first(db, user, id, adapter) {
           if (db === app.db && user === OWNER && id === chat && generation === adapter)
             return { idle: true, assignment: mode === "replaced" && decision ? { ...plan, workflow: "other" } : plan,
@@ -5577,16 +5638,27 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
           if (db !== app.db || scope.user !== OWNER || scope.chat !== chat || scope.session !== session) return;
           if (offer && !assignment) {
             const run = turns()?.runs.running(OWNER, scope.turn);
-            if (!run || run.id !== offer.run || run.generation !== generation || run.lead !== "co-gm") return;
+            if (!run || run.id !== offer.run || run.generation !== generation || run.lead !== plan.lead) return;
             assignment = { ...plan, scope, run: offer.run, inputDigest: offer.inputDigest };
           }
           if (assignment && same(assignment.scope, scope)) return { auth: credential, approval: assignment, signal };
         },
+        reference(db, where, recipient, source) {
+          if (db !== app.db || !assignment || !Bun.deepEquals(where, assignment.scope, true)
+            || recipient !== plan.principal && (recipient !== member.id || request.scope.path.space !== source.space)) return;
+          const i = refs.findIndex(r => r.kind === source.kind && r.id === source.id
+            && r.rev === source.rev && r.digest === source.digest);
+          if (i < 0) return;
+          return inventory[i]?.bytes;
+        },
         approve(db, proposal) {
           approvals++;
           if (proposal.candidate.form !== form || db !== app.db || mode === "denied" || !assignment || !output || proposal.assignment !== digest(assignment)
+            || proposal.workflow.id !== workflow || selected && proposal.workflow.digest !== plan.policy.workflow
             || proposal.writer !== request.writer || proposal.command.run !== request.run
             || proposal.candidate.sha256 !== new Bun.CryptoHasher("sha256").update(output).digest("hex")) return;
+          if (mode === "line" && (!same(proposal.unit.empty, proposal.workflow) || !proposal.unit.approval.bindingRev
+            || proposal.unit.approval.checks.length || !same(proposal.unit.request.intent.basis.contracts, [proposal.workflow]))) return;
           decision = digest(mode === "changed" ? { ...proposal, writer: "other" } : proposal);
           return ticket;
         },
@@ -5599,7 +5671,7 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
         },
       });
       Object.assign(input, installed.authority);
-    }, { retained, database: source.path }, false, undefined, { answers: [() => {
+    }, { retained, database: source.path }, false, undefined, { loads: playing, answers: [...steps, () => {
       if (!assignment || !request) throw Error("missing");
       output = crypto.randomUUID() + "Ω";
       const reply = form === "message" ? { pieces: [{ text: output }] } : replying(output, "A");
@@ -5610,6 +5682,12 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
   }
   const first = await start();
   credential = first.auth;
+  if (selected) {
+    const choice = await leadChoice(first.turns, plan.scope, { lead: plan.lead, workflow, session: standing ? plan.lead : undefined }, limits, () => !first.app.builds.barred);
+    expect(choice.contracts).toBeTrue();
+    plan.policy.workflow = choice.source.digest;
+    if (standing) { plan.standing = { key: plan.lead, version: choice.version }; plan.workflowTool = true; }
+  }
   const meta = { id: generation, model: "A", created: 1 };
   const blocked = mode === "prior" || mode === "parked" || mode === "ledger";
   if (mode === "ledger" || mode === "parked") await first.app.writes.run(db => {
@@ -5646,14 +5724,14 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
       expect(offered).toBe(0);
       return;
     }
-    await Promise.race([producing.opened, done.promise.then(() => { throw Error("missing"); })]);
+    await Promise.race([producing.opened, scriptFailed.promise, done.promise.then(() => { throw Error("missing"); })]);
     if (!assignment) throw Error("missing");
     const { scope } = assignment;
     const run = first.turns.runs.running(OWNER, scope.turn)!;
     expect(run.reply).toBe("");
     expect(approvals).toBe(0);
     expect(offered).toBe(0);
-    if (mode === "stop") {
+    if (mode.endsWith("stop")) {
       const item = leadStop(request, member, scope, generation, false);
       issued.saved.set(item.control.op, item);
       expect(await stopRun(first, item, "turn")).toMatchObject({ receipt: { state: "effective" } });
@@ -5663,16 +5741,30 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
     waiting.open();
     const text = await bytes;
     await run.over;
-    expect(first.model.requests).toHaveLength(1);
-    expect(approvals).toBe(mode === "stop" ? 0 : 1);
-    const accepted = mode === "stream" || mode === "whole" || mode === "message";
+    if (standing) expect(first.model.requests[1]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "workflow", isError: false });
+    if (playing) {
+      expect(first.model.requests[2]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "tool_search", isError: false });
+      expect(first.model.requests[3]?.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ toolName: "contract_check", isError: true });
+    }
+    expect(first.model.requests).toHaveLength(playing ? 4 : standing ? 2 : 1);
+    if (pending) {
+      expect(approvals).toBe(0);
+      expect(offered).toBe(0);
+      expect(text).not.toContain(output);
+      expect(run.reply).toBe("");
+      expect(run.firstWord).toBeNull();
+      expect(installed.status(scope)).toBe("unresolved");
+      return;
+    }
+    expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
+    const accepted = mode === "standing" || mode === "stream" || mode === "whole" || mode === "message" || mode === "line";
     expect(text.split(output)).toHaveLength(accepted || mode === "lost" ? 2 : 1);
     expect(offered).toBe(accepted || mode === "lost" || mode === "closed" || mode === "dropped" ? 1 : 0);
     expect(run.error?.text).toBeUndefined();
     expect(run.reply).toBe(accepted ? output : "");
     expect(run.firstWord !== null).toBe(accepted);
     expect(run.released !== null).toBe(accepted);
-    if (mode === "denied" || mode === "changed" || mode === "replaced" || mode === "stop") {
+    if (mode === "denied" || mode === "changed" || mode === "replaced" || mode.endsWith("stop")) {
       expect(installed.status(scope)).toBe("unresolved");
       return;
     }
@@ -5681,10 +5773,10 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
     const reopened = await start();
     try {
       credential = reopened.auth;
-      const state = mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
+      const state = mode === "standing" || mode === "line" || mode === "stream" || mode === "message" ? "enqueued" : mode === "whole" ? "buffered" :
         mode === "lost" || mode === "closed" || mode === "dropped" ? "uncertain" : "unresolved";
       expect(installed.status(scope)).toBe(mode === "withdraw" ? undefined : state);
-      if (mode === "stream" || mode === "lost") {
+      if (mode === "line" || mode === "stream" || mode === "lost") {
         const replay = await wholeReply((out, stop) => reopened.lane.play(tag, out, stop), meta, signal);
         expect(replay.ok).toBe(false);
         expect(await replay.text()).not.toContain(output);
@@ -5692,7 +5784,7 @@ for (const mode of ["stream", "whole", "message", "prior", "parked", "ledger", "
       }
       expect(reopened.turns.runs.record(OWNER, scope.turn)?.reply).toBe(accepted ? output : "");
       expect(reopened.model.requests).toHaveLength(0);
-      expect(approvals).toBe(mode === "stop" ? 0 : 1);
+      expect(approvals).toBe(mode.endsWith("stop") ? 0 : 1);
       if (accepted) {
         const prior = decision;
         decision = digest("other");

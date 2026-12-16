@@ -390,6 +390,7 @@ export interface TurnsOptions {
 
 /** Everything the turn lane made, for the composition and the routes. */
 export interface Turns {
+  playOwner?: import("./authority").InstalledPlay;
   authority?: LaneAuthority;
   talkRead?: TalkReadBinding;
   lane: TurnLane;
@@ -1200,7 +1201,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
     noteTellingWriter: (user, turn, agent) => ledger.noteTellingWriter(user, turn, agent),
-    turnStart: (scope, agent, moment, guidance) =>
+    turnStart: (scope, agent, moment, guidance, fromDefinition) =>
       renderTurnStart(
         {
           store,
@@ -1209,6 +1210,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           facts,
           ledger,
           starts,
+          issue: fromDefinition ? options.authority?.leadIssuer?.start : undefined,
           harness: () => harness,
           kept: (at) => trace.kept(at),
           now: () => clock.now(),
@@ -1685,6 +1687,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const lane = new TurnLane({
     leadAnswer: options.authority?.leadIssuer?.launch,
     firstLead: options.authority?.leadIssuer?.first,
+    playOwner: options.authority?.leadIssuer?.play,
     store,
     writes: app.writes,
     files,
@@ -1800,6 +1803,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { playOwner: options.authority?.leadIssuer?.play, authority: authority?.lane, talkRead, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }
