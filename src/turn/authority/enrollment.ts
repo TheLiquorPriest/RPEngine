@@ -31,6 +31,8 @@ export interface RetainedTalk extends Pick<RunnerHold, "liveActor" | "provenance
   // The original is immutable. Only its writer can attach a unique task
   // to a template. On resume it must return the already retained bindings.
   current(db: Database): { original: OriginalTalk; bindings: readonly ReadBinding[] } | undefined;
+  // The signed issuer can check this read's policy and bindings together.
+  currentCorrection?(db: Database, scope: TrustedRunScope, recipient: string, policy: Ref): ReturnType<RetainedTalk["current"]>;
   ready?(dispatch: boolean): boolean;
   bind(binding: ReadBinding, signal: AbortSignal, live: () => boolean): Promise<boolean>;
 }
@@ -170,10 +172,11 @@ export function retentionAuthority(app: App, input: EnrollmentOwner): RetentionA
         const ids = new Set(reads.map(r => r.id));
         const current = (db: Database) => {
           if (released || stale || db !== app.db || !retained()) return;
-          const now = held.current(db);
+          const correction = reads.length === 1 && reads[0].correction && held.currentCorrection;
+          const now = correction ? correction.call(held, db, scope, agent.id, policy) : held.current(db);
           if (!now || !sameScope(now.original.request.scope, scope) || !same(original, now.original)
-            || now.bindings.length > reads.length || !retained() || !held.visible(db, scope, agent.id, policy)
-            || held.external(db, policy) !== "current") return;
+            || now.bindings.length > reads.length || !retained()) return;
+          if (!correction && (!held.visible(db, scope, agent.id, policy) || held.external(db, policy) !== "current")) return;
           const keys = new Set<string>(), tasks = new Set<string>(), operations = new Set<string>();
           for (const memo of now.bindings) {
             if (!nonblank(memo.op) || !nonblank(memo.invocation) || !nonblank(memo.checkpoint)

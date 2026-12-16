@@ -313,6 +313,11 @@ export function originalAuthority(app: App, { correction, ...input }: Inputs): R
         const entry = held(db);
         if (entry) return { original, bindings: entry.memo ? [entry.memo] : [] };
       },
+      // For this policy, visible and external both require the same live
+      // origin as current. Independent evidence reads still check it afresh.
+      currentCorrection(this: RetainedTalk, db, who, to, ref) {
+        if (source && sameScope(who, scope) && to === request.agent.id && same(policy, ref)) return this.current(db);
+      },
       ready: dispatch => !app.builds.barred && held(app.db)?.row.state === (dispatch ? "bound" : "issued"),
       async bind(memo, stop, authorized) {
         if (!saved || !approved || memo.template !== approved.id || memo.authorization !== saved.authorization

@@ -1769,7 +1769,7 @@ test("a signed HTTP correction continues only the same page choice across physic
         const { original }: { original: OriginalTalk } = JSON.parse(row.original);
         return { run, binding, original };
       }
-      return { app, call, id, token, select, send, revise, writer, store, continuity };
+      return { app, call, id, token, select, send, revise, writer, store, continuity, lane, login };
     }
 
     const before = await open();
@@ -1794,6 +1794,11 @@ test("a signed HTTP correction continues only the same page choice across physic
     expect(after.writer).not.toBe(before.writer);
     expect(after.store).toBe(before.store);
     expect(after.continuity).toBe(before.continuity);
+    // A new writer may verify the selection for a new dispatch. The same
+    // credential cannot use it to withdraw the old writer's signed task.
+    const { op, invocation, checkpoint } = initial.binding;
+    expect(await after.lane.receipt!(after.login, { session: id, chat, run: initial.run, op, invocation, checkpoint },
+      "withdraw", signal)).toBeFalse();
     const { app } = after;
     const fresh = await app.auth.mintSession("web shell");
     const other = pageRoutes({ app, auth: app.auth.answer("page", fresh.token, "tcp")!, http: fresh.token });
