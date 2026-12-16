@@ -77,7 +77,7 @@ describe("a recorded stream becomes the tree the Live page draws", () => {
     const kinds = gm.steps.map((s) => (s.kind === "note" ? s.record.event.kind : s.kind === "tool" ? `tool ${s.started.tool}` : `call ${s.call}`));
     expect(kinds).toEqual(["agent_started", "call 1", "tool roll", "rule_fired", "call 2", "agent_ended"]);
     const rule = gm.steps[3];
-    expect(rule?.kind === "note" && rule.record.event.kind === "rule_fired" ? rule.record.event.firing.rule : null).toBe("rolls-say-why");
+    expect(rule?.kind === "note" && rule.record.event.kind === "rule_fired" ? rule.record.event.firing?.rule : null).toBe("rolls-say-why");
     const roll = gm.steps[2];
     expect(roll?.kind === "tool" ? roll.ended?.result.content : null).toEqual([{ type: "text", text: "2d6 = 4 + 1 = 5 against 8: it does not hold." }]);
   });

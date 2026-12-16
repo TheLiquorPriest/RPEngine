@@ -1693,6 +1693,12 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
     let observed: string | undefined;
     let pending: BoardRow["kind"][] = [];
     let dropped = 0;
+    function noTalk({ db }: App) {
+      expect(db.query("SELECT 1 FROM talk WHERE user=? AND chat=?").get(OWNER, selected)).toBeNull();
+      // The shared authorization table may contain only the job's own records.
+      expect(db.query(`SELECT 1 FROM talk_authorization WHERE user=? AND
+        substr(run,1,instr(run,':')) NOT IN ('job-seat:', 'job-placement:', 'job-press:', 'job-ended:')`).get(OWNER)).toBeNull();
+    }
     async function board(reader: typeof start, chat: string) {
       const deps = browserDeps();
       const client = createClient(webConnector(reader.server.loopback, { get: () => reader.token, set() {} }, {
@@ -1707,12 +1713,15 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
         },
       }));
       const ready = Promise.withResolvers<BoardWatch>();
+      let continued = false;
       const stop = watchChat(client, chat, deps.timers, watch => {
         if (watch.loading) return;
         if (watch.problem) ready.reject(Error(watch.problem));
         else if (!watch.stale && watch.model.board) {
-          if (watch.model.board.more) watch.next();
-          else ready.resolve(watch);
+          if (watch.model.board.more) {
+            continued = true;
+            watch.next();
+          } else ready.resolve(watch);
         }
       }, () => ({ renderMs: 1, keepRuns: 4, keepFailures: 3 }));
       const close = () => { stop(); client.close(); };
@@ -1722,10 +1731,11 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
         const source = commandSource({ selection, watch: await ready.promise, grant }, app.now());
         const cut = source.page;
         if (!cut) throw Error("missing board");
+        expect(cut.more).toBeFalse();
         expect(cut.gaps).toEqual([]);
         expect(cut.rows.map(row => row.seq)).toEqual(cut.rows.map((_, n) => n + 1));
         expect(cut.watermarks).toMatchObject([{ run: id, high: cut.rows.length, through: cut.rows.length }]);
-        return { client, source, cut, close };
+        return { client, source, cut, continued, close };
       } catch (error) { close(); throw error; }
     }
     if (selected) {
@@ -1735,10 +1745,11 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
       if (!isRecord(approval) || !isRecord(approval.press) || typeof approval.id !== "string") throw Error("missing approval");
       question = approval.id;
       expect(questions).toMatchObject([{ id: question, state: "waiting" }]);
-      const { client, source, cut, close } = await board(reader, selected);
+      const { client, source, cut, continued, close } = await board(reader, selected);
       try {
+        expect(continued).toBeTrue();
         pending = cut.rows.map(row => row.kind);
-        expect(pending.slice(0, 2)).toEqual(["run_started", "agent_started"]);
+        expect(pending.slice(0, 3)).toEqual(["run_started", "agent_started", "rule_fired"]);
         expect(pending.slice(-2)).toEqual(["tool_started", "approval_asked"]);
         expect(source.page?.runs).toMatchObject([{ what: "job", run: id, source: "live",
           activity: { waiting: { count: 1 } } }]);
@@ -1750,7 +1761,10 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
         generation = target.press.generation;
         observed = target.press.rev;
         expect(cut.rows.every(r => r.run === id && r.generation === generation)).toBeTrue();
-        expect(await client.call("GET /api/v1/talks", {}, { query: { chat: selected } })).toMatchObject({ items: [] });
+        // No Assistant head has been indexed. The service cannot certify an empty list.
+        await expect(client.call("GET /api/v1/talks", {}, { query: { chat: selected } }))
+          .rejects.toMatchObject({ status: 503, message: "unknown" });
+        noTalk(app);
         await expect(dispatch(steerCall(client), { kind: "approval", target, ...decision }, op, signal)).rejects.toThrow();
         expect(dropped).toBe(1);
         const session = source.page?.runs[0]?.scope.session;
@@ -1759,6 +1773,7 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
           kind: "talk", session, press: { ...target.press, op },
         })).rejects.toThrow();
         expect(app.db.query("SELECT 1 FROM talk_authorization WHERE run LIKE 'press:%'").get()).toBeNull();
+        noTalk(app);
       } finally { close(); }
     }
     updates.stop();
@@ -1784,6 +1799,7 @@ for (const selected of [chat, null]) test("installed Jobs recovers " +
         expect(cut.rows.at(-1)?.kind).toBe("run_ended");
       } finally { close(); }
       expect(next.db.query("SELECT count(*) AS n FROM talk_authorization WHERE run LIKE 'job-press:%'").get()).toEqual({ n: 1 });
+      noTalk(next);
     }
     expect(await request(later, route + "/record")).toMatchObject({ job: { id, state: "done", report: "B" } });
     expect(await request(later, route + "/questions")).toMatchObject({

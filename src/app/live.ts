@@ -678,7 +678,7 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("tool_started"), invocation: opt(shape.nullable(T)), callId: T, tool: T, args: shape.json(), via: opt(shape.oneOf("tool_use", "codemode")) }),
     shape.object({ kind: shape.literal("tool_update"), invocation: opt(shape.nullable(T)), callId: T, tool: T, partial: toolResult }),
     shape.object({ kind: shape.literal("tool_ended"), invocation: opt(shape.nullable(T)), resultRef: opt(shape.nullable(ref)), callId: T, tool: T, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt(callPermission), permissions: opt(shape.list(callPermission)), refused: opt(callRefusal) }),
-    shape.object({ kind: shape.literal("rule_fired"), firing: ruleFiring }),
+    shape.object({ kind: shape.literal("rule_fired"), firing: shape.nullable(ruleFiring) }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("time"), length: N }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("command"), detail: T }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("judge"), detail: T }),

@@ -596,8 +596,9 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
         if (ended && cursor.phase === "ended") return result;
         if (cursor.phase === "ended") terminal.set(owner, { id, high: cursor.high });
         const { event } = item;
-        // Effective control events are visible on the paired wire. They
-        // carry no new usage or activity for the historic consumers.
+        // A redacted firing advances the board without supplying rule details to accounting.
+        if (event.kind === "rule_fired" && event.firing === null) return report(result);
+        // Effective controls carry no new usage or activity for the historic consumers.
         if (event.kind !== "player_answered" && event.kind !== "tried_again" && event.kind !== "runs_on") {
           const { agent, at, parent, seq } = item;
           cursor.projection.account(() => account({ agent, at, parent, run, scope, seq, event }, id, partition));
