@@ -8,6 +8,7 @@ import type { Store } from "../../store";
 import { nonblank } from "../evidence/journal";
 import { digest, encode, requireEvidence, same } from "../evidence/scope";
 import { waitingApproval } from "../steer";
+import { historyHold, historyPass } from "./history";
 import { observation, steering } from "./live";
 import { authenticated } from "./owner";
 import type { Admission, AuthorityMount, AuthoritySource, Catalog, ObserveTalk, Original, ReadTarget, RunnerHold, RunnerRequest, SeatOwner, Writer } from "./types";
@@ -263,12 +264,18 @@ function authoritySource(app: App, store: Store, input: AuthorityMount, key: Buf
       if (!same(plain, at.scope)) return;
       return live.activation(structuredClone(scope), structuredClone(selector));
     }),
+    history: input.history && threads && historyPass(app, owner, available),
     tasks, cursorKey, catalog, inventory, limits: () => input.limits(), registry: () => input.registry(),
     writer: owner => address(owner)?.writer, store: owner => address(owner)?.store, seat: owner => input.seat(owner),
     pending: (...args) => input.pending(...args), recover: (...args) => input.recover(...args),
     work: (current, connect) => input.work(current, connect), open: () => input.open(),
     async close() { watching = undefined; cursorKey.fill(0); key.fill(0); await input.close(); },
     async hold(locator, signal, auth, definition) {
+      if (locator.kind === "history") {
+        if (threads && !auth && locator.user === owner && available())
+          return historyHold(app, input, currentThread, sign, locator.session, signal);
+        return;
+      }
       if (locator.kind === "turn") {
         const { user, chat, session, turn } = locator.scope;
         requireEvidence(user === locator.user && chat && turn && available(), "forbidden");

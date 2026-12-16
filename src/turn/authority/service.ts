@@ -98,7 +98,12 @@ export function installedAssistant(turns: () => Turns | null, work: InstalledWor
     }
     const policy = { limits: () => limits, registry };
     const installTasks = installAssistantWork(work, app, owner, birth, lane);
-    return { ...policy, turns: lane, work: bind, observeParent, installTasks,
-      ...originalRecovery(app, lookup, policy) };
+    const continuity = owner.continuity;
+    return { ...policy, turns: lane, work: bind, observeParent, installTasks, ...originalRecovery(app, lookup, policy),
+      history(writer, store) {
+        if (continuity && continuity === owner.continuity && lane()?.harness.talks?.backfill)
+          return continuity.call(owner, writer, store);
+      },
+    };
   });
 }

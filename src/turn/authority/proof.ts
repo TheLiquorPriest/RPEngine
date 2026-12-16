@@ -115,10 +115,19 @@ export function validate(a: Admission, locator: Lookup) {
   const thread = use.kind === "command" && (use.action === "stopTalk" || use.action === "closeTalk");
   if (catalog) {
     const c = catalog.scope;
-    requireEvidence((thread || use.kind === "evidence" && use.action === "record" && use.target.kind === "talk")
+    requireEvidence((thread || locator.kind === "history" || use.kind === "evidence" && use.action === "record" && use.target.kind === "talk")
       && scope.chat === undefined && valid(c) && c.chat === undefined && c.user === user && c.principal === principal
       && c.generation === generation && c.session === catalog.root && catalog.root !== a.root && nonblank(catalog.store)
       && catalog.store !== a.store && !same(c.grant, scope.grant), "forbidden");
+  }
+  if (locator.kind === "history") {
+    requireEvidence(scope.session === locator.session && a.root === scope.session && !scope.turn && path.attempt
+      && actor === a.recipient && !agent && !a.run && !producer && !a.live && !a.binding && !a.enrollment && !a.leadAccess
+      && !!catalog === (scope.chat === undefined) && (!catalog || !catalog.scope.turn && catalog.scope.path.attempt)
+      && "root" in origin && origin.root.kind === "talk-index" && origin.root.id === scope.session && origin.root.rev === generation
+      && same(use, { kind: "evidence", action: "record", target: { space: path.space, kind: "talk-index",
+        id: scope.session, rev: generation, digest: digest(["talk-index", scope.session, generation]) } }), "forbidden");
+    return;
   }
   if (locator.kind === "turn") {
     requireEvidence(scope.chat && scope.turn && scope.session === a.root && !a.run && !agent && !producer

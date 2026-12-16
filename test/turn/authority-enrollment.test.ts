@@ -1639,6 +1639,72 @@ for (const fault of faults) test("an interrupted first page cannot sign a root a
   }
 });
 
+for (const root of [chat, null]) test("the installed history pass restores a pre-index " +
+  (root ? "chat" : "chatless") + " thread before paging", async () => {
+  const bed = await makeBed();
+  const { local, config, page } = await installation(bed);
+  const lock = await takeFolderLock(bed.paths.root, "rpe serve", { waitMs: 0 });
+  try {
+    // The creator had already enrolled this exact file and thread before
+    // its first ordinary send. No owner is added to an existing history.
+    const model = scriptedModel([{ pieces: [{ text: "B" }] }, { pieces: [{ text: "C" }] }],
+      { contextWindow: 128_000, maxTokens: 4000 });
+    const seed = compose({ ...local, resumeOnStart: false,
+      harness: { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } } });
+    const first = await bed.open({ areas: seed.areas, config });
+    const initial = seed.turns()!;
+    if (root) {
+      await initial.chats.place(OWNER, root, { character: null, chat: { name: root } });
+      await first.writes.run(() => initial.store.user(OWNER).createChat({ id: root }));
+    }
+    const token = await first.auth.mintSession("web shell");
+    const original = first.auth.answer("page", token.token, "tcp")!;
+    const { session: id } = await createRetainedThread(first, initial, original, root);
+    const sent = spyOn(initial.harness, "talk");
+    for (const message of ["bay", "sea"]) {
+      await initial.talks.send(initial.talks.scopeOf(OWNER, id)!, message);
+      await sent.mock.results.at(-1)?.value;
+    }
+    expect(model.requests).toHaveLength(2);
+    await first.close();
+
+    const live = compose({ ...local, retention: { work } });
+    const app = await bed.open({ areas: live.areas, config, version: "1.0.1" });
+    const turns = live.turns()!;
+    const prepare = spyOn(turns.authority!, "prepareHistory");
+    // Harness caches bound methods behind a proxy. Observe the published
+    // delegate on the lane so both calls and their results are counted.
+    turns.harness.talks = { ...turns.harness.talks! };
+    const batch = spyOn(turns.harness.talks, "backfill");
+    const send = spyOn(turns.harness, "talk");
+    const login = await app.auth.mintSession("web shell");
+    const auth = app.auth.answer("page", login.token, "tcp")!;
+    await expect(pageRoutes({ app, auth })("GET", "/:talk", id)).rejects.toThrow("unknown");
+    expect(batch).not.toHaveBeenCalled();
+    const fresh = await page(app);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await prepare.mock.results[0]!.value;
+    const batches = batch.mock.calls.length;
+    expect(batches).toBeGreaterThan(0);
+    expect(await batch.mock.results.at(-1)!.value).toBe("ready");
+    const latest = await fresh.call("GET", "/:talk", id, { limit: 2 });
+    expect(latest.entries).toMatchObject([{ kind: "user", text: "sea" }, { kind: "agent", text: "C" }]);
+    expect(latest.before).toBeString();
+    const older = await fresh.call("GET", "/:talk", id, { before: latest.before, limit: 2 });
+    expect(older.entries).toMatchObject([{ kind: "user", text: "bay" }, { kind: "agent", text: "B" }]);
+    expect(older.entries[0]!.at).toBeGreaterThan(older.entries[1]!.at);
+    expect(older.asOf).toBe(latest.asOf);
+    expect(older.before).toBeNull();
+    expect((await fresh.call("GET", "/:talk", id)).entries).toEqual([...older.entries, ...latest.entries]);
+    expect(batch).toHaveBeenCalledTimes(batches);
+    expect(send).not.toHaveBeenCalled();
+    expect(app.db.query("SELECT 1 FROM talk_authorization LIMIT 1").get()).toBeNull();
+    await app.close();
+  } finally {
+    try { await bed.remove(); } finally { lock.release(); }
+  }
+});
+
 for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a serving page issues " +
   targets.map(id => id ? "chat" : "chatless").join(" then ") + " over HTTP", async () => {
   const bed = await makeBed();
@@ -1737,13 +1803,23 @@ for (const targets of [[chat, chat], [null, null], [chat, null]]) test("a servin
     const turns = again.turns()!;
     expect(host.checks).toBe(seen);
     expect(next.db.query("SELECT generation,stores FROM retention_owner WHERE user=?").get(OWNER)).toEqual(owner);
+    const prepare = spyOn(turns.authority!, "prepareHistory");
+    // Harness caches bound methods behind a proxy. Observe the published
+    // delegate on the lane so both calls and their results are counted.
+    turns.harness.talks = { ...turns.harness.talks! };
+    const batch = spyOn(turns.harness.talks, "backfill");
     const fresh = await page(next);
+    await prepare.mock.results[0]!.value;
+    const batches = batch.mock.calls.length;
+    expect(batches).toBe(sessions.length);
+    for (const result of batch.mock.results) expect(await result.value).toBe("ready");
     const [id] = sessions;
     const read = await fresh.call("GET", "/:talk", id);
     expect(read.talk.chat).toBe(targets[0]);
     expect(read.entries).toHaveLength(2);
-    expect(read.entries.find(entry => entry.kind === "user")?.text).toBe("bay");
-    expect(read.entries.find(entry => entry.kind === "agent")?.text).toBe("B");
+    expect(read.entries).toMatchObject([{ kind: "user", text: "bay" }, { kind: "agent", text: "B" }]);
+    expect(read.entries[0]!.at).toBeGreaterThan(read.entries[1]!.at);
+    expect(batch).toHaveBeenCalledTimes(batches);
     const { generation, epoch, rev } = read.talk;
     const op = crypto.randomUUID();
     const api = turns.harness.talks!;
