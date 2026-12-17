@@ -276,6 +276,8 @@ describe("the swap, and going back", () => {
             Restart: "always", RestartUSec: "2s", TimeoutStopUSec: "30s",
             StartLimitBurst: changed ? "4" : "6", StartLimitIntervalUSec: changed ? "30s" : "1min",
           };
+          if (!prior && fault.failed && !active && enabled)
+            Object.assign(fields, { ActiveState: "failed", SubState: "failed", Result: "exit-code", InvocationID: invocation(false) });
           if (!prior && fault.queued && active) Object.assign(fields, { ActiveState: "activating", SubState: "auto-restart", MainPID: 0 });
           return result(0, Object.entries(fields).map(([key, value]) => key + "=" + value).join("\n"));
         }
@@ -464,7 +466,7 @@ describe("the swap, and going back", () => {
     let code: number;
     observed.length = 0;
     const driver = userManager(more);
-    const listener = more.startFailure || transition(data)?.phase === "confirmed" ? spyOn(ports, "portFree").mockImplementation((address, port) => ["127.0.0.1", "localhost"].includes(address) && port === place.port &&
+    const listener = more.stopped || more.startFailure || transition(data)?.phase === "confirmed" ? spyOn(ports, "portFree").mockImplementation((address, port) => ["127.0.0.1", "localhost"].includes(address) && port === place.port &&
       !more.occupied && !existsSync(flags.today) && !existsSync(flags.rpe)) : null;
     const host: Host = { platform: "linux", uid: process.getuid!(), bun, driver };
     // down has no CLI host hook. Stub only its local manager and process
@@ -1048,7 +1050,7 @@ describe("the swap, and going back", () => {
     answers = [{ turns: 1, requests: 0 }, { turns: 0, requests: 1 }, { turns: 0, requests: 0 }];
     const before = await todays();
     await new SecretsFile(dataPaths(data).secrets).write("lumiverse", { token: "invented-previous", user: USER, username: USERNAME, savedAt: 1 });
-    const { code, out } = await up();
+    const { code, out } = await up({ failed: "1" });
     expect(code).toBe(0);
     expect((await readFile(dataPaths(data).secrets, "utf8")).includes("invented-previous")).toBe(false);
     expect((await localState()).witnesses).toEqual([]);
@@ -1213,17 +1215,17 @@ describe("the swap, and going back", () => {
     expect(lumiverse.changes).toEqual([]);
   });
 
-  test("where RPE's service doesn't answer, `rpe up --lumiverse` makes the whole swap again, and duplicates nothing", async () => {
+  for (const failed of ["", "failed"]) test(`a switched ${failed || "inactive"} RPE service upgrades without a second import`, async () => {
     // RPE's service stopped: nothing answers at today's address.
     await rm(flags.rpe);
     await rm(log, { force: true });
     const [before, had] = [await todays(), await held()];
-    const { code, out } = await up();
+    const { code, out } = await up({ stopped: "1", failed }, ["--systemd"]);
     expect(code).toBe(0);
-    expect(out).not.toContain("The switch stands");
+    expect(out).toContain("The switch stands");
     expect(await asked()).toEqual([`systemctl --user start ${UNIT}`]);
     expect(observed).toContain("show " + priorUnit);
-    expect(await held()).toEqual({ chats: had.chats, runs: had.runs + 1, backups: had.backups + 1 });
+    expect(await held()).toEqual(had);
     expect(existsSync(flags.rpe)).toBe(true);
     expect(await todays()).toEqual(before);
     expect(lumiverse.changes).toEqual([]);
@@ -1285,7 +1287,8 @@ describe("the swap, and going back", () => {
   });
 
   test("where Lumiverse holds no connection of today's, the swap gives RPE a connection of its own, and its last line does not say RPE answers under today's model name", async () => {
-    // Today's connection is gone from Lumiverse, and RPE's service is stopped: the whole swap is made again.
+    // The old service was enabled again, and its connection is gone.
+    await writeFile(flags.todayOn, "");
     const todaysConnection = lumiverse.connections.get(TODAYS_CONNECTION);
     lumiverse.connections.delete(TODAYS_CONNECTION);
     await rm(flags.rpe);
@@ -1300,7 +1303,8 @@ describe("the swap, and going back", () => {
   });
 
   test("a chat the previous build's fold fails on at the switch is named ahead of the report with why, what RPE holds of it and the way back; the switch goes through, says it again last and ends with 1", async () => {
-    // RPE's service stopped: the whole swap is made again, and the importer's fold fails on the harness chat (its messages are `m-h…`).
+    // The old unit is enabled again. The fold fails on the harness chat.
+    await writeFile(flags.todayOn, "");
     await rm(flags.rpe);
     const turns = (): number => {
       const db = new Database(join(data, "rpe.db"), { readonly: true });
@@ -1542,7 +1546,7 @@ describe("the swap, and going back", () => {
     });
   }
 
-  for (const point of ["before", "counter", "generation", "job", "disabled", "intent", "accepted", "proved", "confirmed", "exit",
+  for (const point of ["before", "failed", "counter", "generation", "job", "disabled", "intent", "accepted", "proved", "confirmed", "exit",
     "changed", "drift", "marker", "consent", "retirement", "occupiedAfterCommit", "relaunchLost", "admitted"] as const) {
     test("a fresh CLI reconciles only proved migration state after interruption at " + point, async () => {
       await dispose();
@@ -1550,7 +1554,7 @@ describe("the swap, and going back", () => {
       const paths = dataPaths(data);
       await writeFile(paths.config, JSON.stringify({ port: ownPort, lumiverse: { connection: TODAYS_CONNECTION, user: USER } }));
       await writeFile(paths.globalConfig, "commandLine:\n  waitMs: 200\n  startMs: 2000\nservice:\n  heartbeatSeconds: 1\n");
-      const beforeIntent = ["before", "counter", "generation", "job", "disabled"].includes(point);
+      const beforeIntent = ["before", "failed", "counter", "generation", "job", "disabled"].includes(point);
       const confirmed = !beforeIntent && !["intent", "accepted", "proved"].includes(point);
       const publish = unit.publish;
       let stopped = false;
@@ -1572,7 +1576,7 @@ describe("the swap, and going back", () => {
         return result;
       });
       try {
-        const first = await up(confirmed && point !== "admitted" ? { defer: "1" } : {});
+        const first = await up(confirmed && point !== "admitted" ? { defer: "1" } : point === "failed" ? { failed: "1" } : {});
         expect(first.code).toBe(1);
         expect(first.out).not.toContain("Started " + UNIT);
         expect(stopped).toBe(true);
@@ -1615,10 +1619,11 @@ describe("the swap, and going back", () => {
         await rm(flags.rpe);
       }
       const before = await localState();
-      const retry = await up(point === "job" ? { job: "1" } : point === "occupiedAfterCommit" ? { occupied: "1" } :
+      if (point === "failed") expect(entry.inactive?.state).toBe("failed");
+      const retry = await up(point === "failed" ? { failed: "1" } : point === "job" ? { job: "1" } : point === "occupiedAfterCommit" ? { occupied: "1" } :
         point === "relaunchLost" ? { lostStart: "1" } : {});
       const actions = observed.filter(op => /^(enable|disable|start|stop|daemon-reload)/.test(op));
-      const reconciled = ["before", "proved", "confirmed", "exit", "admitted"].includes(point);
+      const reconciled = ["before", "failed", "proved", "confirmed", "exit", "admitted"].includes(point);
       expect(retry.out.includes("Reconciled the interrupted switch")).toBe(reconciled);
       if (reconciled) {
         expect(transition(data)).toBeNull();

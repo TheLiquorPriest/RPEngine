@@ -14,7 +14,7 @@ import { sha256 } from "../build-statement";
 import { arm, submit, runningProcess, sampleRuntime } from "./manager";
 import { activeOwner, sameOwner, exclusive, returning as returnPath, type Handoff } from "./operation";
 import { control, newId, pulseFile, target, type Pulse } from "./runtime";
-import { field, fragment, generated, inspect, micros, quiet, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
+import { field, fragment, generated, inspect, micros, quiet, stoppedState, requireFact, safePath, unchanged, vacant, verifyRuntime, type Loaded } from "./unit";
 import { applyUnit, checkpoint, commitReturn, finish, installationStamps, neverLaunched, prepare, restore, returning, swapTrees, testing, transition, verifyCandidate, verifyRestored, type Transition } from "./unit-transition";
 
 export interface Driver {
@@ -61,8 +61,7 @@ function limits(get?: Loaded) {
 }
 
 function stopped(get: Loaded) {
-  requireFact((get("ActiveState") === "inactive" && get("SubState") === "dead" ||
-    get("ActiveState") === "failed" && get("SubState") === "failed") && get("MainPID") === "0");
+  requireFact(stoppedState(get));
 }
 
 // systemd doesn't expose a remaining token count. A full quiet interval
@@ -395,7 +394,7 @@ async function repairAdmission(d: Driver, data: string, t: Transition,
       checkpoint(data, t, cut);
     }
   } else {
-    requireFact(expected && get("ActiveState") === "inactive" && get("SubState") === "dead" && get("MainPID") === "0");
+    requireFact(expected && stoppedState(get));
     await check(true);
     await launchMigration(d, data, t, config, () => committed.free(config));
   }

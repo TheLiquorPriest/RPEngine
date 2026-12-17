@@ -28,7 +28,7 @@ import type { CliIO } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
 import { CONNECTIONS_PATH } from "../connections";
 import { configPathOf, installedPath } from "../../migrate/today/lumiah/runtime/config";
-import { commandMatches, field, fragment, inspectPriorRuntime, quiet, requireFact, safePath, unchanged } from "../recovery/unit";
+import { commandMatches, field, fragment, inspectPriorRuntime, quiet, requireFact, safePath, stoppedState, unchanged, verifyRuntime } from "../recovery/unit";
 import { accountSystemctl, localUrl, mustRun, type RpeService, unitFolder, unitWord } from "../up";
 import type { Flags } from "./args";
 import { extensionLeft, sayLeft } from "./left";
@@ -246,7 +246,17 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
   const prior = (runtime: SavedRuntime, expected?: PriorState) => priorRuntime(d, runtime, line.bun,
     unitFolder(io.env, io.home), resolve(folderPair.configDir), resolve(folderPair.dataDir), identifier, expected);
   let standingUnit: Awaited<ReturnType<typeof prior>> | undefined;
-  const swapIo = { prior: async (config: SavedRuntime) => standingUnit = await prior(config), out: io.out, fetch: io.fetch, now: io.now, sleep: (ms: number) => Bun.sleep(ms), systemctl: d.ctl, onStop: stopSignals };
+  // A stopped service no longer answers status. Prove the same installed
+  // unit and data folder here, then let install check them under its lock.
+  const verifyStopped = async () => {
+    const file = existing && fragment(existing.file);
+    requireFact(existing && file && existing.unit === service.unit && user === line.before.lumiverse.user);
+    const get = await verifyRuntime(d.ctl, existing, file.text, installation.data, line.bun);
+    quiet(get);
+    requireFact(stoppedState(get) && portFree(current.address, current.port));
+    unchanged(existing.file, file);
+  };
+  const swapIo = { verifyStopped, prior: async (config: SavedRuntime) => standingUnit = await prior(config), out: io.out, fetch: io.fetch, now: io.now, sleep: (ms: number) => Bun.sleep(ms), systemctl: d.ctl, onStop: stopSignals };
   // Told there is none, the switch reads none; where this user's is found all the same, what it leaves out is said (src/migrate/no-runtime.ts).
   const sources = { lumiverse, identifier, userId: user, runtime, ...(none ? { ignored: folderPair } : {}), ...(flags.runtime !== undefined ? { runtimeName: flags.runtime } : {}) };
   const data = installation.data;

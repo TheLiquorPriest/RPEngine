@@ -544,6 +544,23 @@ export function turnArea(takes: TurnTakes): TurnArea {
             return jobs > 0 || pending() > 0 ? "busy" : "idle";
           }, "legacy");
         }
+        if (!installed && options.resumeOnStart !== false && original && at.auth.owner === original) {
+          const active = () => turns?.harness === harness && !at.builds.barred && !at.builds.stopping.aborted &&
+            owner() === original && at.auth.owner === original;
+          const track = (work: Promise<void>) => {
+            at.builds.admitted();
+            talks.add(work);
+            void work.catch(error => {
+              if (active()) at.log.error("An interrupted Assistant thread could not be resumed.", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }).finally(() => talks.delete(work));
+          };
+          const local = turns.talks;
+          at.builds.afterReturn(() => {
+            if (active()) track(local.recover(original, at.config.live, active, track));
+          });
+        }
         const shared = () => globalConfig(at.paths.files, at.log);
         // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
         const weights = async (user: string) => {

@@ -16,7 +16,7 @@ import { deniedFile } from "./lease";
 import { consentFile, recoverySnapshot, restoreRecoverySwap, type Approval } from "./enrollment";
 import type { RpeService, Systemctl } from "../up";
 import { mustRun } from "../up";
-import { fragment, generated, owns, publish, publishOwned, type Receipt, requireFact, safePath, unchanged, verifyRuntime, type Fragment, type Loaded } from "./unit";
+import { fragment, generated, owns, publish, publishOwned, type Receipt, requireFact, safePath, stoppedState, unchanged, verifyRuntime, type Fragment, type Loaded } from "./unit";
 
 export interface Tree { hash: string; build: string }
 export interface Transition {
@@ -28,7 +28,7 @@ export interface Transition {
   previous: Fragment | null;
   limits: Record<string, string>;
   cutover?: Cutover;
-  inactive?: { generation: string; result: string; invocation: string; source: string; pre: string; marker: string };
+  inactive?: { state?: "inactive" | "failed"; generation: string; result: string; invocation: string; source: string; pre: string; marker: string };
   candidateLimits?: Record<string, string>;
   target?: string;
   publishing?: string;
@@ -203,11 +203,12 @@ export async function testing(data: string, candidateLimits: Record<string, stri
   await checkedTree(appCopyPlaces(data).current, t.candidate.hash);
   unchanged(t.service.file, t.written ?? t.previous);
   requireFact(fragment(appCopyPlaces(data).source)?.text === t.nextSource);
-  if (t.cutover && loaded && loaded("ActiveState") === "inactive" && loaded("SubState") === "dead" && loaded("MainPID") === "0") {
+  const state = loaded && stoppedState(loaded);
+  if (t.cutover && loaded && state) {
     const p = appCopyPlaces(data);
     const generation = loaded("InactiveEnterTimestampMonotonic");
     requireFact(/^\d+$/.test(generation));
-    t.inactive = { generation, result: loaded("Result"), invocation: loaded("InvocationID"), source: fragment(p.source)!.stamp,
+    t.inactive = { state, generation, result: loaded("Result"), invocation: loaded("InvocationID"), source: fragment(p.source)!.stamp,
       pre: fragment(p.beforeStart)!.stamp, marker: fragment(p.swapped)!.stamp };
   }
   t.candidateLimits = candidateLimits;
@@ -224,7 +225,7 @@ export async function neverLaunched(data: string, t: Transition, get: Loaded) {
   const was = t.inactive;
   const cut = t.cutover;
   requireFact(was && cut && !cut.launch && !cut.candidate && !cut.qualified &&
-    get("ActiveState") === "inactive" && get("SubState") === "dead" && get("MainPID") === "0" &&
+    stoppedState(get) === (was.state ?? "inactive") &&
     ["", "0"].includes(get("Job")) && get("InvocationID") === was.invocation &&
     get("InactiveEnterTimestampMonotonic") === was.generation && get("UnitFileState") === "enabled" && get("Result") === was.result);
   await checkedTree(p.current, t.candidate.hash);

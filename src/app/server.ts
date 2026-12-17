@@ -58,6 +58,7 @@ export interface ServerParts {
   /** An accepted long request may outlive its socket, but only until the stop deadline. */
   deadline?: AbortSignal;
   restarting?: () => boolean;
+  confirming?: () => boolean;
   admitted?: () => void;
   stoppingWords?: string;
   closedDatabase?: (error: unknown) => boolean;
@@ -502,7 +503,14 @@ export function startServer(parts: ServerParts): RunningServer {
     const placed = byMethod.get((request.method === "HEAD" ? "GET" : request.method) as Method);
     if (placed === undefined) return withCors(refusal(path, 405, `${path} takes ${methods.join(", ")}.`, { allow: methods.join(", ") }), origin);
     const route = placed.route;
-    const blocked = () => (stopping() && !(route.method === "GET" && route.path === "/api/v1/status")) || (route.method !== "GET" && parts.restarting?.());
+    // The extension verifies its own registration before the manager can release
+    // the return hold. Recheck owner and key after reading the body too.
+    const confirm = on === "tcp" && route.access === "extension" && route.method === "POST" &&
+      route.path === "/api/v1/ext/confirm" && "raw" in route;
+    const registering = () => confirm && parts.confirming?.() && !!auth.owner &&
+      request.headers.get("x-rpe-user") === auth.owner;
+    const blocked = () => (stopping() && !(route.method === "GET" && route.path === "/api/v1/status")) ||
+      (route.method !== "GET" && parts.restarting?.() && !registering());
     const words = parts.stoppingWords ?? "RPE is stopping in order: try again once it has started again.";
     // A returning process can still authenticate and validate an arrival to say exactly
     // which digest it refused. Latch the gate across the body read. Never call the handler
@@ -525,7 +533,7 @@ export function startServer(parts: ServerParts): RunningServer {
     }
     // Older extensions presented the owner's key alone.
     if (arrival && request.headers.has("x-rpe-user") && request.headers.get("x-rpe-user") !== user) return withCors(refusal(path, 403, ACCESS_WORDS.extension), origin);
-    if (!held && route.method !== "GET") parts.admitted?.();
+    if (!held && route.method !== "GET" && !registering()) parts.admitted?.();
     // Every request's body is held to its route's limit, whatever its method. Bun hands no route the body of a
     // GET or a HEAD, and no route takes one, so what such a request's headers say of a body refuses it.
     let bytes: Uint8Array<ArrayBuffer> | null = null;
@@ -585,6 +593,8 @@ export function startServer(parts: ServerParts): RunningServer {
         await before(signal);
         signal.throwIfAborted();
         admit();
+        if (confirm && (auth.owner !== user || !auth.answer(route.access, credentialOf(request), on)))
+          return withCors(refusal(path, 401, ACCESS_WORDS.extension), origin);
         const given = bytes === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: bytes, signal });
         // A socket keeps what auth answered, its credential's hash and end, and never the credential's text.
         const openLiveSocket = (headers?: Record<string, string>): boolean => server?.upgrade(request, { data: { follows: new Map(), auth: call, ends: undefined, catchUp: undefined, counted: false }, ...(headers === undefined ? {} : { headers }) }) ?? false;

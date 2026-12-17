@@ -2,6 +2,16 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.11 "Esmeralda" (alpha), 17 Dec 2026
+
+Carries RPH 1.2.2.5.05 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- If RPE stopped while the Assistant was waiting for helpers, a message you had already sent could sit unanswered. On startup the Assistant now picks it up, keeps the replies that arrived and finishes the outstanding work.
+- The Assistant shows what helpers did before a restart even when the earlier run spans several pages of activity.
+- On Linux, `rpe up --systemd` can bring a stopped or failed service back after a switch without importing your old data again. The extension can confirm its connection while the service is starting.
+
 ## 3.2.2.5.10 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.04 "Stock" on Pi 1.10.0.

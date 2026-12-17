@@ -217,6 +217,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
     }
     returning = false;
     if (life.signal.aborted) return 0;
+    app.builds.returned();
     const stop = life.stopped;
     io.out(`RPE ${options.version} listens on ${running.url} (data folder: ${paths.root}).`);
     if (!currentKeys(app.db, app.auth.owner).some((k) => k.kind === "provider")) io.out(`There is no provider key yet: make one with ${runLine(io, paths, "key", "provider")}`);

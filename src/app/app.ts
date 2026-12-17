@@ -402,6 +402,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
           stopping: () => builds.stopping.aborted,
           deadline: deadlineReached.signal,
           restarting: () => builds.barred,
+          confirming: () => builds.confirming,
           admitted: () => builds.admitted(),
           closedDatabase: (error) => closedDatabase?.(error) ?? false,
           ...(app.stoppingWords === undefined ? {} : { stoppingWords: app.stoppingWords }),

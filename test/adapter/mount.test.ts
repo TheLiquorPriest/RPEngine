@@ -54,6 +54,25 @@ function harbor(b: DoorBed): void {
 }
 
 describe("the door, mounted in the app", () => {
+  test("a returning service confirms the real extension relay while all other writes stay closed", async () => {
+    const b = await bed({ returning: () => true });
+    expect(b.app.builds.barred).toBe(true);
+    expect(b.door.extension().registered).toBe(true);
+    expect(b.kept()).toEqual(b.registration);
+    const { key, relay, connections } = b.registration;
+    const post = (path: string, token: string, owner?: string, id = relay) => fetch(b.listening.url + path, {
+      method: "POST", headers: bearer(token, owner ? { [USER_HEADER]: owner } : {}),
+      body: JSON.stringify({ relay: id, connections }),
+    });
+    expect((await post(CONFIRM_PATH, key, USER)).status).toBe(200);
+    expect((await post(CONFIRM_PATH, key, USER, "another")).status).toBe(409);
+    expect((await post(CONFIRM_PATH, b.providerKey, USER)).status).toBe(401);
+    expect((await post(CONFIRM_PATH, key)).status).toBe(503);
+    expect((await post(CONFIRM_PATH, key, "other")).status).toBe(503);
+    expect((await post(START_PATH, key, USER)).status).toBe(503);
+    expect(b.app.builds.barred).toBe(true);
+  });
+
   test("RPE registers with the extension on loopback, with a key of its own and the build; the extension keeps just that, and tells RPE nothing is missing", async () => {
     const b = await bed();
     expect(b.registration).toMatchObject({ v: 1, base: `http://127.0.0.1:${b.listening.port}`, connections: ["conn-rpe"], build: "build-7" });

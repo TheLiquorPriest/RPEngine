@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Clock, PassRequest } from "rp-harness/contract";
 import { type Area, dataPaths, lineLog, openApp, SecretsFile, type App, type RunningServer } from "../../src/app";
+import { updateSettingsOf } from "../../src/app/commands/update-settings";
 import { configOf, prepareDataFolder } from "../../src/app/config";
 import type { SecrecyAsk, WindowAsk } from "../../src/adapter/lumiverse/answer";
 import { lumiverseDoor, type AdapterLanes, type LumiverseDoor } from "../../src/adapter/lumiverse/mount";
@@ -63,6 +64,7 @@ export interface DoorBed {
 export interface DoorOptions {
   clock: BedClock;
   handlerMs?: number;
+  returning?: () => boolean;
   /** The `lumiverse:` group of `RPE-global.yml`, as the bed writes it there for the door to read. */
   lumiverse?: Record<string, unknown>;
   /** Areas the test adds after the door's own. */
@@ -143,7 +145,12 @@ export async function openDoor(options: DoorOptions): Promise<DoorBed> {
     const settings = treeReader({ files: () => paths.files, folders: () => null, log: () => log, known: () => LUMIVERSE_SETTINGS });
     const door = lumiverseDoor(lanes, { fetch: server.fetch, open: server.open, clock, sleep: (ms) => Bun.sleep(ms), settings });
     const config = configOf({ port: 0, lumiverse: { url: server.base, user: USER, database: db.path, connection: "conn-rpe" }, ...options.config }, {}, "the test's config");
-    const app = await openApp({ paths, config, version: "build-7", areas: [door.area, ...(options.areas ?? [])], now: () => clock.now(), log });
+    const app = await openApp({ paths, config, version: "build-7",
+      appFile: options.returning && {
+        path: import.meta.path, returning: options.returning, service: async () => true,
+        buildOf: async () => ({ build: "build-7" }), startsOn: async () => null,
+        settings: () => updateSettingsOf(paths, log), sleep: ms => Bun.sleep(ms), restart() { throw Error("unexpected restart"); },
+      }, areas: [door.area, ...(options.areas ?? [])], now: () => clock.now(), log });
     cleanups.push(() => app.close());
     const providerKey = (await app.auth.makeKey("provider")).key;
 

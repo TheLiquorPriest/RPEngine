@@ -178,6 +178,44 @@ export class Talks {
     return row.chat === null ? { user, session: id } : { user, chat: row.chat, session: id };
   }
 
+  /** Only the local owner's interrupted run index supplies candidates. Stock
+   * verifies each placement and claims it on the original seat. */
+  async recover(user: string, limits: { boardReadRows: number; boardReadBytes: number },
+    active: () => boolean, track: (work: Promise<void>) => void) {
+    const { db, harness, authority, store } = this.#d;
+    const talks = harness().talks;
+    if (authority() || !talks?.recover || !user) return;
+    const next = db.query<{ key: string; value: string | null }, [number, string, string]>(
+      "SELECT key, CASE WHEN octet_length(value)<=? THEN value END AS value FROM kv " +
+      "WHERE user=? AND key>? AND key<'durable/runs0' ORDER BY key LIMIT 1");
+    let after = "durable/runs/";
+    while (active()) {
+      const row = next.get(limits.boardReadBytes, user, after);
+      if (!row) return;
+      after = row.key;
+      let entries: unknown;
+      try { entries = row.value && JSON.parse(row.value); } catch { entries = undefined; }
+      if (Array.isArray(entries) && entries.length <= limits.boardReadRows) for (const entry of entries) {
+        if (entry?.what !== "talk" || entry.scope?.user !== user || entry.scope.turn !== undefined ||
+            typeof entry.scope.session !== "string" || typeof entry.run !== "string" ||
+            typeof entry.agent?.definition !== "string" || entry.wait && entry.wait.on !== "taken-up") continue;
+        const scope = this.scopeOf(user, entry.scope.session);
+        if (!scope || scope.chat !== entry.scope.chat) continue;
+        const current = () => {
+          if (!active() || authority() || harness().talks !== talks) return false;
+          const selected = this.scopeOf(user, scope.session);
+          return !!selected && selected.chat === scope.chat &&
+            (scope.chat === undefined || store.user(user).chat(scope.chat)?.deleted === null);
+        };
+        if (!current()) continue;
+        track(this.agent(scope).then(agent => {
+          if (agent === entry.agent.definition && current()) return talks.recover!(scope, entry.run, agent, this.#sink(scope), current);
+        }));
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+
   // The lane checks its grant again before delivering the stored callback.
   // Observe the original storage boundary even if that delivery is lost.
   observeStorage(post: NonNullable<Harness["talk"]>): NonNullable<Harness["talk"]> {

@@ -562,6 +562,7 @@ interface Prefix {
   work: TalkWork;
   open: [string, string | null][];
   carried?: string[];
+  linked?: boolean;
   after: number;
   cursor: string;
   asOf: string;
@@ -596,7 +597,7 @@ function missing(run: string | null, reason: string) {
 // through an explicit, scoped restart event, never TalkHead.previousRun alone.
 async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, head: TalkHead,
   budget: { bytes: number; scan: number; signal: AbortSignal }, auth: CallAuth, token: string | undefined, limit: number,
-  history = new Set<string>(), inherited?: Map<string, string | null>): Promise<TalkWork> {
+  history = new Set<string>(), inherited?: Map<string, string | null>, pages = { left: budget.scan }): Promise<TalkWork> {
   const { scope, generation, run } = target;
   const { signal, bytes, scan } = budget;
   const { watches } = turns.harness;
@@ -612,7 +613,7 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
       !same(base.path, scope.path) || !Number.isSafeInteger(base.work.seq) || base.work.seq < 1 ||
       base.work.agents.length + base.work.asks.length > scan || size(base) > bytes)) return missing(run, "stale");
   let work = saved?.work ?? base?.work ?? emptyWork(run);
-  let linked = false;
+  let linked = saved?.linked ?? false;
   const open = new Map(saved?.open);
   const carried = new Set(saved?.carried);
   if (base) {
@@ -711,18 +712,29 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
       if (event.kind === "resumed" && "run" in event && event.previousRun !== undefined) {
         const previous = event.previousRun;
         const link = item.lifecycle;
-        const left = scan - page.items.length;
         if (!local || linked || !previous || history.has(previous) || (!earlier && head.previousRun !== previous) ||
             event.after !== "restart" || link?.kind !== "resumed" || !("run" in link) || link.run !== "talk" ||
-            link.after !== event.after || link.previousRun !== previous || left <= 0 || budget.bytes <= 0 ||
+            link.after !== event.after || link.previousRun !== previous ||
             work.asks.length || work.agents.some(a => a.parent || a.tools.length || a.model || a.id !== row.agent?.id)) {
           reason = "unknown";
           break;
         }
         linked = true;
         const pending = new Map<string, string | null>();
-        const prior = await workAt(turns, binding, { ...target, run: previous }, head,
-          { ...budget, scan: left }, auth, undefined, Math.min(limit, left), history, pending);
+        // A single restart can carry a long tool round. Fold only pinned,
+        // contiguous pages. Share the page allowance across every restart
+        // link, yield between slices and inherit only the final open calls.
+        let prior: TalkWork | undefined;
+        do {
+          if (--pages.left < 0) return missing(run, "overloaded");
+          signal.throwIfAborted();
+          if (prior) await new Promise<void>(resolve => setImmediate(resolve));
+          pending.clear();
+          const seq = prior?.seq ?? 0;
+          prior = await workAt(turns, binding, { ...target, run: previous }, head,
+            { bytes, scan, signal }, auth, prior?.next, scan, new Set(history), pending, pages);
+          if (prior.seq <= seq) return missing(run, "unknown");
+        } while (prior.reason === "indexing" && prior.next);
         if (prior.unavailable || prior.ended || prior.run !== previous || !prior.agents.some(a => !a.parent && a.id === row.agent?.id)) {
           reason = "unknown";
           break;
@@ -780,7 +792,7 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
   if (work.ended && open.size) reason ??= "unknown";
   if (inherited) for (const [key, invocation] of open) inherited.set(key, invocation);
   const next = !reason && page.more && page.next && work.seq === page.through && !work.ended && work.seq < page.high
-    ? seal(query, { work, open: [...open], carried: [...carried], after, cursor: page.next, asOf: page.asOf, high: page.high }) : undefined;
+    ? seal(query, { work, open: [...open], carried: [...carried], linked, after, cursor: page.next, asOf: page.asOf, high: page.high }) : undefined;
   if (page.more || work.seq !== page.high || (page.through !== null && page.through !== work.seq)) reason ??= "indexing";
   if (!earlier && !work.ended && !consistent(head)) reason ??= "unknown";
   if (!earlier && work.ended && consistent(head)) reason ??= "stale";

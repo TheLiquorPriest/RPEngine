@@ -41,6 +41,7 @@ export interface SwapIo {
   now(): number;
   sleep(ms: number): Promise<void>;
   systemctl: Systemctl;
+  verifyStopped?(): Promise<void>;
   prior(runtime: SavedRuntime): Promise<{
     active: boolean;
     enabled: boolean;
@@ -305,7 +306,8 @@ export interface Standing {
  * (`rpe.unit`) runs, and RPE answers where it took over the runtime of today's the last real run
  * took, which RPE's config names (`rpe`); and that runtime's unit is switched off, stopped and not
  * started at the next boot. Null where any of it doesn't hold (RPE's service stopped, or today's unit
- * on again after going back): the swap is then made in full.
+ * on again after going back). A verified stopped installation also stands
+ * when its old runtime remains retired and the same address is free.
  */
 export async function swapStands(input: { sources: Sources; data: string; rpe: Place & { unit: string }; waitMs: number }, io: SwapIo): Promise<Standing | null> {
   const { sources, rpe } = input;
@@ -316,12 +318,19 @@ export async function swapStands(input: { sources: Sources; data: string; rpe: P
   const config = await runtimeConfig(sources.runtime, sources.identifier, taken.name);
   if (config === null || config.listen !== rpe.address || config.port !== rpe.port) return null;
   const at = localUrl(rpe.address, rpe.port);
-  if ((await answering(at, input.waitMs, io)) !== "rpe" || (await io.systemctl(["is-active", "--quiet", rpe.unit])).code !== 0) return null;
+  const answer = await answering(at, input.waitMs, io);
+  const running = answer === "rpe" && (await io.systemctl(["is-active", "--quiet", rpe.unit])).code === 0;
   // Today's unit, where it has one: running, or started at the next boot (`is-enabled` says 0), it is on.
   const todays = config.service?.unit ?? null;
   if (todays !== null) {
     const previous = await io.prior(config);
     if (previous.active || previous.enabled) return null;
+  }
+  if (!running) {
+    if (!io.verifyStopped) return null;
+    if (answer !== null || previous.identifier !== sources.identifier || taken.unit !== todays || !passed(previous))
+      throw new Error("The earlier switch could not be verified. No data was imported.");
+    await io.verifyStopped();
   }
   return { unit: rpe.unit, at, runtime: taken.name, todays, since: previous.at };
 }

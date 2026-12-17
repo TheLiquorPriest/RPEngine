@@ -118,6 +118,13 @@ async function readUnit(ctl: Systemctl, unit: string, mayBeAbsent: boolean): Pro
   return get;
 }
 
+/** Both manager states prove the service has no main process. */
+export function stoppedState(get: Loaded) {
+  if (get("MainPID") !== "0") return;
+  if (get("ActiveState") === "inactive" && get("SubState") === "dead") return "inactive";
+  if (get("ActiveState") === "failed" && get("SubState") === "failed") return "failed";
+}
+
 export function quiet(get: Loaded) {
   requireFact(["", "0"].includes(get("Job")) && get("Result") !== "start-limit-hit");
 }

@@ -2,6 +2,10 @@
 // the thread goes idle. No helper thinking, task brief or other thread's records belong in the activity read.
 
 import { expect, spyOn, test } from "bun:test";
+import { Harness, InboxDoc } from "@earendil-works/pi-durable";
+import type { Answer, Reply } from "rp-harness/testing/rig";
+import type { TalkHead } from "rp-harness/contract";
+import { ownerScope } from "../../src/turn/authority/owner";
 import type { TalkReply, TalkWork } from "../../src/shared/api";
 import { replyProblems } from "../app/call";
 import { engine, inventedWorld, play, tick } from "../store/fixtures";
@@ -302,6 +306,110 @@ test("four parked Assistant helpers resume on a long path and read their desks w
   } finally {
     park.open();
     go.open();
+    await bed.close();
+  }
+}, 30_000);
+
+test("startup takes up the admitted message past an unclaimed opening and projects a long Assistant listener", async () => {
+  const opening = spyOn(Harness, "open");
+  const bed = await openTurnBed({ answers: [], off: ["rules/unsourced"], workers: { threads: 2, backlog: 32, workerParseBytes: 32768 } });
+  const deliver = bed.model.gate(), done = bed.model.gate(), cut = bed.model.gate();
+  const interrupted = () => cut.opened.then(() => { throw new Error("Process ended"); });
+  try {
+    const world = inventedWorld();
+    world.entities.mill = { id: "mill", kind: "business", name: "Mill", tier: "background", fields: { owners: [{ party: "bram", role: "owner" }] }, relations: [] };
+    await playsWorld(bed, world);
+    const names = ["east", "west", "north"];
+    const pieces = names.map(name => ({ name, brief: "Examine the " + name + " pier." }));
+    const helpers: string[] = [];
+    let parent = 0, blocked = false, finished = 0;
+    const workers = bed.app.workers, run = workers.run.bind(workers);
+    spyOn(workers, "run").mockImplementation(((task, ...args) => {
+      if (task !== "worldQuery") return run(task, ...args);
+      blocked = true;
+      return interrupted();
+    }) as typeof run);
+    const answer: Answer = (request): Reply => {
+      const sent = JSON.stringify(request.messages);
+      if (!sent.includes("Inspect all piers.")) {
+        const name = pieces.find(p => sent.includes(p.brief))?.name!;
+        helpers.push(name);
+        if (name !== "north") return { pieces: [{ hold: deliver }, { text: name + " clear." }] };
+        if (helpers.filter(h => h === name).length === 1) return { pieces: [
+          { call: "tool_use", args: { name: "orgs_who_may", args: { org: "mill", power: "org.govern" } }, id: "owners" },
+        ] };
+        return { pieces: [{ text: "north clear." }] };
+      }
+      if (++parent === 1) return { pieces: Array.from({ length: 42 }, (_, i) =>
+        ({ call: "chat_read", args: { from: 0, to: i }, id: "read" + i })) };
+      if (parent === 2) return { pieces: [{ call: "task", args: { pieces, wait: false }, id: "launch" }] };
+      if (parent === 3) return { pieces: [{ call: "tool_use", args: { name: "listen", args: { until: names } }, id: "watch" }] };
+      return { pieces: [{ hold: done }, { text: "All clear." }] };
+    };
+    bed.model.add(...Array(24).fill(answer));
+    const off = bed.turns.harness.live!.subscribe({ user: USER, chat: CHAT }, item => {
+      if (item.type === "event" && item.record.event.kind === "agent_ended") finished++;
+    });
+    const { talk } = (await bed.page<TalkReply>("POST", "/api/v1/talks", { chat: CHAT, message: "Inspect all piers." })).body;
+    const path = "/api/v1/talks/" + talk.id;
+    const scope = ownerScope({ user: USER, chat: CHAT, session: talk.id });
+    const seat = async (): Promise<Harness> => opening.mock.results.at(-1)!.value as Promise<Harness>;
+    const context = () => opening.mock.calls.at(-1)![2];
+    const id = await bed.until("the third piece reading and the parent listening", async () => blocked && parent === 3 &&
+      (await (await seat()).inspect(context())).tasks.find(t => t.record.kind === "pi.tool" && t.record.state.status === "sleeping")?.record.conversationId);
+    deliver.open();
+    await bed.until("two reports", () => finished === 2);
+    off();
+    const first = await seat();
+    await bed.until("two replies in the inbox", async () => (await first.snapshot(InboxDoc, id, context()))?.items.length === 2 &&
+      (await first.inspect(context())).tasks.some(t => t.record.kind === "pi.tool" && t.record.state.status === "sleeping"));
+    const head = () => bed.turns.harness.talks!.head!(scope);
+    const original = (await head() as TalkHead).latestRun!;
+    const trace = (run: string) => bed.turns.harness.watches!.tracePage!({ scope, run, generation: scope.generation }, {});
+    expect((await trace(original)).high).toBeGreaterThan(100);
+    await bed.restart();
+    let unclaimed = "", stopped = false;
+    const stop = bed.turns.harness.live!.subscribe({ user: USER }, item => {
+      if (item.type === "event" && item.record.event.kind === "agent_started") unclaimed = item.record.run;
+    });
+    const proto: Harness = Object.getPrototypeOf(first);
+    const inspect = proto.inspect;
+    const pause = spyOn(proto, "inspect").mockImplementation(function (this: Harness, ctx) {
+      if (!unclaimed) return inspect.call(this, ctx);
+      stopped = true;
+      return interrupted();
+    });
+    try {
+      await bed.page("POST", path + "/messages", { message: "Include the lamps." });
+      await bed.until("the second opening before claim", () => stopped);
+    } finally {
+      pause.mockRestore();
+      stop();
+    }
+    const second = await seat();
+    expect((await second.snapshot(InboxDoc, id, context()))?.items.map(i => i.entry?.kind)).toEqual(["rph.said", "rph.said", "rph.input"]);
+    await bed.restart();
+    await bed.until("automatic recovery without another POST", () => parent === 4);
+    expect((await trace(unclaimed)).items.map(i => i.kind)).toEqual(["run_started", "agent_started"]);
+    expect(await head()).toMatchObject({ previousRun: original });
+    expect(helpers.sort()).toEqual(["east", "north", "north", "west"]);
+    expect(JSON.stringify(bed.model.requests.at(-1)!.messages).split("Include the lamps.")).toHaveLength(2);
+    const live = await bed.page<TalkWork>("GET", path + "/work");
+    expect(live.status).toBe(200);
+    expect(live.body.unavailable).toBeUndefined();
+    expect(live.body.agents.filter(a => a.parent)).toHaveLength(3);
+    done.open();
+    await bed.until("recovered thread idle", async () => (await bed.page<TalkReply>("GET", path)).body.talk.run === null);
+    const work = await bed.page<TalkWork>("GET", path + "/work");
+    expect(work.status).toBe(200);
+    expect(work.body.unavailable).toBeUndefined();
+    expect(work.body.ended).toBe(true);
+    expect(work.body.agents.filter(a => a.parent?.run === original).map(a => a.result).sort()).toEqual(names.map(n => n + " clear.").sort());
+  } finally {
+    cut.open();
+    opening.mockRestore();
+    deliver.open();
+    done.open();
     await bed.close();
   }
 }, 30_000);

@@ -610,6 +610,26 @@ export class Builds {
     return this.#stop.signal;
   }
 
+  readonly #afterReturn = new Set<() => void>();
+
+  /** Startup recovery can admit work only after the manager releases the returning process. */
+  afterReturn(start: () => void) {
+    if (this.returning) this.#afterReturn.add(start);
+    else if (!this.barred) start();
+  }
+
+  returned() {
+    if (this.barred) return;
+    for (const start of this.#afterReturn) start();
+    this.#afterReturn.clear();
+  }
+
+  /** Only the initial registration can proceed through the return hold. */
+  get confirming() {
+    return this.returning && !this.stopping.aborted && !this.withdrawing.aborted && !this.#deciding &&
+      !this.#maintaining && this.#restart !== "restarting" && !this.#barrier;
+  }
+
   /** This gate closes synchronously with the last idle check, before the service is told. */
   get barred(): boolean {
     return this.#deciding || this.#blocked;
