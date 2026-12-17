@@ -274,6 +274,15 @@ type ThingsAsk = (
 );
 
 export function projectThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
+  try {
+    return { answer: readThings(store, head, request) as unknown as JsonValue };
+  } catch (error) {
+    if (!(error instanceof RouteError)) throw error;
+    return { status: error.status, message: error.message, fields: error.fields };
+  }
+}
+
+function readThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
   const { user, chat, reality } = request;
   return withLines(linesOf(request.texts), () => {
     const ctx = chatContext(store, user, chat, reality, head);
@@ -584,9 +593,12 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
  */
 export function gmThingsOps(deps: GmReadDeps) {
   const { store } = deps;
-  const awayRead = async (user: string, chat: string, reality: string | null, ask: ThingsAsk) =>
-    await deps.workers!.run("gmThings", { brief: store.workerBrief(), user, chat, reality, ...ask,
-      texts: await historyTexts(deps.texts(user, chat)) }) as unknown as JsonValue;
+  const awayRead = async (user: string, chat: string, reality: string | null, ask: ThingsAsk) => {
+    const result = await deps.workers!.run("gmThings", { brief: store.workerBrief(), user, chat, reality, ...ask,
+      texts: await historyTexts(deps.texts(user, chat)) });
+    if (result.status !== undefined) throw new RouteError(result.status, result.message, result.fields);
+    return result.answer;
+  };
   const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
     (await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))))) as unknown as JsonValue;
   /**
