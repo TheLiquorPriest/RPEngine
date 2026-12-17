@@ -28,8 +28,9 @@ async function drawn(place: BarPlace, current: string, disabled: PagesBarProps["
   const draw = (on: string) => render(<PagesBar place={place} current={on} disabled={disabled} go={(id) => gone.push(id)} />, root as unknown as HTMLElement);
   await act(() => draw(current));
   const nav = (): PageElement => root.querySelector("nav") as PageElement;
-  /** The bar's own entries, More last: the web shell's are the nav's buttons, the drawer's are in its row of tabs. */
-  const entries = (): PageElement[] => (place === "drawer" ? (nav().querySelector(".lre-tabs") as PageElement).children : nav().children.filter((el) => el.localName === "button"));
+  /** The popup sits outside the horizontal scroller on both narrow bars. */
+  const entries = (): PageElement[] => place === "top" ? nav().children.filter(el => el.localName === "button")
+    : (nav().querySelector(place === "drawer" ? ".lre-tabs" : ".lre-bottomnav") as PageElement).children;
   const more = (): PageElement => entries().at(-1) as PageElement;
   const list = (): PageElement | null => root.querySelector(".rpe-more-list");
   return {

@@ -46,7 +46,7 @@ export const SETTINGS_PAGE_CSS = `
 .rpe-set-foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-width:0}
 .rpe-set-meta{margin-left:auto}
 .rpe-switch{position:relative;display:inline-flex;align-items:center;gap:var(--lre-s2);min-height:var(--lre-tap);cursor:pointer}
-.rpe-switch>input{position:absolute;left:0;width:44px;height:26px;margin:0;opacity:0;cursor:pointer}
+.rpe-switch>input{position:absolute;left:0;width:44px;height:var(--lre-tap);margin:0;opacity:0;cursor:pointer}
 .rpe-switch-track{position:relative;flex:none;width:44px;height:26px;border-radius:13px;background:var(--lre-border);transition:background-color var(--lre-fast)}
 .rpe-switch-track::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--lre-fg);transition:transform var(--lre-fast)}
 .rpe-switch>input:checked+.rpe-switch-track{background:var(--lre-accent-fill)}

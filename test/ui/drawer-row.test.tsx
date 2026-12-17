@@ -1,6 +1,4 @@
-// The drawer's row of pages, drawn as the drawer draws it: every tab, More last among them, stands in the one row, and the style rule
-// of that row wraps it within the drawer's width rather than letting it run on past the edge, where More was cut off. The web shell's
-// bars keep their own rules.
+// Keep every drawer tab and More in one horizontally scrollable row.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { render } from "preact";
@@ -23,7 +21,7 @@ function rule(selector: string): Record<string, string> {
 }
 
 describe("the drawer's row of pages", () => {
-  test("lays every tab, More among them, in a row that wraps within the drawer's width and never runs past its edge", async () => {
+  test("lays every tab, More among them, in a single row that scrolls within the drawer", async () => {
     const root = page.document.createElement("div");
     await act(() => render(<PagesBar place="drawer" current="world" disabled={() => false} go={() => undefined} />, root as unknown as HTMLElement));
     const nav = root.querySelector("nav") as PageElement;
@@ -33,7 +31,7 @@ describe("the drawer's row of pages", () => {
     const tabs = row.children.map((el) => el.textContent.trim());
     expect(tabs.at(-1)).toBe("More");
     expect(tabs.length).toBeGreaterThan(5);
-    expect(rule(".rpe-drawer-nav>.lre-tabs")).toEqual({ "flex-wrap": "wrap", "overflow-x": "visible" });
+    expect(rule(".rpe-drawer-nav>.lre-tabs")).toMatchObject({ "flex-wrap": "nowrap", "overflow-x": "auto" });
     expect(rule(".rpe-drawer-nav")["min-width"]).toBe("0");
     await act(() => render(null, root as unknown as HTMLElement));
   });

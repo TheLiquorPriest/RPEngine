@@ -14,6 +14,15 @@ const noSubscriptions = createStore("attached" as const);
 export const RecoveryOpen = createContext<{ open(): void; ordinary?(timeout: number): Promise<boolean> } | null>(null);
 export const RECOVERY_CSS = `
 .rpe-recovery-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);flex-wrap:wrap;font-size:var(--lre-fs-sm)}
+.rpe-recovery-compact{display:none}
+@container drawer (width < 680px){
+ .rpe-recovery-strip:has(.rpe-recovery-compact){flex-wrap:nowrap}
+ .rpe-recovery-strip:has(.rpe-recovery-compact)>span:first-child{display:none}
+ .rpe-recovery-strip>.rpe-recovery-compact{display:block;min-width:0}
+ .rpe-recovery-strip>.lre-btn{flex:none}
+ .rpe-drawer-bar:has(.rpe-recovery-compact)~.rpe-notices>.rpe-road:is([data-road=direct],[data-road=relay]),
+ .rpe-drawer-bar:has(.rpe-recovery-compact)~.rpe-notices:has(>.rpe-road:is([data-road=direct],[data-road=relay]):only-child){display:none}
+}
 .rpe-recovery-sheet{background:var(--lre-surface);color:var(--lre-fg);border:1px solid var(--lre-border);border-radius:var(--lre-radius);width:min(92vw,28rem);max-height:85dvh;padding:var(--lre-s4);box-sizing:border-box;overflow:auto}
 .rpe-recovery-sheet::backdrop{background:rgba(0,0,0,.5)}
 .rpe-recovery-actions{display:flex;flex-wrap:wrap;gap:var(--lre-s2);justify-content:flex-end}
@@ -172,10 +181,14 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
     state && state.maintenance !== "none" ? words.blocked + " " + words.state[state.maintenance] :
     reconnect ? words.reconnectFirst : action ? words.action[action] : words.unconfirmed;
 
+  const road = client.state.get();
+  const compact = connected && fresh && !pending && result?.kind === "status" && state.service === "running"
+    && state.heartbeat === "advancing" && state.readiness === "ready" && state.maintenance === "none";
   return (
     <>
       <div class="rpe-recovery-strip" data-recovery-strip>
         <span>{words.link} · {words.connection[connection]} · {words.runtime} · {state && fresh ? words.state[state.service] + " · " + duration(age) + " " + words.ago : words.unknown}{pending ? " · " + words.receipt : result?.kind === "outcome" ? " · " + phase : ""}</span>
+        {compact && <span class="rpe-recovery-compact">{connection === "direct" ? words.direct : words.relay} · {words.state.running}</span>}
         <Button size="sm" onClick={(e) => open(e.currentTarget as HTMLElement)}>{words.open}</Button>
       </div>
       {shown && (
@@ -183,6 +196,8 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
           <div class="lre-stack">
             <strong>{words.title}</strong>
             <Row k={words.link} v={words.connection[connection]} />
+            {road.phase === "relay" && <span class="rpe-line">{road.why}</span>}
+            {road.phase === "direct" && <code class="lre-id">{road.address}</code>}
             {state && <>
               <Row k={words.runtime} v={words.state[state.service]} />
               <Row k={words.heartbeat} v={words.state[state.heartbeat]} />

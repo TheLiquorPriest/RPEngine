@@ -2,7 +2,7 @@
 // theme inside its drawer and fall back to their own dark values in the web shell, then the new pages'
 // own rules, all under `rpe-`. Two width rules decide the web shell's navigation (frame.tsx's bars): below
 // 1400 px, where the bar across the top cannot hold every page and still name the chat, it keeps the pages
-// used most and More; at 640 px and below it gives way to the bar at the bottom. The drawer always has its own.
+// used most and More; below 680 px it gives way to the bar at the bottom. The drawer always has its own.
 
 import { commandStyles } from "./board/command-styles";
 import { desktopStyles } from "./board/desktop-styles";
@@ -30,7 +30,7 @@ const OWN_CSS = `
 .rpe-stats{display:flex;flex-wrap:wrap;gap:var(--lre-s1) var(--lre-s3);font-size:var(--lre-fs-sm);color:var(--lre-muted)}
 .rpe-notices:empty{display:none}
 .rpe-road{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s2);font-size:var(--lre-fs-sm);color:var(--lre-muted);min-width:0}
-.rpe-road .lre-disclosure>summary{min-height:28px}
+.rpe-road .lre-disclosure>summary{min-height:var(--lre-tap)}
 .rpe-runhead{display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
 .rpe-runhead-title{font-size:var(--lre-fs-lg);overflow-wrap:anywhere}
 .rpe-pre{margin:0;padding:var(--lre-s2) var(--lre-s3);border-radius:var(--lre-r-sm);background:var(--lre-well);font:var(--lre-fs-sm)/1.5 var(--lre-mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(60vh,520px);overflow:auto;overscroll-behavior:contain}
@@ -235,17 +235,55 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-web-nav>button.rpe-spare{display:none}
 .rpe-web-nav>button.rpe-more{display:inline-flex}
 }
-@media (max-width:640px){
+@media (width < 680px){
 .rpe-web-top{padding-left:var(--lre-s3);padding-right:var(--lre-s3)}
 .rpe-web-nav{display:none}
 .rpe-web-main{padding:var(--lre-s3) var(--lre-s3) calc(72px + env(safe-area-inset-bottom,0px))}
 .rpe .rpe-web-bottom{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6}
 }
 
-.rpe-drawer{display:flex;flex-direction:column;gap:var(--lre-s3);padding-bottom:var(--lre-s4);min-width:0}
+.rpe-drawer{container:drawer / inline-size;display:flex;flex-direction:column;gap:var(--lre-s3);padding-bottom:var(--lre-s4);min-width:0}
 .rpe-drawer-bar{position:sticky;top:var(--lre-stick-top,0px);z-index:20;display:flex;flex-direction:column;gap:var(--lre-s1);padding:var(--lre-s1) 0;background:var(--lre-bar-bg)}
 .rpe-drawer-nav{position:relative;z-index:20;min-width:0}
-.rpe-drawer-nav>.lre-tabs{flex-wrap:wrap;overflow-x:visible}
+.rpe-drawer-nav>.lre-tabs{flex-wrap:nowrap;overflow-x:auto;gap:2px}
+.rpe-drawer-nav>.lre-tabs>button{padding-inline:7px}
+.rpe-web-bottom>.lre-bottomnav{position:static;width:100%;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+.rpe-web-bottom>.lre-bottomnav>button,.rpe-play .lre-play>.lre-bottomnav>button{flex:1 0 auto;min-width:44px}
+.rpe-play .lre-play>.lre-bottomnav{overflow-x:auto;scrollbar-width:none}
+.rpe-drawer,.rpe-drawer .lre{--lre-tap:var(--lre-tap-lg)}
+@media (width < 680px),(pointer:coarse){
+.rpe-web,.rpe-web .lre{--lre-tap:var(--lre-tap-lg)}
+}
+.rpe button,.rpe summary,.rpe .rpe-talk-enter{min-height:var(--lre-tap);min-width:var(--lre-tap)}
+.rpe .lre-btn{overflow-wrap:break-word}
+.rpe .lre-seg>button{min-width:var(--lre-tap);flex-basis:auto}
+.rpe .rpe-talk-composer fieldset{min-width:0;flex-wrap:wrap}
+.rpe [data-talk-where] label{display:inline-flex;align-items:center;gap:var(--lre-s1);min-height:44px}
+@container (width < 680px){
+.rpe-live-links>.rpe-live-repeat{display:none}
+.rpe-talk-head :is(.lre-page-title,.lre-page-sub){white-space:normal;text-wrap:pretty}
+.rpe-talk-change-words{flex:1 1 10rem}
+.rpe-talk-actions,.rpe-talk-change,[data-work-pane] .lre-spread{flex-wrap:wrap;min-width:0;max-width:100%}
+.rpe-talk-menu-list{width:min(20rem,88cqi);max-height:50dvh;overflow:auto}
+.rpe-talk-composer{max-height:calc(var(--rpe-room,90dvh) * .65);overflow-y:auto;overscroll-behavior:contain}
+.rpe-talk-drafting>.rpe-talk-composer{max-height:none}
+.rpe-talk-drafting .rpe-talk-box{flex-direction:column}
+.rpe-talk-drafting .rpe-talk-actions{flex-direction:row}
+.rpe-talk-under{align-items:stretch}
+.rpe-talk-enter{flex:1 0 auto;min-width:0}
+.lre-listrow-content{flex-wrap:wrap}
+.lre-listrow-text{flex-basis:min(100%,10rem)}
+.lre-page-header{flex-wrap:wrap}
+.lre-page-titles{flex-basis:min(100%,9rem)}
+.lre-page-actions{max-width:100%;flex-wrap:wrap}
+}
+@container (max-width:350px){
+.rpe-talk-box{flex-direction:column;align-items:stretch}
+.rpe-talk-box textarea.rpe-talk-input{flex:auto}
+.rpe-talk-drafting .rpe-talk-box textarea.rpe-talk-input{flex:1}
+.rpe-talk-actions{justify-content:flex-end}
+.rpe-talk-under>.lre-btn{flex:1 0 auto}
+}
 
 .rpe-frame{display:grid;min-width:0}
 .rpe-frame>.rpe-frame-page,.rpe-frame>.rpe-frame-block{grid-area:1/1;min-width:0}
@@ -262,6 +300,7 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 
 /* The Live page: a run's agents by lane, each standing session a box holding its stretches, your words to it and its agents; the chat's standing sessions and shared windows as cards. All wrap to the column, the drawer's included. */
 .rpe-web-main[data-page=live]{max-width:none}
+@media (min-width:680px){.rpe-web-main[data-page=live]{padding-inline:0}}
 .rpe-page[data-page=live]{max-width:100%;overflow-x:clip}
 .rpe-live-links{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1);overflow-wrap:anywhere}
 .rpe-live-links .lre-btn{max-width:100%;white-space:normal}

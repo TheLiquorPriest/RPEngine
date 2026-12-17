@@ -52,6 +52,13 @@ function selected(page: BoardRead, turn: string): BoardRead {
   };
 }
 
+// §5.3. Only active work promises a stream. The first chat page can
+// certify quiet even when older records are missing or on another page.
+export function idleBoard(page?: BoardRead) {
+  return !!page && (page.activeComplete ?? (!page.more && !page.gaps.length))
+    && !page.streamHeads.length && page.runs.every(r => r.state === "ended" || r.state === "parked");
+}
+
 interface Shared {
   viewers: Set<(value: BoardWatch) => void>;
   current?: BoardWatch;
@@ -142,6 +149,9 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
     if (silence !== null) timers.clearTimeout(silence);
     silence = timers.setTimeout(() => {
       silence = null;
+      // The transport reports suspension, refusal and reconnection even
+      // without events. Silence on an idle subscription is not a lost link.
+      if (idleBoard(model.board)) return;
       quiet = true;
       soon();
     }, limits().silenceMs ?? PAGE_DEFAULTS.reconnectMaxMs);
@@ -283,6 +293,10 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
         // A partial inventory can still contain individually verified
         // controls. Retain them across history pages. A gap on the
         // original read cannot be repaired by appending history.
+        if (updated.board && cursor && page.activeComplete === undefined && before?.activeComplete
+          && !updated.board.gaps.some(g => g.reason === "oversize")) {
+          updated.board.activeComplete = true;
+        }
         if (updated.board && (page.activeComplete === false || (cursor || repair) && before?.activeComplete === false)) {
           updated.board.activeComplete = false;
           if (page.activeComplete === false ? page.gaps.length : !before?.waiting) {
@@ -304,6 +318,7 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
       }
       access = page.access;
       model = updated;
+      if (!cursor && !repair) heartbeat();
       expire();
       rememberEnds();
       if (repair && (before?.waitingRev !== page.waitingRev || model.board?.controlsStale)) again = true;

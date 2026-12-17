@@ -39,6 +39,10 @@ function measure(root: HTMLElement) {
   };
   const observer = new ResizeObserver(size);
   observer.observe(root);
+  const header = root.closest(".rpe-drawer")?.querySelector(".rpe-drawer-bar");
+  if (header) observer.observe(header);
+  const links = root.closest(".rpe-page")?.querySelector(".rpe-live-links");
+  if (links) observer.observe(links);
   if (parent) observer.observe(parent);
   if (bar) observer.observe(bar);
   size();
@@ -293,12 +297,12 @@ function Theater(data: MobileProps) {
           <nav aria-label={words.views} class="rm-dock">
             <div class="rm-links">
               <button type="button" aria-pressed={home} onClick={() => go(spectator.current)}><Icon name="eye"/>{words.scene}</button>
-              <button type="button" aria-pressed={outline} onClick={() => go("outline")}><Icon name="book"/>{words.artifacts}</button>
-              <button type="button" aria-pressed={screen === "waiting"} onClick={waiting}><Icon name="hourglass"/>{words.waiting}</button>
+              <button type="button" aria-label={words.artifacts} aria-pressed={outline} onClick={() => go("outline")}><Icon name="book"/>{words.outline}</button>
+              <button type="button" aria-label={words.waiting} aria-pressed={screen === "waiting"} onClick={waiting}><Icon name="hourglass"/>{words.waitingShort}</button>
               <button type="button" aria-pressed={!home && !outline && screen !== "waiting"} onClick={() => go("operators")}><Icon name="users"/>{words.operators}</button>
             </div>
-            <button type="button" class="rm-action" aria-haspopup="dialog" aria-expanded={visible} disabled={quickTarget === undefined || !!steer.panel}
-              onClick={e => quick(undefined, e.currentTarget)}><Icon name="bolt"/>{words.quick}</button>
+            <button type="button" class="rm-action" aria-label={words.quick} aria-haspopup="dialog" aria-expanded={visible} disabled={quickTarget === undefined || !!steer.panel}
+              onClick={e => quick(undefined, e.currentTarget)}><Icon name="bolt"/>{words.steer}</button>
           </nav>
         </footer>
       </div>

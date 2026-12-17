@@ -142,9 +142,8 @@ export function PagesBar(props: PagesBarProps) {
     );
   }
   return (
-    <nav class={place === "top" ? "rpe-web-nav" : "lre-bottomnav rpe-web-bottom"} aria-label="Pages" onKeyDown={onKeyDown}>
-      {entries}
-      {moreButton}
+    <nav class={place === "top" ? "rpe-web-nav" : "rpe-web-bottom"} aria-label="Pages" onKeyDown={onKeyDown}>
+      {place === "top" ? <>{entries}{moreButton}</> : <div class="lre-bottomnav">{entries}{moreButton}</div>}
       {list}
     </nav>
   );

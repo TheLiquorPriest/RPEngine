@@ -99,7 +99,7 @@ function find(selector: string) {
   return el;
 }
 function button(label: string) {
-  const el = page.document.querySelectorAll("button").find(b => b.textContent.trim() === label);
+  const el = page.document.querySelectorAll("button").find(b => b.textContent.trim() === label || b.getAttribute("aria-label") === label);
   if (!el) throw new Error("Missing button " + label);
   return el;
 }

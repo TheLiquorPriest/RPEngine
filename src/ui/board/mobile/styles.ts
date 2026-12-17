@@ -13,10 +13,12 @@ export const mobileStyles = `
 .rpe-mobile :is(.rm-body,.rm-head,.rm-foot,.rm-sheet){
   min-width:0;min-height:0;overflow:auto;scroll-padding:var(--lre-s2);padding:var(--lre-s1)
 }
-.rpe-mobile .rm-head summary{min-height:var(--lre-tap-lg);cursor:pointer}
+.rpe-mobile .rm-head summary{min-height:var(--lre-tap-lg);line-height:var(--lre-tap-lg);cursor:pointer;color:var(--lre-muted)}
+.rpe-mobile .rm-head details{font-size:var(--lre-fs-sm);margin-left:auto}
 .rpe-mobile .rm-head{max-height:calc(var(--rm-room,100dvh) * .24);border-bottom:1px solid var(--lre-border)}
 .rpe-mobile .rm-body{display:flex;flex-direction:column;gap:var(--lre-s2);padding-block:var(--lre-s2)}
 .rpe-mobile .rm-body>*{flex-shrink:0;min-width:0}
+.rpe-mobile .rm-empty{margin:auto;max-width:24em;text-align:center;color:var(--lre-muted)}
 .rpe-mobile .rm-meta{font:var(--lre-fs-sm)/1.45 var(--lre-mono);color:var(--lre-muted)}
 .rpe-mobile .rm-warn{color:var(--lre-warn);font-weight:600}
 .rpe-mobile .rm-foot{
@@ -30,8 +32,9 @@ export const mobileStyles = `
 .rpe-mobile .rm-links{display:contents}
 .rpe-mobile .rm-dock{flex:none}
 .rpe-mobile .rm-dock,.rpe-mobile .rm-tabs{
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,4.5em),1fr));gap:var(--lre-s1)
+  display:grid;grid-auto-flow:column;grid-auto-columns:minmax(max-content,1fr);gap:var(--lre-s1)
 }
+.rpe-mobile .rm-tabs{grid-auto-columns:minmax(0,1fr)}
 .rpe-mobile :where(.rm-wrap,.rm-links,.rm-dock,.rm-tabs,.rm-sheet,.rm-head,.rm-body) > button:where(:not([class])),
 .rpe-mobile :where(.rm-action,.rm-badge,.rm-warn):where(button),
 .rpe-mobile .rm-body :where(.lre-stack,[role=status]) > button:where(:not([class])){
@@ -42,7 +45,8 @@ export const mobileStyles = `
   text-align:start;white-space:normal;overflow-wrap:anywhere;touch-action:manipulation
 }
 .rpe-mobile :is(.rm-wrap,.rm-strip,.rm-dock) svg{flex:none}
-.rpe-mobile .rm-dock button{flex-direction:column;text-align:center;font-size:var(--lre-fs-sm);padding:var(--lre-s1)}
+.rpe-mobile :is(.rm-dock,.rm-tabs) button{flex-direction:column;text-align:center;font-size:var(--lre-fs-sm);padding:var(--lre-s1);overflow-wrap:normal}
+.rpe-mobile .rm-dock button{white-space:nowrap}
 .rpe-mobile :is(.rm-tabs,.rm-dock) button[aria-pressed=true],.rpe-mobile .rm-wrap button[aria-pressed=true]{
   font-weight:700;background:var(--lre-accent-soft);box-shadow:inset 0 -3px var(--lre-accent)
 }
@@ -65,17 +69,22 @@ export const mobileStyles = `
   border-radius:var(--lre-r-xl) var(--lre-r-xl) 0 0
 }
 .rpe-mobile .rm-sheet .rpe-quick{overflow:visible;padding-bottom:0}
+.rpe-mobile .rm-sheet .rpe-quick>.rpe-wrap:first-child{position:sticky;top:calc(-1 * var(--lre-s3));background:var(--lre-bar-bg);z-index:1}
 .rpe-mobile .rm-sheet .rpe-command-panel{max-height:calc(var(--rm-room,100dvh) - 2 * var(--lre-s3))}
 .rpe-mobile .rm-sheet :is(select,textarea,input,button),.rpe-mobile .rpe-command :is(select,textarea,button){max-width:100%;min-height:var(--lre-tap-lg)}
 @container live-mobile (max-width: 25rem){
-  .rpe-mobile .rm-tabs,.rpe-mobile .rm-dock{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rpe-mobile .rm-dock{gap:2px}
+  .rpe-mobile .rm-dock button{padding-inline:2px}
+}
+@container live-mobile (max-width: 21rem){
+  .rpe-mobile .rm-tabs,.rpe-mobile .rm-dock{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
   .rpe-mobile .rm-dock button{flex-direction:row}
   .rpe-mobile .rm-dock .rm-action{grid-column:1/-1}
 }
 @container live-mobile (max-height: 34rem){
   .rpe-mobile .rm-dock{grid-template-columns:minmax(0,1fr) min(36%,8em)}
   .rpe-mobile .rm-links{display:flex;overflow:auto;gap:var(--lre-s1)}
-  .rpe-mobile .rm-links button{flex:1 0 6em;max-width:100%}
+  .rpe-mobile .rm-links button{flex:1 0 auto;max-width:100%}
   .rpe-mobile .rm-dock .rm-action{grid-column:auto}
   .rpe-mobile .rm-foot{max-height:calc(var(--rm-room,100dvh) * .46)}
   .rpe-mobile .rm-dock button{flex-direction:row}

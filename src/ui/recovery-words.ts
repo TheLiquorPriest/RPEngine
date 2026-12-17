@@ -3,6 +3,8 @@ export const recoveryWords = {
   title: "Runtime recovery",
   open: "Recovery",
   link: "RPE link",
+  direct: "Direct",
+  relay: "Via Lumiverse",
   runtime: "Service",
   phase: "Recovery",
   heartbeat: "Heartbeat",
