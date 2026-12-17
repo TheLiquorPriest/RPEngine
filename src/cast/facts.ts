@@ -338,7 +338,7 @@ export function castFacts(deps: {
         };
       }
       const at = castAt(user, scope.chat, scope.turn ?? null);
-      const record = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, at));
+      const record = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, at));
       // Only the turns RPE played are counted (`playedOf`, plan §7.3): a turn a migration carried was the previous build's to play, owes
       // no perception of RPE's, and its stage is not asked; what its characters took from it is in the mind files carried with them (§15.2).
       const played = user.playedOf([...at.turns, ...(scope.turn === undefined ? [] : [scope.turn])]);
@@ -452,7 +452,7 @@ export function castFacts(deps: {
       if (wanted.growthWaits) values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
       if (wanted.lacking) {
         const pm = await deps.playerMind(scope);
-        values["cast.base.lacking"] = await deps.store.offThread(() => baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm));
+        values["cast.base.lacking"] = await deps.store.afar(() => baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm));
       }
       if (wanted.history) values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
       if (wanted.carried) {
@@ -561,7 +561,7 @@ async function dreamDue(input: WaitingInput): Promise<FactValue> {
   const { deps, scope, at, played, waiting, groupOf } = input;
   const u = deps.store.user(scope.user);
   const hours = (await deps.settings(scope)).dreamAfterHours;
-  const { now, ctx } = await deps.store.offThread(() => ({
+  const { now, ctx } = await deps.store.afar(() => ({
     now: castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null,
     ctx: worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat),
   }));
@@ -661,7 +661,7 @@ async function sceneOpenedCarried(input: {
   }
   const group = playsGroup(agent) ? groupsOn(record, characters).get(groupKey(agent.plays)) : undefined;
   const members = !group ? [] : agent.job === undefined ? group.members : await deps.jobMembers?.(scope, agent.job, group) ?? [];
-  const names = await deps.store.offThread(() => {
+  const names = await deps.store.afar(() => {
     if (obsoletePersonal(deps.store, scope, agent)) return [];
     const reading: OwnReading = {
       store: deps.store,

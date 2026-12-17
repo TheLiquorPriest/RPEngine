@@ -11,6 +11,18 @@ import { replyProblems } from "../app/call";
 import { engine, inventedWorld, play, tick } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, USER } from "./bed";
 
+// A pre-summary event still needs its original, authenticated detail.
+function legacyCalls(bed: Awaited<ReturnType<typeof openTurnBed>>) {
+  const watches = bed.turns.harness.watches!;
+  const page = watches.tracePage!.bind(watches);
+  const tracePage: typeof page = async (...args) => {
+    const result = await page(...args);
+    return { ...result, items: result.items.map(row => row.kind === "call_started" ? { ...row, work: undefined } : row) };
+  };
+  Object.assign(bed.turns.harness, { watches: { ...watches, tracePage } });
+  return () => Object.assign(bed.turns.harness, { watches });
+}
+
 test("Assistant work keeps a failed helper beside an available result, live and after the parent answers", async () => {
   const bed = await openTurnBed({ answers: [], off: ["rules/unsourced"], global: "calls:\n  retries: 0\n" });
   const held = bed.model.gate();
@@ -36,8 +48,8 @@ test("Assistant work keeps a failed helper beside an available result, live and 
     expect(JSON.stringify(live.body)).not.toContain("Private");
     const lead = live.body.agents.find(a => !a.parent)!;
     for (const helper of helpers) expect(helper.parent).toMatchObject({ run: live.body.run, agent: lead.id });
-    // Lose the first model detail on a cold read. Later exact helper
-    // results still belong to this page, not to the lead.
+    // A missing legacy event stops the fold before any later helper.
+    const legacy = legacyCalls(bed);
     const evidence = bed.turns.harness.evidence!;
     const range = evidence.range.bind(evidence);
     const kinds: string[] = [];
@@ -53,11 +65,15 @@ test("Assistant work keeps a failed helper beside an available result, live and 
     };
     const partial = await bed.page<TalkWork>("GET", path);
     evidence.range = range;
-    expect(kinds).toContain("call_started");
+    legacy();
+    expect(kinds).toEqual(["call_started"]);
     expect(kinds).not.toContain("run_started");
     expect(partial.body).toMatchObject({ unavailable: true, run: live.body.run, ended: false });
-    expect(partial.body.agents.filter(a => a.parent)).toEqual(helpers);
-    expect(partial.body.agents.find(a => !a.parent)?.model).toEqual(lead.model);
+    expect(partial.body.agents.filter(a => a.parent)).toEqual([]);
+    expect(partial.body.next).toBeTruthy();
+    const resumed = await bed.page<TalkWork>("GET", path + "?after=" + partial.body.next);
+    expect(resumed.body.agents.filter(a => a.parent)).toEqual(helpers);
+    expect(resumed.body.agents.find(a => !a.parent)?.model).toEqual(lead.model);
     held.open();
     await bed.until("thread idle", async () => (await bed.page<TalkReply>("GET", `/api/v1/talks/${opened.body.talk.id}`)).body.talk.run === null);
     const late = await bed.page<TalkWork>("GET", path);
@@ -132,6 +148,7 @@ test("the Assistant's waiting question has the stored approval id, including whe
     });
     expect(live.body.asks).toMatchObject([{ question: row.id, approval: row.id, callId: row.call, tool: row.tool, lane: "engine", answer: null }]);
     const first = live.body.asks[0]!;
+    const legacy = legacyCalls(bed);
     const evidence = bed.turns.harness.evidence!;
     const range = evidence.range.bind(evidence);
     evidence.range = async (...args) => {
@@ -140,7 +157,10 @@ test("the Assistant's waiting question has the stored approval id, including whe
     };
     const pending = await bed.page<TalkWork>("GET", path);
     evidence.range = range;
-    expect(pending.body).toMatchObject({ unavailable: true, asks: [{ ...first, approval: null }] });
+    legacy();
+    expect(pending.body).toMatchObject({ unavailable: true, asks: [] });
+    expect(pending.body.next).toBeTruthy();
+    expect((await bed.page<TalkWork>("GET", path + "?after=" + pending.body.next)).body.asks).toEqual([first]);
     await bed.restart();
     await bed.page("POST", `/api/v1/talks/${opened.body.talk.id}/messages`, { message: "Continue the watch." });
     const restored = await bed.until("the restored question", async () => {
@@ -154,7 +174,7 @@ test("the Assistant's waiting question has the stored approval id, including whe
     expect(late).toEqual({ go: false });
     const ended = await bed.until("the resumed tool settled", async () => {
       const work = (await bed.page<TalkWork>("GET", path)).body;
-      return work.ended ? work : null;
+      return work.ended && work.reason !== "stale" ? work : null;
     });
     expect(ended.unavailable).toBeUndefined();
     expect(ended.agents.flatMap(a => a.tools)).toEqual([]);
@@ -394,7 +414,9 @@ test("startup takes up the admitted message past an unclaimed opening and projec
     expect(await head()).toMatchObject({ previousRun: original });
     expect(helpers.sort()).toEqual(["east", "north", "north", "west"]);
     expect(JSON.stringify(bed.model.requests.at(-1)!.messages).split("Include the lamps.")).toHaveLength(2);
-    const live = await bed.page<TalkWork>("GET", path + "/work");
+    let live = await bed.page<TalkWork>("GET", path + "/work");
+    expect(live.body.next).toBeTruthy();
+    for (let i = 0; i < 10 && live.body.next; i++) live = await bed.page<TalkWork>("GET", path + "/work?after=" + live.body.next);
     expect(live.status).toBe(200);
     expect(live.body.unavailable).toBeUndefined();
     expect(live.body.agents.filter(a => a.parent)).toHaveLength(3);

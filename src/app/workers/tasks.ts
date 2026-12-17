@@ -47,6 +47,34 @@ async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
 }
 
 export const TASKS = {
+  turnTotals: (listed: { name: string; bytes: number; folder: boolean }[]) => {
+    const totals = new Map<string, number>();
+    for (const file of listed) if (!file.folder) {
+      for (let pos = file.name.indexOf("/"); pos >= 0; pos = file.name.indexOf("/", pos + 1)) {
+        const parent = file.name.slice(0, pos);
+        totals.set(parent, (totals.get(parent) ?? 0) + file.bytes);
+      }
+    }
+    for (const file of listed) if (file.folder) file.bytes = totals.get(file.name) ?? 0;
+    return listed;
+  },
+  usageSpan: async ({ path, user, within, turns, weights, offset }: {
+    path: string; user: string; within: { chat?: string; from?: number; to?: number }; turns?: number;
+    weights: import("../../turn/usage").UsageWeights; offset: number;
+  }) => {
+    const [{ Database }, { Runs }, { CallRows }] = await Promise.all([
+      import("bun:sqlite"), import("../../turn/runs"), import("../../turn/usage"),
+    ]);
+    const db = new Database(path, { readonly: true, strict: true });
+    try {
+      return db.transaction(() => {
+        const played = turns === undefined ? undefined : Runs.newestPlayed(db, user, turns, within);
+        const of = played ? { turns: played.flatMap(p => p.under) } : within;
+        return { from: played ? played.at(-1)?.received ?? null : within.from ?? null, to: within.to ?? null,
+          turns: played?.length ?? null, ...CallRows.sums(db, user, of, offset, weights) };
+      })();
+    } finally { db.close(); }
+  },
   turnPage: async (input: import("../../turn/routes").TurnPage & { brief: StoreBrief }) => {
     const [{ projectAway }, { STORE_AREAS }, { projectTurnPage }] = await Promise.all([
       import("../../store/away-thread"), import("../../turn/store-areas"), import("../../turn/routes"),

@@ -36,7 +36,7 @@ import { initializeJournal, Journal } from "../../src/app/recovery/enrollment-jo
 import { LocalRecovery, type Dispatch, type Manager } from "../../src/app/recovery/service";
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
 import { RECOVERY, signRecovery, verifyRecovery, type RecoveryAnswer, type RecoveryRoute } from "../../src/shared/recovery-wire";
-import { hex, pinned, recoveryPin, type RecoveryBinding } from "../../src/shared/recovery";
+import { hex, permitted, pinned, recoveryPin, type RecoveryBinding } from "../../src/shared/recovery";
 import { cliIo, makeBed, OWNER, type Bed } from "./helpers";
 
 test("update paths accept 0775 only for the owner's private or primary group and always reject world write", () => {
@@ -821,6 +821,20 @@ async function managedProof() {
   });
   return { data, service, config, evidence, show };
 }
+
+test("a failed service at its start limit needs the same stopped unit and a zero PID", async () => {
+  const { service, config, evidence, show } = await managedProof();
+  const sample: Sample = { ...evidence, state: "failed", generation: "1", invocation: "", pid: 0,
+    target: "fixture", build: "test", maintenance: "none", issue: "limit" };
+  const history = new HealthHistory(config);
+  const observed = history.observe(sample, false, 1, 1);
+  expect(permitted(observed)).toBe("start");
+  expect(permitted({ ...observed, work: "busy" })).toBeNull();
+  expect(history.observe({ ...sample, pid: 7 }, false, 2, 2).action).toBeNull();
+  const failed = (pid: number) => async () => show("", pid, "failed", "failed", "", 0);
+  expect(await arm(failed(0), service, "start", sample)).toBeDefined();
+  await expect(arm(failed(7), service, "start", sample)).rejects.toThrow();
+});
 
 test("start must witness its own job on the activation and an unambiguous completion", async () => {
   const { data, service, config, evidence, show } = await managedProof();

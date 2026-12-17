@@ -619,7 +619,8 @@ export function openDesk(
             const take = !!snapshot.run && !!snapshot.generation && snapshot.generation === t.talk.generation &&
               (snapshot.run === t.talk.run || !t.talk.run && (snapshot.ended || snapshot.run === t.talk.stoppable?.run)) &&
               fits(snapshot) && snapshot.seq > 0 && (snapshot.high === undefined || snapshot.seq <= snapshot.high) &&
-              (same ? snapshot.seq > t.work.seq && !t.work.ended : !pastRuns.has(snapshot.run));
+              (same ? !t.work.ended && (snapshot.seq > t.work.seq || snapshot.seq === t.work.seq && !!after && !!snapshot.next &&
+                snapshot.next !== after && snapshot.asOf === t.work.asOf && snapshot.high === t.work.high) : !pastRuns.has(snapshot.run));
             const kept = take ? snapshot : t.work;
             // A later, incomplete read may lack an older helper's parent
             // edge. Keep already verified stints apart from the lead.

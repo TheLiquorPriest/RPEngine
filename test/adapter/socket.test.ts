@@ -150,27 +150,21 @@ describe("the event socket", () => {
     expect(socket.state()).toMatchObject({ state: "waiting", why: "Lumiverse closed the socket (1013 WebSocket authentication timed out)" });
   });
 
-  test("an authentication error stops it with plain words, it does not try again by itself, and a new sign-in opens it", async () => {
-    const { clock, server, session, socket, logs } = await bed();
-    server.refuseTickets = true;
+  test("a refused event ticket after a ping timeout backs off and reconnects on the same verified session", async () => {
+    const { clock, server, socket } = await bed();
+    server.answerPings = false;
     socket.start();
     await clock.advance(0);
-    const refused = socket.state();
-    expect(refused).toMatchObject({ state: "refused" });
-    const words = refused.state === "refused" ? refused.why : "";
-    expect(words).toBe("Lumiverse refused this socket's sign-in (Invalid or expired ticket), though RPE's session holds. RPE does not open it again by itself: it does when RPE signs in to Lumiverse again, or restarts. Until then it does not hear your chats' changes as they happen.");
-    expect(logs.at(-1)).toBe(words);
-
-    // An hour on, still one ticket and one sign-in: no loop.
-    await clock.advance(60 * MINUTE);
-    expect(server.tickets).toHaveLength(1);
-    expect(server.signIns).toHaveLength(1);
-    expect(socket.state().state).toBe("refused");
-
+    server.refuseTickets = true;
+    await clock.advance(46_000);
+    expect(socket.state()).toMatchObject({ state: "waiting", retryAt: clock.now() + 2000 });
+    expect(server.tickets).toHaveLength(2);
     server.refuseTickets = false;
-    await session.signIn("tamsin", PASSWORD);
-    await clock.advance(0);
+    server.answerPings = true;
+    await clock.advance(2_000);
     expect(socket.state().state).toBe("open");
+    expect(server.tickets).toHaveLength(3);
+    expect(server.signIns).toHaveLength(1);
   });
 
   test("a lost session stops it until a new sign-in, without asking Lumiverse again meanwhile", async () => {

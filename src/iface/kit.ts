@@ -133,7 +133,7 @@ export interface StateHit {
 
 /** The search over a chat's state by words (plan §6.8 `world_search`). */
 export interface StateSearch {
-  search(state: StoreState, env: FoldEnv, words: string, opts: { kind?: StateKind; limit: number }): StateHit[] | Promise<StateHit[]>;
+  search(state: StoreState, env: FoldEnv, words: string, opts: { kind?: StateKind; limit: number; count?(value: number): void; signal?: AbortSignal }): StateHit[] | Promise<StateHit[]>;
 }
 
 export const SEARCH_KINDS = ["person", "thing", "place", "group", "quest"] as const;

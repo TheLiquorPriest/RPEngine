@@ -169,9 +169,12 @@ export function kvStore(db: Database, writes: Writes, commit?: Commit): StorePor
       checked(key);
       await writes.run((into) => put(into, user, key, undefined), "removing the harness's state");
     },
-    async list(scope, prefix) {
+    async list(scope, prefix, page) {
       // A scope that names no user holds nothing: there is nothing to list.
       if (scope.user === "") return [];
+      if (page) return db.query<{ key: string }, [string, string, string, string, number]>(
+        "SELECT key FROM kv WHERE user=? AND key>=? AND key<? AND key>? ORDER BY key LIMIT ?")
+        .all(scope.user, prefix, prefix + "\uffff", page.after ?? "", page.limit).map(row => row.key);
       return db
         .query<{ key: string }, [string, number, string]>("SELECT key FROM kv WHERE user = ? AND substr(key, 1, ?) = ?")
         .all(scope.user, prefix.length, prefix)

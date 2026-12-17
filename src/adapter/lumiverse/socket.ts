@@ -13,11 +13,8 @@
 // Lumiverse sweeps silent sockets on a timer, allowing longer for hidden clients (`ws/bus.ts:17-23`,
 // `:457-466`). RPE pings every 30 seconds as Lumiverse's own page does, and takes a ping with no pong
 // within 15 seconds for a dead connection (`frontend/src/ws/client.ts:27`, `:37`). When it closes it is
-// opened again after a wait that grows. Two things stop it instead, each said in words: RPE's session
-// is lost (it opens again after a new sign-in), or Lumiverse refused the socket's own sign-in while the
-// session holds (it opens again after a new sign-in, or when RPE restarts), since opening again with a
-// fresh ticket would only be refused again.
-
+// opened with a fresh ticket after bounded backoff. Lost sessions need
+// sign-in. A refused frontend session belongs to the relay alone.
 import type { Clock } from "rp-harness/contract";
 import { isRecord } from "../../shared/json";
 import { LumiverseError, type LumiverseSession } from "./session";
@@ -92,6 +89,7 @@ type EventHandler = (event: string, payload: unknown) => void;
 
 export class LumiverseSocket {
   private socket: Socket | null = null;
+  private epoch = 0;
   private current: SocketState = { state: "stopped" };
   private readonly handlers = new Set<EventHandler>();
   private readonly opened = new Set<() => void>();
@@ -168,6 +166,7 @@ export class LumiverseSocket {
 
   stop(): void {
     this.running = false;
+    this.epoch++;
     this.offSession?.();
     this.offSession = null;
     this.clearTimers();
@@ -207,13 +206,14 @@ export class LumiverseSocket {
   private async connect(): Promise<void> {
     if (!this.running) return;
     this.clearTimers();
+    const epoch = ++this.epoch;
     this.authError = null;
     this.set({ state: "opening", since: this.deps.clock.now() });
     let ticket: string;
     try {
       ticket = await this.ticket();
     } catch (error) {
-      if (!this.running) return;
+      if (!this.running || epoch !== this.epoch) return;
       if (error instanceof LumiverseError && (error.problem === "lost" || error.problem === "signed-out")) {
         this.set({ state: "lost", since: this.deps.clock.now(), why: error.message });
         return;
@@ -221,7 +221,7 @@ export class LumiverseSocket {
       this.retry(error instanceof Error ? error.message : String(error));
       return;
     }
-    if (!this.running) return;
+    if (!this.running || epoch !== this.epoch) return;
     const socket = this.deps.open(this.url(ticket), {
       message: (text) => this.received(socket, text),
       close: (code, reason) => {
@@ -297,27 +297,32 @@ export class LumiverseSocket {
 
   /**
    * Lumiverse refused the socket's sign-in (`AUTH_ERROR` and a close with 1008, `ws/handler.ts:124-137`;
-   * or a frontend session it does not take, `:206-209`). A fresh ticket would be refused alike, so it
-   * does not open again by itself: it asks whether RPE's session holds, and says which it is.
+   * or a frontend session it does not take). Verify the sign-in again
+   * before refreshing a single-use ticket. A relay has its own identity.
    */
   private async refused(why: string): Promise<void> {
     this.clearTimers();
     if (!this.running) return;
+    const epoch = this.epoch;
     let state;
     try {
       state = await this.deps.session.check();
     } catch (error) {
-      if (!this.running) return;
-      if (error instanceof LumiverseError && error.problem === "lost") this.set({ state: "lost", since: this.deps.clock.now(), why: error.message });
+      if (!this.running || epoch !== this.epoch) return;
+      if (error instanceof LumiverseError && (error.problem === "lost" || error.problem === "signed-out")) this.set({ state: "lost", since: this.deps.clock.now(), why: error.message });
       else this.retry(`Lumiverse refused the socket (${why}), and RPE could not ask it about its session: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    if (!this.running) return;
+    if (!this.running || epoch !== this.epoch) return;
     if (state.state !== "signed-in") {
       this.set({ state: "lost", since: this.deps.clock.now(), why: state.state === "lost" ? state.why : `RPE is not signed in to Lumiverse at ${this.deps.session.base}.` });
       return;
     }
-    const words = `Lumiverse refused this socket's sign-in (${why}), though RPE's session holds. RPE does not open it again by itself: it does when RPE signs in to Lumiverse again, or restarts. Until then it does not hear your chats' changes as they happen.`;
+    if (!this.deps.frontendSession) {
+      this.retry("Lumiverse refused the event ticket. The session is verified and RPE will request a fresh ticket");
+      return;
+    }
+    const words = "Lumiverse refused the relay session. Sign in again to reconnect the relay.";
     this.deps.log(words);
     this.set({ state: "refused", since: this.deps.clock.now(), why: words, under: state.signedInAt });
   }

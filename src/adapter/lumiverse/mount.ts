@@ -220,6 +220,7 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
   /** The status as handed out: a copy, so nobody it is handed to changes RPE's. */
   const extension = (): ExtensionStatus => ({
     registered: status.registered,
+    ...(parts && { sockets: { events: parts.events.state().state, relay: parts.relaySocket.state().state } }),
     why: status.why,
     missing: status.missing === null ? null : status.missing.map((m) => ({ ...m })),
     stopped: status.stopped === null ? null : { last: { ...status.stopped.last }, count: status.stopped.count },
@@ -555,7 +556,11 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
         const said = lifecycleOf(event, payload);
         if (said !== null) log(said);
       });
+      const offEvents = parts.events.onState(publish);
+      const offRelay = parts.relaySocket.onState(publish);
       offLifecycle = () => {
+        offEvents();
+        offRelay();
         offReads();
         offSaid();
       };

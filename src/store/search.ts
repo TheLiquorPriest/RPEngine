@@ -175,8 +175,25 @@ export function scoreThing(t: Thing, said: readonly string[], whole: string): Fo
 }
 
 /** Found things in the order a search gives them: best first, then by name and ref. */
+const compareFound = (a: Found, b: Found) => b.score - a.score || a.name.localeCompare(b.name) || a.ref.localeCompare(b.ref);
+
+function consider(page: Found[], hit: Found, limit: number) {
+  if (limit < 1 || (page.length >= limit && compareFound(hit, page[page.length - 1]!) >= 0)) return;
+  let low = 0, high = page.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (compareFound(hit, page[mid]!) < 0) high = mid;
+    else low = mid + 1;
+  }
+  page.splice(low, 0, hit);
+  if (page.length > limit) page.pop();
+}
+
 export function ordered(found: Found[], limit: number): Found[] {
-  return found.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name) || a.ref.localeCompare(b.ref)).slice(0, Math.max(0, limit));
+  if (limit >= found.length) return found.sort(compareFound);
+  const page: Found[] = [];
+  for (const hit of found) consider(page, hit, limit);
+  return page;
 }
 
 /** The refs of what differs between two states of one world revision: things, their facts, their notes. By what the folds share, never by reading them. */
@@ -202,7 +219,7 @@ export function changedRefs(before: StoreState, after: StoreState): Set<string> 
 export interface StateIndexPort {
   put(index: "facts", user: string, docs: readonly { id: string; revision: string; scope: string; text: string }[]): Promise<{ written: number }>;
   drop(index: "facts", user: string, ids: readonly string[]): Promise<{ dropped: number }>;
-  search(index: "facts", user: string, query: string, options: { scope?: string | null; limit: number; prefix?: boolean }): Promise<{ id: string; revision: string; scope: string; rank: number }[]>;
+  search(index: "facts", user: string, query: string, options: { scope?: string | null; limit: number; prefix?: boolean; signal?: AbortSignal }): Promise<{ id: string; revision: string; scope: string; rank: number }[]>;
   table(table: { name: string; columns: Record<string, never> }): Promise<{ made: boolean }>;
   putRows(table: { name: string; columns: Record<string, never> }, user: string, rows: readonly { id: string; revision: string; scope: string; values: Record<string, never> }[]): Promise<{ written: number }>;
   dropRows(table: { name: string; columns: Record<string, never> }, user: string, ids: readonly string[]): Promise<{ dropped: number }>;
@@ -225,6 +242,7 @@ export interface StateIndexOptions {
   /** What the search says for people. */
   log?: (message: string) => void;
   candidates?: number;
+  parallel?: number;
   settle?: number;
 }
 
@@ -246,6 +264,7 @@ export class StateIndex {
   readonly #index: StateIndexPort;
   readonly #log: (message: string) => void;
   readonly #candidates: number;
+  readonly #parallel: number;
   readonly #settle: number;
   readonly #followed = new Map<string, Followed>();
   readonly #chains = new Map<string, Promise<unknown>>();
@@ -257,6 +276,7 @@ export class StateIndex {
     this.#store = options.store;
     this.#index = options.index;
     this.#log = options.log ?? (() => undefined);
+    this.#parallel = options.parallel ?? 1;
     this.#candidates = Math.max(1, Math.floor(options.candidates ?? STATE_SEARCH_DEFAULTS.candidates));
     this.#settle = Math.max(0, Math.floor(options.settle ?? STATE_SEARCH_DEFAULTS.settle));
   }
@@ -285,46 +305,51 @@ export class StateIndex {
    */
   follow(user: string, chat: string, state: StoreState, env: FoldEnv = this.#store.env): Promise<{ put: number; dropped: number }> {
     const key = `${user}\u0000${chat}`;
-    return this.#chain(key, async () => {
-      await this.#ready();
-      let followed = this.#followed.get(key);
-      if (followed === undefined) {
-        followed = { state: null, seen: new Map((await this.#index.rows(STATE_SEEN, user, chat)).map((r) => [r.id, r.revision])) };
-        this.#followed.set(key, followed);
+    return this.#chain(key, () => this.#follow(key, user, chat, state, env));
+  }
+
+  async #follow(key: string, user: string, chat: string, state: StoreState, env: FoldEnv) {
+    await this.#ready();
+    let followed = this.#followed.get(key);
+    if (followed === undefined) {
+      followed = { state: null, seen: new Map((await this.#index.rows(STATE_SEEN, user, chat)).map((r) => [r.id, r.revision])) };
+      this.#followed.set(key, followed);
+    }
+    const before = followed.state?.deref();
+    if (before === state) return { put: 0, dropped: 0 };
+    const r = readingOf(state, env);
+    const full = before === undefined || r === null || before.world.revision !== state.world.revision;
+    const refs = r === null ? [] : full ? refsOf(r) : [...changedRefs(before, state)];
+    const target = new Map<string, { id: string; revision: string; scope: string; text: string }>();
+    const touched = new Set<string>();
+    let visited = 0;
+    for (const ref of refs) {
+      if (++visited % this.#candidates === 0) await new Promise<void>(resolve => setImmediate(resolve));
+      for (const part of [NAMES, REST]) touched.add(docId(chat, part, ref));
+      const t = r === null ? null : thingOf(r, ref);
+      if (t === null) continue;
+      const names = t.names.join("\n");
+      const rest = t.said.map(([, text]) => text).filter((text) => text !== "").join("\n");
+      for (const [part, text] of [[NAMES, names], [REST, rest]] as const) {
+        if (text === "") continue;
+        const id = docId(chat, part, ref);
+        target.set(id, { id, revision: hashParts("rpe.state-search", text), scope: scopeOf(chat, part), text });
       }
-      const r = readingOf(state, env);
-      const before = followed.state?.deref();
-      const full = before === undefined || r === null || before.world.revision !== state.world.revision;
-      const refs = r === null ? [] : full ? refsOf(r) : [...changedRefs(before, state)];
-      const target = new Map<string, { id: string; revision: string; scope: string; text: string }>();
-      const touched = new Set<string>();
-      for (const ref of refs) {
-        for (const part of [NAMES, REST]) touched.add(docId(chat, part, ref));
-        const t = r === null ? null : thingOf(r, ref);
-        if (t === null) continue;
-        const names = t.names.join("\n");
-        const rest = t.said.map(([, text]) => text).filter((text) => text !== "").join("\n");
-        for (const [part, text] of [[NAMES, names], [REST, rest]] as const) {
-          if (text === "") continue;
-          const id = docId(chat, part, ref);
-          target.set(id, { id, revision: hashParts("rpe.state-search", text), scope: scopeOf(chat, part), text });
-        }
-      }
-      const puts = [...target.values()].filter((d) => followed.seen.get(d.id) !== d.revision);
-      const drops = (full ? [...followed.seen.keys()] : [...touched]).filter((id) => followed.seen.has(id) && !target.has(id));
-      if (puts.length > 0) {
-        await this.#index.put("facts", user, puts);
-        await this.#index.putRows(STATE_SEEN, user, puts.map((d) => ({ id: d.id, revision: d.revision, scope: chat, values: {} })));
-      }
-      if (drops.length > 0) {
-        await this.#index.drop("facts", user, drops);
-        await this.#index.dropRows(STATE_SEEN, user, drops);
-      }
-      for (const d of puts) followed.seen.set(d.id, d.revision);
-      for (const id of drops) followed.seen.delete(id);
-      followed.state = new WeakRef(state);
-      return { put: puts.length, dropped: drops.length };
-    });
+    }
+    const puts = [...target.values()].filter((d) => followed.seen.get(d.id) !== d.revision);
+    const drops = (full ? [...followed.seen.keys()] : [...touched]).filter((id) => followed.seen.has(id) && !target.has(id));
+    if (puts.length > 0) {
+      await this.#index.put("facts", user, puts);
+      await this.#index.putRows(STATE_SEEN, user, puts.map((d) => ({ id: d.id, revision: d.revision, scope: chat, values: {} })));
+    }
+    if (drops.length > 0) {
+      await this.#index.drop("facts", user, drops);
+      await this.#index.dropRows(STATE_SEEN, user, drops);
+    }
+    for (const d of puts) followed.seen.set(d.id, d.revision);
+    for (const id of drops) followed.seen.delete(id);
+    followed.state = new WeakRef(state);
+    return { put: puts.length, dropped: drops.length };
   }
 
   /** Lets go of everything the index holds of a chat (the chat is deleted, or its derived rows are pruned); it is followed again at its next search. */
@@ -382,31 +407,49 @@ export class StateIndex {
    * The things of `state` that meet `words`, best first: whole names, then names holding every word, then some, then the rest of what is said of them.
    * The index gives candidates; what the state says of them orders them; what differs between `state` and the head the index holds is read from `state`.
    */
-  async search(user: string, chat: string, state: StoreState, env: FoldEnv, words: string, opts: { kind?: FoundKind; limit: number }): Promise<Found[]> {
+  async search(user: string, chat: string, state: StoreState, env: FoldEnv, words: string, opts: { kind?: FoundKind; limit: number; count?(value: number): void; signal?: AbortSignal }): Promise<Found[]> {
     const said = wordsOf(words);
     if (said.length === 0) return [];
     const r = readingOf(state, env);
     if (r === null) return [];
     const key = `${user}\u0000${chat}`;
-    let held = this.#followed.get(key)?.state?.deref();
-    if (held === undefined || held.world.revision !== state.world.revision) {
-      await this.follow(user, chat, state, env);
-      held = state;
-    }
-    const different = held === state ? new Set<string>() : changedRefs(held, state);
-    const whole = said.join(" ");
-    const ask = (part: string, query: string): Promise<{ id: string }[]> => this.#index.search("facts", user, query, { scope: scopeOf(chat, part), limit: this.#candidates });
-    const asked = [ask(NAMES, said.map((w) => `"${w}"`).join(" ")), ...said.flatMap((w) => [ask(NAMES, `"${w}"`), ask(REST, `"${w}"`)])];
-    const refs = new Set<string>();
-    for (const hits of await Promise.all(asked)) for (const h of hits) refs.add(refOfDoc(h.id));
-    for (const ref of different) refs.add(ref);
-    const found: Found[] = [];
-    for (const ref of refs) {
-      const t = thingOf(r, ref);
-      if (t === null || t.gone || (opts.kind !== undefined && t.kind !== opts.kind)) continue;
-      const hit = scoreThing(t, said, whole);
-      if (hit !== null) found.push(hit);
-    }
-    return ordered(found, opts.limit);
+    // Keep one revision stable through every term batch, sharing the
+    // writer's existing order. No worker is held while waiting for a turn.
+    return this.#chain(key, async () => {
+      opts.signal?.throwIfAborted();
+      let held = this.#followed.get(key)?.state?.deref();
+      if (held === undefined || held.world.revision !== state.world.revision) {
+        await this.#follow(key, user, chat, state, env);
+        held = state;
+      }
+      const different = held === state ? new Set<string>() : changedRefs(held, state);
+      const whole = said.join(" ");
+      const terms = [...new Set(said)];
+      const queries = [[NAMES, terms.map(w => `"${w}"`).join(" ")], ...terms.flatMap(w => [[NAMES, `"${w}"`], [REST, `"${w}"`]])];
+      const refs = new Set<string>();
+      for (let i = 0; i < queries.length; i += this.#parallel) {
+        opts.signal?.throwIfAborted();
+        const batch = queries.slice(i, i + this.#parallel).map(([part, query]) =>
+          this.#index.search("facts", user, query!, { scope: scopeOf(chat, part!), limit: this.#candidates, signal: opts.signal }));
+        for (const hits of await Promise.all(batch)) for (const hit of hits) refs.add(refOfDoc(hit.id));
+        if (i + this.#parallel < queries.length) await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      for (const ref of different) refs.add(ref);
+      const found: Found[] = [];
+      let count = 0, visited = 0;
+      for (const ref of refs) {
+        if (++visited % this.#candidates === 0) await new Promise<void>(resolve => setImmediate(resolve));
+        opts.signal?.throwIfAborted();
+        const t = thingOf(r, ref);
+        if (t === null || t.gone || (opts.kind !== undefined && t.kind !== opts.kind)) continue;
+        const hit = scoreThing(t, said, whole);
+        if (hit !== null) {
+          count++;
+          consider(found, hit, opts.limit);
+        }
+      }
+      opts.count?.(count);
+      return found;
+    });
   }
 }

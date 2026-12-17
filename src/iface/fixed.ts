@@ -540,10 +540,10 @@ export const WORLD_SEARCH: ToolSpec = {
     if (words === "") return reply.line("needs_field", { field: "words" }).fail();
     const asked = typeof args.limit === "number" ? args.limit : call.settings.searchHits;
     // At most what the setting allows, with how many more were found beyond what is listed.
-    const found = await worldSearchFound(call, reading, words, args.kind as SearchKind | undefined);
-    if (found.length === 0) return reply.line("none_found", { words });
     const shown = Math.min(asked, call.settings.searchHits);
-    if (found.length > shown) reply.line("more_found", { words, shown, more: found.length - shown });
+    const { found, total } = await worldSearchFound(call, reading, words, args.kind as SearchKind | undefined, shown, call.signal);
+    if (found.length === 0) return reply.line("none_found", { words });
+    if (total > shown) reply.line("more_found", { words, shown, more: total - shown });
     const hits = found.slice(0, shown).map((h): JsonObject => {
       const mark = livePromiseOf(reading.state, reading.ctx, h.ref);
       if (mark === null) return { ...h } as JsonObject;
@@ -575,11 +575,12 @@ export const WORLD_SEARCH: ToolSpec = {
  * search the call is given (its state index), then (S17Story, quests) the quests whose name, objective and stages hold the words; with
  * `kind`, of that sort alone, a quest's asked of the quests alone. The World page's search runs it as the tool does.
  */
-export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search" | "offThread"> }, reading: Reading, words: string, kind: SearchKind | undefined): Promise<StateHit[]> {
+export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search" | "offThread"> }, reading: Reading, words: string, kind: SearchKind | undefined, limit: number, signal?: AbortSignal) {
+  let count: number | undefined;
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
-  const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit: Number.MAX_SAFE_INTEGER });
-  const fromQuests = kind === undefined || kind === "quest" ? searchedQuests(call, reading, words) : [];
-  return [...fromState, ...fromQuests];
+  const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit, signal, count: n => { count = n; } });
+  const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words)) : [];
+  return { found: [...fromState, ...fromQuests.slice(0, Math.max(0, limit - fromState.length))], total: (count ?? fromState.length) + fromQuests.length };
 }
 
 /** How many rolls the turn has recorded for someone: the next of theirs is drawn after these. Read inside the write that records the next, so two rolls made at once are counted apart. */

@@ -21,6 +21,7 @@ export const recoveryWords = {
   absent: "This request was never admitted. Check the service again before reviewing another operation.",
   pending: "A previous request is unresolved. Check its result before making another request.",
   reconnect: "Reconnect",
+  limited: "The service reached its start limit. Check why it stopped before starting it again. The service manager may still require a wait.",
   reconnectFirst: "The service is answering. Reconnect this drawer first. Your drafts stay here.",
   wait: "Wait for idle",
   waiting: "Waiting for work to finish. You can stop waiting at any time.",

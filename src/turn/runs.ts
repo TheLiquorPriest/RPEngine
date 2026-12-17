@@ -685,6 +685,10 @@ export class Runs {
    * (`playedUnder`). A turn a migration carried, which RPE never played, is not one of them.
    */
   newestPlayed(user: string, count: number, within: { chat?: string; from?: number; to?: number } = {}): { turn: string; received: number; under: string[] }[] {
+    return Runs.newestPlayed(this.db, user, count, within);
+  }
+
+  static newestPlayed(db: Database, user: string, count: number, within: { chat?: string; from?: number; to?: number }) {
     const where = ["user = ?", "session <> ?"];
     const args: (string | number)[] = [user, CARRIED_SESSION];
     if (within.chat !== undefined) {
@@ -700,7 +704,7 @@ export class Runs {
       having.push("min(received) < ?");
       args.push(within.to);
     }
-    return this.db
+    return db
       .query<{ turn: string; received: number; held: string }, (string | number)[]>(
         `SELECT turn, min(received) AS received, COALESCE(json_group_array(held) FILTER (WHERE held IS NOT NULL), '[]') AS held FROM turn_run WHERE ${where.join(" AND ")} GROUP BY turn${having.length === 0 ? "" : ` HAVING ${having.join(" AND ")}`} ORDER BY 2 DESC, turn DESC LIMIT ?`,
       )

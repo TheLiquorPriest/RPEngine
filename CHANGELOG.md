@@ -2,6 +2,18 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.12 "Esmeralda" (alpha), 17 Dec 2026
+
+Carries RPH 1.2.2.5.06 "Stock" on Pi 1.10.0.
+
+### Mended
+
+- The Assistant can start several helpers together in a long thread without each one reading the entire thread again. Work shows earlier helpers across restarts, even when one tool call takes several pages. Stop stays available while Work catches up.
+- Searches can share a read and wait their turn when several helpers look at the same world or chat. A busy search tells you it can be tried again. Saving a story item keeps its receipt even if the updated view cannot be read.
+- If recovery keeps stopping at the same step, the Assistant pauses at the restart limit. Send another message to continue with the waiting one, or use Stop.
+- RPE can reconnect to chat events after a stall while you are still signed in. The connection notice shows events and relay separately and tells you when to sign in again.
+- Recovery offers Start when the service has stopped after too many starts. A service still answering and busy with your work can wait for idle.
+
 ## 3.2.2.5.11 "Esmeralda" (alpha), 17 Dec 2026
 
 Carries RPH 1.2.2.5.05 "Stock" on Pi 1.10.0.

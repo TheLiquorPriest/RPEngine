@@ -14,7 +14,7 @@ import type { Dispatch, Guard } from "./service";
 import { pinProcess } from "./pidfd";
 import { control, exitId, newId, pulseFile, target, type Health, type Pulse } from "./runtime";
 import { operationRoot } from "./operation";
-import { field, fragment, requireFact, safePath, verifyRuntime, type Loaded } from "./unit";
+import { field, fragment, requireFact, safePath, stoppedState, verifyRuntime, type Loaded } from "./unit";
 
 export const managerPath = "/usr/bin/systemctl";
 
@@ -93,7 +93,12 @@ export async function sampleRuntime(ctl: Systemctl, service: RpeService, text: s
   const sample: Sample = { build, statement: hash, unit: sha256(JSON.stringify([service, text])), target: target(config), state: "unknown", maintenance: "none", pid: 0, invocation: "" };
   const state = get("ActiveState");
   if (get("Job") && get("Job") !== "0") return { ...sample, maintenance: "unknown", issue: "job" };
-  if (get("Result") === "start-limit-hit") return { ...sample, state: "failed", issue: "limit" };
+  if (get("Result") === "start-limit-hit") {
+    const stopped = stoppedState(get);
+    const generation = get("InactiveEnterTimestampMonotonic");
+    if (!stopped || !/^\d+$/.test(generation)) return { ...sample, issue: "limit" };
+    return { ...sample, state: stopped === "failed" ? "failed" : "stopped", generation, issue: "limit" };
+  }
   if (state === "inactive" && get("SubState") === "dead" && get("MainPID") === "0") return { ...sample, state: "stopped",
     generation: get("InactiveEnterTimestampMonotonic") };
   if (state === "failed") return { ...sample, state: "failed" };
@@ -141,7 +146,9 @@ export async function arm(ctl: Systemctl, service: RpeService, action: Dispatch[
   const before = await progress(ctl, service);
   requireFact(["", "0"].includes(before.job) && Number.isSafeInteger(before.restarts));
   if (action === "start") {
-    requireFact(before.active === "inactive" && before.sub === "dead" && before.pid === "0" &&
+    const stopped = sample.state === "stopped" && before.active === "inactive" && before.sub === "dead";
+    const limited = sample.state === "failed" && sample.issue === "limit" && before.active === "failed" && before.sub === "failed";
+    requireFact((stopped || limited) && before.pid === "0" &&
       /^\d+$/.test(before.generation) && before.generation === sample.generation);
   } else {
     requireFact(before.active === "active" && before.sub === "running" && before.pid === String(sample.pid) &&
@@ -163,7 +170,7 @@ export async function submit(ctl: Systemctl, service: RpeService, config: AppCon
   const end = performance.now() + config.service.managerStopMs + config.commandLine.startMs;
   let anchor: string | undefined;
   if (action === "start") {
-    if (sample.state !== "stopped" || !sample.generation || !valid() || Date.now() >= until) return "refused" as const;
+    if ((sample.state !== "stopped" && !(sample.state === "failed" && sample.issue === "limit")) || sample.pid !== 0 || !sample.generation || !valid() || Date.now() >= until) return "refused" as const;
     const result = await ctl(["--job-mode=fail", "--show-transaction", "--no-block", "start", service.unit]);
     if (result.code) return "unknown" as const;
     const anchors = (result.out + "\n" + result.err).split("\n").filter(line => line.startsWith("Enqueued anchor job "));

@@ -443,7 +443,7 @@ export function castClock(store: Store, user: string, chat: string, turn: string
 
 /** Async off-thread version of `castClock`: runs long uncached folds on a worker thread so RPE's event loop is never blocked. */
 export function castClockOffThread(store: Store, user: string, chat: string, turn: string | null): Promise<CastClock | null> {
-  return store.offThread(() => castClock(store, user, chat, turn));
+  return store.afar(() => castClock(store, user, chat, turn));
 }
 
 /** A row's date in story time as answers and views show it (`{ date }`), or nothing: it has none, or the clock shows none yet. */

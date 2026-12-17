@@ -69,7 +69,7 @@ export function storyFacts(deps: StoryFactsDeps): StoryFacts {
       const user = deps.store.user(scope.user);
       // A chat RPE has not met yet has no messages on its path: every count is 0.
       const messages = user.chat(scope.chat) === null ? [] : user.path(scope.chat);
-      const { covered, unsummarized } = messages.length === 0 ? { covered: new Set<string>(), unsummarized: new Set<string>() } : storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: scope.turn ?? null });
+      const { covered, unsummarized } = messages.length === 0 ? { covered: new Set<string>(), unsummarized: new Set<string>() } : await deps.store.afar(() => storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: scope.turn ?? null }));
       const { window, hiddenReadable, rpeHidden } = await deps.history(scope);
       const isCovered = (place: number): boolean => covered.has(messages[place]?.message ?? "");
       // The places the window counts: those the user did not hide. Where the prompt's history begins comes from `promptStart`.

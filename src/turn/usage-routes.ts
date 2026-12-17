@@ -187,6 +187,7 @@ export const readInReply = shape.named(
 );
 
 export interface UsageRoutesDeps {
+  workers?: import("../app/workers/pool").Workers;
   /** The rows of the model calls. */
   calls: CallRows;
   /** Each turn's runs as kept. */
@@ -364,6 +365,11 @@ export function usageOps(deps: UsageRoutesDeps) {
         embeddings: deps.embeddings === undefined ? null : await deps.embeddings(user).catch(() => null),
         kept: days === null ? null : { setting: USAGE_ROWS_KEPT.key, name: USAGE_ROWS_KEPT.name, days },
       };
+      if (deps.workers && deps.db.filename && deps.db.filename !== ":memory:") {
+        const sums = await deps.workers.run("usageSpan", { path: deps.db.filename, user, within: { chat, from, to },
+          turns: ask.turns, weights, offset });
+        return { ...sums, ...beside };
+      }
       if (ask.turns !== undefined) {
         const played = runs.newestPlayed(user, ask.turns, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
         const sums = calls.sums(user, { turns: played.flatMap((p) => p.under) }, offset, weights);

@@ -344,6 +344,7 @@ export function projectChat({ path, user, chat, dev, ino, query }: ChatRead) {
 }
 
 export function createDbReader(deps: DbReaderDeps): DbReader {
+  let epoch = 0;
   let open: Open | null = null;
   let off: string | null = null;
   let checked: DbState["checked"] = null;
@@ -353,6 +354,7 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
     open?.db.close();
     open = null;
     // A file opened again counts its versions from the start: nothing read before it is known to be as the file stands.
+    epoch++;
     memo.clear();
     stepsKept.clear();
   };
@@ -406,10 +408,10 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
     for (let tried = 1; ; tried++) {
       try {
         const began = performance.now();
-        const out = await run(file().db);
+        const out = run(file().db);
         const took = performance.now() - began;
         if (took >= slowMs) deps.log(`Reading ${what} from Lumiverse's database held RPE for ${Math.round(took)} ms.`);
-        return out;
+        return await out;
       } catch (error) {
         if (error instanceof SourceOff || error instanceof Unreadable) throw error;
         const c = code(error);
@@ -441,7 +443,7 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
 
   const memo = new Memo({ most: () => deps.settings?.().kept ?? KEPT, now: () => Date.now() });
   /** Where Lumiverse's file stands: it moves whenever another connection commits, and for nothing else. */
-  const version = (): Promise<string> => step("the file's version", (db) => String(row(db.query(Q.version).get()).data_version));
+  const version = (): Promise<string> => step("the file's version", (db) => `${epoch}.${row(db.query(Q.version).get()).data_version}`);
   /** What is read of a chat, held while the file stands as it did at the read. */
   const ofChat = async <T>(chat: string, part: string, fill: () => Promise<T>): Promise<T> => memo.get(KEEP.chat(chat), await version(), Infinity, part, fill);
   /**
@@ -462,6 +464,7 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
 
   const reader: DbReader = {
     kind: "database",
+    chatRevision: version,
     bookFile(asker) {
       if (asker !== user) return null;
       const source = file();

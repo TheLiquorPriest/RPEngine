@@ -27,6 +27,7 @@ import { isRecord } from "../shared/json";
 import { jsonEqual } from "../shared/json-patch";
 import { sessionDisplayName } from "../shared/session-name";
 import { type Lane, STANDINGS, type Standing, type TreeView } from "../store";
+import { FoldAwayFailed } from "../store/away";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, nearIds, placeRefOf, recordOr, STORY_DEFAULTS, type StoryCall, type StoryClock, storyClock, type StoryToolSpec, treeOf, valueView } from "./kit";
 import { storyAt } from "./path";
@@ -540,17 +541,33 @@ async function storyLanes(args: JsonObject): Promise<readonly CallLane[]> {
   return [{ lane: STORY_LANE, args: { operations: writing } }];
 }
 
+// A moved path invalidates the pure plan only. The writer never retries
+// after accepting a change, even if the following display read fails.
+const moved = Symbol("story path moved");
+
 async function recordOperations(args: JsonObject, call: StoryCall): Promise<Reply> {
+  for (;;) {
+    call.signal?.throwIfAborted();
+    const result = await planStory(args, call);
+    if (result !== moved) return result;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+
+async function planStory(args: JsonObject, call: StoryCall): Promise<Reply | typeof moved> {
   const reply = call.reply();
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_operations", {}).fail();
   const turn = call.scope.turn ?? null;
   const { store, writes } = call.deps;
-  const record = await store.offThread(() => recordOr(call, reply));
+  const mark = () => store.user(call.scope.user).stateKey(call.scope.chat, turn);
+  const pinned = store.markOf(call.scope.user, call.scope.chat);
+  const record = await store.afar(() => recordOr(call, reply));
   if (record === null) return reply;
   let view: TreeView | undefined;
   const placeRef = (words: string) => placeRefOf((view ??= treeOf(call)), words);
-  const preState = await store.offThread(() => storyPreState(call));
+  const before = mark();
+  const preState = await store.afar(() => storyPreState(call));
 
   const nearOnlyIdx = new Set<number>();
   for (const [i, raw] of list.entries()) {
@@ -575,7 +592,7 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
 
   const reading: Reading = {
     record,
-    clock: await store.offThread(() => storyClock(store, call.scope.user, call.scope.chat, turn)),
+    clock: await store.afar(() => storyClock(store, call.scope.user, call.scope.chat, turn)),
     turn,
     lines: call.lines,
     agent: call.agent,
@@ -608,7 +625,7 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   const laterCtx = laterPathContext(store.user(call.scope.user), call.scope.chat, turn);
   const storyOverwrites: OverwriteHit[] = [];
   if (laterCtx !== null && read.length > 0) {
-    const headStory = StoryRecord.read(store, call.scope.user, storyAt(store.user(call.scope.user), call.scope.chat, null));
+    const headStory = await store.afar(() => StoryRecord.read(store, call.scope.user, storyAt(store.user(call.scope.user), call.scope.chat, null)));
     for (const r of read) {
       if (r.op === OVERLAY) continue;
       const p = r as Planned;
@@ -638,9 +655,11 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
 
   const writer = { user: call.scope.user, chat: call.scope.chat, turn, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null };
   const overlay = call.deps.overlay;
-  let recorded: StoryRecorded[];
+  let recorded: StoryRecorded[] | typeof moved;
   try {
     recorded = read.length === 0 ? [] : await writes.run((db) => {
+      call.signal?.throwIfAborted();
+      if (pinned !== store.markOf(call.scope.user, call.scope.chat) || before !== mark()) return moved;
       // The lore lane's word on every overlay's entry comes first: one it does not know refuses the call whole, and nothing is recorded; one it knows by another id is kept under that id.
       for (const r of read) {
         if (r.op !== OVERLAY) continue;
@@ -668,10 +687,29 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
     reply.line("overlay_unknown", { n: error.n, entry: error.entry, near: textOf(error.near) });
     return reply.line("nothing_recorded", {}).fail();
   }
+  if (recorded === moved) return moved;
   const written = new Map(read.map((r, i) => [r.n, recorded[i]] as const));
 
-  // How each item now stands, read again as the turn sees it.
-  const after = recordOr(call, reply);
+  // The receipt depends only on the committed rows, even if a worker
+  // cannot project the updated story. Never resubmit the write for a view.
+  const receipt: JsonObject[] = [];
+  for (const { read: r } of ops) {
+    if (!r) continue;
+    const row = written.get(r.n);
+    const { n, op } = r;
+    if (op === OVERLAY) receipt.push({ n, op, entry: (r as PlannedOverlay).entry, ...(row ? { overlay: row.change } : { recorded: false }) });
+    else if ((r as Planned).stands) receipt.push({ n, op, id: (r as Planned).item, stands: true });
+    else receipt.push({ n, op, id: row?.item ?? null });
+  }
+  if (call.keepChanges !== undefined && recorded.length > 0) reply.details = { ...reply.details, changes: recorded.map((row) => row.change) };
+  reply.receipt({ operations: receipt });
+  let after: StoryRecord | null;
+  try {
+    after = await store.afar(() => recordOr(call, reply));
+  } catch (error) {
+    if (!(error instanceof FoldAwayFailed) || !recorded.length) throw error;
+    return reply.data({ operations: receipt, projection: { unavailable: error.reason } });
+  }
   if (after === null) return reply;
   if (laterCtx !== null && storyOverwrites.length > 0) {
     await reportOverwrites(reply, storyOverwrites, {
@@ -683,7 +721,6 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   }
   const spans = allSpans(after);
   const operations: JsonObject[] = [];
-  const receipt: JsonObject[] = [];
   for (const [idx, o] of ops.entries()) {
     if (nearOnlyIdx.has(idx)) {
       const given = list[idx] as JsonObject;
@@ -725,8 +762,6 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
         });
       }
       operations.push({ n: ov.n, op: ov.op, entry: ov.entry, wrote: { text: ov.note }, ...(ov.prov !== undefined ? provenanceData(ov.prov) : {}), ...(done !== undefined ? { written: { overlay: done.change, entry: ov.entry, note: ov.note } } : { recorded: false }) });
-      // The entry is named as the lore lane knows it, which may be another id than the call's.
-      receipt.push({ n: ov.n, op: ov.op, entry: ov.entry, ...(done !== undefined ? { overlay: done.change } : { recorded: false }) });
       continue;
     }
     const p = r as Planned;
@@ -734,7 +769,6 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
       const held = after.items.get(p.item);
       reply.report("stands_already", { n: p.n, op: p.op, id: p.item });
       operations.push({ n: p.n, op: p.op, id: p.item, stands: true, now: held === undefined ? null : itemView(after, held, reading.clock, spans) });
-      receipt.push({ n: p.n, op: p.op, id: p.item, stands: true });
       continue;
     }
     const row = written.get(p.n);
@@ -774,10 +808,8 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
       });
     }
     operations.push({ n: p.n, op: p.op, id: row?.item ?? null, wrote: valueView(after, p.value, reading.clock), ...(p.prov !== undefined ? provenanceData(p.prov) : {}), ...(nearPayload !== undefined ? { near: nearPayload } : {}), now: item === undefined ? null : itemView(after, item, reading.clock, spans) });
-    receipt.push({ n: p.n, op: p.op, id: row?.item ?? null });
   }
-  if (call.keepChanges !== undefined && recorded.length > 0) reply.details = { ...reply.details, changes: recorded.map((row) => row.change) };
-  return reply.data({ operations }).receipt({ operations: receipt });
+  return reply.data({ operations });
 }
 
 export const STORY_RECORD: StoryToolSpec = {

@@ -1,5 +1,5 @@
-// The engine's read workers (§4.1, §6.8). Hold one admission across host lookups and the
-// worker's read-only transaction. Neither a world nor a live database crosses the message port.
+// The engine's read workers (§4.1, §6.8). Release preparation admission before the
+// worker's read-only transaction or a nested read. Neither a world nor a live database crosses the message port.
 import { deserialize, serialize } from "bun:jsc";
 import type { FilesPort, Scope } from "rp-harness/contract";
 import { SETTINGS } from "rp-harness/helpers";
@@ -91,7 +91,7 @@ export function checkRead(brief: ReadBrief, store: Store, scope: Scope): void {
 
 export class ReadRefused extends Error {
   override name = "ReadRefused";
-  constructor(readonly reason: "oversized" | "stale" | "overload" | "unavailable" | "timeout") {
+  constructor(readonly reason: "oversized" | "stale" | "overload" | "unavailable" | "timeout", readonly busy?: WorkersBusy) {
     super(reason);
   }
 }
@@ -213,7 +213,9 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
     try {
       active.throwIfAborted();
       authorized();
-      release = workers.admitRead(scope.user);
+      release = await workers.waitRead(scope.user, active);
+      active.throwIfAborted();
+      authorized();
       const mark = readMark(store, scope, version);
       const levels = files && await portTexts({
         layers: (at) => files.layers(at),
@@ -225,6 +227,10 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
       limits.readBytes = reads.readBytes ?? limits.readBytes;
       limits.readSources = reads.readSources ?? limits.readSources;
       const brief = { path: store.db.filename, settings: reads.settings ?? {}, mark, limits, remaining: limits.readBytes, ...version };
+      // Preparation and worker admission are independent. Nested lore
+      // lookups must be able to prepare even on a single-thread host.
+      release();
+      release = undefined;
       const result = await work(brief, active);
       active.throwIfAborted();
       authorized();
@@ -239,7 +245,7 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
     } catch (error) {
       signal?.throwIfAborted();
       if (active.aborted || error instanceof WorkersClosed) throw unavailable();
-      if (error instanceof WorkersBusy) throw new ReadRefused("overload");
+      if (error instanceof WorkersBusy) throw new ReadRefused("overload", error);
       if (error instanceof ReadRefused) throw error;
       throw new ReadRefused("unavailable");
     } finally {

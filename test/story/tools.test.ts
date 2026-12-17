@@ -6,6 +6,7 @@ import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { type LoreOverlay, type StoryDeps, storyTools, STORY_TOOLS } from "../../src/story/index";
 import { storyClock } from "../../src/story/kit";
 import { asHarnessPasses, CHAT, openTable, type Table, type TableOptions, USER } from "./rig";
+import { FoldAwayFailed } from "../../src/store/away";
 import { settingClock } from "../../src/store/blank";
 import { engine, tick } from "../store/fixtures";
 
@@ -84,6 +85,21 @@ function approvals(permission: LanePermission, answer: ApprovalAnswer = { go: tr
 }
 
 describe("story_record", () => {
+  test("a refused projection after the write returns the original receipt once", async () => {
+    const { t, call } = await bench();
+    const turn = await t.begin();
+    const afar = t.store.afar.bind(t.store);
+    t.store.afar = async read => {
+      if (t.record(turn).of("beat").length) throw new FoldAwayFailed("worker_failed", { user: USER, startOf: turn.id }, "unavailable");
+      return afar(read);
+    };
+    const result = await call("story_record", { operations: [{ op: "beat", text: "A boat arrives." }] }, turn.id);
+    expect(result.error).toBeUndefined();
+    const held = t.record(turn).of("beat");
+    expect(held).toHaveLength(1);
+    expect(dataOf(result)).toEqual({ operations: [{ n: 1, op: "beat", id: held[0]?.id }], projection: { unavailable: "worker_failed" } });
+  });
+
   test("records many operations in one call and answers what each wrote and how its item now stands", async () => {
     const b = await bench();
     await b.t.play();

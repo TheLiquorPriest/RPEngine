@@ -29,6 +29,26 @@ async function until(what: string, check: () => boolean): Promise<void> {
   }
 }
 
+test("sibling reads share immutable work and cancelling one waiter leaves the other alive", async () => {
+  const workers = new Workers({ threads: 1, siblings: 2, decodedBytes: 128, readBytes: 128, name: "readers", log });
+  closing.push(() => workers.close());
+  const first = new AbortController(), second = new AbortController();
+  const result = Promise.withResolvers<string>();
+  const starts: AbortSignal[] = [];
+  const read = (s: AbortSignal) => workers.shared("same owner and revision", s, async active => {
+    starts.push(active);
+    return result.promise;
+  });
+  const cancelled = read(first.signal).catch(error => error);
+  const retained = read(second.signal);
+  first.abort();
+  expect(await cancelled).toBe(first.signal.reason);
+  expect(starts).toHaveLength(1);
+  expect(starts[0]!.aborted).toBe(false);
+  result.resolve("present");
+  expect(await retained).toBe("present");
+});
+
 test("a thread with no task ends after the idle time, and the next task starts another; the index file's writer writes on after its thread ended", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rpe-workers-"));
   closing.push(async () => rmSync(dir, { recursive: true, force: true }));

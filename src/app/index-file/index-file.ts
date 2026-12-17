@@ -28,6 +28,7 @@ export interface IndexFileOptions {
 }
 
 export class IndexFile {
+  #revision = 0;
   #closing: Promise<void> | null = null;
   readonly #at: IndexAt;
   // The SQLite thread may be blocked in BEGIN IMMEDIATE when the main thread reaches its deadline.
@@ -81,19 +82,26 @@ export class IndexFile {
   /** Indexes `docs` of the user's in `index`: a text of a new revision replaces the one before; one of the same revision is left as it is. */
   async put(index: IndexName, user: string, docs: readonly IndexDoc[]): Promise<{ written: number }> {
     this.#checkOpen();
-    return await this.#writer.run("indexPut", { ...this.#at, index, user, docs, batch: this.#batch });
+    try { return await this.#writer.run("indexPut", { ...this.#at, index, user, docs, batch: this.#batch }); }
+    finally { this.#revision++; }
   }
 
   /** Drops the user's `ids` from `index`. */
   async drop(index: IndexName, user: string, ids: readonly string[]): Promise<{ dropped: number }> {
     this.#checkOpen();
-    return await this.#writer.run("indexDrop", { ...this.#at, index, user, ids, batch: this.#batch });
+    try { return await this.#writer.run("indexDrop", { ...this.#at, index, user, ids, batch: this.#batch }); }
+    finally { this.#revision++; }
   }
 
   /** The user's texts in `index` that hold every word of `query` (with `prefix`, every word as the start of a word), within `scope` (a chat, a book) when one is named, best first, `limit` at most. */
-  async search(index: IndexName, user: string, query: string, options: { scope?: string | null; limit: number; prefix?: boolean }): Promise<IndexHit[]> {
+  async search(index: IndexName, user: string, query: string, options: { scope?: string | null; limit: number; prefix?: boolean; signal?: AbortSignal }): Promise<IndexHit[]> {
     this.#checkOpen();
-    return await this.#workers.run("indexSearch", { ...this.#at, index, user, query, scope: options.scope ?? null, limit: options.limit, prefix: options.prefix === true });
+    const input = { ...this.#at, index, user, query, scope: options.scope ?? null, limit: options.limit, prefix: options.prefix === true };
+    const key = JSON.stringify(["indexSearch", this.#revision, input.path, index, user, query, input.scope, input.limit, input.prefix]);
+    const read = (signal: AbortSignal) => this.#workers.run("indexSearch", input, [], { signal });
+    const signal = options.signal ?? this.#workers.closed;
+    const hits = this.#writer.pending ? await read(signal) : await this.#workers.shared(key, signal, read);
+    return hits.map(hit => ({ ...hit }));
   }
 
   /** The id and revision of each of the user's texts in `index` within `scope` (a chat, a book): what a lane that feeds it from its source holds there. */

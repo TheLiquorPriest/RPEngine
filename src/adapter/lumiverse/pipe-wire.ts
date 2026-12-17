@@ -101,6 +101,7 @@ export interface MissingPermission {
 
 /** How RPE's extension in Lumiverse last said it stands with RPE: what RPE's own pages show. */
 export interface ExtensionStatus {
+  sockets?: { events: string; relay: string };
   /** Whether the extension holds RPE's registration, and so marks the replies RPE plays. */
   registered: boolean;
   /** Why it does not, in words a user is shown; null when it does. */

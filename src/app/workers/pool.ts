@@ -65,12 +65,17 @@ export class WorkersClosed extends Error {
 export class WorkersBusy extends Error {
   override name = "WorkersBusy";
   readonly retryable = true;
+  constructor(readonly task = "read", readonly queueMs = 0, readonly workerMs = 0) {
+    super(`${task} could not start after ${queueMs} ms in the queue (${workerMs} ms running). Retry this read.`);
+  }
 }
 
 /** What a thread answers for one task. */
 type Answer = { ok: true; output: unknown } | { ok: false; name: string; message: string };
 
 interface Job {
+  estimate: number;
+  started?: number;
   task: TaskName;
   input: unknown;
   transfer: readonly Transferable[];
@@ -92,6 +97,9 @@ interface Thread {
 }
 
 export interface WorkersOptions {
+  decodedBytes?: number;
+  readBytes?: number;
+  siblings?: number;
   /** The most threads it runs at once. */
   threads: number;
   /** Waiting reads in addition to running tasks. Defaults to two batches of threads. */
@@ -118,14 +126,68 @@ export class Workers {
   readonly #stop = new AbortController();
   readonly #reads = new Map<string, number>();
   #admitted = 0;
+  readonly #siblings: number;
+  readonly #decodedBytes: number;
+  readonly #readBytes: number;
+  #decoding = 0;
+  #readers = 0;
+  readonly #waiting = new Set<() => void>();
+  readonly #matching = new Map<string, { controller: AbortController; users: number; result: Promise<unknown> }>();
+
+  // Only a revision-pinned, read-only task may opt in. Every subscriber
+  // retains its own deadline and rechecks its own grant before disclosure.
+  async shared<T>(key: string, signal: AbortSignal, start: (active: AbortSignal) => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    let held = this.#matching.get(key);
+    if (!held) {
+      const controller = new AbortController();
+      held = { controller, users: 0, result: start(controller.signal) };
+      this.#matching.set(key, held);
+    }
+    held.users++;
+    const cancelled = Promise.withResolvers<never>();
+    const stop = () => cancelled.reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await Promise.race([held.result as Promise<T>, cancelled.promise]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+      if (!--held.users) {
+        this.#matching.delete(key);
+        held.controller.abort();
+      }
+    }
+  }
+
+  async waitRead(user: string, signal: AbortSignal): Promise<() => void> {
+    const start = performance.now();
+    for (;;) {
+      signal.throwIfAborted();
+      try { return this.admitRead(user); } catch (error) {
+        if (!(error instanceof WorkersBusy)) throw error;
+        if (!this.#backlog || this.#waiting.size >= this.#backlog + this.#siblings)
+          throw new WorkersBusy("read", Math.ceil(performance.now() - start));
+      }
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          signal.removeEventListener("abort", wake);
+          this.#waiting.delete(wake);
+          resolve();
+        };
+        this.#waiting.add(wake);
+        signal.addEventListener("abort", wake, { once: true });
+      });
+    }
+  }
 
   get closed(): AbortSignal {
     return this.#stop.signal;
   }
 
-  #full(fold = false): boolean {
+  #full(): boolean {
     return !this.#idle.length && this.#all.size + this.#ending.size >= this.#threads &&
-      this.#queue.length >= this.#backlog + (fold ? 1 : 0);
+      this.#queue.length >= this.#backlog;
   }
 
   /** Bound preparation too, including time spent awaiting host sources between worker reads. */
@@ -140,6 +202,7 @@ export class Workers {
       if (!held) return;
       held = false;
       this.#admitted--;
+      this.#waiting.values().next().value?.();
       const left = this.#reads.get(user)! - 1;
       if (left) this.#reads.set(user, left);
       else this.#reads.delete(user);
@@ -152,6 +215,9 @@ export class Workers {
   constructor(options: WorkersOptions) {
     if (!Number.isInteger(options.threads) || options.threads < 1) throw new Error(`A pool runs at least one thread, not ${options.threads}.`);
     this.#threads = options.threads;
+    this.#siblings = options.siblings ?? options.threads;
+    this.#decodedBytes = options.decodedBytes ?? Infinity;
+    this.#readBytes = options.readBytes ?? 1;
     this.#backlog = options.backlog ?? 2 * options.threads;
     if (!Number.isSafeInteger(this.#backlog) || this.#backlog < 0) throw new RangeError("backlog");
     this.#name = options.name;
@@ -176,9 +242,19 @@ export class Workers {
     // The separate index writer drains every admitted change, including its close checkpoint.
     // Reserve one extra waiting place for the store's serialized fold.
     const writer = task.startsWith("index") && task !== "indexSearch" && task !== "indexHeld" && task !== "indexRows";
-    if (!writer && this.#full(task === "fold")) return Promise.reject(new WorkersBusy());
+    const reader = !writer && !["parseJson", "fold"].includes(task);
+    const estimate = reader ? Math.max(this.#readBytes, (input as { bytes?: SharedArrayBuffer })?.bytes?.byteLength ?? 0) : 0;
+    const blocked = reader && this.#readers > 0 && (this.#readers >= this.#siblings || this.#decoding + estimate > this.#decodedBytes);
+    // Each sibling may already have one bounded batch of term lookups in
+    // progress. Queue that batch without charging a nested preparation slot.
+    const fanout = task === "indexSearch" ? Math.max(1, Math.floor(this.#siblings / 2)) : 1;
+    const overflow = reader && this.#backlog ? this.#siblings * fanout : 0;
+    const reserved = task === "fold" && !this.#queue.some(job => job.task === "fold");
+    if (!writer && !reserved && (blocked || this.#full()) && this.#queue.length >= this.#backlog + overflow)
+      return Promise.reject(new WorkersBusy(task));
     const done = Promise.withResolvers<TaskOutput<N>>();
     const job: Job = {
+      estimate,
       task,
       input,
       transfer,
@@ -214,6 +290,7 @@ export class Workers {
   async close(): Promise<void> {
     this.#closed = true;
     this.#stop.abort(new WorkersClosed());
+    for (const wake of this.#waiting) wake();
     for (const job of this.#queue.splice(0)) {
       this.#release(job);
       job.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
@@ -235,6 +312,11 @@ export class Workers {
   }
 
   #release(job: Job): void {
+    if (job.started !== undefined && job.estimate) {
+      this.#readers--;
+      this.#decoding -= job.estimate;
+    }
+    this.#waiting.values().next().value?.();
     clearTimeout(job.timer);
     job.release?.();
   }
@@ -289,18 +371,27 @@ export class Workers {
 
   #next(): void {
     while (!this.#closed && this.#queue.length > 0) {
+      const urgent = this.#queue.length > this.#backlog ? this.#queue.findIndex(job => !job.estimate) : -1;
+      const index = urgent >= 0 ? urgent : this.#queue.findIndex(job => !job.estimate || !this.#readers ||
+        this.#readers < this.#siblings && this.#decoding + job.estimate <= this.#decodedBytes);
+      if (index < 0) return;
       let thread: Thread | null;
       try {
         thread = this.#idle.pop() ?? (this.#all.size + this.#ending.size < this.#threads ? this.#start() : null);
       } catch (error) {
-        const job = this.#queue.shift()!;
+        const job = this.#queue.splice(index, 1)[0]!;
         this.#release(job);
         this.#failed(job, error);
         continue;
       }
       if (thread === null) return;
       clearTimeout(thread.idle);
-      const job = this.#queue.shift() as Job;
+      const job = this.#queue.splice(index, 1)[0]!;
+      job.started = performance.now();
+      if (job.estimate) {
+        this.#decoding += job.estimate;
+        this.#readers++;
+      }
       thread.job = job;
       job.thread = thread;
       thread.worker.ref();

@@ -659,7 +659,8 @@ export function turnOps(deps: TurnRoutesDeps) {
       const listed = (found.status === "found" ? found.hits : [])
         .filter((hit) => hit.path.startsWith(folder) && hit.path.length > folder.length)
         .map((hit) => ({ name: hit.path.slice(folder.length).replace(/\/$/, ""), bytes: hit.bytes ?? 0, folder: hit.type === "folder" }));
-      const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
+      const files: TurnFileEntry[] = turns.app ? await turns.app.workers.run("turnTotals", listed)
+        : (await import("../app/workers/tasks")).TASKS.turnTotals(listed);
       return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
     },
     /** Stops a turn going on now (or, with `{ only: "owed" }`, only its post-reply owed pieces); says whether anything was stopped. */

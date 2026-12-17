@@ -29,6 +29,7 @@ export const stateScan: { search: (...args: Parameters<StateSearch["search"]>) =
       const hit = scoreThing(t, said, whole);
       if (hit !== null) found.push(hit);
     }
+    opts.count?.(found.length);
     return ordered(found, opts.limit).map(hitOf);
   },
 };
@@ -36,7 +37,7 @@ export const stateScan: { search: (...args: Parameters<StateSearch["search"]>) =
 /** The search over a chat's state index (`StateIndex.search`), for the user and chat the host's tools are made for. */
 export function indexedSearch(index: StateIndex, who: { user: string; chat: string }): StateSearch {
   return {
-    async search(state, env, words, opts: { kind?: StateKind; limit: number }) {
+    async search(state, env, words, opts: Parameters<StateSearch["search"]>[3]) {
       return (await index.search(who.user, who.chat, state, env, words, opts)).map(hitOf);
     },
   };

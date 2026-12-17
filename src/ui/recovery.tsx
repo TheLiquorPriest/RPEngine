@@ -234,6 +234,7 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
             {road.phase === "direct" && <code class="lre-id">{road.address}</code>}
             {state && <>
               <Row k={words.runtime} v={words.state[state.service]} />
+              {state.issue === "limit" && <span class="rpe-line">{words.limited}</span>}
               <Row k={words.heartbeat} v={words.state[state.heartbeat]} />
               <Row k={words.readiness} v={words.state[state.readiness]} />
               <Row k={words.work} v={words.state[state.work]} />
@@ -245,7 +246,7 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
               <p class="rpe-line" role={action === "interrupt" ? "alert" : undefined}>{action === "interrupt" ? words.risk : words.normal}</p>
               <Row k={words.expires} v={duration(remaining)} />
             </>}
-            <p class="rpe-meta">{words.setup}</p>
+            {(!fresh || state?.service === "unknown") && <p class="rpe-meta">{words.setup}</p>}
             <div class="rpe-recovery-actions">
               <Button onClick={dismiss}>{challenge ? words.cancel : words.close}</Button>
               {waiting ? <Button onClick={() => setWaiting(false)}>{words.stop}</Button> : <>

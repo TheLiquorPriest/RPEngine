@@ -618,8 +618,8 @@ export function worldRoutes(turns: Turns) {
         const reading = await turns.store.afar(() => Reading.of(call));
         // A chat the store does not hold has nothing to find, as an untouched chat has.
         if (!(reading instanceof Reading)) return { words, hits: [], more: 0 };
-        const found = await worldSearchFound(call, reading, words, query.kind);
         const most = query.limit ?? settings.searchHits;
+        const { found, total } = await worldSearchFound(call, reading, words, query.kind, most);
         const things = readingOf(reading.state, env);
         const view = reading.view();
         const hits = found.slice(0, most).map((h) => {
@@ -635,7 +635,7 @@ export function worldRoutes(turns: Turns) {
             ...(mark !== null ? { promised: true, settled: mark.settled, owed: mark.owed } : {}),
           };
         });
-        return { words, hits, more: Math.max(0, found.length - most) };
+        return { words, hits, more: Math.max(0, total - most) };
       },
     }),
     route({

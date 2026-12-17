@@ -241,6 +241,14 @@ export function ExtensionNotice(props: { word: ExtensionWord; onCheck: () => voi
   const check = <Button onClick={props.onCheck}>Check again</Button>;
   return (
     <>
+      {rpe?.sockets && [rpe.sockets.events, rpe.sockets.relay].some(s => ["waiting", "lost", "refused"].includes(s)) && (
+        <Banner tone="neg" icon="alert" title="Lumiverse connection interrupted" actions={check}>
+          <span>Chat events · {rpe.sockets.events}</span><br />
+          <span>Drawer relay · {rpe.sockets.relay}</span><br />
+          <span>{[rpe.sockets.events, rpe.sockets.relay].some(s => s === "lost" || s === "refused")
+            ? "Sign in to Lumiverse again to reconnect." : "RPE will request a fresh ticket automatically."}</span>
+        </Banner>
+      )}
       {rpe === null || rpe.registered ? null : (
         <Banner tone="neg" icon="alert" title="Chats on RPE's connection are not being played" actions={check}>
           <span>RPE's extension in Lumiverse does not hold RPE's registration.</span>

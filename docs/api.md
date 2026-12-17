@@ -8426,6 +8426,8 @@ How RPE's extension in Lumiverse last said it stands with RPE: whether it holds 
 
 ```ts
 export interface ExtensionStatusReply {
+  /** Independent chat event and drawer relay connections. A lost session needs sign-in. */
+  sockets?: { events: string; relay: string };
   /** Whether the extension holds RPE's registration, and so marks the replies RPE plays. */
   registered: boolean;
   /** Why it does not, in words a user is shown; null when it does. */
@@ -15009,6 +15011,7 @@ export interface TalkShown {
   firstSize?: number;
   firstRevision?: string;
   indexState?: string;
+  restartFailures?: number;
   stoppable?: { run: string; generation: string; rev: string; epoch: string };
 }
 ```

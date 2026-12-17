@@ -240,7 +240,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
   const chats = chatLine(user, input.chat);
   const character = findCharacter(db, input.user, chats, input.character);
   if (character === null) return asked.map((name) => ({ name, text: "" }));
-  const { record, clock } = await input.store.offThread(() => ({
+  const { record, clock } = await input.store.afar(() => ({
     record: CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null),
     clock: castClock(input.store, input.user, input.chat, input.turn),
   }));

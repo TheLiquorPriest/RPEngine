@@ -75,7 +75,10 @@ export class HealthHistory {
     const readiness = !valid ? "unknown" : reachable ? "ready" : !grace && at - prev.ready >= lost ? "lost" : "missed";
     const work = reachable && (ready.work === "idle" || ready.work === "busy") ? ready.work : "unknown";
     const issue = state === "running" && valid && (!prev.answered || !prev.seen) ? "unverified" : sample.issue;
-    const action = (issue && issue !== "timeout") || blocked || maintenance !== "none" ? null : state === "stopped" ? "start" :
+    const limited = issue === "limit" && (state === "failed" || state === "stopped") &&
+      sample.pid === 0 && !boot && !!sample.generation && work !== "busy";
+    const action = blocked || maintenance !== "none" ? null : limited ? "start" :
+      issue && issue !== "timeout" ? null : state === "stopped" ? "start" :
       heartbeat === "advancing" && readiness === "ready" && work === "idle" ? "restart" :
       sample.issue === "timeout" && heartbeat === "lost" && readiness === "lost" ? "interrupt" : null;
     const risk = sha256(JSON.stringify([key, issue, heartbeat, readiness, work, maintenance, action]));

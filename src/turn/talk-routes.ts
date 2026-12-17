@@ -30,7 +30,7 @@ const talkShape = shape.named(
   "TalkShown",
   "One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.",
   shape.object({ id: T, chat: nullable(T), agent: T, opened: N, last: N, state: shape.oneOf("open", "closed"), run: nullable(T), first: T,
-    generation: opt(T), epoch: opt(T), rev: opt(T), firstSize: opt(N), firstRevision: opt(T), indexState: opt(T),
+    generation: opt(T), epoch: opt(T), rev: opt(T), firstSize: opt(N), firstRevision: opt(T), indexState: opt(T), restartFailures: opt(N),
     stoppable: opt(shape.object({ run: T, generation: T, rev: T, epoch: T })) }),
 );
 

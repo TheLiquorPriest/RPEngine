@@ -162,6 +162,7 @@ export function createChatReads(deps: ChatDeps): ChatReads {
       const wanted = [...new Set(wordsOf(query.text).map((w) => w.word))];
       const limit = Math.max(0, Math.floor(query.limit ?? settings.limit));
       if (wanted.length === 0 || limit === 0) return [];
+      const revision = await deps.reads.chatRevision?.();
       const found = await deps.feed.searchChat(chat, query.text);
       if (found === null) throw new NoSuchChat(chat);
       const { path, ids } = found;
@@ -192,6 +193,11 @@ export function createChatReads(deps: ChatDeps): ChatReads {
       const hits = [...word.map((h) => ({ ...h, how: "words" as const })), ...near.map((h) => ({ ...h, how: "meaning" as const }))];
       const [read, outside] = await Promise.all([deps.reads.messagesById(chat, hits.map((h) => h.id)), repliesAlone(chat)]);
       const texts = new Map(read.map((m) => [m.id, m] as const));
+      if (revision && revision !== await deps.reads.chatRevision?.() || hits.some(hit => !texts.has(hit.id)))
+        throw new Error("Chat search could not verify every matching message at the original revision.");
+      const [stillReadable, hidden] = await Promise.all([deps.hiddenReadable(chat), deps.rpeHidden(chat)]);
+      if (hits.some(hit => !readableOf({ id: hit.id, hidden: path[hit.i]!.hidden }, stillReadable, hidden)))
+        throw new Error("Message visibility changed during chat search.");
       return hits.flatMap(({ id, i, how }): ChatHit[] => {
         const m = texts.get(id);
         return m === undefined ? [] : [{ id, index: i, role: m.role, name: m.name, snippet: snippetOf(m.text, how === "words" ? (matchAt(m.text, wanted) ?? 0) : 0, settings.snippetChars), how, ...(outside && m.role !== "assistant" ? { story: false as const } : {}) }];

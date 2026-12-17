@@ -61,7 +61,7 @@ export function worldAt(store: Store, user: string, turn: string | null, job: st
 
 /** Async off-thread version of `worldAt`: runs long uncached folds on a worker thread so RPE's event loop is never blocked. */
 export function worldAtOffThread(store: Store, user: string, turn: string | null, job: string | null = null, chat = ""): Promise<ReadContext | null> {
-  return store.offThread(() => worldAt(store, user, turn, job, chat));
+  return store.afar(() => worldAt(store, user, turn, job, chat));
 }
 
 /** Who in the world a name is: the one person with that id or name, none, or the several so named. */

@@ -856,6 +856,10 @@ export class CallRows {
    * is added up connection by connection, so that each connection's calls are weighed by its own weights.
    */
   sums(user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): SpanSums {
+    return CallRows.sums(this.db, user, of, offset, weights, partition);
+  }
+
+  static sums(db: Database, user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): SpanSums {
     const where = ["c.user = ?"];
     const args: (string | number)[] = [user];
     if (partition !== undefined) {
@@ -882,7 +886,7 @@ export class CallRows {
     /** The span's calls summed by `key`, the one that weighs most first; then the one that sent and wrote most, then by the key. */
     const by = (key: string, first: readonly (string | number)[] = []): { key: string | null; spent: Spent }[] => {
       const sums = new Map<string | null, Accumulator>();
-      for (const r of this.db.query<Counted & { cut: string | null; connection: string }, (string | number)[]>(`SELECT ${key} AS cut, c.connection AS connection, ${SPENT} FROM call c WHERE ${span} GROUP BY 1, 2`).all(...first, ...args)) {
+      for (const r of db.query<Counted & { cut: string | null; connection: string }, (string | number)[]>(`SELECT ${key} AS cut, c.connection AS connection, ${SPENT} FROM call c WHERE ${span} GROUP BY 1, 2`).all(...first, ...args)) {
         let sum = sums.get(r.cut);
         if (sum === undefined) sums.set(r.cut, (sum = nothingSpent()));
         add(sum, r, weightsOf(weights, r.connection));
@@ -893,18 +897,18 @@ export class CallRows {
     };
     const total = nothingSpent();
     let withParts = 0;
-    for (const r of this.db.query<Counted & { connection: string; withParts: number | null }, (string | number)[]>(`SELECT c.connection AS connection, ${SPENT}, sum(c.parts IS NOT NULL) AS withParts FROM call c WHERE ${span} GROUP BY 1`).all(...args)) {
+    for (const r of db.query<Counted & { connection: string; withParts: number | null }, (string | number)[]>(`SELECT c.connection AS connection, ${SPENT}, sum(c.parts IS NOT NULL) AS withParts FROM call c WHERE ${span} GROUP BY 1`).all(...args)) {
       add(total, r, weightsOf(weights, r.connection));
       withParts += r.withParts ?? 0;
     }
-    const partsRaw = this.db
+    const partsRaw = db
       .query<{ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number }, (string | number)[]>(
         `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
            COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
          FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`,
       )
       .all(...args);
-    const partsSpentRows = this.db
+    const partsSpentRows = db
       .query<{ part: RequestPartKind; name: string | null; calls: number; tokens: number; cacheRead: number; cacheWrite: number; costSum: number | null; pricedCalls: number }, (string | number)[]>(
         `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
            COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens,
@@ -932,7 +936,7 @@ export class CallRows {
       }
     }
     const parts = [...byPartMap.values()].sort((a, b) => b.tokens - a.tokens || (a.part < b.part ? -1 : a.part > b.part ? 1 : (a.name ?? "") < (b.name ?? "") ? -1 : (a.name ?? "") > (b.name ?? "") ? 1 : 0));
-    const answerRow = this.db
+    const answerRow = db
       .query<{ total: number | null; calls: number }, (string | number)[]>(
         `SELECT sum(c.answer_cost) AS total, count(c.answer_cost) AS calls FROM call c WHERE ${span} AND c.answer_cost IS NOT NULL`,
       )

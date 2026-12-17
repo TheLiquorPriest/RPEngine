@@ -28,6 +28,7 @@ export const extensionStatusReply = shape.named(
   "ExtensionStatusReply",
   "How RPE's extension in Lumiverse last said it stands with RPE: whether it holds RPE's registration, why it does not, and the permissions it says it lacks.",
   shape.object({
+    sockets: shape.optional(shape.object({ events: T, relay: T }), "Independent chat event and drawer relay connections. A lost session needs sign-in."),
     registered: shape.field(shape.yesNo(), "Whether the extension holds RPE's registration, and so marks the replies RPE plays."),
     why: shape.field(shape.nullable(T), "Why it does not, in words a user is shown; null when it does."),
     missing: shape.field(shape.nullable(shape.list(missingPermission)), "The permissions it says it lacks, and why it needs each; null until it has said."),

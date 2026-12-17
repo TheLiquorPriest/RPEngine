@@ -21,6 +21,8 @@ export interface Places {
 }
 
 export interface LumiverseReads {
+  /** A stamp on the owner's current file connection. HTTP has no such proof. */
+  chatRevision?(): Promise<string | undefined>;
   httpBooks?(user: string, brief: ReadBrief, workers: Workers, signal: AbortSignal, mounted: () => boolean): HttpBooks | null;
   bookFile?(user: string): { file: BookFile; current(): boolean } | null;
   /** Which source answers now. */
@@ -86,6 +88,7 @@ export function preferDatabase(database: LumiverseReads & { state(): { off: stri
     get kind() {
       return database.state().off === null ? database.kind : http.kind;
     },
+    chatRevision: () => ask(async source => source.chatRevision?.()),
     bookFile(user) {
       try {
         const local = database.bookFile?.(user);

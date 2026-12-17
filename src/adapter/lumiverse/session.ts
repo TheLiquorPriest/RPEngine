@@ -226,6 +226,7 @@ export class LumiverseSession {
     if (kept === null) return this.current;
     const res = await this.exchange("GET", "/api/auth/get-session", kept.token);
     const body = res.status === 200 ? parse(await res.text()) : null;
+    if (this.kept !== kept) return this.current;
     if (res.status === 401 || (res.status === 200 && (!isRecord(body) || !isRecord(body.user)))) throw this.lost(kept);
     if (res.status !== 200) throw new LumiverseError("unreachable", `Lumiverse at ${this.deps.base} answered ${res.status} when RPE asked about its session.`, res.status);
     this.set({ state: "signed-in", user: kept.user, username: kept.username, signedInAt: kept.savedAt, checkedAt: this.deps.clock.now() });

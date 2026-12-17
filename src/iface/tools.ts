@@ -6,6 +6,7 @@
 // A tool that acts on the chat's own world (`ToolSpec.ownWorld`) takes none.
 
 import type { HostTool } from "rp-harness/contract";
+import { WorkersBusy } from "../app/workers/pool";
 import { ReadRefused } from "../app/workers/reads";
 import { JoinedTurnError } from "../store/types";
 import { readPart } from "../store/words";
@@ -175,6 +176,11 @@ export async function engineTools(deps: EngineDeps): Promise<HostTool[]> {
     call: (base) => ({ ...base, deps, settings, tree: words.tree }),
     // A scope found unreadable while the call ran (a turn joined to another in between) is told as the fact.
     told: (error, call) => {
+      const busy = error instanceof WorkersBusy ? error : error instanceof ReadRefused && error.busy;
+      if (busy) {
+        const refusal = { reason: "overload", retryable: true, task: busy.task, queueMs: busy.queueMs, workerMs: busy.workerMs };
+        return call.reply().line("query_refused", refusal).data(refusal).refusedWith(refusal).fail();
+      }
       if (error instanceof ReadRefused) {
         const refusal = { reason: error.reason, retryable: error.reason !== "oversized" };
         return call.reply().line("query_refused", refusal).data(refusal).refusedWith(refusal).fail();

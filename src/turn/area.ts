@@ -574,7 +574,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         };
         const turnDeps = { turns, board: boardBinding(at, turns, authority), chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
         // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
-        const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
+        const usageDeps = { workers: at.workers, calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
         reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
         at.routes.add("turn", turnRoutes(turnDeps));
         correction = mountCorrection(at, turns, authority);

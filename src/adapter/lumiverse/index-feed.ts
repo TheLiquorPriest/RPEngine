@@ -56,6 +56,8 @@ export interface EntryWord {
 }
 
 /** One place the index and Lumiverse's rows are compared, one at a time per chat or book. */
+class ChatMoved extends Error {}
+
 class Serial {
   readonly #tails = new Map<string, Promise<unknown>>();
 
@@ -71,6 +73,8 @@ class Serial {
 }
 
 export class IndexFeed {
+  readonly #feeding = new Map<string, Promise<LvStep[] | null>>();
+  readonly #ready = new Map<string, { revision: string; path: WeakRef<LvStep[]> }>();
   readonly #chats = new Map<string, Map<string, string>>();
   readonly #books = new Map<string, Map<string, string>>();
   /** The book each entry fed is in. */
@@ -85,9 +89,24 @@ export class IndexFeed {
   }
 
   /** The chat's messages brought up to date in the index: what was added or changed is put, what is gone is dropped. Null where the user has no such chat. */
-  ensureChat(chat: string): Promise<LvStep[] | null> {
+  async ensureChat(chat: string): Promise<LvStep[] | null> {
+    const revision = await this.deps.reads.chatRevision?.();
+    const key = JSON.stringify([chat, revision]);
+    const pending = this.#feeding.get(key);
+    if (pending) return pending;
+    const work = this.#feed(chat, revision);
+    this.#feeding.set(key, work);
+    try { return await work; }
+    finally { this.#feeding.delete(key); }
+  }
+
+  #feed(chat: string, revision: string | undefined) {
     return this.#serial.run(`chat\u0000${chat}`, async () => {
       const { reads, index, user } = this.deps;
+      const ready = this.#ready.get(chat);
+      const cached = ready?.path.deref();
+      if (revision && ready?.revision === revision && cached) return cached;
+      this.#ready.delete(chat);
       const path = await reads.path(chat);
       // A chat deleted, while RPE ran or not: what the index holds of it goes.
       if (path === null) {
@@ -95,11 +114,18 @@ export class IndexFeed {
         return null;
       }
       const had = await this.#had(this.#chats, "messages", chat);
+      // A partial update must compare with the real worker index next time.
+      this.#chats.delete(chat);
       const now = new Map(path.map((s) => [s.id, keyOf(s)] as const));
       const changed = path.filter((s) => had.get(s.id) !== now.get(s.id)).map((s) => s.id);
       const gone = [...had.keys()].filter((id) => !now.has(id));
       for (let at = 0; at < changed.length; at += STRETCH) {
-        const texts = await reads.messagesById(chat, changed.slice(at, at + STRETCH));
+        const ids = changed.slice(at, at + STRETCH);
+        const texts = await reads.messagesById(chat, ids);
+        const present = new Set(texts.map(m => m.id));
+        if (texts.length !== ids.length || ids.some(id => !present.has(id))) throw new Error("Some chat messages were unavailable while indexing.");
+        if (at) await new Promise<void>(resolve => setImmediate(resolve));
+        if (revision && revision !== await reads.chatRevision?.()) throw new ChatMoved("The chat source changed while indexing.");
         await index.put(
           "messages",
           user,
@@ -107,6 +133,10 @@ export class IndexFeed {
         );
       }
       if (gone.length > 0) await index.drop("messages", user, gone);
+      if (revision) {
+        if (revision !== await reads.chatRevision?.()) throw new ChatMoved("The chat source changed while indexing.");
+        this.#ready.set(chat, { revision, path: new WeakRef(path) });
+      }
       this.#chats.set(chat, now);
       return path;
     });
@@ -127,7 +157,12 @@ export class IndexFeed {
   /** What Lumiverse says changed in a chat the feed holds: the chat is brought up to date in the background. */
   changed(chat: string): void {
     if (!this.#chats.has(chat)) return;
-    this.ensureChat(chat).catch((error: unknown) => this.deps.log(`RPE could not bring its search of chat ${chat} up to date: ${error instanceof Error ? error.message : String(error)}`));
+    // A background notification can race the very next edit. Join the
+    // newest revision once. Foreground reads always report a broken pin.
+    this.ensureChat(chat).catch(error => {
+      if (error instanceof ChatMoved) return this.ensureChat(chat);
+      throw error;
+    }).catch((error: unknown) => this.deps.log(`RPE could not bring its search of chat ${chat} up to date: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   /** The chat's search entries let go of, for the Storage page's prune of a living chat's derived rows; the chat is fed again at its next search. */
@@ -139,6 +174,7 @@ export class IndexFeed {
   async #forget(chat: string): Promise<void> {
     const { index, user } = this.deps;
     const ids = (await index.held("messages", user, chat)).map((h) => h.id);
+    this.#ready.delete(chat);
     this.#chats.delete(chat);
     if (ids.length > 0) await index.drop("messages", user, ids);
   }

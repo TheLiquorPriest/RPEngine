@@ -322,6 +322,10 @@ export function openAppStore(app: Pick<App, "db" | "log" | "live" | "paths" | "w
   const handlerFailed = (failure: StoreFailure): void => {
     const { op, chat, turn, change, user } = failure;
     const error = failure.error instanceof Error ? failure.error.message : String(failure.error);
+    if (change === null) {
+      app.log.error("An engine tool failed.", { op, error, user, chat: chat ?? null, turn });
+      return;
+    }
     app.log.error("An engine handler failed on a change, which is recorded as not applied.", { op, error, user, chat: chat ?? null, turn, change });
     if (chat !== undefined) app.live.publish(chat, { kind: "handler_failed", data: { op, error, turn, change } });
   };
@@ -712,7 +716,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     timeoutMs: readTimeoutSeconds === null ? null : readTimeoutSeconds * 1000, readBytes, readSources,
   };
   // A world search's index of tokens in the index file (`store/search.ts`), following each chat's head as the store's writes change it.
-  const stateIndex = new StateIndex({ store, index: app.index, log: (message) => app.log.warn(message), ...global.numbers(STATE_SEARCH_SETTING_DEFS) });
+  const stateIndex = new StateIndex({ store, index: app.index, parallel: Math.max(1, Math.floor(app.config.workers.siblings / 2)), log: (message) => app.log.warn(message), ...global.numbers(STATE_SEARCH_SETTING_DEFS) });
   store.onWrite((user, chats) => stateIndex.notify(user, chats));
   // A character's memories found by the words of a cue through the same index file (`cast/search.ts`), fed as they are searched.
   const memorySearch = new MemorySearch(app.index);
@@ -1337,19 +1341,19 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       // A standing session's work follows the chat's line as the cast reads it (`castAt`): the turns a turn was made after and itself, or
       // the chat's path at its head; a swipe or a delete takes back what a session lived there. A continue's turn stands where the turn it
       // joined stands.
-      line: async (scope, turns) => {
+      line: async (scope, turns) => store.afar(() => {
         const u = store.user(scope.user);
         const into = (turn: string): string => (u.turn(turn) === null ? turn : (u.joinedTo(turn) ?? turn));
         const { order } = castAt(u, scope.chat, scope.turn === undefined ? null : into(scope.turn));
         return turns.map((turn) => order.get(into(turn)) ?? null);
-      },
+      }),
       // The chat a branch was made from, as the store took it on: its sessions begin as that chat's stood where it branched.
       source: async (scope) => {
         const from = store.user(scope.user).chat(scope.chat)?.sourceChat ?? null;
         return from === null ? undefined : { chat: from };
       },
       // The scene a piece of work belongs to (4.51 / 4.55 (c)): the scene open at this turn or closed by it.
-      scene: async (scope) => {
+      scene: async (scope) => store.afar(() => {
         const at = joined(scope);
         const u = store.user(at.user);
         if (u.chat(at.chat) === null) return undefined;
@@ -1359,7 +1363,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         }
         const open = StoryRecord.read(store, at.user, storyAt(u, at.chat, at.turn ?? null)).current("scene");
         return open !== null && open.closedBy === null ? open.id : undefined;
-      },
+      }),
     },
     lore: {
       activated: lorePorts.activated,

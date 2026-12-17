@@ -195,6 +195,9 @@ export class Talks {
       after = row.key;
       let entries: unknown;
       try { entries = row.value && JSON.parse(row.value); } catch { entries = undefined; }
+      // A duplicate entry in the same retained run index is one recovery
+      // candidate. Stock checks its Pi placement and counts the attempt once.
+      const seen = new Set<string>();
       if (Array.isArray(entries) && entries.length <= limits.boardReadRows) for (const entry of entries) {
         if (entry?.what !== "talk" || entry.scope?.user !== user || entry.scope.turn !== undefined ||
             typeof entry.scope.session !== "string" || typeof entry.run !== "string" ||
@@ -207,7 +210,9 @@ export class Talks {
           return !!selected && selected.chat === scope.chat &&
             (scope.chat === undefined || store.user(user).chat(scope.chat)?.deleted === null);
         };
-        if (!current()) continue;
+        const key = JSON.stringify([scope.session, entry.run, entry.agent.definition]);
+        if (!entry.run || !current() || seen.has(key)) continue;
+        seen.add(key);
         track(this.agent(scope).then(agent => {
           if (agent === entry.agent.definition && current()) return talks.recover!(scope, entry.run, agent, this.#sink(scope), current);
         }));

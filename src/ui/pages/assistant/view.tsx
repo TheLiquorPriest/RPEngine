@@ -838,6 +838,9 @@ function ThreadView(props: OpenProps) {
             <Activity {...props} title={title} saved={saved} clock={clock} />
           </Disclosure>}
       </div>
+      {!!thread.talk.restartFailures && <p role="status" class="rpe-line">
+        Recovery paused after {thread.talk.restartFailures} restarts at the same step. Your message is saved. Send a message to resume or use Stop to end this work.
+      </p>}
       {!thread.recent && <Decisions {...props} clock={clock} />}
       {thread.said && <p class="rpe-line" data-talk-said>{thread.said}</p>}
       <Composer {...props} working={working} label={threadLabel(thread)} />

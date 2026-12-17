@@ -20,9 +20,22 @@ function operation(tool: string, args: unknown): string {
   return tool;
 }
 
+// The durable summary omits bodies and arguments. These are the only
+// properties the display fold consumes from a model or tool event.
+type Event = TraceRecord["event"];
+type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
+export type WorkEvent = Event | Pick<Of<"call_started">, "kind" | "model"> |
+  Pick<Of<"call_failed">, "kind" | "failure"> |
+  { kind: "call_ended"; stop: string; error?: boolean; thinkingSummary?: never; text?: never; hasTools: boolean; cutShort?: true } |
+  (Pick<Of<"tool_started">, "kind" | "tool" | "callId" | "invocation"> & { display: string }) |
+  (Pick<Of<"tool_ended">, "kind" | "tool" | "callId" | "invocation" | "resultRef"> & { result: { error: boolean } }) |
+  (Pick<Of<"approval_answered">, "kind" | "tool" | "callId" | "lane" | "question"> & { answer: { go: boolean } }) |
+  { kind: "resumed"; run: "talk"; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; previousRun?: string } |
+  { kind: "resumed"; call: number };
+
 /** Apply a record only to its own run. A tool ending or the parent answering does not settle any helper. */
 export function advanceWork(work: TalkWork, record: TraceRecord | (Pick<TraceRecord, "run" | "seq" | "at" | "agent" | "parent"> & {
-  event: { kind: "agent_started" } | Pick<Extract<TraceRecord["event"], { kind: "agent_ended" }>, "kind" | "status">;
+  event: WorkEvent | { kind: "agent_started" } | Pick<Extract<TraceRecord["event"], { kind: "agent_ended" }>, "kind" | "status">;
 })): TalkWork {
   const { run, seq, at, agent, event } = record;
   if (run !== work.run || seq <= work.seq) return work;
@@ -65,7 +78,7 @@ export function advanceWork(work: TalkWork, record: TraceRecord | (Pick<TraceRec
       }
       break;
     case "tool_started":
-      if (!item.tools.some((t) => t.call === event.callId)) item.tools = [...item.tools, { run, call: event.callId, name: operation(event.tool, event.args), since: at }];
+      if (!item.tools.some((t) => t.call === event.callId)) item.tools = [...item.tools, { run, call: event.callId, name: "display" in event ? event.display : operation(event.tool, event.args), since: at }];
       break;
     case "tool_ended":
       item.tools = item.tools.filter((t) => t.call !== event.callId);
@@ -79,7 +92,6 @@ export function advanceWork(work: TalkWork, record: TraceRecord | (Pick<TraceRec
       }
       // An interrupted chief may still owe a task on restart. Only tool_ended settles that wait;
       // while the runner is terminal the page does not display it as waiting.
-      if (event.status === "done") item.tools = [];
       item.model = null;
       break;
     case "approval_asked": {

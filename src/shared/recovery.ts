@@ -55,7 +55,10 @@ export async function pinned(manifest: unknown, binding: RecoveryBinding): Promi
 }
 
 export function permitted(state: RecoveryObservation): RecoveryAction | null {
-  if (state.maintenance !== "none" || (state.issue && state.issue !== "timeout")) return null;
+  if (state.maintenance !== "none") return null;
+  if (state.issue === "limit") return (state.service === "failed" || state.service === "stopped") &&
+    !state.boot && state.action === "start" && state.work !== "busy" ? "start" : null;
+  if (state.issue && state.issue !== "timeout") return null;
   if (state.service === "stopped" && state.action === "start" && state.work !== "busy") return "start";
   if (state.service !== "running" || !state.boot) return null;
   if (state.action === "restart" && state.heartbeat === "advancing" && state.readiness === "ready" && state.work === "idle") return "restart";

@@ -780,7 +780,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     const limit = query.limit ?? (await cachedTreeSettings(loc)).findLimit;
     const listCacheKey =
       query.by === "list"
-        ? `${namesChat(scope) ? "c" : "u"}\0${locKeyOf(loc)}\0${query.path ?? ""}\0${query.depth ?? 1}\0${limit}`
+        ? `${namesChat(scope) ? "c" : "u"}\0${locKeyOf(loc)}\0${query.path ?? ""}\0${query.depth ?? 1}\0${limit}\0${query.after ?? ""}`
         : undefined;
     if (listCacheKey !== undefined) {
       const cached = listCache.get(listCacheKey);
@@ -839,6 +839,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         walkedDirs.push({ disk: at.disk, stamp: statStamp(at.info ?? (await d.info(at.disk).catch(() => undefined))) });
         for await (const e of walk(loc, at.level, at.rest, at.disk, depth, d)) {
           if (hits.length >= room) break;
+          if (query.after && viewPath(at.level, e.rest) + (e.folder ? "/" : "") <= query.after) continue;
           if (e.folder) {
             if (depth > 1) walkedDirs.push({ disk: e.disk, stamp: statStamp(await d.info(e.disk).catch(() => undefined)) });
             hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf(at.level, e.rest) });
