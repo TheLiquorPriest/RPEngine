@@ -58,10 +58,14 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   const origin = useRef<HTMLElement | null>(null);
   const active = useRef<AbortController | null>(null);
   const refreshAt = useRef(0);
+  const statusRead = useRef({ reconnects: 0, failed: false, delay: 0 });
   const attempt = useRef<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const ask = (op: RecoveryIntent, rejoin = false) => {
     if (active.current) return;
+    const read = statusRead.current;
+    const before = read.reconnects;
+    read.failed = false;
     const controller = new AbortController();
     active.current = controller;
     setIntent(op);
@@ -77,6 +81,12 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
       }
       setIntent(null);
       setResult(answer);
+      // A new worker can answer before the monitor has registered. Retry only
+      // failed reads, never an operation, a prepared offer or a pending receipt.
+      read.failed = op === "status" && answer.kind === "error" && !link.pending();
+      read.delay = read.failed && answer.kind === "error" && ["unpaired", "monitor", "busy", "unavailable", "stale"].includes(answer.reason)
+        ? Math.min(RECOVERY_LIFE_MS, Math.max(poll, tick, read.delay * 2)) : 0;
+      if (read.failed && before !== read.reconnects) ask("status");
       if (rejoin && link.pending() && answer.kind === "status") ask("outcome");
       if (answer.kind !== "status" || answer.observed.work !== "busy" || answer.observed.maintenance !== "none") setWaiting(false);
       if (answer.kind === "outcome" && (answer.outcome === "recovered" || answer.outcome === "fallback")) client.reconnect();
@@ -111,19 +121,27 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
     trigger.current = () => open(document.activeElement as HTMLElement);
     const off = requested?.subscribe(open);
     open(requested?.get() ?? null);
-    ask("status", true);
+    const online = (phase: string) => phase === "direct" || phase === "relay";
+    let previous = client.state.get().phase;
+    let disconnected = previous === "failed" || previous === "signed-out";
     const unsubscribe = client.state.subscribe(({ phase }) => {
-      if (phase === "direct" || phase === "relay") {
+      if (!online(phase)) disconnected ||= online(previous) || phase === "failed" || phase === "signed-out";
+      previous = phase;
+      if (online(phase)) {
+        const returned = disconnected;
+        disconnected = false;
+        if (returned) statusRead.current.reconnects++;
         const retry = attempt.current;
         attempt.current = null;
         setFailed(null);
-        if (retry) ask("status");
+        if (retry || (returned && statusRead.current.failed && !link.pending())) ask("status");
       } else if ((phase === "failed" || phase === "signed-out") && attempt.current) {
         setFailed(attempt.current);
         attempt.current = null;
         ask("status");
       }
     });
+    ask("status", true);
     return () => {
       trigger.current = null;
       off?.();
@@ -141,6 +159,13 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   }, [shown]);
   useEffect(() => {
     if (intent) return;
+    const read = statusRead.current;
+    if (result?.kind === "error" && read.failed && read.delay) {
+      const timer = timers.setTimeout(() => {
+        if (read.failed && !link.pending()) ask("status");
+      }, read.delay);
+      return () => timers.clearTimeout(timer);
+    }
     const polling = shown && (waiting || (result?.kind === "outcome" && result.outcome === "pending"));
     const status = result?.kind === "status";
     if (!polling && !status && result?.kind !== "prepared") return;

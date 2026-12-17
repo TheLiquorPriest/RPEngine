@@ -516,6 +516,64 @@ test("the drawer recovers outside the disabled frame, leaves the draft mounted a
   }
 });
 
+test("Update can race the first monitor read and a reconnect without stranding the closed strip or polling an ordinary account", async () => {
+  const rpe = oldRpe();
+  const state = createStore<ClientState>({ phase: "relay", why: "started" });
+  const operations: RecoveryIntent[] = [];
+  const timers = new Set<() => void>();
+  const reading = Promise.withResolvers<void>();
+  const link: RecoveryLink = {
+    pending: () => false, cancel() {}, async ordinary() { return false; },
+    async ask(intent) {
+      operations.push(intent);
+      if (operations.length === 1) return { kind: "error", reason: "unpaired" };
+      if (operations.length === 2) {
+        await reading.promise;
+        return { kind: "error", reason: "monitor" };
+      }
+      if (operations.length === 3) return { kind: "error", reason: "unenrolled" };
+      return { kind: "status", verified: true, observed: {
+        service: "running", heartbeat: "advancing", readiness: "ready", work: "idle", action: "restart",
+        checkedAt: 10, boot: "returned", maintenance: "none", revision: "next",
+      } };
+    },
+  };
+  const app: UiApp = {
+    client: { ...rpe.client, state }, route: createStore<Route>({ page: "live", chat: null }), shell: "drawer",
+    timers: { now: () => 10, setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn as () => void); } },
+    keptHost: () => { throw new Error(); }, kept: () => Promise.withResolvers<never>().promise, go() {},
+  };
+  const root = page.document.createElement("div");
+  const reconnect = () => {
+    state.set({ phase: "connecting" });
+    state.set({ phase: "relay", why: "returned" });
+  };
+  try {
+    await act(() => render(<AppContext.Provider value={app}><RecoveryStrip link={link} trigger={{ current: null }} />
+    </AppContext.Provider>, root as unknown as HTMLElement));
+    await settled();
+    expect(timers.size).toBe(1);
+    await act(() => { for (const tick of [...timers]) tick(); });
+    await act(reconnect);
+    expect(operations).toEqual(["status", "status"]);
+    reading.resolve();
+    await settled();
+    expect(operations).toHaveLength(3);
+    expect(timers.size).toBe(0);
+    await act(() => state.set({ phase: "relay", why: "still here" }));
+    expect(operations).toHaveLength(3);
+    expect(words(root)).toContain(recoveryWords.unknown);
+    await act(reconnect);
+    await settled();
+    expect(words(root)).toContain(recoveryWords.state.running);
+    expect(operations).toEqual(["status", "status", "status", "status"]);
+  } finally {
+    await act(() => render(null, root as unknown as HTMLElement));
+    expect(timers.size).toBe(0);
+    rpe.client.close();
+  }
+});
+
 test("a failed explicit reconnect unlocks fresh review for the same healthy idle boot, never an automatic restart", async () => {
   const rpe = oldRpe();
   const state = createStore<ClientState>({ phase: "failed", error: "offline" });
