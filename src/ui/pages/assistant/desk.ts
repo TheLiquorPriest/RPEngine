@@ -11,7 +11,7 @@ import type { Saved as TalkEntryShown, Head as TalkShown, Work as TalkWork, Page
 import { commands, type Outcome } from "./commands";
 import type { UiApp } from "../../app";
 import { PAGE_DEFAULTS } from "../../../shared/page-settings";
-import { approvalOf, canAnswer, complete, currentWork, recent, samePage, sameThread, stopTarget, usable, waiting, type Waiting } from "./proof";
+import { approvalOf, approvalRevisions, canAnswer, complete, currentWork, recent, samePage, sameThread, stopTarget, usable, waiting, type Waiting } from "./proof";
 import { recordPicker, type RecordAction, type Selection } from "./selection";
 import { labels } from "./words";
 import { advanceWork, emptyWork } from "../../../shared/talk-work";
@@ -61,6 +61,7 @@ export interface ThreadShown {
   work: TalkWork;
   clockOffset: number;
   workProblem: string | null;
+  moreWork?: () => void;
   drill?: { source: Tool; page: Tool; loading: boolean; problem?: string };
   stale?: boolean;
   /** Lock the change through reread. Show its reply only on the issuing page,
@@ -372,7 +373,7 @@ export function openDesk(
     const tail = { ...(received ? t.tail : NO_TAIL), incomplete: !(candidate && gap?.sawStart) };
     gap = null;
     savedAfter = null;
-    return { ...t, board: undefined, part: undefined, drill: undefined, stale: true, undone: {}, talk: { ...t.talk, stoppable: undefined, run }, work: candidate ?? t.work, tail };
+    return { ...t, board: undefined, part: undefined, drill: undefined, moreWork: undefined, stale: true, undone: {}, talk: { ...t.talk, stoppable: undefined, run }, work: candidate ?? t.work, tail };
   };
   // Only a read begun after the parent handed off to its tools or finished can replace its live words.
   // An older read can contain a different answer with exactly the same words.
@@ -547,7 +548,9 @@ export function openDesk(
       setThread(id, current => {
         if (current.work !== t.work || current.talk.rev !== t.talk.rev) return current;
         const matched = waiting(current, page, rows());
-        return { ...current, board: matched && { run, generation, asking: matched.asking, waits: matched.waits } };
+        if (!matched) return { ...current, board: undefined };
+        return { ...current, board: { run, generation, asking: matched.asking, waits: matched.waits,
+          approvals: approvalRevisions(current, page) } };
       });
     }, () => { if (board === mine) board = undefined; });
   };
@@ -560,13 +563,17 @@ export function openDesk(
       if (health !== mine) return;
       health = undefined;
       setThread(id, t => ({ ...t, memory: service.memory?.service ?? null }));
-    }, () => { if (health === mine) health = undefined; });
+    }, () => {
+      if (health !== mine) return;
+      health = undefined;
+      setThread(id, t => ({ ...t, memory: null }));
+    });
   };
   const fits = (work: TalkWork) => work.agents.length + work.asks.length +
     work.agents.reduce((n, a) => n + a.tools.length, 0) <= rows();
   let during: TraceRecord[] | null = null;
   let workAgain = false;
-  const readWork = (): void => {
+  const readWork = (after?: string): void => {
     if (waitingForRun() || shown.thread?.recent || (address && !shown.thread?.talk.generation)) return;
     const id = shown.open;
     if (id === null || hidden || !alive) return;
@@ -582,7 +589,7 @@ export function openDesk(
     const run = shown.thread?.talk.run;
     const issuedHead = shown.thread?.talk;
     during = buffer;
-    client.call("GET /api/v1/talks/:talk/work", { talk: id }, { signal: reads.signal }).then(
+    client.call("GET /api/v1/talks/:talk/work", { talk: id }, { signal: reads.signal, query: after ? { after } : undefined }).then(
       function accept(snapshot: TalkWork) {
         if (during !== buffer) return;
         if (shown.thread?.loading && readingNow && loss === atLoss) {
@@ -604,7 +611,30 @@ export function openDesk(
             (head?.run && snapshot.run !== head.run && !shown.thread?.stale && head.run === run) ||
             (snapshot.high !== undefined && snapshot.high !== snapshot.seq) ||
             (snapshot.run !== null && (!snapshot.generation || snapshot.generation !== head?.generation))) {
-          setThread(id, (t) => t.talk.run !== run ? t : { ...t, board: undefined, workProblem: snapshot.reason ?? labels.unavailable });
+          setThread(id, t => {
+            if (t.talk.run !== run && t.talk.run !== snapshot.run) return t;
+            // The server can still prove a prefix when a detail has not
+            // landed. Keep the newest matching observation, without actions.
+            const same = snapshot.run === t.work.run && snapshot.generation === t.work.generation;
+            const take = !!snapshot.run && !!snapshot.generation && snapshot.generation === t.talk.generation &&
+              (snapshot.run === t.talk.run || !t.talk.run && (snapshot.ended || snapshot.run === t.talk.stoppable?.run)) &&
+              fits(snapshot) && snapshot.seq > 0 && (snapshot.high === undefined || snapshot.seq <= snapshot.high) &&
+              (same ? snapshot.seq > t.work.seq && !t.work.ended : !pastRuns.has(snapshot.run));
+            const kept = take ? snapshot : t.work;
+            // A later, incomplete read may lack an older helper's parent
+            // edge. Keep already verified stints apart from the lead.
+            const retained = take && same ? t.work.agents.filter(a => a.parent &&
+              !snapshot.agents.some(b => b.stint === a.stint)) : [];
+            const merged = { ...kept, agents: kept.agents.concat(retained) };
+            const display = fits(merged) ? merged : t.work;
+            const work = { ...display, asks: display.asks.map(a => ({ ...a, approval: null })) };
+            const cursor = take && display === merged && !snapshot.gaps?.length && snapshot.next;
+            const moreWork = cursor ? () => {
+              if (shown.thread?.work === work && shown.thread.moreWork === moreWork &&
+                  shown.thread.talk.generation === work.generation && !shown.thread.stale && !during) readWork(cursor);
+            } : undefined;
+            return { ...t, board: undefined, work, moreWork, workProblem: moreWork ? labels.more : snapshot.reason ?? labels.unavailable };
+          });
           if (workAgain) readWork();
           return;
         }
@@ -619,7 +649,8 @@ export function openDesk(
           work = advanceWork(work, record);
         }
         setThread(id, (t) => {
-          if (!fits(work) || t.work.run === work.run && t.work.generation === work.generation && t.work.seq > work.seq) return t;
+          if (!fits(work)) return { ...t, board: undefined, workProblem: labels.more };
+          if (t.work.run === work.run && t.work.generation === work.generation && t.work.seq > work.seq) return t;
           if (t.talk.run !== work.run) {
             // The thread read can report idle before the final work of the run we were showing arrives.
             // Stop can settle before the first work read. Only a signed
@@ -632,7 +663,7 @@ export function openDesk(
             if (work.run !== null && pastRuns.has(work.run) && !work.ended) return t;
           }
           if (gap?.candidate && workAgain && work.run === t.talk.run) return t;
-          if (work.run !== null && !work.ended && work.run !== t.talk.run) {
+          if (work.run !== null && !work.ended && work.run !== t.talk.run && t.talk.stoppable?.run !== work.run) {
             t = advanceRun(t, work.run);
           } else if (gap !== null && work.run === t.talk.run) {
             // Compare the cursor before folding records received since the read. Times and
@@ -645,7 +676,7 @@ export function openDesk(
             gap = null;
           }
           if (opening?.projecting) opening = undefined;
-          return { ...t, board: undefined, work, clockOffset, workProblem: null };
+          return { ...t, board: undefined, work, clockOffset, moreWork: undefined, workProblem: null };
         });
         if (workAgain) readWork();
         else readBoard();
@@ -658,7 +689,7 @@ export function openDesk(
           return;
         }
         if (denied(error)) return revoke(shown.thread?.talk.chat ?? LIVE_JOBS);
-        setThread(id, (t) => ({ ...t, board: undefined, workProblem: errorWords(error) }));
+        setThread(id, (t) => ({ ...t, board: undefined, moreWork: undefined, workProblem: errorWords(error) }));
         if (workAgain) readWork();
       },
     );
@@ -794,9 +825,16 @@ export function openDesk(
           if (turnsRun(record) || movesEntries(record) || (!record.parent && record.event.kind === "call_started")) entries = true;
           continue;
         }
-        if (record.scope.turn || !record.generation || record.generation !== open.talk.generation ||
-            (record.path && record.path.epoch !== open.talk.epoch)) {
+        if (record.scope.turn || record.generation && record.generation !== open.talk.generation ||
+            record.path && record.path.epoch !== open.talk.epoch) {
           entries = refresh = true;
+          continue;
+        }
+        // Unpositioned local trace records invalidate reads only. A
+        // helper's traffic never enters the lead's message stream.
+        if (!record.generation || record.agent?.parent && record.agent.parent !== record.parent?.agent) {
+          refresh = true;
+          if (turnsRun(record) || !record.parent && !record.agent?.parent && movesEntries(record)) entries = true;
           continue;
         }
         if (turnsRun(record) || (record.parent === undefined && movesEntries(record))) entries = true;
@@ -851,6 +889,10 @@ export function openDesk(
           } else if (movesEntries(record) || record.event.kind === "run_ended") {
             savedAfter ??= reading;
           }
+        }
+        if (work.unavailable || work.gaps?.length) {
+          refresh = true;
+          continue;
         }
         const next = advanceWork(work, record);
         if (!fits(next)) {
@@ -1398,11 +1440,12 @@ export function openDesk(
       const t = shown.thread;
       if (!alive || hidden || !t || !t.talk.chat || !t.talk.run || !t.talk.generation || !t.talk.epoch) return;
       const ask = observed ?? t.work.asks.find(a => a.approval === approval);
-      if (!ask?.rev || approvalOf(t, ask) !== approval) return;
+      const rev = ask && (ask.rev ?? t.board?.approvals?.get(ask));
+      if (!ask || !rev || approvalOf(t, ask) !== approval) return;
       const { chat, run, generation, epoch } = t.talk;
       const { signal } = writes;
       controls.issue(t, `approval:${approval}`, "approval", approval,
-        { run, generation, epoch, rev: ask.rev }, signal, async press => {
+        { run, generation, epoch, rev }, signal, async press => {
           const body = { go, press };
           const r: { state: string; receipt?: Receipt } = await client.call("POST /api/v1/chats/:chat/approvals/:approval/answer",
             { chat, approval }, { signal, singleAttempt: true, body });

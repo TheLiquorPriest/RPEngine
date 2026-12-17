@@ -289,8 +289,8 @@ function ToolEntry(props: ChangeControls & { entry: Tool; thread: ThreadShown })
       </div>
       <Parts {...props} />
       {linked.length ? linked.map(a => <Button key={a.stint} size="sm" onClick={e => reveal(e, a.stint)}>
-        {labels.related} · {a.name} · {a.id}
-      </Button>) : <span class="rpe-meta">{labels.noLink}</span>}
+        {labels.related} · {displayName(a.name)} · {displayName(a.id)}
+      </Button>) : entry.work && <span class="rpe-meta">{labels.noLink}</span>}
       <Disclosure summary="What it was asked">
         <Pre text={entry.partial && entry.arguments === null ? labels.missing : json(entry.arguments)} />
       </Disclosure>
@@ -382,41 +382,64 @@ function elapsed(now: number, since: number): string {
   return now < since ? "elapsed time unknown" : duration(now - since);
 }
 
-/** A helper's last words are not proof it finished. A parent's completion is not proof its helpers succeeded. */
+// The run, revision and provider call identify actions, never people.
+function displayName(value: string, fallback = "helper") {
+  return /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{64}/i.test(value) ? fallback : value;
+}
+
+function activityTitle(t: ThreadShown) {
+  const { work, talk } = t;
+  const aligned = work.generation === talk.generation && (!talk.run || work.run === talk.run);
+  if (t.loading) return labels.pending;
+  if (t.workProblem || !aligned) {
+    if (t.workProblem === "preparing") return labels.preparing;
+    if (aligned && work.agents.length) return t.workProblem === labels.more ? labels.more : labels.incomplete;
+    if (t.workProblem) return t.workProblem === "offline" ? "Current activity unknown: offline" : "Current activity unknown.";
+    return labels.noActivity;
+  }
+  if (!talk.run && talk.stoppable?.run === work.run && !work.ended) return labels.parked;
+  const helpers = work.agents.filter(a => a.parent);
+  const done = helpers.filter(a => a.status === "done").length;
+  const failed = helpers.filter(a => a.status === "failed").length;
+  if (helpers.length) return [counted(helpers.length, "helper"), `${done} done`, failed && `${failed} failed`].filter(Boolean).join(" · ");
+  if (work.ended) return "Finished";
+  if (work.asks.some(a => a.approval && !a.answer)) return "Waiting for approval";
+  if (talk.run) return work.agents.length ? "In progress" : labels.preparing;
+  return work.run ? labels.noActivity : labels.idle;
+}
+
 function Work(props: { thread: ThreadShown; now: number }) {
-  const { work, talk, workProblem } = props.thread;
+  const { work, talk } = props.thread;
   const current = currentWork(props.thread);
-  if (work.generation !== talk.generation || workProblem) return <p class="rpe-meta">{labels.noActivity}</p>;
-  if (talk.run !== null && talk.run !== work.run) return <p class="rpe-meta">Activity unknown.</p>;
-  if (!work.agents.length) return <p class="rpe-meta">{labels.noActivity}</p>;
+  if (work.generation !== talk.generation || talk.run && talk.run !== work.run || !work.agents.length) return null;
   return (
     <ul class="rpe-plain lre-stack" data-talk-activity>
-      {taskTree(work).map(({ agent, depth }) => {
+      {taskTree(work).map(({ agent, depth }, index) => {
         const waiting = current && agent.status === null;
         const approval = waiting && work.asks.some((a) => a.agent === agent.id && a.answer === null && a.approval !== null);
         const failed = agent.status === "failed" || agent.status === "limit" || agent.status === "stopped";
         const status = agent.status === "done" && agent.result === null && agent.partial !== null ? "incomplete" :
-          agent.status ?? (approval ? "awaiting approval" : waiting && (agent.model || agent.tools.length) ? "working" : "unknown");
+          agent.status ?? (approval ? "awaiting approval" : waiting ? "working" : "last seen");
         return (
           <li key={agent.stint} class="rpe-talk-tool lre-stack" data-worker={agent.id} data-stint={agent.stint}
             data-depth={depth} tabIndex={-1} style={{ marginInlineStart: `${Math.min(4, depth)}em` }}>
-            {agent.parent && <span class="rpe-meta">{depth ? agent.parent.agent : labels.unknown} · {agent.parent.call}</span>}
             <div class="lre-spread">
-              <strong>{agent.parent === null ? answerer(agent.name) : `${agent.name} · ${agent.id}`}</strong>
+              <strong>{agent.parent === null ? answerer(displayName(agent.name, "Assistant")) : `Helper · ${displayName(agent.id, String(index + 1))} · ${answerer(displayName(agent.name))}`}</strong>
               <Badge tone={failed ? "neg" : "accent"}>{status}</Badge>
             </div>
-            {waiting && agent.model !== null ? <span class="rpe-line">{`Waiting for ${agent.model.name} · ${elapsed(props.now, agent.model.since)}`}</span> : null}
+            {waiting && agent.model !== null ? <span class="rpe-line">{`Waiting for ${displayName(agent.model.name, "the model")} · ${elapsed(props.now, agent.model.since)}`}</span> : null}
             {waiting ? agent.tools.map((tool) => {
               const helpers = work.agents.filter((a) => a.parent?.run === tool.run && a.parent.agent === agent.id && a.parent.call === tool.call && a.status === null);
-              const who = helpers.length === 0 ? tool.name : `${tool.name}: ${helpers.map((a) => a.id).join(", ")}`;
+              const name = displayName(tool.name, displayName(tool.name.split(": ")[0]!, "tool"));
+              const who = helpers.length === 0 ? name : `${name}: ${helpers.map((a) => displayName(a.id, displayName(a.name))).join(", ")}`;
               return <span key={tool.call} class="rpe-line">{`Waiting for ${who} · ${elapsed(props.now, tool.since)}`}</span>;
             }) : null}
             {agent.failure === null ? null : <span class="lre-neg rpe-line">{agent.failure}</span>}
             {agent.partial === null ? null : <><span class="rpe-meta">Partial output · not a final result.</span><Pre text={agent.partial} mono={false} /></>}
-            {agent.result === null ? (agent.parent !== null && !waiting ? <span class="rpe-meta">Result unknown.</span> : null) : (
+            {agent.result === null ? null : (
               <><span class="rpe-meta">{agent.status === "done" ? "Result" : "Output · outcome unknown"}</span><Pre text={agent.result} mono={false} /></>
             )}
-            {agent.summary === null ? <span class="rpe-meta">Thinking summary unavailable.</span> : (
+            {agent.summary === null ? null : (
               <Disclosure summary="Thinking summary"><Pre text={agent.summary} mono={false} /></Disclosure>
             )}
           </li>
@@ -448,7 +471,7 @@ function AskLine(props: { ask: TalkAsk; available: boolean; now: number; busy: b
           )
         }
       >
-        <span>{`${ask.agent} · ${ask.callId} · ${ask.lane} · waiting ${elapsed(props.now, ask.since)}${!props.available ? ` · ${labels.approval}` : ""}`}</span>
+        <span>{`${displayName(ask.agent)} · ${ask.lane} · waiting ${elapsed(props.now, ask.since)}${!props.available ? ` · ${labels.approval}` : ""}`}</span>
       </Banner>
     </li>
   );
@@ -679,13 +702,13 @@ function Decisions(props: OpenProps & { clock: number }) {
   const { work, board } = thread;
   const active = currentWork(thread);
   return <div class="lre-stack" data-decisions>
-    {thread.talk.run && (!board || !active) && <span class="rpe-meta">{labels.unknownWait}</span>}
+    {thread.talk.run && !thread.workProblem && thread.stale && (!board || !active) && <span class="rpe-meta">{labels.unknownWait}</span>}
     {active && board?.waits?.filter(w => w.ended === undefined).map(w => {
       const r = w.reason;
-      const target = r.on === "player" ? r.question : r.on === "approval" ? r.id :
+      const target = r.on === "player" || r.on === "approval" ? "" :
         r.on === "answer" ? [r.tool, ...r.from].join(" · ") : r.on === "join" ? r.pieces.join(", ") :
         r.on === "hold" ? r.reason : r.on === "carry" ? `${r.root} · ${r.done}/${r.of}` : "";
-      return <span key={w.id} class="rpe-line">{[w.agent?.id, labels.waits, r.on, target, elapsed(clock, w.since)].filter(Boolean).join(" · ")}</span>;
+      return <span key={w.id} class="rpe-line">{[w.agent && displayName(w.agent.id), labels.waits, r.on, displayName(target, ""), elapsed(clock, w.since)].filter(Boolean).join(" · ")}</span>;
     })}
     {active && board?.asking?.map(q => {
       const busy = thread.busy.includes(`answer:${q.id}`);
@@ -695,7 +718,7 @@ function Decisions(props: OpenProps & { clock: number }) {
           const answer = new FormData(e.currentTarget).get("answer");
           if (typeof answer === "string" && answer.trim()) props.onRespond?.(q, answer);
         }}>
-        <strong>{labels.question} · {q.agent.id} · {q.call} · {elapsed(clock, q.at)}</strong>
+        <strong>{labels.question} · {displayName(q.agent.id)} · {elapsed(clock, q.at)}</strong>
         <Pre text={q.preview ?? labels.unknown} mono={false} />
         {canAnswer(thread, q) ? <>
           <textarea class="lre-input" aria-label={labels.answer} name="answer" required rows={2} />
@@ -718,8 +741,8 @@ function Decisions(props: OpenProps & { clock: number }) {
       </ul>
     )}
     {thread.receipts?.map(r => <div key={r.op} class="rpe-meta" data-receipt={r.op}>
-      {[labels.receipt, r.requested, r.run, r.generation, r.target, r.state, r.reason, r.affected?.join(", ")].filter(Boolean).join(" · ")}
-      {r.survivors?.length ? <span> · {labels.other} · {r.survivors.join(", ")}</span> : null}
+      {[labels.receipt, r.requested, r.state, r.reason && displayName(r.reason, "")].filter(Boolean).join(" · ")}
+      {r.survivors?.length ? <span> · {labels.other} · {r.survivors.length}</span> : null}
       {r.state !== "effective" && r.state !== "refused" &&
         <Button size="sm" onClick={() => props.onCheck?.(r.op)}>{labels.check}</Button>}
     </div>)}
@@ -731,20 +754,20 @@ function Activity(props: OpenProps & { saved: TalkEntryShown[]; clock: number })
   const others = [...shown.lists.chat.items, ...shown.lists.none.items].filter((t): t is TalkShown =>
     !("kind" in t) && !!t.generation && !!t.run && (t.chat !== thread.talk.chat || t.id !== thread.talk.id));
   const memory = thread.memory;
+  const connection = props.offline ?? props.connection;
+  const lists = Object.values(shown.lists);
   return <aside class="lre-stack" aria-label={labels.work} data-work-pane
       style={props.wide ? { position: "sticky", top: 0, maxHeight: "calc(var(--rpe-room, 80vh) - 10rem)", overflowY: "auto" } : undefined}>
     <div class="lre-spread">
-      <strong>{labels.work}</strong>
+      <strong>{props.wide ? [labels.work, activityTitle(thread)].join(" · ") : labels.work}</strong>
       <Button size="sm" onClick={props.onRefresh}>{labels.refresh}</Button>
     </div>
-    <span class="rpe-meta">{labels.connection} · {props.offline ?? props.connection ?? labels.unknown}
-      {thread.checked && ` · ${labels.checked} ${when(thread.checked)}`}</span>
-    <span class="rpe-meta">{memory && `${labels.memory} · ${bytesWords(memory.holds)}${memory.limit ? " / " + bytesWords(memory.limit) : ""} · `}
-      {labels.unknownHealth}</span>
-    {thread.workProblem && <p class="lre-neg rpe-line">{`Current activity unknown: ${thread.workProblem}`}</p>}
-    {thread.talk.indexState && <span class="rpe-meta">{thread.talk.indexState}</span>}
-    {thread.work.run && <span class="rpe-meta">{labels.progress} · {thread.work.run} · {thread.work.generation ?? labels.unknown} · #{thread.work.seq}</span>}
+    {(connection || thread.checked) && <span class="rpe-meta">{[connection && `${labels.connection} · ${connection}`,
+      thread.checked && `${labels.checked} ${when(thread.checked)}`].filter(Boolean).join(" · ")}</span>}
+    {memory && <span class="rpe-meta">{labels.memory} · {bytesWords(memory.holds)}
+      {memory.limit != null && ` / ${bytesWords(memory.limit)}`}</span>}
     <Work thread={thread} now={props.clock} />
+    {thread.moreWork && !thread.stale && <Button size="sm" onClick={thread.moreWork}>Show more progress</Button>}
     {props.saved.length > 0 && <Disclosure summary={labels.saved}>
       <ol class="rpe-plain lre-stack" data-talk-saved>
         {threadRows(props.saved).map(row => "entry" in row ?
@@ -759,9 +782,10 @@ function Activity(props: OpenProps & { saved: TalkEntryShown[]; clock: number })
       </ol>
     </Disclosure>}
     <Disclosure summary={labels.other}>
-      {!others.length && <span class="rpe-meta">{Object.values(shown.lists).some(l => l.loading || l.problem) ? labels.unknown : labels.noOther}</span>}
+      {!others.length && <span class="rpe-meta">{lists.some(l => l.problem) ? "Could not check other threads." :
+        lists.some(l => l.loading) ? labels.pending : labels.noOther}</span>}
       {others.map(t => <Button key={JSON.stringify([t.chat, t.id, t.generation, t.run])} size="sm" onClick={() => props.onOpen(t.id)}>
-        {t.chat === null ? "Of no chat" : "Of this chat"} · {t.first || t.id} · {t.generation ?? labels.unknown}
+        {t.chat === null ? "Of no chat" : "Of this chat"} · {t.first || when(t.opened)}
       </Button>)}
     </Disclosure>
   </aside>;
@@ -797,9 +821,7 @@ function ThreadView(props: OpenProps) {
           {thread.displaced && <Button onClick={props.onLatest}>{labels.latest}</Button>}
         </div>
         {thread.recent ? null : props.wide ? <Activity {...props} saved={saved} clock={clock} /> :
-          <Disclosure summary={thread.talk.generation && thread.work.generation !== thread.talk.generation
-            ? [labels.work, labels.noActivity].join(" · ")
-            : [labels.work, thread.talk.indexState ?? labels.unknown, thread.work.agents.length].join(" · ")}>
+          <Disclosure summary={[labels.work, activityTitle(thread)].join(" · ")}>
             <Activity {...props} saved={saved} clock={clock} />
           </Disclosure>}
       </div>
