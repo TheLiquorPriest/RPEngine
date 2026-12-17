@@ -250,6 +250,107 @@ function follower(keepRefusals = false): LiveListener & { got: LiveEvent[]; miss
 }
 
 describe("which road the drawer's client takes", () => {
+  test("a remote secure drawer skips HTTP and upgrades after load without dropping a follow or replaying a write", async () => {
+    const timers = new ManualTimers();
+    const address = "https://engine.example";
+    const channel = new Channel(() => ({ status: 200, body: { turn: "one", run: "run" } }), () => ({
+      facts: { token: "rpp_page1", expiresInMs: 600_000, addresses: [ADDRESS, "http://lan.example", address], build: "b", pageSettings: {} }, missing: [],
+    }));
+    const sent = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const request = channel.request.bind(channel);
+    channel.request = async message => {
+      sent.resolve();
+      await release.promise;
+      return request(message);
+    };
+    let cold = true;
+    const { deps, fetched, nextSocket, opened } = browser(url => cold ? refused() : rpeStatus(url), "open", timers);
+    deps.location = { protocol: "https:", hostname: "host.example" };
+    let loaded!: () => void;
+    deps.afterLoad = run => { loaded = run; return () => {}; };
+    const client = track(createClient(extensionConnector(channel, deps)));
+    const live = follower();
+    client.follow(CHAT, live);
+    await live.resets(1);
+    const write = client.call("POST /api/v1/chats/:chat/settle", { chat: CHAT }, { singleAttempt: true });
+    await sent.promise;
+    timers.advance(60_000);
+    expect(fetched.map(f => f.url)).toEqual([address + "/api/v1/status"]);
+    cold = false;
+    loaded();
+    const probe = nextSocket();
+    timers.advance(3000);
+    await probe;
+    await settle();
+    expect(client.state.get().phase).toBe("relay");
+    expect(opened[1].sent.map(s => JSON.parse(s))).toEqual([{ op: "follow", chat: CHAT }]);
+    opened[1].handlers.message(JSON.stringify({ type: "following", chat: CHAT, seq: 1 }));
+    await live.resets(2);
+    expect(client.state.get()).toEqual({ phase: "direct", address });
+    expect(client.subscriptions?.get()).toBe("attached");
+    release.resolve();
+    expect(await write).toEqual({ turn: "one", run: "run" });
+    expect(channel.requests).toHaveLength(1);
+    expect(channel.starts).toBe(1);
+  });
+
+  test("a failed post-load retry waits for display and coalesces repeated drawer openings", async () => {
+    const timers = new ManualTimers();
+    const shown = createStore(false);
+    const channel = new Channel(() => ({ status: 200, body: {} }));
+    let cold = true;
+    const { deps, fetched, nextSocket } = browser(url => cold ? refused() : rpeStatus(url), "open", timers);
+    const client = track(createClient(extensionConnector(channel, deps, undefined, shown)));
+    client.connect();
+    expect((await settled(client)).phase).toBe("relay");
+    timers.advance(3000);
+    await settle();
+    expect(fetched).toHaveLength(2);
+    cold = false;
+    shown.set(true);
+    shown.set(false);
+    shown.set(true);
+    timers.advance(5999);
+    expect(fetched).toHaveLength(2);
+    const probe = nextSocket();
+    timers.advance(1);
+    await probe;
+    await settle();
+    expect(client.state.get().phase).toBe("direct");
+    shown.set(false);
+    shown.set(true);
+    timers.advance(60_000);
+    expect(fetched).toHaveLength(4);
+  });
+
+  test("a silent candidate socket leaves the original relay attached and closing cancels a queued retry", async () => {
+    const timers = new ManualTimers();
+    const shown = createStore(false);
+    const channel = new Channel(() => ({ status: 200, body: {} }));
+    let cold = true;
+    const { deps, fetched, opened, nextSocket } = browser(url => cold ? refused() : rpeStatus(url), "open", timers);
+    const client = track(createClient(extensionConnector(channel, deps, undefined, shown)));
+    const live = follower();
+    client.follow(CHAT, live);
+    await live.resets(1);
+    cold = false;
+    const probe = nextSocket();
+    timers.advance(3000);
+    await probe;
+    await settle();
+    timers.advance(3000);
+    await settle();
+    expect(opened[1].closedByPage).toBeTrue();
+    expect(client.state.get().phase).toBe("relay");
+    expect(client.subscriptions?.get()).toBe("attached");
+    expect(live.resetCount).toBe(1);
+    shown.set(true);
+    client.close();
+    timers.advance(60_000);
+    expect(fetched).toHaveLength(3);
+  });
+
   test("before anything is asked of RPE the page shows no connecting line, and the drawer's start reaches RPE with no page asking", async () => {
     const channel = new Channel(() => ({ status: 200, body: {} }));
     const client = track(createClient(extensionConnector(channel, browser(refused).deps)));

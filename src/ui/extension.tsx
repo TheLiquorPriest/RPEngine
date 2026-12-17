@@ -212,7 +212,8 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   const { root, ctx } = shell;
   const removeStyle = ctx.dom.addStyle(UI_CSS + RECOVERY_CSS);
   const settings = createUiSettings(siteStorage(() => globalThis.localStorage));
-  const client = createClient(extensionConnector(shell.road, deps, settings));
+  const shown = createStore(false);
+  const client = createClient(extensionConnector(shell.road, deps, settings, shown));
   const stopSettings = settings.follow(client);
   // At once, not when a page first asks: with no chat open no page asks, and the drawer should still say how RPE stands.
   client.connect();
@@ -248,7 +249,6 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
     requested.set(origin);
   } : undefined;
   const env: FrameEnv = { openRecovery, client, chat: active, open: go, settings, timers: deps.timers, host: chatHost, kept: keptChunk };
-  const shown = createStore(false);
   const drawer = drawerClient(client, shown, route);
   const app: UiApp = {
     shell: "drawer",

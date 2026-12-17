@@ -66,7 +66,9 @@ function measure(holder: HTMLElement, scroller: HTMLElement): void {
   const drawerBar = holder.closest(".rpe-drawer")?.querySelector(".rpe-drawer-bar");
   for (const bar of drawerBar ? [drawerBar] : document.querySelectorAll(".rpe-web-top")) {
     const r = bar.getBoundingClientRect();
-    if (r.height > 0 && r.bottom > covered) covered = r.bottom;
+    // The drawer bar scrolls through the host's top padding before it
+    // sticks. Its initial bottom leaves a slit above the pinned title.
+    if (r.height > 0) covered = Math.max(covered, drawerBar ? pageBox.top + r.height : r.bottom);
   }
   const top = Math.max(covered, holder.getBoundingClientRect().top);
   holder.style.setProperty("--rpe-lift", `${Math.max(0, Math.round(boxOf(scroller).bottom - bottom))}px`);
@@ -263,12 +265,16 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       if (s !== null && following.current && !holder.current?.querySelector("[data-local-history]")) toLatest(s);
     };
     track();
+    const bar = holder.current?.closest(".rpe-drawer")?.querySelector(".rpe-drawer-bar");
+    const observer = bar && typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    if (bar) observer?.observe(bar);
     window.addEventListener("resize", onResize);
     globalThis.visualViewport?.addEventListener("resize", onResize);
     globalThis.visualViewport?.addEventListener("scroll", onResize);
     return () => {
       unfollow.current?.();
       unfollow.current = null;
+      observer?.disconnect();
       scroller.current = null;
       window.removeEventListener("resize", onResize);
       globalThis.visualViewport?.removeEventListener("resize", onResize);

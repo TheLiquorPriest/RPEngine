@@ -80,6 +80,8 @@ export interface RoadDeps {
   fetch: Fetcher;
   openSocket: SocketOpener;
   timers: Timers;
+  location?: Pick<Location, "protocol" | "hostname">;
+  afterLoad?(run: () => void): () => void;
 }
 
 /** What proves the page to RPE, and how to get another after RPE refused it. */
@@ -97,6 +99,12 @@ export type SocketSettings = Readable<Pick<PageSettings, "reconnectMs" | "reconn
 /** The browser's own fetch, socket and timers. */
 export function browserDeps(): RoadDeps {
   return {
+    location: globalThis.location,
+    afterLoad(run) {
+      if (document.readyState === "complete") run();
+      else window.addEventListener("load", run, { once: true });
+      return () => window.removeEventListener("load", run);
+    },
     fetch: (url, init) => fetch(url, { ...init, cache: "no-store" }),
     openSocket(url, protocols, handlers) {
       const socket = new WebSocket(url, protocols);
@@ -155,7 +163,7 @@ export type Probe = { ok: true } | { ok: false; why: string };
  * served over HTTPS calling a loopback address, and some let the HTTP call through and not the socket,
  * so both are tried.
  */
-export async function probeDirect(base: string, token: string, deps: RoadDeps, timeoutMs: number): Promise<Probe> {
+export async function probeDirect(base: string, token: string, deps: RoadDeps, timeoutMs: number, cancel?: AbortSignal): Promise<Probe> {
   const seconds = `${Math.round(timeoutMs / 100) / 10} s`;
   let hash: string;
   try {
@@ -166,7 +174,8 @@ export async function probeDirect(base: string, token: string, deps: RoadDeps, t
   const nonce = newNonce();
   const controller = new AbortController();
   const timer = deps.timers.setTimeout(() => controller.abort(), timeoutMs);
-  const ask = (path: string) => deps.fetch(new URL(path, base).toString(), { method: "GET", headers: { accept: "application/json" }, signal: controller.signal });
+  const signal = cancel ? AbortSignal.any([controller.signal, cancel]) : controller.signal;
+  const ask = (path: string) => deps.fetch(new URL(path, base).toString(), { method: "GET", headers: { accept: "application/json" }, signal });
   const jsonOf = async (answer: { text(): Promise<string> }): Promise<unknown> => {
     try {
       return JSON.parse(await answer.text());
@@ -187,17 +196,21 @@ export async function probeDirect(base: string, token: string, deps: RoadDeps, t
   } finally {
     deps.timers.clearTimeout(timer);
   }
+  if (cancel?.aborted) return { ok: false, why: "the page stopped trying this address" };
   const { promise, resolve } = Promise.withResolvers<Probe>();
   let handle: SocketHandle | null = null;
   let done = false;
   const finish = (result: Probe): void => {
     if (done) return;
     done = true;
+    cancel?.removeEventListener("abort", stop);
     deps.timers.clearTimeout(wait);
     handle?.close();
     resolve(result);
   };
   const wait = deps.timers.setTimeout(() => finish({ ok: false, why: `its live socket did not open within ${seconds}` }), timeoutMs);
+  const stop = () => finish({ ok: false, why: "the page stopped trying this address" });
+  cancel?.addEventListener("abort", stop);
   try {
     handle = deps.openSocket(socketUrl(base), [LIVE_PROTOCOL, `${TOKEN_PROTOCOL_PREFIX}${token}`], {
       open: () => finish({ ok: true }),

@@ -163,6 +163,7 @@ export interface Connection {
   road: Road;
   credential: Omit<Credential, "renew"> & { renew(signal?: AbortSignal): Promise<boolean> };
   state: Extract<ClientState, { phase: "direct" | "relay" }>;
+  watchDirect?(offer: (next: Connection, signal: AbortSignal) => Promise<void>): () => void;
 }
 
 /** A connection that could not be made, with the state the page shows for it. */
@@ -300,6 +301,7 @@ export function createClient(connector: Connector): RpeClient {
   let lifetime = new AbortController();
   let connectedBefore = false;
   let offLive: (() => void) | null = null;
+  let stopProbing: (() => void) | undefined;
   let closed = false;
   const resets = new Set<() => void>();
   /** The GETs out now, by path: a page that asks the same while one is out shares its answer, one piece of RPE's work. */
@@ -456,6 +458,56 @@ export function createClient(connector: Connector): RpeClient {
     );
   }
 
+  // Keep the relay live until the direct socket has acknowledged the chats.
+  // The credential and the request lifetime survive this change of road.
+  async function upgrade(next: Connection, signal: AbortSignal) {
+    const chats = new Set(listeners.keys());
+    let abandoned = false;
+    const abandon = () => {
+      abandoned = true;
+      next.road.close();
+    };
+    const wait = connector.timers.setTimeout(abandon, connector.settings.values.get().probeMs);
+    signal.addEventListener("abort", abandon);
+    const off = next.road.onLive(update => { if (update.type !== "events") abandon(); });
+    try {
+      await Promise.all([...chats].map(chat => next.road.follow(chat)));
+      if (abandoned || signal.aborted || closed || road?.kind !== "relay") return abandon();
+    } catch {
+      return abandon();
+    } finally {
+      off();
+      signal.removeEventListener("abort", abandon);
+      connector.timers.clearTimeout(wait);
+    }
+    stopProbing?.();
+    stopProbing = undefined;
+    offLive?.();
+    road.close();
+    road = next.road;
+    current = Promise.resolve(next);
+    offLive = road.onLive(update => { if (road === next.road) deliver(update); });
+    shared.clear();
+    surfaces = new WeakMap();
+    boards.clear();
+    queued.clear();
+    interrupted.clear();
+    joining.clear();
+    following.clear();
+    refused.clear();
+    for (const chat of chats) {
+      if (listeners.has(chat)) following.add(chat);
+      else void road.unfollow(chat);
+    }
+    subscriptionState();
+    state.set(next.state);
+    for (const chat of listeners.keys()) {
+      if (following.has(chat)) each(chat, attached);
+      else followOn(next.road, chat);
+    }
+    toldToReadAfresh();
+  }
+
   function connect(): Promise<Connection> {
     if (current !== null) return current;
     state.set({ phase: "connecting" });
@@ -474,6 +526,7 @@ export function createClient(connector: Connector): RpeClient {
         // A page without a chat has no follow acknowledgment to refresh it.
         if (connectedBefore && listeners.size === 0) toldToReadAfresh();
         connectedBefore = true;
+        if (current === attempt) stopProbing = connection.watchDirect?.(upgrade);
         return connection;
       },
       (error: unknown) => {
@@ -552,6 +605,8 @@ export function createClient(connector: Connector): RpeClient {
   }
 
   function drop(): void {
+    stopProbing?.();
+    stopProbing = undefined;
     boards.clear();
     queued.clear();
     interrupted.clear();
@@ -611,6 +666,7 @@ export function createClient(connector: Connector): RpeClient {
   /** One request as RPE answers it: a road found if need be, found again once when the direct road stopped answering under the page, RPE found again when no road reached it, and a refused credential renewed. */
   async function exchange(method: string, path: string, body: string | undefined, options?: RequestOptions): Promise<RoadAnswer> {
     options?.signal?.throwIfAborted();
+    let issued = lifetime;
     let connection = await connect();
     let answer: RoadAnswer;
     try {
@@ -621,6 +677,7 @@ export function createClient(connector: Connector): RpeClient {
         if (closed || road !== connection.road || options?.signal || options?.singleAttempt || !(connector.canSwitch && connection.road.kind === "direct")) throw error;
         // The direct road stopped answering under the page: find a road again, once (unless another call already has).
         if (road === connection.road) client.reconnect();
+        issued = lifetime;
         connection = await connect();
         answer = await send(connection, method, path, body, options);
       }
@@ -628,7 +685,7 @@ export function createClient(connector: Connector): RpeClient {
       if (!options?.signal?.aborted && error instanceof RpeError && error.status === 0) lost(connection, error);
       throw error;
     }
-    if (closed || road !== connection.road) throw new RpeError(0, "The connection changed before the answer arrived.");
+    if (closed || issued !== lifetime) throw new RpeError(0, "The connection changed before the answer arrived.");
     if (answer.status === 401) {
       const signal = options?.signal ?? lifetime.signal;
       signal.throwIfAborted();
@@ -824,7 +881,7 @@ export function webConnector(base: string, tokens: TokenStore, deps: RoadDeps, s
  * before it runs out, asked for again until it comes when the extension cannot give it, and renewed
  * again when RPE refuses it.
  */
-export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settings: UiSettings = createUiSettings(null)): Connector {
+export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settings: UiSettings = createUiSettings(null), shown?: Readable<boolean>): Connector {
   const missing = createStore<readonly MissingPermissionShown[] | null>(null);
   let facts: StartFacts | null = null;
   let timer: unknown = null;
@@ -893,6 +950,62 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
     },
   };
 
+  const secure = deps.location?.protocol === "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(deps.location.hostname);
+  const candidates = (got: StartFacts) => got.addresses.filter(address => !secure || /^https:\/\//i.test(address));
+
+  async function direct(got: StartFacts, tried: string[], signal?: AbortSignal): Promise<Connection | null> {
+    for (const address of candidates(got)) {
+      const probe = await probeDirect(address, got.token, deps, settings.values.get().probeMs, signal);
+      if (closed || signal?.aborted || facts !== got) break;
+      if (probe.ok) return { road: directRoad(address, credential, deps, settings.values), credential, state: { phase: "direct", address } };
+      tried.push(`${address}: ${probe.why}`);
+    }
+    return null;
+  }
+
+  // One retry after the page finishes loading. A later drawer opening can
+  // try again. Coalesce openings and bound their rate by the reconnect waits.
+  const watchDirect: NonNullable<Connection["watchDirect"]> = offer => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { timers } = deps;
+    const { reconnectMs, reconnectMaxMs, probeMs } = settings.values.get();
+    let delay = Math.min(reconnectMaxMs, Math.max(reconnectMs, probeMs));
+    let due = timers.now() + delay;
+    let pending: unknown = null;
+    let probing = false;
+    const retry = async () => {
+      pending = null;
+      if (closed || signal.aborted || !facts) return;
+      probing = true;
+      try {
+        const next = await direct(facts, [], signal);
+        if (next) await offer(next, signal);
+      } finally {
+        probing = false;
+        delay = Math.min(reconnectMaxMs, delay * 2);
+        due = timers.now() + delay;
+      }
+    };
+    const schedule = (wait: number) => {
+      if (pending === null && !probing && !signal.aborted) pending = timers.setTimeout(() => void retry(), wait);
+    };
+    let ready = false;
+    const loaded = () => {
+      ready = true;
+      schedule(delay);
+    };
+    const unload = deps.afterLoad?.(loaded);
+    if (!deps.afterLoad) loaded();
+    const unwatch = shown?.subscribe(visible => { if (ready && visible) schedule(Math.max(0, due - timers.now())); });
+    return () => {
+      controller.abort();
+      unload?.();
+      unwatch?.();
+      timers.clearTimeout(pending);
+    };
+  };
+
   return {
     canSwitch: true,
     missing,
@@ -901,13 +1014,10 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
     async connect() {
       const got = await start();
       const tried: string[] = [];
-      for (const address of got.addresses) {
-        const probe = await probeDirect(address, got.token, deps, settings.values.get().probeMs);
-        if (probe.ok) return { road: directRoad(address, credential, deps, settings.values), credential, state: { phase: "direct", address } };
-        tried.push(`${address}: ${probe.why}`);
-      }
+      const next = await direct(got, tried);
+      if (next) return next;
       const why = tried.length === 0 ? "RPE gave no address this page could try directly." : `This page could not reach RPE directly (${tried.join("; ")}).`;
-      return { road: relayRoad(channel), credential, state: { phase: "relay", why } };
+      return { road: relayRoad(channel), credential, state: { phase: "relay", why }, ...(tried.length ? { watchDirect } : {}) };
     },
     close() {
       closed = true;

@@ -30,8 +30,8 @@ export function recoveryPage(page: Page, browser: Browser = {
   fetch: (path, init) => fetch(path, init),
   storage: () => globalThis.sessionStorage,
 }): RecoveryLink {
-  const document = page.frontendSessionId;
-  const installation = page.host?.extensionInstallationId;
+  let document = page.frontendSessionId;
+  let installation = page.host?.extensionInstallationId;
   let pending = false;
   let ordinarySubject: string | null = null;
   const managed = new Set<string>();
@@ -93,6 +93,12 @@ export function recoveryPage(page: Page, browser: Browser = {
     },
     async ask(intent, timeout, signal) {
       if (active) return failure("busy");
+      // A status read can precede the host's document handshake. Bind each
+      // missing identifier once, never retarget a prepared operation.
+      if (intent === "status") {
+        document ??= page.frontendSessionId;
+        installation ??= page.host?.extensionInstallationId;
+      }
       if (!isId(document) || !safeKey(installation) || !/^[\w-]+$/.test(installation) || !globalThis.crypto?.subtle) return failure("routing");
       const controller = new AbortController();
       active = controller;

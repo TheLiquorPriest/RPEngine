@@ -13,7 +13,7 @@ import { AppContext, type Route, type UiApp, useApp } from "../../src/ui/app";
 import { type ClientState, type Connector, createClient, type RpeClient } from "../../src/ui/client";
 import type { RecoveryLink, RecoveryRoute, RecoveryIntent } from "../../src/shared/recovery-wire";
 import type { RecoveryObservation } from "../../src/shared/recovery";
-import { RecoveryOpen, RecoveryStrip } from "../../src/ui/recovery";
+import { RECOVERY_CSS, RecoveryOpen, RecoveryStrip } from "../../src/ui/recovery";
 import { recoveryWords } from "../../src/ui/recovery-words";
 import { pagesDiffer, slots } from "../../src/ui/pages/runtime/identity";
 import { buildWords } from "../../src/ui/pages/runtime/build-words";
@@ -510,6 +510,51 @@ test("the drawer recovers outside the disabled frame, leaves the draft mounted a
     expect(root.querySelector("textarea")).toBe(draft);
     expect(draft.value).toBe("unfinished");
     expect(rpe.asked.some((ask) => ask.key === "POST /api/v1/service/restart")).toBe(false);
+  } finally {
+    await act(() => render(null, root as unknown as HTMLElement));
+    rpe.client.close();
+  }
+});
+
+test("the compact strip stays on the first handshake, unknown relay, running relay and Direct", async () => {
+  expect(RECOVERY_CSS).toMatch(/@container drawer \(width < 680px\)\s*\{\s*\.rpe-recovery-strip\{flex-wrap:nowrap\}/);
+  expect(RECOVERY_CSS).toContain(".rpe-recovery-strip>.rpe-recovery-compact{display:block;min-width:0;white-space:nowrap");
+  const rpe = oldRpe();
+  const state = createStore<ClientState>({ phase: "connecting" });
+  let reads = 0;
+  const link: RecoveryLink = {
+    pending: () => false, cancel() {}, async ordinary() { return false; },
+    async ask(op) {
+      expect(op).toBe("status");
+      if (++reads < 3) return { kind: "error", reason: "monitor" };
+      return { kind: "status", verified: true, observed: {
+        service: "running", heartbeat: "advancing", readiness: "ready", work: "idle", action: "restart",
+        checkedAt: 10, boot: "returned", maintenance: "none", revision: "next",
+      } };
+    },
+  };
+  let tick!: () => void;
+  const app: UiApp = {
+    client: { ...rpe.client, state, subscriptions: createStore<"attached">("attached") }, route: createStore<Route>({ page: "live", chat: null }), shell: "drawer",
+    timers: { now: () => 10, setTimeout(fn) { tick = fn; return fn; }, clearTimeout() {} },
+    keptHost: () => { throw new Error(); }, kept: () => Promise.withResolvers<never>().promise, go() {},
+  };
+  const root = page.document.createElement("div");
+  const label = () => root.querySelector(".rpe-recovery-compact")!.textContent;
+  try {
+    await act(() => render(<AppContext.Provider value={app}><RecoveryStrip link={link} trigger={{ current: null }} /></AppContext.Provider>, root as unknown as HTMLElement));
+    await settled();
+    expect(label()).toBe("Connecting");
+    await act(() => state.set({ phase: "relay", why: "busy" }));
+    await settled();
+    expect(reads).toBe(2);
+    expect(label()).toBe("Via Lumiverse · Unknown");
+    await act(() => tick());
+    await settled();
+    expect(label()).toBe("Via Lumiverse · Running");
+    await act(() => state.set({ phase: "direct", address: "https://engine.example" }));
+    expect(label()).toBe("Direct · Running");
+    expect(reads).toBe(3);
   } finally {
     await act(() => render(null, root as unknown as HTMLElement));
     rpe.client.close();

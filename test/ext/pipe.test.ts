@@ -614,10 +614,11 @@ describe("independent service recovery", () => {
     let duplicate = false;
     let previous: unknown;
     let controller = new AbortController();
+    let ready = false;
     function mount(document: string) {
       let receive: ((message: unknown) => void) | undefined;
       const link = recoveryPage({
-        host: { extensionInstallationId: route.installation }, frontendSessionId: document,
+        host: { extensionInstallationId: route.installation }, get frontendSessionId() { return ready ? document : undefined; },
         onBackendMessage(handler) { receive = handler; return () => { receive = undefined; }; },
         sendToBackend(payload) {
           expect(JSON.stringify(payload)).not.toContain("signed-in");
@@ -654,6 +655,8 @@ describe("independent service recovery", () => {
       return Object.assign((intent: RecoveryIntent) => link.ask(intent, 3000, controller.signal), link);
     }
     const ask = mount(PAGE);
+    expect(await ask("status")).toEqual({ kind: "error", reason: "routing" });
+    ready = true;
     // Leave room for a simulated expiry while both observations are near the browser clock.
     service.now = Date.now() - 10_000;
     expect((await ask("status")).kind).toBe("status");

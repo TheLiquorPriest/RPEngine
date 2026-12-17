@@ -209,9 +209,11 @@ export function RoadLine(props: { state: ClientState; onRetry: () => void }) {
       );
     case "failed":
       return (
-        <Banner tone="neg" icon="alert" title="Not connected to RPE" actions={<Button onClick={props.onRetry}>Try again</Button>}>
-          <span>{state.error}</span>
-        </Banner>
+        <div data-road="failed">
+          <Banner tone="neg" icon="alert" title="Not connected to RPE" actions={<Button onClick={props.onRetry}>Try again</Button>}>
+            <span>{state.error}</span>
+          </Banner>
+        </div>
       );
     case "signed-out":
       return null;

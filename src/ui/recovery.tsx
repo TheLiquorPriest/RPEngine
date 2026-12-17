@@ -16,12 +16,13 @@ export const RECOVERY_CSS = `
 .rpe-recovery-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);flex-wrap:wrap;font-size:var(--lre-fs-sm)}
 .rpe-recovery-compact{display:none}
 @container drawer (width < 680px){
- .rpe-recovery-strip:has(.rpe-recovery-compact){flex-wrap:nowrap}
- .rpe-recovery-strip:has(.rpe-recovery-compact)>span:first-child{display:none}
- .rpe-recovery-strip>.rpe-recovery-compact{display:block;min-width:0}
+ .rpe-recovery-strip{flex-wrap:nowrap}
+ .rpe-recovery-strip>span:first-child{display:none}
+ .rpe-recovery-strip>.rpe-recovery-compact{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .rpe-recovery-compact[data-warning]{color:var(--lre-warn)}
  .rpe-recovery-strip>.lre-btn{flex:none}
- .rpe-drawer-bar:has(.rpe-recovery-compact)~.rpe-notices>.rpe-road:is([data-road=direct],[data-road=relay]),
- .rpe-drawer-bar:has(.rpe-recovery-compact)~.rpe-notices:has(>.rpe-road:is([data-road=direct],[data-road=relay]):only-child){display:none}
+ .rpe-drawer-bar:has([data-recovery-strip])~.rpe-notices>[data-road],
+ .rpe-drawer-bar:has([data-recovery-strip])~.rpe-notices:has(>[data-road]:only-child){display:none}
 }
 .rpe-recovery-sheet{background:var(--lre-surface);color:var(--lre-fg);border:1px solid var(--lre-border);border-radius:var(--lre-radius);width:min(92vw,28rem);max-height:85dvh;padding:var(--lre-s4);box-sizing:border-box;overflow:auto}
 .rpe-recovery-sheet::backdrop{background:rgba(0,0,0,.5)}
@@ -69,7 +70,11 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
     const controller = new AbortController();
     active.current = controller;
     setIntent(op);
-    void link.ask(op, timeout, controller.signal).then((answer) => {
+    // The document channel can still be opening. Keep the independent
+    // status check available during an outage, but bound a lost first read.
+    const phase = client.state.get().phase;
+    const wait = op === "status" && (phase === "idle" || phase === "connecting") ? Math.min(timeout, poll) : timeout;
+    void link.ask(op, wait, controller.signal).then((answer) => {
       if (controller.signal.aborted) return;
       active.current = null;
       const at = timers.now();
@@ -83,10 +88,12 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
       setResult(answer);
       // A new worker can answer before the monitor has registered. Retry only
       // failed reads, never an operation, a prepared offer or a pending receipt.
-      read.failed = op === "status" && answer.kind === "error" && !link.pending();
-      read.delay = read.failed && answer.kind === "error" && ["unpaired", "monitor", "busy", "unavailable", "stale"].includes(answer.reason)
+      const unknown = answer.kind === "status" && (!answer.verified || answer.observed.service === "unknown");
+      read.failed = op === "status" && (answer.kind === "error" || unknown) && !link.pending();
+      const initializing = !read.delay && answer.kind === "error" && (answer.reason === "authentication" || answer.reason === "routing");
+      read.delay = read.failed && (unknown || initializing || answer.kind === "error" && ["unpaired", "monitor", "busy", "unavailable", "stale"].includes(answer.reason))
         ? Math.min(RECOVERY_LIFE_MS, Math.max(poll, tick, read.delay * 2)) : 0;
-      if (read.failed && before !== read.reconnects) ask("status");
+      if (read.failed && before !== read.reconnects) ask("status", true);
       if (rejoin && link.pending() && answer.kind === "status") ask("outcome");
       if (answer.kind !== "status" || answer.observed.work !== "busy" || answer.observed.maintenance !== "none") setWaiting(false);
       if (answer.kind === "outcome" && (answer.outcome === "recovered" || answer.outcome === "fallback")) client.reconnect();
@@ -123,18 +130,17 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
     open(requested?.get() ?? null);
     const online = (phase: string) => phase === "direct" || phase === "relay";
     let previous = client.state.get().phase;
-    let disconnected = previous === "failed" || previous === "signed-out";
     const unsubscribe = client.state.subscribe(({ phase }) => {
-      if (!online(phase)) disconnected ||= online(previous) || phase === "failed" || phase === "signed-out";
+      const returned = phase !== previous;
       previous = phase;
       if (online(phase)) {
-        const returned = disconnected;
-        disconnected = false;
+        // Include the first successful handshake and a relay upgrade. A
+        // failure arriving after this notification gets one trailing read.
         if (returned) statusRead.current.reconnects++;
         const retry = attempt.current;
         attempt.current = null;
         setFailed(null);
-        if (retry || (returned && statusRead.current.failed && !link.pending())) ask("status");
+        if (retry || (returned && statusRead.current.failed && !link.pending())) ask("status", true);
       } else if ((phase === "failed" || phase === "signed-out") && attempt.current) {
         setFailed(attempt.current);
         attempt.current = null;
@@ -160,9 +166,9 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   useEffect(() => {
     if (intent) return;
     const read = statusRead.current;
-    if (result?.kind === "error" && read.failed && read.delay) {
+    if (read.failed && read.delay) {
       const timer = timers.setTimeout(() => {
-        if (read.failed && !link.pending()) ask("status");
+        if (read.failed && !link.pending()) ask("status", true);
       }, read.delay);
       return () => timers.clearTimeout(timer);
     }
@@ -207,13 +213,15 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
     reconnect ? words.reconnectFirst : action ? words.action[action] : words.unconfirmed;
 
   const road = client.state.get();
-  const compact = connected && fresh && !pending && result?.kind === "status" && state.service === "running"
+  const healthy = connected && fresh && !pending && result?.kind === "status" && state.service === "running"
     && state.heartbeat === "advancing" && state.readiness === "ready" && state.maintenance === "none";
+  const service = pending ? words.receipt : state && fresh ? words.state[state.service] : intent ? words.intent[intent] : words.unknown;
+  const compact = connected ? `${connection === "direct" ? words.direct : words.relay} · ${service}` : words.connection[connection];
   return (
     <>
       <div class="rpe-recovery-strip" data-recovery-strip>
         <span>{words.link} · {words.connection[connection]} · {words.runtime} · {state && fresh ? words.state[state.service] + " · " + duration(age) + " " + words.ago : words.unknown}{pending ? " · " + words.receipt : result?.kind === "outcome" ? " · " + phase : ""}</span>
-        {compact && <span class="rpe-recovery-compact">{connection === "direct" ? words.direct : words.relay} · {words.state.running}</span>}
+        <span class="rpe-recovery-compact" data-warning={healthy ? undefined : "yes"}>{compact}</span>
         <Button size="sm" onClick={(e) => open(e.currentTarget as HTMLElement)}>{words.open}</Button>
       </div>
       {shown && (
@@ -222,6 +230,7 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
             <strong>{words.title}</strong>
             <Row k={words.link} v={words.connection[connection]} />
             {road.phase === "relay" && <span class="rpe-line">{road.why}</span>}
+            {road.phase === "failed" && <span class="rpe-line">{road.error}</span>}
             {road.phase === "direct" && <code class="lre-id">{road.address}</code>}
             {state && <>
               <Row k={words.runtime} v={words.state[state.service]} />

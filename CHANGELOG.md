@@ -2,6 +2,20 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.09 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.04 "Stock" on Pi 1.10.0.
+
+### Changed
+
+- Assistant thread previews show up to two lines. In an open thread, the title stays on one line and the full message stays in the conversation. On a phone, Choose a record and Write at length share a row.
+
+### Mended
+
+- Idle threads no longer show an empty Work panel with an unknown activity warning. Saved work and helper results stay available.
+- On a phone, the drawer keeps the connection and Recovery on one line even while connecting or checking the service. Open Recovery for details.
+- After a refresh, the drawer checks again if the service monitor was still starting. When a direct connection is slow to open, the drawer can switch back from Lumiverse after the page loads or when you reopen the drawer.
+
 ## 3.2.2.5.08 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.04 "Stock" on Pi 1.10.0.

@@ -152,8 +152,12 @@ const OWN_CSS = `
    shell's own colour over it. */
 .rpe-talk-user{align-self:flex-end;max-width:min(88%,42rem);padding:var(--lre-s2) var(--lre-s3);border:1px solid color-mix(in srgb,var(--lre-accent) 40%,transparent);border-radius:var(--lre-r-lg) var(--lre-r-lg) var(--lre-r-sm) var(--lre-r-lg);background:color-mix(in srgb,var(--lre-accent) 16%,transparent)}
 .rpe-talk-who{display:block}
-.rpe-talk-head .lre-page-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lre-fs-md)}
-.rpe-talk-head .lre-page-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+[data-talks] .lre-listrow-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.rpe-talk-head .lre-page-header{flex-wrap:nowrap;min-height:48px}
+.rpe-talk-head .lre-page-titles{flex:1 1 0;min-width:0}
+.rpe-talk-head :is(.lre-page-title,.lre-page-sub){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rpe-talk-head .lre-page-title{font-size:var(--lre-fs-md)}
+.rpe-talk-head .lre-page-header>.lre-iconbtn{margin-left:0}
 .rpe-talk-menu{position:relative}
 .rpe-talk-menu>summary{list-style:none;cursor:pointer}
 .rpe-talk-menu>summary::-webkit-details-marker{display:none}
@@ -172,7 +176,7 @@ const OWN_CSS = `
 .rpe-talk-change>[data-undone]{flex:0 1 auto;text-align:right}
 .rpe-talk-holder{min-width:0}
 /* A thread's header with its way back, held under what covers the top of the view (the web app's bar: --rpe-top, measured by the page). */
-.rpe-talk-head{position:sticky;top:var(--rpe-top,0px);z-index:3;background:var(--lre-bar-bg)}
+.rpe-talk-head{position:sticky;top:calc(var(--rpe-top,0px) + var(--lre-stick-top,0px));z-index:3;background:var(--lre-bar-bg)}
 .rpe-talk-work>.lre-disclosure>summary{font-family:var(--lre-mono);font-size:var(--lre-fs-sm);color:var(--lre-muted)}
 .rpe-talk-work .rpe-talk{padding-top:var(--lre-s2)}
 /* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through).
@@ -261,7 +265,6 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe [data-talk-where] label{display:inline-flex;align-items:center;gap:var(--lre-s1);min-height:44px}
 @container (width < 680px){
 .rpe-live-links>.rpe-live-repeat{display:none}
-.rpe-talk-head :is(.lre-page-title,.lre-page-sub){white-space:normal;text-wrap:pretty}
 .rpe-talk-change-words{flex:1 1 10rem}
 .rpe-talk-actions,.rpe-talk-change,[data-work-pane] .lre-spread{flex-wrap:wrap;min-width:0;max-width:100%}
 .rpe-talk-menu-list{width:min(20rem,88cqi);max-height:50dvh;overflow:auto}
@@ -269,13 +272,20 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-talk-drafting>.rpe-talk-composer{max-height:none}
 .rpe-talk-drafting .rpe-talk-box{flex-direction:column}
 .rpe-talk-drafting .rpe-talk-actions{flex-direction:row}
-.rpe-talk-under{align-items:stretch}
-.rpe-talk-enter{flex:1 0 auto;min-width:0}
+.rpe-talk-composer:not([data-drafting]){padding-top:0;row-gap:0}
+.rpe-talk-under[data-touch] .rpe-talk-enter{display:none}
+.rpe-talk-under>.lre-btn{margin-left:auto}
+.rpe-talk-enter{min-width:0}
 .lre-listrow-content{flex-wrap:wrap}
 .lre-listrow-text{flex-basis:min(100%,10rem)}
 .lre-page-header{flex-wrap:wrap}
 .lre-page-titles{flex-basis:min(100%,9rem)}
 .lre-page-actions{max-width:100%;flex-wrap:wrap}
+}
+@container (width < 520px){
+/* The full editor keeps the Enter setting on narrow keyboards and touch screens. */
+.rpe-talk-composer:not([data-drafting]) .rpe-talk-enter{display:none}
+.rpe-talk-under .lre-btn{padding-inline:var(--lre-s1)}
 }
 @container (max-width:350px){
 .rpe-talk-box{flex-direction:column;align-items:stretch}

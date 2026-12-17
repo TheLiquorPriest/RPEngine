@@ -1217,7 +1217,7 @@ describe("the first signed Assistant work read", () => {
     t.ask(detail).answer(idle);
     await settle();
     expect(work(t)).toHaveLength(0);
-    expect(view(t.now()).text).toContain("Work · Activity unknown.");
+    expect(view(t.now()).text).not.toContain("Work · Activity unknown.");
     expect(view(t.now(), { wide: true }).text).toContain("Refresh");
     t.d.refresh();
     t.ask(WORK).fail(new Error("missing projection"));
