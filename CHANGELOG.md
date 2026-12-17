@@ -2,6 +2,22 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.08 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.04 "Stock" on Pi 1.10.0.
+
+### Changed
+
+- On a phone, the drawer shows the connection, a healthy service and Recovery on one line. The pages fit in one scrollable row. Live opens on the scene, with Scene, Outline, Waiting, Operators and Steer within reach.
+- The Assistant has more room for your message. Buttons, tabs and forms across the drawer and the web app are easier to use on a narrow screen.
+
+### Mended
+
+- A quiet chat stays current while connected. Live keeps gaps in older history separate from what’s happening now.
+- The Assistant’s Work panel shows what it and its helpers are doing, including waits, results and failures. If a detail arrives late, you can still see confirmed progress. Service memory shows the measured amount and the limit when one is set.
+- A pending Assistant approval survives a service restart. RPE checks the original request and your current permissions before continuing.
+- When Lumiverse updates the extension, RPE can restore an enrolled service’s pairing after verifying the new build and the same account. The drawer checks again if it opened before the monitor was ready.
+
 ## 3.2.2.5.07 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.03 "Stock" on Pi 1.10.0.
