@@ -756,13 +756,13 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
   let predecessor: string | undefined;
   signal.throwIfAborted();
   let reason = page.gaps[0]?.reason;
+  // A contiguous signed lifecycle still proves completion without detail.
+  // Report that independently of the cursor's last fully folded event.
+  const terminal = page.items.at(-1);
+  const terminalKnown = !local && !page.more && !page.gaps.length && page.through === page.high &&
+    terminal?.seq === page.high && terminal.kind === "run_ended" && terminal.lifecycle?.kind === "run_ended" &&
+    page.items.every((item, i) => item.run === run && item.seq === work.seq + i + 1);
   if (!rows) {
-    // Only a complete, contiguous lifecycle proves that the work ended.
-    // Leave seq on the last folded event so missing details remain recoverable.
-    const terminal = page.items.at(-1);
-    const complete = !page.more && !page.gaps.length && page.through === page.high && terminal?.seq === page.high &&
-      page.items.every((item, i) => item.run === run && item.seq === work.seq + i + 1);
-    if (complete && terminal?.kind === "run_ended" && terminal.lifecycle?.kind === "run_ended") work = { ...work, ended: true };
     reason ??= "unavailable";
   } else if (rows.length !== page.items.length || !local && size(rows) > bytes) reason ??= "unavailable";
   else {
@@ -910,6 +910,6 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
   const active = !earlier && !reason && !work.ended && head.view.run === run && consistent(head);
   const asks = work.asks.map(ask => ({ ...ask, approval:
     active && ask.answer === null && ask.question && turns.talks.waiting(scope, ask, bytes) ? ask.question : null }));
-  return { ...work, asks, generation, next, asOf: page.asOf, now: Date.now(), high: page.high, gaps: page.gaps,
+  return { ...work, ended: work.ended || (terminalKnown && reason === "unavailable"), asks, generation, next, asOf: page.asOf, now: Date.now(), high: page.high, gaps: page.gaps,
     ...(reason ? { unavailable: true as const, reason } : {}) };
 }
