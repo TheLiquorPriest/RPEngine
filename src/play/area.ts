@@ -48,10 +48,10 @@ export function playArea(takes: () => PlayTakes): Area {
       },
     },
     mounted: (at) => {
-      const taken = takes();
+      const taken = { ...takes(), workers: at.workers };
       play = new PlayService({ writes: at.writes, live: at.live, log: at.log, db: at.db, ...taken });
       const own = new OwnService({ store: taken.store, writes: at.writes, live: at.live, guidance: taken.guidance });
-      desk = gmDesk({ ...taken, workers: at.workers }, play, own);
+      desk = gmDesk(taken, play, own);
       at.routes.add("play", playRoutes(play));
       at.routes.add("play-own", ownRoutes(own));
       at.routes.add("play-rules", rulesRoutes(new RulesService({ worlds: taken.worlds, store: taken.store, writes: at.writes, guidance: taken.guidance })));

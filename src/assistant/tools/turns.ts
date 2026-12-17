@@ -95,7 +95,8 @@ export const family: AssistantFamily = {
           const user = call.scope.user;
           const id = text(args.turn);
           const run = text(args.run);
-          const turn = await reads.turns.read(user, chat, id, run === "" ? undefined : run, whole(args.from) ?? 1);
+          const from = whole(args.from);
+          const turn = await reads.turns.read(user, chat, id, run || undefined, from ?? 1, run || from !== undefined ? "selected" : "none");
           const files = await reads.turns.files(user, chat, id);
           const hide = await shouldHideFigures(call);
           if (call.company) {

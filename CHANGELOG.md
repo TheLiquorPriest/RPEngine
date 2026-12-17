@@ -2,6 +2,20 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.5.10 "Esmeralda" (alpha), 16 Dec 2026
+
+Carries RPH 1.2.2.5.04 "Stock" on Pi 1.10.0.
+
+### Changed
+
+- The Assistant opens a turn with an overview and can read the records of one run at a time.
+- RPE now keeps six worked-out world states per chat in memory by default. Your own setting still applies.
+
+### Mended
+
+- Asking which organizations someone belongs to or who can act for one could freeze RPE, even when the Assistant was continuing interrupted work after a restart.
+- Long chats stay responsive while helpers read the cast, story, places, messages and Tidy up together. The Assistant shows live tool activity while grouping refreshes of the thread and its work.
+
 ## 3.2.2.5.09 "Esmeralda" (alpha), 16 Dec 2026
 
 Carries RPH 1.2.2.5.04 "Stock" on Pi 1.10.0.

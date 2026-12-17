@@ -248,7 +248,7 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
     // The entry index tells an entry's book where a caller names none; the feed is made below, over these reads.
     let feed: IndexFeed | null = null;
     const http = createHttpReads(session, () => settings().reads, { bookOf: async (entry) => feed?.bookOf(entry) ?? null });
-    const database = cfg.database === null ? null : createDbReader({ path: cfg.database, user, sleep: deps.sleep, log, settings: () => ({ ...settings().database, kept: settings().reads.kept }) });
+    const database = cfg.database === null ? null : createDbReader({ path: cfg.database, workers: at.workers, user, sleep: deps.sleep, log, settings: () => ({ ...settings().database, kept: settings().reads.kept }) });
     const reads = database === null ? http : preferDatabase(database, http);
     activations = new Activations(reads, log);
     feed = new IndexFeed({ index: at.index, reads, user, log });

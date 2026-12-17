@@ -16,6 +16,7 @@
 
 import { Database } from "bun:sqlite";
 import { closeSync, openSync, readSync, statSync, type Stats } from "node:fs";
+import type { Workers } from "../../app/workers/pool";
 import type { JsonValue } from "../../shared/json";
 import { SourceOff, type LumiverseReads, type LvStep, type Places } from "./reads";
 import { bookFrom, characterFrom, chatFrom, entryFrom, messageFrom, personaFrom, presetFrom, settingFrom, Unreadable, type LvMessage } from "./rows";
@@ -172,6 +173,7 @@ export const RETRY_MS = 25;
 export const SLOW_MS = 1_000;
 
 export interface DbReaderDeps {
+  workers?: Workers;
   /** Lumiverse's database file: `lumiverse.db` in its data folder (`db/connection.ts:38`, `env.ts:157`). */
   path: string;
   /** The Lumiverse user RPE belongs to: the only one whose rows are read. */
@@ -246,6 +248,101 @@ interface Open {
   refusedAt: number | null;
 }
 
+type PathRows = { byId: Map<string, { key: string; step: LvStep }>; steps: LvStep[] };
+type ChatQuery = { kind: "path"; had?: PathRows } | { kind: "messages"; from: number; count: number } | { kind: "ids"; ids: readonly string[] };
+export interface ChatRead {
+  path: string; dev: number; ino: number; user: string; chat: string; query: ChatQuery;
+}
+
+const row = (r: unknown): Record<string, unknown> => r as Record<string, unknown>;
+const markKey = (isUser: unknown, swipeId: unknown, revision: unknown, swipesBytes: unknown, datesBytes: unknown, extraBytes: unknown, content: unknown): string =>
+  `${isUser}\u0000${swipeId}\u0000${revision}\u0000${swipesBytes}\u0000${datesBytes}\u0000${extraBytes}\u0000${Bun.hash(String(content))}`;
+const stepOf = (s: Record<string, unknown>): LvStep => ({
+  id: String(s.id),
+  chat: String(s.chat_id),
+  index: Number(s.index_in_chat),
+  role: s.is_user ? "user" : s.system ? "system" : "assistant",
+  swipe: Number(s.swipe_id),
+  swipes: Number(s.swipe_count),
+  hidden: s.hidden === 1,
+  revision: Number(s.revision),
+  shown: { hash: textHash(String(s.shown_text)), date: typeof s.shown_date === "number" ? s.shown_date : null },
+});
+
+function readPath(db: Database, user: string, chat: string, had?: PathRows) {
+  // One read transaction: the chat and its messages as one moment of the file.
+  return db.transaction(() => {
+    if (db.query(Q.chatExists).get(chat, user) === null) return null;
+    // Cold start reads steps and mark byte lengths in one table pass; warm reads check marks and reload only moved rows.
+    let next: PathRows;
+    if (had === undefined) {
+      const rows = db.query(Q.pathCold).all(chat, user).map(row);
+      const byId = new Map<string, { key: string; step: LvStep }>();
+      const out = rows.map((r) => {
+        const s = stepOf(r);
+        const key = markKey(r.is_user, r.swipe_id, r.revision, r.swipes_bytes, r.dates_bytes, r.extra_bytes, r.raw_content);
+        byId.set(s.id, { key, step: s });
+        return s;
+      });
+      next = { byId, steps: out };
+    } else {
+      const marks = db.query(Q.pathMarks).all(chat, user).map(row);
+      const keys: string[] = new Array(marks.length);
+      const moved: string[] = [];
+      let sameOrder = marks.length === had.steps.length;
+      for (let i = 0; i < marks.length; i++) {
+        const m = marks[i]!;
+        const id = String(m.id);
+        const key = markKey(m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, m.content);
+        keys[i] = key;
+        if (had.byId.get(id)?.key !== key) {
+          moved.push(id);
+          sameOrder = false;
+        } else if (sameOrder) {
+          const prev = had.steps[i];
+          if (prev === undefined || prev.id !== id || prev.index !== Number(m.index_in_chat)) sameOrder = false;
+        }
+      }
+      if (moved.length === 0 && sameOrder) {
+        next = had;
+      } else {
+        const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
+        const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
+        const byId = new Map<string, { key: string; step: LvStep }>();
+        const out = marks.flatMap((m, i): LvStep[] => {
+          const id = String(m.id);
+          const kept = had.byId.get(id)?.step;
+          const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
+          if (s === undefined) return [];
+          byId.set(id, { key: keys[i] as string, step: s });
+          return [s];
+        });
+        next = { byId, steps: out };
+      }
+    }
+    return next;
+  })();
+}
+
+/** Parse metadata and swipe bodies on the reader thread. Only mapped messages and compact path marks cross back. */
+export function projectChat({ path, user, chat, dev, ino, query }: ChatRead) {
+  try {
+    const db = new Database(path, { readonly: true });
+    try {
+      const now = statSync(path);
+      if (now.dev !== dev || now.ino !== ino || schemaDifference(db)) return { off: true } as const;
+      if (query.kind === "path") return { path: readPath(db, user, chat, query.had) };
+      const rows = query.kind === "messages" ? db.query(Q.messages).all(chat, user, query.count, query.from)
+        : db.query(Q.messagesById).all(chat, user, JSON.stringify(query.ids));
+      return { messages: rows.map(r => messageFrom(r as Record<string, unknown>)) };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return { error: words(error), code: code(error), unreadable: error instanceof Unreadable };
+  }
+}
+
 export function createDbReader(deps: DbReaderDeps): DbReader {
   let open: Open | null = null;
   let off: string | null = null;
@@ -304,12 +401,12 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
    * One statement, tried again after a short wait while another connection holds the file locked. A statement holds RPE's one thread
    * while it runs: one that takes `slowMs` or more is told in the log, in one line, with how long it took.
    */
-  async function step<T>(what: string, run: (db: Database) => T): Promise<T> {
+  async function step<T>(what: string, run: (db: Database) => T | Promise<T>): Promise<T> {
     const { tries, retryMs, slowMs } = deps.settings?.() ?? { tries: TRIES, retryMs: RETRY_MS, slowMs: SLOW_MS };
     for (let tried = 1; ; tried++) {
       try {
         const began = performance.now();
-        const out = run(file().db);
+        const out = await run(file().db);
         const took = performance.now() - began;
         if (took >= slowMs) deps.log(`Reading ${what} from Lumiverse's database held RPE for ${Math.round(took)} ms.`);
         return out;
@@ -330,7 +427,6 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
     }
   }
 
-  const row = (r: unknown): Record<string, unknown> => r as Record<string, unknown>;
   const user = deps.user;
 
   /** A row Lumiverse's own mapper refuses fails the read, in words that say so. */
@@ -352,20 +448,17 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
    * Each chat's steps as last read, by message id, with what says each still stands (`Q.pathMarks`): a message that moved only its place
    * keeps its step; any other is read again. The chats read most recently are kept, as many as the memo keeps.
    */
-  const stepsKept = new Map<string, { byId: Map<string, { key: string; step: LvStep }>; steps: LvStep[] }>();
-  const markKey = (isUser: unknown, swipeId: unknown, revision: unknown, swipesBytes: unknown, datesBytes: unknown, extraBytes: unknown, content: unknown): string =>
-    `${isUser}\u0000${swipeId}\u0000${revision}\u0000${swipesBytes}\u0000${datesBytes}\u0000${extraBytes}\u0000${Bun.hash(String(content))}`;
-  const stepOf = (s: Record<string, unknown>): LvStep => ({
-    id: String(s.id),
-    chat: String(s.chat_id),
-    index: Number(s.index_in_chat),
-    role: s.is_user ? "user" : s.system ? "system" : "assistant",
-    swipe: Number(s.swipe_id),
-    swipes: Number(s.swipe_count),
-    hidden: s.hidden === 1,
-    revision: Number(s.revision),
-    shown: { hash: textHash(String(s.shown_text)), date: typeof s.shown_date === "number" ? s.shown_date : null },
-  });
+  const stepsKept = new Map<string, PathRows>();
+  async function away(chat: string, query: ChatQuery) {
+    const source = file();
+    const result = await deps.workers!.run("chatRead", { path: deps.path, dev: source.dev, ino: source.ino, user, chat, query });
+    if (file() !== source || "off" in result) throw new SourceOff("Lumiverse's database changed while reading.");
+    if ("error" in result) {
+      if (result.unreadable) throw new Error(`Lumiverse itself cannot read a message of chat ${chat} (${result.error}), so RPE does not read it either.`);
+      throw Object.assign(new Error(result.error), { code: result.code });
+    }
+    return result;
+  }
 
   const reader: DbReader = {
     kind: "database",
@@ -389,66 +482,19 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
     },
     async path(chat) {
       const steps = await ofChat(chat, "path", () =>
-        step(`chat ${chat}'s messages`, (db) => {
-          // One read transaction: the chat and its messages as one moment of the file.
-          return db.transaction(() => {
-            if (db.query(Q.chatExists).get(chat, user) === null) return null;
-            // Cold start reads steps and mark byte lengths in one table pass; warm reads check marks and reload only moved rows.
-            const had = stepsKept.get(chat);
-            let next: { byId: Map<string, { key: string; step: LvStep }>; steps: LvStep[] };
-            if (had === undefined) {
-              const rows = db.query(Q.pathCold).all(chat, user).map(row);
-              const byId = new Map<string, { key: string; step: LvStep }>();
-              const out = rows.map((r) => {
-                const s = stepOf(r);
-                const key = markKey(r.is_user, r.swipe_id, r.revision, r.swipes_bytes, r.dates_bytes, r.extra_bytes, r.raw_content);
-                byId.set(s.id, { key, step: s });
-                return s;
-              });
-              next = { byId, steps: out };
-            } else {
-              const marks = db.query(Q.pathMarks).all(chat, user).map(row);
-              const keys: string[] = new Array(marks.length);
-              const moved: string[] = [];
-              let sameOrder = marks.length === had.steps.length;
-              for (let i = 0; i < marks.length; i++) {
-                const m = marks[i]!;
-                const id = String(m.id);
-                const key = markKey(m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, m.content);
-                keys[i] = key;
-                if (had.byId.get(id)?.key !== key) {
-                  moved.push(id);
-                  sameOrder = false;
-                } else if (sameOrder) {
-                  const prev = had.steps[i];
-                  if (prev === undefined || prev.id !== id || prev.index !== Number(m.index_in_chat)) sameOrder = false;
-                }
-              }
-              if (moved.length === 0 && sameOrder) {
-                next = had;
-              } else {
-                const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
-                const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
-                const byId = new Map<string, { key: string; step: LvStep }>();
-                const out = marks.flatMap((m, i): LvStep[] => {
-                  const id = String(m.id);
-                  const kept = had.byId.get(id)?.step;
-                  const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
-                  if (s === undefined) return [];
-                  byId.set(id, { key: keys[i] as string, step: s });
-                  return [s];
-                });
-                next = { byId, steps: out };
-              }
-            }
-            stepsKept.delete(chat);
-            stepsKept.set(chat, next);
-            for (const oldest of stepsKept.keys()) {
-              if (stepsKept.size <= Math.max(1, deps.settings?.().kept ?? KEPT)) break;
-              stepsKept.delete(oldest);
-            }
-            return next.steps;
-          })();
+        step(`chat ${chat}'s messages`, async (db) => {
+          const had = stepsKept.get(chat);
+          const result = deps.workers ? await away(chat, { kind: "path", had }) : { path: readPath(db, user, chat, had) };
+          if (!("path" in result)) throw new Error("Expected a message path.");
+          const next = result.path;
+          if (!next) return null;
+          stepsKept.delete(chat);
+          stepsKept.set(chat, next);
+          for (const oldest of stepsKept.keys()) {
+            if (stepsKept.size <= Math.max(1, deps.settings?.().kept ?? KEPT)) break;
+            stepsKept.delete(oldest);
+          }
+          return next.steps;
         }),
       );
       return steps === null ? null : [...steps];
@@ -458,6 +504,11 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
       const count = Math.max(0, Math.floor(places.to) - from);
       if (count === 0) return [];
       const read = await ofChat(chat, `messages ${from} ${count}`, async () => {
+        if (deps.workers) return step(`chat ${chat}'s messages`, async () => {
+          const result = await away(chat, { kind: "messages", from, count });
+          if (!result.messages) throw new Error("Expected a message page.");
+          return result.messages;
+        });
         const rows = await step(`chat ${chat}'s messages`, (db) => db.query(Q.messages).all(chat, user, count, from));
         return rows.map((r): LvMessage => mapped(`a message of chat ${chat}`, () => messageFrom(row(r))));
       });
@@ -466,6 +517,11 @@ export function createDbReader(deps: DbReaderDeps): DbReader {
     async messagesById(chat, ids) {
       if (ids.length === 0) return [];
       const read = await ofChat(chat, `by id ${JSON.stringify(ids)}`, async () => {
+        if (deps.workers) return step(`chat ${chat}'s messages`, async () => {
+          const result = await away(chat, { kind: "ids", ids });
+          if (!result.messages) throw new Error("Expected a message page.");
+          return result.messages;
+        });
         const rows = await step(`chat ${chat}'s messages`, (db) => db.query(Q.messagesById).all(chat, user, JSON.stringify(ids)));
         return rows.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(row(r))));
       });

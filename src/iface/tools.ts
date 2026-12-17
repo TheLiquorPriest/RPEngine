@@ -31,6 +31,12 @@ export const FIXED_TOOLS: readonly ToolSpec[] = [WORLD_QUERY, WORLD_SEARCH, WORL
 /** Every tool the engine registers, fixed first. */
 export const ENGINE_TOOLS: readonly ToolSpec[] = [...FIXED_TOOLS, ...SEARCHABLE_TOOLS, ...MAP_TOOLS];
 
+/** Only pure reads whose whole input fits the world-query snapshot may cross this boundary. */
+export function workerRead(name: string): ToolSpec | undefined {
+  if (!["orgs_list", "orgs_who_may", "orgs_read", "money_journal", "money_balances"].includes(name)) return undefined;
+  return SEARCHABLE_TOOLS.find(spec => spec.name === name && spec.tier === "read" && spec.replay === "safe");
+}
+
 /** The prompt part whose words are the `reality` argument's, in every engine tool's schema. */
 export const REALITY_PART = "reality-argument";
 
@@ -99,13 +105,13 @@ export function withReality(spec: ToolSpec): ToolSpec {
       : {}),
     async run(args, call) {
       // Resolve reality and trial together on the worker, before any fold on this thread.
-      if (spec === WORLD_QUERY) {
+      if (spec === WORLD_QUERY || workerRead(spec.name)) {
         for (const field of [REALITY_ARG, "trial"]) {
           const value = args[field];
           if (value !== undefined && value !== null && typeof value !== "string") return call.reply().line("needs_field", { field }).fail();
         }
         if (typeof args.trial === "string" && args.trial.trim()) call = { ...call, trial: args.trial.trim() };
-        if (call.deps.reads) return (await import("./world-query")).queryAway(call.deps.reads, args, call);
+        if (call.deps.reads) return (await import("./world-query")).queryAway(call.deps.reads, args, call, undefined, spec === WORLD_QUERY ? undefined : spec.name);
       }
       const { [REALITY_ARG]: said, ...rest } = args;
       if (typeof said !== "string" || said === "") return spec.run(rest, call);

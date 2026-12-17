@@ -11,7 +11,7 @@ import { ORG_OP_DOS, ORG_OP_SLOTS, type OrgOp, type OrgOpDo, parseOrgOp } from "
 import { listingIn } from "../../shared/finance";
 import { mayAct } from "../../engine/org";
 import { own } from "../../engine/pack-kit";
-import { buildOrgsGm } from "../../packs/orgs/core/gm";
+import { powerHolders } from "../../packs/orgs/core/gm";
 import { jobOf, orgOpFindings } from "../../packs/orgs/core/ops";
 import { OBJECT, oneOf, TEXT } from "../kit";
 import { find, isUnread, named, notOneOf, type OpContext, type Unread } from "../ops";
@@ -133,11 +133,7 @@ const whoMay = readTool({
     const group = foundIn(r, "org", args.org, "organization");
     if (isUnread(group)) return group;
     const power = String(args.power).trim().toLowerCase() as OrgPower;
-    const page = buildOrgsGm(r.ctx).find((g) => g.page.id === group.id);
-    const holders = (page?.may ?? []).flatMap((m) => {
-      const held = m.powers.find((p) => p.power === power);
-      return held ? [{ who: `${r.nameOf(m.who.id)} [${m.who.id}]`, basis: held.basis }] : [];
-    });
+    const holders = powerHolders(r.ctx, group.id, power).map(({ who, basis }) => ({ who: `${r.nameOf(who)} [${who}]`, basis }));
     const org = `${group.name} [${group.id}]`;
     if (args.who === undefined || args.who === null || args.who === "") {
       reply.data({ org, power, holders });

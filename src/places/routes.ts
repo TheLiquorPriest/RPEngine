@@ -59,7 +59,7 @@ async function readingAt(deps: PlacesRoutesDeps, user: string, chat: string, tur
     if (row === null || row.chat !== chat) return refuse(deps, user, chat, 404, "no_turn", { id: turn });
     if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
   }
-  const at = placeAt(deps.store, user, chat, turn);
+  const at = await deps.store.afar(() => placeAt(deps.store, user, chat, turn));
   if (at === null) return refuse(deps, user, chat, 404, "no_chat", { id: chat });
   return at;
 }

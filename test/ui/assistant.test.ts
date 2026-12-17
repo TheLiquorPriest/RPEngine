@@ -485,6 +485,34 @@ describe("bounded Assistant observations", () => {
     expect(signals.filter(signal => signal.aborted).length).toBeGreaterThanOrEqual(3);
   });
 
+  test("tool bursts share one reconciliation across redraws and leave no timer on close", async () => {
+    const { client, asked } = askingClient();
+    const timers = new Map<() => void, number>();
+    const d = openDesk(client, CHAT, () => {}, {
+      redrawMs: () => 100, toolMs: () => 1000,
+      timers: { now: () => 3000, setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; },
+        clearTimeout: handle => { for (const fn of timers.keys()) if (fn === handle) timers.delete(fn); } },
+    });
+    const tick = (ms: number) => { for (const [fn, delay] of timers) if (delay === ms) { timers.delete(fn); fn(); } };
+    d.open("talk-1");
+    asked.find(a => a.key === detail)!.answer({ ...page, entries: [] });
+    asked.find(a => a.key === WORK)!.answer(writing("run-1"));
+    await settle();
+    const count = () => asked.filter(a => a.key === detail || a.key === WORK).length;
+    const before = count();
+    for (let seq = 4; seq < 24; seq++) {
+      d.heard([record(seq, { kind: seq % 2 ? "tool_ended" : "tool_started", tool: "task",
+        args: {}, result: {}, callId: String(Math.floor(seq / 2)) })], false);
+      tick(100);
+    }
+    expect(count()).toBe(before);
+    tick(1000);
+    expect(count()).toBe(before + 2);
+    d.heard([record(24, { kind: "tool_started", tool: "task", args: {}, callId: "later" })], false);
+    d.dispose();
+    expect(timers.size).toBe(0);
+  });
+
   test("opaque pages stay bounded over a thousand messages and reject a displaced cut", async () => {
     const t = desk();
     t.d.open("talk-1");

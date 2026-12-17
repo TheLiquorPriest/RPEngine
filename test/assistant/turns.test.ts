@@ -69,7 +69,7 @@ test("a talk of a chat and a talk of no chat each find the five tools in the tur
   for (const name of ["turn_usage", "turn_change_undo", "usage_read"]) expect(companyOffer.names).not.toContain(name);
 });
 
-test("turns_list and turn_read give what the Turns page's routes give: the turns newest first a page at a time, and one turn whole with its folder", async () => {
+test("turns_list and turn_read give what the Turns page's routes give: the turns newest first a page at a time, and one overview with its folder and the requested run", async () => {
   const b = await bed();
   const first = await play(b, "I light the lamp.");
   const second = await play(b, "The lamp throws its light.");
@@ -88,7 +88,7 @@ test("turns_list and turn_read give what the Turns page's routes give: the turns
 
   const read = await offer.call("turn_read", { turn: second });
   expect(read?.error).toBeUndefined();
-  const record = await page(b, `/api/v1/chats/${CHAT}/turns/${second}`);
+  const record = await page(b, `/api/v1/chats/${CHAT}/turns/${second}?trace=none`);
   const files = await page(b, `/api/v1/chats/${CHAT}/turns/${second}/files`);
   expect(held(read)).toEqual({ chat: CHAT, turn: record.body, files: files.body });
   const runs = Array.isArray(record.body.runs) ? record.body.runs.length : 0;
@@ -100,7 +100,11 @@ test("turns_list and turn_read give what the Turns page's routes give: the turns
   if (typeof traceRun === "string") {
     const from = await offer.call("turn_read", { turn: second, run: traceRun, from: 2 });
     const viaPage = await page(b, `/api/v1/chats/${CHAT}/turns/${second}?run=${encodeURIComponent(traceRun)}&from=2`);
-    expect(held(from).turn).toEqual(viaPage.body);
+    const trace = viaPage.body.trace;
+    expect(Array.isArray(trace)).toBe(true);
+    const selected = Array.isArray(trace) ? trace.filter(row => isObject(row) && row.run === traceRun) : [];
+    expect(selected.length).toBeGreaterThan(0);
+    expect(held(from).turn).toEqual({ ...viaPage.body, trace: selected });
   }
 
   const unknown = await offer.call("turn_read", { turn: "no-such-turn" });

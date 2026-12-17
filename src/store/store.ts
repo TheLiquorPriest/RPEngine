@@ -99,7 +99,7 @@ export const STORE_DEFAULTS = Object.freeze({
   /** Chats whose states are held in memory, the chat read least recently let go first; null: every chat. */
   chatsHeld: null as number | null,
   /** States each chat holds (its head, an open turn's, a question's point, …), the least recently read going first. */
-  statesPerChat: 24,
+  statesPerChat: 6,
   /** Snapshots a user's reads found worth storing, waiting in memory for the user's next write. */
   snapshotsHeld: 32,
   /** Branch links followed back from a chat's messages to the turns they share (plan §6.3). */
@@ -2183,16 +2183,21 @@ export class UserStore {
    */
   line(chat: string): LineTurn[] {
     const path = this.path(chat);
-    const node = this.db.query<{ prev: string | null; turn: string }, [string, string]>("SELECT prev, turn FROM path_node WHERE user = ? AND key = ?");
+    // Read the visible path at once. Only branch continuations can have intervening nodes.
+    const rows = this.db.query<{ key: string; prev: string | null; turn: string }, [string, string]>(
+      "SELECT key, prev, turn FROM path_node WHERE user = ? AND key IN (SELECT value FROM json_each(?))",
+    ).all(this.id, JSON.stringify(path.flatMap(e => e.node === null ? [] : [e.node])));
+    const nodes = new Map(rows.map(row => [row.key, row]));
+    const hidden = this.db.query<{ prev: string | null; turn: string }, [string, string]>("SELECT prev, turn FROM path_node WHERE user = ? AND key = ?");
     const out: LineTurn[] = [];
     let before: string | null = null;
     path.forEach((e, at) => {
       if (e.turn === null || e.node === null) return;
       // Back from the node the entry's turn stands after to the entry before it; a chain that does not meet it adds nothing.
       const between: string[] = [];
-      let key = node.get(this.id, e.node)?.prev ?? null;
+      let key = nodes.get(e.node)?.prev ?? null;
       while (key !== null && key !== before && between.length < path.length) {
-        const row = node.get(this.id, key);
+        const row = nodes.get(key) ?? hidden.get(this.id, key);
         if (row === null) break;
         between.push(row.turn);
         key = row.prev;

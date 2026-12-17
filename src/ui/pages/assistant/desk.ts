@@ -137,7 +137,7 @@ export function openDesk(
   client: DeskClient,
   chat: string | null,
   onChange: (shown: AssistantShown) => void,
-  cadence?: { timers: Timers; redrawMs(): number; rows?(): number },
+  cadence?: { timers: Timers; redrawMs(): number; toolMs?(): number; rows?(): number },
   page: Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> = globalThis.document,
   shell?: Pick<UiApp, "webSession" | "shell" | "route" | "client" | "timers">,
 ): Desk {
@@ -382,7 +382,7 @@ export function openDesk(
     const thread = shown.thread;
     if (thread === null || hidden || !alive) return;
     cancelEarlier();
-    entriesDue = false;
+    entriesDue = toolEntries = false;
     if (readingNow) {
       readAgain = true;
       return;
@@ -577,7 +577,7 @@ export function openDesk(
     if (waitingForRun() || shown.thread?.recent || (address && !shown.thread?.talk.generation)) return;
     const id = shown.open;
     if (id === null || hidden || !alive) return;
-    workDue = false;
+    workDue = toolWork = false;
     // A notification after an approval commits must get a *new* read.
     if (during !== null) {
       workAgain = true;
@@ -700,6 +700,15 @@ export function openDesk(
   let timer: unknown = null;
   const listsDue = new Set<ListName>();
   let entriesDue = false, workDue = false;
+  // A burst of helper operations changes the live projection on every record.
+  // Reconcile with storage once per poll interval, independently of painting.
+  let toolTimer: unknown = null;
+  let toolEntries = false, toolWork = false;
+  const cancelTools = () => {
+    if (toolTimer !== null) cadence?.timers.clearTimeout(toolTimer);
+    toolTimer = null;
+    toolEntries = toolWork = false;
+  };
   const flush = () => {
     timer = null;
     if (redraw) {
@@ -742,6 +751,26 @@ export function openDesk(
     let lists = missed;
     let entries = missed && relevant;
     let refresh = entries;
+    const reconcile = (record: TraceRecord, parent: boolean) => {
+      if (cadence && (record.event.kind === "tool_started" || record.event.kind === "tool_ended" || record.event.kind === "tool_update")) {
+        toolEntries ||= parent && movesEntries(record);
+        toolWork = true;
+        if (toolTimer === null) toolTimer = cadence.timers.setTimeout(() => {
+          toolTimer = null;
+          const entries = toolEntries, work = toolWork;
+          toolEntries = toolWork = false;
+          if (entries && continuation && scope) {
+            cancelChanges();
+            setThread(scope.id, t => ({ ...t, drill: undefined }));
+          }
+          if (entries && !entriesDue) readThread();
+          if (work && !workDue) readWork();
+        }, cadence.toolMs?.() ?? PAGE_DEFAULTS.jobPollMs);
+      } else {
+        refresh = true;
+        entries ||= turnsRun(record) || parent && movesEntries(record);
+      }
+    };
     if (entries && shown.thread) {
       cancelEarlier();
       separate(shown.thread, null);
@@ -833,12 +862,10 @@ export function openDesk(
         // Unpositioned local trace records invalidate reads only. A
         // helper's traffic never enters the lead's message stream.
         if (!record.generation || record.agent?.parent && record.agent.parent !== record.parent?.agent) {
-          refresh = true;
-          if (turnsRun(record) || !record.parent && !record.agent?.parent && movesEntries(record)) entries = true;
+          reconcile(record, !record.parent && !record.agent?.parent);
           continue;
         }
-        if (turnsRun(record) || (record.parent === undefined && movesEntries(record))) entries = true;
-        if (movesEntries(record) || turnsRun(record) || open.board) refresh = true;
+        if (movesEntries(record) || turnsRun(record) || open.board) reconcile(record, record.parent === undefined);
         // Keep at most one projection page of replay. Overflow requires a newer snapshot.
         const first = opening?.projecting && record.run === open.talk.run;
         if (during && (first || record.seq > open.work.seq && record.run === open.work.run)) {
@@ -917,6 +944,7 @@ export function openDesk(
   };
 
   const cancelReads = () => {
+    cancelTools();
     pending = [];
     cancelChanges();
     cancelEarlier();

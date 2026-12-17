@@ -229,8 +229,8 @@ test("foldAwayNow rejects a stale unstored-path fold when addEarlier and sync la
   }
 });
 
-test("cost-based cache snapshotting persists costly settled mid-interval folds, skips open turns, and raises default statesPerChat to 24", async () => {
-  expect(STORE_DEFAULTS.statesPerChat).toBe(24);
+test("cost-based cache snapshotting persists costly settled mid-interval folds, skips open turns, and bounds retained states across workers", async () => {
+  expect(STORE_DEFAULTS.statesPerChat).toBe(6);
   const file = join(folder, "costly-snap.db");
   const { store, s, world, revision } = testStore({
     db: file,

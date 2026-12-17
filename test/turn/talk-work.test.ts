@@ -1,10 +1,10 @@
 // Build 4.13, visibility: a real Assistant task on a scripted model. Open while the parent still works and replay after
 // the thread goes idle. No helper thinking, task brief or other thread's records belong in the activity read.
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { TalkReply, TalkWork } from "../../src/shared/api";
 import { replyProblems } from "../app/call";
-import { inventedWorld } from "../store/fixtures";
+import { engine, inventedWorld, play, tick } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, USER } from "./bed";
 
 test("Assistant work keeps a failed helper beside an available result, live and after the parent answers", async () => {
@@ -242,6 +242,66 @@ test("a parked task retains completed and failed siblings and the parent's wait,
   } finally {
     cut.open();
     wait.open();
+    await bed.close();
+  }
+}, 30_000);
+
+test("four parked Assistant helpers resume on a long path and read their desks without blocking status", async () => {
+  const bed = await openTurnBed({ answers: [], off: ["rules/unsourced"], workers: { threads: 2, backlog: 32, workerParseBytes: 32768 } });
+  const park = bed.model.gate();
+  const go = bed.model.gate();
+  try {
+    const doc = inventedWorld();
+    for (let i = 0; i < 48; i++) doc.entities["reader" + i] = { ...doc.entities.tam!, id: "reader" + i, name: "Reader " + i };
+    for (let i = 0; i < 6; i++) doc.entities["mill" + i] = { id: "mill" + i, kind: "business", name: "Mill " + i, tier: "background",
+      fields: { owners: [{ party: i ? "mill0" : "bram", role: "owner" }] }, relations: [] };
+    await playsWorld(bed, doc);
+    const u = bed.turns.store.user(USER);
+    await bed.app.writes.run(() => {
+      for (let i = 1; i <= 256; i++) play(u, CHAT, "reply" + i, "Watch " + i, i, engine(tick(1)));
+    });
+    const names = ["cast_read", "story_read", "places_list", "chat_read"];
+    const pieces = names.map(name => ({ name, brief: "Inspect " + name }));
+    bed.model.add({ pieces: [{ call: "task", args: { pieces } }] }, ...names.map(() => ({ pieces: [{ hold: park }, { text: "Interrupted." }] })));
+    const { talk } = (await bed.page<TalkReply>("POST", "/api/v1/talks", { chat: CHAT, message: "Inspect the mills." })).body;
+    const path = `/api/v1/talks/${talk.id}`;
+    await bed.until("four simultaneous helpers", () => bed.model.requests.length === 5);
+    await bed.restart();
+    const tool = (name: string, args = {}) => ({ call: "tool_use", args: { name, args } });
+    bed.model.add(...names.map(name => ({ pieces: [{ hold: go }, tool("orgs_list"), tool("orgs_who_may", { org: "mill1", power: "org.govern" }),
+      name === "chat_read" ? { call: name, args: {} } : tool(name)] })), ...names.map(name => ({ pieces: [{ text: "Read " + name }] })), { pieces: [{ text: "Finished." }] });
+    await bed.page("POST", path + "/messages", { message: "Finish the inspection." });
+    await bed.until("all four helpers resumed", () => bed.model.requests.length >= 9);
+    bed.db.run("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<256) INSERT INTO messages(id,chat_id,index_in_chat,content,extra) SELECT 'reply'||x,?,x,'Watch '||x,? FROM n", CHAT, JSON.stringify({ archive: "a".repeat(96 * 1024) }));
+    bed.turns.store.dropCaches();
+    const worker = spyOn(bed.app.workers, "run");
+    const ranges = spyOn(bed.turns.harness.evidence!, "range");
+    const samples: number[] = [];
+    go.open();
+    await bed.until("parallel tools and final report", async () => {
+      const start = performance.now();
+      expect((await bed.page("GET", "/api/v1/status")).status).toBe(200);
+      samples.push(performance.now() - start);
+      return bed.model.requests.length >= 14;
+    });
+    const results = bed.model.requests.slice(9, 13).flatMap(request => request.messages.filter(m => m.role === "toolResult"));
+    const tasks = worker.mock.calls.map(([task]) => task);
+    expect(tasks).toContain("fold");
+    expect(tasks).toContain("worldQuery");
+    expect(tasks).toContain("chatRead");
+    expect(results.filter(r => !r.isError)).toHaveLength(12);
+    expect(samples.length).toBeGreaterThan(1);
+    expect(Math.max(...samples)).toBeLessThan(100);
+    const prior = ranges.mock.calls.length;
+    const work = await bed.page<TalkWork>("GET", path + "/work");
+    expect(ranges.mock.calls.length).toBeGreaterThan(prior);
+    expect(tasks.filter(t => t === "worldQuery")).toHaveLength(8);
+    expect(ranges.mock.calls.length - prior).toBeLessThanOrEqual(bed.app.config.live.boardReadRows);
+    expect(work.status).toBe(200);
+    expect(work.body.agents.filter(a => a.parent)).toHaveLength(4);
+  } finally {
+    park.open();
+    go.open();
     await bed.close();
   }
 }, 30_000);

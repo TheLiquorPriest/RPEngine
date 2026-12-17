@@ -13,8 +13,8 @@ import { bandOf, isGone, placeOfEntity } from "../../engine/scope";
 import { thingIndex } from "../../engine/thing-index";
 import { isThing } from "../../engine/things";
 import { personThings, thingRow } from "../../engine/thing-view";
-import { buildOrgsGm } from "../../packs/orgs/core/gm";
-import { buildOrgView, dateWords, powersAt, rowsAt } from "../../packs/orgs/core/view";
+import { gmOrgIds } from "../../packs/orgs/core/gm";
+import { buildOrgView, orgListing, dateWords, powersAt, rowsAt } from "../../packs/orgs/core/view";
 import { axesOf, bandsOf, regardAxes, regardWords } from "../../packs/relationships/core/index";
 import { routeAt } from "../../packs/space/core/travel";
 import { CLASS_TRAITS } from "../../shared/finance";
@@ -106,22 +106,23 @@ const orgsList = readTool({
   required: [],
   example: { who: "Odile" },
   read(r, args, reply) {
-    const pages = buildOrgsGm(r.ctx).map((g) => g.page);
+    const ids = gmOrgIds(r.ctx);
     const said = textArg(args, "who");
     if (said === undefined) {
-      reply.data({ organizations: pages.map((p) => ({ organization: label(r, p.id), type: p.type, kind: p.kind, run_by: p.runBy.map((x) => label(r, x.id)), members: p.people.length })) });
+      reply.data({ organizations: ids.map(id => orgListing(r.ctx, id)).map((p) => ({ organization: label(r, p.id), type: p.type, kind: p.kind, run_by: p.runBy.map((x) => label(r, x)), members: p.members })) });
       return undefined;
     }
     const who = foundIn(r, "who", said, "person");
     if (isUnread(who)) return who;
-    const orgs = pages.flatMap((p) => {
-      const rows = rowsAt(r.ctx, p.id).filter((m) => m.who === who.id);
+    const orgs = ids.flatMap((id) => {
+      const rows = rowsAt(r.ctx, id).filter((m) => m.who === who.id);
       if (rows.length === 0) return [];
-      const typed = orgTypeOf(r.ctx, p.id) !== null;
-      const held = typed ? heldPositions(r.ctx, who.id, p.id)[0] : undefined;
+      const type = orgTypeOf(r.ctx, id);
+      const typed = type !== null;
+      const held = typed ? heldPositions(r.ctx, who.id, id)[0] : undefined;
       const since = held?.row.since ?? rows.find((m) => m.since !== undefined)?.since;
-      const title = (typed ? orgTitle(r.ctx, who.id, p.id) : null) ?? (rows.some((m) => m.how === "leader") ? "Leader" : HOW_WORDS[rows[0]?.how ?? "member"]);
-      return [{ organization: label(r, p.id), type: p.type, title, position: held ? { id: held.position.id, title: held.position.title } : null, powers: powersAt(r.ctx, p.id, who.id).map(({ power, grant }) => ({ power, basis: grant.basis, words: powerWords[power] })), since: since === undefined ? null : dateWords(r.ctx, since) }];
+      const title = (typed ? orgTitle(r.ctx, who.id, id) : null) ?? (rows.some((m) => m.how === "leader") ? "Leader" : HOW_WORDS[rows[0]?.how ?? "member"]);
+      return [{ organization: label(r, id), type: type ?? "party", title, position: held ? { id: held.position.id, title: held.position.title } : null, powers: powersAt(r.ctx, id, who.id).map(({ power, grant }) => ({ power, basis: grant.basis, words: powerWords[power] })), since: since === undefined ? null : dateWords(r.ctx, since) }];
     });
     reply.data({ who: label(r, who.id), organizations: orgs as unknown as JsonValue });
     return undefined;

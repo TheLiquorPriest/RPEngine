@@ -225,6 +225,22 @@ function levelOf(ctx: ReadContext, subject: Subject): number {
   return Math.max(own, ...members.map((m) => ctx.levelOf(m, "money")));
 }
 
+function governors(page: Page, everyone: EntityId[]) {
+  const { ctx, subject } = page;
+  return [...everyone].sort().filter((who) => {
+    const grant = subject.exists ? orgPower(ctx, who, subject.id, "org.govern") : page.powersOf(who).find(p => p.power === "org.govern")?.grant;
+    return grant?.basis === "owner" || grant?.basis === "position";
+  });
+}
+
+/** The GM list reads membership and governance only, never every power, chain, history and section. */
+export function orgListing(ctx: ReadContext, id: EntityId) {
+  const subject = subjectOf(ctx, id)!;
+  const page = new Page(ctx, subject, null);
+  const people = rowsByPerson(page).map(([who]) => who);
+  return { id, type: subject.type, kind: header(ctx, subject).kind, runBy: governors(page, people), members: people.length };
+}
+
 /** The header's words for what it is: its type, a company's structure (a nonprofit's its own), a group's kind. */
 function header(ctx: ReadContext, subject: Subject): { name: string; kind: string; structure: string | null; badge: string } {
   const e = own(ctx.state.entities, subject.id);
@@ -338,8 +354,7 @@ export function buildOrgView(ctx: ReadContext, id: EntityId, viewer: EntityId | 
   const page = new Page(ctx, subject, viewer);
   const { people, hidden } = peopleOf(page);
   const everyone = [...people.map((p) => p.id), ...hidden];
-  const governs = (who: EntityId): boolean => page.powersOf(who).some((p) => p.power === "org.govern" && (p.grant.basis === "owner" || p.grant.basis === "position"));
-  const runBy = [...everyone].sort().filter(governs).map((who) => page.ref(who));
+  const runBy = governors(page, everyone).map((who) => page.ref(who));
   const mine = viewer === null ? [] : subject.rows.filter((r) => r.who === viewer);
   const held = viewer === null ? undefined : page.positionsHeld(viewer)[0];
   const reports = held?.position.reports_to;

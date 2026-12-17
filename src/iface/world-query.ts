@@ -15,13 +15,14 @@ import { ANSWERS_PART, type Call, type EngineDeps, Reply } from "./kit";
 import { MAP_LAYOUT } from "./map/layout";
 import { gridMoves, MAP_ANSWERS, mapView, mapWording } from "./map";
 import { stateScan } from "./search";
-import { answerWords, TREE_PART, withReality } from "./tools";
+import { answerWords, TREE_PART, withReality, workerRead } from "./tools";
 
 type Context = Pick<Call, "scope" | "agent" | "settings" | "wakingWindow" | "trial" | "callId" | "tool">;
 type Options = Pick<EngineDeps, "mapSettings" | "worldState" | "dueAhead" | "places" | "quests">;
 
 export interface WorldQueryInput {
   brief: ReadBrief;
+  familyTool?: string;
   context: Context;
   options: Options;
   args: JsonObject;
@@ -42,7 +43,7 @@ export type WorldQueryOutput = { entries: string[] } | {
   reply: Pick<Reply, "parts" | "kinds" | "values" | "trees" | "details" | "failed">;
 };
 
-export async function queryAway(reads: ToolReads, args: JsonObject, call: Call, after?: { ids: number[]; reality: string; reply: Reply }): Promise<Reply> {
+export async function queryAway(reads: ToolReads, args: JsonObject, call: Call, after?: { ids: number[]; reality: string; reply: Reply }, familyTool?: string): Promise<Reply> {
   const { scope, agent, settings, wakingWindow, trial, callId, tool, deps } = call;
   const name = typeof trial === "string" ? trial : trial === undefined ? wakingWindow : undefined;
   const version = { ...(name && { trial: name }), ...(agent.job && { job: agent.job }) };
@@ -51,7 +52,7 @@ export async function queryAway(reads: ToolReads, args: JsonObject, call: Call, 
     const person = () => agent.plays && args.reality ? deps.person?.(scope, agent.plays) ?? null : null;
     const bound = person();
     checkBytes(args, brief.limits);
-    const keys = spotsOf(args, brief.limits.perCall);
+    const keys = familyTool ? [] : spotsOf(args, brief.limits.perCall);
     if (keys === null) return call.reply().line("needs_one_field", { fields: ["at", "spot"] }).fail();
     const spots = new Map<string, string | null>();
     if (scope.turn !== undefined && deps.spotOf) {
@@ -79,7 +80,7 @@ export async function queryAway(reads: ToolReads, args: JsonObject, call: Call, 
     if (after && !review) return after.reply;
     const { mapSettings, worldState, dueAhead, places, quests } = deps;
     const input: WorldQueryInput = {
-      brief, args, spots, texts, ...(review && { review }), person: bound, bindings: !!deps.placeSources, holders: !!deps.questHolders, tokens: !!deps.tokens,
+      brief, args, spots, texts, ...(familyTool && { familyTool }), ...(review && { review }), person: bound, bindings: !!deps.placeSources, holders: !!deps.questHolders, tokens: !!deps.tokens,
       context: { scope, agent, settings, callId, tool, ...(wakingWindow !== undefined && { wakingWindow }), ...(trial !== undefined && { trial }) },
       options: { ...(mapSettings && { mapSettings }), ...(worldState && { worldState }), ...(dueAhead !== undefined && { dueAhead }), ...(places && { places }), ...(quests && { quests }) },
     };
@@ -154,7 +155,9 @@ export async function projectWorld(input: WorldQueryInput, store: Store,
   const call: Call = {
     ...context, deps, tree: words.tree, signal: new AbortController().signal, lines, reply: () => new Reply(lines),
   };
-  const reply = input.review?.kind === "write" ? call.reply() : await withReality(WORLD_QUERY).run(args, call);
+  const spec = input.familyTool === undefined ? WORLD_QUERY : workerRead(input.familyTool);
+  if (!spec || (input.familyTool && input.familyTool !== context.tool)) throw new ReadRefused("unavailable");
+  const reply = input.review?.kind === "write" ? call.reply() : await withReality(spec).run(args, call);
   if (entries.size > limits.readSources) throw new ReadRefused("oversized");
   if (!input.sources && entries.size) return { entries: [...entries] };
   if (input.sources && (input.sources.size !== entries.size || [...entries].some((id) => !input.sources!.has(id)))) throw new ReadRefused("stale");

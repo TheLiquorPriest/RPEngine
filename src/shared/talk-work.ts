@@ -21,7 +21,9 @@ function operation(tool: string, args: unknown): string {
 }
 
 /** Apply a record only to its own run. A tool ending or the parent answering does not settle any helper. */
-export function advanceWork(work: TalkWork, record: TraceRecord): TalkWork {
+export function advanceWork(work: TalkWork, record: TraceRecord | (Pick<TraceRecord, "run" | "seq" | "at" | "agent" | "parent"> & {
+  event: { kind: "agent_started" } | Pick<Extract<TraceRecord["event"], { kind: "agent_ended" }>, "kind" | "status">;
+})): TalkWork {
   const { run, seq, at, agent, event } = record;
   if (run !== work.run || seq <= work.seq) return work;
   const next = { ...work, seq };

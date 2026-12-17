@@ -53,6 +53,14 @@ export const TASKS = {
     ]);
     return projectAway(input, STORE_AREAS, (store, head) => projectTurnPage(store, head, input));
   },
+  chatRead: async (input: import("../../adapter/lumiverse/db").ChatRead) =>
+    (await import("../../adapter/lumiverse/db")).projectChat(input),
+  gmThings: async (input: import("../../play/gm-read").GmThingsRequest) => {
+    const [{ projectAway }, { STORE_AREAS }, { projectThings }] = await Promise.all([
+      import("../../store/away-thread"), import("../../turn/store-areas"), import("../../play/gm-read"),
+    ]);
+    return projectAway(input, STORE_AREAS, (store, head) => projectThings(store, head, input));
+  },
   gmParts: async (input: import("../../play/gm-read").GmBatch) => {
     const [{ projectAway }, { STORE_AREAS }, { projectParts }] = await Promise.all([
       import("../../store/away-thread"), import("../../turn/store-areas"), import("../../play/gm-read"),

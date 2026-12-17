@@ -357,31 +357,33 @@ export function storyOps(deps: StoryRoutesDeps) {
         const part = ask.part ?? null;
         const skip = ask.skip ?? 0;
         const size = { ...STORY_DEFAULTS, ...(await deps.settings(user, chat)) }.queryItems;
-        const r = readingAt(deps.store, user, chat, turn);
-        const list = (p: StoryListPart): StoryList => bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0);
-        const premise = r.record.of("premise", true)[0];
-        const view = turn === null ? r.s.view(chat) : r.s.viewAt(turn);
-        return {
-          chat,
-          turn,
-          now: r.clock === null ? null : r.clock.text(r.clock.now),
-          listed: size,
-          timeline: { chapter: list("chapter"), scene: list("scene"), beat: list("beat") },
-          current: { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
-          model: { premise: premise === undefined ? null : itemShown(r, premise, null), thread: list("thread"), arc: list("arc"), player: list("player"), canon: list("canon"), retcon: list("retcon"), record: list("record") },
-          horizon: r.record.horizon.map((h) => {
-            const ref = view.resolve(h.at);
-            return { at: h.at, ref, name: ref === null ? null : view.nameOf(ref), depth: h.depth };
-          }),
-          futures: list("future"),
-        };
+        return deps.store.afar(() => {
+          const r = readingAt(deps.store, user, chat, turn);
+          const list = (p: StoryListPart): StoryList => bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0);
+          const premise = r.record.of("premise", true)[0];
+          const view = turn === null ? r.s.view(chat) : r.s.viewAt(turn);
+          return {
+            chat,
+            turn,
+            now: r.clock === null ? null : r.clock.text(r.clock.now),
+            listed: size,
+            timeline: { chapter: list("chapter"), scene: list("scene"), beat: list("beat") },
+            current: { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
+            model: { premise: premise === undefined ? null : itemShown(r, premise, null), thread: list("thread"), arc: list("arc"), player: list("player"), canon: list("canon"), retcon: list("retcon"), record: list("record") },
+            horizon: r.record.horizon.map((h) => {
+              const ref = view.resolve(h.at);
+              return { at: h.at, ref, name: ref === null ? null : view.nameOf(ref), depth: h.depth };
+            }),
+            futures: list("future"),
+          };
+        });
       }),
     /** Corrects any field of any item of the story record, as the player's own change placed after the chat's newest reply on its own line. */
     correct: (user: string, chat: string, body: StoryCorrect) =>
       inWords(deps, user, chat, async (): Promise<StoryCorrected> => {
         chatHeld(deps.store, user, chat);
         const said = await corrected(deps, user, chat, body);
-        const r = readingAt(deps.store, user, chat, null);
+        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
         const item = r.record.items.get(body.id.trim()) as StoryItem;
         return { changed: true, said, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
       }),
@@ -389,13 +391,13 @@ export function storyOps(deps: StoryRoutesDeps) {
     timeline: (user: string, chat: string, ask: { after?: string | undefined; limit?: number | undefined }) =>
       inWords(deps, user, chat, async (): Promise<StoryTimelinePage> => {
         const sizes = await pageSizes(deps, user, chat);
-        return timelinePage(readingAt(deps.store, user, chat, null), ask.after, Math.min(ask.limit ?? sizes.default, sizes.most));
+        return deps.store.afar(() => timelinePage(readingAt(deps.store, user, chat, null), ask.after, Math.min(ask.limit ?? sizes.default, sizes.most)));
       }),
     /** What the record covers of the whole chat, with the prompt's window and the count above its edge. */
     coverage: (user: string, chat: string) =>
       inWords(deps, user, chat, async (): Promise<StoryCoverageAnswer> => {
         const window = (await deps.window?.(user, chat)) ?? { edge: null, hiddenReadable: false };
-        return coverageAnswer(readingAt(deps.store, user, chat, null), chat, window);
+        return deps.store.afar(() => coverageAnswer(readingAt(deps.store, user, chat, null), chat, window));
       }),
     /** The story so far as the next briefing gives it to the Author, worked out at the chat's head. */
     soFar: (user: string, chat: string) =>
@@ -410,7 +412,7 @@ export function storyOps(deps: StoryRoutesDeps) {
         chatHeld(deps.store, user, chat);
         const ask = strikeOf(body);
         const changed = await struck(deps, user, chat, ask);
-        const r = readingAt(deps.store, user, chat, null);
+        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
         const item = r.record.items.get(ask.id) as StoryItem;
         return { changed, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
       }),

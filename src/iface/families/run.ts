@@ -12,6 +12,7 @@ import type { EntityId } from "../../shared/ids";
 import type { FixOp } from "../../shared/ledger";
 import type { ItemOp } from "../../shared/things";
 import type { EffectSpec } from "../../shared/world";
+import { readPass } from "../../engine/read-pass";
 import { resolveEdit } from "../../engine/edits";
 import { applyEffects } from "../../engine/effects";
 import type { Rejection } from "../../engine/registry";
@@ -97,7 +98,9 @@ export function readTool(def: ReadDef): ToolSpec {
       const reply = call.reply();
       const r = await readingOrOffThread(call, reply);
       if (r === null) return reply;
-      const unread = await def.read(r, args, reply, call);
+      // Only the synchronous projection shares memoized lookups. Never keep a pass across an await.
+      const { answer } = readPass(() => ({ answer: def.read(r, args, reply, call) }));
+      const unread = await answer;
       return unread ? tellUnread(reply, unread).fail() : reply;
     },
   };

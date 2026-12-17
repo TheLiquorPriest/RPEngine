@@ -486,14 +486,22 @@ export function turnOps(deps: TurnRoutesDeps) {
   };
 
   /** One turn of the chat as its route gives it, read on from record `from` of the run `run` names. */
-  const turnRead = async (user: string, chat: string, turn: string, run: string | undefined, from: number, traceMode: TurnTraceMode = "all") => {
+  const turnRead = async (user: string, chat: string, turn: string, run: string | undefined, from: number, traceMode: TurnTraceMode | "selected" = "all") => {
     const r = turnOf(user, chat, turn);
     const turnRuns = turns.runs.ofTurn(user, r.turn);
     // Its runs' records, each kept in the folder it played in: a continue that joined this turn played in its own held turn's.
     const folders = playedUnder(r.turn, turnRuns);
     let records: TraceRecord[] = [];
     if (r.session !== CARRIED_SESSION && traceMode !== "none") {
-      if (traceMode === "line") {
+      if (traceMode === "selected") {
+        // A desk lookup opens only the named run in the folder where it played.
+        const selected = turnRuns.find(each => run === undefined ? each.traceRun !== null : each.traceRun === run || each.id === run);
+        if (run && !selected) throw new RouteError(404, `Turn ${r.turn} has no run ${run}.`);
+        if (selected?.traceRun) {
+          records = await turns.trace.records({ user, chat: r.chat, session: r.session, turn: selected.held ?? selected.turn }, selected.traceRun);
+          records = records.filter(rec => rec.run === selected.traceRun && rec.seq >= from);
+        }
+      } else if (traceMode === "line") {
         const ownRunIds = turnRuns.length > 0 && turnRuns.every((each) => each.traceRun !== null) ? [...new Set(turnRuns.map((each) => each.traceRun as string))] : null;
         if (ownRunIds !== null) {
           const perRun = await Promise.all(

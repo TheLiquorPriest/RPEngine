@@ -479,6 +479,8 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     const matches = (r: TraceRecord) => (run === undefined || r.run === run) && (!selected || selected.has(r.run))
       && r.scope?.user === scope.user && r.scope.chat === scope.chat && r.scope.session === scope.session && r.scope.turn === scope.turn;
     fromWatches = fromWatches.filter(matches);
+    // A durable hit owns this entire run, so no disk record could survive the merge.
+    if (run !== undefined && fromWatches.length) return fromWatches;
     const coveredRuns = new Set(fromWatches.map((r) => r.run));
     const disk = await keptIn(scope);
     const fromDisk =

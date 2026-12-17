@@ -90,27 +90,41 @@ function chainOf(ctx: ReadContext, org: EntityId, who: EntityId, power: OrgPower
   }
 }
 
-/** Every organization in the GM view, with Who may…'s answers; with `only`, those it names, in the view's order, each built alone (an id naming no organization is left out). */
-export function buildOrgsGm(ctx: ReadContext, only?: readonly string[]): OrgGmView[] {
-  const people = Object.keys(ctx.state.entities)
-    .sort()
-    .filter((id) => !isGone(ctx.state, id) && kindIs(ctx.registry, ctx.world, own(ctx.state.entities, id)?.kind ?? "", "person"));
+export function gmOrgIds(ctx: ReadContext, only?: readonly string[]): string[] {
   const party = partyIdOf(ctx);
   const wanted = only ? new Set(only) : null;
-  const ids = [
+  return [
     ...(party.exists ? [] : [party.id]),
     ...(wanted ? [...wanted].filter((id) => own(ctx.state.entities, id)).sort() : Object.keys(ctx.state.entities).sort()).filter((id) => orgTypeOf(ctx, id) !== null && !isGone(ctx.state, id)),
   ].filter((id) => !wanted || wanted.has(id));
+}
+
+function possibleHolders(ctx: ReadContext, id: string) {
+  // Only someone with a basis here can hold a power here: one of its rows (a member, through a
+  // member group, staff, the party's roster), an owner, or a delegate; or, where an organization
+  // holds it, anyone through that one (§29.3 Control). Everyone else holds none.
+  const based = new Set([...rowsAt(ctx, id).map((r) => r.who), ...ownersIn(own(ctx.state.entities, id)?.fields ?? {}).map((o) => o.party), ...delegationsOf(ctx, id).map((d) => d.who)]);
+  const held = orgTypeOf(ctx, id) !== null && holdersOf(ctx, id).length > 0;
+  return (held ? Object.keys(ctx.state.entities) : [...based])
+    .sort()
+    .filter((id) => !isGone(ctx.state, id) && kindIs(ctx.registry, ctx.world, own(ctx.state.entities, id)?.kind ?? "", "person"));
+}
+
+export function powerHolders(ctx: ReadContext, id: string, power: OrgPower) {
+  if (!gmOrgIds(ctx, [id]).length) return [];
+  return possibleHolders(ctx, id).flatMap(who => {
+    const grant = grantOf(ctx, id, who, power);
+    return grant ? [{ who, basis: grant.basis }] : [];
+  });
+}
+
+/** Every organization in the GM view, with Who may…'s answers; with `only`, those it names, in the view's order, each built alone (an id naming no organization is left out). */
+export function buildOrgsGm(ctx: ReadContext, only?: readonly string[]): OrgGmView[] {
+  const ids = gmOrgIds(ctx, only);
   return ids.flatMap((id) => {
     const page = buildOrgView(ctx, id, null);
     if (!page) return [];
-    // Only someone with a basis here can hold a power here: one of its rows (a member, through a
-    // member group, staff, the party's roster), an owner, or a delegate; or, where an organization
-    // holds it, anyone through that one (§29.3 Control). Everyone else holds none.
-    const based = new Set([...rowsAt(ctx, id).map((r) => r.who), ...ownersIn(own(ctx.state.entities, id)?.fields ?? {}).map((o) => o.party), ...delegationsOf(ctx, id).map((d) => d.who)]);
-    const held = orgTypeOf(ctx, id) !== null && holdersOf(ctx, id).length > 0;
-    const may = people.flatMap((who) => {
-      if (!held && !based.has(who)) return [];
+    const may = possibleHolders(ctx, id).flatMap((who) => {
       const powers: OrgMayPowerView[] = powersAt(ctx, id, who).map(({ power, grant }) => ({ power, basis: grant.basis, chain: chainOf(ctx, id, who, power, grant, 0) }));
       return powers.length > 0 ? [{ who: { id: who, name: nameOf(ctx, who) }, powers }] : [];
     });

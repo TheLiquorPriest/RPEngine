@@ -33,7 +33,7 @@ export interface TalkReadBinding {
 // For the local recorder a verified summary already gives us the
 // sequence and run boundaries. No bodies for deltas, logs or other work.
 const workDetails = new Set<TraceRecord["event"]["kind"]>([
-  "agent_started", "agent_ended", "resumed", "call_started", "call_ended", "call_failed",
+  "resumed", "call_started", "call_ended", "call_failed",
   "tool_started", "tool_ended", "approval_asked", "approval_answered",
 ]);
 
@@ -612,6 +612,7 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
       !same(base.path, scope.path) || !Number.isSafeInteger(base.work.seq) || base.work.seq < 1 ||
       base.work.agents.length + base.work.asks.length > scan || size(base) > bytes)) return missing(run, "stale");
   let work = saved?.work ?? base?.work ?? emptyWork(run);
+  let linked = false;
   const open = new Map(saved?.open);
   const carried = new Set(saved?.carried);
   if (base) {
@@ -661,6 +662,19 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
         break;
       }
       if (local && !workDetails.has(item.kind)) {
+        // Local summaries already identify the agent, parent call and final status.
+        // Missing parent evidence cannot open a new stint.
+        if (item.kind === "agent_started" || item.kind === "agent_ended") {
+          if (!item.agent || item.agent.parent !== item.parent?.agent || item.parent && (!item.parent.run || !item.parent.call) ||
+              item.kind === "agent_ended" && item.lifecycle?.kind !== "agent_ended") {
+            reason ??= "unavailable";
+            work = { ...work, seq: item.seq };
+          } else {
+            const event = item.kind === "agent_ended" && item.lifecycle?.kind === "agent_ended" ? item.lifecycle : { kind: "agent_started" as const };
+            work = advanceWork(work, { run, seq: item.seq, at: item.at, agent: item.agent, parent: item.parent, event });
+          }
+          continue;
+        }
         if (item.kind === "tool_update") {
           const key = JSON.stringify([item.agent?.id, item.parent?.run, item.parent?.agent, item.parent?.call, item.callId]);
           if (!item.agent || open.get(key) !== item.invocation) reason ??= "unknown";
@@ -698,16 +712,17 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
         const previous = event.previousRun;
         const link = item.lifecycle;
         const left = scan - page.items.length;
-        if (!local || !previous || history.has(previous) || (!earlier && head.previousRun !== previous) ||
+        if (!local || linked || !previous || history.has(previous) || (!earlier && head.previousRun !== previous) ||
             event.after !== "restart" || link?.kind !== "resumed" || !("run" in link) || link.run !== "talk" ||
             link.after !== event.after || link.previousRun !== previous || left <= 0 || budget.bytes <= 0 ||
             work.asks.length || work.agents.some(a => a.parent || a.tools.length || a.model || a.id !== row.agent?.id)) {
           reason = "unknown";
           break;
         }
+        linked = true;
         const pending = new Map<string, string | null>();
         const prior = await workAt(turns, binding, { ...target, run: previous }, head,
-          { ...budget, scan: left }, auth, undefined, left, history, pending);
+          { ...budget, scan: left }, auth, undefined, Math.min(limit, left), history, pending);
         if (prior.unavailable || prior.ended || prior.run !== previous || !prior.agents.some(a => !a.parent && a.id === row.agent?.id)) {
           reason = "unknown";
           break;

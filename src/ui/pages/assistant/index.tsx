@@ -137,7 +137,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       if (!following.current && next.thread?.entries !== entries.current) capture();
       entries.current = next.thread?.entries;
       setShown(next);
-    }, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs, rows: () => settings.values.get().boardRows }, document, app);
+    }, { timers: app.timers, redrawMs: () => settings.values.get().redrawMs, toolMs: () => settings.values.get().jobPollMs, rows: () => settings.values.get().boardRows }, document, app);
     desk.current = made;
     setInChat(chat !== null);
     return () => {

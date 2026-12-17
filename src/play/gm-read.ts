@@ -18,6 +18,7 @@ import { objOf, optionalQuery, sliceOf } from "../engine/pack-kit";
 import { ownersIn } from "../shared/finance";
 import { ledgerHolders } from "../packs/economy/core/model";
 import { isParty } from "../packs/economy/core/pay";
+import { gmOrgIds } from "../packs/orgs/core/gm";
 import { partyIdOf } from "../packs/orgs/core/view";
 import { chatFollow } from "../packs/castlife/core/routines";
 import { historyTexts, type HistoryTexts, linesOf } from "../iface/history-lines";
@@ -236,10 +237,10 @@ export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuer
     if (keyed === undefined) throw new RouteError(400, `Only ${GM_KEYED_PARTS.join(", ")} take an id.`);
     const id = ask.id;
     if (keyed === "orgs") {
-      const all = buildGmWorldPart(registry, world, state, "orgs");
-      const named = keyedItem(all, id, (o) => o.page.id, (o) => o.page.name);
+      const ids = optionalQuery(ctx, "orgs.gm") ? gmOrgIds(ctx) : [];
+      const named = keyedItem(ids, id, key => key, key => state.entities[key]?.name ?? "Your party");
       if (named !== null && "ambiguous" in named) throw new RouteError(400, `${named.ambiguous.length} have the name ${JSON.stringify(id)}: ${named.ambiguous.join(", ")}; name one by its id.`);
-      return named === null ? { part: keyed, id, value: [] } : { part: keyed, id: named.item.page.id, value: [named.item] };
+      return named === null ? { part: keyed, id, value: [] } : { part: keyed, id: named.item, value: buildGmWorldPart(registry, world, state, "orgs", { ids: [named.item] }) };
     }
     const named = keyedItem(
       Object.entries(state.entities).map(([e, def]) => ({ id: e, name: def.name })),
@@ -265,6 +266,30 @@ export interface GmBatch {
   reality: string | null;
   texts: HistoryTexts;
   requests: GmRequest[];
+}
+
+export type GmThingsRequest = Omit<GmBatch, "requests"> & ThingsAsk;
+type ThingsAsk = (
+  { kind: "tidy"; left: readonly string[]; most: number } | { kind: "thing"; entity: string } | { kind: "list" }
+);
+
+export function projectThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
+  const { user, chat, reality } = request;
+  return withLines(linesOf(request.texts), () => {
+    const ctx = chatContext(store, user, chat, reality, head);
+    if (request.kind === "list") return readPass(() => ({ list: thingsList(ctx), here: gmThingsList(ctx) }));
+    const away = elsewhere(head(), reality);
+    const path = away === null ? pathEventsAtHead(store.user(user), chat) : [];
+    if (request.kind === "tidy") return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(request.left), request.most) }));
+    return thingDetail(ctx, request.entity, away, path);
+  });
+}
+
+function thingDetail(ctx: ReadContext, entity: string, away: string | null, path: PathEvent[]) {
+  return readPass(() => {
+    const thing = thingPage(ctx, entity);
+    return thing && { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, away === null ? tidyFindings(ctx, path) : [], HISTORY) };
+  });
 }
 
 export function projectParts(store: Store, head: () => StoreState, batch: GmBatch) {
@@ -559,6 +584,9 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
  */
 export function gmThingsOps(deps: GmReadDeps) {
   const { store } = deps;
+  const awayRead = async (user: string, chat: string, reality: string | null, ask: ThingsAsk) =>
+    await deps.workers!.run("gmThings", { brief: store.workerBrief(), user, chat, reality, ...ask,
+      texts: await historyTexts(deps.texts(user, chat)) }) as unknown as JsonValue;
   const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
     (await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))))) as unknown as JsonValue;
   /**
@@ -590,25 +618,24 @@ export function gmThingsOps(deps: GmReadDeps) {
    */
   const tidy = async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => {
     const { taps } = await deps.settings(user, chat);
+    if (deps.workers) return awayRead(user, chat, reality, { kind: "tidy", left: taps.tidy.left, most: taps.tidyRunMost });
     const { ctx, path } = await headWithPath(user, chat, reality);
     return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) })) as unknown as JsonValue;
   };
   return {
     tidy,
     /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs; in the reality looked into, where one is named. */
-    list: async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => await read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
+    list: async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => deps.workers ? awayRead(user, chat, reality, { kind: "list" }) : read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
     /**
      * A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat
      * over the path's events, its findings). In a reality looked into, the thing as it is there, with no history and no findings: the
      * path's events are the scene's.
      */
     thing: async (user: string, chat: string, entity: string, reality: string | null = null): Promise<JsonValue> => {
-      const { ctx, away, path } = await headWithPath(user, chat, reality);
-      return readPass(() => {
-        const thing = thingPage(ctx, entity);
-        if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
-        return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, away === null ? tidyFindings(ctx, path) : [], HISTORY) };
-      }) as unknown as JsonValue;
+      const result = deps.workers ? await awayRead(user, chat, reality, { kind: "thing", entity })
+        : await headWithPath(user, chat, reality).then(({ ctx, away, path }) => thingDetail(ctx, entity, away, path));
+      if (!result) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
+      return result as unknown as JsonValue;
     },
     /** Leave it, or bring it back: the finding's key put in the chat's `things.tidyLeft` (newest last, the oldest gone past `things.maxTidyLeft`), or taken out; then Tidy up's run as it stands. */
     leave: async (user: string, chat: string, ask: { key: string; left: boolean }): Promise<JsonValue> => {
