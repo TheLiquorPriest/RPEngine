@@ -440,7 +440,9 @@ function start(client: RpeClient, { chat, turn, target, talk }: Selection, timer
 
   const off = client.follow(channel, {
     attached() {
-      if (!alive || attached) return;
+      // A proved Direct socket can take over without a disconnection.
+      // Its follow boundary needs a fresh cut even on a quiet chat.
+      if (!alive) return;
       refused = false;
       renewed = false;
       quiet = false;

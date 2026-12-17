@@ -33,10 +33,8 @@ function quietClient(): RpeClient & { listeners: Map<string, LiveListener> } {
   };
 }
 
-/** A clock that holds the one redraw asked for until the test lets it happen. */
-const pending: (() => void)[] = [];
-const timers = { now: () => 0, setTimeout: (run: () => void) => pending.push(run), clearTimeout: () => pending.splice(0) };
-const redraw = (): void => void pending.splice(0).forEach((run) => run());
+/** Redraw immediately, without expiring the board read or its live subscription. */
+const timers = { now: () => 0, setTimeout: () => null, clearTimeout: () => {} };
 const limits = () => ({ renderMs: 0, keepRuns: 4, keepFailures: 2 });
 
 const failure = (seq: number, chat: string): LiveEvent => ({ chat, seq, kind: "handler_failed", at: 1_700_000_000_000 + seq, data: { op: "pay", error: "The purse named holds no coin.", turn: "turn-harbor", change: 7 } });
@@ -52,14 +50,14 @@ describe("a handler's failure on the Live page", () => {
     const seenA: Watched[] = [];
     const seenB: Watched[] = [];
     const stopA = watchChat(client, "chat-a", timers, (w) => seenA.push(w), limits);
+    client.listeners.get("chat-a")!.attached!();
     client.listeners.get("chat-a")?.events([failure(1, "chat-a")], null);
-    redraw();
     const stopB = watchChat(client, "chat-b", timers, (w) => seenB.push(w), limits);
+    client.listeners.get("chat-b")!.attached!();
     // Chat B's follower was told nothing: it holds nothing, and A's holds the one failure.
     expect(seenB.at(-1)?.failures ?? NOTHING_WATCHED.failures).toEqual([]);
     expect(seenA.at(-1)?.failures).toEqual([{ seq: 1, at: 1_700_000_000_001, op: "pay", error: "The purse named holds no coin.", turn: "turn-harbor", change: 7 }]);
     client.listeners.get("chat-a")?.events([failure(2, "chat-a"), failure(3, "chat-a")], null);
-    redraw();
     expect(seenA.at(-1)?.failures.map((f) => f.seq)).toEqual([2, 3]);
     stopA();
     stopB();
@@ -69,8 +67,8 @@ describe("a handler's failure on the Live page", () => {
     const client = quietClient();
     const seen: Watched[] = [];
     const stop = watchTurn(client, "chat-a", "turn-harbor", timers, (w) => seen.push(w), limits);
+    client.listeners.get("chat-a")!.attached!();
     client.listeners.get("chat-a")?.events([failure(1, "chat-a")], null);
-    redraw();
     expect(seen.at(-1)?.failures ?? []).toEqual([]);
     stop();
   });

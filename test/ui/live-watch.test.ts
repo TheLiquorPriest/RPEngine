@@ -337,6 +337,27 @@ function delta(textAt: number, text: string, attempt = 2): LiveEvent {
 const part = { ...head, scope: path, epoch: path.epoch, revision: "r", field: "text", missing: [] };
 
 describe("the bounded board", () => {
+  test("a relay upgrade without suspension reads one fresh cut and retires the old one", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
+    client.asked[0]!.answer(page(4));
+    await flush();
+    timers.advance(10);
+    const first = seen.at(-1)!;
+    expect(first.current({ chat: CHAT })).toBeTrue();
+    client.listener().attached?.();
+    expect(first.current({ chat: CHAT })).toBeFalse();
+    expect(client.asked).toHaveLength(2);
+    client.asked[1]!.answer(page(8));
+    await flush();
+    timers.advance(10);
+    expect(seen.at(-1)?.model.board?.watermarks[0]?.through).toBe(8);
+    stop();
+  });
+
   test("one follow, a buffered record over a scanned cut, active waits and a single redraw clock", async () => {
     const client = heldClient();
     const timers = manualTimers();
