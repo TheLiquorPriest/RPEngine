@@ -1,6 +1,7 @@
 // 5.resiliency, D29. The CLI composes the adapter's existing authenticated
 // install calls. No credential, session id or row crosses the service port.
 import { dirname, format, join } from "node:path";
+import { renameSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { isRecord, safeKey } from "../../shared/json";
 import { pinned, recoveryPin, type RecoveryBinding } from "../../shared/recovery";
@@ -12,7 +13,7 @@ import { writeWhole } from "../disk";
 import { takeFolderLock } from "../data-folder";
 import { SIGN_IN_PART } from "../command-routes";
 import { SecretsFile } from "../secrets";
-import { requireFact, safePath } from "../recovery/unit";
+import { fragment, requireFact, safePath, unchanged } from "../recovery/unit";
 import { lumiverseFolderOf } from "./lumiverse-folder";
 
 export async function saved(paths: DataPaths, user: string) {
@@ -22,14 +23,14 @@ export async function saved(paths: DataPaths, user: string) {
   return { user, username: value.username, savedAt: value.savedAt, token: value.token };
 }
 
-export async function installation(paths: DataPaths, config: AppConfig, io: CliIO, user: string, expected?: Record<string, unknown>) {
+export async function installation(paths: DataPaths, config: AppConfig, io: CliIO, user: string, expected?: Record<string, unknown>, signal?: AbortSignal) {
   const base = config.lumiverse.url;
   requireFact(base && safeKey(user) && config.lumiverse.user === user);
   const url = new URL(base);
   requireFact(base === url.origin && (url.protocol === "https:" ||
     (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))));
   const signIn = await saved(paths, user);
-  return enrollmentSession(base, signIn, (url, init) => io.fetch(url, { ...init, signal: AbortSignal.timeout(config.commandLine.signInMs) }), expected);
+  return enrollmentSession(base, signIn, (url, init) => io.fetch(url, { ...init, signal: signal ?? AbortSignal.timeout(config.commandLine.signInMs) }), expected);
 }
 
 export async function manifest(source: string, uid: number) {
@@ -49,8 +50,10 @@ export async function manifest(source: string, uid: number) {
 }
 
 // Across data folders of the same service account. The only host file replaced
-// is the verified manifest, and only after an explicit local consent or denial.
-export async function changePin(home: string, source: string, uid: number, binding: RecoveryBinding, add: boolean, expected?: string, valid?: () => boolean) {
+// is the verified manifest. Keep the account lock through host readback and
+// undo only our own publication if the host no longer agrees.
+export async function changePin(home: string, source: string, uid: number, binding: RecoveryBinding, add: boolean,
+  expected?: string, valid?: () => boolean, confirm?: (value: Record<string, unknown>) => Promise<void>) {
   const lock = await takeFolderLock(join(home, ".rpe-pins"), "pin", { waitMs: 0 });
   try {
     const current = await manifest(source, uid);
@@ -71,17 +74,33 @@ export async function changePin(home: string, source: string, uid: number, bindi
       subjects.add(entry.subject);
       requireFact(entry.subject !== pin.subject || (entry.publicKey === pin.publicKey && entry.scope === pin.scope));
     }
-    if (subjects.has(pin.subject) === add) return;
+    if (subjects.has(pin.subject) === add) return await confirm?.(value);
     const next = add ? [...pins, pin] : pins.filter(p => p.subject !== pin.subject);
     if (next.length) value.rpeRecovery = next;
     else delete value.rpeRecovery;
+    const before = fragment(file);
     const again = await manifest(source, uid);
-    requireFact(again.stat.dev === stat.dev && again.stat.ino === stat.ino && again.text === current.text);
+    requireFact(before?.text === current.text && again.stat.dev === stat.dev && again.stat.ino === stat.ino && again.text === current.text);
     const text = JSON.stringify(value, null, 2) + "\n";
-    requireFact(!valid || valid());
-    await writeWhole(file, text, stat.mode & 0o777);
-    const actual = await manifest(source, uid);
-    requireFact(actual.text === text && await pinned(actual.value, binding) === add);
+    let written: ReturnType<typeof fragment> = null;
+    await writeWhole(file, text, before.mode, beside => {
+      unchanged(file, before);
+      requireFact(!valid || valid());
+      renameSync(beside, file);
+      written = fragment(file);
+      requireFact(written?.text === text);
+    });
+    try {
+      const actual = await manifest(source, uid);
+      requireFact(actual.text === text && await pinned(actual.value, binding) === add);
+      await confirm?.(actual.value);
+    } catch (error) {
+      if (confirm) await writeWhole(file, before.text, before.mode, beside => {
+        unchanged(file, written);
+        renameSync(beside, file);
+      });
+      throw error;
+    }
   } finally {
     lock.release();
   }

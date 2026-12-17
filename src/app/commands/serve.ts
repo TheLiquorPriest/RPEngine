@@ -2,6 +2,8 @@
 
 import { acquire, expectReturn, finishReturn, pendingOperation } from "../recovery/operation";
 import { driver, planSwap, type PlannedSwap } from "../recovery/unit-install";
+import { transition } from "../recovery/unit-transition";
+import { reconcileUpdate } from "./recovery";
 import { localManager } from "../recovery/manager";
 import type { Pulse } from "../recovery/runtime";
 import { verifyBuild } from "../build-statement";
@@ -89,7 +91,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   let prior: Pulse | undefined;
   let planned: PlannedSwap | undefined;
   let runningHash: string | null = null;
-  const after: { run: (() => Promise<void>) | null } = { run: null };
+  const after: { run: (() => Promise<void>) | null; renew?: () => Promise<void> } = { run: null };
   /** How this run ends: a stop, unless it restarts (and says why) or fails. */
   const ending: { is: EndingAsk } = { is: { why: "stop" } };
   const startsOn = (path: string, waitMs: number): Promise<string | null> => startCheck(process.execPath, path, paths.root, waitMs, life.signal);
@@ -198,8 +200,19 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
         const loaded = await verifyRuntime(manager, unit, file.text, paths.root, process.execPath);
         const proc = await d.process(loaded, process.getuid?.() ?? -1, [process.execPath, options.appFile!, "serve", "--data", paths.root]);
         requireFact(copy && hash && proc.pid === pulse.pid && proc.invocation === pulse.invocation && loaded("ActiveState") === "active");
+        const update = handoff && transition(paths.root);
         await app.builds.cameUp({ d, service: unit, config, pulse, hash, handoff, signal: life.signal });
         life.signal.throwIfAborted();
+        if (update?.kind === "update" && update.approval && update.phase !== "returning" &&
+            update.candidate.hash === hash && update.original?.hash !== hash) {
+          const approval = update.approval;
+          after.renew = () => reconcileUpdate(paths, config, io, unit, approval, pulse.build, hash, life.signal);
+        }
+      });
+      // The old monitor's challenge can race the return reservation. Release
+      // it first and never wait for Lumiverse on the runtime readiness path.
+      void after.renew?.().catch(() => {
+        if (!life.signal.aborted) log.warn("RPE could not verify the recovery pairing after Update.");
       });
     }
     returning = false;

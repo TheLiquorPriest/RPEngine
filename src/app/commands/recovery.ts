@@ -2,7 +2,7 @@
 // one verified runtime. The monitor never opens the runtime or writes secrets.
 import { Database } from "bun:sqlite";
 import { deniedFile, eraseId, lease, stagingFile } from "../recovery/lease";
-import { unlinkSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
+import { unlinkSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
 import { lstat, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../../shared/json";
@@ -18,11 +18,11 @@ import { rpeService, rpeServiceOf, unitNameRefusal, type Systemctl, type RpeServ
 import { arm, digest, localManager, managerPath, monitorFile, monitorUnit, runningProcess, runtimeBuild, sampleRuntime, submit } from "../recovery/manager";
 import { activeOwner, exclusive, operationRoot } from "../recovery/operation";
 import { control, target } from "../recovery/runtime";
-import { initializeJournal } from "../recovery/enrollment-journal";
-import { approvedRuntime, consentFile, initializeInstallation, manifestShape, refreshPin, repository, verifyPin, type Consent } from "../recovery/enrollment";
+import { initializeJournal, Journal } from "../recovery/enrollment-journal";
+import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recoverySnapshot, refreshPin, renewUpdatedPin, repository, verifyPin, type Approval, type Consent } from "../recovery/enrollment";
 import type { Sample } from "../recovery/health";
 import { LocalRecovery, type Manager } from "../recovery/service";
-import { effective, field, removeManaged, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
+import { effective, field, fragment, removeManaged, replaceUnit, requireFact, safePath, verifyRuntime } from "../recovery/unit";
 import type { RecoveryTransportOptions } from "../recovery/transport-port";
 import { changePin, installation, manifest, saved } from "./recovery-host";
 import { readConfig, diskTexts } from "../config-read";
@@ -61,10 +61,7 @@ function checkOwner(data: string, uid: number, c: Consent, io: CliIO) {
   requireFact(JSON.stringify(pair.runtime) === JSON.stringify(c.runtime) && JSON.stringify(pair.monitor) === JSON.stringify(c.monitor));
 }
 
-async function verifyMonitor(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent) {
-  const { data, uid, monitor } = c;
-  checkOwner(resolve(paths.root), process.getuid?.() ?? 0, c, io);
-  requireFact(c.bun === process.execPath && c.device === await identity(data, uid));
+function enrolledCommand(config: AppConfig, c: Consent) {
   // The independent unit keeps its enrolled limits through a runtime
   // refresh. Its actual command and hardening must still match exactly.
   const enrolled = { ...config, service: { ...config.service,
@@ -72,17 +69,76 @@ async function verifyMonitor(paths: DataPaths, io: CliIO, config: AppConfig, c: 
     managerStopMs: Number(field(c.monitorText, "TimeoutStopSec")) * 1000,
     restartWait: Number(field(c.monitorText, "RestartSec")),
   } };
-  const command = monitorUnit(data, c.bun, enrolled, Number(field(c.monitorText, "StartLimitBurst")),
+  const command = monitorUnit(c.data, c.bun, enrolled, Number(field(c.monitorText, "StartLimitBurst")),
     Number(field(c.monitorText, "StartLimitIntervalSec")) * 1000);
   requireFact(c.monitorText === command.text);
+  return command;
+}
+
+async function verifyExecutables(c: Consent) {
+  requireFact(c.manager === await digest(managerPath, 0) && c.executable === await digest(c.bun, c.uid));
+  requireFact(c.program === await digest(monitorFile(c.data), c.uid));
+}
+
+async function verifyMonitor(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent) {
+  const { data, uid, monitor } = c;
+  checkOwner(resolve(paths.root), process.getuid?.() ?? 0, c, io);
+  requireFact(c.bun === process.execPath && c.device === await identity(data, uid));
+  const command = enrolledCommand(config, c);
   safePath(monitor.file, uid);
-  requireFact(c.manager === await digest(managerPath, 0) && c.executable === await digest(c.bun, uid));
-  requireFact(c.program === await digest(monitorFile(data), uid));
+  await verifyExecutables(c);
   const ctl = localManager(uid, config.commandLine.waitMs);
   const loaded = await effective(ctl, monitor, command.text, [command.command]);
   const proc = await runningProcess(loaded, uid, command.command);
   requireFact(proc.pid === process.pid && proc.invocation === io.env.INVOCATION_ID && loaded("ActiveState") === "active" && loaded("SubState") === "running");
   return ctl;
+}
+
+// An enrolled monitor runs the program copied at consent, even after Update.
+// Reconcile only the public pin and source record. The monitor still verifies
+// its own manager, process, login and registration before signing any reply.
+export async function reconcileUpdate(paths: DataPaths, config: AppConfig, io: CliIO, service: RpeService,
+  approval: Approval, build: string, hash: string, signal: AbortSignal) {
+  const data = resolve(paths.root);
+  const permission = fragment(consentFile(data));
+  if (!permission) return;
+  const c = JSON.parse(permission.text) as Consent;
+  const { uid, binding } = c;
+  checkOwner(data, process.getuid?.() ?? 0, c, io);
+  requireFact(c.journal.generation === approval.generation && c.binding.base === config.lumiverse.url &&
+    binding.user === config.lumiverse.user && c.target === target(config) && c.bun === process.execPath &&
+    c.device === await identity(data, uid) && permission.text === JSON.stringify(c));
+  const monitor = monitorFile(data);
+  const statement = join(dirname(monitor), STATEMENT_FILE);
+  const stamp = (path: string) => {
+    safePath(path, uid);
+    const s = lstatSync(path, { bigint: true });
+    return [s.dev, s.ino, s.ctimeNs, s.size].join("/");
+  };
+  const files = [paths.secrets, c.bun, monitor, statement, c.monitor.file, service.file, appCopyPlaces(data).source, c.source,
+    join(dirname(c.source), STATEMENT_FILE)];
+  const stamps = files.map(stamp);
+  const valid = () => !signal.aborted && !existsSync(deniedFile(data)) && !existsSync(stagingFile(data)) &&
+    fragment(consentFile(data))?.stamp === permission.stamp && files.every((file, i) => stamp(file) === stamps[i]);
+  requireFact(valid() && fragment(c.monitor.file)?.text === enrolledCommand(config, c).text &&
+    c.statement === await digest(statement, uid));
+  await verifyExecutables(c);
+  const snapshot = await recoverySnapshot(data, service, fragment(service.file)?.text, { build, hash }, c.target);
+  requireFact(snapshot?.generation === approval.generation && !snapshot.failed &&
+    JSON.stringify(snapshot.previous) === JSON.stringify(approval.current));
+  await signingKey(new SecretsFile(paths.secrets), binding.publicKey);
+  const journal = new Journal(data, binding.publicKey, c.journal, config.service.receipts);
+  try {
+    await renewUpdatedPin(c, io.home, approval, hash, valid, async value => {
+      requireFact(valid());
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(config.commandLine.waitMs)]);
+      const host = await installation(paths, config, io, binding.user, value, deadline);
+      await verifyExecutables(c);
+      requireFact(host.installation === binding.installation && host.scope === binding.scope &&
+        sessionState(config.lumiverse.database, binding.user, binding.user, Date.now(), config.service.sessionRows) !== "inactive" && valid());
+      journal.check();
+    });
+  } finally { journal.close(); }
 }
 
 async function verifyLocal(paths: DataPaths, io: CliIO, config: AppConfig, c: Consent, expected?: Sample) {

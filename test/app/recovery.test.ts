@@ -1,19 +1,19 @@
 // 5.resiliency. Invented private folders and manager observations. No systemd calls.
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdir, readFile, rename, symlink, writeFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, lstat, mkdir, readFile, rename, symlink, writeFile, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { takeFolderLock } from "../../src/app/data-folder";
 import { loadConfig } from "../../src/app/config";
 import { runCli } from "../../src/app/cli";
 import { compose } from "../../src/app/compose";
-import { appCopyPlaces } from "../../src/app/app-copy";
-import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recordRecoverySwap, refreshPin, repository, restoreRecoverySwap, verifyPin, type Consent } from "../../src/app/recovery/enrollment";
+import { appCopyPlaces, copyBuild, copyUpdate, installCopy } from "../../src/app/app-copy";
+import { approvedRuntime, consentFile, initializeInstallation, manifestShape, recordRecoverySwap, recoverySnapshot, refreshPin, repository, restoreRecoverySwap, verifyPin, type Consent } from "../../src/app/recovery/enrollment";
 import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
 import { SIGN_IN_PART } from "../../src/app/command-routes";
 import { inspect, safeOwnership } from "../../src/app/recovery/unit";
 import { deniedFile, eraseId, stagingFile } from "../../src/app/recovery/lease";
-import { removeManaged, revoke, withdraw, stillWithdrawn } from "../../src/app/commands/recovery";
+import { reconcileUpdate, removeManaged, revoke, withdraw, stillWithdrawn } from "../../src/app/commands/recovery";
 import { startRecoveryTransport } from "../../src/adapter/lumiverse/recovery";
 import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
 import { KEEP_EVERY_MS } from "../../src/adapter/lumiverse/session";
@@ -30,8 +30,8 @@ import { RECOVERY_KEY, SecretsFile, rotateRecovery, signingKey } from "../../src
 import { HealthHistory, type Sample } from "../../src/app/recovery/health";
 import * as platform from "../../src/app/recovery/manager";
 import { arm, monitorUnit, submit } from "../../src/app/recovery/manager";
-import { exclusive, operationRoot } from "../../src/app/recovery/operation";
-import { control, controlPath, exitId, newId, pulseFile } from "../../src/app/recovery/runtime";
+import { exclusive, expectReturn, finishReturn, operationRoot } from "../../src/app/recovery/operation";
+import { control, controlPath, exitId, newId, pulseFile, target } from "../../src/app/recovery/runtime";
 import { initializeJournal, Journal } from "../../src/app/recovery/enrollment-journal";
 import { LocalRecovery, type Dispatch, type Manager } from "../../src/app/recovery/service";
 import { RecoveryProtocol } from "../../src/app/recovery/protocol";
@@ -1146,6 +1146,133 @@ test("verified source and runtime transitions preserve independent consent, two 
   await writeFile(source, "unexpected");
   await expect(refresh(first, next)).rejects.toThrow();
   expect(await readFile(source, "utf8")).toBe("unexpected");
+});
+
+test("an ordinary Update restores a pin missed under the operation lock without replacing the enrolled monitor", async () => {
+  const { paths } = bed;
+  const data = paths.root, config = bed.config(), uid = process.getuid!(), bun = process.execPath;
+  const repo = join(bed.root, "extensions/lumi_rp_engine/repo");
+  const dir = join(repo, "dist"), source = join(dir, "rpe.js"), file = join(repo, "spindle.json");
+  const base = await Bun.file(join(import.meta.dir, "../../spindle.json")).json();
+  const build = async (id: string, version: string) => {
+    for (const name of ["guidance", "guidance-harness", "ui/_runtime"]) await mkdir(join(dir, name), { recursive: true });
+    const named = { series: "River", release: "Valley", build: "Birch", type: "alpha", version, commit: id.repeat(5) };
+    await writeFile(join(dir, "ui/_runtime/identity.json"), JSON.stringify({ state: "verified", id,
+      identity: { ...named, harness: { ...named, tag: "v" + version + "-alpha" } } }));
+    await writeFile(source, id);
+    const text = statementText(await statementOf(dir, id));
+    await writeFile(join(dir, STATEMENT_FILE), text);
+    await writeFile(file, JSON.stringify({ ...base, version }));
+    return sha256(text);
+  };
+  const old = "aaaaaaaa", next = "bbbbbbbb";
+  const original = await build(old, "2.3.4.5.01");
+  await chmod(data, 0o700);
+  await installCopy(data, source, 1);
+  await copyBuild(source, dirname(platform.monitorFile(data)));
+  const secrets = new SecretsFile(paths.secrets);
+  const binding = { base: config.lumiverse.url!, user: OWNER, installation: "fixed", publicKey: await rotateRecovery(secrets), scope: "user" } as const;
+  await secrets.write(SIGN_IN_PART, { user: OWNER, username: "fixture", token: newId(), savedAt: 1 });
+  const runtime = rpeService("fixture", {}, bed.root);
+  const monitor = rpeService("monitor-" + sha256(data).slice(0, 32), {}, bed.root);
+  const st = await lstat(data, { bigint: true });
+  const digest = platform.digest;
+  const systemd = await Bun.file(platform.managerPath).exists();
+  const manager = systemd ? await digest(platform.managerPath, 0) : sha256("manager");
+  const c: Consent = { data, source, uid, binding, device: st.dev + "/" + st.ino, bun, manager, runtime, monitor,
+    text: rpeUnitText({ name: runtime.name, bun, data, memory: "1G", startLimit: { tries: 3, windowMs: 60000 }, restartWait: 2, timeout: 30 }),
+    monitorText: monitorUnit(data, bun, config, 3, 60000).text, target: target(config),
+    journal: initializeJournal(data, binding.publicKey), statement: original, build: old, manifest: manifestShape(base),
+    program: sha256(old), executable: await digest(bun, uid), repository: await repository(source) };
+  await mkdir(dirname(runtime.file), { recursive: true });
+  await writeFile(runtime.file, c.text);
+  await writeFile(monitor.file, c.monitorText);
+  await initializeInstallation(c);
+  await writeFile(consentFile(data), JSON.stringify(c));
+  await changePin(bed.root, source, uid, binding, true);
+  await verifyPin(c);
+  const copy = copyUpdate(data, source, async () => null);
+  const hash = await build(next, "2.3.4.5.02");
+  const other = { ...binding, publicKey: newId() + newId(), user: "another" };
+  await changePin(bed.root, source, uid, other, true);
+  const unpaired = await readFile(file, "utf8");
+  const prior = { invocation: newId(), boot: newId(), pid: 10, target: c.target, build: old, sequence: 2 };
+  const approval = await exclusive(data, "update", async () => {
+    const snapshot = await recoverySnapshot(data, runtime, c.text, { build: old, hash: original }, c.target);
+    await expect(exclusive(data, "pin", () => refreshPin(c, bed.root, hash, JSON.parse(unpaired), () => true, newId()))).rejects.toThrow();
+    expect(await copy.fetch(hash)).toEqual({ build: next });
+    await expectReturn(data, prior, next, hash, original);
+    await copy.swapIn(old, next, 1, hash);
+    await recordRecoverySwap(data, hash, c.text, snapshot);
+    return snapshot!;
+  });
+  await finishReturn(data, { ...prior, build: next, invocation: newId(), boot: newId(), pid: 11 }, hash, () => copy.cameUp());
+  await expect(verifyPin(c)).rejects.toThrow();
+  const entry = { id: binding.installation as string, identifier: base.identifier, status: "running", enabled: true,
+    metadata: { install_scope: "user", installed_by_user_id: OWNER }, granted_permissions: ALL };
+  let reads = 0, account = OWNER, mismatch = false, replaced = false;
+  const identity = join(dir, "ui/_runtime/identity.json");
+  const io = { ...cliIo(), home: bed.root, async fetch(url: string) {
+    if (url.endsWith("get-session")) return Response.json({ user: { id: account } });
+    if (url.endsWith("/manifest")) {
+      const disk = JSON.parse(await readFile(file, "utf8"));
+      reads++;
+      if (replaced && disk.rpeRecovery.length > 1) await writeFile(identity, "{}");
+      return Response.json({ ...disk, ...hostFields(), ...(mismatch && disk.rpeRecovery.length > 1 && { unexpected: true }) });
+    }
+    return Response.json({ extensions: [entry] });
+  } };
+  const reconcile = async () => {
+    const stub = systemd ? null : spyOn(platform, "digest").mockImplementation(async (path, owner) =>
+      path === platform.managerPath && owner === 0 ? manager : digest(path, owner));
+    try { await reconcileUpdate(paths, config, io, runtime, approval, next, hash, new AbortController().signal); }
+    finally { stub?.mockRestore(); }
+  };
+  const refused = async () => {
+    await expect(reconcile()).rejects.toThrow();
+    expect(await readFile(file, "utf8")).toBe(unpaired);
+    await expect(verifyPin(c)).rejects.toThrow();
+  };
+  await exclusive(data, "update", refused);
+  for (const change of [{ executable: sha256("different") }, { manager: sha256("different") }, { uid: uid + 1 },
+    { repository: "replaced" }, { journal: { ...c.journal, generation: newId() } }]) {
+    await writeFile(consentFile(data), JSON.stringify({ ...c, ...change }));
+    await refused();
+  }
+  await writeFile(consentFile(data), JSON.stringify(c));
+  account = "other"; await refused(); account = OWNER;
+  entry.id = "replacement"; await refused(); entry.id = binding.installation;
+  entry.metadata.installed_by_user_id = "other"; await refused(); entry.metadata.installed_by_user_id = OWNER;
+  entry.granted_permissions = []; await refused(); entry.granted_permissions = ALL;
+  reads = 0; mismatch = true; await refused(); mismatch = false;
+  expect(reads).toBe(2);
+  const signed = await readFile(identity);
+  replaced = true; await refused(); replaced = false;
+  await writeFile(identity, signed);
+  for (const change of [{ version: "2.3.4.5.03" }, { unexpected: true }]) {
+    const altered = JSON.stringify({ ...JSON.parse(unpaired), ...change });
+    await writeFile(file, altered);
+    await expect(reconcile()).rejects.toThrow();
+    expect(await readFile(file, "utf8")).toBe(altered);
+  }
+  await writeFile(file, unpaired);
+  await writeFile(source, "changed"); await refused(); await writeFile(source, next);
+  await writeFile(platform.monitorFile(data), next); await refused(); await writeFile(platform.monitorFile(data), old);
+  await rename(consentFile(data), deniedFile(data));
+  await reconcile();
+  expect(await readFile(file, "utf8")).toBe(unpaired);
+  await rename(deniedFile(data), consentFile(data));
+  reads = 0;
+  await reconcile();
+  await verifyPin(c);
+  expect(reads).toBe(2);
+  expect(await pinned(JSON.parse(await readFile(file, "utf8")), other)).toBeTrue();
+  expect(await readFile(platform.monitorFile(data), "utf8")).toBe(old);
+  expect(await readFile(consentFile(data), "utf8")).toBe(JSON.stringify(c));
+  await changePin(bed.root, source, uid, binding, false);
+  await reconcile();
+  expect(reads).toBe(2);
+  await expect(verifyPin(c)).rejects.toThrow();
 });
 
 test("the real transport registers before the runtime answers, renews, drops expiry and rejoins after worker replacement", async () => {

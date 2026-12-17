@@ -1,21 +1,22 @@
 // The enrollment and monitor stay outside both replaceable trees. A worker
 // states its source independently of the copy currently serving requests.
 import { installedFields } from "./manifest";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, renameSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isRecord } from "../../shared/json";
+import { decodeHeader } from "../../shared/build-identity";
 import { pinned, type RecoveryBinding } from "../../shared/recovery";
 import { isId, isKey } from "../../shared/recovery-wire";
-import { appCopyPlaces, recordedSource } from "../app-copy";
+import { appCopyPlaces, checkedTree, recordedSource } from "../app-copy";
 import { readStatement, sha256, STATEMENT_FILE, verifyBuild } from "../build-statement";
 import { readText, writeWhole } from "../disk";
 import type { RpeService } from "../up";
 import { changePin, manifest } from "../commands/recovery-host";
 import type { JournalRef } from "./enrollment-journal";
 import { digest, runtimeBuild } from "./manager";
-import { operationRoot } from "./operation";
-import { field, generated, requireFact, safePath } from "./unit";
+import { exclusive, operationRoot } from "./operation";
+import { field, fragment, generated, requireFact, safePath, unchanged } from "./unit";
 
 export interface Consent {
   data: string;
@@ -147,6 +148,70 @@ export async function refreshPin(c: Consent, home: string, hash: string, live: u
   state.source = { hash, program: statement.files["rpe.js"]!, manifest, instance };
   await writeWhole(record(c), JSON.stringify(state));
   await verifyPin(c);
+}
+
+/** A successful managed Update can outlive a missed worker challenge. The
+ * outgoing runtime verified the extension's stated hash under the update
+ * lock. Only its confirmed successor can use this path, once per new source.
+ * Do expensive file checks before contending with the monitor for the lock. */
+export async function renewUpdatedPin(c: Consent, home: string, approval: Approval, hash: string,
+  valid: () => boolean, host: (value: Record<string, unknown>) => Promise<void>) {
+  const match = (state: Installation) => {
+    requireFact(valid() && state.generation === approval.generation && !state.failed &&
+      state.current.hash === hash && state.previous?.hash !== hash &&
+      JSON.stringify(state.previous) === JSON.stringify(approval.current));
+    return state.source.hash !== hash;
+  };
+  const initial = await installation(c);
+  if (!match(initial)) return;
+  const local = await installed(c);
+  const dir = dirname(c.source);
+  const assets = new Map<string, string>();
+  // Host readback yields to another Update. Publish only while the files
+  // whose bytes we verified (including the version) are still in place.
+  const files = new Map<string, string>();
+  const stamp = (file: string) => {
+    const s = lstatSync(file, { bigint: true });
+    return [s.dev, s.ino, s.ctimeNs, s.size].join("/");
+  };
+  const tree = await checkedTree(dir, hash, true, { assets, observe: path => files.set(path, stamp(path)) });
+  const unchangedSource = () => {
+    for (const [path, before] of files) if (stamp(path) !== before) return false;
+    return valid();
+  };
+  const header = decodeHeader(JSON.parse(assets.get("ui/_runtime/identity.json") ?? "null"), tree.build);
+  requireFact(header.state === "verified" && header.identity.version === local.value.version && tree.build === initial.current.build);
+  const statement = join(dir, STATEMENT_FILE);
+  const raw = await readFile(statement, "utf8");
+  const program = readStatement(raw)?.files["rpe.js"];
+  requireFact(program && sha256(raw) === hash && await digest(c.source, c.uid) === program);
+  await host(local.value);
+  await exclusive(c.data, "pin", async () => {
+    const file = record(c);
+    const before = fragment(file);
+    const state = await installation(c);
+    if (!match(state)) return;
+    requireFact(before && JSON.stringify(state) === JSON.stringify(initial));
+    const check = async () => {
+      const current = await installed(c);
+      const copy = await approvedRuntime(c);
+      requireFact(copy.hash === hash && copy.build === tree.build && await readText(c.runtime.file) === copy.text &&
+        await digest(statement, c.uid) === hash && await digest(c.source, c.uid) === program && valid());
+      return current;
+    };
+    requireFact((await check()).text === local.text);
+    await changePin(home, c.source, c.uid, c.binding, true, local.text, unchangedSource, async value => {
+      await host(value);
+      const actual = await check();
+      requireFact(JSON.stringify(actual.value) === JSON.stringify(value) && await pinned(value, c.binding));
+      const next = { ...state, source: { hash, program, manifest: manifestHash(value) } };
+      await writeWhole(file, JSON.stringify(next), before.mode, beside => {
+        unchanged(file, before);
+        requireFact(fragment(actual.file)?.text === actual.text && unchangedSource());
+        renameSync(beside, file);
+      });
+    });
+  });
 }
 
 // Capture the approved runtime before moving any tree. A source refresh
