@@ -18,12 +18,13 @@ export const labels = {
   partial: "Partial", noLink: "Work link unavailable.", related: "Related work",
   waits: "Waiting", answer: "Answer", go: "Go on", question: "Question",
   approval: "approval unavailable", stop: "Stop unavailable.", check: "Check receipt",
-  unknownWait: "Waiting targets unknown.", unknownHealth: "Memory pressure unknown.",
+  unknownWait: "Waiting targets unknown.", incomplete: "Showing the last confirmed activity. Some details are missing.",
+  preparing: "Starting work…", idle: "No recorded activity.", parked: "Paused until this thread resumes.",
   checked: "Last checked", memory: "Service memory", connection: "Connection",
   pending: "Reading…", uncertain: "Outcome unknown.", receipt: "Receipt",
   stopped: "Stopped. What it had done stays, with its Undo.",
   more: "More work is available.", start: "Newest threads", noActivity: "Activity unknown.",
-  noOther: "No other active threads on this page.", progress: "Latest activity",
+  noOther: "No other active threads on this page.",
 };
 
 export const records = {

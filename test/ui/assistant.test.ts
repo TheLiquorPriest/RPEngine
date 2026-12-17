@@ -694,6 +694,59 @@ describe("bounded Assistant observations", () => {
     t.d.dispose();
   });
 
+  test("a partial read shows confirmed helpers without granting controls, then follows the pinned page", async () => {
+    const id = crypto.randomUUID();
+    const done = { ...worker, id, stint: "helper-2", status: "done" as const, result: "One boat." };
+    const t = await opened(true, { ...work, agents: [...work.agents, done], unavailable: true, high: 7, next: "pinned" });
+    const service = "GET /api/v1/service";
+    t.ask(service).answer({ memory: { service: { holds: 2097152, limit: null } } });
+    await settle();
+    for (const wide of [false, true]) {
+      const shown = view(t.now(), { wide }).text;
+      expect(shown).toContain("One boat.");
+      expect(shown).toContain("Service memory · 2.0 MB");
+      expect(shown).not.toMatch(/pressure|unknown|#0|Go ahead|2.0 MB \/|run-1|generation/i);
+      expect(shown).not.toContain(id);
+    }
+    t.d.answer("q", true);
+    expect(t.asked.some(a => a.key.startsWith("POST"))).toBe(false);
+    press(view(t.now()).tree, "Show more progress");
+    expect(t.ask(WORK).query).toEqual({ after: "pinned" });
+    t.ask(WORK).answer({ ...work, seq: 7, high: 7, agents: [...work.agents, done] });
+    await settle();
+    expect(view(t.now()).text).toContain("Go ahead");
+    t.d.refresh();
+    t.ask(service).answer({ memory: { service: { holds: 2097152, limit: 4194304 } } });
+    t.ask(detail).answer(page);
+    t.ask(WORK).answer({ ...work, unavailable: true, seq: 8, high: 8 });
+    await settle();
+    const shown = view(t.now()).text;
+    expect(shown).toContain("One boat.");
+    expect(shown).toContain("Service memory · 2.0 MB / 4.0 MB");
+    expect(shown).not.toMatch(/Waiting targets unknown|Activity unknown|Go ahead/);
+    t.d.dispose();
+  });
+
+  test("an approval without a revision needs the matching current Board decision", async () => {
+    const path = { ...pin, branch: "branch", space: "space" };
+    const run = { run: "run-1", generation: pin.generation, what: "talk", state: "active", source: "live",
+      scope: { session: "talk-1", user: "u", chat: CHAT }, path };
+    const decision = { kind: "approval", id: ask.question, agent: ask.agent, tool: ask.tool, lane: ask.lane,
+      press: { ...pin, run: run.run, chat: CHAT, rev: "decision" } };
+    for (const call of ["other", ask.callId]) {
+      const t = await opened(true, { ...work, asks: [{ ...ask, rev: undefined }] });
+      expect(view(t.now()).text).not.toContain("Go ahead");
+      t.ask(board).answer({ ...pin, scope: path, gaps: [], waitingRev: "wait", runs: [run],
+        waiting: { rev: "wait", items: [{ ...decision, call }] } });
+      await settle();
+      t.d.answer("q", true);
+      const posts = t.asked.filter(a => a.key.startsWith("POST"));
+      if (call === ask.callId) expect(posts[0]?.body).toMatchObject({ go: true, press: decision.press });
+      else expect(posts).toEqual([]);
+      t.d.dispose();
+    }
+  });
+
   test("a replaced generation discards the stream and late snapshots, a refusal clears private material", async () => {
     const t = await opened(true, work);
     t.d.heard([piece("content", "A".repeat(90000))], false);
@@ -2087,7 +2140,7 @@ describe("the Assistant page", () => {
     t.d.heard([record(1, { kind: "approval_asked", question: "q", callId: "c9", tool: "world_apply", lane: "engine" })], false);
     t.ask(WORK).answer({ ...emptyWork("run-1"), unavailable: true });
     await settle();
-    expect(view(t.now()).text).toContain("Current activity unknown");
+    expect(view(t.now()).text).toContain("Showing the last confirmed activity.");
     expect(view(t.now()).text).not.toContain("Go ahead");
     t.d.answer("q", true);
     expect(t.asked.some((a) => a.key.startsWith("POST"))).toBe(false);
@@ -2171,8 +2224,9 @@ describe("the Assistant page", () => {
     expect(shown).toContain("Waiting for listen: keeper, gm · 2.7 s");
     expect(shown).toContain("task failed");
     expect(shown).not.toContain("Not this thread.");
-    expect(shown).toContain("Result unknown.");
-    expect(shown).toContain("Thinking summary unavailable.");
+    expect(shown).toContain("2 helpers · 1 done · 1 failed");
+    expect(shown).not.toContain("Result unknown.");
+    expect(shown).not.toContain("Thinking summary unavailable.");
     expect(shown).toContain("Stop");
     late.d.heard([], true);
     late.d.heard([first, failed, record(8, { kind: "run_ended" })], false);

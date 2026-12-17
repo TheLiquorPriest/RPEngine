@@ -30,6 +30,30 @@ test("Assistant work keeps a failed helper beside an available result, live and 
     expect(helpers.map((a) => a.status).sort()).toEqual(["done", "failed"]);
     expect(helpers.find((a) => a.status === "done")?.result).toBe("East pier intact.");
     expect(JSON.stringify(live.body)).not.toContain("Private");
+    const lead = live.body.agents.find(a => !a.parent)!;
+    for (const helper of helpers) expect(helper.parent).toMatchObject({ run: live.body.run, agent: lead.id });
+    // Lose the first model detail on a cold read. Later exact helper
+    // results still belong to this page, not to the lead.
+    const evidence = bed.turns.harness.evidence!;
+    const range = evidence.range.bind(evidence);
+    const kinds: string[] = [];
+    evidence.range = async (...args) => {
+      const part = await range(...args);
+      if (part.text) {
+        const kind = JSON.parse(part.text).kind;
+        kinds.push(kind);
+        if (kind === "call_started" && kinds.indexOf(kind) === kinds.length - 1)
+          return { ...part, text: undefined, unavailable: "unavailable" };
+      }
+      return part;
+    };
+    const partial = await bed.page<TalkWork>("GET", path);
+    evidence.range = range;
+    expect(kinds).toContain("call_started");
+    expect(kinds).not.toContain("run_started");
+    expect(partial.body).toMatchObject({ unavailable: true, run: live.body.run, ended: false });
+    expect(partial.body.agents.filter(a => a.parent)).toEqual(helpers);
+    expect(partial.body.agents.find(a => !a.parent)?.model).toEqual(lead.model);
     held.open();
     await bed.until("thread idle", async () => (await bed.page<TalkReply>("GET", `/api/v1/talks/${opened.body.talk.id}`)).body.talk.run === null);
     const late = await bed.page<TalkWork>("GET", path);
@@ -39,8 +63,10 @@ test("Assistant work keeps a failed helper beside an available result, live and 
     await bed.restart();
     let reads = 0;
     bed.turns.trace.records = async () => { reads++; return []; };
-    const missing = await bed.page<TalkWork>("GET", path);
-    expect(missing.body).toMatchObject({ run: null, ended: false, unavailable: true, agents: [], asks: [] });
+    const reopened = await bed.page<TalkWork>("GET", path);
+    expect(reopened.body).toMatchObject({ run: late.body.run, seq: late.body.seq, ended: true, asks: [] });
+    expect(reopened.body.unavailable).toBeUndefined();
+    expect(reopened.body.agents.filter(a => a.parent)).toEqual(helpers);
     expect(reads).toBe(0);
   } finally {
     held.open();
@@ -102,6 +128,15 @@ test("the Assistant's waiting question has the stored approval id, including whe
     });
     expect(live.body.asks).toMatchObject([{ question: row.id, approval: row.id, callId: row.call, tool: row.tool, lane: "engine", answer: null }]);
     const first = live.body.asks[0]!;
+    const evidence = bed.turns.harness.evidence!;
+    const range = evidence.range.bind(evidence);
+    evidence.range = async (...args) => {
+      const part = await range(...args);
+      return part.text && JSON.parse(part.text).kind === "call_started" ? { ...part, text: undefined } : part;
+    };
+    const pending = await bed.page<TalkWork>("GET", path);
+    evidence.range = range;
+    expect(pending.body).toMatchObject({ unavailable: true, asks: [{ ...first, approval: null }] });
     await bed.restart();
     await bed.page("POST", `/api/v1/talks/${opened.body.talk.id}/messages`, { message: "Continue the watch." });
     const restored = await bed.until("the restored question", async () => {
@@ -113,6 +148,13 @@ test("the Assistant's waiting question has the stored approval id, including whe
     expect(answer.body).toMatchObject({ state: "answered" });
     const late = await bed.until("the decision", async () => (await bed.page<TalkWork>("GET", path)).body.asks[0]?.answer);
     expect(late).toEqual({ go: false });
+    const ended = await bed.until("the resumed tool settled", async () => {
+      const work = (await bed.page<TalkWork>("GET", path)).body;
+      return work.ended ? work : null;
+    });
+    expect(ended.unavailable).toBeUndefined();
+    expect(ended.agents.flatMap(a => a.tools)).toEqual([]);
+    expect(ended.asks).toEqual([{ ...first, approval: null, answer: { go: false } }]);
   } finally {
     await bed.close();
   }

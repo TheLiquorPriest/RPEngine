@@ -255,15 +255,18 @@ export function changeRows(entry: Tool): ChangeRow[] {
 }
 
 // A kept agent may have several stints. Indent only beneath a unique parent
-// in this run. Broken or cyclic links remain readable at the root.
+// in this run or the originating stint retained across a restart.
+// Broken or cyclic links remain readable at the root.
 export function taskTree(work: Work) {
   const byId = new Map<string, Worker | null>();
   const below = new Map<Worker, Worker[]>();
   const roots: Worker[] = [];
   for (const a of work.agents) byId.set(a.id, byId.has(a.id) ? null : a);
   for (const a of work.agents) {
-    const parent = a.parent?.run === work.run ? byId.get(a.parent.agent) : null;
-    if (!parent || parent === a) roots.push(a);
+    const edge = a.parent;
+    const parent = edge && byId.get(edge.agent);
+    if (!parent || parent === a || (edge.run !== work.run && parent.stint.slice(0, parent.stint.lastIndexOf(":")) !== edge.run))
+      roots.push(a);
     else {
       const list = below.get(parent) ?? [];
       list.push(a);

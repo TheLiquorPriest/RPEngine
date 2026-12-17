@@ -51,13 +51,13 @@ export function stopTarget(t: ThreadShown): StopTarget | undefined {
 }
 
 export function currentWork(t: ThreadShown) {
-  return !t.stale && !t.loading && !t.problem && !t.workProblem && !t.work.ended &&
+  return !t.stale && !t.loading && !t.problem && !t.workProblem && !t.work.unavailable && !t.work.gaps?.length && !t.work.ended &&
     !!t.talk.run && t.talk.run === t.work.run && !!t.talk.generation && t.work.generation === t.talk.generation &&
     !!t.talk.epoch && t.talk.state === "open";
 }
 
 export function approvalOf(t: ThreadShown, ask: Ask) {
-  return currentWork(t) && t.talk.chat !== null && ask.answer === null && ask.rev && ask.agent && ask.callId &&
+  return currentWork(t) && t.talk.chat !== null && ask.answer === null && (ask.rev || t.board?.approvals?.get(ask)) && ask.agent && ask.callId &&
     ask.approval && ask.question === ask.approval && t.work.asks.includes(ask) &&
     t.work.asks.filter(a => a.question === ask.question).length === 1 ? ask.approval : null;
 }
@@ -70,8 +70,28 @@ export function waiting(t: ThreadShown, page: BoardRead, limit: number) {
       run.scope.session !== talk.id || (run.scope.chat ?? null) !== talk.chat || run.scope.turn ||
       run.run !== talk.run || run.generation !== talk.generation || run.what !== "talk" ||
       run.source !== "live" || run.state !== "active" ||
-      (run.asking?.length ?? 0) + (run.waits?.length ?? 0) > limit) return;
+      (run.asking?.length ?? 0) + (run.waits?.length ?? 0) > limit || (page.waiting?.items.length ?? 0) > limit) return;
   return run;
+}
+
+// A local approval id in the trace is display evidence. Bind its control
+// only to the exact, current Board decision. Never edit a prior observation.
+export function approvalRevisions(t: ThreadShown, page: BoardRead) {
+  const revisions = new Map<Ask, string>();
+  for (const ask of t.work.asks) {
+    if (!ask.approval || ask.question !== ask.approval || ask.answer || ask.rev ||
+        !page.waitingRev || page.waiting?.rev !== page.waitingRev || page.more) continue;
+    const matches = page.waiting.items.filter(d => d.id === ask.approval);
+    const d = matches[0];
+    if (matches.length !== 1 || d?.kind !== "approval" || d.job !== undefined ||
+        d.agent !== ask.agent || d.call !== ask.callId || d.tool !== ask.tool || d.lane !== ask.lane ||
+        d.expires !== undefined) continue;
+    const p = d.press;
+    if (p.rev && p.run === t.talk.run && p.generation === t.talk.generation && p.epoch === t.talk.epoch &&
+        p.chat === t.talk.chat && p.turn === undefined && p.attempt === undefined && p.sessionIncarnation === undefined)
+      revisions.set(ask, p.rev);
+  }
+  return revisions;
 }
 
 export function canAnswer(t: ThreadShown, q: Question) {
@@ -88,4 +108,4 @@ export function children(entry: Extract<Saved, { kind: "tool" }>, work: Work) {
     a.parent.call === entry.call && a.parentInvocation === link.invocation);
 }
 
-export type Waiting = Pick<BoardRun, "run" | "generation" | "asking" | "waits">;
+export type Waiting = Pick<BoardRun, "run" | "generation" | "asking" | "waits"> & { approvals?: Map<Ask, string> };

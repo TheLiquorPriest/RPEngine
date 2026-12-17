@@ -28,8 +28,15 @@ export interface TalkReadBinding {
     generation: string; path: ScopeRef; rev: string; work: TalkWork;
     pending?: { stint: string; call: string; invocation: string }[];
   } | undefined>;
-  project?(target: Target, page: TracePage, budget: ReadBudget): Promise<WorkRow[] | undefined>;
+  project?(target: Target, page: TracePage, budget: ReadBudget): Promise<(WorkRow | undefined)[] | undefined>;
 }
+// For the local recorder a verified summary already gives us the
+// sequence and run boundaries. No bodies for deltas, logs or other work.
+const workDetails = new Set<TraceRecord["event"]["kind"]>([
+  "agent_started", "agent_ended", "resumed", "call_started", "call_ended", "call_failed",
+  "tool_started", "tool_ended", "approval_asked", "approval_answered",
+]);
+
 type PageCall = { user: string; auth: CallAuth; signal: AbortSignal };
 type EntryRequest = { field: TalkField; revision: string; generation: string; epoch: string; from: number; to: number; after?: string };
 type Position = { generation: string; scope: ScopeRef; epoch: string };
@@ -267,38 +274,60 @@ export function talkReader(turns: Turns, call: PageCall) {
     return { items, next: page.next, gaps: page.gaps, unavailable: page.unavailable, asOf: page.asOf };
   }
 
-  async function project({ scope, run, generation }: Target, page: TracePage) {
+  async function project({ scope, run, generation }: Target, page: TracePage, room: ReadBudget) {
     const { evidence } = turns.harness;
-    if (!evidence) return;
-    let remaining = bytes - size(page);
-    const rows: WorkRow[] = [];
+    const local = !authority && scope.grant.kind === "local";
+    if (!evidence && !local) return;
+    let remaining = (room.bytes ?? bytes) - size(page);
+    const rows: (WorkRow | undefined)[] = [];
     for (const item of page.items) {
       signal.throwIfAborted();
+      if (!evidence || local && !workDetails.has(item.kind)) {
+        rows.push(undefined);
+        continue;
+      }
+      const parent = item.parent;
       const ref = item.detail;
       const field = item.truncated?.find(part => part.field === "event");
-      // Stock has no helper parent edge in a summary. Require the full
-      // projection for helpers instead of assigning them to the lead.
-      if (item.agent?.parent || !ref || ref.part !== undefined || ref.digest !== ref.rev ||
+      // AgentRef.parent alone cannot identify which call started a kept helper.
+      if ((item.agent?.parent !== undefined && !parent) || (parent && (!parent.agent || !parent.call ||
+          !parent.run || !item.agent || parent.agent !== item.agent.parent)) ||
+          !ref || ref.part !== undefined || ref.digest !== ref.rev ||
           !field || !same(field.ref, ref) || !Number.isSafeInteger(field.size) ||
-          field.size <= 0 || field.size > remaining) return;
+          field.size <= 0 || field.size > remaining) {
+        rows.push(undefined);
+        continue;
+      }
       const part = await read({ kind: "run", id: run, session: scope.session, chat: scope.chat ?? null,
         run, generation, operation: "trace-detail", depth: "detail", field: "event", parts: ref }, async current => {
         if (!sameReader(scope, current)) refuse("stale");
         return evidence.range(current, ref, "event", { from: 0, to: field.size, bytes: remaining, scan, signal });
+      }).catch(error => {
+        signal.throwIfAborted();
+        if (local && error instanceof RouteError && error.status === 503) return;
+        throw error;
       });
+      if (!part) {
+        remaining -= field.size;
+        rows.push(undefined);
+        continue;
+      }
       verify(scope, part, generation);
-      if (part.unavailable || part.missing.length || part.next !== undefined || part.field !== "event" ||
-          part.revision !== ref.rev || part.from !== 0 || part.to !== field.size || part.total !== field.size ||
-          part.text?.length !== field.size) return;
+      if (part.unavailable === "forbidden" || part.unavailable === "removed") refuse(part.unavailable);
       remaining -= size(part);
-      if (remaining < 0) return;
+      if (remaining < 0 || part.unavailable || part.missing.length || part.next !== undefined || part.field !== "event" ||
+          part.revision !== ref.rev || part.from !== 0 || part.to !== field.size || part.total !== field.size ||
+          part.text?.length !== field.size) {
+        rows.push(undefined);
+        continue;
+      }
       let event: unknown;
-      try { event = JSON.parse(part.text); } catch { return; }
-      const row: unknown = { run, generation, path: scope.path, revision: ref.rev, seq: item.seq, at: item.at,
+      try { event = JSON.parse(part.text); } catch { rows.push(undefined); continue; }
+      const row: unknown = { run, generation, parent, path: scope.path, revision: ref.rev, seq: item.seq, at: item.at,
         scope: { user: scope.user, session: scope.session, chat: scope.chat }, agent: item.agent, attempt: item.attempt, event };
-      if (!verifiedRow(row)) return;
-      rows.push(row);
+      rows.push(verifiedRow(row) ? row : undefined);
     }
+    room.bytes = Math.max(0, remaining);
     return rows;
   }
 
@@ -509,8 +538,14 @@ export function talkReader(turns: Turns, call: PageCall) {
         const target = { run, generation: value.generation };
         return read({ ...dest, ...target, id: run, kind: "run", operation: "trace-page", depth: "summary" }, async current => {
           if (!sameReader(scope, current)) return refuse("stale");
-          return workAt(turns, { ...binding, project: binding.project ?? project }, { scope: current, ...target },
-            value, budget, auth, after, Math.min(limit, scan));
+          const work = await workAt(turns, { ...binding, project: binding.project ?? project }, { scope: current, ...target },
+            value, { ...budget }, auth, after, Math.min(limit, scan));
+          if (!authority && work.asks.some(ask => ask.approval)) {
+            const latest = await head(current);
+            if ("unavailable" in latest || latest.rev !== value.rev || !consistent(latest) || latest.view.run !== run)
+              return missing(run, "stale");
+          }
+          return work;
         });
       });
     },
@@ -525,7 +560,8 @@ function verifiedRow(row: unknown): row is WorkRow {
 // Stock's pinned cursor. No page may submit its own projection or approvals.
 interface Prefix {
   work: TalkWork;
-  open: [string, string][];
+  open: [string, string | null][];
+  carried?: string[];
   after: number;
   cursor: string;
   asOf: string;
@@ -556,13 +592,17 @@ function missing(run: string | null, reason: string) {
   return { ...emptyWork(run), unavailable: true as const, reason, now: Date.now() };
 }
 
-// A checkpoint includes any verified restart prefix. Never join two exchanges
-// on the basis of TalkHead.previousRun, agent handles or provider call IDs.
+// A signed checkpoint owns its restart prefix. Local history can only join
+// through an explicit, scoped restart event, never TalkHead.previousRun alone.
 async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, head: TalkHead,
-  budget: { bytes: number; scan: number; signal: AbortSignal }, auth: CallAuth, token: string | undefined, limit: number) {
+  budget: { bytes: number; scan: number; signal: AbortSignal }, auth: CallAuth, token: string | undefined, limit: number,
+  history = new Set<string>(), inherited?: Map<string, string | null>): Promise<TalkWork> {
   const { scope, generation, run } = target;
   const { signal, bytes, scan } = budget;
   const { watches } = turns.harness;
+  const local = !turns.authority && scope.grant.kind === "local";
+  const earlier = history.size > 0;
+  history.add(run);
   if ((token?.length ?? 0) > bytes) refuse("overloaded");
   const query = Buffer.from(digest([auth, target, head.workRev, bytes, scan, limit]));
   const saved = token === undefined ? undefined : resume(query, token);
@@ -573,6 +613,7 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
       base.work.agents.length + base.work.asks.length > scan || size(base) > bytes)) return missing(run, "stale");
   let work = saved?.work ?? base?.work ?? emptyWork(run);
   const open = new Map(saved?.open);
+  const carried = new Set(saved?.carried);
   if (base) {
     const pending = base.pending ?? [];
     if (pending.length > scan || pending.length !== work.agents.reduce((n, a) => n + a.tools.length, 0)) return missing(run, "unknown");
@@ -595,12 +636,12 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
   if (page.high === null || page.high < work.seq || !page.asOf) return missing(run, "unknown");
   const first = page.items[0]?.lifecycle;
   if (!saved && !base && (first?.kind !== "run_started" || first.run !== "talk" || page.items[0]?.kind !== first.kind)) return missing(run, "unknown");
-  if (page.items.some(item => item.run !== run || !item.detail?.rev || !item.detail.digest || item.detail.kind !== "trace" ||
-      item.detail.space !== scope.path.space)) return missing(run, "unknown");
+  if (page.items.some(item => item.run !== run || (item.detail ? !item.detail.rev || !item.detail.digest ||
+      item.detail.kind !== "trace" || item.detail.space !== scope.path.space : !local))) return missing(run, "unknown");
   const rows = page.items.length ? await binding.project?.(target, page, budget) : [];
   signal.throwIfAborted();
   let reason = page.gaps[0]?.reason;
-  if (!rows) {
+  if (!rows || !local && rows.some(row => !row)) {
     // Only a complete, contiguous lifecycle proves that the work ended.
     // Leave seq on the last folded event so missing details remain recoverable.
     const terminal = page.items.at(-1);
@@ -614,31 +655,92 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
     for (const [index, row] of rows.entries()) {
       signal.throwIfAborted();
       const item = page.items[index]!;
-      const event = row.event;
       if (item.seq >= gapStart) break;
-      if (item.seq !== work.seq + 1 || item.run !== run || item.seq > page.high || row.seq !== item.seq || row.run !== run ||
+      if (item.seq !== work.seq + 1 || item.seq > page.high || work.ended) {
+        reason = "unknown";
+        break;
+      }
+      if (local && !workDetails.has(item.kind)) {
+        if (item.kind === "tool_update") {
+          const key = JSON.stringify([item.agent?.id, item.parent?.run, item.parent?.agent, item.parent?.call, item.callId]);
+          if (!item.agent || open.get(key) !== item.invocation) reason ??= "unknown";
+        }
+        if (item.kind === "run_started" && work.seq !== 0 ||
+            item.kind === "run_ended" && item.lifecycle?.kind !== "run_ended") {
+          reason = "unknown";
+          break;
+        }
+        work = { ...work, seq: item.seq, ended: item.kind === "run_ended" };
+        continue;
+      }
+      if (!row) {
+        // A missing body (or a legacy helper with no exact parent)
+        // cannot authorize anything. Later numbered evidence is still
+        // useful for display. Never issue a cursor or action across it.
+        reason ??= "unavailable";
+        work = { ...work, seq: item.seq };
+        continue;
+      }
+      const event = row.event;
+      if (row.seq !== item.seq || row.run !== run || item.parent && !same(item.parent, row.parent ?? null) ||
           row.revision !== item.detail?.rev || row.generation !== generation || !same(row.path, scope.path) || row.attempt !== item.attempt ||
           row.at !== item.at || row.scope.user !== scope.user || row.scope.chat !== scope.chat || row.scope.session !== scope.session ||
-          row.scope.turn !== undefined || !same(row.agent ?? null, item.agent ?? null) || event.kind !== item.kind || work.ended ||
+          row.scope.turn !== undefined || !same(row.agent ?? null, item.agent ?? null) || event.kind !== item.kind ||
           (event.kind === "run_started" && (event.run !== "talk" || work.seq !== 0)) ||
-          (event.kind === "resumed" && "run" in event && (event.run !== "talk" || event.previousRun !== undefined)) ||
+          (event.kind === "resumed" && "run" in event && event.run !== "talk") ||
           (event.kind === "agent_ended" && (item.lifecycle?.kind !== event.kind || item.lifecycle.status !== event.status)) ||
           (event.kind === "run_ended" && (item.lifecycle?.kind !== event.kind ||
             item.lifecycle.status !== event.outcome.status || item.lifecycle.released !== event.outcome.released))) {
         reason = "unknown";
         break;
       }
+      if (event.kind === "resumed" && "run" in event && event.previousRun !== undefined) {
+        const previous = event.previousRun;
+        const link = item.lifecycle;
+        const left = scan - page.items.length;
+        if (!local || !previous || history.has(previous) || (!earlier && head.previousRun !== previous) ||
+            event.after !== "restart" || link?.kind !== "resumed" || !("run" in link) || link.run !== "talk" ||
+            link.after !== event.after || link.previousRun !== previous || left <= 0 || budget.bytes <= 0 ||
+            work.asks.length || work.agents.some(a => a.parent || a.tools.length || a.model || a.id !== row.agent?.id)) {
+          reason = "unknown";
+          break;
+        }
+        const pending = new Map<string, string | null>();
+        const prior = await workAt(turns, binding, { ...target, run: previous }, head,
+          { ...budget, scan: left }, auth, undefined, left, history, pending);
+        if (prior.unavailable || prior.ended || prior.run !== previous || !prior.agents.some(a => !a.parent && a.id === row.agent?.id)) {
+          reason = "unknown";
+          break;
+        }
+        work = { ...work, agents: prior.agents, asks: prior.asks };
+        for (const [key, invocation] of pending) {
+          open.set(key, invocation);
+          carried.add(key);
+        }
+      }
       if (event.kind === "tool_started" || event.kind === "tool_update" || event.kind === "tool_ended") {
+        // Stock's local recorder deliberately emits null references. The
+        // matched pair describes a wait only, never a result link or grant.
+        const display = local && event.invocation === null;
         if ((item.kind !== "tool_started" && item.kind !== "tool_update" && item.kind !== "tool_ended") ||
             !row.agent || event.callId !== item.callId ||
-            !item.invocation || item.invocation !== event.invocation ||
-            (event.kind === "tool_ended" && (item.kind !== event.kind || !item.result || !item.result.id ||
-              !item.result.digest || !item.result.rev || item.result.space !== scope.path.space || !same(item.result, event.resultRef ?? null)))) {
+            (!display && !item.invocation) || item.invocation !== event.invocation ||
+            (event.kind === "tool_ended" && (item.kind !== event.kind || (display
+              ? item.result !== null || event.resultRef !== null
+              : !item.result || !item.result.id || !item.result.digest || !item.result.rev ||
+                item.result.space !== scope.path.space || !same(item.result, event.resultRef ?? null))))) {
           reason = "unknown";
           break;
         }
         const key = JSON.stringify([row.agent?.id, row.parent?.run, row.parent?.agent, row.parent?.call, item.callId]);
-        if (item.kind === "tool_started" ? open.has(key) : open.get(key) !== item.invocation) {
+        // A resumed local tool may repeat its start or settle directly.
+        // Match the first event to the exact outstanding stint either way.
+        const resumed = carried.delete(key) && display && open.get(key) === null;
+        if (item.kind === "tool_started" ? open.has(key) && !resumed : open.get(key) !== item.invocation) {
+          if (local && reason === "unavailable" && !open.has(key)) {
+            work = { ...work, seq: item.seq };
+            continue;
+          }
           reason = "unknown";
           break;
         }
@@ -647,6 +749,10 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
       }
       if ((event.kind === "approval_answered" || event.kind === "approval_asked") && event.question) {
         const prior = work.asks.find(a => a.question === event.question);
+        if (!prior && local && reason === "unavailable" && event.kind === "approval_answered") {
+          work = { ...work, seq: item.seq };
+          continue;
+        }
         if (prior ? prior.agent !== row.agent?.id || prior.callId !== event.callId || prior.tool !== event.tool ||
             prior.lane !== event.lane || prior.answer !== null : event.kind === "approval_answered") {
           reason = "unknown";
@@ -657,12 +763,13 @@ async function workAt(turns: Turns, binding: TalkReadBinding, target: Target, he
     }
   }
   if (work.ended && open.size) reason ??= "unknown";
+  if (inherited) for (const [key, invocation] of open) inherited.set(key, invocation);
   const next = !reason && page.more && page.next && work.seq === page.through && !work.ended && work.seq < page.high
-    ? seal(query, { work, open: [...open], after, cursor: page.next, asOf: page.asOf, high: page.high }) : undefined;
+    ? seal(query, { work, open: [...open], carried: [...carried], after, cursor: page.next, asOf: page.asOf, high: page.high }) : undefined;
   if (page.more || work.seq !== page.high || (page.through !== null && page.through !== work.seq)) reason ??= "indexing";
-  if (!work.ended && !consistent(head)) reason ??= "unknown";
-  if (work.ended && consistent(head)) reason ??= "stale";
-  const active = !reason && !work.ended && head.view.run === run && consistent(head);
+  if (!earlier && !work.ended && !consistent(head)) reason ??= "unknown";
+  if (!earlier && work.ended && consistent(head)) reason ??= "stale";
+  const active = !earlier && !reason && !work.ended && head.view.run === run && consistent(head);
   const asks = work.asks.map(ask => ({ ...ask, approval:
     active && ask.answer === null && ask.question && turns.talks.waiting(scope, ask, bytes) ? ask.question : null }));
   return { ...work, asks, generation, next, asOf: page.asOf, now: Date.now(), high: page.high, gaps: page.gaps,
