@@ -84,9 +84,10 @@ export function Operators({ data }: { data: MobileProps }) {
   const busy = (t: BoardTarget) => "heads" in t ? active(t) : "run" in t ? t.active : t.sessions.some(active);
   items.sort((a, b) => Number(busy(b)) - Number(busy(a)));
   return <div class="lre-stack">
-    <button type="button" class="rm-action" onClick={() => nav.go("feed")}><Icon name="list"/>{words.merged}</button>
+    {(board.rows.length > 0 || items.length > 0) &&
+      <button type="button" class="rm-action" onClick={() => nav.go("feed")}><Icon name="list"/>{words.merged}</button>}
     <Pins data={data}/>
-    {!items.length && !data.loading && <p class="rpe-line">{words.empty}</p>}
+    {!items.length && !data.loading && !data.problem && <p class="rpe-line">{words.empty}</p>}
     <Page items={items} selected={t => t.id === nav.selected} draw={item =>
       <div class="rm-entry" key={item.id}>
         <div class="rm-wrap">
@@ -95,7 +96,7 @@ export function Operators({ data }: { data: MobileProps }) {
         </div>
         <div class="rm-meta">{"heads" in item && item.lane ? nav.brief(item.lane) + " · " : ""}{nav.brief(stateOf(item))}</div>
       </div>}/>
-    {data.more && <button type="button" disabled={data.loading || data.stale || !!data.problem} onClick={data.next}>{words.more}</button>}
+    {data.more && !data.loading && !data.stale && !data.problem && <button type="button" onClick={data.next}>{data.steer.source.page?.activeComplete ? words.earlier : words.more}</button>}
   </div>;
 }
 

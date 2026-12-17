@@ -21,10 +21,10 @@ export const PLAY_CSS = `
 .lre-play-facts:empty{display:none}
 .lre-play-fact{display:flex;align-items:center;gap:var(--lre-s2);min-height:var(--lre-tap-lg);min-width:0;padding:2px 0}
 .lre-play-fact+.lre-play-fact,.lre-play-fact+.lre-play-fix,.lre-play-fix+.lre-play-fact{border-top:1px solid var(--lre-hairline)}
-.lre-play-fact-label{flex:1 1 auto;min-width:0;color:var(--lre-muted)}
+.lre-play-fact-label{flex:1 1 auto;min-width:min-content;color:var(--lre-muted)}
 .lre-play-fact-value{flex:0 1 auto;min-width:0;display:flex;flex-direction:column;align-items:flex-end;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .lre-play-fact-sub{font-size:var(--lre-fs-sm);font-weight:400;color:var(--lre-muted)}
-.lre-play-fixbtn{flex:none;display:inline-flex;width:var(--lre-tap);margin-right:calc(-1 * var(--lre-s2))}
+.lre-play-fixbtn{flex:none;display:inline-flex;width:var(--lre-tap)}
 .lre-play-fixbtn>.lre-iconbtn{color:var(--lre-muted)}
 .lre-play-fixbtn>.lre-iconbtn:hover:not(:disabled){color:var(--lre-fg)}
 .lre-play-clock>.lre-play-fixbtn{margin-left:auto}

@@ -63,7 +63,8 @@ function measure(holder: HTMLElement, scroller: HTMLElement): void {
     const r = bar.getBoundingClientRect();
     if (r.height > 0 && r.top < bottom && getComputedStyle(bar).position === "fixed") bottom = r.top;
   }
-  for (const bar of document.querySelectorAll(".rpe-web-top")) {
+  const drawerBar = holder.closest(".rpe-drawer")?.querySelector(".rpe-drawer-bar");
+  for (const bar of drawerBar ? [drawerBar] : document.querySelectorAll(".rpe-web-top")) {
     const r = bar.getBoundingClientRect();
     if (r.height > 0 && r.bottom > covered) covered = r.bottom;
   }

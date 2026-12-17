@@ -771,6 +771,39 @@ describe("board recovery boundaries", () => {
     }
   });
 
+  test("quiet attached history stays current without polling and suspension still retires it", async () => {
+    const client = heldClient();
+    const timers = manualTimers();
+    const seen: BoardWatch[] = [];
+    const stop = watchChat(client, CHAT, timers, w => seen.push(w), held(10));
+    client.listener().attached?.();
+    const idle: BoardRead = { ...page(), activeComplete: true, runs: [], streamHeads: [], rows: [], watermarks: [],
+      gaps: [{ reason: "removed" }], more: true, next: "older" };
+    client.asked[0]!.answer(idle);
+    await flush();
+    timers.advance(10);
+    timers.advance(60_000);
+    expect(seen.at(-1)?.stale).toBe(false);
+    expect(client.asked).toHaveLength(1);
+    seen.at(-1)!.next();
+    client.asked[1]!.answer({ ...idle, activeComplete: undefined, more: false, next: undefined });
+    await flush();
+    timers.advance(10);
+    timers.advance(60_000);
+    expect(seen.at(-1)?.model.board?.activeComplete).toBe(true);
+    expect(seen.at(-1)?.stale).toBe(false);
+    client.listener().suspended?.("disconnected");
+    expect(seen.at(-1)?.stale).toBe(true);
+    client.listener().reset();
+    client.asked[2]!.answer({ ...idle, activeComplete: false });
+    await flush();
+    timers.advance(10);
+    timers.advance(60_000);
+    expect(seen.at(-1)?.stale).toBe(true);
+    expect(client.asked).toHaveLength(3);
+    stop();
+  });
+
   test("silence disables controls, then refusal clears a pending expansion and stops recovery", async () => {
     const client = heldClient();
     const timers = manualTimers();

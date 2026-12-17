@@ -38,7 +38,7 @@ const OWN_CSS = `
 .rpe-play-hud>.lre-hud>button{white-space:normal;text-align:left}
 .rpe-play-hud>.lre-hud-pop{width:100%;max-width:none;box-shadow:none}
 .rpe-web .rpe-play{--lre-modebar-h:calc(var(--lre-tap) + 2 * var(--lre-s2) + 1px + env(safe-area-inset-top,0px))}
-@media (max-width:640px){
+@media (width < 680px){
 .rpe-web .rpe-play .lre-play>.lre-bottomnav{bottom:calc(var(--lre-tap-lg) + 2 * var(--lre-s1) + 1px + env(safe-area-inset-bottom,0px))}
 }
 `;

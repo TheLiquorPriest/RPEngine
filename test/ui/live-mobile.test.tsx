@@ -275,6 +275,30 @@ test("Quick Steer traps and returns focus, preserves drafts, respects IME and fo
     expect(button("Answer")).toBeTruthy();
   }));
 
+test("quiet chat separates missing history from current work and keeps incomplete inventory visible", () =>
+  mounted(async ({ root, press, button, reset }) => {
+    const idle: BoardRead = { ...read(0), activeComplete: true, runs: [], choices: [], watermarks: [],
+      gaps: [{ reason: "removed" }], waiting: { rev: "question-set", items: [] } };
+    await reset(idle);
+    expect(root.textContent).toContain("Start a turn in chat");
+    expect(root.querySelector(".rm-head")!.querySelector("summary")?.textContent).toBe("Missing history");
+    expect(root.querySelector(".rm-head")!.querySelector("details")?.textContent).toContain("removed");
+    expect(button("Quick Steer").disabled).toBe(true);
+    expect(button("Outline & artifacts").textContent).toBe("Outline");
+    expect(button("Waiting on You").textContent).toBe("Waiting");
+    expect(button("Quick Steer").textContent).toBe("Steer");
+    await press("Operators");
+    expect(root.textContent).not.toContain("Merged feed");
+    expect(root.textContent).toContain("No agents to show here.");
+    expect(root.textContent).not.toContain("Load earlier activity");
+    await reset({ ...idle, more: true, next: "earlier" });
+    expect(root.textContent).not.toContain("Merged feed");
+    expect(button("Load earlier activity").disabled).toBe(false);
+    await reset({ ...idle, activeComplete: false });
+    expect(root.textContent).toContain("Incomplete");
+    expect(root.textContent).not.toContain("Nothing running");
+  }));
+
 test("lost work never retargets a command, stale and refused reads have an explicit recovery path", () =>
   mounted(async ({ props, root, key, press, button, reset, events, reads }) => {
     await press("Singer");
@@ -335,7 +359,7 @@ test("keyboard viewport, measured drawer offsets and reflow preserve a scoped de
     const mobile = root.querySelector(".rpe-mobile")!;
     mobile.getBoundingClientRect = () => ({ top: 48, left: 0, right: page.window.innerWidth,
       bottom: page.window.innerHeight, width: page.window.innerWidth, height: page.window.innerHeight - 48, x: 0, y: 48 });
-    for (const width of [280, 390, 680, 1120, 280]) {
+    for (const width of [280, 390, 440, 680, 1120, 280]) {
       page.window.innerWidth = width;
       page.window.hear(new PageEvent("resize"));
       expect(mobile.style.getPropertyValue("--rm-room")).toBe("552px");
@@ -370,7 +394,7 @@ test("a small event budget keeps the operator page and focus through nested navi
     await reset({ ...read(), more: true, next: "next" });
     props.view = read();
     await press("Operators");
-    await press("Load more work");
+    await press("Load more activity");
     expect(reads.at(-1)).toContain("cursor=next");
     await flush();
     const next = () => act(() => {

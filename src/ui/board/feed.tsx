@@ -69,7 +69,7 @@ export function Feed(props: ColumnProps) {
       <button type="button" data-board-earlier="" disabled={!start} onClick={() => view.page(-1)}>{words.earlier}</button>
       <button type="button" data-board-newer="" disabled={end >= count} onClick={() => view.page(1)}>{words.newer}</button>
       <button type="button" data-board-last="" disabled={!count} onClick={() => go(count - 1, true)}>{words.latest}</button>
-      {data.more && <button type="button" disabled={data.loading || data.stale} onClick={() => data.next()}>{words.more}</button>}
+      {data.more && !data.loading && !data.stale && <button type="button" onClick={() => data.next()}>{words.more}</button>}
     </div>
   </section>;
 }

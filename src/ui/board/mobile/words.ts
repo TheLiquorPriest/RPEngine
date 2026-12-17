@@ -1,5 +1,7 @@
 // Live §5.4. Display text for the compact board.
 export const words = {
+  waitingShort: "Waiting", steer: "Steer", history: "Missing history",
+  idle: "Nothing running", emptyScene: "Start a turn in chat to follow the scene here.",
   scene: "Scene", artifacts: "Outline & artifacts", waiting: "Waiting on You", operators: "Operators",
   activity: "Activity", record: "Record", operator: "Operator", live: "Live", views: "Live views",
   quick: "Quick Steer", closeQuick: "Close Quick Steer", loss: "Selection unavailable. Choose an operator again.",
@@ -13,7 +15,7 @@ export const words = {
   held: "Held", wait: "wait", question: "question", sessionCount: "session", streaming: "streaming",
   failed: "failed call", callHeld: "call held", waitingState: "waiting", asking: "asking",
   unknown: "State unknown", pinned: "Pinned", pin: "Pin", pins: "Pinned sessions", merged: "Merged feed",
-  empty: "No operators in this view.", run: "Run", lane: "Lane", more: "Load more work",
+  empty: "No agents to show here.", run: "Run", lane: "Lane", more: "Load more activity", earlier: "Load earlier activity",
   filter: "Filter by operator", all: "All", loaded: "loaded record", call: "call", tool: "tool", inView: "in view",
   started: "Started", ended: "Ended", previousRun: "Previous run",
   noControls: "Controls unavailable for this selection.", parent: "Parent", helpers: "Helpers",

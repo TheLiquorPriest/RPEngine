@@ -14,9 +14,9 @@ import { sessionFocus } from "../../board/desktop-focus";
 import { brief, words } from "../../board/desktop-words";
 import { words as events } from "../../board/feed-words";
 import { Layouts, observeSelection, type BoardSelection } from "../../board/layouts";
+import { idleBoard, type TalkLocation } from "../../board/watch";
 import { MobileStatus } from "../../board/mobile/navigation";
 import type { BoardTarget } from "../../board/model";
-import type { TalkLocation } from "../../board/watch";
 import { useReaderBoard } from "../../board/reader";
 import { noteLine } from "../../board/rows";
 import { settings } from "../../board/runs-on";
@@ -139,16 +139,16 @@ function Work({ chat, turn, talk, anchor }: Place) {
   const goTurn = (id: string) => app.go({ page: "turns", chat, at: [id] });
   return <>
     <nav class="rpe-live-links" aria-label={words.live}>
-      <strong>{words.live}{turn && " · " + brief(turn)}</strong>
+      <strong class={turn ? undefined : "rpe-live-repeat"}>{words.live}{turn && " · " + brief(turn)}</strong>
       {talk && !run && <Button size="sm" onClick={() => app.go({ page: "assistant", chat, at: [talk.session] })}>
         {commandWords.back}</Button>}
       {(turn || run) && <Button size="sm" onClick={() => app.go({ page: "live", chat, at: run ? base : [] })}>
         {run ? commandWords.back : words.all}</Button>}
-      {chat && <Button size="sm" variant="ghost" onClick={() => turn ? goTurn(turn) : app.go({ page: "turns", chat })}>
-        {turn ? events.turn : words.turns}</Button>}
+      {chat && (turn ? <Button size="sm" variant="ghost" onClick={() => goTurn(turn)}>{events.turn}</Button>
+        : <span class="rpe-live-repeat"><Button size="sm" variant="ghost" onClick={() => app.go({ page: "turns", chat })}>{words.turns}</Button></span>)}
       {chat && <Button size="sm" variant="ghost" onClick={() => app.go({ page: "sessions", chat })}>{words.sessions}</Button>}
       <Button size="sm" variant="ghost" onClick={() => app.go({ page: "jobs", chat })}>{words.jobs}</Button>
-      {(unavailable || steer.stale && !data.loading) && <Button size="sm" onClick={() => app.go({ page: "runtime", chat })}>
+      {(unavailable || steer.stale && !data.loading && (data.stale || problem || !idleBoard(steer.source.page))) && <Button size="sm" onClick={() => app.go({ page: "runtime", chat })}>
         {words.runtime}</Button>}
       {head && item ? <Button size="sm" disabled={data.loading || data.stale || !!steer.panel}
         onClick={() => focus(observeSelection(data, item.id, head.id))}>
@@ -160,7 +160,7 @@ function Work({ chat, turn, talk, anchor }: Place) {
     {unavailable ? <div class="rpe-live-links">
       <span role="alert">{brief(problem ?? commandWords.access, 512)}</span>
       <Button onClick={data.reopen ?? data.refresh}>{words.refresh}</Button>
-    </div> : <MobileStatus.Provider value={{ pane: cursor ? undefined : "operators", requireTarget: !!run }}>
+    </div> : <MobileStatus.Provider value={{ pane: !cursor && (run || talk || !chat) ? "operators" : undefined, requireTarget: !!run }}>
       <Layouts data={chat ? { ...data, failures: [] } : data} selection={cursor} focus={focus}
         column={props => <Column {...props} reader={steer.source}/>}
         inspect={row => app.go({ page: "live", chat,
