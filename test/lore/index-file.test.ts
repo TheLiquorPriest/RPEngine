@@ -21,14 +21,14 @@ describe("LORE-INDEX.md", () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-file-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
     files = await shippedGuidance(join(dir, "tree"), [CHAT]);
     const lore = new Lore({ books: new Shelf(), worlds: startingWorlds(), turns: new Tags(), numbers: db.numbers });
     index = new LoreIndex({
       lore,
       db: db.db,
       writes: db.writes,
-      path: { overlays: () => [] },
+      path: { overlays: async () => [] },
       // Only the coast's chat has a folder yet.
       file: { folder: (user, chat) => (user === USER && chat === CHAT ? folder() : null), lines: async (at) => loreLines(files.guidance(at.chat)) },
     });

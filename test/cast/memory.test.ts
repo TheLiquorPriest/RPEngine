@@ -27,10 +27,11 @@ async function days(b: Bench, n: number): Promise<void> {
 }
 
 /** Bram's memories as code reads them at the chat's head, by gist. */
-function now(b: Bench, settings: CastSettings = CAST_DEFAULTS): Map<string, MemoryNow> {
-  const id = b.t.record().items.values().find((i) => i.part === "casting")?.character ?? "";
-  const clock = b.t.s.headState("chat-a").state.world.clock;
-  return new Map(memoriesNow(b.t.record(), id, clock, settings).map((m) => [String(m.item.fields.gist), m]));
+async function now(b: Bench, settings: CastSettings = CAST_DEFAULTS): Promise<Map<string, MemoryNow>> {
+  const rec = await b.t.record();
+  const id = rec.items.values().find((i) => i.part === "casting")?.character ?? "";
+  const clock = (await b.t.s.headState("chat-a")).state.world.clock;
+  return new Map(memoriesNow(rec, id, clock, settings).map((m) => [String(m.item.fields.gist), m]));
 }
 
 async function remember(b: Bench, memories: JsonObject[]): Promise<JsonObject[]> {
@@ -54,7 +55,7 @@ describe("a character's memory", () => {
     expect(heavy).toMatchObject({ tier: "short", weight: 3 });
 
     await days(b, 10);
-    let mind = now(b);
+    let mind = (await now(b));
     // Weight 1, three story days to half: after ten, under the faint mark. Weight 3 halves over twelve.
     expect(mind.get("Pretended not to see her go pale.")).toMatchObject({ tier: "long", faint: true });
     expect(mind.get("Pretended not to see her go pale.")?.strength).toBeCloseTo(0.5 ** (10 / 3), 5);
@@ -65,12 +66,12 @@ describe("a character's memory", () => {
     expect(wordsFromFiles(r)).toBe(true);
     expect(dataOf(r).memories).toEqual([expect.objectContaining({ gist: "Pretended not to see her go pale.", text: "She went pale at the letter, and I poured her cider as if I had not seen.", recalls: 1, tier: "long" })]);
     await b.t.tie(turn);
-    mind = now(b);
+    mind = (await now(b));
     expect(mind.get("Pretended not to see her go pale.")).toMatchObject({ faint: false, strength: 1 });
 
     // Recalled once, it takes twice as long to fade: after six more days it is at a half.
     await days(b, 6);
-    expect(now(b).get("Pretended not to see her go pale.")?.strength).toBeCloseTo(0.5, 5);
+    expect((await now(b)).get("Pretended not to see her go pale.")?.strength).toBeCloseTo(0.5, 5);
     expect(texts(await b.call("recall", { cue: "the harbour" }, (await b.t.begin()).id, BRAM)).join("\n")).toBe("Nothing comes back for the harbour.");
   });
 
@@ -100,7 +101,7 @@ describe("a character's memory", () => {
       expect(asked).toEqual([]);
       expect(lanes).toEqual(["story"]);
       await b.t.tie(turn);
-      const held = now(b).get("Saw her go pale.");
+      const held = (await now(b)).get("Saw her go pale.");
       if (permission === "never") {
         expect(texts(r).join("\n")).toContain("so recalling changed nothing");
         expect(held?.item.fields.recalls).toBeUndefined();
@@ -123,7 +124,7 @@ describe("a character's memory", () => {
     const [, , rain] = made.map((m) => String(m.id));
     await remember(b, [{ text: "The reeve's seal.", gist: "The reeve's seal.", top: true }]);
     const settings = { ...CAST_DEFAULTS, topOfMind: 2 };
-    let mind = now(b, settings);
+    let mind = (await now(b, settings));
     expect([...mind.values()].filter((m) => m.tier === "top").map((m) => m.item.fields.gist)).toEqual(["The cellar bolt.", "The reeve's seal."]);
     expect(mind.get("The letter.")?.tier).toBe("short");
 
@@ -133,7 +134,7 @@ describe("a character's memory", () => {
     expect(wordsFromFiles(r)).toBe(true);
     expect(dataOf(r)).toMatchObject({ settled: [letter, mind.get("The cellar bolt.")?.item.id, rain, mind.get("The reeve's seal.")?.item.id], kept: [letter], faded: [rain] });
     await b.t.tie(turn);
-    mind = now(b, settings);
+    mind = (await now(b, settings));
     expect(mind.get("The letter.")).toMatchObject({ tier: "long" });
     expect(mind.get("The letter.")?.item.fields.weight).toBe(2);
     expect(mind.get("Rain on the shutters.")?.strength).toBe(0.5);
@@ -154,34 +155,34 @@ describe("a character's memory", () => {
     ])).map((m) => String(m.id));
     const settings = { ...CAST_DEFAULTS, topOfMind: 2 };
     // Written five story days after the moment it comes from, it is of that moment, and long term at once.
-    expect(now(b, settings).get("Wren went pale.")).toMatchObject({ tier: "long" });
-    expect(now(b, settings).get("Wren went pale.")?.item.at).toBeLessThan(now(b, settings).get("Rain on the shutters.")?.item.at ?? 0);
+    expect((await now(b, settings)).get("Wren went pale.")).toMatchObject({ tier: "long" });
+    expect((await now(b, settings)).get("Wren went pale.")?.item.at).toBeLessThan((await now(b, settings)).get("Rain on the shutters.")?.item.at ?? 0);
 
     const turn = await b.t.begin();
     const r = await b.call("recall", { cue: "shutters", top: true }, turn.id, BRAM);
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r).join("\n")).toContain(`the weakest first: ${letter}`);
     await b.t.tie(turn);
-    expect([...now(b, settings).values()].filter((m) => m.tier === "top").map((m) => m.item.id)).toEqual([bolt, rain]);
+    expect([...(await now(b, settings)).values()].filter((m) => m.tier === "top").map((m) => m.item.id)).toEqual([bolt, rain]);
 
     // Ten more days: the stretch since no dream is all weak; the dream lets each fade at once, and says which.
     await days(b, 10);
-    const before = now(b, settings).get("The letter.")?.strength ?? 0;
+    const before = (await now(b, settings)).get("The letter.")?.strength ?? 0;
     const dreamt = await b.t.begin();
     const first = await b.call("dream", {}, dreamt.id, BRAM);
     expect(dataOf(first).faded).toEqual([letter, bolt, rain, pale]);
     await b.t.tie(dreamt);
-    expect(now(b, settings).get("The letter.")?.strength).toBeCloseTo(before / 2, 5);
+    expect((await now(b, settings)).get("The letter.")?.strength).toBeCloseTo(before / 2, 5);
     // A dream does not clear the top of the mind.
-    expect(now(b, settings).get("The cellar bolt.")?.tier).toBe("top");
+    expect((await now(b, settings)).get("The cellar bolt.")?.tier).toBe("top");
 
     // Nothing is left of that stretch: only what the character names fades now, and the words stay.
     const next = await b.t.begin();
     const second = await b.call("dream", { fade: [letter] }, next.id, BRAM);
     expect(dataOf(second)).toMatchObject({ faded: [letter], settled: [] });
     await b.t.tie(next);
-    expect(now(b, settings).get("The letter.")?.strength).toBeCloseTo(before / 4, 5);
-    expect(now(b, settings).get("The letter.")?.item.fields.text).toBe("The letter.");
+    expect((await now(b, settings)).get("The letter.")?.strength).toBeCloseTo(before / 4, 5);
+    expect((await now(b, settings)).get("The letter.")?.item.fields.text).toBe("The letter.");
   });
 
   test("targeted dream({ fade }) dims only the named memories without auto-dimming or settling unrelated weak memories in the stretch", async () => {
@@ -193,8 +194,8 @@ describe("a character's memory", () => {
     ])).map((m) => String(m.id));
     // Advance story time so both memories are weak (< weakBelow = 0.5) and still unsettled.
     await days(b, 10);
-    const weakBefore = now(b).get("Quiet drizzle.")?.strength ?? 0;
-    const retractBefore = now(b).get("Mistaken memory.")?.strength ?? 0;
+    const weakBefore = (await now(b)).get("Quiet drizzle.")?.strength ?? 0;
+    const retractBefore = (await now(b)).get("Mistaken memory.")?.strength ?? 0;
     expect(weakBefore).toBeLessThan(CAST_DEFAULTS.weakBelow);
 
     const turn = await b.t.begin();
@@ -203,10 +204,10 @@ describe("a character's memory", () => {
     expect(dataOf(r)).toMatchObject({ settled: [], kept: [], faded: [retract] });
     await b.t.tie(turn);
 
-    expect(now(b).get("Mistaken memory.")?.strength).toBeCloseTo(retractBefore / 2, 5);
+    expect((await now(b)).get("Mistaken memory.")?.strength).toBeCloseTo(retractBefore / 2, 5);
     // Unrelated weak memory was NOT dimmed and NOT settled!
-    expect(now(b).get("Quiet drizzle.")?.strength).toBeCloseTo(weakBefore, 5);
-    expect(now(b).get("Quiet drizzle.")?.item.fields.settled).toBeUndefined();
+    expect((await now(b)).get("Quiet drizzle.")?.strength).toBeCloseTo(weakBefore, 5);
+    expect((await now(b)).get("Quiet drizzle.")?.item.fields.settled).toBeUndefined();
   });
 
   test("a reflection is a memory of the memories it came from; the growth it proposes counts once the Author accepts it", async () => {
@@ -231,10 +232,10 @@ describe("a character's memory", () => {
   test("a memory with when, naming no perception, stands at the story time it gives with its words kept; one the calendar cannot read is of now, and said; one that names perceptions keeps their moment", async () => {
     const b = await openBench();
     const seen = await bram(b);
-    const perceived = b.t.record().items.get(seen)?.at;
+    const perceived = (await b.t.record()).items.get(seen)?.at;
     await days(b, 12);
     const turn = await b.t.begin();
-    const at = b.t.s.headState("chat-a").state.world.clock;
+    const at = (await b.t.s.headState("chat-a")).state.world.clock;
     const r = await b.call(
       "remember",
       {
@@ -254,77 +255,77 @@ describe("a character's memory", () => {
       "Memory 3 names what was perceived, so it is of that moment: its when (ten days ago) was not taken.",
     ]);
     await b.t.tie(turn);
-    const keys = now(b).get("The keys.");
+    const keys = (await now(b)).get("The keys.");
     expect(keys?.item.at).toBe(at - 10 * DAY);
     expect(keys?.item.fields.when).toBe("ten days ago");
     expect(keys?.tier).toBe("long");
-    expect(now(b).get("The reeve.")?.item.at).toBe(at);
-    expect(now(b).get("The reeve.")?.item.fields).not.toHaveProperty("when");
-    expect(now(b).get("She went pale.")?.item.at).toBe(perceived ?? -1);
-    expect(now(b).get("She went pale.")?.item.fields).not.toHaveProperty("when");
+    expect((await now(b)).get("The reeve.")?.item.at).toBe(at);
+    expect((await now(b)).get("The reeve.")?.item.fields).not.toHaveProperty("when");
+    expect((await now(b)).get("She went pale.")?.item.at).toBe(perceived ?? -1);
+    expect((await now(b)).get("She went pale.")?.item.fields).not.toHaveProperty("when");
   });
 
   test("a memory written again with its id and a when moves to that story time, its latest when standing; a later change without one leaves it there; a swipe of the move takes it back; one that names perceptions does not move", async () => {
     const b = await openBench();
     const seen = await bram(b);
     await days(b, 12);
-    const clock = (): number => b.t.s.headState("chat-a").state.world.clock;
-    const written = clock();
+    const clock = async (): Promise<number> => (await b.t.s.headState("chat-a")).state.world.clock;
+    const written = await clock();
     const [keys, pale] = await remember(b, [
       { text: "My aunt handed me the inn's keys.", gist: "The keys." },
       { text: "She went pale at the letter.", gist: "She went pale.", from: [seen] },
     ]);
-    const perceived = now(b).get("She went pale.")?.item.at;
-    const at = (): number | null | undefined => now(b).get("The keys.")?.item.at;
-    expect(at()).toBe(written);
+    const perceived = (await (await now(b))).get("She went pale.")?.item.at;
+    const at = async (): Promise<number | null | undefined> => (await (await now(b))).get("The keys.")?.item.at;
+    expect(await at()).toBe(written);
 
     const move = await b.t.begin();
     const moved = await b.call("remember", { memories: [{ id: String(keys?.id), when: "ten days ago" }, { id: String(pale?.id), when: "ten days ago" }] }, move.id, BRAM);
     expect(moved.error).toBeUndefined();
     // The one that names perceptions is of their moment: its when is not taken, and nothing of it is written.
     expect(moved.reports).toEqual(["Memory 2 names what was perceived, so it is of that moment: its when (ten days ago) was not taken."]);
-    expect(b.t.record(move).items.get(String(pale?.id))?.rows).toHaveLength(1);
+    expect((await b.t.record(move)).items.get(String(pale?.id))?.rows).toHaveLength(1);
     await b.t.tie(move);
-    const tenAgo = clock() - 10 * DAY;
-    expect(at()).toBe(tenAgo);
-    expect(now(b).get("The keys.")?.item.fields.when).toBe("ten days ago");
-    expect(now(b).get("She went pale.")?.item.at).toBe(perceived ?? -1);
+    const tenAgo = (await clock()) - 10 * DAY;
+    expect(await at()).toBe(tenAgo);
+    expect((await now(b)).get("The keys.")?.item.fields.when).toBe("ten days ago");
+    expect((await now(b)).get("She went pale.")?.item.at).toBe(perceived ?? -1);
 
     await remember(b, [{ id: String(keys?.id), weight: 4 }]);
-    expect(at()).toBe(tenAgo);
+    expect(await at()).toBe(tenAgo);
     const asked = await b.t.begin();
     const unread = await b.call("remember", { memories: [{ id: String(keys?.id), when: "a while ago" }] }, asked.id, BRAM);
     await b.t.tie(asked);
     expect(unread.error).toBeUndefined();
-    expect(at()).toBe(tenAgo);
+    expect(await at()).toBe(tenAgo);
     expect(unread.reports).toEqual(["Memory 1: a while ago is not a time the story's calendar reads, so the memory stays where it stood. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs."]);
     await remember(b, [{ id: String(keys?.id), when: "yesterday" }]);
-    const yesterday = Math.floor(clock() / DAY) * DAY - DAY;
-    expect(at()).toBe(yesterday);
-    expect(now(b).get("The keys.")?.item.fields.when).toBe("yesterday");
+    const yesterday = Math.floor((await clock()) / DAY) * DAY - DAY;
+    expect(await at()).toBe(yesterday);
+    expect((await now(b)).get("The keys.")?.item.fields.when).toBe("yesterday");
 
     // A swipe of the turn that moved it last takes it back to where the move before put it.
     await b.t.tie(await b.t.swipe(), "another reply");
-    expect(at()).toBe(tenAgo);
-    expect(now(b).get("The keys.")?.item.fields.when).toBe("ten days ago");
+    expect(await at()).toBe(tenAgo);
+    expect((await now(b)).get("The keys.")?.item.fields.when).toBe("ten days ago");
   });
 
   test("a memory that said when it happened, given the perceptions it comes from, is of their moment, its when taken off; a swipe of that write gives the when back", async () => {
     const b = await openBench();
     const seen = await bram(b);
-    const perceived = b.t.record().items.get(seen)?.at;
+    const perceived = (await b.t.record()).items.get(seen)?.at;
     await days(b, 12);
     const [made] = await remember(b, [{ text: "A long day at the bar.", gist: "Long day.", when: "three days ago" }]);
-    const told = now(b).get("Long day.")?.item.at;
-    expect(told).toBe(b.t.s.headState("chat-a").state.world.clock - 3 * DAY);
+    const told = (await (await now(b))).get("Long day.")?.item.at;
+    expect(told).toBe((await b.t.s.headState("chat-a")).state.world.clock - 3 * DAY);
     await remember(b, [{ id: String(made?.id), from: [seen] }]);
-    expect(now(b).get("Long day.")?.item.at).toBe(perceived ?? -1);
-    expect(now(b).get("Long day.")?.item.fields).not.toHaveProperty("when");
-    expect(now(b).get("Long day.")?.item.fields.from).toEqual([seen]);
+    expect((await now(b)).get("Long day.")?.item.at).toBe(perceived ?? -1);
+    expect((await now(b)).get("Long day.")?.item.fields).not.toHaveProperty("when");
+    expect((await now(b)).get("Long day.")?.item.fields.from).toEqual([seen]);
     // A swipe of the write that gave it its perceptions gives back the when it said, and its moment.
     await b.t.tie(await b.t.swipe(), "another reply");
-    expect(now(b).get("Long day.")?.item.at).toBe(told ?? -1);
-    expect(now(b).get("Long day.")?.item.fields.when).toBe("three days ago");
+    expect((await now(b)).get("Long day.")?.item.at).toBe(told ?? -1);
+    expect((await now(b)).get("Long day.")?.item.fields.when).toBe("three days ago");
   });
 
   test("a perception is taken in by a memory that names it or by the mark that nothing is to be remembered; a mind entry or a relationship that names it takes nothing in", async () => {
@@ -334,19 +335,19 @@ describe("a character's memory", () => {
     const more = await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "Hale counts the coins twice." }, { who: "Bram", reach: "whole", content: "The cellar door is open." }] }, turn.id);
     const [second, third] = (dataOf(more).perceptions as JsonObject[]).map((p) => String(p.id));
     await b.t.tie(turn);
-    const id = b.t.record().items.values().find((i) => i.part === "casting")?.character ?? "";
-    const waiting = (): string[] => untakenPerceptions(b.t.record(), id).map((p) => p.id);
+    const id = (await b.t.record()).items.values().find((i) => i.part === "casting")?.character ?? "";
+    const waiting = async (): Promise<string[]> => untakenPerceptions(await b.t.record(), id).map((p) => p.id);
 
     const named = await b.t.begin();
     expect((await b.call("mind_set", { entries: [{ kind: "attention", text: "Wren's face at the letter.", from: [first] }] }, named.id, BRAM)).error).toBeUndefined();
     expect((await b.call("relate", { relationships: [{ with: "Hale", text: "Counts too carefully.", from: [second] }] }, named.id, BRAM)).error).toBeUndefined();
     await b.t.tie(named);
     // What the mind entry and the relationship name stays theirs as written, and still waits.
-    expect(b.t.record().items.values().find((i) => i.part === "mind")?.fields.from).toEqual([first]);
-    expect(waiting()).toEqual([first, second, third]);
+    expect((await b.t.record()).items.values().find((i) => i.part === "mind")?.fields.from).toEqual([first]);
+    expect(await waiting()).toEqual([first, second, third]);
 
     await remember(b, [{ text: "Wren went pale at a letter.", gist: "Wren went pale.", from: [first] }, { taken: [second] }]);
-    expect(waiting()).toEqual([third]);
+    expect(await waiting()).toEqual([third]);
   });
 
   test("a memory written in a turn is gone once that turn is swiped, and back when the swipe is shown again; an agent that plays no one has no memory to write", async () => {
@@ -355,11 +356,11 @@ describe("a character's memory", () => {
     const turn = await b.t.begin();
     await b.call("remember", { memories: [{ text: "Wren paid in old coin.", gist: "Old coin." }] }, turn.id, BRAM);
     const played = await b.t.tie(turn);
-    expect(now(b).has("Old coin.")).toBe(true);
+    expect((await now(b)).has("Old coin.")).toBe(true);
     await b.t.tie(await b.t.swipe());
-    expect(now(b).has("Old coin.")).toBe(false);
+    expect((await now(b)).has("Old coin.")).toBe(false);
     await b.t.showSwipe(played);
-    expect(now(b).has("Old coin.")).toBe(true);
+    expect((await now(b)).has("Old coin.")).toBe(true);
 
     const r = await b.call("remember", { memories: [{ text: "x", gist: "x" }] }, (await b.t.begin()).id);
     expect(r.error).toBe(true);
@@ -369,12 +370,12 @@ describe("a character's memory", () => {
   test("a chat that names no world keeps story time on the blank world it plays on: a memory is dated when written, leaves short term and fades, with no date shown while play has only moved the clock", async () => {
     const b = await openBench({}, null);
     await bram(b);
-    const written = b.t.s.headState("chat-a").state.world.clock;
+    const written = (await b.t.s.headState("chat-a")).state.world.clock;
     await remember(b, [{ text: "Wren paid in old coin.", gist: "Old coin.", who: ["Wren"] }]);
-    expect(now(b).get("Old coin.")?.item.at).toBe(written);
+    expect((await now(b)).get("Old coin.")?.item.at).toBe(written);
 
     await days(b, 10);
-    expect(now(b).get("Old coin.")).toMatchObject({ tier: "long", faint: true });
+    expect((await now(b)).get("Old coin.")).toMatchObject({ tier: "long", faint: true });
     const r = await b.call("recall", { cue: "Wren" }, (await b.t.begin()).id, BRAM);
     const [recalled] = dataOf(r).memories as JsonObject[];
     expect(recalled).toMatchObject({ gist: "Old coin.", tier: "long" });
@@ -390,7 +391,7 @@ describe("a character's memory", () => {
     const r = await b.call("cast_update", { operations: [{ op: "history", who: "Bram", text: "Took the inn over from his aunt." }] }, turn.id);
     expect((dataOf(r).operations as JsonObject[])[0]?.now).not.toHaveProperty("date");
     // Its minutes are kept all the same, so it ages with the story.
-    expect(now(b).get("Old coin.")?.item.at).toBe(b.t.s.headState("chat-a").state.world.clock);
+    expect((await (await now(b))).get("Old coin.")?.item.at).toBe((await b.t.s.headState("chat-a")).state.world.clock);
   });
 
   test("once play has set the clock to a date and time in a chat with no world, dates are shown; a move alone shows none", async () => {

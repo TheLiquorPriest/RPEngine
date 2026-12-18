@@ -41,7 +41,7 @@ async function played(summary = true): Promise<{ t: Table; ford: string; mill: s
     { part: "scene", item: null, value: { title: "The ford" } },
     { part: "beat", item: null, value: { text: "Corvin wades in." } },
   ]);
-  const ford = t.record().of("scene")[0]?.id ?? "";
+  const ford = (await t.record()).of("scene")[0]?.id ?? "";
   await t.play([
     { part: "scene", item: ford, value: summary ? { close: true, summary: "Corvin is left at the ford." } : { close: true } },
     { part: "scene", item: null, value: { title: "The mill" } },
@@ -49,31 +49,31 @@ async function played(summary = true): Promise<{ t: Table; ford: string; mill: s
   ]);
   await t.play([{ part: "beat", item: null, value: { text: "Tobin swears he has no key." } }]);
   await t.play([{ part: "beat", item: null, value: { text: "The wheel turns once, by itself." } }]);
-  const mill = t.record().of("scene")[1]?.id ?? "";
+  const mill = (await t.record()).of("scene")[1]?.id ?? "";
   return { t, ford, mill };
 }
 
 describe("the scene's window", () => {
   test("begins at the first message the prompt kept where that lies inside the scene, and is the whole scene where the window cut nothing or cut before it", async () => {
     const { t } = await played();
-    const whole = namedStretches(t.store, USER, CHAT, null);
+    const whole = await namedStretches(t.store, USER, CHAT, null);
     const scene = whole.scene;
     expect(scene).toBeDefined();
     expect(scene?.to).toBe(t.shown.length);
     expect(whole[SCENE_WINDOW]).toEqual(scene!);
     // The window kept from the sixth message on: the part of the scene handed over begins there.
-    expect(namedStretches(t.store, USER, CHAT, null, "m6")[SCENE_WINDOW]).toEqual({ from: 6, to: t.shown.length });
+    expect((await namedStretches(t.store, USER, CHAT, null, "m6"))[SCENE_WINDOW]).toEqual({ from: 6, to: t.shown.length });
     // It cut inside the scene before this one: the whole of this scene is handed over.
-    expect(namedStretches(t.store, USER, CHAT, null, "m1")[SCENE_WINDOW]).toEqual(scene!);
+    expect((await namedStretches(t.store, USER, CHAT, null, "m1"))[SCENE_WINDOW]).toEqual(scene!);
     // A message the chat no longer holds places nothing.
-    expect(namedStretches(t.store, USER, CHAT, null, "gone")[SCENE_WINDOW]).toEqual(scene!);
+    expect((await namedStretches(t.store, USER, CHAT, null, "gone"))[SCENE_WINDOW]).toEqual(scene!);
   });
 });
 
 describe("the scene digest", () => {
   test("gives the scene before by the summary the record holds, and this scene's beats for the messages before the ones handed over", async () => {
     const { t, ford } = await played();
-    const digest = sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: 6 });
+    const digest = await sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: 6 });
     expect(digest.fields.before).toMatchObject({ id: ford, title: "The ford", summary: "Corvin is left at the ford." });
     // The beats of this scene that lie before message 6, oldest first; the one at or after it is in the messages handed over.
     expect(digest.fields.earlier?.items.map((beat) => beat.text)).toEqual(["Mira finds the door barred.", "Tobin swears he has no key."]);
@@ -88,7 +88,7 @@ describe("the scene digest", () => {
 
   test("handed the whole scene, it lists no beat; with no summary recorded it says so and writes none", async () => {
     const { t, ford } = await played(false);
-    const whole = sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: null });
+    const whole = await sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: null });
     expect(whole.fields.earlier).toBeUndefined();
     expect(whole.fields.before).toMatchObject({ id: ford, title: "The ford" });
     expect(whole.fields.before).not.toHaveProperty("summary");
@@ -99,7 +99,7 @@ describe("the scene digest", () => {
   test("with no scene before and nothing of this one left out, it holds nothing", async () => {
     const t = await openTable();
     await t.play([{ part: "scene", item: null, value: { title: "The ford" } }]);
-    const digest = sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: null });
+    const digest = await sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: null });
     expect(digest).toEqual({ text: "", fields: {} });
     expect(layout.render({ none: true }).text.trim()).toBe("No scene stands before this one in the story record, and the record places none of this scene's messages before the ones you were handed.");
   });
@@ -111,9 +111,10 @@ describe("the scene digest", () => {
     await t.play([]);
     await t.play([]);
     await t.play([{ part: "beat", item: null, value: { text: "The wheel turns once, by itself." } }]);
-    const start = t.record().startOf(t.record().of("scene")[0]!);
+    const rec = await t.record();
+    const start = rec.startOf(rec.of("scene")[0]!);
     expect(start).not.toBeNull();
-    const digest = sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: start! + 3 });
+    const digest = await sceneDigest({ store: t.store, user: USER, chat: CHAT, turn: null, layout, shownFrom: start! + 3 });
     expect(digest.fields.earlier).toEqual({ from: start!, to: start! + 2, items: [] });
     expect(digest.text).toContain(`### Earlier in this scene, messages ${start} to ${start! + 2}`);
     expect(digest.text).toContain("These came before the messages you were handed, and no beat is recorded for them. chat_read reads them.");

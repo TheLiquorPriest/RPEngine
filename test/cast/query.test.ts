@@ -9,7 +9,7 @@ describe("cast_query's base", () => {
     const b = await openBench();
     const turn = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Mira", as: "principal" }, { op: "base", who: "Mira", seed: "A herbalist who left the guild." }] }, turn.id);
-    const mira = charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "";
+    const mira = (await charactersOf(b.t.db, USER, [CHAT]))[0]?.id ?? "";
     await b.t.write(
       turn,
       [
@@ -29,7 +29,7 @@ async function threeTurns(settings: { queryItems?: number } = {}): Promise<{ b: 
   const b = await openBench({ settings });
   const first = await b.t.begin();
   await b.call("cast_update", { operations: [{ op: "cast", who: "Mira", as: "principal" }, { op: "cast", who: "Bram", as: "supporting" }, { op: "base", who: "Mira", seed: "A herbalist who left the guild." }] }, first.id);
-  const [mira = "", bram = ""] = charactersOf(b.t.db, USER, [CHAT]).map((c) => c.id);
+  const [mira = "", bram = ""] = (await charactersOf(b.t.db, USER, [CHAT])).map((c) => c.id);
   const [early] = await b.t.write(first, [
     { character: mira, part: "history", item: null, value: { text: "Left the guild." } },
     { character: bram, part: "mind", item: null, value: { kind: "worry", text: "The cellar floods." } },
@@ -47,7 +47,7 @@ async function threeTurns(settings: { queryItems?: number } = {}): Promise<{ b: 
   const third = await b.t.begin();
   await b.t.write(third, [{ character: mira, part: "mind", item: null, value: { kind: "worry", text: "A letter is overdue." } }]);
   await b.t.tie(third);
-  const at = castAt(b.t.s, CHAT, null);
+  const at = await castAt(b.t.s, CHAT, null);
   return { b, mira, bram, reply: [first, second, third].map((t) => at.replyOf(t.id) ?? -1), corrected: early?.item ?? "" };
 }
 
@@ -92,7 +92,7 @@ describe("cast_query reads one turn", () => {
   test("a casting row written in the turn is read, and one written in no turn of the asked kind is not", async () => {
     const { b, reply } = await threeTurns();
     const first = dataOf(await b.call("cast_query", { who: "Mira", part: "casting", turn: reply[0] ?? -1 }, null));
-    expect(first.casting).toEqual(expect.objectContaining({ id: castingItemId(charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? ""), as: "principal" }));
+    expect(first.casting).toEqual(expect.objectContaining({ id: castingItemId((await charactersOf(b.t.db, USER, [CHAT]))[0]?.id ?? ""), as: "principal" }));
     expect(dataOf(await b.call("cast_query", { who: "Mira", part: "casting", turn: reply[1] ?? -1 }, null)).casting).toBeUndefined();
     expect(Object.keys(characters(dataOf(await b.call("cast_query", { part: "casting", turn: reply[0] ?? -1 }, null))))).toEqual(["Mira", "Bram"]);
   });
@@ -100,7 +100,7 @@ describe("cast_query reads one turn", () => {
   test("this is the turn at hand, before its reply is saved; with no turn at hand it says so", async () => {
     const { b } = await threeTurns();
     const open = await b.t.begin();
-    const stay = charactersOf(b.t.db, USER, [CHAT])[1]?.id ?? "";
+    const stay = (await charactersOf(b.t.db, USER, [CHAT]))[1]?.id ?? "";
     await b.t.write(open, [{ character: stay, part: "mind", item: null, value: { kind: "worry", text: "The bell rang twice." } }]);
     const now = await b.play("cast_query", { turn: "this" }, open.id);
     expect(Object.keys(characters(dataOf(now)))).toEqual(["Bram"]);
@@ -119,7 +119,7 @@ describe("cast_query reads one turn", () => {
     expect(wordsFromFiles(none)).toBe(true);
     expect(texts(await b.call("cast_query", { who: "Mira", turn: "99" }, null))).toEqual(texts(none));
     // A reply after the turn a call is made in is not on the path it reads.
-    const early = await b.call("cast_query", { turn: reply[2] ?? -1 }, castAt(b.t.s, CHAT, null).turns[0] ?? null);
+    const early = await b.call("cast_query", { turn: reply[2] ?? -1 }, (await castAt(b.t.s, CHAT, null)).turns[0] ?? null);
     expect(texts(early)).toEqual([`There is no reply ${reply[2]} on this path, so no turn is read by that number.`]);
     for (const turn of ["last", -1, "-1", "4x"]) {
       expect(() => b.play("cast_query", { turn }, null)).toThrow("turn");
@@ -152,7 +152,7 @@ describe("cast_query of a character with no part", () => {
     const b = await openBench({ tokens, start: { mindTokens: 30 } });
     const turn = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Mira", as: "principal" }] }, turn.id);
-    const mira = charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "";
+    const mira = (await charactersOf(b.t.db, USER, [CHAT]))[0]?.id ?? "";
     await b.t.write(
       turn,
       [
@@ -208,7 +208,7 @@ describe("cast_query of a character with no part", () => {
       turn.id,
     );
 
-    const allChars = charactersOf(b.t.db, USER, [CHAT]);
+    const allChars = await charactersOf(b.t.db, USER, [CHAT]);
     const writes: CastWrite[] = [];
     for (const c of allChars) {
       writes.push(

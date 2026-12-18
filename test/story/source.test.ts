@@ -31,6 +31,6 @@ test("a thread recorded with no source is applied without an unsourced mark; a b
   expect(invented.marks).toBeUndefined();
   expect(said(invented)).toContain("is recorded as improvised");
 
-  const rows = t.s.changes(turn.id);
+  const rows = await t.s.changes(turn.id);
   expect(rows.map((r) => [r.source, r.cite])).toEqual([[null, null], ["prose", { message: "m-2" }], ["improvised", null]]);
 });

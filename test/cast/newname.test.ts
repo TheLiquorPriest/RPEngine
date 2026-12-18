@@ -20,11 +20,11 @@ describe("a name that is not in the cast yet", () => {
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r).filter((t) => !t.startsWith("{"))).toEqual(["Marta Venn was not in the cast, so they were added to it, not yet cast."]);
-    const [marta] = charactersOf(b.t.db, USER, [CHAT]);
+    const [marta] = await charactersOf(b.t.db, USER, [CHAT]);
     expect(marta?.name).toBe("Marta Venn");
     const [p] = dataOf(r).perceptions as JsonObject[];
     expect(p?.who).toEqual({ id: marta?.id, name: "Marta Venn" });
-    const record = b.t.record(turn);
+    const record = await b.t.record(turn);
     expect(record.of(marta?.id ?? "", "perception").map((x) => x.fields.content)).toEqual(["Boots on the iron stair, then Ida at the hatch, soaked."]);
     expect(record.of(marta?.id ?? "", "knowledge").map((x) => x.fields.text)).toEqual(["Ida Pell is on the rock tonight."]);
     expect(record.of(marta?.id ?? "", "casting")).toEqual([]);
@@ -33,7 +33,7 @@ describe("a name that is not in the cast yet", () => {
     const cast = await b.play("cast_update", { operations: [{ op: "cast", who: "Marta Venn", as: "principal" }] }, turn.id);
     expect(cast.error).toBeUndefined();
     expect(texts(cast).filter((t) => !t.startsWith("{"))).toEqual([]);
-    expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.id)).toEqual([marta?.id]);
+    expect((await charactersOf(b.t.db, USER, [CHAT])).map((c) => c.id)).toEqual([marta?.id]);
   });
 
   test("only a deliberate casting introduces a name anywhere in the batch, even after an edit", async () => {
@@ -54,9 +54,9 @@ describe("a name that is not in the cast yet", () => {
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r).filter((t) => !t.startsWith("{"))).toEqual([]);
-    const made = new Map(charactersOf(b.t.db, USER, [CHAT]).map((c) => [c.name, c.id]));
+    const made = new Map((await charactersOf(b.t.db, USER, [CHAT])).map((c) => [c.name, c.id]));
     expect([...made.keys()].sort()).toEqual(["Ida Pell", "Tobin Lorne"]);
-    const record = b.t.record(turn);
+    const record = await b.t.record(turn);
     expect(record.of(made.get("Ida Pell") ?? "", "knowledge").map((x) => x.fields.text)).toEqual(["The causeway floods at the spring tide."]);
     expect(record.of(made.get("Ida Pell") ?? "", "casting").map((x) => x.fields.as)).toEqual(["principal"]);
     expect(record.of(made.get("Tobin Lorne") ?? "", "casting").map((x) => x.fields.as)).toEqual(["supporting"]);
@@ -68,9 +68,9 @@ describe("a name that is not in the cast yet", () => {
     const group = "North Lanterns";
     const cast = await b.play("cast_update", { operations: ["Ira", "Una"].map((who) => ({ op: "cast", who, as: "supporting", group })) }, turn.id);
     expect(cast.error).toBeUndefined();
-    const before = charactersOf(b.t.db, USER, [CHAT]);
+    const before = await charactersOf(b.t.db, USER, [CHAT]);
     const [ira, una] = before;
-    const changes = b.t.s.changes(turn.id);
+    const changes = await b.t.s.changes(turn.id);
     const badEdits: JsonObject[] = [
       { op: "knowledge", who: "Iraa", text: "Misfiled." },
       { op: "bind", who: "Iraa", card: "lost", drop: true },
@@ -94,11 +94,11 @@ describe("a name that is not in the cast yet", () => {
       const result = await b.play("perceive", { perceptions: [{ who: "Fen", reach: "whole" }, { ...bad, reach: "whole", content: "Misfiled." }] }, turn.id);
       expect(result.error).toBe(true);
     }
-    expect(charactersOf(b.t.db, USER, [CHAT])).toEqual(before);
-    expect(b.t.s.changes(turn.id)).toEqual(changes);
+    expect(await charactersOf(b.t.db, USER, [CHAT])).toEqual(before);
+    expect(await b.t.s.changes(turn.id)).toEqual(changes);
     const written = await b.play("cast_update", { operations: [{ op: "note", who: una!.id, text: "Saw the beacon." }] }, turn.id);
     expect((dataOf(written).operations as JsonObject[])[0]?.who).toEqual({ id: una!.id, name: "Una" });
-    const record = b.t.record(turn);
+    const record = await b.t.record(turn);
     expect(record.of(una!.id, "note").map((x) => x.fields.text)).toEqual(["Saw the beacon."]);
     expect(record.of(ira!.id, "note")).toEqual([]);
   });
@@ -107,7 +107,7 @@ describe("a name that is not in the cast yet", () => {
     const b = await openBench();
     const turn = await b.t.begin();
     await b.play("cast_update", { operations: [{ op: "cast", who: "Nia Moss", as: "supporting", group: "Watch" }] }, turn.id);
-    const original = charactersOf(b.t.db, USER, [CHAT])[0]!;
+    const original = (await charactersOf(b.t.db, USER, [CHAT]))[0]!;
     await b.t.tie(turn);
     const chat = "branch";
     const map = Object.fromEntries(b.t.shown.map((m) => [m.id, `b-${m.id}`]));
@@ -119,8 +119,8 @@ describe("a name that is not in the cast yet", () => {
       signal: new AbortController().signal, onUpdate: () => undefined,
     });
     const who = "NIA   Moss";
-    const held = () => CastRecord.read(b.t.store, USER, castAt(b.t.s, chat, null));
-    const before = held().items;
+    const held = async () => await CastRecord.read(b.t.store, USER, await castAt(b.t.s, chat, null));
+    const before = (await held()).items;
     for (const answer of [
       await call("cast_update", { operations: [{ op: "cast", who, as: "extra" }] }),
       await call("perceive", { perceptions: [{ who, reach: "whole" }] }),
@@ -129,11 +129,11 @@ describe("a name that is not in the cast yet", () => {
       expect(answer.error).toBe(true);
       expect(texts(answer)[0]).toContain("does not single out one character");
     }
-    expect(held().items).toEqual(before);
+    expect((await held()).items).toEqual(before);
     const written = await call("cast_update", { operations: [{ op: "note", who: original.id, text: "Before the fork." }] });
     expect((dataOf(written).operations as JsonObject[])[0]?.who).toEqual({ id: original.id, name: original.name });
     expect((await call("perceive", { perceptions: [{ who: other.id, reach: "whole", content: "A new watch." }] })).error).toBeUndefined();
-    const after = held();
+    const after = await held();
     expect(after.of(original.id, "note").map((x) => x.fields.text)).toEqual(["Before the fork."]);
     expect(after.of(other.id, "note")).toEqual([]);
     expect(after.of(original.id, "perception")).toEqual([]);

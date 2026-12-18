@@ -15,24 +15,24 @@ test.skip("a rule set is said first, then put on; its Undo takes the revision an
   const s = bed.store.user(USER);
   await bed.writes.run(() => s.createChat({ id: "c", world: made.world.id, revision: made.revision }));
   const rules = new RulesService({ worlds, store: bed.store, writes: bed.writes, guidance: GUIDANCE });
-  const level = (): number | undefined => s.headState("c").state.world.realism.levels.d20;
+  const level = async (): Promise<number | undefined> => (await s.headState("c")).state.world.realism.levels.d20;
 
   const said = await rules.put(USER, "c", { rules: "classic", preview: true });
   expect(said).toMatchObject({ made: false, undo: null });
   expect(said.words[0]).toContain("Nothing was changed");
-  expect(level()).not.toBe(1);
+  expect(await level()).not.toBe(1);
 
   const done = await rules.put(USER, "c", { rules: "classic" });
   expect(done.made).toBe(true);
   expect(done.words.join(" ")).toContain("new revision");
   expect(done.words.join(" ")).toContain("no sheet yet");
-  expect(level()).toBe(1);
-  expect(s.headState("c").state.world.revision).not.toBe(made.revision);
+  expect(await level()).toBe(1);
+  expect((await s.headState("c")).state.world.revision).not.toBe(made.revision);
 
   const undone = await worlds.chats.undoUpgrade(USER, "c", done.undo ?? "");
   expect(undone.undone).toBe(true);
-  expect(level()).not.toBe(1);
-  expect(s.headState("c").state.world.revision).toBe(made.revision);
+  expect(await level()).not.toBe(1);
+  expect((await s.headState("c")).state.world.revision).toBe(made.revision);
 
   // The world has a newer revision than the chat plays now: refused, in words, with nothing changed.
   const head = (await worlds.read(USER, made.world.id)).revision;

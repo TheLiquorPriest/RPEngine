@@ -27,11 +27,11 @@ describe("the lore map in full", () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-full-map-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
     files = await shippedGuidance(join(dir, "tree"), [CHAT]);
     // The coast at its start, with the Author's horizon as each test sets it.
     const start = startingWorlds(coastWorld());
-    worlds = { registry: start.registry, at: (user, chat) => { const at = start.at(user, chat); return at === null ? null : { ...at, horizon }; } };
+    worlds = { registry: start.registry, at: async (user, chat) => { const at = await start.at(user, chat); return at === null ? null : { ...at, horizon }; } };
     const tags = new Tags();
     tags.set(USER, CHAT, "turn-1", [
       { id: "entry-lamp", book: ATLAS.id, title: "The lamp room", how: "keyword" },
@@ -43,7 +43,7 @@ describe("the lore map in full", () => {
       { id: 1, entry: "e-2", note: "The lamp was relit after the wreck.", turn: "turn-0", number: 1, by: "author", agent: null },
       { id: 2, entry: "e-2", note: "Its glass cracked in the storm.", turn: "turn-1", number: 2, by: "author", agent: null },
     ];
-    index = new LoreIndex({ lore, db: db.db, writes: db.writes, path: { overlays: () => overlays }, settings: { bound: 3 } });
+    index = new LoreIndex({ lore, db: db.db, writes: db.writes, path: { overlays: async () => overlays }, settings: { bound: 3 } });
     // The books' entries are numbered as the index first reads them: the shanty e-1, the lamp room e-2, the gulls e-3, the tide bell e-4, the switched-off rumor e-5, the card's twin of the lamp room e-6.
     const read = await index.entries(AT);
     expect(read.filter((e) => e.book !== null).map((e) => e.id)).toEqual(["e-1", "e-2", "e-3", "e-4", "e-5", "e-6"]);

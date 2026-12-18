@@ -28,7 +28,7 @@ test("a money correction, one unit of several changes, leaves the list once undo
   const added = await r.tap({ kind: "ops", ops: [{ op: "adjust", account: "acct_marcus_shop", cents: 2500 }] });
   expect(added.applied).toBe(true);
   // The correction is the posting and the transaction beside it, one unit the store takes back whole.
-  const own = r.s.ownerChanges(CHAT).filter((c) => JSON.stringify(c.cite).includes(added.undo ?? "~"));
+  const own = (await r.s.ownerChanges(CHAT)).filter((c) => JSON.stringify(c.cite).includes(added.undo ?? "~"));
   expect(own.length).toBeGreaterThan(1);
   expect(new Set(own.map((c) => (isRecord(c.value) ? c.value.group : undefined))).size).toBe(1);
   expect((await edits(r)).map((e) => e.undo)).toEqual([added.undo]);
@@ -127,7 +127,7 @@ test("the owner change cites the parsed edit and retains its tell choice", async
   const op = { op: "adjust", account: "acct_marcus_shop", cents: 50 };
   const done = await r.tap({ kind: "ops", ops: [{ ...op, unused: "extra" }], tell: false });
   expect(done.applied).toBe(true);
-  const cited = r.s.ownerChanges(CHAT).find((c) => isRecord(c.cite) && c.cite.tap === done.undo && c.cite.request !== undefined);
+  const cited = (await r.s.ownerChanges(CHAT)).find((c) => isRecord(c.cite) && c.cite.tap === done.undo && c.cite.request !== undefined);
   expect(cited?.cite).toEqual({ tap: done.undo, request: { ops: [op] }, tell: false });
 });
 

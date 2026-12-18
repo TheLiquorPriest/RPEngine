@@ -11,10 +11,11 @@ import type { AgentRef } from "../../src/shared/host-contracts";
 import { lineLog } from "../../src/app";
 import { Workers } from "../../src/app/workers/pool";
 import { readLimits, ReadRefused } from "../../src/app/workers/reads";
-import { addCharacter, CAST_MIGRATIONS, chatLine, findCharacter } from "../../src/cast/index";
+import { addCharacter, chatLine, findCharacter } from "../../src/cast/index";
 import { Lore, LoreIndex, loreKnownBlock, lorePort, storeWorlds } from "../../src/lore/index";
 import { hashJson } from "../../src/shared/hash";
 import { openStore, type Store } from "../../src/store/store";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { ATLAS, CHAT, coastWorld, dbFile, type LoreDb, loreDb, registry, Shelf, Tags, USER, W } from "./fixtures";
 import { type LoreGuidance, shippedGuidance } from "./shipped";
 
@@ -26,6 +27,7 @@ const agent = (plays?: string): AgentRef => ({ id: "character-1", definition: "c
 describe("the lore a character knows", () => {
   let dir: string;
   let db: LoreDb;
+  let pg: TestPgDatabase;
   let store: Store;
   let lore: Lore;
   let index: LoreIndex;
@@ -35,22 +37,19 @@ describe("the lore a character knows", () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-known-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
+    pg = await openTestPgDb();
     files = await shippedGuidance(join(dir, "tree"), [CHAT]);
     const world = coastWorld();
     const revision = hashJson(world);
-    store = openStore({ db: ":memory:", registry: registry(), worlds: (r) => (r === revision ? world : undefined) });
-    for (const m of CAST_MIGRATIONS) {
-      if ("sql" in m) store.db.run(m.sql);
-      else m.up(store.db, USER);
-    }
-    store.user(USER).createChat({ id: CHAT, world: world.id, revision });
+    store = openStore({ db: pg.db, registry: registry(), worlds: (r) => (r === revision ? world : undefined) });
+    await store.user(USER).createChat({ id: CHAT, world: world.id, revision });
     // The cast knows the lighthouse keeper by his full name, under an id of its own; the host gives the lore the cast's names, as
     // the turn lane does.
-    orrin = addCharacter(store.db, USER, CHAT, "Orrin Pell", 1).id;
-    const worlds = storeWorlds(store, (user, chat, said) => findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null);
+    orrin = (await addCharacter(store.db, USER, CHAT, "Orrin Pell", 1)).id;
+    const worlds = storeWorlds(store, async (user, chat, said) => (await findCharacter(store.db, user, await chatLine(store.user(user), chat), said))?.name ?? null);
     lore = new Lore({ books: new Shelf(), worlds, turns: new Tags(), numbers: db.numbers });
-    index = new LoreIndex({ lore, db: db.db, writes: db.writes, path: { overlays: () => [] } });
+    index = new LoreIndex({ lore, db: db.db, writes: db.writes, path: { overlays: async () => [] } });
     // An indexing run binds the crown and the keeper's log to Orrin, by name and by tree ref; the cove route to him too, though he
     // does not know the cove; the tithe to Sefa.
     const read = await index.entries(AT);
@@ -61,6 +60,7 @@ describe("the lore a character knows", () => {
   });
   afterAll(async () => {
     store.close();
+    await pg.close();
     await db.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -110,7 +110,7 @@ describe("the lore a character knows", () => {
 test("one worker snapshot preserves group variants and source identity across a large shelf and rejects stale or aborted reads", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rpe-lore-group-"));
   const { file, backups } = dbFile(dir);
-  const db = loreDb(file, backups);
+  const db = await loreDb(file, backups);
   const workers = new Workers({ threads: 1, backlog: 0, name: "lore", log: lineLog(() => undefined) });
   const doc = coastWorld();
   const many = Array.from({ length: 48 }, (_, i) => ({ id: "member_" + i, name: "Member " + i }));
@@ -119,13 +119,9 @@ test("one worker snapshot preserves group variants and source identity across a 
   const store = openStore({ db: db.db, registry: registry(), worlds: (r) => r === revision ? doc : undefined });
   store.projections.enqueue = (work, label) => db.writes.run(work, label);
   try {
-    await db.writes.run(() => {
-      for (const m of CAST_MIGRATIONS) {
-        if ("sql" in m) store.db.run(m.sql);
-        else m.up(store.db, USER);
-      }
-      store.user(USER).putWorld(revision, doc);
-      store.user(USER).createChat({ id: CHAT, world: doc.id, revision });
+    await db.writes.run(async () => {
+      await store.user(USER).putWorld(revision, doc);
+      await store.user(USER).createChat({ id: CHAT, world: doc.id, revision });
     });
     const shelf = new Shelf();
     const row = (await shelf.entries(USER, ATLAS.id))[0]!;
@@ -133,7 +129,7 @@ test("one worker snapshot preserves group variants and source identity across a 
     for (let i = 0; i < 2000; i++) rows.push({ ...row, id: "line-" + i, content: "line " + i });
     const bell = "e-" + (await db.numbers.of(USER, ["entry-tide"])).get("entry-tide");
     const lore = new Lore({ books: shelf, worlds: storeWorlds(store), turns: new Tags(), numbers: db.numbers });
-    const index = new LoreIndex({ lore, db: db.db, writes: db.writes, path: { overlays: () => [] } });
+    const index = new LoreIndex({ lore, db: db.db, writes: db.writes, path: { overlays: async () => [] } });
     const scope = { ...AT, session: "session-1" };
     const group = [{ id: "orrin", name: "Orrin" }, { id: "tobin", name: "Tobin" }];
     const wanted = [W.drowned_crown, bell];

@@ -133,7 +133,7 @@ describe("stage.unperceived and path.unperceived", () => {
     const turn = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Lark", as: "principal" }, { op: "cast", who: "Pell", as: "supporting" }] }, turn.id);
     await b.call("perceive", { perceptions: [{ who: "Lark", reach: "whole", content: "The boat leaves." }] }, turn.id);
-    const people = charactersOf(b.t.store.db, USER, [CHAT]);
+    const people = await charactersOf(b.t.store.db, USER, [CHAT]);
     const facts = castFacts({
       ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false,
       onStage: async () => new Map([[turn.id, { who: [], participants: [...people.map((c) => c.id), "Pell", "Lark"], how: "scene", place: null, time: null }]]),
@@ -162,9 +162,9 @@ describe("stage.unperceived and path.unperceived", () => {
     await b.t.tie(later);
     const now = await b.t.begin();
     const missing = (await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: now.id }, ["path.unperceived"]))["path.unperceived"];
-    expect(missing).toMatchObject({ count: 1, names: ["Bram"], fields: { missing: [{ name: "Bram", casting: "principal", turns: [{ message: castAt(b.t.s, CHAT, null).replyOf(later.id), time: "Tuesday, 20:10", place: "The Lamp" }] }] } });
+    expect(missing).toMatchObject({ count: 1, names: ["Bram"], fields: { missing: [{ name: "Bram", casting: "principal", turns: [{ message: (await castAt(b.t.s, CHAT, null)).replyOf(later.id), time: "Tuesday, 20:10", place: "The Lamp" }] }] } });
     // The shipped reminder names him by that turn's message, story time and place.
-    expect(shipped("perceptions-missing", "path.unperceived", missing)).toContain(`\n- Bram (principal): message ${castAt(b.t.s, CHAT, null).replyOf(later.id)}, Tuesday, 20:10, The Lamp;\n`);
+    expect(shipped("perceptions-missing", "path.unperceived", missing)).toContain(`\n- Bram (principal): message ${(await castAt(b.t.s, CHAT, null)).replyOf(later.id)}, Tuesday, 20:10, The Lamp;\n`);
   });
 
   test("turns a migration carried owe no perception and their stage is not asked: the count names only the turn RPE played", async () => {
@@ -230,7 +230,7 @@ describe("stage.unperceived and path.unperceived", () => {
     expect((await read(turn.id))["cast.base.older"]).toMatchObject({ count: 0, names: [] });
     b.t.shelf.put("entry", "e-112", "Bram's way of speaking", "r2");
     expect((await read(turn.id))["cast.base.older"]).toMatchObject({ count: 1, names: ["Bram"], rowGroups: { sources: [[]] }, fields: { sources: [{ who: "Bram", kind: "entry", id: "e-112", defines: "voice" }] } });
-    const [bram] = charactersOf(b.t.db, USER, [CHAT]);
+    const [bram] = await charactersOf(b.t.db, USER, [CHAT]);
     await b.t.write(turn, [{ character: bram?.id ?? "", part: "growth", item: null, value: { text: "Less trusting.", proposed: true } }], "character");
     expect((await read(turn.id))["cast.growth.proposed"]).toMatchObject({ count: 1, names: ["Bram"] });
     // Written in the turn read, it has waited no turn yet; a turn later it has waited one, named with what it says, until the Author decides it.
@@ -238,10 +238,10 @@ describe("stage.unperceived and path.unperceived", () => {
     await b.t.tie(turn);
     const next = await b.t.begin();
     const waiting = (await read(next.id))["cast.growth.waiting"];
-    expect(waiting).toMatchObject({ count: 1, names: ["Bram"], by: { principal: 1 }, fields: { proposed: [{ who: "Bram", casting: "principal", text: "Less trusting.", since: castAt(b.t.s, CHAT, null).replyOf(turn.id), turns: 1 }] } });
+    expect(waiting).toMatchObject({ count: 1, names: ["Bram"], by: { principal: 1 }, fields: { proposed: [{ who: "Bram", casting: "principal", text: "Less trusting.", since: (await castAt(b.t.s, CHAT, null)).replyOf(turn.id), turns: 1 }] } });
     const id = String(((waiting?.fields?.proposed as JsonObject[])[0] as JsonObject).id);
     // The shipped reminder names who, the proposal and what it says.
-    expect(shipped("growth-waiting", "cast.growth.waiting", waiting)).toContain(`\n- Bram (principal), ${id}: "Less trusting."; proposed at message ${castAt(b.t.s, CHAT, null).replyOf(turn.id)}, 1 turn(s) ago.\n`);
+    expect(shipped("growth-waiting", "cast.growth.waiting", waiting)).toContain(`\n- Bram (principal), ${id}: "Less trusting."; proposed at message ${(await castAt(b.t.s, CHAT, null)).replyOf(turn.id)}, 1 turn(s) ago.\n`);
     expect((await b.call("cast_update", { operations: [{ op: "growth", who: "Bram", id, accept: true }] }, next.id)).error).toBeUndefined();
     expect((await read(next.id))["cast.growth.waiting"]).toMatchObject({ count: 0, names: [] });
   });
@@ -298,7 +298,7 @@ describe("cast.base.lacking", () => {
       },
       first.id,
     );
-    const ids = new Map(charactersOf(b.t.db, USER, [CHAT]).map((c) => [c.name, c.id]));
+    const ids = new Map((await charactersOf(b.t.db, USER, [CHAT])).map((c) => [c.name, c.id]));
     // Hale's appearance was drawn, then written again with no words: the latest version is the one that counts.
     await b.t.writes.run((db) => writeBase(db, { user: USER, chat: CHAT, turn: first.id, by: "author", agent: "author-1", now: 4 }, ids.get("Hale") ?? "", { appearance: "   " }, {}));
     // Pell is in the cast's records with no casting on this path.
@@ -498,7 +498,7 @@ describe("what waits for a character's own agent", () => {
 
     // Two turns later, a perception of the first turn is written, as one owed for an earlier turn is.
     const third = await b.t.begin();
-    const message = castAt(b.t.s, CHAT, null).replyOf(first.id);
+    const message = (await castAt(b.t.s, CHAT, null)).replyOf(first.id);
     expect((await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "What was said at the lamp, told late.", message }] }, third.id)).error).toBeUndefined();
     let values = await read(third.id);
     // Written this turn: it waits on stage now, and is none of an earlier turn's.
@@ -508,7 +508,7 @@ describe("what waits for a character's own agent", () => {
     const fourth = await b.t.begin();
     // A turn later it is one turn late, counted from the turn that wrote it, not the three since the turn it is of.
     values = await read(fourth.id);
-    expect(values["path.untaken"]).toMatchObject({ count: 1, names: ["Bram"], fields: { held: [{ name: "Bram", perceptions: 1, since: castAt(b.t.s, CHAT, null).replyOf(third.id), turns: 1 }] } });
+    expect(values["path.untaken"]).toMatchObject({ count: 1, names: ["Bram"], fields: { held: [{ name: "Bram", perceptions: 1, since: (await castAt(b.t.s, CHAT, null)).replyOf(third.id), turns: 1 }] } });
     expect(values["path.untaken.turns"]?.count).toBe(1);
 
     // A job of his own agent started after it was written has it in hand while it runs, and once done until the turn after it ended.
@@ -574,7 +574,7 @@ describe("who a session plays, and history owed at a scene's close", () => {
     stage.set(first.id, ALL);
     scenes.set(first.id, { id: "sc-1", title: "Supper" });
     for (const who of ALL) expect((await b.call("perceive", { perceptions: [{ who, reach: "whole", content: `${who} hears the bell.` }] }, first.id)).error).toBeUndefined();
-    const ids = new Map(charactersOf(b.t.store.db, USER, [CHAT]).map((c) => [c.name, c.id]));
+    const ids = new Map((await charactersOf(b.t.store.db, USER, [CHAT])).map((c) => [c.name, c.id]));
     const rows = [
       { name: "Bram", casting: "principal", session: `@character:${ids.get("Bram")}` },
       { name: "Odile", casting: "supporting", session: "@ensemble:the-hart-s-staff" },

@@ -41,7 +41,7 @@ describe("the lore index", () => {
     await db?.close();
     const { file, backups } = dbFile(join(dir, `db-${++opened}`));
     mkdirSync(join(dir, `db-${opened}`));
-    const opening = loreDb(file, backups);
+    const opening = await loreDb(file, backups);
     db = opening;
     shelf = new Shelf();
     // The world's lore is copied, since a test rewrites an entry of it and other tests read the coast's own.
@@ -49,7 +49,7 @@ describe("the lore index", () => {
     world.lore = { ...world.lore };
     const lore = new Lore({ books: shelf, worlds: startingWorlds(world), turns: new Tags(), numbers: opening.numbers });
     // No turns: these tests read no overlays.
-    index = new LoreIndex({ lore, db: opening.db, writes: opening.writes, path: { overlays: () => [] }, settings: { batch }, now: () => 1_000 });
+    index = new LoreIndex({ lore, db: opening.db, writes: opening.writes, path: { overlays: async () => [] }, settings: { batch }, now: () => 1_000 });
   };
   const shelfEntry = (id: string) => {
     const found = shelf.users.get(USER)?.entries.find((e) => e.id === id);

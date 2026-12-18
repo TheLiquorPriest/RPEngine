@@ -46,7 +46,7 @@ describe("a job's cast rows", () => {
     expect(await contents(b, during.id)).toEqual([]);
     await b.t.tie(during);
     expect(await contents(b, null)).toEqual([]);
-    expect(heldSecrets(b.t.s.headState(CHAT).state.world.packs.minds, "bram").lore).toEqual([]);
+    expect(heldSecrets((await b.t.s.headState(CHAT)).state.world.packs.minds, "bram").lore).toEqual([]);
 
     // The first turn to begin after its end has it, and so does every reading after, with the holding the store placed there.
     const next = await b.t.begin();
@@ -58,7 +58,7 @@ describe("a job's cast rows", () => {
     ]);
     await b.t.tie(next);
     expect(await contents(b, null)).toEqual(["The ledger shows the forgery."]);
-    expect(heldSecrets(b.t.s.headState(CHAT).state.world.packs.minds, "bram").lore).toEqual([SECRET_LIVE]);
+    expect(heldSecrets((await b.t.s.headState(CHAT)).state.world.packs.minds, "bram").lore).toEqual([SECRET_LIVE]);
   });
 
   test("a job of no turn writes through cast_update, perceive and the character's own tools as changes of no turn: its own agents read them at once, the chat's head after it ends", async () => {
@@ -82,7 +82,7 @@ describe("a job's cast rows", () => {
     expect(await contents(b, next.id)).toEqual(["The ledger shows the forgery."]);
     expect(dataOf(await b.call("cast_query", { who: "Bram", part: "history" }, next.id))["history"]).toEqual([expect.objectContaining({ text: "Found the forgery." })]);
     await b.t.tie(next);
-    expect(heldSecrets(b.t.s.headState(CHAT).state.world.packs.minds, "bram").lore).toEqual([SECRET_LIVE]);
+    expect(heldSecrets((await b.t.s.headState(CHAT)).state.world.packs.minds, "bram").lore).toEqual([SECRET_LIVE]);
   });
 
   test("a field a turn has written since the job's own keeps that turn's value; what only the job wrote takes effect", async () => {
@@ -118,7 +118,7 @@ describe("a job's cast rows", () => {
     // Once the job has ended, the first turn to begin after it, and the chat's head, have Bram holding nothing.
     await b.t.writes.run(() => b.t.s.endJob(JOB.job));
     await b.t.tie(await b.t.begin());
-    expect(heldSecrets(b.t.s.headState(CHAT).state.world.packs.minds, "bram").lore).toEqual([]);
+    expect(heldSecrets((await b.t.s.headState(CHAT)).state.world.packs.minds, "bram").lore).toEqual([]);
   });
 
   test("a job that has someone learn a secret through cast_update and then strikes that knowledge ends with them not holding it", async () => {
@@ -133,6 +133,6 @@ describe("a job's cast rows", () => {
 
     await b.t.writes.run(() => b.t.s.endJob(JOB.job));
     await b.t.tie(await b.t.begin());
-    expect(heldSecrets(b.t.s.headState(CHAT).state.world.packs.minds, "bram").lore).toEqual([]);
+    expect(heldSecrets((await b.t.s.headState(CHAT)).state.world.packs.minds, "bram").lore).toEqual([]);
   });
 });

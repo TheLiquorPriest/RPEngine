@@ -106,7 +106,7 @@ async function backlog(more: Partial<CastDeps> = {}): Promise<Backlog> {
   const fix = await b.t.begin();
   expect((await b.call("perceive", { perceptions: [{ id: ids[0] ?? "", who: "Bram", moment: "Moment 0-0, corrected", why: WHY }] }, fix.id)).error).toBeUndefined();
   await b.t.tie(fix);
-  const bram = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram")?.id ?? "";
+  const bram = (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === "Bram")?.id ?? "";
   return { b, bram, ids, hers, scenes };
 }
 
@@ -141,7 +141,7 @@ describe("what a character's own agent starts with", () => {
     const line = /^Not shown here: (\d+) earlier perceptions, (\d+) tokens, still to be taken in\. self_read reads them whole: part perceptions, id (\S+), to (\S+)\.$/m.exec(whole);
     expect([Number(line?.[1]), line?.[3], line?.[4]]).toEqual([waiting.length, waiting[0], `${waiting.at(-1)}`]);
     // What waits is sized as the helper that lists it sizes it: each perception as its character may read it, whole.
-    const sized = untakenSized({ record: b.t.record(), clock: castClock(b.t.store, USER, CHAT, null) }, bram, tokensOf);
+    const sized = untakenSized({ record: await b.t.record(), clock: await castClock(b.t.store, USER, CHAT, null) }, bram, tokensOf);
     expect(sized.map((p) => p.item.id)).toEqual(ids);
     expect(Number(line?.[2])).toBe(sized.slice(0, waiting.length).reduce((sum, p) => sum + p.tokens, 0));
 
@@ -544,25 +544,25 @@ describe("a batch of a take-in", () => {
   test("opens by its range of ids: an end struck after the plan was read still bounds the batch, and what is untaken inside it is given; a batch with nothing left says so", async () => {
     const { b, ids } = await backlog();
     const name = `unprocessed-perceptions[${ids[2]}..${ids[4]}]`;
-    const batch = (): string => takeInViews([name], input(b), { perceptions: layouts["unprocessed-perceptions"] })[0]?.text ?? "";
+    const batch = async (): Promise<string> => (await takeInViews([name], input(b), { perceptions: layouts["unprocessed-perceptions"] }))[0]?.text ?? "";
     const held = (text: string): string[] => ids.filter((id) => text.includes(`[${id}]`));
-    expect(batch()).toContain(`The batch ${ids[2]}..${ids[4]}: 3 of its perceptions not yet taken in, oldest first.`);
-    expect(held(batch())).toEqual(ids.slice(2, 5));
+    expect(await batch()).toContain(`The batch ${ids[2]}..${ids[4]}: 3 of its perceptions not yet taken in, oldest first.`);
+    expect(held(await batch())).toEqual(ids.slice(2, 5));
 
     // The Author strikes the batch's first perception, then its last, after the plan was read: what is left between them is still the batch's.
     for (const [struck, left] of [[ids[2], ids.slice(3, 5)], [ids[4], ids.slice(3, 4)]] as const) {
       const turn = await b.t.begin();
       expect((await b.call("perceive", { perceptions: [{ id: struck ?? "", who: "Bram", drop: true, why: "It did not happen so." }] }, turn.id)).error).toBeUndefined();
       await b.t.tie(turn);
-      expect(batch()).toContain(`The batch ${ids[2]}..${ids[4]}: ${left.length} of its perceptions not yet taken in, oldest first.`);
-      expect(held(batch())).toEqual([...left]);
+      expect(await batch()).toContain(`The batch ${ids[2]}..${ids[4]}: ${left.length} of its perceptions not yet taken in, oldest first.`);
+      expect(held(await batch())).toEqual([...left]);
     }
 
     // Bram takes in the one left: the batch says every perception of it has been taken in.
     const turn = await b.t.begin();
     expect((await b.call("remember", { memories: [{ text: "The door was bolted from outside.", gist: "Bolted in.", from: [ids[3] ?? ""] }] }, turn.id, BRAM)).error).toBeUndefined();
     await b.t.tie(turn);
-    expect(batch()).toBe(`### What Bram has perceived and not yet taken in\n\nEvery perception of the batch ${ids[2]}..${ids[4]} has been taken in.`);
+    expect(await batch()).toBe(`### What Bram has perceived and not yet taken in\n\nEvery perception of the batch ${ids[2]}..${ids[4]} has been taken in.`);
   });
 });
 

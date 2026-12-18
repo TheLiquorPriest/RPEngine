@@ -107,7 +107,7 @@ describe("the views a definition's given list names", () => {
       { character: id, part: "mind", item: null, value: { kind: "hiding", text: "He read the letter.", about: ["Wren", "the reeve"] } },
       { character: id, part: "mind", item: null, value: { kind: "feeling", text: "Cornered." } },
     ]);
-    const [door, letter, cornered] = t2.record().of(id, "mind").map((m) => m.id);
+    const [door, letter, cornered] = (await t2.record()).of(id, "mind").map((m) => m.id);
     const [mind] = await castViews(["mind"], input(t2));
     const size = /^3 things, (\d+) tokens in all\.$/m.exec(mind?.text ?? "")?.[1];
     expect(Number(size)).toBeGreaterThan(0);
@@ -122,7 +122,7 @@ describe("the views a definition's given list names", () => {
     await t.play([{ character: id, part: "mind", item: null, value: { kind: "plan", text: "Count the till twice." } }]);
     const long = "Cornered.\nThe reeve's men stand at both ends of the lane, and every road out of the village runs past one of them, so there is no leaving tonight without being seen by someone who will tell.";
     await t.play([{ character: id, part: "mind", item: null, value: { kind: "feeling", text: long, about: ["the reeve"] } }]);
-    const [door, till, cornered] = t.record().of(id, "mind").map((m) => m.id);
+    const [door, till, cornered] = (await t.record()).of(id, "mind").map((m) => m.id);
     // The door is changed last: it is now the newest touched, before the feeling and the plan.
     await t.play([{ character: id, part: "mind", item: door ?? null, value: { text: "The door, and who stands in it." } }]);
     const own = (mindTokens: number | null): NonNullable<CastViewInput["own"]> => ({ plays: "Bram", newlyPerceivedTokens: null, mindTokens, importedTokens: null, foldTokens: null });
@@ -308,7 +308,7 @@ describe("perceptions not yet taken in", () => {
     );
 
     // Her own agent turns the first into a memory: only the second is still given.
-    const odile = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Odile")?.id ?? "";
+    const odile = (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === "Odile")?.id ?? "";
     await b.t.write(third, [{ character: odile, part: "memory", item: null, value: { text: "Someone bolted me in.", gist: "Bolted in the cellar.", from: [ids[0] ?? ""] } }], "character");
     expect(await given()).not.toContain(ids[0] ?? "");
     expect(await given()).toContain(`[${ids[1]}]`);
@@ -471,7 +471,7 @@ describe("what a character has taken in", () => {
     expect(after).not.toContain("Nothing happens at the door.");
 
     // The player strikes the memory as wrong: what it came from is given again.
-    const character = b.t.record().items.values().find((i) => i.part === "casting")?.character ?? "";
+    const character = (await b.t.record()).items.values().find((i) => i.part === "casting")?.character ?? "";
     const memory = String(((dataOf(made).memories as JsonObject[])[0] as JsonObject).id);
     await b.t.writes.run(() => writeCast(b.t.store, { user: USER, turn: null, chat: CHAT, by: "player", agent: null, job: null, at: null, now: 9 }, [{ character, part: "memory", item: memory, value: { drop: true } }]));
     const again = await given();

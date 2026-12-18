@@ -39,8 +39,8 @@ describe("the places' routes", () => {
     const { t, lore, list, oneRoute, baseRoute } = await open();
     const turn = await t.begin();
     await t.write(turn, [{ part: "beat", item: null, value: { text: "The east wing burned down.", place: "the inn", place_ref: `place:${INN}` } }]);
-    const beat = t.record(turn).of("beat")[0]?.id ?? "";
-    const doc = t.store.env.worlds(t.s.chat(CHAT)?.revision ?? "");
+    const beat = (await t.record(turn)).of("beat")[0]?.id ?? "";
+    const doc = t.store.env.worlds((await t.s.chat(CHAT))?.revision ?? "");
     if (doc === undefined) throw new Error("the invented world is held");
     const way = draftEvent(baseWorld(doc), NO_DRAFT, { collection: "routes", id: "rt_inn_market", value: { id: "rt_inn_market", from: INN, to: "market_square", modes: { walk: { minutes: 3 } }, bidirectional: true } });
     await t.writes.run(() => t.s.addChanges(turn.id, [fact(`place:${INN}`, "east_wing", "burned down", { part: "since", beat }), { lane: "engine", op: DRAFT_EVENT, value: way as unknown as ChangeInput["value"], by: "gm" }]));

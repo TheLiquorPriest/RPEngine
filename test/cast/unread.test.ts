@@ -66,7 +66,7 @@ describe("the cast's tools, never refused for what they do not read", () => {
     expect(r.error).toBe(true);
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r)).toEqual(["Operation 2 (growth) needs text.", "growth reads who, id, text, cause, accept, drop, why, and needs who, and a new one needs text. It does not read weight.", "Nothing was written. Send the call again with that put right."]);
-    expect(b.t.record(turn).items.size).toBe(1);
+    expect((await b.t.record(turn)).items.size).toBe(1);
     expect(() => b.play("cast_update", {}, turn.id)).toThrow("operations: missing");
   });
 

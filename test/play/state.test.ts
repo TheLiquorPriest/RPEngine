@@ -57,7 +57,7 @@ describe("the panels of a chat", () => {
     // The Journal's notes are no part of the view: the Journal reads them apart.
     expect("journal" in view).toBe(false);
     // The HUD, the scene, the palette and the controls are read from the chat's state.
-    const state = bed.store.user(USER).headState(CHAT).state.world;
+    const state = (await bed.store.user(USER).headState(CHAT)).state.world;
     expect(view.hud?.clock.minutes).toBe(state.clock);
     expect(view.scene?.placeId).toBe(state.entities[doc.pov]?.fields.place as string);
     expect(view.palette?.entries.length).toBeGreaterThan(0);

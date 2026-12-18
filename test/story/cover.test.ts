@@ -43,7 +43,7 @@ async function tenMessages(): Promise<Table> {
     { part: "scene", item: null, value: { title: "The ford" } },
     { part: "beat", item: null, value: { text: "Wren fords the river." } },
   ]);
-  const ford = t.record().of("scene")[0]?.id ?? "";
+  const ford = (await t.record()).of("scene")[0]?.id ?? "";
   await t.play([{ part: "scene", item: ford, value: { close: true, summary: "Wren crosses the ford, soaked." } }]);
   await t.play();
   return t;
@@ -67,13 +67,13 @@ describe("what the story record covers", () => {
   test("a stretch with no beats is not covered; one with beats and no summary is unsummarized; a scene with its summary covers all it spans", async () => {
     const t = await tenMessages();
     const point = { store: t.store, user: USER, chat: CHAT, turn: null };
-    const now = storyCoverage(point);
+    const now = await storyCoverage(point);
     expect([...now.covered].sort()).toEqual(["m2", "m3", "m4", "m5", "m6", "m7"]);
     expect([...now.unsummarized].sort()).toEqual(["m2", "m3"]);
 
     // Told from the records on the path: deleting the turn that summarized the scene takes its covering with it.
     await t.remove(4);
-    const after = storyCoverage(point);
+    const after = await storyCoverage(point);
     expect([...after.covered].sort()).toEqual(["m2", "m3", "m4", "m5"]);
     expect([...after.unsummarized].sort()).toEqual(["m2", "m3", "m4", "m5"]);
   });
@@ -81,7 +81,7 @@ describe("what the story record covers", () => {
   test("the player's message takes the marks of the covered reply after it; one whose reply is not covered, and the newest with no reply, are not covered", async () => {
     const t = await tenMessages();
     await t.begin();
-    const { stretches } = storyCoverage({ store: t.store, user: USER, chat: CHAT, turn: null });
+    const { stretches } = await storyCoverage({ store: t.store, user: USER, chat: CHAT, turn: null });
     expect(stretches.map((s) => [s.from, s.to, s.covered, s.beats, s.summarized])).toEqual([
       [0, 1, false, false, false],
       [2, 3, true, true, false],
@@ -134,8 +134,8 @@ describe("what the story record covers", () => {
 
   test("the window's hold keeps what the record does not cover, up to its cap, and what passes the cap is counted as leaving", async () => {
     const t = await tenMessages();
-    const path = t.s.path(CHAT).map((m, index) => ({ id: m.message, index }));
-    const { covered } = storyCoverage({ store: t.store, user: USER, chat: CHAT, turn: null });
+    const path = (await t.s.path(CHAT)).map((m, index) => ({ id: m.message, index }));
+    const { covered } = await storyCoverage({ store: t.store, user: USER, chat: CHAT, turn: null });
 
     // The latest 6, held back as far as 40 more: 0 is not covered, so the prompt keeps everything.
     const held = settings({ size: 6, hold: { on: true, cap: 40 } });

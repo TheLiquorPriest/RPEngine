@@ -32,8 +32,8 @@ interface Bed {
 }
 
 const beds: Table[] = [];
-afterEach(() => {
-  for (const t of beds.splice(0)) t.db.close();
+afterEach(async () => {
+  for (const t of beds.splice(0)) await t.close();
 });
 
 async function openBed(): Promise<Bed> {
@@ -143,9 +143,9 @@ test("an entry says its size, how it stood against the turn before and what the 
 test("a turn joined to another is answered as a fact naming the turn it joined", async () => {
   const b = await openBed();
   const first = await b.t.play();
-  const held = await b.t.writes.run(() => {
-    const turn = b.t.s.beginTurn({ chat: CHAT, kind: "continue", on: first.node });
-    b.t.s.joinTurn(turn.id, first.id);
+  const held = await b.t.writes.run(async () => {
+    const turn = await b.t.s.beginTurn({ chat: CHAT, kind: "continue", on: first.node });
+    await b.t.s.joinTurn(turn.id, first.id);
     return turn;
   });
   await b.keep(held.id, CHAT, [tagged("entry-lamp", ATLAS.id, "The lamp room", "keyword")]);

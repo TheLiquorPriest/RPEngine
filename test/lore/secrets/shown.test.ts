@@ -15,10 +15,10 @@ const AT = { user: USER, chat: CHAT };
 describe("the secrets the lead reads", () => {
   let dir: string;
   let db: LoreDb;
-  beforeAll(() => {
+  beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-shown-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
   });
   afterAll(async () => {
     await db.close();

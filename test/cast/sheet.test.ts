@@ -52,7 +52,7 @@ describe("a character's sheet", () => {
     expect(await page.set("Wren", { line: true, offscreen: "told" })).toEqual({ changed: true, line: true, offscreen: "told", notes: [] });
     expect(await page.set("Wren", { line: true })).toMatchObject({ changed: false });
     // The Author is told by an edit entry of the record.
-    expect(t.record().of(wren, "edit").map((e) => e.fields)).toEqual([{ what: "settings", line: true, offscreen: "told" }]);
+    expect((await t.record()).of(wren, "edit").map((e) => e.fields)).toEqual([{ what: "settings", line: true, offscreen: "told" }]);
 
     const again = await t.swipe();
     await t.tie(again, "another reply");
@@ -65,8 +65,8 @@ describe("a character's sheet", () => {
     // The branch was made before the setting was taken back, and keeps it; its own setting is its own.
     expect(await page.settings("Wren", "chat-b")).toEqual({ line: true, offscreen: "told" });
     await t.writes.run((db) => setSheetSetting(db, USER, "chat-b", wren, "line", false, 1_001));
-    expect(sheetSettings(t.db, USER, chatLine(t.s, "chat-b"), wren)).toEqual({ line: false, offscreen: "told" });
-    expect(sheetSettings(t.db, USER, [CHAT], wren)).toEqual({ line: true, offscreen: null });
+    expect(await sheetSettings(t.db, USER, await chatLine(t.s, "chat-b"), wren)).toEqual({ line: false, offscreen: "told" });
+    expect(await sheetSettings(t.db, USER, [CHAT], wren)).toEqual({ line: true, offscreen: null });
   });
 
   test("a note the keeper writes in a turn leaves with that turn's swipe; the appearance and lines he gives stand; his own note stands", async () => {
@@ -107,16 +107,16 @@ describe("a character's sheet", () => {
     await t.play([{ character: hale, part: "casting", item: castingItemId(hale), value: { as: "supporting", line: "The ferryman's son." } }]);
     expect(await page.casting("Hale", { as: "supporting", pin: false, group: "The Harlow Household" })).toMatchObject({ changed: true, character: { casting: { as: "supporting", group: "The Harlow Household" } } });
     expect(groupKey("The Harlow Household")).toBe("the-harlow-household");
-    const character = charactersOf(t.db, USER, [CHAT])[0];
+    const character = (await charactersOf(t.db, USER, [CHAT]))[0];
     if (character === undefined) throw new Error("no character");
-    expect(castingInForce(t.record(), character)).toEqual({ as: "supporting", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: false });
+    expect(castingInForce(await t.record(), character)).toEqual({ as: "supporting", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: false });
 
     // Pinned, it keeps the group; parked alone, with no casting sent.
     await page.casting("Hale", { as: "principal", pin: true });
     expect(await page.casting("Hale", { as: null, pin: false, parked: true })).toMatchObject({ changed: true });
-    const pinnedAway = charactersOf(t.db, USER, [CHAT])[0];
+    const pinnedAway = (await charactersOf(t.db, USER, [CHAT]))[0];
     if (pinnedAway === undefined) throw new Error("no character");
-    expect(castingInForce(t.record(), pinnedAway)).toEqual({ as: "principal", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: true });
+    expect(castingInForce(await t.record(), pinnedAway)).toEqual({ as: "principal", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: true });
     await page.casting("Hale", { as: "principal", pin: false, group: null, parked: false });
     expect((await page.list()).characters[0]?.casting).toEqual({ as: "principal", pinned: false, line: "The ferryman's son." });
   });
@@ -175,17 +175,17 @@ describe("a character's sheet", () => {
     await b.call("cast_update", { operations: [{ op: "cast", who: "Hale", as: "supporting", line: "The ferryman's son." }] }, turn.id);
     const alone = await b.call("cast_update", { operations: [{ op: "cast", who: "Hale", group: "The Harlow Household" }] }, turn.id);
     expect(texts(alone).join(" ")).not.toContain(LINES.line("nothing_recorded") ?? "");
-    const hale = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Hale");
+    const hale = (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === "Hale");
     if (hale === undefined) throw new Error("no Hale");
-    expect(castingInForce(b.t.record(turn), hale)).toEqual({ as: "supporting", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: false });
+    expect(castingInForce(await b.t.record(turn), hale)).toEqual({ as: "supporting", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: false });
 
     const missing = await b.call("cast_update", { operations: [{ op: "cast", who: "Odile", parked: true }] }, turn.id);
     expect(texts(missing)[0]).toBe(LINES.line("no_character", { who: "Odile" }) ?? "");
-    expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.name)).toEqual(["Hale"]);
+    expect((await charactersOf(b.t.db, USER, [CHAT])).map((c) => c.name)).toEqual(["Hale"]);
     const odile = await b.t.writes.run((db) => addCharacter(db, USER, CHAT, "Odile", 2));
     const uncast = await b.call("cast_update", { operations: [{ op: "cast", who: "Odile", parked: true }] }, turn.id);
     expect(texts(uncast)).toEqual([LINES.line("cast_needs_as", { n: 1, op: "cast", who: "Odile" }) ?? "", expect.stringContaining("cast reads"), LINES.line("nothing_recorded") ?? ""]);
-    expect(castingInForce(b.t.record(turn), odile)).toBeNull();
+    expect(castingInForce(await b.t.record(turn), odile)).toBeNull();
   });
 
   test("a group's key keeps every letter of any script: names that differ only outside a to z are two groups", () => {

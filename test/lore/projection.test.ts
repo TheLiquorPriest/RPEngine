@@ -52,7 +52,7 @@ describe("the projection book", () => {
     const files = await shippedGuidance(dir, [CHAT, "chat-b"]);
     const t = await openTable();
     // RPE has shown an agent the inn: it is e-1.
-    await t.writes.run((d) => d.run("INSERT INTO lore_entry_number (user, n, entry) VALUES (?, 1, 'entry-inn')", [USER]));
+    await t.writes.run((d) => d.run('INSERT INTO lore_entry_number ("user", n, entry) VALUES ($1, 1, \'entry-inn\')', [USER]));
     // The chat reads the book of inns: an entry is read only from a book the chat reads.
     const shelf = new Shelf(new Map([[USER, { books: [{ id: "book-inns", name: "Inns" }], entries: [{ id: "entry-inn", book: "book-inns", comment: "The Gilded Hart", content: "A thriving inn.", keys: ["hart", "inn"], secondaryKeys: [], disabled: false, constant: false, vectorized: false, extensions: {}, revision: 1 }], attached: new Map([[CHAT, ["book-inns"]]]) }]]));
     const lore = new Lore({ books: shelf, worlds: storeWorlds(t.store), turns: new Tags(), numbers: new EntryNumbers(t.db, t.writes) });
@@ -69,7 +69,7 @@ describe("the projection book", () => {
     await t.tie(turn);
 
     expect(await projection.refresh(USER, CHAT)).toEqual({ off: true, removed: null });
-    expect([books.made, projection.book(USER, CHAT)]).toEqual([[], null]);
+    expect([books.made, await projection.book(USER, CHAT)]).toEqual([[], null]);
 
     on = true;
     const made = await projection.refresh(USER, CHAT);
@@ -97,7 +97,7 @@ describe("the projection book", () => {
     // Turned off again: the chat's book is taken away.
     on = false;
     expect(await projection.refresh(USER, CHAT)).toEqual({ off: true, removed: "book-projection-1" });
-    expect([books.held.has("book-projection-1"), projection.book(USER, CHAT)]).toEqual([false, null]);
+    expect([books.held.has("book-projection-1"), await projection.book(USER, CHAT)]).toEqual([false, null]);
   });
 
   test("the book holds an entry for the canon the story made about someone, under the names it names", async () => {
@@ -133,7 +133,7 @@ describe("the projection book", () => {
     await t.play();
     const turn = await t.begin();
     const u = t.store.user(USER);
-    const head = u.headState(CHAT).state.world;
+    const head = (await u.headState(CHAT)).state.world;
     const ctx = t.store.env.registry.context(playedWorld(t.store.env.worlds(head.revision) as WorldDoc, head), head);
     const made = placeOp(ctx, { do: "make", name: "The Salt Cellar", parent: "cellar", as: "room", aliases: ["the brine room"], description: "A cold stone room that smells of brine.", why: "the story needed one" }, { by: "gm", salt: "test" });
     if (!("events" in made)) throw new Error(`the place was not made: ${made.reason}`);

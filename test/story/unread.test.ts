@@ -72,7 +72,7 @@ describe("story_record, as the Author met it live", () => {
     // The scene's place is words that name no place of the invented world: kept as written, tied to none, and said once.
     expect(r.reports ?? []).toEqual(["Operation 1 (scene): the place Gull Skerry light names no place of this world, so it is kept as the words you wrote and tied to none."]);
     wordsFromFiles(r);
-    const record = b.t.record(turn);
+    const record = await b.t.record(turn);
     expect(record.of("scene").map((x) => x.fields)).toEqual([
       {
         title: "The lamp room",
@@ -99,7 +99,7 @@ describe("story_record, as the Author met it live", () => {
       'Operation 1 (scene): from names no message: you sent "m-41", and the chat\'s messages are numbered 0 to 4.',
       "Operation 1 (scene) was recorded without mood, stakes, from. It reads id, new, title, place, time, who, purpose, tension, wants, ends, summary, from, to, close, drop, why.",
     ]);
-    const record = b.t.record(turn);
+    const record = await b.t.record(turn);
     expect(record.of("scene").map((x) => x.fields)).toEqual([{ title: "The causeway" }]);
     expect(record.of("beat").map((x) => x.fields.text)).toEqual(["The tide turns."]);
   });
@@ -115,7 +115,7 @@ describe("story_record, as the Author met it live", () => {
       "thread reads id, near, text, kind, state, stakes, who, payoff, hot, close, by, end, told, drop, why, and a new one needs text. It does not read mood.",
       "Nothing was recorded. Send the call again with that put right.",
     ]);
-    expect(b.t.record(turn).items.size).toBe(0);
+    expect((await b.t.record(turn)).items.size).toBe(0);
     // An unknown op or missing operations list is refused by RPH's schema check before the tool runs.
     expect(() => b.play({ operations: [{ op: "sing" }] }, turn.id)).toThrow("operations.0.op: expected one of");
     expect(() => b.play({}, turn.id)).toThrow("operations: missing");
@@ -130,7 +130,7 @@ describe("story_record, as the Author met it live", () => {
     expect(r.reports).toEqual([
       'Operation 2 (future): due is kept as you wrote it, "when the lamp gutters", but holds no date that can be counted from, so it will not come up as due. A date and time (YYYY-MM-DD HH:MM), a clock time (18:30) or a span from now (two days) can be counted.',
     ]);
-    expect(b.t.record(turn).of("future").map((x) => x.fields)).toEqual([{ text: "The lamp fails.", due: "when the lamp gutters", tier: 2 }]);
+    expect((await b.t.record(turn)).of("future").map((x) => x.fields)).toEqual([{ text: "The lamp fails.", due: "when the lamp gutters", tier: 2 }]);
     const [, future] = JSON.parse(texts(r).find(isJson) ?? "{}").operations as JsonObject[];
     expect((future?.wrote as JsonObject).due).toBe("when the lamp gutters");
   });
