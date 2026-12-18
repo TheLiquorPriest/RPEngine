@@ -4,7 +4,7 @@
 // and is then the one writer, the migrations it applies included. Two commands at once write one
 // after the other.
 
-import type { Database } from "bun:sqlite";
+import type { RpePostgresRuntime } from "../postgres";
 import { existsSync } from "node:fs";
 import { isRecord } from "../../shared/json";
 import { STATUS_PATH } from "../app";
@@ -137,9 +137,17 @@ export async function takeLock(ctx: WriterContext): Promise<FolderLock> {
  * opened when a change needs it, so that a change of the secrets file or the config alone (the
  * sign-in, which is what names the user) opens none.
  */
-function folderSink(ctx: WriterContext): { sink: CommandSink; close(): void } {
-  let opened: Database | null = null;
-  const open = (): Database => (opened ??= commandLineDatabase(ctx.paths, ctx.config, ctx.version, ctx.io.now));
+function folderSink(ctx: WriterContext): { sink: CommandSink; close(): Promise<void> } {
+  let opened: RpePostgresRuntime | null = null;
+  let opening: Promise<RpePostgresRuntime> | null = null;
+  const open = async (): Promise<RpePostgresRuntime> => {
+    if (opened !== null) return opened;
+    opening ??= commandLineDatabase(ctx.paths, ctx.config, ctx.version, ctx.io.now).then((rt) => {
+      opened = rt;
+      return rt;
+    });
+    return await opening;
+  };
   return {
     sink: {
       paths: ctx.paths,
@@ -147,15 +155,22 @@ function folderSink(ctx: WriterContext): { sink: CommandSink; close(): void } {
       user: ctx.config.lumiverse.user,
       webKeyMs: webKeyMs(ctx.config),
       get db() {
-        return open();
+        if (opened === null) throw new Error("Command sink database must be opened via run() or open().");
+        return opened.db;
+      },
+      async openDb() {
+        return (await open()).db;
       },
       run: async (write) => {
-        const db = open();
-        return db.transaction(() => write(db)).immediate();
+        const rt = await open();
+        return await rt.db.tx((tx) => Promise.resolve(write(tx)));
       },
       now: ctx.io.now,
     },
-    close: () => opened?.close(),
+    close: async () => {
+      if (opening !== null) await opening.catch(() => {});
+      await opened?.close();
+    },
   };
 }
 
@@ -196,7 +211,7 @@ export async function withWriter<T>(ctx: WriterContext, use: (ops: CommandOps, v
     try {
       return await use(commandOps(sink), "folder");
     } finally {
-      close();
+      await close();
     }
   } finally {
     lock.release();

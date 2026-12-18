@@ -195,6 +195,7 @@ export async function createRphService(options: RphServiceOptions): Promise<RphS
 
   const daemon = await createRphDaemon({
     dataDir,
+    pg: app.pg.handle,
     listen: false,
     workerMode,
     ...(workerMode === "prebuilt" && workerBundlePath ? { workerBundlePath } : {}),

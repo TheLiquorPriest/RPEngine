@@ -10,7 +10,7 @@
 // something that holds RPE's table of tokens can make. The wire (the path, the id's length, the nonce's
 // form and the proof) is `src/shared/page-proof.ts`, which the page uses too.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../store/postgres";
 import { isRecord } from "../shared/json";
 import { KEY_ID_LENGTH, NONCE_PATTERN, PROOF_PATH, proofOf } from "../shared/page-proof";
 import { AccountRefused, type AccountSignedIn, type LumiverseAccounts } from "./accounts";
@@ -30,7 +30,7 @@ export const LUMIVERSE_SIGNIN_PATH = "/api/v1/signin/lumiverse";
 export const SIGNOUT_PATH = "/api/v1/signin/end";
 
 export interface SigninDeps {
-  readonly db: Database;
+  readonly db: PgDb;
   /** The Lumiverse user this RPE belongs to: only his page tokens are asked after, and only he signs in. */
   readonly owner: string;
   readonly now: () => number;
@@ -111,7 +111,7 @@ export function signinRoutes(deps: SigninDeps) {
       const was = isRecord(part) ? Object.entries(part).flatMap(([hash, token]) => (typeof token === "string" ? [[hash, token] as const] : [])) : [];
       const now = new Map(was);
       const answer = change(now);
-      const live = new Set(deps.db.query<{ hash: string }, [string, number]>("SELECT hash FROM page_token WHERE user = ? AND kind = 'page' AND expires > ?").all(deps.owner, deps.now()).map((r) => r.hash));
+      const live = new Set((await deps.db.all<{ hash: string }>('SELECT hash FROM page_token WHERE "user" = $1 AND kind = \'page\' AND expires > $2', [deps.owner, deps.now()])).map((r) => r.hash));
       for (const hash of now.keys()) if (!live.has(hash)) now.delete(hash);
       if (JSON.stringify([...now]) !== JSON.stringify(was)) await deps.secrets.write(HELD_PART, now.size === 0 ? null : Object.fromEntries(now));
       return answer;
@@ -146,7 +146,7 @@ export function signinRoutes(deps: SigninDeps) {
         const key = `${query.id}:${query.nonce}`;
         if (nonces.has(key)) throw new RouteError(409, "RPE has answered that nonce already: send a new one.");
         if (nonces.size >= MOST_NONCES) throw new RouteError(429, "RPE is being asked for too many proofs: try again in a moment.");
-        const held = deps.db.query<{ hash: string }, [string, number, string]>(`SELECT hash FROM page_token WHERE user = ? AND kind = 'page' AND expires > ? AND substr(hash, 1, ${KEY_ID_LENGTH}) = ? ORDER BY made DESC LIMIT 1`).get(deps.owner, now, query.id);
+        const held = await deps.db.get<{ hash: string }>(`SELECT hash FROM page_token WHERE "user" = $1 AND kind = 'page' AND expires > $2 AND substr(hash, 1, ${KEY_ID_LENGTH}) = $3 ORDER BY made DESC LIMIT 1`, [deps.owner, now, query.id]);
         if (held === null) throw new RouteError(404, "RPE holds no page token by that id: ask for a new one.");
         nonces.set(key, now);
         return { proof: await proofOf(held.hash, query.nonce) };

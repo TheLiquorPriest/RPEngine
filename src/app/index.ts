@@ -3,7 +3,7 @@
 // switch's setter is not here: switching on anything that runs a command or calls out is the
 // command line's alone (cli.ts, switches.ts).
 
-export { appRoutes, BUILDS_PATH, DEFAULT_STOP_TIMEOUT_MS, lineLog, openApp, SESSION_PATH, STATUS_PATH, UPDATE_PATH, type App, type Area, type AreaTables, type CloseAppOptions, type OpenAppOptions } from "./app";
+export { appRoutes, BUILDS_PATH, DEFAULT_STOP_TIMEOUT_MS, lineLog, openApp, SESSION_PATH, STATUS_PATH, STORAGE_STATUS_PATH, UPDATE_PATH, type App, type Area, type AreaTables, type CloseAppOptions, type OpenAppOptions } from "./app";
 export { appArea } from "./area";
 export { gatherHooks, gatherSettings, type AssistantServices, type DoorFills, type Fills, type Hooks, type ViewHook } from "./hooks";
 export { type AppFile, type BuildsStatus, type RestartState } from "./update";
@@ -26,7 +26,8 @@ export {
 export { connectionRoutes, connectionsService, MODELS_KEY, modelsPort, type ConnectionShown, type ConnectionsApi, type ConnectionsService, type ConnectionsShown, type ConnectionTested, type SaveConnection, type TagCheckStarted, type TagChecks } from "./connections";
 export { EXTERNAL_PATH, EXTERNAL_SERVER_SIGNIN_CANCEL_PATH, EXTERNAL_SERVER_SIGNIN_FINISH_PATH, EXTERNAL_SERVER_SIGNIN_PATH, EXTERNAL_SIGNIN_CALLBACK_PATH, externalRoutes, type ExternalRoutesDeps, type ExternalShown } from "./external-routes";
 export { type SettingsReply, type SettingsService, type SettingsWrite, type SettingView } from "./settings-routes";
-export { openDatabase, WriteQueue, WritesClosed, WriteWaited } from "./database";
+export { openRpePostgres, type OpenRpePostgresOptions, type PostgresHandle, type PostgresProgress, type PostgresStorageStatus, type RpePostgresRuntime } from "./postgres";
+export { closedErrorsOf, WriteQueue, WriteRefused, WritesClosed } from "./database";
 export { IndexFile, INDEXES, type ColumnKind, type ColumnValue, type IndexDoc, type IndexHit, type IndexName, type TableDef, type TableRow } from "./index-file/index-file";
 export { TaskFailed, TaskTimedOut, Workers } from "./workers/pool";
 export { type GrepAsk, type GrepLines, grepLines } from "./workers/grep";

@@ -224,10 +224,10 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
     app.builds.returned();
     const stop = life.stopped;
     io.out(`RPE ${options.version} listens on ${running.url} (data folder: ${paths.root}).`);
-    if (!currentKeys(app.db, app.auth.owner).some((k) => k.kind === "provider")) io.out(`There is no provider key yet: make one with ${runLine(io, paths, "key", "provider")}`);
+    if (!(await currentKeys(app.db, app.auth.owner)).some((k) => k.kind === "provider")) io.out(`There is no provider key yet: make one with ${runLine(io, paths, "key", "provider")}`);
     // The listing of the files waits on the disk, a step per stretch of a pass that runs (src/store/prepare.ts): a stop does not wait for it,
     // and one that fails after the stop came is let go.
-    const counted = app.hooks.listFiles().then((files) => life.signal.aborted ? 0 : app.switches.list(files).filter((s) => s.state === "waiting").length);
+    const counted = app.hooks.listFiles().then(async (files) => life.signal.aborted ? 0 : (await app.switches.list(files)).filter((s) => s.state === "waiting").length);
     counted.catch(() => undefined);
     const waiting = await Promise.race([counted, stop.then(() => 0)]);
     if (waiting > 0) io.out(`${waiting} waiting to be switched on: \`${runLine(io, paths, "status")}\` lists them.`);

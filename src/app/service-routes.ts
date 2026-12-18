@@ -136,7 +136,7 @@ export interface ServiceOps {
   free(): { before: MemoryFigures; after: MemoryFigures; ms: number };
 }
 
-export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept" | "paths" | "db" | "migrated">, turns?: TurnsTimed): ServiceOps {
+export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept" | "paths" | "pg" | "db" | "migrated">, turns?: TurnsTimed): ServiceOps {
   const { builds } = at;
   const started = at.now() - process.uptime() * 1000;
   const size = async (file: string): Promise<number> => await stat(file).then((s) => s.size, () => 0);
@@ -165,12 +165,13 @@ export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "list
     builds: () => builds.status(),
     async standing() {
       const found = await walk(at.paths.root);
-      const tables = [...appliedMigrations(at.db)].map(([area, versions]) => ({ area, version: Math.max(...versions) }));
+      const tables = [...(await appliedMigrations(at.db))].map(([area, versions]) => ({ area, version: Math.max(...versions) }));
+      const pgSize = await at.db.get<{ bytes: number }>("SELECT pg_database_size(current_database()) AS bytes").catch(() => null);
       return {
         data: { folder: at.paths.root, files: found.length, bytes: found.reduce((n, f) => n + f.bytes, 0) },
         database: {
-          file: at.paths.database,
-          bytes: (await size(at.paths.database)) + (await size(`${at.paths.database}-wal`)),
+          file: at.pg.status().transport === "unix-socket" ? (at.pg.handle.socketDir ?? at.paths.database) : at.pg.handle.database,
+          bytes: pgSize?.bytes ?? ((await size(at.paths.database)) + (await size(`${at.paths.database}-wal`))),
           tables,
           ranAtStart: at.migrated.applied.map((a) => ({ area: a.area, version: a.version, name: a.name })),
           copy: at.migrated.backup,

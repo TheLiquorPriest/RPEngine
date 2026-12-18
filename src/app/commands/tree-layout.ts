@@ -2,7 +2,7 @@
 
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../../store/postgres";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import type { TreeLayout } from "../../migrate/own-files";
 import { TREE_TABLES, TreeChats } from "../../tree/chats";
@@ -16,9 +16,9 @@ async function toolsIn(folder: string): Promise<string[]> {
   return names.flatMap((name) => (/\.(md|json)$/.test(name) ? [name.replace(/\.(md|json)$/, "")] : []));
 }
 
-/** The tree's notes over the run's own database: the run is the one writer of RPE's database while it runs, so the tree's writes go to it directly. */
-function notesOf(db: Database, files: string): TreeNotes {
-  const writes = { run: async <T>(write: (db: Database) => T): Promise<T> => write(db) };
+/** The tree's notes over the run's own PostgreSQL database. */
+function notesOf(db: PgDb, files: string): TreeNotes {
+  const writes = { run: async <T>(write: (tx: PgDb) => Promise<T> | T): Promise<T> => await db.tx((tx) => Promise.resolve(write(tx as unknown as PgDb))) };
   return new TreeNotes({ files, db, writes, chats: new TreeChats(db, writes, files) });
 }
 
@@ -32,7 +32,7 @@ export function treeLayout(): TreeLayout {
     tables: TREE_TABLES,
     // The run is the one writer of RPE's database while it runs, so the tree's writes go to it directly.
     chatFolder: async (db, files, user, chat, names) => {
-      const at = await new TreeChats(db, { run: async (write) => write(db) }, files).place(user, chat, names);
+      const at = await new TreeChats(db, { run: async (write) => await db.tx((tx) => Promise.resolve(write(tx as unknown as PgDb))) }, files).place(user, chat, names);
       return join(CHATS_FOLDER, at.character, at.chat);
     },
     recordVersion: (db, files, user, chat, turn, path, before, after, by, at, stands) => notesOf(db, files).recordVersion(user, chat, turn, path, before, after, by, at, stands),

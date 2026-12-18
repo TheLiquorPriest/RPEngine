@@ -536,7 +536,7 @@ export function startServer(parts: ServerParts): RunningServer {
     // Every call is the user's this RPE belongs to: it opens for no one before the install names him. On the owner's socket a page
     // route is the owner's own call: only his account can open it.
     const user = auth.owner;
-    const call = auth.answer(route.access, credentialOf(request), on);
+    const call = await auth.answer(route.access, credentialOf(request), on);
     if (call === null) {
       // A token RPE does not accept on a page's call is told in the log, by the address it came from and never the token.
       if (route.access === "page" && on === "tcp") refused.refused(addressOf(server, request), "token");
@@ -604,7 +604,7 @@ export function startServer(parts: ServerParts): RunningServer {
         await before(signal);
         signal.throwIfAborted();
         admit();
-        if (confirm && (auth.owner !== user || !auth.answer(route.access, credentialOf(request), on)))
+        if (confirm && (auth.owner !== user || !(await auth.answer(route.access, credentialOf(request), on))))
           return withCors(refusal(path, 401, ACCESS_WORDS.extension), origin);
         const given = bytes === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: bytes, signal });
         // A socket keeps what auth answered, its credential's hash and end, and never the credential's text.

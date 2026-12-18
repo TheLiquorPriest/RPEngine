@@ -1,6 +1,6 @@
 // A held physical store may include earlier generations only when the
 // authenticated writer attests their continued membership in this same file.
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../store/postgres";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isMissing } from "./disk";
@@ -57,10 +57,9 @@ export async function storeStamp(files: string, peer: Pick<BackupPeer, "file" | 
 
 // One indexed point per authorized generation and at most that many plus
 // one index entries. Count only actual matches, never extra inventory.
-export function requirePeers(db: Database, owner: string, peers: readonly BackupPeer[], rows: number, bytes: number) {
+export async function requirePeers(db: PgQueryable, owner: string, peers: readonly BackupPeer[], rows: number, bytes: number) {
   if (!Number.isSafeInteger(bytes) || bytes <= 0 || !Number.isSafeInteger(rows) || rows <= 0 ||
       !Array.isArray(peers) || peers.length > rows) throw new Error("unavailable");
-  const required = db.query("SELECT 1 FROM evidence_peer WHERE user=? AND store=? AND generation=?");
   const stores = new Set<string>();
   const paths = new Set<string>();
   let matched = 0;
@@ -74,16 +73,18 @@ export function requirePeers(db: Database, owner: string, peers: readonly Backup
     if (stores.has(store) || paths.has(path) || path.includes("\\") || new Set([generation, ...history]).size !== history.length + 1 ||
         path.split("/").some((s: string) => !s || s === "." || s === "..") || !(path === "rph.sqlite" || path.endsWith("/rph.sqlite")))
       throw new Error("unavailable");
-    for (const id of [generation, ...history]) if (required.get(owner, store, id)) matched++;
+    for (const id of [generation, ...history]) {
+      if (await db.get('SELECT 1 FROM evidence_peer WHERE "user" = $1 AND store = $2 AND generation = $3', [owner, store, id])) matched++;
+    }
     stores.add(store);
     paths.add(path);
   }
-  if (db.query("SELECT 1 FROM evidence_peer WHERE user=? LIMIT 1 OFFSET ?").get(owner, matched)) throw new Error("unavailable");
+  if (await db.get('SELECT 1 FROM evidence_peer WHERE "user" = $1 LIMIT 1 OFFSET $2', [owner, matched])) throw new Error("unavailable");
 }
 
-export async function verifyInventory(db: Database, owner: string | null, files: string, gate?: BackupAdmission) {
+export async function verifyInventory(db: PgQueryable, owner: string | null, files: string, gate?: BackupAdmission) {
   if (!owner || !gate || gate.user !== owner || gate.complete !== true || gate.valid() !== true) throw new Error("unavailable");
-  requirePeers(db, owner, gate.peers, gate.rows, gate.bytes);
+  await requirePeers(db, owner, gate.peers, gate.rows, gate.bytes);
   const peers = structuredClone(gate.peers);
   const expected = new Map<string, string>();
   for (const peer of peers) expected.set(peer.path, await storeStamp(files, peer));

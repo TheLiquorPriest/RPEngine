@@ -241,16 +241,12 @@ export class Workers {
     if (signal?.aborted) return Promise.reject(signal.reason);
     // The separate index writer drains every admitted change, including its close checkpoint.
     // Reserve one extra waiting place for the store's serialized fold.
-    const writer = task.startsWith("index") && task !== "indexSearch" && task !== "indexHeld" && task !== "indexRows";
-    const reader = !writer && !["parseJson", "fold"].includes(task);
+    const reader = !["parseJson", "fold"].includes(task);
     const estimate = reader ? Math.max(this.#readBytes, (input as { bytes?: SharedArrayBuffer })?.bytes?.byteLength ?? 0) : 0;
     const blocked = reader && this.#readers > 0 && (this.#readers >= this.#siblings || this.#decoding + estimate > this.#decodedBytes);
-    // Each sibling may already have one bounded batch of term lookups in
-    // progress. Queue that batch without charging a nested preparation slot.
-    const fanout = task === "indexSearch" ? Math.max(1, Math.floor(this.#siblings / 2)) : 1;
-    const overflow = reader && this.#backlog ? this.#siblings * fanout : 0;
+    const overflow = reader && this.#backlog ? this.#siblings : 0;
     const reserved = task === "fold" && !this.#queue.some(job => job.task === "fold");
-    if (!writer && !reserved && (blocked || this.#full()) && this.#queue.length >= this.#backlog + overflow)
+    if (!reserved && (blocked || this.#full()) && this.#queue.length >= this.#backlog + overflow)
       return Promise.reject(new WorkersBusy(task));
     const done = Promise.withResolvers<TaskOutput<N>>();
     const job: Job = {
@@ -263,7 +259,7 @@ export class Workers {
       resolve: done.resolve as (output: unknown) => void,
       reject: done.reject,
     };
-    if (!writer && signal) {
+    if (signal) {
       const cancel = () => this.#cancel(job, signal.reason);
       signal.addEventListener("abort", cancel, { once: true });
       job.release = () => signal.removeEventListener("abort", cancel);

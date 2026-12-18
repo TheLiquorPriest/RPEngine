@@ -1,149 +1,388 @@
-// The index file (plan §4.2 "No copy", Appendix B; R-14): beside `rpe.db`, readable by its owner alone,
-// written by its own worker thread and by nothing else. Its five indexes (chat messages, lore entries,
-// facts, beats, memories) hold tokens and ids, never text: a lane feeds each text it searches (`put`, a new
-// revision replacing the one before; `drop`), and a search answers ids, revisions and rank, the user's
-// alone and within a chat or a book, which the lane then reads from its own store or from Lumiverse.
-// Searches run on the app's pool, over connections that read alone, so a search never waits for a write.
-//
-// The file is rebuilt from its sources: it is not in `rpe backup`, and one found missing at the start is
-// made new (`made`), which tells each lane that feeds it to feed it whole again. An area may add a table of
-// its own (`table`), made and written by the writer, keyed by user, id and revision, holding no text.
+// PostgreSQL full-text and auxiliary index store (plan §4.2 "No copy", 4.1.1.3 W2).
+// Replaces the legacy SQLite `index.db` + dedicated writer worker thread with native PostgreSQL
+// `TSVECTOR` + `GIN` tables (`rpe_fts_*`) and dynamic `TableDef` tables (`rpe_idx_*`) on RPE's
+// shared PostgreSQL pool. Only tokens (`TSVECTOR`) are persisted—raw text is never stored.
 
 import type { Log } from "rp-harness/contracts";
-import { Workers, WorkersClosed } from "../workers/pool";
-import type { IndexAt, IndexDoc, IndexHit, IndexName, TableDef, TableRow } from "./thread";
+import { quotePgIdent, type PgDb, type PgParam } from "../../store/postgres";
 
-export { INDEXES, type ColumnKind, type ColumnValue, type IndexDoc, type IndexHit, type IndexName, type TableDef, type TableRow } from "./thread";
+/** The five full-text indexes: chat messages, lore entries, facts, beats, memories. */
+export const INDEXES = ["messages", "entries", "facts", "beats", "memories"] as const;
+export type IndexName = (typeof INDEXES)[number];
+
+/** A text to index: its id, its revision, its scope (chat or book) and its text, tokenized into TSVECTOR and never stored verbatim. */
+export interface IndexDoc {
+  id: string;
+  revision: string;
+  scope: string;
+  text: string;
+}
+
+/** A search hit: id, revision indexed, scope, and rank (lower is better). */
+export interface IndexHit {
+  id: string;
+  revision: string;
+  scope: string;
+  rank: number;
+}
+
+/** Column kinds an area's auxiliary table holds: numbers and bytes, never text. */
+export type ColumnKind = "integer" | "real" | "blob";
+export type ColumnValue = number | Uint8Array | null;
+
+/** An area's auxiliary table in PostgreSQL beside the user, id, revision and scope every row carries. */
+export interface TableDef {
+  name: string;
+  columns: Readonly<Record<string, ColumnKind>>;
+}
+
+/** A row of an area's auxiliary table. */
+export interface TableRow {
+  id: string;
+  revision: string;
+  scope: string;
+  values: Record<string, ColumnValue>;
+}
 
 export interface IndexFileOptions {
-  /** The file, beside the database. */
-  path: string;
-  /** The app's pool, which runs the searches. */
-  workers: Workers;
-  /** Rows the writer writes in one transaction (`database.indexBatch`). */
-  batch: number;
-  /** Milliseconds its connections wait for a lock another of them holds on the file (`database.busyMs`). */
-  busyMs: number;
-  log: Log;
+  /** Shared RPE PostgreSQL database pool. */
+  db: PgDb;
+  /** Rows written per batch transaction. */
+  batch?: number;
+  log?: Log;
+}
+
+export class IndexClosed extends Error {
+  override name = "IndexClosed";
+}
+
+const NAME = /^[a-z][a-z0-9_]{0,54}$/;
+const KEY_COLUMNS = new Set(["user", "id", "revision", "scope"]);
+
+function indexTable(index: IndexName): string {
+  if (!(INDEXES as readonly string[]).includes(index)) {
+    throw new Error(`The index store has no index ${index}; it has ${INDEXES.join(", ")}.`);
+  }
+  return `rpe_fts_${index}`;
+}
+
+function auxTable(name: string): string {
+  if (!NAME.test(name)) {
+    throw new Error(`An index table's name is lower-case letters, digits and _, starting with a letter: not ${JSON.stringify(name)}.`);
+  }
+  if (INDEXES.some((index) => name === index || name.startsWith(`${index}_`))) {
+    throw new Error(`The table ${name} would sit among the index store's own.`);
+  }
+  return `rpe_idx_${name}`;
+}
+
+function columnsOf(def: TableDef): [string, ColumnKind][] {
+  const columns = Object.entries(def.columns);
+  for (const [column, kind] of columns) {
+    if (!NAME.test(column) || KEY_COLUMNS.has(column)) {
+      throw new Error(`The table ${def.name} cannot have a column ${JSON.stringify(column)}.`);
+    }
+    if (kind !== "integer" && kind !== "real" && kind !== "blob") {
+      throw new Error(`The table ${def.name}'s column ${column} holds numbers or bytes, not ${String(kind)}.`);
+    }
+  }
+  return columns;
+}
+
+function pgTypeOf(kind: ColumnKind): string {
+  if (kind === "integer") return "BIGINT";
+  if (kind === "real") return "DOUBLE PRECISION";
+  return "BYTEA";
+}
+
+/** Converts user search text into a safe PostgreSQL `to_tsquery('simple', ...)` expression. */
+function tsQueryOf(query: string, prefix: boolean): string | null {
+  const words = query.match(/[\p{L}\p{N}]+/gu);
+  if (words === null || words.length === 0) return null;
+  return words.map((word) => (prefix ? `${word}:*` : word)).join(" & ");
 }
 
 export class IndexFile {
-  #revision = 0;
-  #closing: Promise<void> | null = null;
-  readonly #at: IndexAt;
-  // The SQLite thread may be blocked in BEGIN IMMEDIATE when the main thread reaches its deadline.
-  readonly #expired = new Int32Array(new SharedArrayBuffer(4));
-  readonly #writer: Workers;
-  readonly #workers: Workers;
+  #closed = false;
+  #inFlight = 0;
+  readonly #db: PgDb;
   readonly #batch: number;
 
   private constructor(
-    options: IndexFileOptions,
-    writer: Workers,
-    /** The file was missing at the start and was made new: each lane that feeds it feeds it whole again. */
+    db: PgDb,
+    batch: number,
+    /** True when the FTS tables were empty/newly created on startup so lanes should feed them. */
     readonly made: boolean,
   ) {
-    this.#at = { path: options.path, busyMs: options.busyMs, expired: this.#expired };
-    this.#writer = writer;
-    this.#workers = options.workers;
-    this.#batch = options.batch;
+    this.#db = db;
+    this.#batch = Math.max(1, batch);
   }
 
-  /** Opens the file on its own writer thread, making it where it is missing. The writer's thread ends when it has nothing to do as the app pool's do; the next write opens the file again on the next. */
+  /** Ensures the PostgreSQL FTS and auxiliary metadata tables exist and returns an `IndexFile`. */
   static async open(options: IndexFileOptions): Promise<IndexFile> {
-    const writer = new Workers({ threads: 1, name: "the index file's writer", log: options.log, idleMs: options.workers.idleMs });
-    try {
-      const { made } = await writer.run("indexOpen", { path: options.path, busyMs: options.busyMs });
-      if (made) options.log.info("the index file was made new; each area feeds it again from its own rows", { file: options.path });
-      return new IndexFile(options, writer, made);
-    } catch (error) {
-      await writer.close();
-      throw error;
+    const db = options.db;
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS rpe_idx_meta (
+        name TEXT PRIMARY KEY,
+        signature TEXT NOT NULL
+      )
+    `);
+    for (const name of INDEXES) {
+      const tbl = indexTable(name);
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS ${tbl} (
+          "user" TEXT NOT NULL,
+          id TEXT NOT NULL,
+          revision TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          tokens TSVECTOR NOT NULL,
+          PRIMARY KEY ("user", id)
+        );
+        CREATE INDEX IF NOT EXISTS ${tbl}_scope ON ${tbl} ("user", scope);
+        CREATE INDEX IF NOT EXISTS ${tbl}_gin ON ${tbl} USING GIN (tokens);
+      `);
     }
+    let hasAny = false;
+    for (const name of INDEXES) {
+      const row = await db.get<{ ok: number }>(`SELECT 1 AS ok FROM ${indexTable(name)} LIMIT 1`);
+      if (row) { hasAny = true; break; }
+    }
+    const made = !hasAny;
+    if (made) options.log?.info("the full-text index tables are empty; each area feeds them from its own rows");
+    return new IndexFile(db, options.batch ?? 200, made);
   }
 
-  /** How many threads its writer runs now: one while it writes or waits for the next write, none once it has ended for want of any. */
+  /** No background SQLite writer thread exists on PostgreSQL. */
   get threads(): number {
-    return this.#writer.running;
+    return 0;
   }
 
   get pending(): number {
-    return this.#writer.pending;
+    return this.#inFlight;
   }
 
   expire(): void {
-    Atomics.store(this.#expired, 0, 1);
+    this.#closed = true;
   }
 
   #checkOpen(): void {
-    if (this.#closing !== null || Atomics.load(this.#expired, 0) !== 0) throw new WorkersClosed("RPE is stopping, so the index file is closed.");
+    if (this.#closed) throw new IndexClosed("RPE is stopping, so the index store is closed.");
   }
 
-  /** Indexes `docs` of the user's in `index`: a text of a new revision replaces the one before; one of the same revision is left as it is. */
+  /** Indexes `docs` of the user's in `index`: a new revision replaces the prior one; unchanged `(revision, scope)` is skipped. */
   async put(index: IndexName, user: string, docs: readonly IndexDoc[]): Promise<{ written: number }> {
     this.#checkOpen();
-    try { return await this.#writer.run("indexPut", { ...this.#at, index, user, docs, batch: this.#batch }); }
-    finally { this.#revision++; }
+    if (docs.length === 0) return { written: 0 };
+    const tbl = indexTable(index);
+    this.#inFlight++;
+    try {
+      let written = 0;
+      for (let at = 0; at < docs.length; at += this.#batch) {
+        const chunk = docs.slice(at, at + this.#batch);
+        await this.#db.tx(async (tx) => {
+          for (const doc of chunk) {
+            const res = await tx.run(
+              `INSERT INTO ${tbl} ("user", id, revision, scope, tokens)
+               VALUES ($1, $2, $3, $4, to_tsvector('simple', $5))
+               ON CONFLICT ("user", id) DO UPDATE SET
+                 revision = EXCLUDED.revision,
+                 scope = EXCLUDED.scope,
+                 tokens = EXCLUDED.tokens
+               WHERE ${tbl}.revision IS DISTINCT FROM EXCLUDED.revision
+                  OR ${tbl}.scope IS DISTINCT FROM EXCLUDED.scope`,
+              [user, doc.id, doc.revision, doc.scope, doc.text],
+            );
+            written += res.changes;
+          }
+        });
+      }
+      return { written };
+    } finally {
+      this.#inFlight--;
+    }
   }
 
   /** Drops the user's `ids` from `index`. */
   async drop(index: IndexName, user: string, ids: readonly string[]): Promise<{ dropped: number }> {
     this.#checkOpen();
-    try { return await this.#writer.run("indexDrop", { ...this.#at, index, user, ids, batch: this.#batch }); }
-    finally { this.#revision++; }
+    if (ids.length === 0) return { dropped: 0 };
+    const tbl = indexTable(index);
+    this.#inFlight++;
+    try {
+      let dropped = 0;
+      for (let at = 0; at < ids.length; at += this.#batch) {
+        const chunk = ids.slice(at, at + this.#batch);
+        const placeholders = chunk.map((_, i) => `$${i + 2}`).join(", ");
+        const res = await this.#db.run(
+          `DELETE FROM ${tbl} WHERE "user" = $1 AND id IN (${placeholders})`,
+          [user, ...chunk],
+        );
+        dropped += res.changes;
+      }
+      return { dropped };
+    } finally {
+      this.#inFlight--;
+    }
   }
 
-  /** The user's texts in `index` that hold every word of `query` (with `prefix`, every word as the start of a word), within `scope` (a chat, a book) when one is named, best first, `limit` at most. */
-  async search(index: IndexName, user: string, query: string, options: { scope?: string | null; limit: number; prefix?: boolean; signal?: AbortSignal }): Promise<IndexHit[]> {
+  /** Searches the user's indexed texts in `index` matching every word in `query` (prefix mode optional), best first. */
+  async search(
+    index: IndexName,
+    user: string,
+    query: string,
+    options: { scope?: string | null; limit: number; prefix?: boolean; signal?: AbortSignal },
+  ): Promise<IndexHit[]> {
     this.#checkOpen();
-    const input = { ...this.#at, index, user, query, scope: options.scope ?? null, limit: options.limit, prefix: options.prefix === true };
-    const key = JSON.stringify(["indexSearch", this.#revision, input.path, index, user, query, input.scope, input.limit, input.prefix]);
-    const read = (signal: AbortSignal) => this.#workers.run("indexSearch", input, [], { signal });
-    const signal = options.signal ?? this.#workers.closed;
-    const hits = this.#writer.pending ? await read(signal) : await this.#workers.shared(key, signal, read);
-    return hits.map(hit => ({ ...hit }));
+    if (options.signal?.aborted) throw options.signal.reason;
+    const tsq = tsQueryOf(query, options.prefix === true);
+    if (tsq === null || options.limit <= 0) return [];
+    const tbl = indexTable(index);
+    const scope = options.scope ?? null;
+    const rows = scope === null
+      ? await this.#db.all<{ id: string; revision: string; scope: string; rank: number }>(
+          `SELECT id, revision, scope, -ts_rank_cd(tokens, to_tsquery('simple', $2))::double precision AS rank
+           FROM ${tbl}
+           WHERE "user" = $1 AND tokens @@ to_tsquery('simple', $2)
+           ORDER BY rank ASC, id ASC
+           LIMIT $3`,
+          [user, tsq, options.limit],
+        )
+      : await this.#db.all<{ id: string; revision: string; scope: string; rank: number }>(
+          `SELECT id, revision, scope, -ts_rank_cd(tokens, to_tsquery('simple', $2))::double precision AS rank
+           FROM ${tbl}
+           WHERE "user" = $1 AND scope = $3 AND tokens @@ to_tsquery('simple', $2)
+           ORDER BY rank ASC, id ASC
+           LIMIT $4`,
+          [user, tsq, scope, options.limit],
+        );
+    return rows.map((r) => ({ id: r.id, revision: r.revision, scope: r.scope, rank: Number(r.rank) }));
   }
 
-  /** The id and revision of each of the user's texts in `index` within `scope` (a chat, a book): what a lane that feeds it from its source holds there. */
+  /** The id and revision of each of the user's texts indexed in `index` within `scope`. */
   async held(index: IndexName, user: string, scope: string): Promise<{ id: string; revision: string }[]> {
     this.#checkOpen();
-    return await this.#workers.run("indexHeld", { ...this.#at, index, user, scope });
+    const tbl = indexTable(index);
+    return await this.#db.all<{ id: string; revision: string }>(
+      `SELECT id, revision FROM ${tbl} WHERE "user" = $1 AND scope = $2`,
+      [user, scope],
+    );
   }
 
-  /** Makes an area's own table, by its own step; one standing with other columns is made again, empty (`made`), and the area feeds it again. */
-  async table(table: TableDef): Promise<{ made: boolean }> {
+  /** Creates an area's auxiliary table; recreates it empty if its column signature changed. */
+  async table(def: TableDef): Promise<{ made: boolean }> {
     this.#checkOpen();
-    return await this.#writer.run("indexTable", { ...this.#at, table });
+    const tbl = auxTable(def.name);
+    const cols = columnsOf(def);
+    const signature = JSON.stringify(cols);
+    const existing = await this.#db.get<{ signature: string }>(
+      "SELECT signature FROM rpe_idx_meta WHERE name = $1",
+      [tbl],
+    );
+    const existsRow = await this.#db.get<{ ok: number }>(
+      "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1",
+      [tbl],
+    );
+    if (existsRow && existing?.signature === signature) return { made: false };
+    const colDdl = cols.map(([c, k]) => `, ${quotePgIdent(c)} ${pgTypeOf(k)}`).join("");
+    await this.#db.tx(async (tx) => {
+      if (existsRow) await tx.exec(`DROP TABLE IF EXISTS ${tbl}`);
+      await tx.exec(
+        `CREATE TABLE ${tbl} ("user" TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL, scope TEXT NOT NULL${colDdl}, PRIMARY KEY ("user", id));
+         CREATE INDEX ${tbl}_scope ON ${tbl} ("user", scope);`,
+      );
+      await tx.run(
+        "INSERT INTO rpe_idx_meta (name, signature) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET signature = EXCLUDED.signature",
+        [tbl, signature],
+      );
+    });
+    return { made: true };
   }
 
-  /** Writes rows of the user's in an area's own table, each replacing the row of its id. */
-  async putRows(table: TableDef, user: string, rows: readonly TableRow[]): Promise<{ written: number }> {
+  /** Upserts rows of the user's in an area's auxiliary table. */
+  async putRows(def: TableDef, user: string, rows: readonly TableRow[]): Promise<{ written: number }> {
     this.#checkOpen();
-    return await this.#writer.run("indexPutRows", { ...this.#at, table, user, rows, batch: this.#batch });
-  }
-
-  /** Drops rows of the user's from an area's own table. */
-  async dropRows(table: TableDef, user: string, ids: readonly string[]): Promise<{ dropped: number }> {
-    this.#checkOpen();
-    return await this.#writer.run("indexDropRows", { ...this.#at, table, user, ids, batch: this.#batch });
-  }
-
-  /** The user's rows of an area's own table, within `scope` when one is named. */
-  async rows(table: TableDef, user: string, scope: string | null = null): Promise<TableRow[]> {
-    this.#checkOpen();
-    return await this.#workers.run("indexRows", { ...this.#at, table, user, scope });
-  }
-
-  /** Closes the file and stops its writer, once the writes it was given have landed. */
-  close(): Promise<void> {
-    return this.#closing ??= this.#close();
-  }
-
-  async #close(): Promise<void> {
+    if (rows.length === 0) return { written: 0 };
+    const tbl = auxTable(def.name);
+    const cols = columnsOf(def);
+    const colNames = cols.map(([c]) => quotePgIdent(c));
+    const allCols = ['"user"', "id", "revision", "scope", ...colNames];
+    const placeholders = allCols.map((_, i) => `$${i + 1}`).join(", ");
+    const updates = ["revision = EXCLUDED.revision", "scope = EXCLUDED.scope", ...colNames.map((c) => `${c} = EXCLUDED.${c}`)].join(", ");
+    const sql = `INSERT INTO ${tbl} (${allCols.join(", ")}) VALUES (${placeholders}) ON CONFLICT ("user", id) DO UPDATE SET ${updates}`;
+    this.#inFlight++;
     try {
-      await this.#writer.run("indexClose", { path: this.#at.path });
+      let written = 0;
+      for (let at = 0; at < rows.length; at += this.#batch) {
+        const chunk = rows.slice(at, at + this.#batch);
+        await this.#db.tx(async (tx) => {
+          for (const row of chunk) {
+            const params: PgParam[] = [user, row.id, row.revision, row.scope];
+            for (const [col] of cols) {
+              const v = row.values[col];
+              params.push(v === undefined ? null : v);
+            }
+            await tx.run(sql, params);
+            written++;
+          }
+        });
+      }
+      return { written };
     } finally {
-      await this.#writer.close();
+      this.#inFlight--;
     }
+  }
+
+  /** Drops rows of the user's from an area's auxiliary table. */
+  async dropRows(def: TableDef, user: string, ids: readonly string[]): Promise<{ dropped: number }> {
+    this.#checkOpen();
+    if (ids.length === 0) return { dropped: 0 };
+    const tbl = auxTable(def.name);
+    this.#inFlight++;
+    try {
+      let dropped = 0;
+      for (let at = 0; at < ids.length; at += this.#batch) {
+        const chunk = ids.slice(at, at + this.#batch);
+        const placeholders = chunk.map((_, i) => `$${i + 2}`).join(", ");
+        const res = await this.#db.run(
+          `DELETE FROM ${tbl} WHERE "user" = $1 AND id IN (${placeholders})`,
+          [user, ...chunk],
+        );
+        dropped += res.changes;
+      }
+      return { dropped };
+    } finally {
+      this.#inFlight--;
+    }
+  }
+
+  /** Reads the user's rows from an area's auxiliary table, optionally filtered by `scope`. */
+  async rows(def: TableDef, user: string, scope: string | null = null): Promise<TableRow[]> {
+    this.#checkOpen();
+    const tbl = auxTable(def.name);
+    const cols = columnsOf(def);
+    const colList = cols.map(([c]) => `, ${quotePgIdent(c)}`).join("");
+    const sql = scope === null
+      ? `SELECT id, revision, scope${colList} FROM ${tbl} WHERE "user" = $1`
+      : `SELECT id, revision, scope${colList} FROM ${tbl} WHERE "user" = $1 AND scope = $2`;
+    const found = await this.#db.all<Record<string, unknown>>(sql, scope === null ? [user] : [user, scope]);
+    return found.map((row) => {
+      const values: Record<string, ColumnValue> = {};
+      for (const [col, kind] of cols) {
+        const raw = row[col];
+        if (raw === null || raw === undefined) values[col] = null;
+        else if (kind === "blob") values[col] = raw instanceof Uint8Array ? new Uint8Array(raw) : null;
+        else values[col] = Number(raw);
+      }
+      return {
+        id: String(row.id),
+        revision: String(row.revision),
+        scope: String(row.scope),
+        values,
+      };
+    });
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
   }
 }

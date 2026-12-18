@@ -1,8 +1,7 @@
 // §4.6, §16 and 5.resiliency. Local consent binds exactly one account to
 // one verified runtime. The monitor never opens the runtime or writes secrets.
-import { Database } from "bun:sqlite";
 import { deniedFile, eraseId, lease, stagingFile } from "../recovery/lease";
-import { unlinkSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
+import { constants, unlinkSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { lstat, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../../shared/json";
@@ -270,14 +269,35 @@ export async function enroll(paths: DataPaths, config: AppConfig, io: CliIO, nam
 // The operation lock cannot serve this purpose while confirmation owns it.
 // Never hold this short lock over I/O to a runtime, host or manager.
 function consentChange<T>(data: string, change: () => T) {
-  const file = join(operationRoot(data), "withdrawal.db");
+  const file = join(operationRoot(data), "withdrawal.lock");
   if (existsSync(file)) safePath(file, process.getuid?.() ?? 0);
-  const db = new Database(file, { create: true });
+  let fd: number;
   try {
-    db.run("PRAGMA busy_timeout = 0");
-    db.run("BEGIN EXCLUSIVE");
+    fd = openSync(file, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      try {
+        const pid = Number(readFileSync(file, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+          process.kill(pid, 0);
+          throw error;
+        }
+      } catch (probe) {
+        if (probe === error) throw error;
+      }
+      rmSync(file, { force: true });
+      fd = openSync(file, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+    } else {
+      throw error;
+    }
+  }
+  try {
+    writeFileSync(fd, `${process.pid}\n`);
     return change();
-  } finally { db.close(); }
+  } finally {
+    closeSync(fd);
+    rmSync(file, { force: true });
+  }
 }
 
 // A deny must be visible while recovery owns the operation lock. Renaming

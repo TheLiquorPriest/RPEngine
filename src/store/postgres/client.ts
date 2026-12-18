@@ -22,9 +22,9 @@ export interface PgQueryable {
   /** True when executing inside an open PostgreSQL transaction or savepoint. */
   readonly inTransaction: boolean;
   /** Run a query and return all matching rows. */
-  all<Row extends Record<string, unknown> = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row[]>;
+  all<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row[]>;
   /** Run a query and return the first row, or null when none matched. */
-  get<Row extends Record<string, unknown> = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row | null>;
+  get<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row | null>;
   /** Execute a statement and return affected row count. */
   run(text: string, params?: PgParams): Promise<{ changes: number }>;
   /** Execute one or more DDL/SQL statements via PostgreSQL's simple query protocol. */
@@ -264,13 +264,13 @@ export class PgTx implements PgQueryable {
     return this.handle as unknown as Sql;
   }
 
-  async all<Row extends Record<string, unknown> = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row[]> {
+  async all<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row[]> {
     const bound = bindSqlParams(text, params);
     const rows = await this.sql.unsafe(bound.sql, bound.values as never[]);
     return Array.from(rows) as unknown as Row[];
   }
 
-  async get<Row extends Record<string, unknown> = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row | null> {
+  async get<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row | null> {
     const bound = bindSqlParams(text, params);
     const rows = await this.sql.unsafe(bound.sql, bound.values as never[]);
     return (rows[0] as unknown as Row | undefined) ?? null;
@@ -311,13 +311,13 @@ export class PgDb implements PgQueryable {
     return this.#closed;
   }
 
-  async all<Row extends Record<string, unknown> = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row[]> {
+  async all<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row[]> {
     const bound = bindSqlParams(text, params);
     const rows = await this.sql.unsafe(bound.sql, bound.values as never[]);
     return Array.from(rows) as unknown as Row[];
   }
 
-  async get<Row extends Record<string, unknown> = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row | null> {
+  async get<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row | null> {
     const bound = bindSqlParams(text, params);
     const rows = await this.sql.unsafe(bound.sql, bound.values as never[]);
     return (rows[0] as unknown as Row | undefined) ?? null;

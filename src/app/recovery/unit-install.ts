@@ -295,7 +295,7 @@ async function unwind(d: Driver, data: string, t: Transition, config: AppConfig)
     }
     await healthy(d, data, t, config, true);
     await verifyRestored(data, t);
-    finish(data);
+    await finish(data);
     return;
   }
   // Once restore has already removed a fresh unit, a later settings
@@ -323,7 +323,7 @@ async function unwind(d: Driver, data: string, t: Transition, config: AppConfig)
       }
     }
   } else await vacant(d.ctl, t.service);
-  finish(data);
+  await finish(data);
 }
 
 // The migration takes its own data and connection undo steps between these
@@ -800,7 +800,7 @@ export async function managedSwap(ctl: Systemctl, service: RpeService, text: str
     within();
   } catch (error) {
     await restore(data, ctl, t);
-    finish(data);
+    await finish(data);
     throw error;
   }
 }
@@ -850,7 +850,7 @@ export async function confirmManagedReturn(data: string, arrival?: Arrival) {
     signal.throwIfAborted();
     if (rollback) {
       await verifyRestored(data, t);
-      finish(data);
+      await finish(data);
     } else await commitReturn(data, t);
   };
   if (!handoff && (pending.kind !== "update" || (await activeOwner(data))?.what === "repair")) {

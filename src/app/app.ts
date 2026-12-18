@@ -6,8 +6,9 @@
 import { RuntimeControl } from "./recovery/runtime";
 import { operationRoot } from "./recovery/operation";
 import { ownerOnlyFolder } from "./disk";
-import type { Database } from "bun:sqlite";
 import type { JsonValue, Log } from "rp-harness/contracts";
+import type { PgDb } from "../store/postgres";
+import { openRpePostgres, type PostgresHandle, type PostgresStorageStatus, type RpePostgresRuntime } from "./postgres";
 import { Answers, answersRoute } from "./answers";
 import { runningBuild } from "./build-identity";
 import { buildSlots, changes } from "./build-identity-wire";
@@ -17,7 +18,7 @@ import { CONFIG_DEFAULTS, moveLimits, prepareDataFolder } from "./config";
 import { commandRoutes } from "./command-routes";
 import { commandSocketPath } from "./data-folder";
 import { modelsPort, ownModels, type ModelsPort } from "./connections";
-import { closedErrorsOf, openDatabase, WriteQueue } from "./database";
+import { closedErrorsOf, WriteQueue } from "./database";
 import { type Fills, gatherHooks, gatherSettings, type Hooks } from "./hooks";
 import { IndexFile } from "./index-file/index-file";
 import { type AreaLiveKind, gatherLiveKinds, LiveHub, liveRoute } from "./live";
@@ -39,6 +40,8 @@ import { defaultThreads, Workers } from "./workers/pool";
 
 /** Public: that RPE answers here, and its build; nothing more, and no work to say it. */
 export const STATUS_PATH = "/api/v1/status";
+/** A page's: PostgreSQL storage health, cluster transport, and non-destructive SQLite import ledger. */
+export const STORAGE_STATUS_PATH = "/api/v1/status/storage";
 /** A page's: when RPE started, and the builds that meet at it, read again from its app file. */
 export const BUILDS_PATH = "/api/v1/status/builds";
 export const CHANGELOG_PATH = "/api/v1/status/changelog";
@@ -92,8 +95,10 @@ export interface App {
   readonly version: string;
   readonly config: AppConfig;
   readonly paths: DataPaths;
-  /** The database. Read from it at any time; write only through `writes`, outside which it takes no writes. */
-  readonly db: Database;
+  /** RPE's PostgreSQL runtime handle (shared with embedded RPH). */
+  readonly pg: RpePostgresRuntime;
+  /** The PostgreSQL database pool. Read at any time; write through `writes` for transactional coordination. */
+  readonly db: PgDb;
   readonly writes: WriteQueue;
   readonly routes: RouteTable;
   readonly live: LiveHub;
@@ -158,6 +163,12 @@ export interface OpenAppOptions {
   check?: boolean;
   /** Already armed while waiting for the writer lock and mounting areas. */
   signal?: AbortSignal;
+  /** External PostgreSQL URL (overrides `RPE_DATABASE_URL` / `DATABASE_URL`). */
+  databaseUrl?: string;
+  /** Pre-opened PostgreSQL handle (for tests or shared cluster runs). */
+  postgres?: PostgresHandle;
+  /** Explicit PostgreSQL binary directory (overrides `RPE_PG_BIN` / `RPH_PG_BIN`). */
+  pgBinDir?: string;
 }
 
 /** A log of plain lines to `write` (standard error, in the server). Fields carry ids and counts, never a secret. */
@@ -211,14 +222,52 @@ const statusReply = shape.named(
   shape.object({ name: shape.literal("rpe"), version: T, lumiverse: shape.field(shape.nullable(T), "The address of the Lumiverse this RPE belongs to; null where none is set.") }),
 );
 
+const storageImportShape = shape.object({
+  sourceKind: T,
+  sourcePath: T,
+  sourceSha256: T,
+  sourceBytes: shape.number(),
+  importedAt: shape.number(),
+  elapsedMs: shape.number(),
+  status: T,
+  counts: shape.record(shape.number()),
+  warnings: shape.list(T),
+});
+const storageStatusReply = shape.named(
+  "StorageStatus",
+  "PostgreSQL storage health, cluster transport, and any recorded one-way SQLite migration imports.",
+  shape.object({
+    mode: shape.oneOf("local", "external"),
+    status: shape.oneOf("starting", "healthy", "degraded", "closed"),
+    pgVersion: shape.optional(T),
+    transport: shape.oneOf("unix-socket", "tcp"),
+    database: T,
+    binSource: shape.optional(shape.oneOf("env", "system", "portable")),
+    message: shape.optional(T),
+    imports: shape.list(storageImportShape),
+  }),
+);
+
+export type StorageStatusFn = () => Promise<Infer<typeof storageStatusReply>>;
+
 /**
  * The app's own routes: its status to anyone, only that it answers and its build; its builds to a
  * page, which reads the app file again each time it is asked; "Update now", which answers what RPE
- * will do; when the page's own credential ends; the live socket; and the web app.
+ * will do; when the page's own credential ends; storage health; the live socket; and the web app.
  */
-export function appRoutes(version: string, started: number, ui: string | null, builds: Builds, answers: Answers, lumiverse: string | null = null, webKey: () => { made: number; ends: number | null } | null = () => null) {
+export function appRoutes(
+  version: string,
+  started: number,
+  ui: string | null,
+  builds: Builds,
+  answers: Answers,
+  lumiverse: string | null = null,
+  webKey: () => Promise<{ made: number; ends: number | null } | null> | { made: number; ends: number | null } | null = () => null,
+  storageStatus?: StorageStatusFn,
+) {
   return [
     route({ method: "GET", path: STATUS_PATH, access: "public", group: "service", does: "Says that RPE answers here, its build, and the address of the Lumiverse it belongs to; nothing more, and no work to say it.", reply: statusReply, handle: () => ({ name: "rpe" as const, version, lumiverse }) }),
+    ...(storageStatus ? [route({ method: "GET", path: STORAGE_STATUS_PATH, access: "page", group: "service", does: "PostgreSQL storage health, cluster transport, and any recorded one-way SQLite migration imports.", reply: storageStatusReply, handle: () => storageStatus() })] : []),
     route({ method: "POST", path: UPDATE_PATH, access: "page", group: "service", does: '"Update now": RPE restarts onto its new app file once no turn or job runs, whatever update.restart says, and answers where that stands.', reply: buildsStatus, handle: () => builds.now() }),
     route({
       method: "GET",
@@ -256,9 +305,9 @@ export function appRoutes(version: string, started: number, ui: string | null, b
           webKey: shape.nullable(shape.object({ made: shape.number(), ends: shape.nullable(shape.number()) })),
         }),
       ),
-      handle: ({ auth }) => {
+      handle: async ({ auth }) => {
         if (auth.credential === null) throw new RouteError(401, "This needs a page token or the web UI's token.");
-        return { user: auth.user, holds: auth.credential.kind === "web" ? ("web key" as const) : ("session" as const), ends: auth.credential.until, webKey: webKey() };
+        return { user: auth.user, holds: auth.credential.kind === "web" ? ("web key" as const) : ("session" as const), ends: auth.credential.until, webKey: await webKey() };
       },
     }),
     answersRoute(answers),
@@ -290,13 +339,19 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const migrations = new Migrations();
   migrations.add("app", APP_MIGRATIONS);
   for (const area of areas) for (const tables of area.tables ?? []) migrations.add(tables.area, tables.migrations);
-  const db = openDatabase(paths.database, config.database.busyMs);
+  const pg = await openRpePostgres({
+    dataDir: paths.root,
+    ...(options.databaseUrl !== undefined ? { databaseUrl: options.databaseUrl } : {}),
+    ...(options.postgres !== undefined ? { pg: options.postgres } : {}),
+    ...(options.pgBinDir !== undefined ? { pgBinDir: options.pgBinDir } : {}),
+  });
+  const db = pg.db;
   let migrated: MigrationOutcome;
   try {
-    migrated = migrate(db, migrations, { user, version, backups: options.check === true ? null : paths.backups, now });
-    guardSwitches(db);
+    migrated = await migrate(db, migrations, { user, version, backups: options.check === true ? null : paths.backups, now });
+    await guardSwitches(db);
   } catch (error) {
-    db.close();
+    await pg.close();
     throw error;
   }
   if (migrated.backup !== null) log.info("the database was copied before this version's first migration", { copy: migrated.backup });
@@ -305,11 +360,11 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const workers = new Workers({ decodedBytes: config.workers.decodedBytes, siblings: config.workers.siblings, readBytes: config.workers.readBytes, threads: config.workers.threads ?? defaultThreads(), ...(config.workers.backlog === null ? {} : { backlog: config.workers.backlog }), name: "RPE's worker threads", log, idleMs: config.workers.idleSeconds === null ? null : config.workers.idleSeconds * 1000 });
   let index: IndexFile;
   try {
-    index = await IndexFile.open({ path: paths.index, busyMs: config.database.busyMs, workers, batch: config.index.batch, log });
+    index = await IndexFile.open({ db, batch: config.index.batch, log });
   } catch (error) {
     await workers.close();
     await writes.close();
-    db.close();
+    await pg.close();
     throw error;
   }
   const auth = new Auth({ db, writes, owner: user, now, pageTokenMs: config.auth.pageTokenMinutes * 60_000, sessionMs: config.auth.webSessionMinutes * 60_000, webKeyMs: config.auth.webKeyDays === null ? null : config.auth.webKeyDays * 86_400_000 });
@@ -325,7 +380,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const secrets = new SecretsFile(paths.secrets);
   // The model layer's documents written before they were kept by user are the install's user's, moved under him before anything reads them.
   await ownModels(paths, secrets, user, log);
-  let closedDatabase: ((error: unknown) => boolean) | undefined;
+  let closedDatabase: ((error: unknown) => boolean) | undefined = closedErrorsOf(db);
   let running: RunningServer | null = null;
   const presses = new Presses();
   const builds = new Builds({
@@ -341,12 +396,55 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     builds.close(mountedAll ? performance.now() + config.service.stopWaitMs : undefined);
   }, { once: true });
   await builds.start();
+  const storageStatus: StorageStatusFn = async () => {
+    const st: PostgresStorageStatus = pg.status();
+    const rows = await db.all<{
+      source_kind: string;
+      source_path: string;
+      source_sha256: string;
+      source_bytes: number;
+      imported_at: number;
+      elapsed_ms: number;
+      status: string;
+      counts: string;
+      warnings: string;
+    }>("SELECT * FROM rpe_pg_migration_import ORDER BY imported_at DESC").catch(() => []);
+    return {
+      mode: st.mode,
+      status: st.status,
+      ...(st.pgVersion !== undefined ? { pgVersion: st.pgVersion } : {}),
+      transport: st.transport,
+      database: st.database,
+      ...(st.binSource !== undefined ? { binSource: st.binSource } : {}),
+      ...(st.message !== undefined ? { message: st.message } : {}),
+      imports: rows.map((r) => ({
+        sourceKind: r.source_kind,
+        sourcePath: r.source_path,
+        sourceSha256: r.source_sha256,
+        sourceBytes: r.source_bytes,
+        importedAt: r.imported_at,
+        elapsedMs: r.elapsed_ms,
+        status: r.status,
+        counts: JSON.parse(r.counts || "{}") as Record<string, number>,
+        warnings: JSON.parse(r.warnings || "[]") as string[],
+      })),
+    };
+  };
   routes.add(
     "app",
-    appRoutes(version, now(), options.ui === undefined ? RPE_UI : options.ui, builds, answers, config.lumiverse.url, () => {
-      const key = currentKeys(db, user).find((k) => k.kind === "web");
-      return key === undefined ? null : { made: key.made, ends: key.ends };
-    }),
+    appRoutes(
+      version,
+      now(),
+      options.ui === undefined ? RPE_UI : options.ui,
+      builds,
+      answers,
+      config.lumiverse.url,
+      async () => {
+        const key = (await currentKeys(db, user)).find((k) => k.kind === "web");
+        return key === undefined ? null : { made: key.made, ends: key.ends };
+      },
+      storageStatus,
+    ),
   );
   // The server's own command line's routes, which answer on its socket alone: the app's, so every RPE has them. The files that name what runs a command or calls out are looked at before the list of it is read.
   routes.add("command", commandRoutes({ paths, secrets, db, user, webKeyMs: config.auth.webKeyDays === null ? null : config.auth.webKeyDays * 86_400_000, run: (write) => writes.run(write, "the command line's change"), now }, async () => (await builds.check()).words, () => hooks.listFiles()));
@@ -371,6 +469,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
     version,
     config,
     paths,
+    pg,
     db,
     writes,
     routes,
@@ -485,13 +584,9 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
           // Even after expiry, fence both writers now. A queued write may still need the pool for a
           // fold. Only the queue's own settlement releases its database and the pool.
           const database = writes.close().then(async () => {
-            const statement = db.query("SELECT 1");
             try {
-              db.run("PRAGMA query_only = OFF");
-              db.run("PRAGMA wal_checkpoint(PASSIVE)");
+              await pg.close();
             } finally {
-              db.close();
-              closedDatabase = closedErrorsOf(db, statement);
               await workers.close();
             }
           });

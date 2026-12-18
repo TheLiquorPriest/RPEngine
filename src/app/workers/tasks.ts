@@ -20,7 +20,6 @@ import type { CatalogueInput } from "../../lore/lore";
 import type { WorldDoc } from "../../shared/world";
 import type { FoldDone, FoldJob, StoreBrief } from "../../store/away";
 import type { LabStepInput, LabStepOutput } from "../../worker/background-lane";
-import { INDEX_TASKS } from "../index-file/thread";
 import { grepLines } from "./grep";
 
 const decoder = new TextDecoder();
@@ -162,7 +161,6 @@ export const TASKS = {
   labStep: async (input: LabStepInput): Promise<LabStepOutput> => (await import("../../worker/background-lane")).labStep(input),
   /** The lint a lab job ends with. */
   labLint: async (world: WorldDoc) => (await import("../../worker/background-lane")).labLint(world),
-  ...INDEX_TASKS,
 } as const;
 
 /**

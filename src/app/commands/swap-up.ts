@@ -285,7 +285,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
         phase("responder");
         await rescueMigration(d, data, cut, free, async (next, running) => {
           requireFact(next.address === config.listen && next.port === config.port && cut.snapshot);
-          written(data, user, cut.snapshot);
+          await written(data, user, cut.snapshot);
           for (const mark of cut.marks) {
             const state = await connectionState(call, mark.id);
             requireFact(state.identity === mark.identity && state.marked);
@@ -339,7 +339,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
       async check(pending) {
         if (pending) {
           requireFact(cut.snapshot);
-          written(data, user, cut.snapshot);
+          await written(data, user, cut.snapshot);
           for (const mark of cut.marks) {
             const state = await connectionState(call, mark.id);
             requireFact(state.identity === mark.identity && state.marked);
@@ -409,7 +409,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
         async verify() {
           const saved = cutover.snapshot;
           requireFact(saved);
-          written(data, user, saved);
+          await written(data, user, saved);
           const published = await loadConfig(paths, io.env);
           requireFact(target(published) === target(destination) && hashJson(published.lumiverse.connections) === hashJson(ids));
           for (const mark of cutover.marks) {
@@ -422,7 +422,8 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
           const lock = await takeLock(ctx);
           try {
             await serialized(paths, current.commandLine.waitMs, async () => {
-              const db = commandLineDatabase(paths, current, version, io.now);
+              const pg = await commandLineDatabase(paths, current, version, io.now);
+              const db = pg.db;
               try {
                 const settings = fragment(paths.globalConfig);
                 const source = fragment(paths.config);
@@ -434,8 +435,8 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
                 const { facts: raw, settings: convert } = installationFacts(paths, input, { selected: destination.address, saved: saved.address });
                 unchanged(paths.globalConfig, settings);
                 unchanged(paths.config, source);
-                const apply = snapshot(paths, db, user, record.at, cutover, () => steps.checkpoint(cutover), convert);
-                const staged = { hadKey: !!db.query("SELECT 1 FROM provider_key WHERE user=?").get(user), key: null };
+                const apply = await snapshot(paths, db, user, record.at, cutover, () => steps.checkpoint(cutover), convert);
+                const staged = { hadKey: !!(await db.get('SELECT 1 FROM provider_key WHERE "user" = $1', [user])), key: null };
                 if (!taken.length) {
                   const made = await ownConnection(call, `${localUrl(plan.at.address, plan.at.port)}/v1`, ctx, current, staged);
                   own.name = made.name;
@@ -451,17 +452,17 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
                 if (models.length !== current.lumiverse.models.length) block.models = models;
                 raw.lumiverse = block;
                 if (loop) raw.port = loop.at.port;
-                apply(JSON.stringify(raw, null, 2) + "\n", line.login?.(), () => {
-                  if (staged.key) insertKey(db, user, "provider", io.now(), staged.key);
+                await apply(JSON.stringify(raw, null, 2) + "\n", line.login?.(), async (tx) => {
+                  if (staged.key) await insertKey(tx, user, "provider", io.now(), staged.key);
                   if (loop?.keyHash) {
-                    requireFact(!db.query("SELECT 1 FROM provider_key WHERE hash=? AND user<>?").get(loop.keyHash, user));
-                    takeKeyHash(db, user, loop.keyHash, paired, io.now());
+                    requireFact(!(await tx.get('SELECT 1 FROM provider_key WHERE hash = $1 AND "user" <> $2', [loop.keyHash, user])));
+                    await takeKeyHash(tx, user, loop.keyHash, paired, io.now());
                   }
-                  keepSwap(db, user, record);
+                  await keepSwap(tx, user, record);
                 });
-                written(data, user, cutover.snapshot!);
+                await written(data, user, cutover.snapshot!, db);
                 requireFact(target(await loadConfig(paths, io.env)) === target(destination));
-              } finally { db.close(); }
+              } finally { await pg.close(); }
             });
           } finally { lock.release(); }
         },

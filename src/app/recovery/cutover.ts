@@ -1,11 +1,13 @@
 // A real import and its backup stand on their own. The account, keys and
 // going-back record published by the subsequent switch are one reversible
-// change. Never snapshot other users, the monitor identity or the whole DB.
-import { Database } from "bun:sqlite";
-import { closeSync, fsyncSync, openSync, lstatSync, unlinkSync } from "node:fs";
+// change, backed by PostgreSQL (plan 4.1.1.3 W2).
+
+import { closeSync, fsyncSync, openSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import type { PgDb, PgQueryable } from "../../store/postgres";
 import { SIGN_IN_PART } from "../command-routes";
 import { CONFIG_LOCK_FOLDER, dataPaths, type DataPaths } from "../config";
+import { openRpePostgres } from "../postgres";
 import { operationRoot } from "./operation";
 import { fragment, owns, publish, publishOwned, requireFact, unchanged, type Receipt } from "./unit";
 import { takeFolderLock, type LockHolder } from "../data-folder";
@@ -62,7 +64,6 @@ interface Snapshot {
 }
 
 interface Key {
-  rowid: number;
   hash: string;
   last4: string;
   made: number;
@@ -70,11 +71,16 @@ interface Key {
   models: string | null;
 }
 
-function rows(db: Database, user: string, at: string) {
-  return {
-    keys: db.query<Key, [string]>("SELECT rowid,hash,last4,made,taken,models FROM provider_key WHERE user=? ORDER BY rowid").all(user),
-    record: db.query<{ rowid: number; record: string }, [string, string]>("SELECT rowid, record FROM migration_swap WHERE user=? AND at=?").get(user, at),
-  };
+async function rows(db: PgQueryable, user: string, at: string) {
+  const keys = await db.all<Key>(
+    'SELECT hash, last4, made, taken, models FROM provider_key WHERE "user" = $1 ORDER BY made ASC, hash ASC',
+    [user],
+  );
+  const record = await db.get<{ record: string }>(
+    'SELECT record FROM migration_swap WHERE "user" = $1 AND at = $2',
+    [user, at],
+  );
+  return { keys, record };
 }
 
 interface Local {
@@ -82,7 +88,7 @@ interface Local {
   settings?: string | null;
   login: string;
   database: string;
-  rows: ReturnType<typeof rows>;
+  rows: Awaited<ReturnType<typeof rows>>;
 }
 
 const digest = (value: unknown) => sha256(JSON.stringify(value));
@@ -107,56 +113,94 @@ function backup(data: string, id: string) {
   return join(operationRoot(data), part(id));
 }
 
-// Rowids can be reused, and even an UPDATE to the same value is another
-// writer. A transaction-local readback alone cannot see either after a crash.
-// Keep a write witness in the same database until undo or confirmation.
-// Its only inputs are the operation id and the selected account and record.
 function witness(saved: Snapshot) {
   requireFact(/^[0-9a-f]{32}$/.test(saved.id));
   return "cutover_" + saved.id;
 }
 
-function watch(db: Database, saved: Snapshot, user: string) {
+async function watch(db: PgQueryable, saved: Snapshot, user: string) {
   const name = witness(saved);
-  db.run(`CREATE TABLE ${name} (user TEXT, at TEXT, dirty INTEGER)`);
-  db.run(`INSERT INTO ${name} VALUES (?,?,0)`, [user, saved.at]);
+  await db.exec(`CREATE TABLE ${name} ("user" TEXT, at TEXT, dirty BIGINT)`);
+  await db.run(`INSERT INTO ${name} ("user", at, dirty) VALUES ($1, $2, 0)`, [user, saved.at]);
   for (const table of ["provider_key", "migration_swap"]) {
-    for (const event of ["INSERT", "UPDATE", "DELETE"]) {
-      const refs = event === "INSERT" ? ["NEW"] : event === "DELETE" ? ["OLD"] : ["OLD", "NEW"];
-      const when = refs.map(ref => `(user=${ref}.user` + (table === "migration_swap" ? ` AND at=${ref}.at` : "") + ")").join(" OR ");
-      db.run(`CREATE TRIGGER ${name}_${table}_${event} AFTER ${event} ON ${table}
-        BEGIN UPDATE ${name} SET dirty=1 WHERE ${when}; END`);
-    }
+    const fnName = `${name}_${table}_fn`;
+    const cond = table === "migration_swap"
+      ? `("user" = OLD."user" AND at = OLD.at) OR ("user" = NEW."user" AND at = NEW.at)`
+      : `"user" = OLD."user" OR "user" = NEW."user"`;
+    const insCond = table === "migration_swap"
+      ? `"user" = NEW."user" AND at = NEW.at`
+      : `"user" = NEW."user"`;
+    const delCond = table === "migration_swap"
+      ? `"user" = OLD."user" AND at = OLD.at`
+      : `"user" = OLD."user"`;
+    await db.exec(`
+      CREATE OR REPLACE FUNCTION ${fnName}() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN
+        IF TG_OP = 'INSERT' THEN
+          UPDATE ${name} SET dirty = 1 WHERE ${insCond};
+          RETURN NEW;
+        ELSIF TG_OP = 'DELETE' THEN
+          UPDATE ${name} SET dirty = 1 WHERE ${delCond};
+          RETURN OLD;
+        ELSE
+          UPDATE ${name} SET dirty = 1 WHERE ${cond};
+          RETURN NEW;
+        END IF;
+      END;
+      $$;
+      CREATE TRIGGER ${name}_${table}_insert AFTER INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION ${fnName}();
+      CREATE TRIGGER ${name}_${table}_update AFTER UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION ${fnName}();
+      CREATE TRIGGER ${name}_${table}_delete AFTER DELETE ON ${table} FOR EACH ROW EXECUTE FUNCTION ${fnName}();
+    `);
   }
-  saved.guard = schema(db, name);
+  saved.guard = await schema(db, name);
 }
 
-function schema(db: Database, name: string) {
-  const objects = db.query("SELECT sql FROM sqlite_master WHERE name=? OR name GLOB ? ORDER BY name").all(name, name + "_*");
-  requireFact(objects.length === 7);
-  return digest(objects);
+async function schema(db: PgQueryable, name: string) {
+  const tables = await db.all<{ table_name: string }>(
+    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1",
+    [name],
+  );
+  const triggers = await db.all<{ tgname: string }>(
+    "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE $1 ORDER BY tgname",
+    [`${name}_%`],
+  );
+  requireFact(tables.length === 1 && triggers.length === 6);
+  return digest({ tables, triggers });
 }
 
-function checkRows(db: Database, saved: Snapshot, user: string) {
+async function checkRows(db: PgQueryable, saved: Snapshot, user: string) {
   const name = witness(saved);
-  requireFact(saved.guard === schema(db, name) &&
-    db.query(`SELECT 1 FROM ${name} WHERE user=? AND at=? AND dirty=0`).get(user, saved.at) &&
-    digest(rows(db, user, saved.at)) === saved.rows);
+  requireFact(
+    saved.guard === (await schema(db, name))
+      && !!(await db.get(`SELECT 1 FROM ${name} WHERE "user" = $1 AND at = $2 AND dirty = 0`, [user, saved.at]))
+      && digest(await rows(db, user, saved.at)) === saved.rows,
+  );
 }
 
-function unwatch(db: Database, saved: Snapshot) {
+async function unwatch(db: PgQueryable, saved: Snapshot) {
   const name = witness(saved);
-  if (!db.query("SELECT 1 FROM sqlite_master WHERE name=?").get(name)) return;
-  requireFact(schema(db, name) === saved.guard);
-  for (const table of ["provider_key", "migration_swap"])
-    for (const event of ["INSERT", "UPDATE", "DELETE"]) db.run(`DROP TRIGGER ${name}_${table}_${event}`);
-  db.run(`DROP TABLE ${name}`);
+  const exists = await db.get(
+    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1",
+    [name],
+  );
+  if (!exists) return;
+  requireFact((await schema(db, name)) === saved.guard);
+  for (const table of ["provider_key", "migration_swap"]) {
+    for (const event of ["insert", "update", "delete"]) {
+      await db.exec(`DROP TRIGGER IF EXISTS ${name}_${table}_${event} ON ${table}`);
+    }
+    await db.exec(`DROP FUNCTION IF EXISTS ${name}_${table}_fn()`);
+  }
+  await db.exec(`DROP TABLE IF EXISTS ${name}`);
 }
 
-function database(paths: DataPaths) {
-  const stat = lstatSync(paths.database, { bigint: true });
-  requireFact(stat.isFile());
-  return stat.dev + "/" + stat.ino;
+async function databaseIdentity(db: PgQueryable): Promise<string> {
+  const row = await db.get<{ id: string }>(
+    "SELECT current_database() || '/' || oid::text AS id FROM pg_database WHERE datname = current_database()",
+  );
+  requireFact(!!row?.id);
+  return row!.id;
 }
 
 export async function serialized<T>(paths: DataPaths, waitMs: number, run: () => Promise<T>) {
@@ -165,18 +209,24 @@ export async function serialized<T>(paths: DataPaths, waitMs: number, run: () =>
   finally { lock.release(); }
 }
 
-// The caller holds both writer locks. Seal each intent before its effect.
-// Read back rows inside the same IMMEDIATE transaction, never after unlocking.
-export function snapshot(paths: DataPaths, db: Database, user: string, at: string, cut: Cutover, checkpoint: () => void,
-  convert: (text: string) => string) {
+export async function snapshot(
+  paths: DataPaths,
+  db: PgDb,
+  user: string,
+  at: string,
+  cut: Cutover,
+  checkpoint: () => void,
+  convert: (text: string) => string,
+) {
   const id = crypto.randomUUID().replaceAll("-", "");
   const config = fragment(paths.config);
   const global = fragment(paths.globalConfig);
   const next = convert(global?.text ?? "");
   const { file, parts } = secrets(paths);
   const prior = parts[SIGN_IN_PART] ?? null;
-  requireFact((prior === null || isRecord(prior) && prior.user === user) && !Object.hasOwn(parts, part(id)));
-  const before: Local = { config: config?.text ?? null, login: digest(prior), database: database(paths), rows: rows(db, user, at) };
+  requireFact((prior === null || (isRecord(prior) && prior.user === user)) && !Object.hasOwn(parts, part(id)));
+  const dbId = await databaseIdentity(db);
+  const before: Local = { config: config?.text ?? null, login: digest(prior), database: dbId, rows: await rows(db, user, at) };
   if (next !== (global?.text ?? "")) before.settings = global?.text ?? null;
   const saved: Snapshot = { id, at, digest: digest(before), converted: before.settings !== undefined };
   cut.snapshot = saved;
@@ -184,99 +234,111 @@ export function snapshot(paths: DataPaths, db: Database, user: string, at: strin
   publish(backup(paths.root, id), null, JSON.stringify(before), 0o600);
   const fd = openSync(operationRoot(paths.root), "r");
   try { fsyncSync(fd); } finally { closeSync(fd); }
-  return (text: string, login: JsonValue | undefined, change: () => void) => {
+  return async (text: string, login: JsonValue | undefined, change: (tx: PgQueryable) => Promise<void> | void) => {
     unchanged(paths.config, config);
     unchanged(paths.globalConfig, global);
     unchanged(paths.secrets, file);
-    db.transaction(() => {
-      requireFact(database(paths) === before.database && digest(rows(db, user, at)) === digest(before.rows));
-      change();
-      saved.rows = digest(rows(db, user, at));
-      watch(db, saved, user);
+    await db.tx(async (tx) => {
+      requireFact((await databaseIdentity(tx)) === before.database && digest(await rows(tx, user, at)) === digest(before.rows));
+      await change(tx);
+      saved.rows = digest(await rows(tx, user, at));
+      await watch(tx, saved, user);
       checkpoint();
-    }).immediate();
+    });
     if (login !== undefined && digest(login) !== before.login) {
       requireFact(isRecord(login) && login.user === user);
       if (prior !== null) parts[part(id)] = prior;
       parts[SIGN_IN_PART] = login;
-      publishOwned(paths.secrets, file, encode(parts), receipt => {
+      publishOwned(paths.secrets, file, encode(parts), (receipt) => {
         saved.login = receipt;
         checkpoint();
       });
     }
-    if (saved.converted) publishOwned(paths.globalConfig, global, next, receipt => {
+    if (saved.converted) publishOwned(paths.globalConfig, global, next, (receipt) => {
       saved.settings = receipt;
       checkpoint();
     });
-    if (text !== before.config) publishOwned(paths.config, config, text, receipt => {
+    if (text !== before.config) publishOwned(paths.config, config, text, (receipt) => {
       saved.config = receipt;
       checkpoint();
     });
   };
 }
 
-function original(paths: DataPaths, saved: Snapshot) {
+async function original(paths: DataPaths, db: PgQueryable, saved: Snapshot) {
   const file = fragment(backup(paths.root, saved.id));
   if (!file) return null;
   requireFact(!(file.mode & 0o077));
   const before: Local = JSON.parse(file.text);
-  requireFact(digest(before) === saved.digest && database(paths) === before.database);
+  requireFact(digest(before) === saved.digest && (await databaseIdentity(db)) === before.database);
   return before;
 }
 
-export function forget(data: string, c?: Cutover) {
+export async function forget(data: string, c?: Cutover, existingDb?: PgDb) {
   const saved = c?.snapshot;
   if (!saved) return;
   const paths = dataPaths(data);
   const file = backup(data, saved.id);
   const held = fragment(file);
-  const before = original(paths, saved);
-  if (!before) return;
-  if (saved.guard) {
-    const db = new Database(paths.database, { readwrite: true });
-    try { db.transaction(() => unwatch(db, saved)).immediate(); }
-    finally { db.close(); }
-  }
-  const store = secrets(paths);
-  const key = part(saved.id);
-  if (Object.hasOwn(store.parts, key)) {
-    requireFact(saved.login && digest(store.parts[key]) === before.login);
-    delete store.parts[key];
-    publish(paths.secrets, store.file, encode(store.parts), 0o600);
-  }
-  unchanged(file, held);
-  unlinkSync(file);
-}
-
-export function written(data: string, user: string, saved: Snapshot) {
-  const paths = dataPaths(data);
-  const before = original(paths, saved);
-  requireFact(before);
-  const config = fragment(paths.config);
-  if (saved.converted) requireFact(owns(fragment(paths.globalConfig), saved.cap ?? saved.settings));
-  requireFact(saved.config ? owns(config, saved.config) : (config?.text ?? null) === before.config);
-  const { file, parts } = secrets(paths);
-  requireFact(saved.login ? owns(file, saved.login) : digest(parts[SIGN_IN_PART] ?? null) === before.login);
-  const db = new Database(paths.database, { readonly: true });
-  try { db.transaction(() => checkRows(db, saved, user))(); }
-  finally { db.close(); }
-}
-
-// Never replace an intervening write. A retry can observe a partially
-// completed restoration. Withdrawing a sign-in never resurrects it.
-export function putBack(data: string, user: string, saved: Snapshot) {
-  const paths = dataPaths(data);
-  const before = original(paths, saved);
-  const config = fragment(paths.config);
-  const { file, parts } = secrets(paths);
-  const key = part(saved.id);
-  const login = parts[SIGN_IN_PART] ?? null;
-  const db = new Database(paths.database, { readwrite: true });
+  const ownedPg = existingDb ? null : await openRpePostgres({ dataDir: paths.root });
+  const db = existingDb ?? ownedPg!.db;
   try {
+    const before = await original(paths, db, saved);
+    if (!before) return;
+    if (saved.guard) {
+      await db.tx(async (tx) => { await unwatch(tx, saved); });
+    }
+    const store = secrets(paths);
+    const key = part(saved.id);
+    if (Object.hasOwn(store.parts, key)) {
+      requireFact(saved.login && digest(store.parts[key]) === before.login);
+      delete store.parts[key];
+      publish(paths.secrets, store.file, encode(store.parts), 0o600);
+    }
+    unchanged(file, held);
+    unlinkSync(file);
+  } finally {
+    await ownedPg?.close();
+  }
+}
+
+export async function written(data: string, user: string, saved: Snapshot, existingDb?: PgDb) {
+  const paths = dataPaths(data);
+  const ownedPg = existingDb ? null : await openRpePostgres({ dataDir: paths.root });
+  const db = existingDb ?? ownedPg!.db;
+  try {
+    const before = await original(paths, db, saved);
+    requireFact(before);
+    const config = fragment(paths.config);
+    if (saved.converted) requireFact(owns(fragment(paths.globalConfig), saved.cap ?? saved.settings));
+    requireFact(saved.config ? owns(config, saved.config) : (config?.text ?? null) === before.config);
+    const { file, parts } = secrets(paths);
+    requireFact(saved.login ? owns(file, saved.login) : digest(parts[SIGN_IN_PART] ?? null) === before.login);
+    await db.tx(async (tx) => { await checkRows(tx, saved, user); }, { readOnly: true });
+  } finally {
+    await ownedPg?.close();
+  }
+}
+
+export async function putBack(data: string, user: string, saved: Snapshot, existingDb?: PgDb) {
+  const paths = dataPaths(data);
+  const ownedPg = existingDb ? null : await openRpePostgres({ dataDir: paths.root });
+  const db = existingDb ?? ownedPg!.db;
+  try {
+    const before = await original(paths, db, saved);
+    const config = fragment(paths.config);
+    const { file, parts } = secrets(paths);
+    const key = part(saved.id);
+    const login = parts[SIGN_IN_PART] ?? null;
     const global = fragment(paths.globalConfig);
     if (!before) {
-      requireFact(!Object.hasOwn(parts, key) && digest({ config: config?.text ?? null, login: digest(login),
-        database: database(paths), rows: rows(db, user, saved.at), ...(saved.converted ? { settings: global?.text ?? null } : {}) }) === saved.digest);
+      requireFact(!Object.hasOwn(parts, key) && digest({
+        config: config?.text ?? null,
+        login: digest(login),
+        database: await databaseIdentity(db),
+        rows: await rows(db, user, saved.at),
+        ...(saved.converted ? { settings: global?.text ?? null } : {}),
+      }) === saved.digest);
       return;
     }
     const restoreSettings = before.settings !== undefined && (global?.text ?? null) !== before.settings;
@@ -284,20 +346,29 @@ export function putBack(data: string, user: string, saved: Snapshot) {
     const restoreConfig = (config?.text ?? null) !== before.config;
     const restoreLogin = digest(login) !== before.login && login !== null;
     requireFact(!restoreConfig || owns(config, saved.config));
-    requireFact(!restoreLogin || owns(file, saved.login) && digest(parts[key] ?? null) === before.login);
-    db.transaction(() => {
-      const current = digest(rows(db, user, saved.at));
+    requireFact(!restoreLogin || (owns(file, saved.login) && digest(parts[key] ?? null) === before.login));
+    await db.tx(async (tx) => {
+      const current = digest(await rows(tx, user, saved.at));
       if (current === digest(before.rows)) return;
-      checkRows(db, saved, user);
-      unwatch(db, saved);
-      db.run("DELETE FROM provider_key WHERE user=?", [user]);
-      for (const k of before.rows.keys) db.run("INSERT INTO provider_key(rowid,user,hash,last4,made,taken,models) VALUES (?,?,?,?,?,?,?)",
-        [k.rowid, user, k.hash, k.last4, k.made, k.taken, k.models]);
-      db.run("DELETE FROM migration_swap WHERE user=? AND at=?", [user, saved.at]);
+      await checkRows(tx, saved, user);
+      await unwatch(tx, saved);
+      await tx.run('DELETE FROM provider_key WHERE "user" = $1', [user]);
+      for (const k of before.rows.keys) {
+        await tx.run(
+          'INSERT INTO provider_key ("user", hash, last4, made, taken, models) VALUES ($1, $2, $3, $4, $5, $6)',
+          [user, k.hash, k.last4, k.made, k.taken, k.models],
+        );
+      }
+      await tx.run('DELETE FROM migration_swap WHERE "user" = $1 AND at = $2', [user, saved.at]);
       const record = before.rows.record;
-      if (record) db.run("INSERT INTO migration_swap(rowid,user,at,record) VALUES (?,?,?,?)", [record.rowid, user, saved.at, record.record]);
-      requireFact(digest(rows(db, user, saved.at)) === digest(before.rows));
-    }).immediate();
+      if (record) {
+        await tx.run(
+          'INSERT INTO migration_swap ("user", at, record) VALUES ($1, $2, $3)',
+          [user, saved.at, record.record],
+        );
+      }
+      requireFact(digest(await rows(tx, user, saved.at)) === digest(before.rows));
+    });
     if (restoreLogin || Object.hasOwn(parts, key)) {
       requireFact(saved.login && digest(parts[key] ?? null) === before.login);
       if (restoreLogin) {
@@ -317,7 +388,9 @@ export function putBack(data: string, user: string, saved: Snapshot) {
       if (before.config === null) unlinkSync(paths.config);
       else publish(paths.config, config, before.config, 0o600);
     }
-    requireFact((fragment(paths.config)?.text ?? null) === before.config &&
-      digest(secrets(paths).parts[SIGN_IN_PART] ?? null) === (login === null ? digest(null) : before.login));
-  } finally { db.close(); }
+    requireFact((fragment(paths.config)?.text ?? null) === before.config
+      && digest(secrets(paths).parts[SIGN_IN_PART] ?? null) === (login === null ? digest(null) : before.login));
+  } finally {
+    await ownedPg?.close();
+  }
 }

@@ -6,7 +6,7 @@
 // own database and secrets file under the data folder's lock (`commands/writer.ts`). Nothing here
 // is a route of a page: only the owner's command line may call them.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable } from "../store/postgres";
 import { isRecord } from "../shared/json";
 import type { KeyFacts } from "./auth";
 import { currentKeys, insertKey, KEY_PREFIXES, NO_OWNER, providerKeyTaken, takeKeyHash } from "./auth";
@@ -121,9 +121,11 @@ export interface CommandSink {
   /** How long the web token holds after it is made (`auth.webKeyDays`); null: it has no end. */
   readonly webKeyMs: number | null;
   /** For reads. Writes go through `run` alone. */
-  readonly db: Database;
+  readonly db: PgDb;
+  /** Optional lazy async opener used by standalone CLI commands before reading. */
+  openDb?(): Promise<PgDb>;
   /** Runs one write in a transaction of its own, after those asked for before it; resolves with what it returned once committed. */
-  run<T>(write: (db: Database) => T): Promise<T>;
+  run<T>(write: (db: PgQueryable) => Promise<T> | T): Promise<T>;
   now(): number;
 }
 
@@ -164,10 +166,10 @@ export function commandOps(sink: CommandSink, builds: () => Promise<string | nul
       const now = sink.now();
       if (ask.key !== undefined && !(ask.key.startsWith(KEY_PREFIXES[ask.kind]) && HEX_KEY.test(ask.key.slice(KEY_PREFIXES[ask.kind].length)))) throw new CommandRefused(`A ${ask.kind} key is ${KEY_PREFIXES[ask.kind]} and 64 hexadecimal characters.`);
       const user = ownerOf(sink);
-      return await sink.run((db) => {
+      return await sink.run(async (db) => {
         // After the swap the one key is the one his connection in Lumiverse holds: a new one asked for would make going back harder. (The install hands over a key of its own for a connection of its own, which holds no key of today's.)
-        if (ask.kind === "provider" && ask.key === undefined && providerKeyTaken(db, user)) throw new CommandRefused(ONE_KEY);
-        const made = insertKey(db, user, ask.kind, now, ask.key, sink.webKeyMs);
+        if (ask.kind === "provider" && ask.key === undefined && await providerKeyTaken(db, user)) throw new CommandRefused(ONE_KEY);
+        const made = await insertKey(db, user, ask.kind, now, ask.key, sink.webKeyMs);
         return { kind: ask.kind, key: made.key, made: made.made, ends: made.ends };
       });
     },
@@ -179,9 +181,9 @@ export function commandOps(sink: CommandSink, builds: () => Promise<string | nul
     async setSwitch(name, state, whose) {
       const named = await look();
       const user = whose ?? ownerOf(sink);
-      return await sink.run((db) => {
-        const entry = asCommand(db, () => setSwitch(db, user, name, state, sink.now(), named));
-        return { entry, listed: listSwitches(db, user, named).map((s) => ({ name: s.name, state: s.state })) };
+      return await sink.run(async (db) => {
+        const entry = await asCommand(db, (tx) => setSwitch(tx, user, name, state, sink.now(), named));
+        return { entry, listed: (await listSwitches(db, user, named)).map((s) => ({ name: s.name, state: s.state })) };
       });
     },
     async saveLumiverse(save) {
@@ -207,7 +209,12 @@ export function commandOps(sink: CommandSink, builds: () => Promise<string | nul
       // Before the install names a user there is nothing of his to say.
       const user = sink.user;
       const named = user === null ? null : await look();
-      return { keys: user === null ? [] : currentKeys(sink.db, user), switches: user === null ? [] : listAllSwitches(sink.db, named), builds: await builds() };
+      const db = sink.openDb ? await sink.openDb() : sink.db;
+      return {
+        keys: user === null ? [] : await currentKeys(db, user),
+        switches: user === null ? [] : await listAllSwitches(db, named),
+        builds: await builds(),
+      };
     },
   };
 }

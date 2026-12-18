@@ -353,8 +353,8 @@ export function returning(data: string, t: Transition) {
   save(data, t);
 }
 
-export function finish(data: string) {
-  forget(data, transition(data)?.cutover);
+export async function finish(data: string) {
+  await forget(data, transition(data)?.cutover);
   unlinkSync(journal(data));
   sync(appCopyPlaces(data).root);
 }
@@ -443,5 +443,5 @@ export async function commitReturn(data: string, t: Transition, verify?: () => P
     }
   }
   rmSync(p.swapped, { force: true });
-  finish(data);
+  await finish(data);
 }

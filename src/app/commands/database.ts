@@ -1,24 +1,28 @@
-// The database as a command of `rpe` meets it.
+// The PostgreSQL database as a command of `rpe` meets it (plan 4.1.1.3 W2).
 
-import type { Database } from "bun:sqlite";
 import { NO_OWNER } from "../auth";
 import type { AppConfig, DataPaths } from "../config";
-import { openDatabase } from "../database";
 import { migrate, Migrations } from "../migrations";
+import { openRpePostgres, type RpePostgresRuntime } from "../postgres";
 import { APP_MIGRATIONS } from "../schema";
 
-/** The database for the command line: a connection of its own, without the server's guard, with the app's tables made when missing; none is opened for an install that has named no user (R-179). */
-export function commandLineDatabase(paths: DataPaths, config: AppConfig, version: string, now: () => number): Database {
+/** Opens RPE's PostgreSQL runtime for a standalone CLI command, bringing up the app's schema when missing. */
+export async function commandLineDatabase(
+  paths: DataPaths,
+  config: AppConfig,
+  version: string,
+  now: () => number,
+): Promise<RpePostgresRuntime> {
   const user = config.lumiverse.user;
   if (user === null) throw new Error(NO_OWNER);
-  const db = openDatabase(paths.database, config.database.busyMs);
+  const pg = await openRpePostgres({ dataDir: paths.root });
   try {
     const migrations = new Migrations();
     migrations.add("app", APP_MIGRATIONS);
-    migrate(db, migrations, { user, version, backups: paths.backups, now });
+    await migrate(pg.db, migrations, { user, version, backups: paths.backups, now });
   } catch (error) {
-    db.close();
+    await pg.close();
     throw error;
   }
-  return db;
+  return pg;
 }

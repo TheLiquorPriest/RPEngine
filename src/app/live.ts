@@ -1613,7 +1613,7 @@ export interface LiveSocketOptions {
   /** Seconds a socket may send and be sent nothing (`server.idleSeconds`; 0: no bound): RPE pings it inside them, and a page that answers stays open. */
   idleSeconds: number;
   /** When a credential, by its hash, runs out (null: no end), or false when it holds no longer: retired, run out, or never one. */
-  holds(hash: string): number | null | false;
+  holds(hash: string): Promise<number | null | false> | number | null | false;
   now(): number;
 }
 
@@ -1636,9 +1636,9 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
   const backedUp = new WeakSet<LiveSocketData>();
   const capacity = Math.min(0xffff_ffff, options.messageBytes * hub.queueEvents);
   /** Whether the socket's credential still holds; else the socket is closed. A credential's end does not move, so one timer looks again then. */
-  const holding = (ws: ServerWebSocket<LiveSocketData>): boolean => {
+  const holding = async (ws: ServerWebSocket<LiveSocketData>): Promise<boolean> => {
     const credential = ws.data.auth.credential;
-    const until = credential === null ? false : options.holds(credential.hash);
+    const until = credential === null ? false : await options.holds(credential.hash);
     if (until === false) {
       clearTimeout(ws.data.ends);
       ws.data.ends = undefined;
@@ -1650,7 +1650,7 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
     if (until !== null && ws.data.ends === undefined) {
       ws.data.ends = setTimeout(() => {
         ws.data.ends = undefined;
-        holding(ws);
+        void holding(ws);
       }, Math.min(Math.max(until - options.now(), 1), LONGEST_TIMER_MS));
     }
     return true;
@@ -1672,11 +1672,13 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
     sendPings: true,
     open(ws) {
       if (ws.data.chord) {
-        if (!holding(ws)) return;
-        ws.data.chord.onOpen((bytes) => {
-          try { ws.send(bytes); } catch { /* closed */ }
-        }, () => {
-          try { ws.close(); } catch { /* closed */ }
+        void holding(ws).then((ok) => {
+          if (!ok) return;
+          ws.data.chord?.onOpen((bytes) => {
+            try { ws.send(bytes); } catch { /* closed */ }
+          }, () => {
+            try { ws.close(); } catch { /* closed */ }
+          });
         });
         return;
       }
@@ -1687,10 +1689,10 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
       open++;
       budgets.set(ws.data, new LiveBudget(() => capacity));
       ws.data.counted = true;
-      holding(ws);
+      void holding(ws);
     },
-    message(ws, message) {
-      if (!holding(ws)) return;
+    async message(ws, message) {
+      if (!(await holding(ws))) return;
       if (ws.data.chord) {
         const bytes = typeof message === "string"
           ? new TextEncoder().encode(message)
