@@ -384,7 +384,7 @@ export async function commit<T>(call: Call, work: () => Promise<{ out: T; draft:
       if ((await store.chat(chat)) === null) return { out, done: null, gone: { missing: "chat", id: chat, exist: (await store.chats()).slice(-call.settings.nearMatches).map((c) => c.id) } };
       throw error;
     }
-  }, call.tool);
+  }, call.tool, undefined, `${call.scope.user}:${call.scope.chat}`);
 }
 
 // ---------------------------------------------------------------- what changed

@@ -28,7 +28,7 @@ import { worldSpot, type SpotTarget } from "../store/spot";
 import type { ViewLine } from "../store/words";
 import { rulesetData } from "./bestiary";
 import { type Call, type EngineDeps, oneOf, QUESTION, Reply, SEARCH_KINDS, type SearchKind, type StateHit, TEXT, type ToolSpec, WHOLE, YES_NO } from "./kit";
-import { baseOf, deliverCallFor, isPlaceFactPart, livePromiseOf, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
+import { baseOf, deliverCallFor, isPlaceFactPart, livePromiseOf, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, preloadPlaceFacts, sourcesNow, sourcesOf, withPlaceLines } from "../places";
 import { queryQuestsResult, searchedQuests } from "../quests/query";
 import { clockText, listDue, timeFrom } from "./ops-time";
 import { missed, missedData, severalText, unknownFields } from "./ops";
@@ -40,6 +40,17 @@ import { commit, Draft } from "./writing";
 /** Runs a pure store read through `deps.offThread` when available so long historical folds never run on RPE's main thread. */
 function runOffThread<T>(deps: Pick<EngineDeps, "offThread">, read: () => T): Promise<T> {
   return deps.offThread !== undefined ? deps.offThread(read) : Promise.resolve(read());
+}
+
+async function placeLinesPreloaded(call: Call, reading: Reading, places: readonly string[], extra: { part?: (typeof PLACE_FACT_PARTS)[number]; sources?: Awaited<ReturnType<typeof sourcesNow>> } = {}) {
+  const at = placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx, new Map<string, string | null>());
+  for (const place of places) {
+    call.signal.throwIfAborted();
+    await preloadPlaceFacts(at, place);
+  }
+  const settings = { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) };
+  return (place: string, lines: readonly ViewLine[]): ViewLine[] =>
+    withPlaceLines(lines, { at, place, settings, ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}), ...extra });
 }
 
 /** A reading for the call, or the reply that says why there is none. */
@@ -342,14 +353,8 @@ export const WORLD_QUERY: ToolSpec = {
         targets.push({ ref, for: key });
       }
       call.signal.throwIfAborted();
-      const times = new Map<string, string | null>();
-      const placeLines = (ref: string, lines: readonly ViewLine[]): ViewLine[] =>
-        withPlaceLines(lines, {
-          at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx, times),
-          place: ref.slice("place:".length),
-          settings: { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) },
-          ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}),
-        });
+      const renderPlace = await placeLinesPreloaded(call, reading, targets.flatMap((t) => (t.ref?.startsWith("place:") ? [t.ref.slice("place:".length)] : [])));
+      const placeLines = (ref: string, lines: readonly ViewLine[]): ViewLine[] => renderPlace(ref.slice("place:".length), lines);
       const block = await runOffThread(call.deps, () =>
         worldSpot(reading.view(), {
           targets,
@@ -423,18 +428,10 @@ export const WORLD_QUERY: ToolSpec = {
         { user: call.scope.user, chat: call.scope.chat }, at.id, baseOf(slice, at.id), held);
     }
     // A place's own lines carry its record; the levels below it are worded as the tree keeps them.
-    const times = new Map<string, string | null>();
-    const placeRecord = at.ref.startsWith("place:")
-      ? (lines: ViewLine[]): ViewLine[] =>
-          withPlaceLines(lines, {
-            at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx, times),
-            place: at.id,
-            settings: { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) },
-            ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}),
-            ...(part !== undefined ? { part } : {}),
-            ...(sources !== undefined ? { sources } : {}),
-          })
+    const renderPlace = at.ref.startsWith("place:")
+      ? await placeLinesPreloaded(call, reading, [at.id], { ...(part !== undefined ? { part } : {}), ...(sources !== undefined ? { sources } : {}) })
       : undefined;
+    const placeRecord = renderPlace ? (lines: ViewLine[]): ViewLine[] => renderPlace(at.id, lines) : undefined;
     const view = reading.view();
     const horizon = { due: call.deps.due, ahead: call.deps.dueAhead ?? WORLD_STATE_DEFAULTS.dueAhead };
     const entity = at.ref.startsWith("entity:") ? own(reading.state.world.entities, at.id) : undefined;

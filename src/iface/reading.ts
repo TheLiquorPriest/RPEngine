@@ -176,11 +176,15 @@ export class Reading {
       if (turn === null) return { missing: "trial", id: explicitTrial, exist: [] };
       const open = await store.trials.openByName(turn.id, explicitTrial);
       if (open === null) return { missing: "trial", id: explicitTrial, exist: (await store.trials.openOfTurn(turn.id)).map((t) => t.name) };
+      await store.ensureWorlds([open.baseState.world.revision, ...Object.values(open.baseState.others ?? {}).map((o) => o.world.revision)]);
       return { state: foldInputsOnto(env, open.baseState, open.changes, turn.id), turn, fromTrial: true };
     }
     if (call.trial === undefined && call.wakingWindow !== undefined && turn !== null) {
       const tableTrial = await store.trials.openByName(turn.id, call.wakingWindow);
-      if (tableTrial !== null) return { state: foldInputsOnto(env, tableTrial.baseState, tableTrial.changes, turn.id), turn, fromTrial: true };
+      if (tableTrial !== null) {
+        await store.ensureWorlds([tableTrial.baseState.world.revision, ...Object.values(tableTrial.baseState.others ?? {}).map((o) => o.world.revision)]);
+        return { state: foldInputsOnto(env, tableTrial.baseState, tableTrial.changes, turn.id), turn, fromTrial: true };
+      }
     }
     try {
       if (!call.agent.job && (!turn || ((call.tool === "world_query" || call.tool === "world_search") && (await store.projections.native(call.scope.chat, turn.id))))) {
@@ -199,13 +203,15 @@ export class Reading {
    * that is kept is loaded; one that cannot be is a fault, and throws.
    */
   static async of(call: ReadingCall): Promise<Reading | Unreadable> {
-    const { env } = call.deps;
+    const { env, store } = call.deps;
     const folded = await Reading.folded(call);
     if ("missing" in folded) return folded;
     const whole = folded.state;
+    await store.ensureWorlds([whole.world.revision, ...Object.values(whole.others ?? {}).map((o) => o.world.revision)]);
+    await store.ensureTookForState(whole);
     const state = call.reality === undefined ? whole : realityState(whole, call.reality);
     if (state === undefined) return { missing: "reality", id: call.reality ?? "", exist: reachable(whole, call).map(realityText) };
-    const doc = env.worlds(state.world.revision);
+    const doc = env.worlds(state.world.revision) ?? (await store.loadWorld(state.world.revision));
     if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${call.scope.chat} cannot be loaded`);
     return new Reading(call, whole, state, doc, env.registry.context(doc, state.world), folded.turn, folded.fromTrial === true);
   }
@@ -222,7 +228,9 @@ export class Reading {
 
   /** This call's reading over another state of the same world: a draft's, as it stands, so a later operation finds what an earlier one made. */
   over(state: StoreState, ctx: ReadContext): Reading {
-    return new Reading(this.call, this.whole, state, this.doc, ctx, this.turn, this.fromTrial);
+    const next = new Reading(this.call, this.whole, state, this.doc, ctx, this.turn, this.fromTrial);
+    next.reviewHeadValue = this.reviewHeadValue;
+    return next;
   }
 
   /** This call's reading of another reality of the same state, with that reality's world, as a call that names it reads it; undefined for one not open. */
@@ -232,7 +240,9 @@ export class Reading {
     const { env } = this.call.deps;
     const doc = env.worlds(state.world.revision);
     if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${this.call.scope.chat} cannot be loaded`);
-    return new Reading({ ...this.call, reality }, this.whole, state, doc, env.registry.context(doc, state.world), this.turn, this.fromTrial);
+    const next = new Reading({ ...this.call, reality }, this.whole, state, doc, env.registry.context(doc, state.world), this.turn, this.fromTrial);
+    next.reviewHeadValue = this.reviewHeadValue;
+    return next;
   }
 
   /** The reality this reading reads: the one at the top of its state. */

@@ -2,6 +2,7 @@
 // Wraps `porsager/postgres` with OID 20 (BIGINT) -> JS number parsing, deterministic parameter
 // binding, nested transaction SAVEPOINTs, and optional per-key transactional advisory locks.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import postgres, { type Sql, type TransactionSql } from "postgres";
 
 export type PgParam = string | number | boolean | Uint8Array | null;
@@ -304,13 +305,23 @@ export class PgTx implements PgQueryable {
 
 /** Top-level RPE PostgreSQL database wrapper over a pooled `porsager/postgres` connection. */
 export class PgDb implements PgQueryable {
-  readonly inTransaction = false;
+  private readonly activeTx = new AsyncLocalStorage<{ tx: PgTx; done: boolean }>();
   #closed = false;
 
   constructor(
     readonly sql: Sql,
     private readonly ownsPool = false,
   ) {}
+
+  get inTransaction(): boolean {
+    const frame = this.activeTx.getStore();
+    return frame !== undefined && !frame.done;
+  }
+
+  /** Runs `work` outside any active transaction context bound via `PgDb.tx`. */
+  exitTx<T>(work: () => T): T {
+    return this.activeTx.exit(work);
+  }
 
   get connectionUrl(): string | undefined {
     return poolConnectionUrls.get(this.sql);
@@ -320,36 +331,68 @@ export class PgDb implements PgQueryable {
     return this.#closed;
   }
 
+  private currentTx(): PgTx | undefined {
+    const frame = this.activeTx.getStore();
+    return frame && !frame.done ? frame.tx : undefined;
+  }
+
   async all<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row[]> {
+    const tx = this.currentTx();
+    if (tx) return await tx.all<Row>(text, params);
     const bound = bindSqlParams(text, params);
     const rows = await this.sql.unsafe(bound.sql, bound.values as never[]);
     return Array.from(rows) as unknown as Row[];
   }
 
   async get<Row = Record<string, unknown>>(text: string, params?: PgParams): Promise<Row | null> {
+    const tx = this.currentTx();
+    if (tx) return await tx.get<Row>(text, params);
     const bound = bindSqlParams(text, params);
     const rows = await this.sql.unsafe(bound.sql, bound.values as never[]);
     return (rows[0] as unknown as Row | undefined) ?? null;
   }
 
   async run(text: string, params?: PgParams): Promise<{ changes: number }> {
+    const tx = this.currentTx();
+    if (tx) return await tx.run(text, params);
     const bound = bindSqlParams(text, params);
     const rows = await this.sql.unsafe(bound.sql, bound.values as never[]);
     return { changes: rows.count ?? 0 };
   }
 
   async exec(text: string): Promise<void> {
+    const tx = this.currentTx();
+    if (tx) {
+      await tx.exec(text);
+      return;
+    }
     await this.sql.unsafe(text).simple();
   }
 
   async tx<T>(work: (tx: PgTx) => Promise<T>, options?: PgTxOptions): Promise<T> {
+    const existing = this.currentTx();
+    if (existing) {
+      return await existing.tx(async (sp) => {
+        const frame = { tx: sp, done: false };
+        try {
+          return await this.activeTx.run(frame, () => work(sp));
+        } finally {
+          frame.done = true;
+        }
+      }, options);
+    }
     const mode = txMode(options);
     const body = async (txSql: TransactionSql) => {
       const tx = new PgTx(txSql);
       if (options?.lockKey) {
         await tx.get("SELECT pg_advisory_xact_lock(hashtext($1))", [options.lockKey]);
       }
-      return await work(tx);
+      const frame = { tx, done: false };
+      try {
+        return await this.activeTx.run(frame, () => work(tx));
+      } finally {
+        frame.done = true;
+      }
     };
     if (mode) {
       return (await this.sql.begin(mode, body)) as T;

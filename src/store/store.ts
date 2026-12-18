@@ -650,6 +650,31 @@ export class Store {
     }
   }
 
+  /** Caches `tookAt` entity-id set for a reality in `envOf(user)`'s sync cache. */
+  setLoadedTook(user: string, reality: string, ids: ReadonlySet<string>): void {
+    this.loadedTook.set(`${user}\0${reality}`, ids);
+  }
+
+  /** Ensures `loadedTook` is warm for every non-first reality present in `state`. */
+  async ensureTookForState(user: string, state: StoreState): Promise<void> {
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    const check = (id: string | undefined) => {
+      if (!id || id === FIRST_REALITY || seen.has(id)) return;
+      seen.add(id);
+      if (!this.loadedTook.has(`${user}\0${id}`)) missing.push(id);
+    };
+    check(state.reality?.id);
+    for (const id of Object.keys(state.others ?? {})) check(id);
+    if (missing.length === 0) return;
+    await Promise.all(
+      missing.map(async (name) => {
+        const set = await this.tookAt(user, name);
+        if (set) this.loadedTook.set(`${user}\0${name}`, set);
+      }),
+    );
+  }
+
   /** Preloads `realityOf` and `tookAt` entries referenced by a fold batch into `envOf(user)`'s sync cache. */
   async preloadRealitiesForFold(
     user: string,
@@ -718,15 +743,22 @@ export class Store {
   }
 
   wrote(user: string, chats: readonly string[] | null): void {
-    this.txStorage.exit(() => {
-      for (const listener of this.writeListeners) {
-        try {
-          listener(user, chats);
-        } catch (error) {
-          this.log?.("A listener of the store's writes failed.", { error: error instanceof Error ? error.message : String(error) });
+    const dispatch = () => {
+      this.txStorage.exit(() => {
+        for (const listener of this.writeListeners) {
+          try {
+            listener(user, chats);
+          } catch (error) {
+            this.log?.("A listener of the store's writes failed.", { error: error instanceof Error ? error.message : String(error) });
+          }
         }
-      }
-    });
+      });
+    };
+    if ("exitTx" in this.pool && typeof this.pool.exitTx === "function") {
+      (this.pool as { exitTx(fn: () => void): void }).exitTx(dispatch);
+    } else {
+      dispatch();
+    }
   }
 
   private readonly worldListeners = new Set<(change: WorldChange) => void>();
@@ -1181,6 +1213,7 @@ export class Store {
     await this.addSnapshotParts(user, rows.manifest);
     if (prev) await this.releaseSnapshotParts(user, [prev.state]);
     await this.dropUnheld(user, rows.parts);
+    this.loadedRealities.set(`${user}\0${change}`, slice);
   }
 
   async realityOf(user: string, change: number): Promise<RealityState | undefined> {
@@ -1285,6 +1318,21 @@ export class UserStore {
 
   get trials(): TrialStore {
     return new TrialStore(() => this.store.db, this.id);
+  }
+
+  /** Loads a world revision into the store's synchronous cache when needed. */
+  async loadWorld(revision: string | null): Promise<WorldDoc | undefined> {
+    return await this.store.loadWorld(revision);
+  }
+
+  /** Preloads every world revision referenced by `revisions` before synchronous folding/reading. */
+  async ensureWorlds(revisions: Iterable<string | null | undefined>): Promise<void> {
+    await this.store.ensureWorlds(revisions);
+  }
+
+  /** Ensures `envOf(user).took` is warm for every non-first reality present in `state`. */
+  async ensureTookForState(state: StoreState): Promise<void> {
+    await this.store.ensureTookForState(this.id, state);
   }
 
   async jobPurpose(jobId: string): Promise<string | null> {
@@ -2366,7 +2414,7 @@ export class UserStore {
         );
         made.push(inserted!.id);
       }
-      await this.keepRealities(slices, outcomes, made);
+      await this.keepRealities(slices, outcomes, made, inputs);
       await this.dropSnapshotsThrough(turnId);
       return made;
     }, nodes);
@@ -2508,7 +2556,7 @@ export class UserStore {
         );
         made.push(inserted!.id);
       }
-      await this.keepRealities(slices, outcomes, made);
+      await this.keepRealities(slices, outcomes, made, inputs);
       if (later) await this.dropKept(await this.nodesDown('SELECT id FROM turn WHERE "user" = ?1 AND created >= ?2', now), "cache");
       return made;
     }, later ? undefined : new Set<string>());
@@ -2549,11 +2597,15 @@ export class UserStore {
     return rows.reduce((most, r) => Math.max(most, Number(/^r(\d+)$/.exec(r.id ?? "")?.[1] ?? 0)), 1);
   }
 
-  private async keepRealities(slices: ReadonlyMap<number, RealityState | null>, outcomes: readonly Outcome[], ids: readonly number[]): Promise<void> {
+  private async keepRealities(slices: ReadonlyMap<number, RealityState | null>, outcomes: readonly Outcome[], ids: readonly number[], inputs: readonly ChangeInput[]): Promise<void> {
     for (const [i, slice] of slices) {
       const id = ids[i];
       if (slice !== null && id !== undefined && outcomes[i]?.applied === true) {
         await this.store.storeReality(this.id, id, slice);
+        const input = inputs[i];
+        if (input && isRecord(input.value) && typeof input.value.id === "string") {
+          this.store.setLoadedTook(this.id, input.value.id, new Set(Object.keys(slice.world.entities)));
+        }
       }
     }
   }

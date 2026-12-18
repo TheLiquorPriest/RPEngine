@@ -757,6 +757,7 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     stagedCall = { ...stagedCall, buildFurther: true, preJobEntities };
   }
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
+  if (merge) base.reviewHeadValue = await reviewHead(stagedCall, base.turn);
   const tried = attempt(stagedCall, base, writeOps, new Set());
   if (tried.unread) return refusal(stagedCall, tried, explain);
   // A failed lane probe may have yielded no permissions. Never apply a merge that became readable since then.
@@ -918,6 +919,7 @@ async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLa
   if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
   const begunDeliveries = await prepareDeliveries(stagedCall, writing);
   if (begunDeliveries !== undefined) stagedCall = { ...stagedCall, begunDeliveries };
+  if (writing.some((a) => a.def.name === "merge")) base.reviewHeadValue = await reviewHead(stagedCall, base.turn);
   const tried = attempt(stagedCall, base, writing, new Set());
   if (tried.unread) return [];
   const lanes = [...new Set(writing.map((a) => a.lane))];

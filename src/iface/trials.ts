@@ -26,6 +26,7 @@ import { readingOrOffThread, unreadable } from "./fixed";
 import { type Call, Reply, TEXT, type ToolSpec, YES_NO } from "./kit";
 import { type Unread, WRITE_OPS_BY_NAME } from "./ops";
 import { prepareStage } from "./ops-stage";
+import { reviewHead } from "./ops-things";
 import { clockText, timeFrom } from "./ops-time";
 import { foldInputsOnto, Reading, saysUnreadable } from "./reading";
 import { realityState } from "./reality";
@@ -193,6 +194,7 @@ export async function runInTrial(
     await prepareBases(call, asked);
     const beatHours = await prepareStage(call, asked);
     const runCall = beatHours !== undefined ? { ...call, beatHours } : call;
+    if (asked.some((a) => a.def.name === "merge")) base.reviewHeadValue = await reviewHead(runCall, base.turn);
     const run = attempt(runCall, base, asked, new Set());
     if (run.unread) return refusal(call, run, explain);
     const turnId = base.turn?.id ?? "";

@@ -34,7 +34,7 @@ export {
 } from "./promises";
 export { type PlaceLinesInput, placeLines, placeLinesAt, withPlaceLines } from "./lines";
 export { isPlaceFactPart, PLACE_FACT_PARTS, PLACE_PARTS, type PlaceFactPart, type PlacePart } from "./parts";
-export { accessOf, doorsOf, entryOf, type FactReader, factReader, factsOfPart, featuresOf, fixturesOf, gridOf, newest, type PlaceAt, placeAt, placeAtState, placeDef, placeKindOf, rowFields, sinceOf, zonesOf } from "./record";
+export { accessOf, doorsOf, entryOf, type FactReader, factReader, factsOfPart, featuresOf, fixturesOf, gridOf, newest, type PlaceAt, placeAt, placeAtState, placeDef, placeKindOf, preloadPlaceFacts, rowFields, sinceOf, zonesOf } from "./record";
 export { PLACES_DEFAULTS, PLACES_SETTING_DEFS, PLACES_SETTINGS, type PlacesSettings } from "./settings";
 export { drawnFrom, type EntryNow, type PlaceBinding, type PlaceSources, type PlaceSourceShown, type PlaceSourcesReader, sourcesNow } from "./sources";
 export { type PlaceReadDeps, placeRow, placeRows, readPlace, sourceRows } from "./read";

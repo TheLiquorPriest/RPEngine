@@ -88,7 +88,7 @@ export const IFACE_SETTINGS: readonly Setting[] = Object.values(IFACE_SETTING_DE
 
 /** The application's one write queue (`App.writes`): every change the tools record goes through it. */
 export interface Writes {
-  run<T>(write: (tx: PgTx) => Promise<T> | T, label?: string): Promise<T>;
+  run<T>(write: (tx: PgTx) => Promise<T> | T, label?: string, signal?: AbortSignal, lockKey?: string): Promise<T>;
 }
 
 /** One thing a span of time brings due, as the store lists it (`src/store/due.ts`): data only, nothing applied. */
