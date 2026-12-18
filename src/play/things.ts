@@ -18,11 +18,11 @@ import { stateIn } from "./realities";
  * The context a chat is read in at its head: its played world and its state (the things, and the walk the map panel's dock shows); with
  * `reality`, as it is in that reality, which a page only looks at (`stateIn`).
  */
-export function chatContext(store: Store, user: string, chat: string, reality: string | null = null, snapshot?: () => StoreState): ReadContext {
+export async function chatContext(store: Store, user: string, chat: string, reality: string | null = null, snapshot?: () => StoreState): Promise<ReadContext> {
   const s = store.user(user);
-  const row = store.db.query<{ world: string | null; revision: string | null }, [string, string]>("SELECT world, revision FROM chat WHERE user=? AND id=?").get(user, chat);
+  const row = await store.db.get<{ world: string | null; revision: string | null }>('SELECT world, revision FROM chat WHERE "user"=$1 AND id=$2', [user, chat]);
   if (row === null || row.world === null) throw new RouteError(404, `Chat ${chat} plays no world of yours.`);
-  const head = snapshot?.() ?? s.projectedHead(chat).state;
+  const head = snapshot?.() ?? (await s.projectedHead(chat)).state;
   const state = stateIn(head, chat, reality, store.env.worlds).world;
   const doc = store.env.worlds(state.revision) ?? (row.revision === null || state !== head.world ? undefined : store.env.worlds(row.revision));
   if (doc === undefined) throw new RouteError(404, `Chat ${chat}'s world is not kept.`);
@@ -36,7 +36,10 @@ const answer = shape.json();
  * today's pure read asked of the played world and the state at the chat's head, and the routes call them.
  */
 export function thingsOps(store: Store) {
-  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T): Promise<JsonValue> => (await store.afar(() => readPass(() => run(chatContext(store, user, chat))))) as unknown as JsonValue;
+  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T): Promise<JsonValue> => {
+    const ctx = await chatContext(store, user, chat);
+    return readPass(() => run(ctx)) as unknown as JsonValue;
+  };
   return {
     read,
     /** The chat's things at its head: each thing in play with who has it, where it stands and why it is theirs. */

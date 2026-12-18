@@ -39,7 +39,7 @@ export interface WorldQueryInput {
 
 export type WorldQueryOutput = { entries: string[] } | {
   fields: Map<string, Record<string, unknown>>;
-  advice?: NonNullable<ReturnType<typeof itemAdvice>>;
+  advice?: NonNullable<Awaited<ReturnType<typeof itemAdvice>>>;
   reply: Pick<Reply, "parts" | "kinds" | "values" | "trees" | "details" | "failed">;
 };
 
@@ -166,16 +166,16 @@ export async function projectWorld(input: WorldQueryInput, store: Store,
   const { parts, kinds, values, trees, details, failed } = reply;
   const output: WorldQueryOutput = { reply: { parts, kinds, values, trees, details, failed }, fields };
   if (input.review && !failed && isItemReviewer(call)) {
-    const advice = reviewItems(store, call, args, input.review);
+    const advice = await reviewItems(store, call, args, input.review);
     if (advice) output.advice = advice;
   }
   return output;
 }
 
 /** Read the tail by the existing (user, turn, ord) index inside this same guarded SQLite snapshot. */
-function reviewItems(store: Store, call: Call, args: JsonObject, review: NonNullable<WorldQueryInput["review"]>) {
-  const reading = Reading.of(call);
-  if ("missing" in reading || !reading.turn || reading.fromTrial || reviewHead(call, reading.turn) === undefined) return;
+async function reviewItems(store: Store, call: Call, args: JsonObject, review: NonNullable<WorldQueryInput["review"]>) {
+  const reading = await Reading.of(call);
+  if ("missing" in reading || !reading.turn || reading.fromTrial || (await reviewHead(call, reading.turn)) === undefined) return;
   const { turn } = reading;
   const named = review.kind === "write" ? review.reality : args.reality;
   let selected = reading;
@@ -187,15 +187,16 @@ function reviewItems(store: Store, call: Call, args: JsonObject, review: NonNull
     selected = other;
   }
   const limit = call.settings.itemAdviceChanges;
-  const ids = review.kind === "write" ? review.ids : store.db.query<{ id: number }, [string, string, number]>(
-    "SELECT id FROM change WHERE user = ? AND turn = ? ORDER BY ord DESC LIMIT ?",
-  ).all(call.scope.user, turn.id, limit).map(({ id }) => id).reverse();
+  const ids = review.kind === "write" ? review.ids : (await store.db.all<{ id: number }>(
+    'SELECT id FROM change WHERE "user" = $1 AND turn = $2 ORDER BY ord DESC LIMIT $3',
+    [call.scope.user, turn.id, limit],
+  )).map(({ id }) => id).reverse();
   if (!ids.length || ids.length > limit) return;
   const rows = [];
   for (const id of ids) {
-    const row = call.deps.store.change(id);
+    const row = await call.deps.store.change(id);
     if (!row || row.turn !== turn.id) return;
     rows.push(row);
   }
-  return itemAdvice(call, selected, rows);
+  return await itemAdvice(call, selected, rows);
 }

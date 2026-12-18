@@ -108,7 +108,7 @@ export async function secrecyAt(deps: SecrecyDeps, at: LoreScope, state: Readonl
  */
 export function secrecyRules(deps: SecrecyDeps): (ask: SecrecyQuestion, signal: AbortSignal) => Promise<SecrecyAnswer> {
   return async (ask) => {
-    const start = deps.store.user(ask.user).turnStart(ask.chat, ask.path, ask.point);
+    const start = await deps.store.user(ask.user).turnStart(ask.chat, ask.path, ask.point);
     const verdict = await secrecyAt(deps, { user: ask.user, chat: ask.chat }, start.state.world, ask.entries.map(candidateOf));
     return { disabled: verdict.disabled, enabled: verdict.enabled, mutated: verdict.mutated ?? [] };
   };
@@ -129,7 +129,7 @@ export interface SecrecyReceipt {
  */
 export function secrecyOnReceipt(deps: SecrecyDeps): (ask: SecrecyReceipt, signal: AbortSignal) => Promise<SecrecyAnswer> {
   return async (ask) => {
-    const start = deps.store.user(ask.user).turnStart(ask.chat, ask.path, ask.point);
+    const start = await deps.store.user(ask.user).turnStart(ask.chat, ask.path, ask.point);
     const verdict = await secrecyAt(deps, { user: ask.user, chat: ask.chat }, start.state.world, ask.entries);
     return { disabled: verdict.disabled, enabled: verdict.enabled, mutated: verdict.mutated ?? [] };
   };

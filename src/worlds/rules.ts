@@ -67,7 +67,7 @@ async function ownState(d: RulesDeps): Promise<StoreState> {
 
 /** The chat's world, its draft, and the chat's state, refusing where a revision cannot be made from the chat as it stands. */
 async function ground(d: RulesDeps): Promise<Ground> {
-  const row = d.s.chat(d.chat);
+  const row = await d.s.chat(d.chat);
   if (row === null || row.world === null) throw new RulesRefused("no_world");
   const state = await ownState(d);
   const head = await d.worlds.read(d.user, row.world);

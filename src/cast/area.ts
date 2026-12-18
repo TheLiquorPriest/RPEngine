@@ -65,9 +65,9 @@ export function castArea(takes: () => CastTakes): Area {
         // existing stage cache before reconstructing the whole story path.
         if (turns.length === 1) {
           const turn = turns[0]!;
-          const stage = await taken.store.afar(() => stageAt(taken.store, user, chat, turn));
+          const stage = await stageAt(taken.store, user, chat, turn);
           if (stage) read.set(turn, stage);
-        } else await taken.store.afar(() => stagesAt(taken.store, user, chat, turns, read));
+        } else await stagesAt(taken.store, user, chat, turns, read);
         return new Map([...read].map(([turn, stage]) => [turn, countedOn(stage)]));
       };
       const deps: CastRoutesDeps = { ...taken, onStage, writes: at.writes, changed: (chat) => stateChanged(at.live, chat) };

@@ -10,7 +10,7 @@
 //
 // What is here is the lore's own word on the write (whether the entry is one it knows) and the reading.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { hasOwn } from "../shared/json";
 import { storySliceOf } from "../story/fold";
 import { refuseJoined, type Store } from "../store";
@@ -22,7 +22,7 @@ import type { LoreWorlds } from "./sources";
  * The lore's word on an overlay's entry: null when it knows the entry in the chat as it was named; `as` when it knows it and the id shown for it is another (an id of
  * today's lore index, named for the same entry as `e-12`); else the entry it does not know and any near it. The shape of the story's `LoreOverlay`.
  */
-export type OverlayCheck = (db: Database, input: { user: string; chat: string; turn: string | null; entry: string }) => { unknown: string; near?: string[] } | { as: string } | null;
+export type OverlayCheck = (db: PgQueryable, input: { user: string; chat: string; turn: string | null; entry: string }) => Promise<{ unknown: string; near?: string[] } | { as: string } | null>;
 
 /**
  * The lore's word on an overlay's entry, for the story's `overlay` operation, asked inside the call's queued write before anything
@@ -32,16 +32,16 @@ export type OverlayCheck = (db: Database, input: { user: string; chat: string; t
  * the typed error naming the turn it joined (`refuseJoined`).
  */
 export function overlayCheck(worlds: LoreWorlds): OverlayCheck {
-  return (db: Database, input) => {
-    if (input.turn !== null) refuseJoined(db, input.user, input.turn);
+  return async (db: PgQueryable, input) => {
+    if (input.turn !== null) await refuseJoined(db, input.user, input.turn);
     const shown = loreRefOf(input.entry);
-    const ref = shown ?? loreRefIn(db, input.user, input.entry);
-    const world = ref?.kind === "book" ? null : worlds.at(input.user, input.chat, input.turn ?? undefined);
+    const ref = shown ?? (await loreRefIn(db, input.user, input.entry));
+    const world = ref?.kind === "book" ? null : await worlds.at(input.user, input.chat, input.turn ?? undefined);
     // A world entry is known when it is numbered and is an entry of the chat's own world.
-    const numbered = ref?.kind === "world" ? db.query<{ world: string; key: string }, [string, number]>("SELECT world, key FROM lore_world_number WHERE user = ? AND n = ?").get(input.user, ref.n) : null;
+    const numbered = ref?.kind === "world" ? await db.get<{ world: string; key: string }>('SELECT world, key FROM lore_world_number WHERE "user" = $1 AND n = $2', [input.user, ref.n]) : null;
     const known =
       ref?.kind === "book"
-        ? db.query<{ n: number }, [string, number]>("SELECT n FROM lore_entry_number WHERE user = ? AND n = ?").get(input.user, ref.n) !== null
+        ? (await db.get<{ n: number }>('SELECT n FROM lore_entry_number WHERE "user" = $1 AND n = $2', [input.user, ref.n])) !== null
         : ref?.kind === "world" && world !== null && numbered !== null && numbered.world === world.world.id && hasOwn(world.world.lore, numbered.key);
     if (known) return shown === null && ref?.kind === "book" ? { as: bookEntryId(ref.n) } : null;
     const asked = foldName(input.entry);
@@ -53,7 +53,7 @@ export function overlayCheck(worlds: LoreWorlds): OverlayCheck {
             return asked !== "" && names.some((n) => foldName(n) === asked) ? [key] : [];
           });
     // The near entries are named as the map names them, so each is numbered here, in the caller's write.
-    const numbers = world === null ? new Map<string, number>() : giveWorldNumbers(db, input.user, world.world.id, matches);
+    const numbers = world === null ? new Map<string, number>() : await giveWorldNumbers(db, input.user, world.world.id, matches);
     const near = matches.flatMap((key) => {
       const n = numbers.get(key);
       return n === undefined ? [] : [worldEntryId(n)];
@@ -86,12 +86,10 @@ export interface OverlayNote {
 }
 
 /** The overlays of the folded state at `turn` of `chat` (null: the chat's head), in the path's order and in their places within a turn. */
-export function overlayRows(store: Store, user: string, chat: string, turn: string | null): OverlayRow[] {
+export async function overlayRows(store: Store, user: string, chat: string, turn: string | null): Promise<OverlayRow[]> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return [];
-  const folded = turn === null
-    ? (store.thread === "worker" && !store.projections.isCurrent(user, chat) ? u.headState(chat) : u.projectedHead(chat))
-    : u.stateAt(turn);
+  if ((await u.chat(chat)) === null) return [];
+  const folded = turn === null ? await u.projectedHead(chat) : await u.stateAt(turn);
   return storySliceOf(folded.state).overlays.map((o, i) => ({ id: i + 1, entry: o.entry, note: o.note, turn: o.turn, number: o.n, by: o.by, agent: null }));
 }
 

@@ -8,7 +8,7 @@
 // file again. The original stays attached. The older minds pack's notes of the character are one
 // more such file, `minds` (`carried.ts`), read from the state at the reading's point.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { isRecord } from "../shared/json";
 import type { UserStore } from "../store";
 import { IMPORTED_KIND } from "./carried";
@@ -31,9 +31,9 @@ export function fileName(file: CastItem): string {
 }
 
 /** The text of a carried file as the reading shows it: the version its item names, as it was attached; null when none is. */
-export function importedText(db: Database, user: string, file: CastItem): string | null {
+export async function importedText(db: PgQueryable, user: string, file: CastItem): Promise<string | null> {
   const version = file.fields.version;
-  return typeof version === "number" ? fileText(db, user, file.character, fileName(file), version) : null;
+  return typeof version === "number" ? await fileText(db, user, file.character, fileName(file), version) : null;
 }
 
 /** The file of `files` that `said` names: by its name (`core.md`, or `core`), or by its item's id; case ignored. */
@@ -46,10 +46,10 @@ export function fileNamed(files: readonly CastItem[], said: string): CastItem | 
 }
 
 /** The carried files `by` attached on the turns named, by character: read from what those turns recorded, whatever path shows them. */
-export function filesAttachedOn(s: UserStore, turns: readonly string[], by: string): Map<string, Set<string>> {
+export async function filesAttachedOn(s: UserStore, turns: readonly string[], by: string): Promise<Map<string, Set<string>>> {
   const out = new Map<string, Set<string>>();
   for (const turn of turns) {
-    for (const c of s.changes(turn)) {
+    for (const c of await s.changes(turn)) {
       if (c.op !== CAST_WRITE || c.by !== by || !isRecord(c.value) || !isRecord(c.value.value)) continue;
       const file = c.value.value.file;
       if (c.value.part !== "mind" || c.value.value.kind !== IMPORTED_KIND || typeof file !== "string" || typeof c.value.character !== "string") continue;

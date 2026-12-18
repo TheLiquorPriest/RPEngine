@@ -86,6 +86,6 @@ export function coverageOf(record: StoryRecord): StoryCoverage {
  * What the record covers, read at a turn (what it and the turns before it recorded) or at the chat's head, over the messages of the
  * line the caller reads along (`messages`: the generation's path, a swipe's own line), else the chat's path.
  */
-export function storyCoverage(point: StoryPoint & { messages?: readonly PathEntry[] }): StoryCoverage {
-  return coverageOf(StoryRecord.read(point.store, point.user, storyAt(point.store.user(point.user), point.chat, point.turn, point.messages)));
+export async function storyCoverage(point: StoryPoint & { messages?: readonly PathEntry[] }): Promise<StoryCoverage> {
+  return coverageOf(await StoryRecord.read(point.store, point.user, await storyAt(point.store.user(point.user), point.chat, point.turn, point.messages)));
 }

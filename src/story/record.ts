@@ -55,19 +55,20 @@ export class StoryRecord {
    * job of his own that belongs to no turn, at the chat's head. A turn joined to another is refused as the store refuses it, naming
    * the turn it joined.
    */
-  static read(store: Store, user: string, at: StoryAt, job: string | null = null): StoryRecord {
+  static async read(store: Store, user: string, at: StoryAt, job: string | null = null): Promise<StoryRecord> {
     const u = store.user(user);
     if (at.turn === null) {
-      const state = u.projectedHead(at.chat).state;
+      const state = (await u.projectedHead(at.chat)).state;
       const head = storySliceOf(state);
       if (job === null) return new StoryRecord(at, head, questSliceOf(state));
       // His own job's writes are changes of no turn, placed when it ends: until then only the job reads them, on top of the head.
-      const own = store.db
-        .query<{ op: string; value: string; by: string | null }, [string, string, string]>("SELECT op, value, by FROM change WHERE user = ? AND chat = ? AND job = ? AND applied = 1 AND op LIKE 'story.%' ORDER BY ord")
-        .all(user, at.chat, job);
+      const own = await store.db.all<{ op: string; value: string; by: string | null }>(
+        'SELECT op, value, by FROM change WHERE "user" = $1 AND chat = $2 AND job = $3 AND applied = 1 AND op LIKE \'story.%\' ORDER BY ord',
+        [user, at.chat, job],
+      );
       return new StoryRecord(at, applyStory(head, own.map((c) => ({ op: c.op, value: JSON.parse(c.value) as JsonValue, turn: "", n: at.turns.length + 1, by: c.by }))), questSliceOf(state));
     }
-    const folded = job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
+    const folded = job === null ? await u.stateAt(at.turn) : await u.stateFor(at.turn, job);
     return new StoryRecord(at, storySliceOf(folded.state), questSliceOf(folded.state));
   }
 
@@ -194,8 +195,9 @@ export interface StoryRecorded {
 }
 
 /** The id the next change of the store's table is given, which the first write of a new item takes its id from. */
-export function nextChange(store: Store): number {
-  return (store.db.query<{ seq: number }, []>("SELECT seq FROM sqlite_sequence WHERE name = 'change'").get()?.seq ?? 0) + 1;
+export async function nextChange(store: Store): Promise<number> {
+  const row = await store.db.get<{ next: number }>("SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END AS next FROM change_id_seq");
+  return row?.next ?? 1;
 }
 
 /**
@@ -204,8 +206,8 @@ export function nextChange(store: Store): number {
  * item is given its id from its first change (its part and that change's number). A turn joined to another is refused with the typed
  * error naming the turn it joined; a job's writes take effect where the store places a job's.
  */
-export function recordStory(store: Store, writer: StoryWriter, list: readonly (StoryWrite | StoryOverlayWrite)[]): StoryRecorded[] {
-  const first = nextChange(store);
+export async function recordStory(store: Store, writer: StoryWriter, list: readonly (StoryWrite | StoryOverlayWrite)[]): Promise<StoryRecorded[]> {
+  const first = await nextChange(store);
   const given = new Map<string, string>();
   const items: (string | null)[] = [];
   const inputs = list.map((w, i): ChangeInput => {
@@ -220,8 +222,8 @@ export function recordStory(store: Store, writer: StoryWriter, list: readonly (S
     return { ...base, ...(w.stamp ?? {}), op: STORY_OPS.write, value: { part: w.part, item, value: w.value } };
   });
   const u = store.user(writer.user);
-  const target = u.writeTarget({ chat: writer.chat, turn: writer.turn, job: writer.job });
-  const { changes } = u.record(target, inputs);
+  const target = await u.writeTarget({ chat: writer.chat, turn: writer.turn, job: writer.job });
+  const { changes } = await u.record(target, inputs);
   return changes.map((c, i) => ({ change: c.id, item: items[i] ?? null }));
 }
 
@@ -234,13 +236,13 @@ export interface StoryWritten {
 }
 
 /** `recordStory` for writes of items only. */
-export function writeStory(store: Store, writer: StoryWriter, writes: readonly StoryWrite[]): StoryWritten[] {
-  return recordStory(store, writer, writes).map((r, i) => ({ change: r.change, item: r.item as string, part: (writes[i] as StoryWrite).part, value: (writes[i] as StoryWrite).value }));
+export async function writeStory(store: Store, writer: StoryWriter, writes: readonly StoryWrite[]): Promise<StoryWritten[]> {
+  return (await recordStory(store, writer, writes)).map((r, i) => ({ change: r.change, item: r.item as string, part: (writes[i] as StoryWrite).part, value: (writes[i] as StoryWrite).value }));
 }
 
 /** The story record at the chat's head, as the store last compared the chat's messages: its parts' items, threads and arcs. */
-export function storyHead(store: Store, user: string, chat: string): StoryRecord {
-  return StoryRecord.read(store, user, storyAt(store.user(user), chat, null));
+export async function storyHead(store: Store, user: string, chat: string): Promise<StoryRecord> {
+  return await StoryRecord.read(store, user, await storyAt(store.user(user), chat, null));
 }
 
 /** A settled commitment thread (`by` + `end`) whose person has not yet been told (`told !== true`), for the keeper after the reply (`4.01-means.md` §3.8a, task 4.66 (d)). */

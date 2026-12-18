@@ -39,14 +39,14 @@ export interface OverwriteHit {
  * Returns the active-path context for `writerTurn` in `chat` when at least one later turn stands
  * after `writerTurn` on the chat's active path; null when `writerTurn` is null, at head, or off path.
  */
-export function laterPathContext(userStore: UserStore, chat: string, writerTurn: string | null): LaterPathContext | null {
+export async function laterPathContext(userStore: UserStore, chat: string, writerTurn: string | null): Promise<LaterPathContext | null> {
   if (writerTurn === null || writerTurn === "") return null;
-  if (userStore.chat(chat) === null) return null;
-  const resolved = userStore.turn(writerTurn) !== null ? (userStore.joinedTo(writerTurn) ?? writerTurn) : writerTurn;
-  const pathTurns = userStore.path(chat).flatMap((entry) => (entry.turn === null ? [] : [entry.turn]));
+  if ((await userStore.chat(chat)) === null) return null;
+  const resolved = (await userStore.turn(writerTurn)) !== null ? ((await userStore.joinedTo(writerTurn)) ?? writerTurn) : writerTurn;
+  const pathTurns = (await userStore.path(chat)).flatMap((entry) => (entry.turn === null ? [] : [entry.turn]));
   const idx = pathTurns.indexOf(resolved);
   if (idx < 0 || idx >= pathTurns.length - 1) return null;
-  const turnRow = userStore.turn(resolved);
+  const turnRow = await userStore.turn(resolved);
   const writerOrder = turnRow !== null ? turnRow.depth + 1 : idx + 1;
   return {
     writerTurn: resolved,

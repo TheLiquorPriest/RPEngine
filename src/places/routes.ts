@@ -55,11 +55,11 @@ async function refuse(deps: PlacesRoutesDeps, user: string, chat: string, status
 async function readingAt(deps: PlacesRoutesDeps, user: string, chat: string, turn: string | null): Promise<PlaceAt> {
   const s = deps.store.user(user);
   if (turn !== null) {
-    const row = s.turn(turn);
+    const row = await s.turn(turn);
     if (row === null || row.chat !== chat) return refuse(deps, user, chat, 404, "no_turn", { id: turn });
     if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
   }
-  const at = await deps.store.afar(() => placeAt(deps.store, user, chat, turn));
+  const at = await placeAt(deps.store, user, chat, turn);
   if (at === null) return refuse(deps, user, chat, 404, "no_chat", { id: chat });
   return at;
 }
@@ -80,8 +80,8 @@ export function placesOps(deps: PlacesRoutesDeps) {
     /** The chat's places as it plays them, a page at a time, at the chat's newest turn or as it stood at one of its turns. */
     list: async (user: string, chat: string, ask: { turn?: string | undefined; after?: string | undefined; limit: number }): Promise<PlacesPage> => {
       const at = await readingAt(deps, user, chat, ask.turn ?? null);
-      if (ask.turn === undefined && at.u.projections.isCurrent(chat)) {
-        const ids = at.u.projections.places(chat, { after: ask.after, limit: ask.limit + 1 });
+      if (ask.turn === undefined && (await at.u.projections.isCurrent(chat))) {
+        const ids = await at.u.projections.places(chat, { after: ask.after, limit: ask.limit + 1 });
         if (!ids) return refuse(deps, user, chat, 409, "place_gone", { id: ask.after! });
         const items = ids.slice(0, ask.limit).map(id => placeRow(at, id)!);
         return { items, next: ids.length > items.length ? items.at(-1)?.place ?? null : null };

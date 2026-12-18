@@ -109,7 +109,7 @@ async function openingOf(call: Call, r: Reading, args: JsonObject, name: string)
   if (source === undefined) return { line: "no_reality", fields: { id: r.reality, exist: textOf(open.map(realityText)) } };
   if (isUnread(source)) return source;
   // The turns of this line, oldest first; the call's own turn has not ended, so it is never the newest by default.
-  const line = call.deps.store.line(call.scope.chat).map((t) => t.turn);
+  const line = (await call.deps.store.line(call.scope.chat)).map((t) => t.turn);
   const turnSaid = textArg(from, "turn");
   if (turnSaid !== undefined && !line.includes(turnSaid)) return { line: "no_turn", fields: { id: turnSaid, exist: textOf(line.slice(-call.settings.nearMatches)) } };
   const turn = turnSaid ?? line.filter((t) => t !== call.scope.turn).at(-1);

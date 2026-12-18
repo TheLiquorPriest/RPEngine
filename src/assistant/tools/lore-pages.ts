@@ -261,7 +261,7 @@ export const family: AssistantFamily = {
       async run(args, call) {
         return await serving(call, call.deps.services.loreproposals?.(), async (owner, user) => {
           const after = text(args.after);
-          const page = owner.writes(user, { ...(after === "" ? {} : { after }), limit: whole(args.limit) ?? 20 });
+          const page = await owner.writes(user, { ...(after === "" ? {} : { after }), limit: whole(args.limit) ?? 20 });
           return call.reply().line("writes_listed", { n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ page: plain(page) });
         });
       },

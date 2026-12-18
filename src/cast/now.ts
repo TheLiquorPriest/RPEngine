@@ -29,16 +29,17 @@ export interface CastNow {
 }
 
 /** The cast at the chat's head, for a chat the store holds or not (a chat it has not met has no rows, so a casting in force is the player's pin alone). */
-export function castNow(store: Store, user: string, chat: string): CastNow {
+export async function castNow(store: Store, user: string, chat: string): Promise<CastNow> {
   const u = store.user(user);
-  const record = u.chat(chat) === null ? null : CastRecord.read(store, user, castAt(u, chat, null));
-  const cast = charactersOf(store.db, user, chatLine(u, chat)).map((character) => ({ character, as: record === null ? character.pinned : (castingInForce(record, character)?.as ?? null) }));
-  const principals = cast
-    .filter((c) => c.as === "principal")
-    .map(({ character }): CastNowPrincipal => ({
+  const record = (await u.chat(chat)) === null ? null : await CastRecord.read(store, user, await castAt(u, chat, null));
+  const cast = (await charactersOf(store.db, user, await chatLine(u, chat))).map((character) => ({ character, as: record === null ? character.pinned : (castingInForce(record, character)?.as ?? null) }));
+  const principals: CastNowPrincipal[] = [];
+  for (const { character } of cast.filter((c) => c.as === "principal")) {
+    principals.push({
       character,
-      base: [...baseOf(store.db, user, character.id, chat).keys()],
+      base: [...(await baseOf(store.db, user, character.id, chat)).keys()],
       memories: (record?.of(character.id, "memory") ?? []).map((m) => ({ id: m.id, by: m.rows[0]?.agent == null ? "other" : "own", fromPerceptions: Array.isArray(m.fields.from) && m.fields.from.length > 0 })),
-    }));
+    });
+  }
   return { cast, principals };
 }

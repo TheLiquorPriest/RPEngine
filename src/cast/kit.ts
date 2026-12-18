@@ -4,7 +4,7 @@
 // every sentence of an answer from `.prompts/cast-answers.md`). An answer is data from the record
 // plus those lines, made with the engine's own answer builder, so every lane answers in one shape.
 
-import type { Database } from "bun:sqlite";
+import type { PgTx } from "../app";
 import type { ApprovalsPort, SharedWindowView } from "../shared/host-contracts";
 import type { JsonObject, Scope } from "rp-harness/contracts";
 import type { ConfigRead } from "../app/config-read";
@@ -351,8 +351,8 @@ export interface CastDeps {
   };
   /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */
   ledger?: {
-    recordLanded?(db: Database, user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source: string; writer: string }): void;
-    closeLanded?(db: Database, user: string, chat: string, people: readonly string[], targetTurn: string, closer: { piece: string; run: string; agent: string; turn: string; at: number }): void;
+    recordLanded?(db: PgTx, user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source: string; writer: string }): Promise<void> | void;
+    closeLanded?(db: PgTx, user: string, chat: string, people: readonly string[], targetTurn: string, closer: { piece: string; run: string; agent: string; turn: string; at: number }): Promise<void> | void;
     recordOverwrittenLater?(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> | void;
     tableBeat?(user: string, turn: string, table: string): string | null;
   };
@@ -428,10 +428,10 @@ export interface CastClock {
  * chat the store does not hold, or a state whose world it cannot find. Shown as the engine's own tools show a time, once the
  * clock is a recorded value (`clockRecorded`); its minutes count from the first, so memories are dated and fade all the same.
  */
-export function castClock(store: Store, user: string, chat: string, turn: string | null): CastClock | null {
+export async function castClock(store: Store, user: string, chat: string, turn: string | null): Promise<CastClock | null> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return null;
-  const folded = (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state;
+  if ((await u.chat(chat)) === null) return null;
+  const folded = (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state;
   const state = folded.world;
   const doc = store.env.worlds(state.revision);
   if (doc === undefined) return null;
@@ -442,9 +442,9 @@ export function castClock(store: Store, user: string, chat: string, turn: string
   return { now: state.clock, text: (at) => (shown ? formatClock(cal, at, placeOffset(world, at, here)) : null), day: (at) => (shown ? formatDay(cal, at, placeOffset(world, at, here)) : null) };
 }
 
-/** Async off-thread version of `castClock`: runs long uncached folds on a worker thread so RPE's event loop is never blocked. */
+/** Async alias of `castClock` kept for callers during the PostgreSQL cutover. */
 export function castClockOffThread(store: Store, user: string, chat: string, turn: string | null): Promise<CastClock | null> {
-  return store.afar(() => castClock(store, user, chat, turn));
+  return castClock(store, user, chat, turn);
 }
 
 /** A row's date in story time as answers and views show it (`{ date }`), or nothing: it has none, or the clock shows none yet. */
@@ -468,51 +468,37 @@ export interface CastReading {
  * The cast a call reads: at its turn, or at the chat's head when it has none; a call made in a job reads what that job wrote at
  * once. A line says what is missing when the scope names a chat or a turn the store does not have.
  */
-export function readingOr(call: CastCall, reply: Reply): CastReading | null {
+export async function readingOr(call: CastCall, reply: Reply): Promise<CastReading | null> {
   const user = call.deps.store.user(call.scope.user);
-  if (user.chat(call.scope.chat) === null) {
+  if ((await user.chat(call.scope.chat)) === null) {
     reply.line("no_chat", { id: call.scope.chat }).fail();
     return null;
   }
   const turn = call.scope.turn ?? null;
-  if (turn !== null && user.turn(turn)?.chat !== call.scope.chat) {
+  if (turn !== null && (await user.turn(turn))?.chat !== call.scope.chat) {
     reply.line("no_turn", { id: turn }).fail();
     return null;
   }
   return {
     store: call.deps.store,
     user,
-    chats: chatLine(user, call.scope.chat),
-    record: CastRecord.read(call.deps.store, call.scope.user, castAt(user, call.scope.chat, turn), call.agent.job ?? null),
-    clock: castClock(call.deps.store, call.scope.user, call.scope.chat, turn),
+    chats: await chatLine(user, call.scope.chat),
+    record: await CastRecord.read(call.deps.store, call.scope.user, await castAt(user, call.scope.chat, turn), call.agent.job ?? null),
+    clock: await castClock(call.deps.store, call.scope.user, call.scope.chat, turn),
   };
 }
 
-/** Like `readingOr`, running cold or long folds off RPE's main thread via `store.afar` so cast tools never stall the event loop. */
+/** Like `readingOr`, also checking `obsoletePersonal` and loading group job members. */
 export async function readingOrOffThread(call: CastCall, reply: Reply): Promise<CastReading | null> {
-  const user = call.deps.store.user(call.scope.user);
-  if (user.chat(call.scope.chat) === null) {
-    reply.line("no_chat", { id: call.scope.chat }).fail();
-    return null;
-  }
-  const turn = call.scope.turn ?? null;
-  if (turn !== null && user.turn(turn)?.chat !== call.scope.chat) {
-    reply.line("no_turn", { id: turn }).fail();
-    return null;
-  }
-  const chats = chatLine(user, call.scope.chat);
-  const { record, clock } = await call.deps.store.afar(() => ({
-    record: CastRecord.read(call.deps.store, call.scope.user, castAt(user, call.scope.chat, turn), call.agent.job ?? null),
-    clock: castClock(call.deps.store, call.scope.user, call.scope.chat, turn),
-  }));
-  const reading: CastReading = { store: call.deps.store, user, chats, record, clock };
+  const reading = await readingOr(call, reply);
+  if (reading === null) return null;
   const { agent, scope, deps } = call;
-  if (await deps.store.afar(() => obsoletePersonal(deps.store, scope, agent))) {
+  if (await obsoletePersonal(deps.store, scope, agent)) {
     reply.line("plays_none", { tool: call.tool }).fail();
     return null;
   }
   if (agent.job !== undefined && playsGroup(agent)) {
-    const group = agent.plays === undefined ? undefined : groupsOn(record, charactersOf(deps.store.db, scope.user, chats)).get(groupKey(agent.plays));
+    const group = agent.plays === undefined ? undefined : groupsOn(reading.record, await charactersOf(deps.store.db, scope.user, reading.chats)).get(groupKey(agent.plays));
     reading.jobMembers = group && deps.jobMembers ? await deps.jobMembers(scope, agent.job, group) : [];
   }
   return reading;
@@ -531,10 +517,10 @@ export function whoView(character: Pick<Character, "id" | "name">): JsonObject {
 }
 
 /** An item's fields as answers show them: a carried mind file shows its text, as it was attached, where the item names its version. */
-function fields(reading: CastReading, item: CastItem): JsonObject {
+async function fields(reading: CastReading, item: CastItem): Promise<JsonObject> {
   if (item.fields.kind !== IMPORTED_KIND) return castFields(item.part, item.fields);
   const { version: _version, ...rest } = item.fields;
-  return { ...rest, text: importedText(reading.store.db, reading.user.id, item) };
+  return { ...rest, text: await importedText(reading.store.db, reading.user.id, item) };
 }
 
 /**
@@ -542,9 +528,9 @@ function fields(reading: CastReading, item: CastItem): JsonObject {
  * of the turn that first wrote it and of the one that last did (null: this turn's reply, not saved
  * yet), and whether it was dropped. With `history`, every write of it on the path, oldest first.
  */
-export function itemView(reading: CastReading, item: CastItem, history = false): JsonObject {
+export async function itemView(reading: CastReading, item: CastItem, history = false): Promise<JsonObject> {
   const { record, clock } = reading;
-  const out: JsonObject = { id: item.id, ...fields(reading, item), ...datedAt(clock, item.at) };
+  const out: JsonObject = { id: item.id, ...(await fields(reading, item)), ...datedAt(clock, item.at) };
   out.since = record.at.replyOf(item.opened);
   out.touched = record.at.replyOf(item.touched);
   if (item.dropped) out.dropped = true;
@@ -581,18 +567,18 @@ export function sourceView(s: SourceState): JsonObject {
 }
 
 /** Detects cast item field writes tagged to an earlier turn that overwrite values last set by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)). */
-export function findCastOverwrites(
+export async function findCastOverwrites(
   store: Store,
   user: string,
   chat: string,
   writerTurn: string | null,
   writes: readonly { n?: number; op?: string; name?: string; character: string; part: RowPart; item: string | null; value: JsonObject }[],
-): { writerTurn: string; hits: OverwriteHit[] } | null {
+): Promise<{ writerTurn: string; hits: OverwriteHit[] } | null> {
   const userStore = store.user(user);
-  const ctx = laterPathContext(userStore, chat, writerTurn);
+  const ctx = await laterPathContext(userStore, chat, writerTurn);
   if (ctx === null) return null;
-  const headCast = CastRecord.read(store, user, castAt(userStore, chat, null));
-  const chats = chatLine(userStore, chat);
+  const headCast = await CastRecord.read(store, user, await castAt(userStore, chat, null));
+  const chats = await chatLine(userStore, chat);
   const hits: OverwriteHit[] = [];
   for (const w of writes) {
     if (w.item === null) continue;
@@ -605,7 +591,7 @@ export function findCastOverwrites(
       if (latestRow !== undefined && isLaterTurn({ turn: latestRow.turn, n: rowOrder }, ctx)) {
         const prevVal = field === "drop" ? headItem.dropped : headItem.fields[field];
         if (JSON.stringify(w.value[field] ?? null) === JSON.stringify(prevVal ?? null)) continue;
-        const whoLabel = w.name ?? findCharacter(store.db, user, chats, w.character)?.name ?? w.character;
+        const whoLabel = w.name ?? (await findCharacter(store.db, user, chats, w.character))?.name ?? w.character;
         const was = field === "drop" ? (headItem.dropped ? "dropped" : "standing") : formatWasValue(headItem.fields[field]);
         hits.push({
           ...(w.n !== undefined ? { n: w.n } : {}),

@@ -46,8 +46,8 @@ export function hereOf(at: PlaceAt, place: string): PlaceHere[] {
 }
 
 /** The beats of the story at a place, newest first: the setting's number of them with a count of the rest. */
-export function historyOf(at: PlaceAt, place: string, settings: Pick<PlacesSettings, "history">): { items: PlaceHistoryRow[]; more: number } {
-  const story = new StoryRecord(storyAt(at.u, at.chat, at.turn), storySliceOf(at.state), questSliceOf(at.state));
+export async function historyOf(at: PlaceAt, place: string, settings: Pick<PlacesSettings, "history">): Promise<{ items: PlaceHistoryRow[]; more: number }> {
+  const story = at.story ?? new StoryRecord(await storyAt(at.u, at.chat, at.turn), storySliceOf(at.state), questSliceOf(at.state));
   const ref = `place:${place}`;
   const beats = story.of("beat").filter((b) => b.fields.place_ref === ref);
   const newest = beats.slice().reverse();

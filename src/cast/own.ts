@@ -96,14 +96,15 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
       });
     }
   }
-  await reportCastOverwrites(call, reply, castOverwrites);
+  await reportCastOverwrites(call, reply, await castOverwrites);
   const after = await readingOrOffThread(call, reply);
   if (after === null) return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));
-  const shown = [...new Set(rows.map((r) => r.item))].flatMap((id) => {
+  const shown: JsonObject[] = [];
+  for (const id of new Set(rows.map((r) => r.item))) {
     const item = after.record.items.get(id);
-    return item === undefined ? [] : [{ ...itemView(after, item), source: sources.get(id) ?? null }];
-  });
+    if (item !== undefined) shown.push({ ...(await itemView(after, item)), source: sources.get(id) ?? null });
+  }
   reply.data({ [key]: shown }).receipt({ [key]: rows.map((r, i) => ({ n: items[i]?.n ?? i + 1, id: r.item })) });
   then?.(after);
   return reply;
@@ -250,7 +251,7 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
       continue;
     }
     // Toward a person by reference (a character of the chat, or the world's person), the name as written beside it: a rename follows, and the id joins the same relationship.
-    const toward = towardOf(call.deps.store.db, call.scope.user, self.reading.chats, ctx ??= worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat), value.with);
+    const toward = await towardOf(call.deps.store.db, call.scope.user, self.reading.chats, ctx ??= await worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat), value.with);
     writes.push({ character: self.character.id, part: "relationship", item: relationshipItemId(self.character.id, toward.ref), value: { ...value, with: toward.name, toward: toward.ref }, ...stampOn(it.prov) });
   }
   const done = await writeOwn(call, reply, self.writer, items, writes, RELATIONSHIP_READS, "relationships");

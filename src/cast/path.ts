@@ -18,10 +18,10 @@ export interface CastAt {
 }
 
 /** The cast's path in `chat`, read at `turn` (null: the chat's head). */
-export function castAt(user: UserStore, chat: string, turn: string | null, count?: number): CastAt {
+export async function castAt(user: UserStore, chat: string, turn: string | null, count?: number): Promise<CastAt> {
   // The chat's line of turns, each at the reply it stands at (`UserStore.line`): a turn a branch shares stays on it after a continue.
-  const line = turn === null && count !== undefined && user.projections.isCurrent(chat)
-    ? user.projections.recent(chat, count) : user.line(chat);
+  const line = turn === null && count !== undefined && (await user.projections.isCurrent(chat))
+    ? await user.projections.recent(chat, count) : await user.line(chat);
   const replies = new Map(line.map((l) => [l.turn, l.at]));
   const onPath = line.map((l) => l.turn);
   let turns = onPath;
@@ -34,7 +34,7 @@ export function castAt(user: UserStore, chat: string, turn: string | null, count
       let id: string | null = turn;
       while (id !== null && !replies.has(id)) {
         chain.push(id);
-        id = user.turn(id)?.parent ?? null;
+        id = (await user.turn(id))?.parent ?? null;
       }
       turns = [...(id === null ? [] : onPath.slice(0, onPath.indexOf(id) + 1)), ...chain.reverse()];
     }

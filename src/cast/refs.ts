@@ -12,7 +12,7 @@ import { findPlaces } from "../engine/places-in-play";
 import type { ReadContext } from "../engine/registry";
 import { writtenPast, writtenTime } from "../engine/time";
 import { isFound, Reading } from "../iface/reading";
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { type CastCall, nearOf } from "./kit";
 import { type CastItem, charactersOf, findCharacter, nameKey } from "./record";
 import { personNamed } from "./secrets";
@@ -25,11 +25,11 @@ export type Named = { ref: string } | { near: string[] };
  * other point of the tree, by id, ref, name or the words of one name; else a place named in play; else a quest (the world's or one opened in
  * play) or one of its stages. Where the call reads no world, nothing is named.
  */
-export function namesIn(call: CastCall): (said: string) => Named {
+export function namesIn(call: CastCall): (said: string) => Promise<Named> {
   let reading: Reading | null | undefined;
-  return (said) => {
+  return async (said) => {
     if (reading === undefined) {
-      const made = Reading.of({ scope: call.scope, agent: call.agent, lines: call.lines, deps: { store: call.deps.store.user(call.scope.user), env: call.deps.store.env }, settings: nearOf(call) });
+      const made = await Reading.of({ scope: call.scope, agent: call.agent, lines: call.lines, deps: { store: call.deps.store.user(call.scope.user), env: call.deps.store.env }, settings: nearOf(call) });
       reading = made instanceof Reading ? made : null;
     }
     if (reading === null) return { near: [] };
@@ -85,14 +85,14 @@ export interface Toward {
  * (the character that is that person, where the chat has one); else only the name. A relationship kept by that reference follows the
  * person through a rename, and a nickname or the id joins the same relationship.
  */
-export function towardOf(db: Database, user: string, chats: readonly string[], ctx: ReadContext | null, said: string): Toward {
+export async function towardOf(db: PgQueryable, user: string, chats: readonly string[], ctx: ReadContext | null, said: string): Promise<Toward> {
   const text = said.trim();
-  const character = findCharacter(db, user, chats, text);
+  const character = await findCharacter(db, user, chats, text);
   if (character !== null) return { ref: character.id, name: character.name };
   if (ctx !== null) {
     const found = personNamed(ctx, text);
     if ("id" in found) {
-      const holder = charactersOf(db, user, chats).find((c) => c.person === found.id);
+      const holder = (await charactersOf(db, user, chats)).find((c) => c.person === found.id);
       return holder !== undefined ? { ref: holder.id, name: holder.name } : { ref: `entity:${found.id}`, name: ctx.state.entities[found.id]?.name ?? text };
     }
   }
@@ -100,10 +100,10 @@ export function towardOf(db: Database, user: string, chats: readonly string[], c
 }
 
 /** What a relationship's other end is called now: the character's or the person's own name where the relationship is by reference, else the name as written. */
-export function towardName(db: Database, user: string, chats: readonly string[], ctx: ReadContext | null, item: Pick<CastItem, "fields">): string | null {
+export async function towardName(db: PgQueryable, user: string, chats: readonly string[], ctx: ReadContext | null, item: Pick<CastItem, "fields">): Promise<string | null> {
   const written = typeof item.fields.with === "string" ? item.fields.with : null;
   const ref = item.fields.toward;
   if (typeof ref !== "string") return written;
   if (ref.startsWith("entity:")) return ctx?.state.entities[ref.slice("entity:".length)]?.name ?? written;
-  return charactersOf(db, user, chats).find((c) => c.id === ref)?.name ?? written;
+  return (await charactersOf(db, user, chats)).find((c) => c.id === ref)?.name ?? written;
 }

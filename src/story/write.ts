@@ -28,7 +28,6 @@ import { isRecord } from "../shared/json";
 import { jsonEqual } from "../shared/json-patch";
 import { sessionDisplayName } from "../shared/session-name";
 import { type Lane, STANDINGS, type Standing, type TreeView } from "../store";
-import { FoldAwayFailed } from "../store/away";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, nearIds, placeRefOf, recordOr, STORY_DEFAULTS, type StoryCall, type StoryClock, storyClock, type StoryToolSpec, treeOf, valueView } from "./kit";
 import { storyAt } from "./path";
@@ -526,12 +525,12 @@ async function runStoryNear(call: StoryCall, op: string, given: JsonObject, stat
   return localNearSearch(state, call.deps.store.envOf(call.scope.user), ask, { nearDistance: call.settings.nearDistance });
 }
 
-function storyPreState(call: StoryCall): import("../store").StoreState | null {
+async function storyPreState(call: StoryCall): Promise<import("../store").StoreState | null> {
   const u = call.deps.store.user(call.scope.user);
-  if (u.chat(call.scope.chat) === null) return null;
+  if ((await u.chat(call.scope.chat)) === null) return null;
   const turn = call.scope.turn ?? null;
   const job = call.agent.job ?? null;
-  return (turn === null ? u.headFor(call.scope.chat, job) : u.stateFor(turn, job)).state;
+  return (turn === null ? await u.headFor(call.scope.chat, job) : await u.stateFor(turn, job)).state;
 }
 
 async function storyLanes(args: JsonObject): Promise<readonly CallLane[]> {
@@ -562,13 +561,13 @@ async function planStory(args: JsonObject, call: StoryCall): Promise<Reply | typ
   const turn = call.scope.turn ?? null;
   const { store, writes } = call.deps;
   const mark = () => store.user(call.scope.user).stateKey(call.scope.chat, turn);
-  const pinned = store.markOf(call.scope.user, call.scope.chat);
-  const record = await store.afar(() => recordOr(call, reply));
+  const pinned = await store.markOf(call.scope.user, call.scope.chat);
+  const record = await recordOr(call, reply);
   if (record === null) return reply;
-  let view: TreeView | undefined;
-  const placeRef = (words: string) => placeRefOf((view ??= treeOf(call)), words);
-  const before = mark();
-  const preState = await store.afar(() => storyPreState(call));
+  const view = await treeOf(call);
+  const placeRef = (words: string) => placeRefOf(view, words);
+  const before = await mark();
+  const preState = await storyPreState(call);
 
   const nearOnlyIdx = new Set<number>();
   for (const [i, raw] of list.entries()) {
@@ -593,12 +592,12 @@ async function planStory(args: JsonObject, call: StoryCall): Promise<Reply | typ
 
   const reading: Reading = {
     record,
-    clock: await store.afar(() => storyClock(store, call.scope.user, call.scope.chat, turn)),
+    clock: await storyClock(store, call.scope.user, call.scope.chat, turn),
     turn,
     lines: call.lines,
     agent: call.agent,
     placeRef,
-    questRef: (words) => questRefOf((view ??= treeOf(call)).world.tracks, record.quests, words),
+    questRef: (words) => questRefOf(view.world.tracks, record.quests, words),
     near: (said, part) => nearIds(call.lines, call.settings, record, said, part),
   };
   const ops = list.map((raw, i) => (nearOnlyIdx.has(i) ? { n: i + 1, op: String((raw as JsonObject).op).trim(), fatal: [], unread: [], ignored: [] } : readOp(reading, i + 1, raw)));
@@ -623,10 +622,10 @@ async function planStory(args: JsonObject, call: StoryCall): Promise<Reply | typ
   const read = ops.flatMap((o) => (o.read === undefined || (o.read as Planned).stands === true ? [] : [o.read]));
 
   // Detect writes overwriting a field last modified by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)).
-  const laterCtx = laterPathContext(store.user(call.scope.user), call.scope.chat, turn);
+  const laterCtx = await laterPathContext(store.user(call.scope.user), call.scope.chat, turn);
   const storyOverwrites: OverwriteHit[] = [];
   if (laterCtx !== null && read.length > 0) {
-    const headStory = await store.afar(() => StoryRecord.read(store, call.scope.user, storyAt(store.user(call.scope.user), call.scope.chat, null)));
+    const headStory = await StoryRecord.read(store, call.scope.user, await storyAt(store.user(call.scope.user), call.scope.chat, null));
     for (const r of read) {
       if (r.op === OVERLAY) continue;
       const p = r as Planned;
@@ -658,14 +657,14 @@ async function planStory(args: JsonObject, call: StoryCall): Promise<Reply | typ
   const overlay = call.deps.overlay;
   let recorded: StoryRecorded[] | typeof moved;
   try {
-    recorded = read.length === 0 ? [] : await writes.run((db) => {
+    recorded = read.length === 0 ? [] : await writes.run(async (db) => {
       call.signal?.throwIfAborted();
-      if (pinned !== store.markOf(call.scope.user, call.scope.chat) || before !== mark()) return moved;
+      if (pinned !== (await store.markOf(call.scope.user, call.scope.chat)) || before !== (await mark())) return moved;
       // The lore lane's word on every overlay's entry comes first: one it does not know refuses the call whole, and nothing is recorded; one it knows by another id is kept under that id.
       for (const r of read) {
         if (r.op !== OVERLAY) continue;
         const o = r as PlannedOverlay;
-        const out = overlay(db, { user: call.scope.user, chat: call.scope.chat, turn, entry: o.entry });
+        const out = await overlay(db, { user: call.scope.user, chat: call.scope.chat, turn, entry: o.entry });
         if (out !== null && "unknown" in out) throw new OverlayRefused(o.n, out.unknown, out.near ?? []);
         if (out !== null) o.entry = out.as;
       }
@@ -679,8 +678,8 @@ async function planStory(args: JsonObject, call: StoryCall): Promise<Reply | typ
         return { part: p.part, item: null, stand: p.item, value: p.value, ...stampOn(p.prov) };
       });
       // One write of the store: the call's changes stand or fall together.
-      const rows = recordStory(store, writer, list);
-      call.keepChanges?.(db, rows.map((row) => row.change));
+      const rows = await recordStory(store, writer, list);
+      await call.keepChanges?.(db, rows.map((row) => row.change));
       return rows;
     }, call.tool);
   } catch (error) {
@@ -704,13 +703,7 @@ async function planStory(args: JsonObject, call: StoryCall): Promise<Reply | typ
   }
   if (call.keepChanges !== undefined && recorded.length > 0) reply.details = { ...reply.details, changes: recorded.map((row) => row.change) };
   reply.receipt({ operations: receipt });
-  let after: StoryRecord | null;
-  try {
-    after = await store.afar(() => recordOr(call, reply));
-  } catch (error) {
-    if (!(error instanceof FoldAwayFailed) || !recorded.length) throw error;
-    return reply.data({ operations: receipt, projection: { unavailable: error.reason } });
-  }
+  const after = await recordOr(call, reply);
   if (after === null) return reply;
   if (laterCtx !== null && storyOverwrites.length > 0) {
     await reportOverwrites(reply, storyOverwrites, {

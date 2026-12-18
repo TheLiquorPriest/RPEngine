@@ -133,9 +133,9 @@ export function placeLinesAt(u: UserStore, env: Store["env"], chat: string, turn
   return (ref, lines) => {
     if (!ref.startsWith("place:")) return [...lines];
     if (at === undefined) {
-      const state = given ?? u.stateAt(turn).state;
-      const doc = env.worlds(state.world.revision);
-      at = doc === undefined ? null : placeAtState(u, env, chat, turn, state, env.registry.context(doc, state.world), memo);
+      const state = given;
+      const doc = state === undefined ? undefined : env.worlds(state.world.revision);
+      at = state === undefined || doc === undefined ? null : placeAtState(u, env, chat, turn, state, env.registry.context(doc, state.world), memo);
     }
     return at === null ? [...lines] : withPlaceLines(lines, { at, place: ref.slice("place:".length), settings, ...(config !== undefined ? { config } : {}) });
   };

@@ -50,8 +50,8 @@ export interface StoryBrief {
   fields: StoryBriefFields;
 }
 
-function readAt(point: StoryPoint): StoryRecord {
-  return StoryRecord.read(point.store, point.user, storyAt(point.store.user(point.user), point.chat, point.turn, point.messages));
+async function readAt(point: StoryPoint): Promise<StoryRecord> {
+  return await StoryRecord.read(point.store, point.user, await storyAt(point.store.user(point.user), point.chat, point.turn, point.messages));
 }
 
 /**
@@ -63,9 +63,9 @@ function laidOut(view: JsonObject): JsonObject {
 }
 
 /** The story brief for a turn: the turn being answered, or the chat's head. */
-export function storyBrief(point: StoryPoint & { layout: StorySoFarInput["layout"] }): StoryBrief {
-  const record = readAt(point);
-  const clock = storyClock(point.store, point.user, point.chat, point.turn);
+export async function storyBrief(point: StoryPoint & { layout: StorySoFarInput["layout"] }): Promise<StoryBrief> {
+  const record = await readAt(point);
+  const clock = await storyClock(point.store, point.user, point.chat, point.turn);
   const spans = allSpans(record);
   const view = (item: StoryItem): JsonObject => laidOut(itemView(record, item, clock, spans));
   const current = record.current("scene");
@@ -73,7 +73,7 @@ export function storyBrief(point: StoryPoint & { layout: StorySoFarInput["layout
   // Who is on stage as the turn lane reads it (R-56); with none given, the open scene's people.
   const stage = point.stage ?? (scene === null ? [] : namesOf(scene));
   const threads = record.of("thread").filter((t) => t.fields.hot === true && t.closedBy === null);
-  const arcs = arcsOnStage(point.store, point.user, point.chat, point.turn, record.of("arc"), stage);
+  const arcs = await arcsOnStage(point.store, point.user, point.chat, point.turn, record.of("arc"), stage);
   const futures = clock === null ? [] : record.of("future").filter((f) => f.closedBy === null && typeof f.fields.due === "number" && f.fields.due <= clock.now);
   const player = record.of("player");
   const list = (items: StoryItem[]): BriefList | undefined => (items.length > 0 ? { items: items.map(view) } : undefined);
@@ -104,8 +104,8 @@ export type SceneDigestFields = {
  * no beat is, so that an agent is never told nothing lies there. Code writes no summary: a scene with none recorded is given by its
  * title alone, and the layout says so. Empty text when the record holds neither.
  */
-export function sceneDigest(point: StoryPoint & { layout: StorySoFarInput["layout"]; shownFrom: number | null }): { text: string; fields: SceneDigestFields } {
-  const record = readAt(point);
+export async function sceneDigest(point: StoryPoint & { layout: StorySoFarInput["layout"]; shownFrom: number | null }): Promise<{ text: string; fields: SceneDigestFields }> {
+  const record = await readAt(point);
   const spans = record.spans("scene");
   const scenes = record.of("scene");
   const current = record.current("scene");
@@ -148,8 +148,8 @@ function summaries(record: StoryRecord, part: SpanPart): StorySummary[] {
  * for a stretch with the last message of it), what the record holds of messages that were deleted where the turn that wrote it stands,
  * marked, and the stretches of the chat the record covers nowhere.
  */
-export function storyRecordParts(point: StoryPoint): StoryRecordParts {
-  const record = readAt(point);
+export async function storyRecordParts(point: StoryPoint): Promise<StoryRecordParts> {
+  const record = await readAt(point);
   const beats = record.of("beat").flatMap((beat): StoryBeat[] => {
     if (typeof beat.fields.text !== "string") return [];
     const { from, to } = record.beatSpan(beat);

@@ -89,7 +89,7 @@ export const family: AssistantFamily = {
           if (from === "") return call.reply().line("between_needs_turn").fail();
           const to = text(args.to);
           const turns = call.deps.turns();
-          const view = plain(await turns.store.afar(() => worldOps(turns).between(user, chat, { from, to: to === "" ? undefined : to })));
+          const view = plain(await worldOps(turns).between(user, chat, { from, to: to === "" ? undefined : to }));
           return seen(call, "between_read", view, args, chat, { from, ...(to === "" ? {} : { to }) });
         });
       },
@@ -120,7 +120,7 @@ export const family: AssistantFamily = {
           if (level === "") return call.reply().line("systems_needs_level").fail();
           const turn = text(args.turn);
           const store = call.deps.turns().store;
-          const view = plain(await store.afar(() => systemsAt(store, user, chat, level, turn === "" ? null : turn)));
+          const view = plain(await systemsAt(store, user, chat, level, turn === "" ? null : turn));
           return seen(call, "systems_read", view, args, chat, { level, ...(turn === "" ? {} : { turn }) });
         });
       },

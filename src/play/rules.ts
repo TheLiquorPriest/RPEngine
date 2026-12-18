@@ -51,10 +51,8 @@ export class RulesService {
     const work: RulesDeps = { worlds: this.deps.worlds, s: this.deps.store.user(user), registry: this.deps.store.env.registry, writes: this.deps.writes, user, chat };
     try {
       // Only a committed rule change needs the authoritative state for write validation.
-      if (!ask.preview && profileOf(ask.rules) !== null && work.s.chat(chat)?.world != null) {
-        await this.deps.store.afar(() => {
-          if (work.s.chat(chat)?.world != null) work.s.headState(chat);
-        });
+      if (!ask.preview && profileOf(ask.rules) !== null && (await work.s.chat(chat))?.world != null) {
+        await work.s.headState(chat);
       }
       const made = await applyRules(work, { rules: ask.rules, take: [], preview: ask.preview === true });
       const words: string[] = [];

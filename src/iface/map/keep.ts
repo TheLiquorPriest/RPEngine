@@ -108,7 +108,7 @@ export function keepable(base: WorldDoc, state: Readonly<WorldState>): Keepable[
 }
 
 /** The working copy the world keeps, as `{ base, doc }`: the stored draft, else the head revision. Null where it cannot be read. */
-function workingOf(worlds: UserWorlds, read: DraftRead, index: Uint8Array): { base: string | null; doc: WorldDoc } | null {
+async function workingOf(worlds: UserWorlds, read: DraftRead, index: Uint8Array): Promise<{ base: string | null; doc: WorldDoc } | null> {
   const decoder = new TextDecoder();
   try {
     if (read.bytes !== null) {
@@ -117,7 +117,7 @@ function workingOf(worlds: UserWorlds, read: DraftRead, index: Uint8Array): { ba
     }
     const kept: unknown = JSON.parse(decoder.decode(index));
     const head = isRecord(kept) && typeof kept.head === "string" ? kept.head : null;
-    const doc = head === null ? null : worlds.doc(head);
+    const doc = head === null ? null : await worlds.doc(head);
     return doc === null ? null : { base: head, doc };
   } catch {
     return null;
@@ -129,8 +129,8 @@ function workingOf(worlds: UserWorlds, read: DraftRead, index: Uint8Array): { ba
  * chat's) into the draft of `base`'s world. A name that is no change of this chat's is skipped, and so
  * is a change the draft has so already; nothing is written when nothing is left.
  */
-export function keepInDraft(worlds: UserWorlds, base: WorldDoc, state: Readonly<WorldState>, pick: KeepPick): KeepOutcome {
-  const index = worlds.index(base.id);
+export async function keepInDraft(worlds: UserWorlds, base: WorldDoc, state: Readonly<WorldState>, pick: KeepPick): Promise<KeepOutcome> {
+  const index = await worlds.index(base.id);
   if (index === null) return { failed: "no_world" };
   const candidates = keepable(base, state);
   const named: [Keepable["kind"], readonly string[]][] = [
@@ -139,8 +139,8 @@ export function keepInDraft(worlds: UserWorlds, base: WorldDoc, state: Readonly<
     ["path", pick.paths],
   ];
   for (let attempt = 0; attempt < KEEP_TRIES; attempt++) {
-    const read = worlds.draft(base.id);
-    const working = workingOf(worlds, read, index);
+    const read = await worlds.draft(base.id);
+    const working = await workingOf(worlds, read, index);
     if (working === null) return { failed: "unreadable" };
     const kept: Kept = { maps: [], places: [], paths: [], settings: false };
     const skipped: Skipped[] = [];
@@ -169,7 +169,7 @@ export function keepInDraft(worlds: UserWorlds, base: WorldDoc, state: Readonly<
     }
     if (edits.length === 0) return { kept, skipped, version: read.version, written: false };
     const doc = keptWorld(working.doc, edits);
-    const out = worlds.writeDraft(base.id, JSON.stringify({ base: working.base, doc, version: read.version + 1 }), read.version);
+    const out = await worlds.writeDraft(base.id, JSON.stringify({ base: working.base, doc, version: read.version + 1 }), read.version);
     if (out.done) return { kept, skipped, version: out.version, written: true };
   }
   return { failed: "busy" };

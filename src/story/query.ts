@@ -83,9 +83,9 @@ async function query(args: JsonObject, call: StoryCall): Promise<Reply> {
     reply.line("gists", { items: shown.length, one: shown.length === 1, ...(first ? { first: true } : {}), ...(tokens !== undefined ? { shown: tokens(JSON.stringify(shown)), whole: tokens(JSON.stringify(wholes)) } : {}) });
   };
 
-  const record = recordOr(call, reply);
+  const record = await recordOr(call, reply);
   if (record === null) return reply;
-  const clock = storyClock(call.deps.store, call.scope.user, call.scope.chat, call.scope.turn ?? null);
+  const clock = await storyClock(call.deps.store, call.scope.user, call.scope.chat, call.scope.turn ?? null);
   const spans = allSpans(record);
   const history = args.history === true;
 
@@ -104,10 +104,11 @@ async function query(args: JsonObject, call: StoryCall): Promise<Reply> {
   const from = typeof args.from === "number" ? args.from : 0;
   const to = typeof args.to === "number" ? args.to : Number.POSITIVE_INFINITY;
   const who = typeof args.who === "string" ? nameKey(args.who) : null;
+  const view = typeof args.place === "string" || typeof args.quest === "string" ? await treeOf(call) : null;
   // A place asked by words is read as the world's own place where one goes by them; beats tied to its ref and beats that name it in words both match.
-  const place = typeof args.place === "string" ? { words: nameKey(args.place), ref: placeRefOf(treeOf(call), args.place) ?? null } : null;
+  const place = typeof args.place === "string" ? { words: nameKey(args.place), ref: placeRefOf(view!, args.place) ?? null } : null;
   // A quest asked by its name, id or ref is read as the quest of this world that goes by it; the beats that moved it are those tied to its ref or that name it in words.
-  const quest = typeof args.quest === "string" ? { words: nameKey(args.quest), ref: questRefOf(treeOf(call).world.tracks, record.quests, args.quest) } : null;
+  const quest = typeof args.quest === "string" ? { words: nameKey(args.quest), ref: questRefOf(view!.world.tracks, record.quests, args.quest) } : null;
   const matches: StoryItem[] = [];
   for (const p of part === undefined ? STORY_PARTS : [part as StoryPart]) {
     for (const item of record.of(p)) {

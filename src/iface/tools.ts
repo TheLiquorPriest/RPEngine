@@ -95,7 +95,7 @@ export function withReality(spec: ToolSpec): ToolSpec {
             const { [REALITY_ARG]: said, ...rest } = args;
             if (said === undefined || said === null || said === "") return spec.lanes!(rest, call);
             if (typeof said !== "string") return [];
-            const folded = Reading.folded(call);
+            const folded = await Reading.folded(call);
             if ("missing" in folded) return [];
             const open = reachable(folded.state, call);
             const found = realityNamed(open, said);
@@ -117,7 +117,7 @@ export function withReality(spec: ToolSpec): ToolSpec {
       const { [REALITY_ARG]: said, ...rest } = args;
       if (typeof said !== "string" || said === "") return spec.run(rest, call);
       const reply = call.reply();
-      const folded = Reading.folded(call);
+      const folded = await Reading.folded(call);
       // A scope with no state to read is told by the tool itself, as for a call that names no reality.
       if ("missing" in folded) return spec.run(rest, call);
       const open = reachable(folded.state, call);

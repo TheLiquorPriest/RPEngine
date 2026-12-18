@@ -21,7 +21,7 @@ export interface KnowledgeAsk {
 }
 
 /** The world as the call reads it, for the minds' record; null when the chat plays none the store can read. */
-export function minds(call: CastCall): ReadContext | null {
+export function minds(call: CastCall): Promise<ReadContext | null> {
   return worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat);
 }
 
@@ -103,7 +103,7 @@ export async function secretsShown(call: CastCall, ctx: ReadContext | null, know
 
 /** Who knows a thing: each character the cast holds with what it knows that matches (`knownOf`), each held secret by the id the lore shows it by; those that match nothing are left out. */
 export async function whoKnows(call: CastCall, reading: CastReading, characters: readonly Character[], ask: KnowledgeAsk): Promise<JsonObject[]> {
-  const ctx = minds(call);
+  const ctx = await minds(call);
   const out: JsonObject[] = [];
   for (const character of characters) {
     const known = knownOf(reading, ctx, character, ask, { struck: false, secrets: true });

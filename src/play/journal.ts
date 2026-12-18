@@ -79,11 +79,11 @@ function wordingOf(store: Store): string {
  * Where a turn's notes are kept: in memory under the turn's mark and what words them (`held`), in the node's row under what words them
  * (`worded`). Null for a turn with none: one joined to another is shown under the one it joined, never read twice.
  */
-function noteAt(s: UserStore, entry: PathEntry, words: JournalWords, wording: string): { mark: string; held: string; worded: string } | null {
+async function noteAt(s: UserStore, entry: PathEntry, words: JournalWords, wording: string): Promise<{ mark: string; held: string; worded: string } | null> {
   if (entry.turn === null) return null;
   const worded = `${wording}\u0000${entry.message}\u0000${words.key}`;
   try {
-    const mark = turnMark(s, entry.turn);
+    const mark = await turnMark(s, entry.turn);
     return { mark, held: `${mark}\u0000${worded}`, worded };
   } catch (error) {
     if (!(error instanceof JoinedTurnError)) throw error;
@@ -95,15 +95,15 @@ function noteAt(s: UserStore, entry: PathEntry, words: JournalWords, wording: st
  * One turn's notes: those held in memory, else worked out from the state at its end and held; put in `made` to be stored with its node
  * where worked out, or where `all` asks it (its node holds no row: a turn's end, `storeEndedNotes`).
  */
-function notesOf(store: Store, s: UserStore, entry: PathEntry, words: JournalWords, wording: string, made: Map<string, TurnReadMade>, all: boolean): JournalNote[] {
-  const at = noteAt(s, entry, words, wording);
+async function notesOf(store: Store, s: UserStore, entry: PathEntry, words: JournalWords, wording: string, made: Map<string, TurnReadMade>, all: boolean): Promise<JournalNote[]> {
+  const at = await noteAt(s, entry, words, wording);
   if (at === null || entry.turn === null) return [];
   const kept = keptOf(store);
   let notes = kept.get(at.held);
   const worked = notes === undefined;
   if (notes === undefined) {
-    const view = s.viewAt(entry.turn);
-    const changes = s.changes(entry.turn);
+    const view = await s.viewAt(entry.turn);
+    const changes = await s.changes(entry.turn);
     const applied = changes.filter((c) => c.applied);
     const events = applied.filter((c) => c.lane === "engine").flatMap((c) => eventOf(c.op, c.value) ?? []);
     const lines = events.length === 0 ? [] : playerLines(store.env.registry, view.world, view.state.world, view.world.pov, events, events.length);
@@ -112,7 +112,7 @@ function notesOf(store: Store, s: UserStore, entry: PathEntry, words: JournalWor
     for (const change of changes) if (!change.applied) notes.push({ kind: "dropped", messageId: entry.message, ref: null, text: reasonOf(change, words.code) });
   }
   hold(kept, at.held, notes);
-  const node = s.turn(entry.turn)?.node;
+  const node = (await s.turn(entry.turn))?.node;
   if ((worked || all) && node !== undefined) made.set(entry.turn, { node, mark: at.mark, key: at.worded, value: JSON.stringify(notes) });
   return notes;
 }
@@ -123,8 +123,8 @@ function notesOf(store: Store, s: UserStore, entry: PathEntry, words: JournalWor
  */
 export async function journalNotes(store: Store, user: string, chat: string, most: number, words: JournalWords, keep?: KeepTurnReads): Promise<JournalNote[]> {
   const s = store.user(user);
-  if (s.chat(chat) === null) return [];
-  const turns = s.path(chat).filter((entry) => !entry.user && entry.turn !== null);
+  if ((await s.chat(chat)) === null) return [];
+  const turns = (await s.path(chat)).filter((entry) => !entry.user && entry.turn !== null);
   return (await notesFor(store, user, turns.slice(-Math.max(1, most)), words, keep, false)).flat();
 }
 
@@ -134,13 +134,14 @@ export async function journalNotes(store: Store, user: string, chat: string, mos
  */
 export async function storeEndedNotes(store: Store, user: string, chat: string, words: JournalWords, keep: KeepTurnReads): Promise<void> {
   const s = store.user(user);
-  if (s.chat(chat) === null) return;
+  if ((await s.chat(chat)) === null) return;
   const wording = wordingOf(store);
-  const turns = s
-    .path(chat)
+  const turns = (await s.path(chat))
     .filter((entry) => !entry.user && entry.turn !== null)
     .slice(-ENDED_MOST);
-  const rowless = new Set(endedRowless(store, user, "notes", turns.map((entry) => ({ turn: entry.turn ?? "", key: noteAt(s, entry, words, wording)?.worded ?? null }))));
+  const items: { turn: string; key: string | null }[] = [];
+  for (const entry of turns) items.push({ turn: entry.turn ?? "", key: (await noteAt(s, entry, words, wording))?.worded ?? null });
+  const rowless = new Set(await endedRowless(store, user, "notes", items));
   if (rowless.size > 0) await notesFor(store, user, turns.filter((entry) => entry.turn !== null && rowless.has(entry.turn)), words, keep, true);
 }
 
@@ -157,12 +158,12 @@ async function notesFor(store: Store, user: string, asked: readonly PathEntry[],
   // notes stored in these words.
   const missing = new Map<string, { node: string; held: string; worded: string }>();
   for (const entry of asked) {
-    const at = noteAt(s, entry, words, wording);
-    const node = entry.turn === null ? undefined : s.turn(entry.turn)?.node;
+    const at = await noteAt(s, entry, words, wording);
+    const node = entry.turn === null ? undefined : (await s.turn(entry.turn))?.node;
     if (at !== null && entry.turn !== null && node !== undefined && !kept.has(at.held)) missing.set(entry.turn, { node, ...at });
   }
   if (missing.size > 0) {
-    const stored = storedTurnReads(store, user, "notes", [...missing.values()].map((m) => m.node));
+    const stored = await storedTurnReads(store, user, "notes", [...missing.values()].map((m) => m.node));
     for (const [turn, m] of missing) {
       const row = stored.get(m.node);
       if (row?.key !== m.worded) continue;
@@ -170,8 +171,7 @@ async function notesFor(store: Store, user: string, asked: readonly PathEntry[],
       missing.delete(turn);
     }
   }
-  // Oldest first, so each turn's state folds on from the one before it; each uncached turn is guarded individually via `Store.afar`
-  // so cold snapshots and over-bar folds never run on RPE's thread and small held-state caches never thrash across earlier turns.
+  // Oldest first, so each turn's state folds on from the one before it.
   const made = new Map<string, TurnReadMade>();
   const notes: JournalNote[][] = [];
   let stretchedAt = performance.now();
@@ -180,7 +180,7 @@ async function notesFor(store: Store, user: string, asked: readonly PathEntry[],
       await letGo();
       stretchedAt = performance.now();
     }
-    const at = noteAt(s, entry, words, wording);
+    const at = await noteAt(s, entry, words, wording);
     if (at === null || entry.turn === null) {
       notes.push([]);
       continue;
@@ -188,12 +188,12 @@ async function notesFor(store: Store, user: string, asked: readonly PathEntry[],
     const hit = kept.get(at.held);
     if (hit !== undefined) {
       hold(kept, at.held, hit);
-      const node = s.turn(entry.turn)?.node;
+      const node = (await s.turn(entry.turn))?.node;
       if (all && node !== undefined) made.set(entry.turn, { node, mark: at.mark, key: at.worded, value: JSON.stringify(hit) });
       notes.push(hit);
       continue;
     }
-    notes.push(await store.afar(() => withLines(lines, () => notesOf(store, s, entry, words, wording, made, all))));
+    notes.push(await withLines(lines, () => notesOf(store, s, entry, words, wording, made, all)));
   }
   keep?.(store, user, "notes", made);
   return notes;

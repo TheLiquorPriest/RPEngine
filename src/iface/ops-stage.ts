@@ -57,7 +57,7 @@ export async function prepareStage(call: Call, ops: readonly { def: OpDef; args:
   }
   if (hasDeliver) {
     try {
-      const state = call.deps.store.stateFor(call.scope.turn, call.agent.job ?? null).state;
+      const state = (await call.deps.store.stateFor(call.scope.turn, call.agent.job ?? null)).state;
       for (const m of allPromises(state)) {
         if (m.for !== undefined && m.for.trim() !== "") beats.add(m.for.trim());
       }

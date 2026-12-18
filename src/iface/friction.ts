@@ -41,8 +41,7 @@ export const FRICTION: ToolSpec = {
     const at = call.deps.now?.() ?? Date.now();
     const rawTurn =
       call.scope.turn ??
-      call.deps.store
-        .path(call.scope.chat)
+      (await call.deps.store.path(call.scope.chat))
         .findLast((e) => e.turn !== null)
         ?.turn;
     const turn = typeof rawTurn === "string" && rawTurn !== "" ? rawTurn : undefined;

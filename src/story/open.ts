@@ -35,10 +35,10 @@ export interface LeftOpen {
 const words = (field: unknown): string | null => (typeof field === "string" && field.trim() !== "" ? field : null);
 
 /** What `turn` of `chat` left open of the story. A turn that is not one of the chat's is refused as input the store cannot read. */
-export function leftOpen(store: Store, user: string, chat: string, turn: string): LeftOpen {
+export async function leftOpen(store: Store, user: string, chat: string, turn: string): Promise<LeftOpen> {
   const u = store.user(user);
-  if (u.turn(turn)?.chat !== chat) throw new StoreInputError(`turn ${turn} is not one of chat ${chat}'s`);
-  const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
+  if ((await u.turn(turn))?.chat !== chat) throw new StoreInputError(`turn ${turn} is not one of chat ${chat}'s`);
+  const record = await StoryRecord.read(store, user, await storyAt(u, chat, turn));
   const threads = record
     .of("thread")
     .filter((t) => t.closedBy === null && t.rows.some((r) => r.turn === turn))

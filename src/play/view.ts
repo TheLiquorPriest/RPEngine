@@ -85,11 +85,11 @@ export function stagedOf(r: RequestRecord): StagedPress | null {
 }
 
 /** The turn at the head of a chat's path; null before its first. */
-export function headTurn(s: UserStore, chat: string): string | null {
-  const row = s.chat(chat);
+export async function headTurn(s: UserStore, chat: string): Promise<string | null> {
+  const row = await s.chat(chat);
   if (row === null || row.head === null) return null;
-  if (s.projections.isCurrent(chat, row.head)) return s.projections.recent(chat, 1)[0]?.turn ?? null;
-  return s.path(chat).findLast((e) => e.node === row.head)?.turn ?? null;
+  if (await s.projections.isCurrent(chat, row.head)) return (await s.projections.recent(chat, 1))[0]?.turn ?? null;
+  return (await s.path(chat)).findLast((e) => e.node === row.head)?.turn ?? null;
 }
 
 /**
@@ -224,12 +224,9 @@ async function buildParts(
   const log = panels["story.quests"];
   if (log !== undefined) {
     const missed = new Map<string, Set<number>>();
-    const trailsRead = await input.store.afar((): { stale: true } | { stale: false; trails: ReturnType<typeof trailsOf> } => {
-      if (s.stateKey(input.chat, input.turn) !== expectedStateKey) return { stale: true };
-      return { stale: false, trails: trailsOf(s, input.store.env, input.chat, input.turn, world.tracks, state.tracks, missed) };
-    });
-    if (trailsRead.stale) return { stale: true };
-    panels["story.quests"] = withPast(log, withTrails(questViews(world.tracks, questSliceOf(folded.state)), world.tracks, trailsRead.trails));
+    if ((await s.stateKey(input.chat, input.turn)) !== expectedStateKey) return { stale: true };
+    const trails = await trailsOf(s, input.store.env, input.chat, input.turn, world.tracks, state.tracks, missed);
+    panels["story.quests"] = withPast(log, withTrails(questViews(world.tracks, questSliceOf(folded.state)), world.tracks, trails));
   }
   if (shown === null || parts.hud === undefined || parts.palette === undefined || parts.controls === undefined) throw new Error("the state view's parts were not all built");
   return { stale: false, parts: { panels, scene: shown, hud: parts.hud, palette: parts.palette, controls: parts.controls, pass } };
@@ -238,12 +235,12 @@ async function buildParts(
 export async function chatView(input: ChatViewInput): Promise<StateView> {
   const { store, chat } = input;
   const s = store.user(input.user);
-  const row = s.chat(chat);
+  const row = await s.chat(chat);
   if (row === null || row.world === null) return notWorldView(chat);
   const registry = store.env.registry;
   // The panels word some lines with the application's lines in force (`say`): they shape the view as the state does.
   const lines = linesGiven();
-  const key = viewKey(s, row, lines, input);
+  const key = await viewKey(s, row, lines, input);
   let kept = built.get(key);
   if (kept !== undefined) {
     // The newest asked last: the first is the one let go.
@@ -252,40 +249,34 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
   } else {
     const reality = input.reality ?? null;
     for (let attempt = 0; attempt < VIEW_STALE_RETRIES; attempt++) {
-      const read = await store.afar(() => {
-        const latest = s.chat(chat);
-        if (latest === null || latest.world === null) return { none: true as const };
-        const sk = s.stateKey(chat, input.turn);
-        const f = input.turn === null ? s.projectedHead(chat) : s.stateAt(input.turn);
-        const looked = stateIn(f.state, chat, reality, store.env.worlds);
-        const wState = looked.world;
-        const doc = store.env.worlds(wState.revision) ?? (latest.revision === null || wState !== f.state.world ? undefined : store.env.worlds(latest.revision));
-        if (doc === undefined) return { none: true as const };
-        const at = input.turn ?? headTurn(s, chat);
-        return { none: false as const, sk, f, wState, doc, worldId: looked.reality?.world.id ?? latest.world, at };
-      });
-      if (read.none) return notWorldView(chat);
+      const latest = await s.chat(chat);
+      if (latest === null || latest.world === null) return notWorldView(chat);
+      const sk = await s.stateKey(chat, input.turn);
+      const f = input.turn === null ? await s.projectedHead(chat) : await s.stateAt(input.turn);
+      const looked = stateIn(f.state, chat, reality, store.env.worlds);
+      const wState = looked.world;
+      const doc = store.env.worlds(wState.revision) ?? (latest.revision === null || wState !== f.state.world ? undefined : store.env.worlds(latest.revision));
+      if (doc === undefined) return notWorldView(chat);
+      const at = input.turn ?? (await headTurn(s, chat));
+      const worldId = looked.reality?.world.id ?? latest.world;
       // The scene's elapsed time is what the turn shown moved the clock by: in a reality looked into, its own clock, from where it stood when the turn began (none where it opened in the turn).
-      const elapsed =
-        read.at === null
-          ? { stale: false as const, value: 0 }
-          : await store.afar(() => {
-              if (s.stateKey(chat, input.turn) !== read.sk) return { stale: true as const };
-              const since = input.turn === null ? s.projections.since(chat) : null;
-              const clock = since ? (reality === null ? since.clock : since.clocks[reality])
-                : inReality(s.startOf(read.at!).state, reality)?.world.clock;
-              return { stale: false as const, value: read.wState.clock - (clock ?? read.wState.clock) };
-            });
-      if (elapsed.stale) continue;
+      let elapsedValue = 0;
+      if (at !== null) {
+        if ((await s.stateKey(chat, input.turn)) !== sk) continue;
+        const since = input.turn === null ? await s.projections.since(chat) : null;
+        const clock = since ? (reality === null ? since.clock : since.clocks[reality])
+          : inReality((await s.startOf(at)).state, reality)?.world.clock;
+        elapsedValue = wState.clock - (clock ?? wState.clock);
+      }
       // The world as the state plays it (ITEMS-SPEC §6.2): with the places play made.
-      const world = playedWorld(read.doc, read.wState);
-      const builtParts = await buildParts(input, s, read.f, world, read.wState, elapsed.value, read.sk);
+      const world = playedWorld(doc, wState);
+      const builtParts = await buildParts(input, s, f, world, wState, elapsedValue, sk);
       if (builtParts.stale) continue;
-      kept = { ...builtParts.parts, world, revision: read.wState.revision, worldId: read.worldId, lag: definitionsLag(read.wState), place: placeOfEntity(read.wState, world.pov), held: realitiesHeld(read.f.state) };
+      kept = { ...builtParts.parts, world, revision: wState.revision, worldId, lag: definitionsLag(wState), place: placeOfEntity(wState, world.pov), held: realitiesHeld(f.state) };
       // A view whose stretches the lines were given again between, or whose state moved mid-build, is answered once and not kept under a stale key.
-      const finalRow = s.chat(chat);
-      if (linesGiven() === lines && finalRow !== null && s.stateKey(chat, input.turn) === read.sk) {
-        const storeKey = viewKey(s, finalRow, lines, input);
+      const finalRow = await s.chat(chat);
+      if (linesGiven() === lines && finalRow !== null && (await s.stateKey(chat, input.turn)) === sk) {
+        const storeKey = await viewKey(s, finalRow, lines, input);
         built.set(storeKey, kept);
         for (const old of built.keys()) {
           if (built.size <= VIEWS_KEPT) break;
@@ -308,7 +299,7 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
     hud: kept.hud,
     scene: kept.scene,
     chips: input.chips,
-    replyClocks: replyClocks(s, chat, kept.world, kept.place, input.clocksMost),
+    replyClocks: await replyClocks(s, chat, kept.world, kept.place, input.clocksMost),
     keepReport: [],
     pending: input.pending,
     staged: input.staged,
@@ -327,15 +318,15 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
 export type ViewKeyInput = Pick<ChatViewInput, "store" | "user" | "chat" | "turn" | "map" | "knowledge" | "offstage" | "reality">;
 
 /** The key a view's parts are kept under (`built`): the store's key for the state, and what else shaped them. */
-function viewKey(s: UserStore, row: { head: string | null; revision: string | null }, lines: number, input: ViewKeyInput): string {
-  return JSON.stringify([s.stateKey(input.chat, input.turn), row.head, row.revision, lines, input.map, input.knowledge, input.offstage, input.reality ?? null]);
+async function viewKey(s: UserStore, row: { head: string | null; revision: string | null }, lines: number, input: ViewKeyInput): Promise<string> {
+  return JSON.stringify([await s.stateKey(input.chat, input.turn), row.head, row.revision, lines, input.map, input.knowledge, input.offstage, input.reality ?? null]);
 }
 
 /** The key the chat's view of `input` is kept under now (`built`): what names a view being built, for a caller that shares one. */
-export function chatViewKey(input: ViewKeyInput): string {
+export async function chatViewKey(input: ViewKeyInput): Promise<string> {
   const s = input.store.user(input.user);
-  const row = s.chat(input.chat);
-  return viewKey(s, { head: row?.head ?? null, revision: row?.revision ?? null }, linesGiven(), input);
+  const row = await s.chat(input.chat);
+  return await viewKey(s, { head: row?.head ?? null, revision: row?.revision ?? null }, linesGiven(), input);
 }
 
 /**
@@ -350,14 +341,14 @@ const itemsKept = new Map<string, Map<string, JsonValue | null>>();
  * parts worked out is not worked out again), else in a pass of its own, and kept under that key, so a second open builds nothing and a
  * change to the state builds it again. Null where the panel has no such item, or the chat plays no world.
  */
-export function chatViewItem(input: ViewKeyInput, panel: PanelId, id: string): JsonValue | null {
+export async function chatViewItem(input: ViewKeyInput, panel: PanelId, id: string): Promise<JsonValue | null> {
   const { store, chat } = input;
   const s = store.user(input.user);
-  const row = s.chat(chat);
+  const row = await s.chat(chat);
   const items = store.env.registry.views.find((v) => v.panel === panel && v.apart === true)?.items;
   if (row === null || row.world === null || items === undefined) return null;
   const lines = linesGiven();
-  const key = viewKey(s, row, lines, input);
+  const key = await viewKey(s, row, lines, input);
   const at = `${panel}\n${id}`;
   const kept = itemsKept.get(key);
   if (kept !== undefined) {
@@ -365,7 +356,7 @@ export function chatViewItem(input: ViewKeyInput, panel: PanelId, id: string): J
     itemsKept.set(key, kept);
     if (kept.has(at)) return kept.get(at) ?? null;
   }
-  const state = (input.turn === null ? s.projectedHead(chat) : s.stateAt(input.turn)).state.world;
+  const state = (input.turn === null ? await s.projectedHead(chat) : await s.stateAt(input.turn)).state.world;
   const view = built.get(key);
   let world = view?.world;
   if (world === undefined) {

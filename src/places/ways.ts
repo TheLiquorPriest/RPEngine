@@ -14,21 +14,33 @@ import type { adjoiningRow, wayRow } from "./shapes";
 export type PlaceWay = Infer<typeof wayRow>;
 export type PlaceAdjoining = Infer<typeof adjoiningRow>;
 
-/** The turn that laid or last changed each of the chat's own routes on the path read at, by route id: the newest applied draft change of it. */
-export function routesLaidIn(at: PlaceAt, ids: ReadonlySet<string>): Map<string, string> {
+/** Preloads which turn laid or last changed each of `ids` on the path read at, storing it on `at.laidRoutes`. */
+export async function preloadRoutesLaid(at: PlaceAt, ids: ReadonlySet<string>): Promise<Map<string, string>> {
   const laid = new Map<string, string>();
   if (ids.size === 0) return laid;
-  const line = at.u.line(at.chat).map((l) => l.turn);
+  const line = (await at.u.line(at.chat)).map((l) => l.turn);
   const stop = at.turn === null ? -1 : line.indexOf(at.turn);
   const turns = at.turn !== null && stop < 0 ? [...line, at.turn] : at.turn === null ? line : line.slice(0, stop + 1);
   for (const turn of turns) {
-    for (const c of at.u.changes(turn)) {
+    for (const c of await at.u.changes(turn)) {
       if (!c.applied || c.op !== DRAFT_EVENT || !isRecord(c.value) || !isRecord(c.value.data)) continue;
       const data: JsonObject = c.value.data;
       if (data.collection === "routes" && typeof data.id === "string" && ids.has(data.id)) laid.set(data.id, turn);
     }
   }
+  at.laidRoutes = laid;
   return laid;
+}
+
+/** The turn that laid or last changed each of the chat's own routes on the path read at, by route id (from `at.laidRoutes` when preloaded). */
+export function routesLaidIn(at: PlaceAt, ids: ReadonlySet<string>): Map<string, string> {
+  if (at.laidRoutes === undefined || ids.size === 0) return new Map<string, string>();
+  const out = new Map<string, string>();
+  for (const id of ids) {
+    const turn = at.laidRoutes.get(id);
+    if (turn !== undefined) out.set(id, turn);
+  }
+  return out;
 }
 
 /** A route's ways of travel as the record shows them, in the order the world lists the modes. */

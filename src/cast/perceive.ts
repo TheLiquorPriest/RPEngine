@@ -169,7 +169,7 @@ async function readPerception(call: CastCall, cast: CastReading, characters: Cha
   if (typeof who !== "string") return needed(out, ["who"]);
   if (id === undefined && (given.id !== undefined || given.drop !== undefined)) return needed(out, ["id"]);
   const character = ownOnly
-    ? ownCastTarget(call, cast, who, characters)
+    ? await ownCastTarget(call, cast, who, characters)
     : characterNamed(cast, characters, fresh, who, id === undefined);
   if (isUnread(character)) {
     out.fatal.push(character);
@@ -200,7 +200,7 @@ async function readPerception(call: CastCall, cast: CastReading, characters: Cha
 
   const said = (secrets as string[] | undefined) ?? [];
   const trouble: Unread[] = [];
-  const turnRow = said.length === 0 || of === null ? null : call.deps.store.user(call.scope.user).turn(of);
+  const turnRow = said.length === 0 || of === null ? null : await call.deps.store.user(call.scope.user).turn(of);
   // How the secrets were learned, whether they believe them and how sure, as the writer says; what is left out is the default (the setting's sureness).
   const holding: HoldingGiven = { ...(typeof fields.learned === "string" ? { how: fields.learned as HoldingHow } : {}), ...(typeof fields.belief === "string" ? { belief: fields.belief as HoldingBelief } : {}), ...(typeof fields.sure === "number" ? { sure: fields.sure } : {}) };
   const held = said.length > 0 ? await secretsHeld(world, { n, op: OP, field: "secrets" }, character, fields.told_by, turnRow, said, call.settings.secretConfidence, trouble, nearOf(call), holding) : [];
@@ -224,12 +224,13 @@ async function readPerception(call: CastCall, cast: CastReading, characters: Cha
   const stands = back?.with ?? [];
   const secretOf = (k: CastItem): string | null => (typeof k.fields.secret === "string" ? k.fields.secret : null);
   const asked = new Set<string>();
-  const holdsAgain = stands.flatMap((k) => {
+  const holdsAgain: { fact: FactId; events: LedgerEvent[] }[] = [];
+  for (const k of stands) {
     const fact = secretOf(k);
-    if (fact === null || asked.has(fact)) return [];
+    if (fact === null || asked.has(fact)) continue;
     asked.add(fact);
-    return secretsHeldAgain(world.ctx, { n, op: OP, field: "secrets" }, character, k.fields.told_by, call.deps.store.user(call.scope.user).turn(k.opened), [fact], call.settings.secretConfidence, out.unread, nearOf(call));
-  });
+    holdsAgain.push(...secretsHeldAgain(world.ctx, { n, op: OP, field: "secrets" }, character, k.fields.told_by, await call.deps.store.user(call.scope.user).turn(k.opened), [fact], call.settings.secretConfidence, out.unread, nearOf(call)));
+  }
   if (back !== null && back.apart.length > 0) {
     const given = new Set([...cast.record.of(character.id, "knowledge"), ...stands].flatMap((k) => secretOf(k) ?? []));
     for (const k of back.apart) {
@@ -337,10 +338,10 @@ async function loadWindowTree(call: CastCall, scope: Scope, root: SharedWindowVi
 }
 
 /** Resolves every played-person cast character who is a member (owner, writer, or reader) of `win`, expanding `@ensemble:` groups. */
-function windowPlayedMembers(cast: CastReading, win: SharedWindowView): Audience {
+async function windowPlayedMembers(cast: CastReading, win: SharedWindowView): Promise<Audience> {
   const db = cast.store.db;
   const user = cast.user.id;
-  const allChars = charactersOf(db, user, cast.chats);
+  const allChars = await charactersOf(db, user, cast.chats);
   const groups = groupsOn(cast.record, allChars);
   const byId = new Map<string, Character>();
   const groupKeys = new Set<string>();
@@ -350,7 +351,7 @@ function windowPlayedMembers(cast: CastReading, win: SharedWindowView): Audience
     if (clean === "" || NON_PERSON_KEYS.has(clean.toLowerCase())) continue;
     if (clean.startsWith("character:")) {
       const target = clean.slice("character:".length);
-      const found = findCharacter(db, user, cast.chats, target);
+      const found = await findCharacter(db, user, cast.chats, target);
       if (found !== null && !byId.has(found.id)) byId.set(found.id, found);
     } else if (clean.startsWith("ensemble:")) {
       const target = clean.slice("ensemble:".length);
@@ -362,7 +363,7 @@ function windowPlayedMembers(cast: CastReading, win: SharedWindowView): Audience
         }
       }
     } else {
-      const found = findCharacter(db, user, cast.chats, clean);
+      const found = await findCharacter(db, user, cast.chats, clean);
       if (found !== null && !byId.has(found.id)) byId.set(found.id, found);
     }
   }
@@ -370,14 +371,14 @@ function windowPlayedMembers(cast: CastReading, win: SharedWindowView): Audience
 }
 
 /** Human-readable speaker label for a conversation line's `from` key. */
-function speakerName(cast: CastReading, from: string): string {
+async function speakerName(cast: CastReading, from: string): Promise<string> {
   const clean = from.trim().replace(/^@/, "");
   if (clean.startsWith("character:")) {
-    const found = findCharacter(cast.store.db, cast.user.id, cast.chats, clean.slice("character:".length));
+    const found = await findCharacter(cast.store.db, cast.user.id, cast.chats, clean.slice("character:".length));
     return found?.name ?? clean.slice("character:".length);
   }
   if (clean.startsWith("ensemble:")) {
-    const allChars = charactersOf(cast.store.db, cast.user.id, cast.chats);
+    const allChars = await charactersOf(cast.store.db, cast.user.id, cast.chats);
     const group = groupsOn(cast.record, allChars).get(groupKey(clean.slice("ensemble:".length)));
     return group?.name ?? clean.slice("ensemble:".length);
   }
@@ -490,11 +491,9 @@ async function playEvidence(cast: CastReading, turn: string | null, job: string 
     if (!set) map.set(key, set = new Set());
     if (id !== undefined) set.add(id);
   };
-  const unheard = await cast.store.afar(() => {
-    const at = cast.record.at;
-    const folded = at.turn === null ? cast.user.headFor(at.chat, job) : job === null ? cast.user.stateAt(at.turn) : cast.user.stateFor(at.turn, job);
-    return sliceOf(folded.state.areas).unheard?.[turn ?? ""];
-  });
+  const at = cast.record.at;
+  const folded = at.turn === null ? await cast.user.headFor(at.chat, job) : job === null ? await cast.user.stateAt(at.turn) : await cast.user.stateFor(at.turn, job);
+  const unheard = sliceOf(folded.state.areas).unheard?.[turn ?? ""];
   for (const source of unheard ?? []) add(witnessed, source);
   for (const item of cast.record.items.values()) {
     if (item.part !== "perception" || perceivedTurn(item) !== turn) continue;
@@ -531,12 +530,12 @@ async function playEvidence(cast: CastReading, turn: string | null, job: string 
     if (Array.isArray(_setup)) for (const source of _setup) if (typeof source === "string") add(witnessed, source, item.character);
   }
   let characters: Character[] | undefined;
-  function audience(win: SharedWindowView, source?: string): Audience {
+  async function audience(win: SharedWindowView, source?: string): Promise<Audience> {
     const last = win.conversation.at(-1);
     const key = source ?? (last && lineSource(win, last));
     const ids = key === undefined ? windows.get(win.name) : witnessed.get(key);
-    if (!ids) return windowPlayedMembers(cast, win);
-    characters ??= charactersOf(cast.store.db, cast.user.id, cast.chats);
+    if (!ids) return await windowPlayedMembers(cast, win);
+    characters ??= await charactersOf(cast.store.db, cast.user.id, cast.chats);
     const groupKeys = new Set<string>();
     if (key === undefined) return { people: characters.filter((c) => ids.has(c.id)), groupKeys: groups.get(win.name) ?? groupKeys };
     for (const item of tables) {
@@ -558,21 +557,21 @@ function setupSource(win: SharedWindowView, part: SharedWindowView["parts"][numb
 }
 
 /** The writer's own state is the path it was played on, not an alternative now showing at the same reply. */
-function activeWriter(cast: CastReading, turn: string | null): boolean {
+async function activeWriter(cast: CastReading, turn: string | null): Promise<boolean> {
   if (turn === null) return true;
-  const row = cast.user.turn(turn);
+  const row = await cast.user.turn(turn);
   if (!row || row.status === "dropped") return false;
   const at = cast.record.at.replyOf(turn);
   if (at === null) return row.status === "open" && (row.parent === null || cast.record.at.replyOf(row.parent) !== null);
-  return cast.user.path(cast.record.at.chat)[at]?.node === row.node;
+  return (await cast.user.path(cast.record.at.chat))[at]?.node === row.node;
 }
 
 /** Fence the cast read, the asynchronously obtained windows, and the later ledger writes. */
-function playRevision(call: CastCall) {
+async function playRevision(call: CastCall): Promise<() => Promise<boolean>> {
   const { user, chat } = call.scope;
   const store = call.deps.store.user(user);
-  const initial = store.chat(chat) === null ? null : store.stateKey(chat, null);
-  return () => store.stateKey(chat, null) === initial;
+  const initial = (await store.chat(chat)) === null ? null : await store.stateKey(chat, null);
+  return async () => (await store.stateKey(chat, null)) === initial;
 }
 
 /** Uncarried lines from a previous turn are neither speech nor proof of an audience. */
@@ -634,11 +633,11 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   if (rawTable === "") return reply.line("unreadable", { field: "table", value: JSON.stringify(args.table) }).fail();
   const playedToRaw = typeof args.played_to === "string" && args.played_to.trim() !== "" ? args.played_to.trim() : null;
 
-  const current = playRevision(call);
+  const current = await playRevision(call);
   const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
-  if (!current() || !activeWriter(cast, turn)) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
+  if (!(await current()) || !(await activeWriter(cast, turn))) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
   const targetTurn = turn ?? cast.record.at.turns.at(-1) ?? null;
 
   const root = await readPlayWindow(call, call.scope, rawTable);
@@ -655,7 +654,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const allPeopleById = new Map<string, Character>();
   const unheard: string[] = [];
   for (const win of tree) {
-    const members = windowPlayedMembers(cast, win);
+    const members = await windowPlayedMembers(cast, win);
     if (!members.people.length) {
       for (const line of win.conversation) {
         const source = lineSource(win, line);
@@ -696,12 +695,13 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const partVersion = sortedParts.reduce((sum, p) => sum + (p.versions.at(-1)?.version ?? 1), 0) + (retakePart !== undefined ? 1000 * sortedParts.length : 0);
   const latestPartVersionAt = sortedParts.reduce((max, p) => Math.max(max, p.versions.at(-1)?.at ?? 0), 0);
 
+  const preCtx = await worldAt(call.deps.store, call.scope.user, turn, call.agent.job ?? null, call.scope.chat);
   const world = new SecretWorld(
-    () => worldAt(call.deps.store, call.scope.user, turn, call.agent.job ?? null, call.scope.chat),
+    () => preCtx,
     (book, entry) => (call.deps.books === undefined ? Promise.resolve(null) : call.deps.books({ user: call.scope.user, chat: call.scope.chat }, book, entry)),
     secretResolver(call.deps.secretFact, call.scope.user),
   );
-  const turnRow = targetTurn === null ? null : call.deps.store.user(call.scope.user).turn(targetTurn);
+  const turnRow = targetTurn === null ? null : await call.deps.store.user(call.scope.user).turn(targetTurn);
   const user = call.scope.user;
   const job = call.agent.job ?? null;
   const writer: CastWriter = {
@@ -809,7 +809,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     for (const c of collected) {
       const source = lineSource(c.win, c.line);
       if (evidence.replacements.has(source)) continue;
-      const who = speakerName(cast, c.line.from);
+      const who = await speakerName(cast, c.line.from);
       const prefix = c.isAside ? `[${windowLeaf(c.win.name)}] ` : "";
       if (content !== "") content += "\n";
       sources.push({ source, start: content.length });
@@ -885,8 +885,8 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const playedToTargetPeople = recordedPeople.size > 0 ? [...recordedPeople.values()].map((r) => r.character) : [...allPeopleById.values()];
   const playedToMinutes = playedToRaw !== null && world.ctx !== null ? storyTimeOf(world.ctx, playedToRaw) : null;
 
-  const written = await call.deps.writes.run(() => {
-    if (!current()) return null;
+  const written = await call.deps.writes.run(async () => {
+    if (!(await current())) return null;
     const out: { character: string; perception: string; knowledge: string[] }[] = [];
     observe();
     const by = player ? "player" : call.agent.id;
@@ -902,22 +902,22 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
     }
     if (changes.length > 0) {
       const u = cast.user;
-      u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), player ? changes.map((c) => ({ ...c, source: "player" as const })) : changes);
+      await u.record(await u.writeTarget({ chat: call.scope.chat, turn, job }), player ? changes.map((c) => ({ ...c, source: "player" as const })) : changes);
     }
     for (const p of plans) {
-      const [row] = writeCast(call.deps.store, writer, [{ character: p.character.id, part: "perception", item: p.replaceItem, value: p.value }]);
+      const [row] = await writeCast(call.deps.store, writer, [{ character: p.character.id, part: "perception", item: p.replaceItem, value: p.value }]);
       const perception = row?.item ?? "";
       for (const extraId of p.dropExtras) {
-        writeCast(call.deps.store, writer, [{ character: p.character.id, part: "perception", item: extraId, value: { drop: true, why: `retaken beat ${beatName}` } }]);
+        await writeCast(call.deps.store, writer, [{ character: p.character.id, part: "perception", item: extraId, value: { drop: true, why: `retaken beat ${beatName}` } }]);
       }
       const knowledgeWrites: CastWrite[] = p.newSecrets.map((fact): CastWrite => ({ character: p.character.id, part: "knowledge", item: null, value: { secret: fact, from: perception } }));
-      const kIds = knowledgeWrites.length > 0 ? writeCast(call.deps.store, writer, knowledgeWrites).map((k) => k.item) : [];
+      const kIds = knowledgeWrites.length > 0 ? (await writeCast(call.deps.store, writer, knowledgeWrites)).map((k) => k.item) : [];
       if (p.struckKnowledge.length > 0) {
-        writeCast(call.deps.store, writer, p.struckKnowledge.map((k): CastWrite => ({ character: p.character.id, part: "knowledge", item: k, value: { drop: true, why: `retaken beat ${beatName}` } })));
+        await writeCast(call.deps.store, writer, p.struckKnowledge.map((k): CastWrite => ({ character: p.character.id, part: "knowledge", item: k, value: { drop: true, why: `retaken beat ${beatName}` } })));
       }
       if (p.forgets.length) {
         const u = cast.user;
-        u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), player ? p.forgets.map((c) => ({ ...c, source: "player" as const })) : p.forgets);
+        await u.record(await u.writeTarget({ chat: call.scope.chat, turn, job }), player ? p.forgets.map((c) => ({ ...c, source: "player" as const })) : p.forgets);
       }
       out.push({ character: p.character.id, perception, knowledge: kIds });
     }
@@ -1071,16 +1071,16 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   const rawList = args.landed;
   if (!Array.isArray(rawList)) return reply.line("unreadable", { field: "landed", value: JSON.stringify(rawList) }).fail();
 
-  const current = playRevision(call);
+  const current = await playRevision(call);
   const cast = await readingOrOffThread(call, reply);
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
-  if (!current() || !activeWriter(cast, turn)) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
+  if (!(await current()) || !(await activeWriter(cast, turn))) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
   const explicitTurn = typeof args.turn === "string" && args.turn.trim() !== "" ? args.turn.trim() : null;
   const targetTurn = explicitTurn ?? turn ?? cast.record.at.turns.at(-1) ?? null;
   const path = cast.record.at;
   if (targetTurn === null || !path.order.has(targetTurn) ||
-      (path.replyOf(targetTurn) === null && (targetTurn !== turn || cast.user.turn(targetTurn)?.status !== "open"))) {
+      (path.replyOf(targetTurn) === null && (targetTurn !== turn || (await cast.user.turn(targetTurn))?.status !== "open"))) {
     return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
   }
   const evidence = await playEvidence(cast, targetTurn, call.agent.job ?? null);
@@ -1101,11 +1101,11 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       if (win !== undefined) {
         const active = windowAt(win, targetTurn);
         if (!active) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
-        const { people, groupKeys } = evidence.audience(active);
+        const { people, groupKeys } = await evidence.audience(active);
         for (const p of people) reached.add(`character:${p.id}`);
         for (const g of groupKeys) reached.add(g);
       } else {
-        const solo = findCharacter(cast.store.db, cast.user.id, cast.chats, confirmWin.replace(/^@/, "").replace(/^character:/, ""));
+        const solo = await findCharacter(cast.store.db, cast.user.id, cast.chats, confirmWin.replace(/^@/, "").replace(/^character:/, ""));
         if (solo !== null) reached.add(`character:${solo.id}`);
       }
     }
@@ -1114,12 +1114,12 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       const clean = w.trim().replace(/^@/, "");
       if (clean.startsWith("ensemble:")) reached.add(clean);
       else {
-        const c = findCharacter(cast.store.db, cast.user.id, cast.chats, clean.replace(/^character:/, ""));
+        const c = await findCharacter(cast.store.db, cast.user.id, cast.chats, clean.replace(/^character:/, ""));
         if (c !== null) reached.add(`character:${c.id}`);
       }
     }
     const closingTurn = call.scope.turn ?? targetTurn;
-    if (!current()) return reply.line("nothing_recorded", {}).fail();
+    if (!(await current())) return reply.line("nothing_recorded", {}).fail();
     if (reached.size > 0 && call.deps.ledger?.closeLanded !== undefined) {
       const run = call.run ?? call.callId;
       const close = call.deps.ledger.closeLanded;
@@ -1242,7 +1242,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
         continue;
       }
       replacements.set(source, text);
-      const { people, groupKeys } = evidence.audience(matched.window, source);
+      const { people, groupKeys } = await evidence.audience(matched.window, source);
       if (people.length === 0) {
         reply.report("landed_nobody", { n, window: matched.window.name });
         skippedOps.push({ n, told: false, window: matched.window.name, reason: "nobody" });
@@ -1262,7 +1262,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       const cleanWin = windowArg.replace(/^window:/, "");
       const win = loadedByName.get(cleanWin) ?? loadedByName.get(`play/${cleanWin}`);
       if (win !== undefined) {
-        const { people, groupKeys } = evidence.audience(win);
+        const { people, groupKeys } = await evidence.audience(win);
         if (people.length === 0) {
           reply.report("landed_nobody", { n, window: win.name });
           skippedOps.push({ n, told: false, window: win.name, reason: "nobody" });
@@ -1276,7 +1276,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
         let recipients: Character[] = [];
         let label = cleanWin;
         if (stripped.startsWith("ensemble:")) {
-          const allChars = charactersOf(cast.store.db, cast.user.id, cast.chats);
+          const allChars = await charactersOf(cast.store.db, cast.user.id, cast.chats);
           const group = groupsOn(cast.record, allChars).get(groupKey(stripped.slice("ensemble:".length)));
           if (group !== undefined) {
             recipients = group.members.map((m) => m.character);
@@ -1285,7 +1285,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
           }
         } else {
           const target = stripped.startsWith("character:") ? stripped.slice("character:".length) : stripped;
-          const solo = findCharacter(cast.store.db, cast.user.id, cast.chats, target);
+          const solo = await findCharacter(cast.store.db, cast.user.id, cast.chats, target);
           if (solo !== null) {
             recipients = [solo];
             label = solo.name;
@@ -1373,23 +1373,23 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     }
     if (struck.length > 0) {
       for (const k of struck) corrections.push({ character, part: "knowledge", item: k.id, value: { of: targetTurn, from: k.fields.from!, drop: true } });
-      const ctx = worldAt(call.deps.store, user, turn, job, call.scope.chat);
+      const ctx = await worldAt(call.deps.store, user, turn, job, call.scope.chat);
       holdings.push(...tableHoldings(evidence.tables, ctx, person, struck, call.agent.id, job,
-        retained.size ? { facts: retained, message: cast.user.turn(targetTurn)?.message ?? null, confidence: call.settings.secretConfidence } : undefined));
+        retained.size ? { facts: retained, message: (await cast.user.turn(targetTurn))?.message ?? null, confidence: call.settings.secretConfidence } : undefined));
     }
   }
 
   // One transaction: an account or closure cannot survive a failed delivery, nor vice versa.
-  const written = await call.deps.writes.run((db) => {
-    if (!current()) return null;
+  const written = await call.deps.writes.run(async (db) => {
+    if (!(await current())) return null;
     if (corrections.length > 0) {
       if (stamp) for (const correction of corrections) correction.stamp = stamp;
-      writeCast(call.deps.store, writer, corrections);
+      await writeCast(call.deps.store, writer, corrections);
     }
     if (holdings.length > 0) {
       const u = cast.user;
       if (stamp) for (const change of holdings) change.cite = { ...stamp.cite, ...(isRecord(change.cite) ? change.cite : {}) };
-      u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), holdings);
+      await u.record(await u.writeTarget({ chat: call.scope.chat, turn, job }), holdings);
     }
     const out: { n: number; rows: { character: Character; perception: string }[] }[] = [];
     const reached = new Set<string>();
@@ -1400,7 +1400,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
       for (const person of p.recipients) {
         const who = `character:${person.id}`;
         reached.add(who);
-        call.deps.ledger?.recordLanded?.(db, user, targetTurn, {
+        await call.deps.ledger?.recordLanded?.(db, user, targetTurn, {
           source: p.source, writer: closingTurn, who, characterId: person.id, what: p.text, window: p.windowLabel,
           ...(p.lineRef !== undefined ? { line: p.lineRef } : {}),
         });
@@ -1421,14 +1421,14 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
           ...(p.lineRef !== undefined ? { replaces_line: p.lineRef } : {}),
         };
         const item = prior?.id ?? landedItem(targetTurn, p.source, person.id);
-        const [row] = writeCast(call.deps.store, writer, [{ character: person.id, part: "perception", item, value, stamp }]);
+        const [row] = await writeCast(call.deps.store, writer, [{ character: person.id, part: "perception", item, value, stamp }]);
         rows.push({ character: person, perception: row?.item ?? "" });
       }
       out.push({ n: p.n, rows });
     }
     if (fatalCount === 0 && reached.size) {
       const run = call.run ?? call.callId;
-      call.deps.ledger?.closeLanded?.(db, user, call.scope.chat, [...reached], targetTurn, {
+      await call.deps.ledger?.closeLanded?.(db, user, call.scope.chat, [...reached], targetTurn, {
         piece: `${run}::${call.agent.id}`, run, agent: call.agent.id, turn: closingTurn, at: now,
       });
     }
@@ -1490,14 +1490,15 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
   if (cast === null) return reply;
   const turn = player ? null : (call.scope.turn ?? null);
 
+  const preCtx = await worldAt(call.deps.store, call.scope.user, turn, call.agent.job ?? null, call.scope.chat);
   const world = new SecretWorld(
-    () => worldAt(call.deps.store, call.scope.user, turn, call.agent.job ?? null, call.scope.chat),
+    () => preCtx,
     (book, entry) => (call.deps.books === undefined ? Promise.resolve(null) : call.deps.books({ user: call.scope.user, chat: call.scope.chat }, book, entry)),
     secretResolver(call.deps.secretFact, call.scope.user),
   );
   const fresh = new Map<string, string>();
   const reads: PerceptionRead[] = [];
-  const characters = charactersOf(call.deps.store.db, call.scope.user, cast.chats);
+  const characters = await charactersOf(call.deps.store.db, call.scope.user, cast.chats);
   for (const [i, raw] of list.entries()) reads.push(await readPerception(call, cast, characters, world, fresh, i + 1, raw, ownOnly));
   if (reads.some((x) => x.fatal.length > 0)) return refused(reply, reads, () => READS);
   // Where each perception comes from, beside its own told_by and reliability: the write's source; the player's own is the player's.
@@ -1512,7 +1513,7 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
 
   const user = call.scope.user;
   const job = call.agent.job ?? null;
-  const castOverwrites = findCastOverwrites(
+  const castOverwrites = await findCastOverwrites(
     call.deps.store,
     user,
     call.scope.chat,
@@ -1520,23 +1521,23 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
     planned.flatMap((p) => (p.item === null || p.character.startsWith("new:") ? [] : [{ n: p.n, op: OP, name: p.name, character: p.character, part: "perception" as const, item: p.item, value: p.value }])),
   );
   const writer: CastWriter = { user, turn, chat: call.scope.chat, by: call.agent.definition, agent: player ? null : call.agent.id, job, at: cast.clock?.now ?? null, now: (call.deps.now ?? Date.now)(), ...(player ? { source: "player" as const } : {}) };
-  const written = await call.deps.writes.run((db) => {
+  const written = await call.deps.writes.run(async (db) => {
     // Each character named that the cast did not hold is made first, not yet cast.
-    const ids = makeFresh(db, call, fresh, writer.now);
+    const ids = await makeFresh(db, call, fresh, writer.now);
     const out: { character: string; perception: string; knowledge: string[] }[] = [];
     for (const p of planned) {
       const character = ids.get(p.character) ?? p.character;
-      const [row] = writeCast(call.deps.store, writer, [{ character, part: "perception", item: p.item, value: p.value, ...stampOn(p.prov) }]);
+      const [row] = await writeCast(call.deps.store, writer, [{ character, part: "perception", item: p.item, value: p.value, ...stampOn(p.prov) }]);
       const perception = row?.item ?? "";
       const source: JsonObject = { from: perception, ...(typeof p.value.told_by === "string" ? { told_by: p.value.told_by } : {}) };
       const knowledge: CastWrite[] = [
         ...p.knows.map((text): CastWrite => ({ character, part: "knowledge", item: null, value: { text, ...source }, ...stampOn(p.prov) })),
         ...p.newSecrets.map((fact): CastWrite => ({ character, part: "knowledge", item: null, value: { secret: fact, ...source }, ...stampOn(p.prov) })),
       ];
-      out.push({ character, perception, knowledge: writeCast(call.deps.store, writer, knowledge).map((k) => k.item) });
-      writeCast(call.deps.store, writer, p.struck.map((k): CastWrite => ({ character, part: "knowledge", item: k, value: { drop: true, ...(typeof p.value.why === "string" ? { why: p.value.why } : {}) }, ...stampOn(p.prov) })));
+      out.push({ character, perception, knowledge: (await writeCast(call.deps.store, writer, knowledge)).map((k) => k.item) });
+      await writeCast(call.deps.store, writer, p.struck.map((k): CastWrite => ({ character, part: "knowledge", item: k, value: { drop: true, ...(typeof p.value.why === "string" ? { why: p.value.why } : {}) }, ...stampOn(p.prov) })));
       // A strike taken back stands again the knowledge it struck with it.
-      writeCast(call.deps.store, writer, p.stands.map((k): CastWrite => ({ character, part: "knowledge", item: k, value: { drop: false }, ...stampOn(p.prov) })));
+      await writeCast(call.deps.store, writer, p.stands.map((k): CastWrite => ({ character, part: "knowledge", item: k, value: { drop: false }, ...stampOn(p.prov) })));
     }
     // A secret's fact is recorded before anyone holds it (the lore's own); each perception's holdings, then what its strike lets go (the perception's).
     const by = player ? "player" : call.agent.id;
@@ -1546,7 +1547,7 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
     ].map((c) => (player ? { ...c, source: "player" as const } : c));
     if (changes.length > 0) {
       const u = call.deps.store.user(user);
-      u.record(u.writeTarget({ chat: call.scope.chat, turn, job }), changes);
+      await u.record(await u.writeTarget({ chat: call.scope.chat, turn, job }), changes);
     }
     return out;
   }, call.tool);

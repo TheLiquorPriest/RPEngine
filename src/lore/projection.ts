@@ -90,7 +90,7 @@ export class LoreProjection {
       await writes.run((d) => d.run('DELETE FROM lore_projection WHERE "user" = $1 AND chat = $2', [user, chat]), "taking away a projection book");
       return { off: true, removed: held.book };
     }
-    const notes = overlayNotes(this.deps.path.overlays(user, chat), null);
+    const notes = overlayNotes(await this.deps.path.overlays(user, chat), null);
     const lines = await this.deps.lines({ user, chat });
     const read = await this.deps.lore.read({ user, chat }, [...notes.keys()]);
     const noted = read.flatMap((e): LoreEntryFields[] => {

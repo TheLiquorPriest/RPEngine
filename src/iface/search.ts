@@ -17,13 +17,13 @@ import type { StateHit, StateKind, StateSearch } from "./kit";
 const hitOf = ({ score: _score, ...hit }: Found): StateHit => hit;
 
 /** Share the projected head only for the very reading authorized by the tool. */
-export function projectedSearch(call: ReadingCall, reading: Reading, query: string, kind: StateKind | undefined,
-  limit: number, count: (n: number) => void) {
+export async function projectedSearch(call: ReadingCall, reading: Reading, query: string, kind: StateKind | undefined,
+  limit: number, count: (n: number) => void): Promise<StateHit[] | undefined> {
   const scope = projected.get(reading.whole);
-  if (!scope) return;
-  return call.deps.store.projections.searchEntities(scope[1], {
+  if (!scope) return undefined;
+  return (await call.deps.store.projections.searchEntities(scope[1], {
     query, ...(kind && { kind }), limit, omitQuests: true, node: scope[2], reality: call.reality ?? scope[3],
-  }, count).map(hitOf);
+  }, count)).map(hitOf);
 }
 
 /** The scan of one state: every thing it holds, read; its answer is the index's, an index being only a way to read fewer. */

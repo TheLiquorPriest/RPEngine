@@ -125,26 +125,23 @@ interface Reading {
 }
 
 /** The record at `turn` of the chat (null: its newest); a chat the user's store does not hold reads as an untouched one. */
-function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, record?: StoryRecord): Reading {
+async function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, record?: StoryRecord): Promise<Reading> {
   const s = store.user(user);
-  if (turn === null && !state) state = s.projectedHead(chat).state;
-  const known = new Map<string, boolean>();
+  if (turn === null && !state) state = (await s.projectedHead(chat)).state;
+  const importedRows = await store.db.all<{ id: string }>('SELECT id FROM turn WHERE "user" = $1 AND imported = 1', [user]);
+  const importedSet = new Set(importedRows.map((row) => row.id));
   return {
     s,
-    record: record ?? (state ? new StoryRecord(storyAt(s, chat, turn), storySliceOf(state), questSliceOf(state)) : StoryRecord.read(store, user, storyAt(s, chat, turn))),
-    clock: state ? clockOfState(store.env, state) : storyClock(store, user, chat, turn),
-    imported(t) {
-      let was = known.get(t);
-      if (was === undefined) known.set(t, (was = s.turn(t)?.imported === true));
-      return was;
-    },
+    record: record ?? (state ? new StoryRecord(await storyAt(s, chat, turn), storySliceOf(state), questSliceOf(state)) : await StoryRecord.read(store, user, await storyAt(s, chat, turn))),
+    clock: state ? clockOfState(store.env, state) : await storyClock(store, user, chat, turn),
+    imported: (t) => importedSet.has(t),
   };
 }
 
 /** The user's store, holding the chat the path names: for a change of it, whose route took the chat on first. */
-function chatHeld(store: Store, user: string, chat: string): UserStore {
+async function chatHeld(store: Store, user: string, chat: string): Promise<UserStore> {
   const s = store.user(user);
-  if (s.chat(chat) === null) throw new Refused(404, "no_chat", { id: chat });
+  if ((await s.chat(chat)) === null) throw new Refused(404, "no_chat", { id: chat });
   return s;
 }
 
@@ -152,10 +149,10 @@ function chatHeld(store: Store, user: string, chat: string): UserStore {
  * The turn the query names, one of the chat's (none named: the chat's newest); a chat the user's store does not hold has none. A turn
  * that was joined to another (a continue's held turn) is answered as a fact naming the turn it joined, for the server to answer in its one place.
  */
-function asked(store: Store, user: string, chat: string, turn: string | undefined): string | null {
+async function asked(store: Store, user: string, chat: string, turn: string | undefined): Promise<string | null> {
   const s = store.user(user);
   if (turn === undefined) return null;
-  const row = s.turn(turn);
+  const row = await s.turn(turn);
   if (row?.chat !== chat) throw new Refused(404, "no_turn", { id: turn });
   if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
   return turn;
@@ -174,18 +171,18 @@ function strikeOf(body: StoryStrike): StrikeAsked {
 }
 
 /** Writes one write of an item as the player's own change: no turn's, after the chat's newest reply on its own line, whatever runs. */
-function playerWrite(deps: StoryRoutesDeps, user: string, chat: string, item: StoryItem, value: JsonObject): void {
-  writeStory(deps.store, { user, chat, turn: null, by: PLAYER, agent: null, job: null, source: "player" }, [{ part: item.part, item: item.id, value }]);
+async function playerWrite(deps: StoryRoutesDeps, user: string, chat: string, item: StoryItem, value: JsonObject): Promise<void> {
+  await writeStory(deps.store, { user, chat, turn: null, by: PLAYER, agent: null, job: null, source: "player" }, [{ part: item.part, item: item.id, value }]);
 }
 
 /** Writes a strike, or takes one back, as the player's own change, inside one queued write that reads the record it changes. Whether anything was recorded. */
 function struck(deps: StoryRoutesDeps, user: string, chat: string, ask: StrikeAsked): Promise<boolean> {
-  return deps.writes.run(() => {
-    const r = readingAt(deps.store, user, chat, null);
+  return deps.writes.run(async () => {
+    const r = await readingAt(deps.store, user, chat, null);
     const item = r.record.items.get(ask.id);
     if (item === undefined) throw new Refused(404, "unknown_id", { id: JSON.stringify(ask.id) });
     if (item.dropped === ask.struck) return false;
-    playerWrite(deps, user, chat, item, ask.struck ? { drop: true, ...(ask.why !== null ? { why: ask.why } : {}) } : { drop: false });
+    await playerWrite(deps, user, chat, item, ask.struck ? { drop: true, ...(ask.why !== null ? { why: ask.why } : {}) } : { drop: false });
     return true;
   }, "striking an item of the story record from a page");
 }
@@ -193,14 +190,14 @@ function struck(deps: StoryRoutesDeps, user: string, chat: string, ask: StrikeAs
 /** Writes a correction of an item's fields as the player's own change; the lines that say what of it was not read. */
 async function corrected(deps: StoryRoutesDeps, user: string, chat: string, ask: StoryCorrect): Promise<string[]> {
   const lines = await storyLines(deps.files(user, chat));
-  return deps.writes.run(() => {
-    const r = readingAt(deps.store, user, chat, null);
+  return deps.writes.run(async () => {
+    const r = await readingAt(deps.store, user, chat, null);
     const item = r.record.items.get(ask.id.trim());
     if (item === undefined) throw new Refused(404, "unknown_id", { id: JSON.stringify(ask.id) });
-    const view = r.s.view(chat);
+    const view = await r.s.view(chat);
     const read = readCorrection({ record: r.record, clock: r.clock, lines, placeRef: (words) => placeRefOf(view, words) }, item, ask.fields);
     if ("refused" in read) throw new Refused(400, read.refused.line, read.refused.fields);
-    playerWrite(deps, user, chat, item, read.value);
+    await playerWrite(deps, user, chat, item, read.value);
     return read.said;
   }, "correcting an item of the story record from a page");
 }
@@ -344,25 +341,25 @@ function bounded(r: Reading, list: readonly { item: StoryItem; at: Span | null }
 }
 
 // A page brings just the writes, reply numbers and span of its own items.
-function deskPage(store: Store, user: string, chat: string, state: StoreState, part: StoryListPart | null, skip: number, size: number) {
-  const desk = store.projections.storyDesk(user, chat);
+async function deskPage(store: Store, user: string, chat: string, state: StoreState, part: StoryListPart | null, skip: number, size: number) {
+  const desk = await store.projections.storyDesk(user, chat);
   if (!desk) return;
   const numbers = new Map<string, number>(), replies = new Map<string, number>();
   const at = positions(chat, null, [], [], numbers, replies);
   const record = new StoryRecord(at, { items: {}, horizon: storySliceOf(state).horizon }, questSliceOf(state));
-  const reading = readingAt(store, user, chat, null, state, record);
+  const reading = await readingAt(store, user, chat, null, state, record);
   const show = (row: { doc: JsonObject; at: StoryPosition }) => {
     for (const [k, v] of Object.entries(row.at.numbers)) if (v !== null) numbers.set(k, v);
     for (const [k, v] of Object.entries(row.at.replies)) if (v !== null) replies.set(k, v);
     return itemShown(reading, row.doc as unknown as StoryItem, row.at.span);
   };
-  const list = (kind: StoryListPart): StoryList => {
+  const list = async (kind: StoryListPart): Promise<StoryList> => {
     const total = desk.counts[kind] ?? 0;
     const after = part === null || part === kind ? Math.min(skip, total) : 0;
-    const items = total > after ? desk.page(kind, size, after).map(show) : [];
+    const items = total > after ? (await desk.page(kind, size, after)).map(show) : [];
     return { total, items, after, before: total - after - items.length };
   };
-  const premise = desk.page("premise", 1, 0)[0];
+  const premise = (await desk.page("premise", 1, 0))[0];
   return { reading, list, show, desk, premise: premise ? show(premise) : null, current: { scene: desk.scene, chapter: desk.chapter } };
 }
 
@@ -387,40 +384,38 @@ export function storyOps(deps: StoryRoutesDeps) {
     /** A chat's story record, at its newest turn or as it stood at one of its turns; each list bounded by the story's own setting, read further back with `part` and `skip`. */
     read: (user: string, chat: string, ask: { turn?: string | undefined; part?: StoryListPart | undefined; skip?: number | undefined }) =>
       inWords(deps, user, chat, async (): Promise<StoryAnswer> => {
-        const turn = asked(deps.store, user, chat, ask.turn);
+        const turn = await asked(deps.store, user, chat, ask.turn);
         const part = ask.part ?? null;
         const skip = ask.skip ?? 0;
         if (turn === null) await deps.store.projections.ensureReady(user, chat);
         const size = { ...STORY_DEFAULTS, ...(await deps.settings(user, chat)) }.queryItems;
-        return deps.store.afar(() => {
-          const state = turn === null ? deps.store.projections.state(user, chat) : undefined;
-          const page = state && deskPage(deps.store, user, chat, state, part, skip, size);
-          const r = page?.reading ?? readingAt(deps.store, user, chat, turn, state);
-          const list = page?.list ?? ((p: StoryListPart): StoryList => bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0));
-          const premise = r.record.of("premise", true)[0];
-          const view = state ? r.s.viewIn(state) : turn === null ? r.s.view(chat) : r.s.viewAt(turn);
-          return {
-            chat,
-            turn,
-            now: r.clock === null ? null : r.clock.text(r.clock.now),
-            listed: size,
-            timeline: { chapter: list("chapter"), scene: list("scene"), beat: list("beat") },
-            current: page?.current ?? { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
-            model: { premise: page ? page.premise : premise === undefined ? null : itemShown(r, premise, null), thread: list("thread"), arc: list("arc"), player: list("player"), canon: list("canon"), retcon: list("retcon"), record: list("record") },
-            horizon: r.record.horizon.map((h) => {
-              const ref = view.resolve(h.at);
-              return { at: h.at, ref, name: ref === null ? null : view.nameOf(ref), depth: h.depth };
-            }),
-            futures: list("future"),
-          };
-        });
+        const state = turn === null ? await deps.store.projections.state(user, chat) : undefined;
+        const page = state && (await deskPage(deps.store, user, chat, state, part, skip, size));
+        const r = page?.reading ?? (await readingAt(deps.store, user, chat, turn, state));
+        const list = async (p: StoryListPart): Promise<StoryList> => page ? await page.list(p) : bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0);
+        const premise = r.record.of("premise", true)[0];
+        const view = state ? r.s.viewIn(state) : turn === null ? await r.s.view(chat) : await r.s.viewAt(turn);
+        return {
+          chat,
+          turn,
+          now: r.clock === null ? null : r.clock.text(r.clock.now),
+          listed: size,
+          timeline: { chapter: await list("chapter"), scene: await list("scene"), beat: await list("beat") },
+          current: page?.current ?? { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
+          model: { premise: page ? page.premise : premise === undefined ? null : itemShown(r, premise, null), thread: await list("thread"), arc: await list("arc"), player: await list("player"), canon: await list("canon"), retcon: await list("retcon"), record: await list("record") },
+          horizon: r.record.horizon.map((h) => {
+            const ref = view.resolve(h.at);
+            return { at: h.at, ref, name: ref === null ? null : view.nameOf(ref), depth: h.depth };
+          }),
+          futures: await list("future"),
+        };
       }),
     /** Corrects any field of any item of the story record, as the player's own change placed after the chat's newest reply on its own line. */
     correct: (user: string, chat: string, body: StoryCorrect) =>
       inWords(deps, user, chat, async (): Promise<StoryCorrected> => {
-        chatHeld(deps.store, user, chat);
+        await chatHeld(deps.store, user, chat);
         const said = await corrected(deps, user, chat, body);
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
+        const r = await readingAt(deps.store, user, chat, null);
         const item = r.record.items.get(body.id.trim()) as StoryItem;
         return { changed: true, said, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
       }),
@@ -429,34 +424,30 @@ export function storyOps(deps: StoryRoutesDeps) {
       inWords(deps, user, chat, async (): Promise<StoryTimelinePage> => {
         const sizes = await pageSizes(deps, user, chat);
         const limit = Math.min(ask.limit ?? sizes.default, sizes.most);
-        return deps.store.afar(() => {
-          const state = deps.store.projections.state(user, chat);
-          const page = state && deskPage(deps.store, user, chat, state, null, 0, limit);
-          if (!page) return timelinePage(readingAt(deps.store, user, chat, null, state), ask.after, limit);
-          const rows = page.desk.timeline(ask.after, limit);
-          if (!rows) throw new Refused(409, "timeline_gone", { id: JSON.stringify(ask.after) });
-          const items = rows.slice(0, limit).map(row => ({
-            kind: row.doc.part as StoryTimelineRow["kind"], item: page.show(row),
-            chapter: row.at.chapter ?? null, scene: row.at.scene ?? null, messages: row.at.messages ?? [],
-          }));
-          return { items, next: rows.length > limit ? items.at(-1)?.item.id ?? null : null };
-        });
+        const state = await deps.store.projections.state(user, chat);
+        const page = state && (await deskPage(deps.store, user, chat, state, null, 0, limit));
+        if (!page) return timelinePage(await readingAt(deps.store, user, chat, null, state), ask.after, limit);
+        const rows = await page.desk.timeline(ask.after, limit);
+        if (!rows) throw new Refused(409, "timeline_gone", { id: JSON.stringify(ask.after) });
+        const items = rows.slice(0, limit).map(row => ({
+          kind: row.doc.part as StoryTimelineRow["kind"], item: page.show(row),
+          chapter: row.at.chapter ?? null, scene: row.at.scene ?? null, messages: row.at.messages ?? [],
+        }));
+        return { items, next: rows.length > limit ? items.at(-1)?.item.id ?? null : null };
       }),
     /** What the record covers of the whole chat, with the prompt's window and the count above its edge. */
     coverage: (user: string, chat: string) =>
       inWords(deps, user, chat, async (): Promise<StoryCoverageAnswer> => {
         const window = (await deps.window?.(user, chat)) ?? { edge: null, hiddenReadable: false };
-        return deps.store.afar(() => {
-          const state = deps.store.projections.state(user, chat);
-          const indexed = state && deps.store.projections.storyDesk(user, chat)?.coverage;
-          if (!indexed) return coverageAnswer(readingAt(deps.store, user, chat, null, state), chat, window);
-          if (!window.edge && !window.hidden && !window.hiddenByRpe?.length) {
-            return { chat, messages: indexed.count, hidden: indexed.hidden, hiddenByRpe: [], edge: null,
-              hiddenReadable: window.hiddenReadable, above: 0, stretches: indexed.stretches.map(s => ({ ...s, window: true })) };
-          }
-          const messages = deps.store.user(user).path(chat);
-          return windowCoverage(messages, indexed.stretches, chat, window);
-        });
+        const state = await deps.store.projections.state(user, chat);
+        const indexed = state && (await deps.store.projections.storyDesk(user, chat))?.coverage;
+        if (!indexed) return coverageAnswer(await readingAt(deps.store, user, chat, null, state), chat, window);
+        if (!window.edge && !window.hidden && !window.hiddenByRpe?.length) {
+          return { chat, messages: indexed.count, hidden: indexed.hidden, hiddenByRpe: [], edge: null,
+            hiddenReadable: window.hiddenReadable, above: 0, stretches: indexed.stretches.map(s => ({ ...s, window: true })) };
+        }
+        const messages = await deps.store.user(user).path(chat);
+        return windowCoverage(messages, indexed.stretches, chat, window);
       }),
     /** The story so far as the next briefing gives it to the Author, worked out at the chat's head. */
     soFar: (user: string, chat: string) =>
@@ -468,10 +459,10 @@ export function storyOps(deps: StoryRoutesDeps) {
     /** Strikes an item of the story record, or takes its strike back, as the player's own change; says whether anything was recorded and the item as it stands. */
     strike: (user: string, chat: string, body: StoryStrike) =>
       inWords(deps, user, chat, async (): Promise<StoryStruck> => {
-        chatHeld(deps.store, user, chat);
+        await chatHeld(deps.store, user, chat);
         const ask = strikeOf(body);
         const changed = await struck(deps, user, chat, ask);
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
+        const r = await readingAt(deps.store, user, chat, null);
         const item = r.record.items.get(ask.id) as StoryItem;
         return { changed, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
       }),

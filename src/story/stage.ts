@@ -12,13 +12,13 @@ import { namesOf } from "./kit";
 import { nameKey, type StoryItem } from "./record";
 
 /** The arcs of the principals on stage, in the order the record holds them. */
-export function arcsOnStage(store: Store, user: string, chat: string, turn: string | null, arcs: readonly StoryItem[], stage: readonly string[]): StoryItem[] {
+export async function arcsOnStage(store: Store, user: string, chat: string, turn: string | null, arcs: readonly StoryItem[], stage: readonly string[]): Promise<StoryItem[]> {
   const u = store.user(user);
   const named = new Set(stage.map(nameKey));
-  if (u.chat(chat) === null) return arcs.filter((a) => namesOf(a).some((n) => named.has(nameKey(n))));
-  const characters = charactersOf(store.db, user, chatLine(u, chat));
-  const record = CastRecord.read(store, user, castAt(u, chat, turn));
-  const entities = (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state.world.entities;
+  if ((await u.chat(chat)) === null) return arcs.filter((a) => namesOf(a).some((n) => named.has(nameKey(n))));
+  const characters = await charactersOf(store.db, user, await chatLine(u, chat));
+  const record = await CastRecord.read(store, user, await castAt(u, chat, turn));
+  const entities = (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state.world.entities;
   const nameOfPerson = (c: Character): string | null => (c.person !== null && Object.hasOwn(entities, c.person) ? (entities[c.person]?.name ?? null) : null);
   /** The character a name is: by id, by its name, or by the name of the world's person it is. */
   const characterOf = (name: string): Character | undefined => {

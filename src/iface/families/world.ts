@@ -58,7 +58,7 @@ function ofNoChat(call: Call): boolean {
   return call.scope.chat === "";
 }
 
-function targetOf(call: Call, reply: Reply, args: JsonObject): Target | null {
+async function targetOf(call: Call, reply: Reply, args: JsonObject): Promise<Target | null> {
   const service = call.deps.worlds;
   if (service === undefined) {
     reply.line("worlds_none", { tool: call.tool }).fail();
@@ -66,8 +66,8 @@ function targetOf(call: Call, reply: Reply, args: JsonObject): Target | null {
   }
   const named = textArg(args, "world");
   // Left out, the world of the reality the call names, else the chat's own.
-  const playing = named === undefined && call.reality !== undefined ? Reading.of(call) : undefined;
-  const world = named ?? (playing instanceof Reading ? playing.doc.id : ofNoChat(call) ? null : (call.deps.store.chat(call.scope.chat)?.world ?? null));
+  const playing = named === undefined && call.reality !== undefined ? await Reading.of(call) : undefined;
+  const world = named ?? (playing instanceof Reading ? playing.doc.id : ofNoChat(call) ? null : ((await call.deps.store.chat(call.scope.chat))?.world ?? null));
   if (world === null) {
     reply.line("world_not_named", {}).fail();
     return null;
@@ -140,7 +140,7 @@ const read: ToolSpec = {
   example: { at: "/entities/bram" },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const source = textArg(args, "source") ?? "draft";
       const revision = textArg(args, "revision");
@@ -154,7 +154,7 @@ const read: ToolSpec = {
       let doc: JsonValue;
       if (source === "playing") {
         if (ofNoChat(call)) return reply.line("world_no_chat", { tool: call.tool }).fail();
-        const playing = Reading.of(call);
+        const playing = await Reading.of(call);
         if (!(playing instanceof Reading)) return saysUnreadable(reply, playing);
         doc = playing.doc as unknown as JsonValue;
       } else if (source === "revision") {
@@ -188,7 +188,7 @@ const shape: ToolSpec = {
   example: { collection: "entities" },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const draft = (await target.service.draft(target.user, target.world, { op: "get" })).draft as unknown as JsonValue;
       const part = textArg(args, "part") as WorldPart | undefined;
@@ -226,7 +226,7 @@ const status: ToolSpec = {
   example: {},
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const [now, head] = await Promise.all([target.service.draft(target.user, target.world, { op: "get" }), target.service.read(target.user, target.world)]);
       return reply.data({ world: target.world, head: head.revision, base: now.base, stored: now.stored, behind: now.base !== null && now.base !== head.revision, version: now.version, lint: lintData(call, now.lint) });
@@ -243,7 +243,7 @@ const history: ToolSpec = {
   example: { limit: 5 },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const asked = typeof args.limit === "number" ? args.limit : call.settings.worldListed;
       const all = (await target.service.read(target.user, target.world)).history;
@@ -263,9 +263,9 @@ const made: ToolSpec = {
   example: {},
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
-      const playing = Reading.of(call);
+      const playing = await Reading.of(call);
       if (!(playing instanceof Reading)) return saysUnreadable(reply, playing);
       // What play made that the world it plays does not hold (things, places), each with whether the draft holds it already.
       const { draft } = await target.service.draft(target.user, target.world, { op: "get" });
@@ -309,7 +309,7 @@ const put = writing({
   example: { collection: "entities", id: "bram", value: { name: "Bram", kind: "character" } },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const collection = collectionOf(reply, args);
       if (collection === null) return reply;
@@ -329,7 +329,7 @@ const set = writing({
   example: { part: "realism", value: { levels: { money: 2 } } },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const part = textArg(args, "part") as WorldPart | undefined;
       if (part === undefined) return reply.line("needs_field", { field: "part" }).fail();
@@ -345,7 +345,7 @@ const patch = writing({
   example: { ops: [{ op: "replace", path: "/entities/bram/name", value: "Bram Coyle" }] },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const ops = args.ops as unknown as JsonPatchOp[];
       const done = await target.service.draft(target.user, target.world, { op: "patch", ops });
@@ -360,7 +360,7 @@ const remove = writing({
   example: { collection: "entities", id: "bram" },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const collection = collectionOf(reply, args);
       if (collection === null) return reply;
@@ -378,7 +378,7 @@ const discard = writing({
   example: {},
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const done = await target.service.draft(target.user, target.world, { op: "discard" });
       return wrote(call, reply, target, done, { discarded: true });
@@ -392,7 +392,7 @@ const restore = writing({
   example: { revision: "r-3" },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const revision = textArg(args, "revision");
       if (revision === undefined) return reply.line("needs_field", { field: "revision" }).fail();
@@ -408,7 +408,7 @@ const commit = writing({
   example: { note: "Bram's inn, and the road to it" },
   run: (args, call) =>
     guarded(call, async (reply) => {
-      const target = targetOf(call, reply, args);
+      const target = await targetOf(call, reply, args);
       if (target === null) return reply;
       const now = await target.service.draft(target.user, target.world, { op: "get" });
       const note = textArg(args, "note");
@@ -425,7 +425,7 @@ const upgrade = writing({
   run: (args, call) =>
     guarded(call, async (reply) => {
       // Only the world this chat plays: the chat moves on to another revision of it.
-      const target = targetOf(call, reply, {});
+      const target = await targetOf(call, reply, {});
       if (target === null) return reply;
       const to = textArg(args, "revision") ?? (await target.service.read(target.user, target.world)).revision;
       const done = await target.service.chats.upgrade(target.user, call.scope.chat, to);

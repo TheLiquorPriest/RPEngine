@@ -18,7 +18,7 @@
 // changes (plan §10.9). Code merges and keeps; it never judges what a write says, and keeps
 // everything for every casting.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import type { JsonObject } from "rp-harness/contracts";
 import type { Stamp } from "../iface/source";
 import type { ChangeInput, Source, Store, UserStore } from "../store";
@@ -93,20 +93,20 @@ interface CharacterDb {
  * written after, in either chat, is that chat's own). `?1` is the user. Used inside `WITH RECURSIVE`.
  */
 const SEEN = `line(id, src, cut, depth) AS (
-  SELECT ?2, (SELECT source_chat FROM chat WHERE user = ?1 AND id = ?2), ${Number.MAX_SAFE_INTEGER}, 0
+  SELECT $2::text, (SELECT source_chat FROM chat WHERE "user" = $1 AND id = $2), ${Number.MAX_SAFE_INTEGER}::bigint, 0
   UNION ALL
-  SELECT c.id, c.source_chat, min(l.cut, (SELECT created FROM chat WHERE user = ?1 AND id = l.id)), l.depth + 1
-  FROM line l JOIN chat c ON c.user = ?1 AND c.id = l.src
+  SELECT c.id, c.source_chat, LEAST(l.cut, (SELECT created FROM chat WHERE "user" = $1 AND id = l.id)), l.depth + 1
+  FROM line l JOIN chat c ON c."user" = $1 AND c.id = l.src
   WHERE l.depth < 64
 )`;
 
 /** The chats whose characters `chat` knows: itself, then each chat it was branched from, nearest first. */
-export function chatLine(user: UserStore, chat: string): string[] {
+export async function chatLine(user: UserStore, chat: string): Promise<string[]> {
   const out: string[] = [];
   let at: string | null = chat;
   while (at !== null && !out.includes(at)) {
     out.push(at);
-    at = user.chat(at)?.sourceChat ?? null;
+    at = (await user.chat(at))?.sourceChat ?? null;
   }
   return out;
 }
@@ -115,22 +115,21 @@ export function chatLine(user: UserStore, chat: string): string[] {
  * Every character the chats know, in the order they were made, with the casting the player pinned as the first of `chats` (the chat
  * read) sees it: its own pin, or a source chat's up to the moment it was branched.
  */
-export function charactersOf(db: Database, user: string, chats: readonly string[]): Character[] {
-  return db
-    .query<CharacterDb, [string, string, string]>(
-      `WITH RECURSIVE ${SEEN}
+export async function charactersOf(db: PgQueryable, user: string, chats: readonly string[]): Promise<Character[]> {
+  const rows = await db.all<CharacterDb>(
+    `WITH RECURSIVE ${SEEN}
 SELECT c.id, c.chat, c.name, c.person, c.created,
-  (SELECT p.casting FROM character_pin p WHERE p.user = c.user AND p.character = c.id AND EXISTS (SELECT 1 FROM line l WHERE l.id = p.chat AND p.created <= l.cut) ORDER BY p.n DESC LIMIT 1) AS pinned
-FROM character c WHERE c.user = ?1 AND c.chat IN (SELECT value FROM json_each(?3)) ORDER BY c.n`,
-    )
-    .all(user, chats[0] ?? "", JSON.stringify(chats))
-    .map((r) => ({ id: r.id, chat: r.chat, name: r.name, pinned: r.pinned as Casting | null, person: r.person, created: r.created }));
+  (SELECT p.casting FROM character_pin p WHERE p."user" = c."user" AND p."character" = c.id AND EXISTS (SELECT 1 FROM line l WHERE l.id = p.chat AND p.created <= l.cut) ORDER BY p.n DESC LIMIT 1) AS pinned
+FROM "character" c WHERE c."user" = $1 AND c.chat IN (SELECT jsonb_array_elements_text($3::jsonb)) ORDER BY c.n`,
+    [user, chats[0] ?? "", JSON.stringify(chats)],
+  );
+  return rows.map((r) => ({ id: r.id, chat: r.chat, name: r.name, pinned: r.pinned as Casting | null, person: r.person, created: r.created }));
 }
 
 /** The character `said` names, by id or by name, the nearest chat's first; null when none. */
-export function findCharacter(db: Database, user: string, chats: readonly string[], said: string): Character | null {
+export async function findCharacter(db: PgQueryable, user: string, chats: readonly string[], said: string): Promise<Character | null> {
   const key = nameKey(said);
-  const all = charactersOf(db, user, chats);
+  const all = await charactersOf(db, user, chats);
   const byId = all.find((c) => c.id === said.trim());
   if (byId !== undefined) return byId;
   const named = all.filter((c) => nameKey(c.name) === key);
@@ -157,43 +156,55 @@ export function characterTarget(characters: readonly Character[], said: string):
 
 // Identity edits do not change the fold. Keep the indexed name and binding
 // current on the character's own chat and its branches in the same write.
-function changedMember(db: Database, user: string, id: string) {
-  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='store_proj_mark'").get()) return;
-  const rows = db.query<{ chat: string; node: string; reality: string; name: string; person: string | null; place: string | null; standing: string | null }, [string, string]>(
+async function changedMember(db: PgQueryable, user: string, id: string): Promise<void> {
+  const exists = await db.get<{ ok: string | null }>("SELECT to_regclass('store_proj_mark') AS ok");
+  if (!exists?.ok) return;
+  const rows = await db.all<{ chat: string; node: string; reality: string; name: string; person: string | null; place: string | null; standing: string | null }>(
     `WITH RECURSIVE line(chat) AS (
-      SELECT chat FROM character WHERE user=?1 AND id=?2
-      UNION SELECT c.id FROM chat c JOIN line l ON c.source_chat=l.chat WHERE c.user=?1)
-    SELECT m.chat,m.node,m.reality,c.name,c.person,e.place,json_extract(e.doc_json,'$.fields.standing') standing
-    FROM character c JOIN store_proj_mark m ON m.user=c.user AND m.chat IN line
-    LEFT JOIN store_proj_entity e ON e.user=m.user AND e.chat=m.chat AND e.node=m.node AND e.reality=m.reality AND e.id='entity:'||c.person
-    WHERE c.user=?1 AND c.id=?2`).all(user, id);
+      SELECT chat FROM "character" WHERE "user" = $1 AND id = $2
+      UNION SELECT c.id FROM chat c JOIN line l ON c.source_chat = l.chat WHERE c."user" = $1)
+    SELECT m.chat, m.node, m.reality, c.name, c.person, e.place, (e.doc_json::jsonb)->'fields'->>'standing' AS standing
+    FROM "character" c JOIN store_proj_mark m ON m."user" = c."user" AND m.chat IN (SELECT chat FROM line)
+    LEFT JOIN store_proj_entity e ON e."user" = m."user" AND e.chat = m.chat AND e.node = m.node AND e.reality = m.reality AND e.id = 'entity:' || c.person
+    WHERE c."user" = $1 AND c.id = $2`,
+    [user, id],
+  );
   for (const r of rows) {
     const scope = [user, r.chat, r.node, r.reality];
-    const changed = db.query(`UPDATE store_proj_cast SET name=?,person_id=?,standing=?,location=?
-      WHERE user=? AND chat=? AND node=? AND reality=? AND character_id=?`)
-      .run(r.name, r.person, typeof r.standing === "string" ? r.standing : null, r.place, ...scope, id);
+    const standing = typeof r.standing === "string" ? r.standing : null;
+    const changed = await db.run(
+      'UPDATE store_proj_cast SET name = $1, person_id = $2, standing = $3, location = $4 WHERE "user" = $5 AND chat = $6 AND node = $7 AND reality = $8 AND character_id = $9',
+      [r.name, r.person, standing, r.place, ...scope, id],
+    );
     if (changed.changes) continue;
-    db.query("INSERT INTO store_proj_cast VALUES (?,?,?,?,?,?,?,?,?,?)")
-      .run(...scope, id, r.name, r.person, typeof r.standing === "string" ? r.standing : null, r.place, "{}");
-    db.query("UPDATE store_proj_mark SET cast_count=cast_count+1 WHERE user=? AND chat=? AND node=? AND reality=?").run(...scope);
+    await db.run(
+      'INSERT INTO store_proj_cast ("user", chat, node, reality, character_id, name, person_id, standing, location, doc_json) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+      [...scope, id, r.name, r.person, standing, r.place, "{}"],
+    );
+    await db.run(
+      'UPDATE store_proj_mark SET cast_count = cast_count + 1 WHERE "user" = $1 AND chat = $2 AND node = $3 AND reality = $4',
+      scope,
+    );
   }
 }
 
 /** A new character of `chat`, inside the caller's write. Its id is given from its row. `person` is the world's person it is, where that is known. */
-export function addCharacter(db: Database, user: string, chat: string, name: string, now: number, person: string | null = null): Character {
-  const n = Number(
-    db.query<unknown, [string, string, string, string, string, number, string | null]>("INSERT INTO character (user, id, chat, name, name_key, created, person) VALUES (?, ?, ?, ?, ?, ?, ?)").run(user, `new:${crypto.randomUUID()}`, chat, name.trim(), nameKey(name), now, person).lastInsertRowid,
+export async function addCharacter(db: PgQueryable, user: string, chat: string, name: string, now: number, person: string | null = null): Promise<Character> {
+  const inserted = await db.get<{ n: number }>(
+    'INSERT INTO "character" ("user", id, chat, name, name_key, created, person) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING n',
+    [user, `new:${crypto.randomUUID()}`, chat, name.trim(), nameKey(name), now, person],
   );
+  const n = Number(inserted!.n);
   const id = `c-${n}`;
-  db.run("UPDATE character SET id = ? WHERE n = ?", [id, n]);
-  changedMember(db, user, id);
+  await db.run('UPDATE "character" SET id = $1 WHERE n = $2', [id, n]);
+  await changedMember(db, user, id);
   return { id, chat, name: name.trim(), pinned: null, person, created: now };
 }
 
 /** The world's person a character is, by its entity's id (null takes the reference away), inside the caller's write. */
-export function setPerson(db: Database, user: string, character: string, person: string | null): void {
-  db.run("UPDATE character SET person = ? WHERE user = ? AND id = ?", [person, user, character]);
-  changedMember(db, user, character);
+export async function setPerson(db: PgQueryable, user: string, character: string, person: string | null): Promise<void> {
+  await db.run('UPDATE "character" SET person = $1 WHERE "user" = $2 AND id = $3', [person, user, character]);
+  await changedMember(db, user, character);
 }
 
 /**
@@ -201,18 +212,18 @@ export function setPerson(db: Database, user: string, character: string, person:
  * chat he pinned it in, and in a chat branched from that one after, but not in the chat it was branched from, whose pin stays as it was.
  * `where` is that chat and the moment; none (the migration's pins, as each chat showed them) is the character's own chat, from the start.
  */
-export function pinCasting(db: Database, user: string, character: string, casting: Casting | null, where: { chat: string; now: number } | null = null): void {
-  const chat = where?.chat ?? db.query<{ chat: string }, [string, string]>("SELECT chat FROM character WHERE user = ? AND id = ?").get(user, character)?.chat;
+export async function pinCasting(db: PgQueryable, user: string, character: string, casting: Casting | null, where: { chat: string; now: number } | null = null): Promise<void> {
+  const chat = where?.chat ?? (await db.get<{ chat: string }>('SELECT chat FROM "character" WHERE "user" = $1 AND id = $2', [user, character]))?.chat;
   if (chat === undefined) return;
   // Taking away a pin there is none of is nothing to record.
-  if (casting === null && !db.query<unknown, [string, string]>("SELECT 1 FROM character_pin WHERE user = ? AND character = ?").get(user, character)) return;
-  db.run("INSERT INTO character_pin (user, character, chat, casting, created) VALUES (?, ?, ?, ?, ?)", [user, character, chat, casting, where?.now ?? 0]);
+  if (casting === null && !(await db.get('SELECT 1 FROM character_pin WHERE "user" = $1 AND "character" = $2 LIMIT 1', [user, character]))) return;
+  await db.run('INSERT INTO character_pin ("user", "character", chat, casting, created) VALUES ($1, $2, $3, $4, $5)', [user, character, chat, casting, where?.now ?? 0]);
 }
 
 /** A character given another name, inside the caller's write: the migration names a person as the world now names it. The caller keeps the name free in the character's chat. */
-export function renameCharacter(db: Database, user: string, character: string, name: string): void {
-  db.run("UPDATE character SET name = ?, name_key = ? WHERE user = ? AND id = ?", [name.trim(), nameKey(name), user, character]);
-  changedMember(db, user, character);
+export async function renameCharacter(db: PgQueryable, user: string, character: string, name: string): Promise<void> {
+  await db.run('UPDATE "character" SET name = $1, name_key = $2 WHERE "user" = $3 AND id = $4', [name.trim(), nameKey(name), user, character]);
+  await changedMember(db, user, character);
 }
 
 // ---------------------------------------------------------------- the sheet's settings
@@ -228,17 +239,18 @@ export interface SheetSettings {
  * chat's from before it was branched; of each key the newest row stands, and a row with no value takes it back. A value of another
  * shape than its key takes reads as none set.
  */
-export function sheetSettings(db: Database, user: string, chats: readonly string[], character: string): SheetSettings {
-  const newest = db.query<{ value: string | null }, [string, string, string, string]>(
-    `WITH RECURSIVE ${SEEN}
-SELECT s.value FROM character_setting s WHERE s.user = ?1 AND s.character = ?3 AND s.key = ?4 AND EXISTS (SELECT 1 FROM line l WHERE l.id = s.chat AND s.created <= l.cut) ORDER BY s.n DESC LIMIT 1`,
-  );
-  const valueOf = (key: SheetKey): unknown => {
-    const raw = newest.get(user, chats[0] ?? "", character, key)?.value ?? null;
+export async function sheetSettings(db: PgQueryable, user: string, chats: readonly string[], character: string): Promise<SheetSettings> {
+  const valueOf = async (key: SheetKey): Promise<unknown> => {
+    const row = await db.get<{ value: string | null }>(
+      `WITH RECURSIVE ${SEEN}
+SELECT s.value FROM character_setting s WHERE s."user" = $1 AND s."character" = $3 AND s.key = $4 AND EXISTS (SELECT 1 FROM line l WHERE l.id = s.chat AND s.created <= l.cut) ORDER BY s.n DESC LIMIT 1`,
+      [user, chats[0] ?? "", character, key],
+    );
+    const raw = row?.value ?? null;
     return raw === null ? null : (JSON.parse(raw) as unknown);
   };
-  const offscreen = valueOf("offscreen");
-  return { line: valueOf("line") === true, offscreen: typeof offscreen === "string" && (OFFSCREEN_MODES as readonly string[]).includes(offscreen) ? (offscreen as OffscreenMode) : null };
+  const offscreen = await valueOf("offscreen");
+  return { line: (await valueOf("line")) === true, offscreen: typeof offscreen === "string" && (OFFSCREEN_MODES as readonly string[]).includes(offscreen) ? (offscreen as OffscreenMode) : null };
 }
 
 /**
@@ -246,9 +258,9 @@ SELECT s.value FROM character_setting s WHERE s.user = ?1 AND s.character = ?3 A
  * changes none of it; a chat branched from `chat` after keeps it, the chat it was branched from does not see it. Taking back a key never
  * set for the character is nothing to record.
  */
-export function setSheetSetting(db: Database, user: string, chat: string, character: string, key: SheetKey, value: boolean | OffscreenMode | null, now: number): void {
-  if (value === null && !db.query<unknown, [string, string, string]>("SELECT 1 FROM character_setting WHERE user = ? AND character = ? AND key = ?").get(user, character, key)) return;
-  db.run("INSERT INTO character_setting (user, character, chat, key, value, created) VALUES (?, ?, ?, ?, ?, ?)", [user, character, chat, key, value === null ? null : JSON.stringify(value), now]);
+export async function setSheetSetting(db: PgQueryable, user: string, chat: string, character: string, key: SheetKey, value: boolean | OffscreenMode | null, now: number): Promise<void> {
+  if (value === null && !(await db.get('SELECT 1 FROM character_setting WHERE "user" = $1 AND "character" = $2 AND key = $3 LIMIT 1', [user, character, key]))) return;
+  await db.run('INSERT INTO character_setting ("user", "character", chat, key, value, created) VALUES ($1, $2, $3, $4, $5, $6)', [user, character, chat, key, value === null ? null : JSON.stringify(value), now]);
 }
 
 // ---------------------------------------------------------------- sources
@@ -272,38 +284,41 @@ export const sourceKey = (kind: SourceKind, ref: string): string => `${kind}:${r
  */
 const recordOf = (character: string): string => `cast:${character}`;
 
-export function bindingsOf(db: Database, user: string, character: string): Binding[] {
-  const own = db
-    .query<{ kind: string; ref: string; defines: string | null; created: number }, [string, string]>("SELECT kind, ref, defines, created FROM cast_binding WHERE user = ? AND character = ? ORDER BY created, rowid")
-    .all(user, character)
-    .map((r): Binding => ({ kind: r.kind as SourceKind, ref: r.ref, defines: r.defines, created: r.created }));
-  const entries = db
-    .query<{ entry: string; aspect: string; created: number }, [string, string]>("SELECT entry, aspect, created FROM lore_binding WHERE user = ? AND record = ? AND by = 'casting' ORDER BY created, rowid")
-    .all(user, recordOf(character))
-    .map((r): Binding => ({ kind: "entry", ref: r.entry, defines: r.aspect === "" ? null : r.aspect, created: r.created }));
+export async function bindingsOf(db: PgQueryable, user: string, character: string): Promise<Binding[]> {
+  const own = (
+    await db.all<{ kind: string; ref: string; defines: string | null; created: number }>(
+      'SELECT kind, ref, defines, created FROM cast_binding WHERE "user" = $1 AND "character" = $2 ORDER BY created, kind, ref',
+      [user, character],
+    )
+  ).map((r): Binding => ({ kind: r.kind as SourceKind, ref: r.ref, defines: r.defines, created: r.created }));
+  const entries = (
+    await db.all<{ entry: string; aspect: string; created: number }>(
+      'SELECT entry, aspect, created FROM lore_binding WHERE "user" = $1 AND record = $2 AND by = \'casting\' ORDER BY created, entry',
+      [user, recordOf(character)],
+    )
+  ).map((r): Binding => ({ kind: "entry", ref: r.entry, defines: r.aspect === "" ? null : r.aspect, created: r.created }));
   return [...own, ...entries].sort((a, b) => a.created - b.created);
 }
 
 /** Binds a source, or says again which side it defines, inside the caller's write. A lore entry is bound in the lore's store. */
-export function bindSource(db: Database, user: string, character: string, b: Omit<Binding, "created">, now: number): void {
+export async function bindSource(db: PgQueryable, user: string, character: string, b: Omit<Binding, "created">, now: number): Promise<void> {
   if (b.kind === "entry") {
-    db.run("INSERT INTO lore_binding (user, entry, record, linked, aspect, by, revision, created) VALUES (?, ?, ?, 1, ?, 'casting', NULL, ?) ON CONFLICT (user, entry, record, by) DO UPDATE SET aspect = excluded.aspect", [user, b.ref, recordOf(character), b.defines ?? "", now]);
+    await db.run(
+      'INSERT INTO lore_binding ("user", entry, record, linked, aspect, by, revision, created) VALUES ($1, $2, $3, 1, $4, \'casting\', NULL, $5) ON CONFLICT ("user", entry, record, by) DO UPDATE SET aspect = EXCLUDED.aspect',
+      [user, b.ref, recordOf(character), b.defines ?? "", now],
+    );
     return;
   }
-  db.run("INSERT INTO cast_binding (user, character, kind, ref, defines, created) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user, character, kind, ref) DO UPDATE SET defines = excluded.defines", [
-    user,
-    character,
-    b.kind,
-    b.ref,
-    b.defines,
-    now,
-  ]);
+  await db.run(
+    'INSERT INTO cast_binding ("user", "character", kind, ref, defines, created) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT ("user", "character", kind, ref) DO UPDATE SET defines = EXCLUDED.defines',
+    [user, character, b.kind, b.ref, b.defines, now],
+  );
 }
 
 /** Takes a binding away, inside the caller's write; whether there was one. */
-export function unbindSource(db: Database, user: string, character: string, kind: SourceKind, ref: string): boolean {
-  if (kind === "entry") return db.run("DELETE FROM lore_binding WHERE user = ? AND entry = ? AND record = ? AND by = 'casting'", [user, ref, recordOf(character)]).changes > 0;
-  return db.run("DELETE FROM cast_binding WHERE user = ? AND character = ? AND kind = ? AND ref = ?", [user, character, kind, ref]).changes > 0;
+export async function unbindSource(db: PgQueryable, user: string, character: string, kind: SourceKind, ref: string): Promise<boolean> {
+  if (kind === "entry") return (await db.run('DELETE FROM lore_binding WHERE "user" = $1 AND entry = $2 AND record = $3 AND by = \'casting\'', [user, ref, recordOf(character)])).changes > 0;
+  return (await db.run('DELETE FROM cast_binding WHERE "user" = $1 AND "character" = $2 AND kind = $3 AND ref = $4', [user, character, kind, ref])).changes > 0;
 }
 
 // ---------------------------------------------------------------- the base
@@ -337,21 +352,20 @@ interface DocDb {
  * Every version of a character's base that the reading in `chat` sees, oldest first: those written in that chat, and those a chat it
  * was branched from had written when the branch was made. A version written there since, or here since, is that chat's own.
  */
-export function baseHistory(db: Database, user: string, character: string, chat: string): BaseVersion[] {
-  return db
-    .query<DocDb, [string, string, string]>(
-      `WITH RECURSIVE ${SEEN}
+export async function baseHistory(db: PgQueryable, user: string, character: string, chat: string): Promise<BaseVersion[]> {
+  const rows = await db.all<DocDb>(
+    `WITH RECURSIVE ${SEEN}
 SELECT d.id, d.part, d.version, d.text, d.seen, d.turn, d.by, d.agent, d.created FROM character_doc d
-WHERE d.user = ?1 AND d.character = ?3 AND d.kind = 'base' AND (d.chat IS NULL OR EXISTS (SELECT 1 FROM line l WHERE l.id = d.chat AND d.created <= l.cut)) ORDER BY d.id`,
-    )
-    .all(user, chat, character)
-    .map((r) => ({ part: r.part as BasePart, version: r.version, text: r.text, seen: JSON.parse(r.seen) as Record<string, string>, turn: r.turn, by: r.by, agent: r.agent, created: r.created }));
+WHERE d."user" = $1 AND d."character" = $3 AND d.kind = 'base' AND (d.chat IS NULL OR EXISTS (SELECT 1 FROM line l WHERE l.id = d.chat AND d.created <= l.cut)) ORDER BY d.id`,
+    [user, chat, character],
+  );
+  return rows.map((r) => ({ part: r.part as BasePart, version: r.version, text: r.text, seen: JSON.parse(r.seen) as Record<string, string>, turn: r.turn, by: r.by, agent: r.agent, created: r.created }));
 }
 
 /** A character's base as the reading in `chat` sees it: the newest version of each part written. */
-export function baseOf(db: Database, user: string, character: string, chat: string): Map<BasePart, BaseVersion> {
+export async function baseOf(db: PgQueryable, user: string, character: string, chat: string): Promise<Map<BasePart, BaseVersion>> {
   const out = new Map<BasePart, BaseVersion>();
-  for (const v of baseHistory(db, user, character, chat)) out.set(v.part, v);
+  for (const v of await baseHistory(db, user, character, chat)) out.set(v.part, v);
   return out;
 }
 
@@ -373,17 +387,17 @@ export interface BaseWriter {
 }
 
 /** Adds a version of each part given in `chat`, inside the caller's write; `seen` is the sources' revisions as read just before. Version numbers run on across every chat the character is known in. */
-export function writeBase(db: Database, writer: BaseWriter & { chat: string }, character: string, texts: Partial<Record<BasePart, string>>, seen: Record<string, string>): BaseVersion[] {
-  const next = db.query<{ n: number | null }, [string, string, string]>("SELECT max(version) AS n FROM character_doc WHERE user = ? AND character = ? AND part = ? AND kind = 'base'");
-  const put = db.query<unknown, [string, string, string, number, string, string, string | null, string | null, string | null, number, string]>(
-    "INSERT INTO character_doc (user, character, kind, part, version, text, seen, turn, by, agent, created, chat) VALUES (?, ?, 'base', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  );
+export async function writeBase(db: PgQueryable, writer: BaseWriter & { chat: string }, character: string, texts: Partial<Record<BasePart, string>>, seen: Record<string, string>): Promise<BaseVersion[]> {
   const out: BaseVersion[] = [];
   for (const part of BASE_PARTS) {
     const text = texts[part];
     if (text === undefined) continue;
-    const version = (next.get(writer.user, character, part)?.n ?? 0) + 1;
-    put.run(writer.user, character, part, version, text, JSON.stringify(seen), writer.turn, writer.by, writer.agent, writer.now, writer.chat);
+    const prev = await db.get<{ n: number | null }>('SELECT max(version) AS n FROM character_doc WHERE "user" = $1 AND "character" = $2 AND part = $3 AND kind = \'base\'', [writer.user, character, part]);
+    const version = (prev?.n ?? 0) + 1;
+    await db.run(
+      'INSERT INTO character_doc ("user", "character", kind, part, version, text, seen, turn, by, agent, created, chat) VALUES ($1, $2, \'base\', $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+      [writer.user, character, part, version, text, JSON.stringify(seen), writer.turn, writer.by, writer.agent, writer.now, writer.chat],
+    );
     out.push({ part, version, text, seen, turn: writer.turn, by: writer.by, agent: writer.agent, created: writer.now });
   }
   return out;
@@ -399,15 +413,20 @@ export const importedItemId = (character: string, file: string): string => `impo
  * `file`, the file's name its part), inside the caller's write; the version is its number among that file's. Which version a reading
  * sees is the item's write that names it, a change of the turn, so a swipe shows the version its turn held.
  */
-export function attachFile(db: Database, writer: BaseWriter, character: string, file: string, text: string): number {
-  const version = (db.query<{ n: number | null }, [string, string, string]>("SELECT max(version) AS n FROM character_doc WHERE user = ? AND character = ? AND part = ? AND kind = 'file'").get(writer.user, character, file)?.n ?? 0) + 1;
-  db.run("INSERT INTO character_doc (user, character, kind, part, version, text, seen, turn, by, agent, created) VALUES (?, ?, 'file', ?, ?, ?, '{}', ?, ?, ?, ?)", [writer.user, character, file, version, text, writer.turn, writer.by, writer.agent, writer.now]);
+export async function attachFile(db: PgQueryable, writer: BaseWriter, character: string, file: string, text: string): Promise<number> {
+  const prev = await db.get<{ n: number | null }>('SELECT max(version) AS n FROM character_doc WHERE "user" = $1 AND "character" = $2 AND part = $3 AND kind = \'file\'', [writer.user, character, file]);
+  const version = (prev?.n ?? 0) + 1;
+  await db.run(
+    'INSERT INTO character_doc ("user", "character", kind, part, version, text, seen, turn, by, agent, created) VALUES ($1, $2, \'file\', $3, $4, $5, \'{}\', $6, $7, $8, $9)',
+    [writer.user, character, file, version, text, writer.turn, writer.by, writer.agent, writer.now],
+  );
   return version;
 }
 
 /** The text of one version of a carried file; null when no such version is attached. */
-export function fileText(db: Database, user: string, character: string, file: string, version: number): string | null {
-  return db.query<{ text: string }, [string, string, string, number]>("SELECT text FROM character_doc WHERE user = ? AND character = ? AND part = ? AND kind = 'file' AND version = ?").get(user, character, file, version)?.text ?? null;
+export async function fileText(db: PgQueryable, user: string, character: string, file: string, version: number): Promise<string | null> {
+  const row = await db.get<{ text: string }>('SELECT text FROM character_doc WHERE "user" = $1 AND "character" = $2 AND part = $3 AND kind = \'file\' AND version = $4', [user, character, file, version]);
+  return row?.text ?? null;
 }
 
 // ---------------------------------------------------------------- writes tied to turns
@@ -488,11 +507,11 @@ function itemOf(character: string, id: string, part: RowPart, rows: readonly Row
  * chat plays no world the store can read (`readable`), since a filing then writes neither (`mindsCarry`), and no plan of a person the
  * world no longer holds, since the pack's event that would close it is refused.
  */
-function mindsOf(db: Database, user: string, chats: readonly string[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }, readable: boolean): Map<string, MindsCarried> {
+async function mindsOf(db: PgQueryable, user: string, chats: readonly string[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }, readable: boolean): Promise<Map<string, MindsCarried>> {
   const slice = world.packs.minds;
   const out = new Map<string, MindsCarried>();
   if (slice === undefined) return out;
-  for (const c of charactersOf(db, user, chats)) {
+  for (const c of await charactersOf(db, user, chats)) {
     const held = mindsCarried(slice, c.person, (id) => nameKey(world.entities[id]?.name ?? "") === nameKey(c.name));
     if (held === null) continue;
     const writes = readable && held.entity !== null;
@@ -529,11 +548,11 @@ export class CastRecord {
    * The record at `at`, from the store's held state: at the chat's head, or at a turn with its own writes (and, for `job`, what that
    * job wrote so far, at once; another job's take effect where the store places them, §10.9). Never reads or parses a stored change.
    */
-  static read(store: Store, user: string, at: CastAt, job: string | null = null, projected?: import("../store").StoreState): CastRecord {
+  static async read(store: Store, user: string, at: CastAt, job: string | null = null, projected?: import("../store").StoreState): Promise<CastRecord> {
     const u = store.user(user);
-    const folded = projected ? { state: projected } : at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
+    const folded = projected ? { state: projected } : at.turn === null ? await u.headFor(at.chat, job) : job === null ? await u.stateAt(at.turn) : await u.stateFor(at.turn, job);
     const world = folded.state.world;
-    return new CastRecord(at, sliceOf(folded.state.areas), mindsOf(store.db, user, chatLine(u, at.chat), world, store.env.worlds(world.revision) !== undefined));
+    return new CastRecord(at, sliceOf(folded.state.areas), await mindsOf(store.db, user, await chatLine(u, at.chat), world, store.env.worlds(world.revision) !== undefined));
   }
 
   /**
@@ -660,8 +679,9 @@ export interface CastWriter {
 }
 
 /** The number the next change the store records will have: the writes of one queued call are recorded one after another, so a new item's id is made from the number of the change that writes it. */
-function nextChange(store: Store): number {
-  return (store.db.query<{ seq: number }, []>("SELECT seq FROM sqlite_sequence WHERE name = 'change'").get()?.seq ?? 0) + 1;
+async function nextChange(store: Store): Promise<number> {
+  const row = await store.db.get<{ next: number }>("SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END AS next FROM change_id_seq");
+  return row?.next ?? 1;
 }
 
 /**
@@ -669,8 +689,8 @@ function nextChange(store: Store): number {
  * queued write: each a change of the story lane, a new item's id made here. A turn joined to another is refused first by the
  * store, with the typed error naming the turn it joined.
  */
-export function writeCast(store: Store, writer: CastWriter, writes: readonly CastWrite[]): CastRow[] {
-  const first = nextChange(store);
+export async function writeCast(store: Store, writer: CastWriter, writes: readonly CastWrite[]): Promise<CastRow[]> {
+  const first = await nextChange(store);
   const made = writes.map((w, i) => {
     if (w.item === null && !(w.part in PREFIX)) throw new Error(`a ${w.part} item is named by its key, never made new`);
     return { ...w, item: w.item ?? newItemId(w.part as keyof typeof PREFIX, first + i) };
@@ -681,6 +701,6 @@ export function writeCast(store: Store, writer: CastWriter, writes: readonly Cas
     return { lane: "story", op: CAST_WRITE, value: value as unknown as JsonObject, by: writer.by, handle: writer.agent, job: writer.job, ...(source !== undefined ? { source } : {}), ...(w.stamp ?? {}) };
   });
   const u = store.user(writer.user);
-  const recorded = u.record(u.writeTarget({ chat: writer.chat ?? "", turn: writer.turn, job: writer.job }), inputs);
+  const recorded = await u.record(await u.writeTarget({ chat: writer.chat ?? "", turn: writer.turn, job: writer.job }), inputs);
   return made.map((w, i) => ({ s: 0, turn: writer.turn ?? "", character: w.character, part: w.part, item: w.item, value: w.value, at: w.at === undefined ? writer.at : w.at, by: writer.by, agent: writer.agent, when: writer.now, ...(recorded.changes[i] !== undefined ? { change: recorded.changes[i]!.id } : {}) }));
 }

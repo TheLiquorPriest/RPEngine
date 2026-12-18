@@ -8,7 +8,7 @@ import type { PlacesSettings } from "../places/settings";
 import type { QuestHolder } from "../quests/holders";
 import type { QuestsSettings } from "../quests/settings";
 import type { PlaceSourcesReader } from "../places/sources";
-import type { Database } from "bun:sqlite";
+import type { PgTx } from "../app";
 import type { AgentRef, ApprovalsPort, CallLane, CallPermission, HostTool, LoreEntry, ToolContent, ToolCtx, ToolResult, ToolTier } from "../shared/host-contracts";
 import type { JsonObject, JsonSchema, JsonValue, RunScope, Scope } from "rp-harness/contracts";
 import type { NumberSettings, Setting } from "../app/setting-list";
@@ -88,7 +88,7 @@ export const IFACE_SETTINGS: readonly Setting[] = Object.values(IFACE_SETTING_DE
 
 /** The application's one write queue (`App.writes`): every change the tools record goes through it. */
 export interface Writes {
-  run<T>(write: (db: Database) => T, label?: string): Promise<T>;
+  run<T>(write: (tx: PgTx) => Promise<T> | T, label?: string): Promise<T>;
 }
 
 /** One thing a span of time brings due, as the store lists it (`src/store/due.ts`): data only, nothing applied. */
@@ -444,7 +444,7 @@ export class Reply {
 export interface AreaCall {
   scope: Scope;
   /** A thread keeps the ids of its changes inside the transaction that wrote them. */
-  keepChanges?: (db: Database, ids: readonly number[]) => void;
+  keepChanges?: (db: PgTx, ids: readonly number[]) => void;
   agent: AgentRef;
   run?: string;
   callId: string;

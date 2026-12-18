@@ -19,41 +19,41 @@ export function sheetOps(deps: CastRoutesDeps) {
   return {
     /** The settings of a character's sheet as the chat sees them: its own, and a source chat's from before the branch. */
     settings: (user: string, chat: string, who: string) =>
-      inWords(deps, user, chat, (): SheetSettingsShown => {
-        const chats = chatLine(deps.store.user(user), chat);
-        const character = findCharacter(deps.store.db, user, chats, who);
+      inWords(deps, user, chat, async (): Promise<SheetSettingsShown> => {
+        const chats = await chatLine(deps.store.user(user), chat);
+        const character = await findCharacter(deps.store.db, user, chats, who);
         if (character === null) throw new Refused(404, "no_character", { who });
-        return sheetSettings(deps.store.db, user, chats, character.id);
+        return await sheetSettings(deps.store.db, user, chats, character.id);
       }),
     /** Sets settings of a character's sheet in the chat, or takes them back, as the owner's own change outside turns; the Author is told by an `edit` entry. */
     setSettings: (user: string, chat: string, who: string, body: SheetSettingsAsk) =>
       inWords(deps, user, chat, async (): Promise<SheetSettingsEdited> => {
         let id = "";
-        const done = await edited(deps, user, chat, who, "setting a character's sheet from the Cast page", (e): Edited => {
+        const done = await edited(deps, user, chat, who, "setting a character's sheet from the Cast page", async (e): Promise<Edited> => {
           id = e.character.id;
-          const now = sheetSettings(e.db, user, e.r.chats, id);
+          const now = await sheetSettings(e.db, user, e.r.chats, id);
           const set: Partial<Record<SheetKey, boolean | OffscreenMode | null>> = {};
           // A value given that differs from the one in force; null takes it back to none (line false, offscreen its casting's dial).
           if (body.line !== undefined && (body.line ?? false) !== now.line) set.line = body.line;
           if (body.offscreen !== undefined && body.offscreen !== now.offscreen) set.offscreen = body.offscreen;
           const keys = Object.keys(set) as SheetKey[];
           if (keys.length === 0) return { changed: false };
-          for (const key of keys) setSheetSetting(e.db, user, chat, id, key, set[key] ?? null, e.now);
-          writeCast(deps.store, e.writer, [{ character: id, part: "edit", item: null, value: { what: "settings", ...(set as JsonObject) } }]);
+          for (const key of keys) await setSheetSetting(e.db, user, chat, id, key, set[key] ?? null, e.now);
+          await writeCast(deps.store, e.writer, [{ character: id, part: "edit", item: null, value: { what: "settings", ...(set as JsonObject) } }]);
           return { changed: true };
         });
-        return { changed: done.changed, ...sheetSettings(deps.store.db, user, chatLine(deps.store.user(user), chat), id), notes: done.notes };
+        return { changed: done.changed, ...(await sheetSettings(deps.store.db, user, await chatLine(deps.store.user(user), chat), id)), notes: done.notes };
       }),
     /** Writes a note on a character, changes one, strikes one or takes its strike back, as the owner's own change placed after the newest reply. */
     note: (user: string, chat: string, who: string, body: CastNoteAsk) =>
       inWords(deps, user, chat, async (): Promise<CastNoteWritten> => {
-        chatHeld(deps.store, user, chat);
+        await chatHeld(deps.store, user, chat);
         let item: string | null = null;
-        const done = await edited(deps, user, chat, who, "writing a note from the Cast page", (e): Edited => {
+        const done = await edited(deps, user, chat, who, "writing a note from the Cast page", async (e): Promise<Edited> => {
           const character = e.character.id;
           if (body.id === undefined) {
             if (body.text === undefined || body.text.trim() === "") throw new Refused(400, "page_note_needs_text", { who: e.character.name });
-            const [row] = writeCast(deps.store, e.writer, [{ character, part: "note", item: null, value: { text: body.text, ...(body.about !== undefined && body.about !== null ? { about: body.about } : {}) } }]);
+            const [row] = await writeCast(deps.store, e.writer, [{ character, part: "note", item: null, value: { text: body.text, ...(body.about !== undefined && body.about !== null ? { about: body.about } : {}) } }]);
             item = row?.item ?? null;
             return { changed: true };
           }
@@ -68,10 +68,10 @@ export function sheetOps(deps: CastRoutesDeps) {
             if (body.drop && body.why !== undefined) value.why = body.why;
           }
           if (Object.keys(value).length === 0) return { changed: false };
-          writeCast(deps.store, e.writer, [{ character, part: "note", item: found.id, value }]);
+          await writeCast(deps.store, e.writer, [{ character, part: "note", item: found.id, value }]);
           return { changed: true };
         });
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
+        const r = await readingAt(deps.store, user, chat, null);
         const entry = item === null ? undefined : r.record.items.get(item);
         return { changed: done.changed, id: item, entry: entry === undefined ? null : entryShown(r, entry), character: done.character, notes: done.notes };
       }),

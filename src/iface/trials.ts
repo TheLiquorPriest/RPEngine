@@ -84,7 +84,7 @@ export async function isOffstageCall(call: Call): Promise<boolean> {
     if (res) return true;
   }
   if (call.agent.job !== undefined) {
-    const purpose = call.deps.store.jobPurpose(call.agent.job);
+    const purpose = await call.deps.store.jobPurpose(call.agent.job);
     if (purpose === "offscreen" || purpose === "offstage") return true;
   }
   return false;
@@ -218,19 +218,19 @@ export async function runInTrial(
   const turn = baseCheck.turn;
   if (turn === null) return call.reply().line("trial_none", { name: trialName, trials: "" }).fail();
   const owner = trialOwnerOf(call.agent);
-  const existing = call.deps.store.trials.openByName(turn.id, trialName);
+  const existing = await call.deps.store.trials.openByName(turn.id, trialName);
   if (existing === null || existing.owner !== owner) {
-    const mine = call.deps.store.trials.openOfOwner(turn.id, owner).map((t) => t.name);
+    const mine = (await call.deps.store.trials.openOfOwner(turn.id, owner)).map((t) => t.name);
     return call.reply().line("trial_none", { name: trialName, trials: textOf(mine) }).fail();
   }
   await prepareBases(call, asked);
   const beatHours = await prepareStage(call, asked);
   const trialCall = beatHours !== undefined ? { ...call, beatHours } : call;
 
-  const worked = await call.deps.writes.run((): { kind: "none"; mine: string[] } | { kind: "unreadable"; why: import("./reading").Unreadable } | { kind: "refused"; reply: Reply } | { kind: "ok"; reply: Reply; spots: { kind: "beat" | "table"; key: string; spot: string; beat?: string }[] } => {
-    const cur = call.deps.store.trials.openByName(turn.id, trialName);
+  const worked = await call.deps.writes.run(async (): Promise<{ kind: "none"; mine: string[] } | { kind: "unreadable"; why: import("./reading").Unreadable } | { kind: "refused"; reply: Reply } | { kind: "ok"; reply: Reply; spots: { kind: "beat" | "table"; key: string; spot: string; beat?: string }[] }> => {
+    const cur = await call.deps.store.trials.openByName(turn.id, trialName);
     if (cur === null || cur.owner !== owner) {
-      return { kind: "none", mine: call.deps.store.trials.openOfOwner(turn.id, owner).map((t) => t.name) };
+      return { kind: "none", mine: (await call.deps.store.trials.openOfOwner(turn.id, owner)).map((t) => t.name) };
     }
     const trialWhole = foldInputsOnto(call.deps.env, cur.baseState, cur.changes, turn.id);
     const trialReading = Reading.overState({ ...trialCall, trial: undefined }, trialWhole, turn, true);
@@ -253,7 +253,7 @@ export async function runInTrial(
       clockBefore,
       clockAfter,
     };
-    call.deps.store.trials.appendCall(cur.id, record, run.draft.inputs, draws, now);
+    await call.deps.store.trials.appendCall(cur.id, record, run.draft.inputs, draws, now);
     const done: Committed = { rows: syntheticRows(run.draft.inputs, outcomes, turn.id, call.scope.chat), state: stateAfter, whole: wholeAfter };
     accepted(call.deps, cur, "rehearse", [], { call: callIndex, clock: clockAfter,
       rows: done.rows.filter((_, i) => outcomes[i]?.applied === true) });
@@ -265,7 +265,7 @@ export async function runInTrial(
       added.set(n, after.add(done.state));
       if (after.receipt !== undefined) short.set(n, after.receipt(done.state));
     }
-    return { kind: "ok", reply: answerDraft(run.draft, done, reply, { added, short, sent: asked.map((a) => a.args), useViewIn: true }), spots: run.draft.stagedSpots };
+    return { kind: "ok", reply: await answerDraft(run.draft, done, reply, { added, short, sent: asked.map((a) => a.args), useViewIn: true }), spots: run.draft.stagedSpots };
   }, `trial:${trialName}`);
 
   if (worked.kind === "none") return call.reply().line("trial_none", { name: trialName, trials: textOf(worked.mine) }).fail();
@@ -638,7 +638,7 @@ export const TRIAL: ToolSpec = {
 
     // ---- list ----
     if (listFlag) {
-      const open = call.deps.store.trials.openOfOwner(turn.id, owner);
+      const open = await call.deps.store.trials.openOfOwner(turn.id, owner);
       if (open.length === 0) return reply.line("trial_list_none", {}).data({ trials: [] });
       const items = open.map((t) =>
         call.lines.line("trial_item", {
@@ -684,19 +684,19 @@ export const TRIAL: ToolSpec = {
         beat = resolved.beat;
       }
 
-      const opened = await call.deps.writes.run((): { ok: true; trial: TrialRow } | { ok: false; exists: boolean } => {
-        const dup = call.deps.store.trials.openByName(turn.id, openName);
+      const opened = await call.deps.writes.run(async (): Promise<{ ok: true; trial: TrialRow } | { ok: false; exists: boolean }> => {
+        const dup = await call.deps.store.trials.openByName(turn.id, openName);
         if (dup !== null) return { ok: false, exists: true };
-        const staged = call.deps.store.stateFor(turn.id, call.agent.job ?? null);
+        const staged = await call.deps.store.stateFor(turn.id, call.agent.job ?? null);
         const openState = structuredClone(staged.state);
         const baseState = structuredClone(staged.state);
         if (atClock !== null && atClock !== baseState.world.clock) {
           baseState.world.clock = atClock;
         }
-        const priorCount = call.deps.store.trials.allOfTurn(turn.id).length;
+        const priorCount = (await call.deps.store.trials.allOfTurn(turn.id)).length;
         const seed = hashParts("rpe.trial.seed", turn.id, owner, openName, String(priorCount + 1));
-        const maxChangeId = call.deps.store.changes(turn.id).at(-1)?.id ?? 0;
-        const row = call.deps.store.trials.open({
+        const maxChangeId = (await call.deps.store.changes(turn.id)).at(-1)?.id ?? 0;
+        const row = await call.deps.store.trials.open({
           turn: turn.id,
           chat: call.scope.chat,
           name: openName,
@@ -731,12 +731,12 @@ export const TRIAL: ToolSpec = {
 
     // ---- drop ----
     if (dropName !== undefined) {
-      const dropped = await call.deps.writes.run((): { ok: true; trial: TrialRow } | { ok: false; mine: string[] } => {
-        const cur = call.deps.store.trials.openByName(turn.id, dropName);
+      const dropped = await call.deps.writes.run(async (): Promise<{ ok: true; trial: TrialRow } | { ok: false; mine: string[] }> => {
+        const cur = await call.deps.store.trials.openByName(turn.id, dropName);
         if (cur === null || cur.owner !== owner) {
-          return { ok: false, mine: call.deps.store.trials.openOfOwner(turn.id, owner).map((t) => t.name) };
+          return { ok: false, mine: (await call.deps.store.trials.openOfOwner(turn.id, owner)).map((t) => t.name) };
         }
-        call.deps.store.trials.setStatus(cur.id, "dropped", now());
+        await call.deps.store.trials.setStatus(cur.id, "dropped", now());
         accepted(call.deps, cur, "drop");
         return { ok: true, trial: cur };
       }, `trial:drop:${dropName}`);
@@ -757,7 +757,7 @@ export const TRIAL: ToolSpec = {
       }
 
       const result = await call.deps.writes.run(
-        ():
+        async (): Promise<
           | { kind: "none"; mine: string[] }
           | { kind: "table_until" }
           | { kind: "failed"; why: string; trial: TrialRow }
@@ -770,16 +770,17 @@ export const TRIAL: ToolSpec = {
               hasRemainder: boolean;
               restDroppedWhy: string | null;
               keptBeats: { beat: string; hour: string }[];
-            } => {
-          const cur = call.deps.store.trials.openByName(turn.id, keepName!);
+            }
+        > => {
+          const cur = await call.deps.store.trials.openByName(turn.id, keepName!);
           if (cur === null || cur.owner !== owner) {
-            return { kind: "none", mine: call.deps.store.trials.openOfOwner(turn.id, owner).map((t) => t.name) };
+            return { kind: "none", mine: (await call.deps.store.trials.openOfOwner(turn.id, owner)).map((t) => t.name) };
           }
           if (cur.isTable) return { kind: "table_until" };
-          const stagedNow = call.deps.store.stateFor(turn.id, job).state;
+          const stagedNow = (await call.deps.store.stateFor(turn.id, job)).state;
           const replayed = replayCallsUntil(call, turn, cur, stagedNow, resolvedUntil.clock);
           if (!replayed.ok) {
-            call.deps.store.trials.setStatus(cur.id, "dropped", now());
+            await call.deps.store.trials.setStatus(cur.id, "dropped", now());
             accepted(call.deps, cur, "drop");
             return { kind: "failed", why: replayed.why, trial: cur };
           }
@@ -787,8 +788,8 @@ export const TRIAL: ToolSpec = {
           let afterState = stagedNow;
           let keptIds: number[] = [];
           if (replayed.keptChanges.length > 0) {
-            const target = call.deps.store.writeTarget({ chat: call.scope.chat, turn: turn.id, job });
-            const recorded = call.deps.store.record(target, replayed.keptChanges);
+            const target = await call.deps.store.writeTarget({ chat: call.scope.chat, turn: turn.id, job });
+            const recorded = await call.deps.store.record(target, replayed.keptChanges);
             afterState = recorded.state;
             keptIds = recorded.changes.map((c) => c.id);
           }
@@ -805,7 +806,7 @@ export const TRIAL: ToolSpec = {
 
           const mergedDraws = mergeDraws(cur.draws, replayed.keptDraws);
           if (replayed.remainingCalls.length === 0) {
-            call.deps.store.trials.setStatus(cur.id, "kept", now(), mergedDraws);
+            await call.deps.store.trials.setStatus(cur.id, "kept", now(), mergedDraws);
             accepted(call.deps, cur, "keepUntil", keptIds);
             return { kind: "done", trial: cur, keptCount: replayed.keptChanges.length, keptIds, clockTextAfter: clockStr, hasRemainder: false, restDroppedWhy: null, keptBeats };
           }
@@ -813,13 +814,13 @@ export const TRIAL: ToolSpec = {
           // Verify the remainder still holds on the newly staged state; if invalidated, drop the remainder.
           const restCheck = dryRunCalls(call, turn, cur.seed, afterState, replayed.remainingCalls);
           if (!restCheck.ok) {
-            call.deps.store.trials.setStatus(cur.id, "dropped", now(), mergedDraws);
+            await call.deps.store.trials.setStatus(cur.id, "dropped", now(), mergedDraws);
             accepted(call.deps, cur, "keepUntil", keptIds);
             return { kind: "done", trial: cur, keptCount: replayed.keptChanges.length, keptIds, clockTextAfter: clockStr, hasRemainder: false, restDroppedWhy: restCheck.why, keptBeats };
           }
 
-          const newUpto = call.deps.store.changes(turn.id).at(-1)?.id ?? cur.baseUpto;
-          call.deps.store.trials.updateRemainder(cur.id, {
+          const newUpto = (await call.deps.store.changes(turn.id)).at(-1)?.id ?? cur.baseUpto;
+          await call.deps.store.trials.updateRemainder(cur.id, {
             openState: afterState,
             baseState: afterState,
             baseUpto: newUpto,
@@ -871,17 +872,18 @@ export const TRIAL: ToolSpec = {
     // preserving exact draws, reporting any values the staged state changed in the meantime, and
     // never writing the clock for a table's trial.
     const kept = await call.deps.writes.run(
-      ():
+      async (): Promise<
         | { kind: "none"; mine: string[] }
-        | { kind: "ok"; trial: TrialRow; count: number; ids: number[]; conflicts: KeepConflict[]; beats: { beat: string; hour: string }[] } => {
-        const cur = call.deps.store.trials.openByName(turn.id, keepName!);
+        | { kind: "ok"; trial: TrialRow; count: number; ids: number[]; conflicts: KeepConflict[]; beats: { beat: string; hour: string }[] }
+      > => {
+        const cur = await call.deps.store.trials.openByName(turn.id, keepName!);
         if (cur === null || cur.owner !== owner) {
-          return { kind: "none", mine: call.deps.store.trials.openOfOwner(turn.id, owner).map((t) => t.name) };
+          return { kind: "none", mine: (await call.deps.store.trials.openOfOwner(turn.id, owner)).map((t) => t.name) };
         }
-        const stagedNow = call.deps.store.stateFor(turn.id, job).state;
+        const stagedNow = (await call.deps.store.stateFor(turn.id, job)).state;
         const trialNow = foldInputsOnto(call.deps.env, cur.baseState, cur.changes, turn.id);
         const toStage = cur.isTable ? stripClockChanges(cur.changes) : cur.changes;
-        const stagedSince = call.deps.store.changes(turn.id).filter((c) => c.id > cur.baseUpto).map((c) => c.value);
+        const stagedSince = (await call.deps.store.changes(turn.id)).filter((c) => c.id > cur.baseUpto).map((c) => c.value);
         const conflicts = detectConflicts(
           cur.openState,
           stagedNow,
@@ -897,12 +899,12 @@ export const TRIAL: ToolSpec = {
         let afterState = stagedNow;
         let ids: number[] = [];
         if (toStage.length > 0) {
-          const target = call.deps.store.writeTarget({ chat: call.scope.chat, turn: turn.id, job });
-          const recorded = call.deps.store.record(target, toStage);
+          const target = await call.deps.store.writeTarget({ chat: call.scope.chat, turn: turn.id, job });
+          const recorded = await call.deps.store.record(target, toStage);
           afterState = recorded.state;
           ids = recorded.changes.map((c) => c.id);
         }
-        call.deps.store.trials.setStatus(cur.id, "kept", now());
+        await call.deps.store.trials.setStatus(cur.id, "kept", now());
         accepted(call.deps, cur, "keep", ids);
 
         const beats: { beat: string; hour: string }[] = [];

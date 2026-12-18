@@ -66,8 +66,8 @@ export function storeBacking(store: Pick<Store, "user">, writes: WriteQueue, log
   const of = (user: UserId): UserWorlds => store.user(user).worlds;
   const text = (bytes: Uint8Array | null): string | null => (bytes === null ? null : decoder.decode(bytes));
   return {
-    read: async (user, world, file) => text(of(user).part(world, file)?.bytes ?? null),
-    worlds: async (user) => of(user).worlds(),
+    read: async (user, world, file) => text((await of(user).part(world, file))?.bytes ?? null),
+    worlds: async (user) => await of(user).worlds(),
     async write(user, world, file, body) {
       const w = of(user);
       if (file === "index.json") await writes.run(() => w.putIndex(world, body), "keeping a world's index");
@@ -80,12 +80,12 @@ export function storeBacking(store: Pick<Store, "user">, writes: WriteQueue, log
     },
     async commit(user, world, parts) {
       const w = of(user);
-      return await writes.run(() => {
-        if (parts.madeOn !== undefined && w.index(world) !== null && w.draft(world).version !== parts.madeOn) return false;
-        w.putRevision(world, parts.document, parts.revision);
-        w.putIndex(world, parts.index);
-        if (parts.note !== null) w.appendHistory(world, parts.note);
-        if (parts.dropDraft) w.removeDraft(world);
+      return await writes.run(async () => {
+        if (parts.madeOn !== undefined && (await w.index(world)) !== null && (await w.draft(world)).version !== parts.madeOn) return false;
+        await w.putRevision(world, parts.document, parts.revision);
+        await w.putIndex(world, parts.index);
+        if (parts.note !== null) await w.appendHistory(world, parts.note);
+        if (parts.dropDraft) await w.removeDraft(world);
         return true;
       }, "committing a world's revision");
     },
@@ -99,9 +99,9 @@ export function storeBacking(store: Pick<Store, "user">, writes: WriteQueue, log
     },
     // The chats that play the world keep their record and the revisions they played, and play no world from now: the world goes from his worlds, its revisions stay. A world no chat plays goes whole.
     remove: (user, world) =>
-      writes.run(() => {
-        const played = store.user(user).forgetWorld(world);
-        of(user).remove(world, { keepRevisions: played.length > 0 });
+      writes.run(async () => {
+        const played = await store.user(user).forgetWorld(world);
+        await of(user).remove(world, { keepRevisions: played.length > 0 });
       }, "removing a world"),
     // A row of the store is written whole by RPE alone: a damaged one is said, and the next commit's note starts the history afresh.
     setAside: async (user, _world, file, what, why) => {

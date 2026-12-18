@@ -6,12 +6,12 @@ import { MAP_DEFAULTS, type MapConfig } from "../iface/map";
 import { baseAt } from "./base";
 import { baseOf, deliverCallFor, placeSliceOf, sourcesOf } from "./fold";
 import { livePromiseOf } from "./promises";
-import { accessOf, featuresOf, gridOf, type PlaceAt, placeDef, placeKindOf, sinceOf, factReader } from "./record";
+import { accessOf, featuresOf, gridOf, type PlaceAt, placeDef, placeKindOf, preloadPlaceFacts, sinceOf, factReader } from "./record";
 import type { PlacesSettings } from "./settings";
 import type { PlaceRecordAnswer, PlaceRowShown, PlaceSourceRow } from "./shapes";
 import type { CastKnowledge } from "./known";
 import { type PlaceSourcesReader, sourcesNow } from "./sources";
-import { waysPart } from "./ways";
+import { preloadRoutesLaid, waysPart } from "./ways";
 import { hereOf, historyOf, knownOf } from "./whole";
 import { madeOf } from "../engine/places-in-play";
 
@@ -66,6 +66,8 @@ export async function readPlace(at: PlaceAt, place: string, deps: PlaceReadDeps)
   if (row === null) return null;
   const slice = placeSliceOf(at.state);
   const sources = deps.sources === undefined ? { sources: [], older: false } : await sourcesNow(deps.sources, { user: at.user, chat: at.chat }, place, baseOf(slice, place), sourcesOf(slice, place));
+  const ownRoutes = new Set(Object.values(at.ctx.world.routes).filter((r) => (r.from === place || r.to === place) && r.map === undefined).map((r) => r.id));
+  await Promise.all([preloadPlaceFacts(at, place), preloadRoutesLaid(at, ownRoutes)]);
   const reader = factReader(at);
   const config = deps.config ?? MAP_DEFAULTS;
   const mark = livePromiseOf(at.state, at.ctx, `place:${place}`);
@@ -85,7 +87,7 @@ export async function readPlace(at: PlaceAt, place: string, deps: PlaceReadDeps)
     here: hereOf(at, place),
     ways: waysPart(at, place),
     access: accessOf(at, place, deps.settings, config, reader),
-    history: historyOf(at, place, deps.settings),
+    history: await historyOf(at, place, deps.settings),
     known: knownOf(at, place, deps.cast),
     ...(mark !== null ? { promise: { for: mark.for ?? null, settled: mark.settled, owed: mark.owed, turn: mark.turn, n: mark.n, call: deliverCallFor(mark) } } : {}),
   };

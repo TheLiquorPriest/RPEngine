@@ -108,14 +108,14 @@ export interface LoreWorlds {
   /** The registry every world is read with. */
   readonly registry: Registry;
   /** The chat's world at `turn`, with what that turn has staged, else at the head of its path; null when the chat has no world. */
-  at(user: string, chat: string, turn?: string): WorldAt | null;
-  /** Off-thread variant of `at`, backed by `store.offThread` so async lore reads do not trigger synchronous main-thread folds. */
+  at(user: string, chat: string, turn?: string): Promise<WorldAt | null>;
+  /** Async variant alias kept for callers during the PostgreSQL cutover. */
   atOffThread?(user: string, chat: string, turn?: string): Promise<WorldAt | null>;
   /**
    * The name of the cast's character `said` names, by its id or its name, in the chat or one it was
    * branched from; null when none is. Absent where no cast is kept.
    */
-  castName?(user: string, chat: string, said: string): string | null;
+  castName?(user: string, chat: string, said: string): Promise<string | null> | string | null;
 }
 
 /** An entry Lumiverse activated for a turn's prompt, as the turn's tag carries it. */
@@ -174,14 +174,12 @@ export interface LoreTurns {
  */
 export function storeWorlds(store: Store, castName?: LoreWorlds["castName"]): LoreWorlds {
   const registry = store.env.registry;
-  const at = (user: string, chat: string, turn?: string): WorldAt | null => {
+  const at = async (user: string, chat: string, turn?: string): Promise<WorldAt | null> => {
     const s = store.user(user);
-    const row = s.chat(chat);
+    const row = await s.chat(chat);
     if (row === null || row.revision === null) return null;
-    if (turn !== undefined && s.turn(turn)?.chat !== chat) throw new StoreInputError(`turn ${turn} is not one of chat ${chat}'s`);
-    const folded = (turn === undefined
-      ? (store.thread === "worker" && !store.projections.isCurrent(user, chat) ? s.headState(chat) : s.projectedHead(chat))
-      : s.stateAt(turn)).state;
+    if (turn !== undefined && (await s.turn(turn))?.chat !== chat) throw new StoreInputError(`turn ${turn} is not one of chat ${chat}'s`);
+    const folded = (turn === undefined ? await s.projectedHead(chat) : await s.stateAt(turn)).state;
     const state = folded.world;
     const world = store.env.worlds(state.revision);
     if (world === undefined) throw new Error(`The world revision ${state.revision} that chat ${chat} stands on is not available, so its lore cannot be read.`);
@@ -192,7 +190,7 @@ export function storeWorlds(store: Store, castName?: LoreWorlds["castName"]): Lo
     at,
     atOffThread: async (user, chat, turn) => {
       if (turn === undefined) await store.projections.ensureReady(user, chat);
-      return await store.offThread(() => at(user, chat, turn));
+      return await at(user, chat, turn);
     },
     ...(castName !== undefined ? { castName } : {}),
   };
@@ -204,8 +202,8 @@ export interface LorePath {
    * The overlays on the chat's path, in the path's order: at its head, those of the turns on the path as the store last compared
    * it; at `turn`, those of the turns it was made after and the turn itself, so a turn sees what it wrote before its reply is tied.
    */
-  overlays(user: string, chat: string, turn?: string): readonly OverlayRow[];
-  /** Optional off-thread variant of `overlays` so async lore reads never stall RPE's main thread on cold folds. */
+  overlays(user: string, chat: string, turn?: string): Promise<readonly OverlayRow[]>;
+  /** Async variant alias kept for callers during the PostgreSQL cutover. */
   overlaysOffThread?(user: string, chat: string, turn?: string): Promise<readonly OverlayRow[]>;
 }
 
@@ -213,6 +211,6 @@ export interface LorePath {
 export function storePath(store: Store): LorePath {
   return {
     overlays: (user, chat, turn) => overlayRows(store, user, chat, turn ?? null),
-    overlaysOffThread: (user, chat, turn) => store.offThread(() => overlayRows(store, user, chat, turn ?? null)),
+    overlaysOffThread: (user, chat, turn) => overlayRows(store, user, chat, turn ?? null),
   };
 }

@@ -25,12 +25,12 @@ export interface SceneSession {
 }
 
 /** The scene sessions read at `turn`: with what the turn and those before it on its path recorded. */
-export function sceneSession(store: Store, user: string, chat: string, turn: string): SceneSession {
+export async function sceneSession(store: Store, user: string, chat: string, turn: string): Promise<SceneSession> {
   const u = store.user(user);
-  const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
+  const record = await StoryRecord.read(store, user, await storyAt(u, chat, turn));
   const current = record.current("scene");
   const open = current !== null && current.closedBy === null ? current : null;
-  const onPath = u.sessions(chat).filter((s) => record.at.order.has(s.openedBy));
+  const onPath = (await u.sessions(chat)).filter((s) => record.at.order.has(s.openedBy));
   const newest = open === null ? onPath.at(-1) : onPath.findLast((s) => s.scene === open.id);
   const session = newest !== undefined && newest.scene === (open?.id ?? "") ? { ...newest, closedBy: null } : null;
   const before = open === null ? current : sceneBefore(record, open);
@@ -44,12 +44,12 @@ export function sceneSession(store: Store, user: string, chat: string, turn: str
  * source `player`, inside the caller's queued write. The scene's id and the change; null when no scene is open there. His undo of
  * the change is the store's.
  */
-export function closeOpenScene(store: Store, user: string, chat: string): { scene: string; change: number } | null {
+export async function closeOpenScene(store: Store, user: string, chat: string): Promise<{ scene: string; change: number } | null> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return null;
-  const scene = StoryRecord.read(store, user, storyAt(u, chat, null)).current("scene");
+  if ((await u.chat(chat)) === null) return null;
+  const scene = (await StoryRecord.read(store, user, await storyAt(u, chat, null))).current("scene");
   if (scene === null || scene.closedBy !== null) return null;
-  const { changes } = u.record(u.writeTarget({ chat }), [{ lane: "story", op: STORY_OPS.write, value: { part: "scene", item: scene.id, value: { close: true } }, by: "player", source: "player" }]);
+  const { changes } = await u.record(await u.writeTarget({ chat }), [{ lane: "story", op: STORY_OPS.write, value: { part: "scene", item: scene.id, value: { close: true } }, by: "player", source: "player" }]);
   return { scene: scene.id, change: changes[0]?.id ?? 0 };
 }
 

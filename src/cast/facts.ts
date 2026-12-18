@@ -154,10 +154,10 @@ async function baseOlder(deps: { store: Store; sources: SourceReader }, scope: S
   const { db } = deps.store;
   const who: string[] = [];
   const sources: JsonObject[] = [];
-  for (const character of charactersOf(db, scope.user, chats)) {
-    const bindings = bindingsOf(db, scope.user, character.id);
+  for (const character of await charactersOf(db, scope.user, chats)) {
+    const bindings = await bindingsOf(db, scope.user, character.id);
     if (bindings.length === 0) continue;
-    const states = await sourcesNow(deps.sources, { user: scope.user, chat: scope.chat }, bindings, baseOf(db, scope.user, character.id, scope.chat).values());
+    const states = await sourcesNow(deps.sources, { user: scope.user, chat: scope.chat }, bindings, (await baseOf(db, scope.user, character.id, scope.chat)).values());
     const older = states.filter((s) => s.newer);
     if (older.length === 0) continue;
     who.push(character.name);
@@ -172,19 +172,20 @@ async function baseOlder(deps: { store: Store; sources: SourceReader }, scope: S
  * words. The parts are named as `cast_update`'s `base` takes them, in their order, joined by a comma. An extra has no base by design and one
  * not cast has none, so neither is counted; the owner's character is, only where `playerMind` gives it a mind of its own.
  */
-function baseLacking(store: Store, scope: Scope, turn: string | null, onStage: readonly Character[], groupOf: (c: Character) => Group, playerMind: boolean): FactValue {
-  const ctx = playerMind ? null : worldAt(store, scope.user, turn, null, scope.chat);
+async function baseLacking(store: Store, scope: Scope, turn: string | null, onStage: readonly Character[], groupOf: (c: Character) => Group, playerMind: boolean): Promise<FactValue> {
+  const ctx = playerMind ? null : await worldAt(store, scope.user, turn, null, scope.chat);
   const persona = (character: Character): boolean => {
     const found = ctx === null ? null : personOfCharacter(ctx, character);
     return ctx !== null && found !== null && "id" in found && found.id === ctx.world.pov;
   };
-  const rows = onStage.flatMap((character) => {
+  const rows: { name: string; group: Group; parts: string }[] = [];
+  for (const character of onStage) {
     const group = groupOf(character);
-    if ((group !== "principal" && group !== "supporting") || persona(character)) return [];
-    const base = baseOf(store.db, scope.user, character.id, scope.chat);
+    if ((group !== "principal" && group !== "supporting") || persona(character)) continue;
+    const base = await baseOf(store.db, scope.user, character.id, scope.chat);
     const parts = BASE_PARTS.filter((part) => (base.get(part)?.text ?? "").trim() === "");
-    return parts.length === 0 ? [] : [{ name: character.name, group, parts: parts.join(", ") }];
-  });
+    if (parts.length > 0) rows.push({ name: character.name, group, parts: parts.join(", ") });
+  }
   return valueOf(rows, { lacking: rows.map((r) => ({ who: r.name, casting: r.group, parts: r.parts })) });
 }
 
@@ -338,20 +339,20 @@ export function castFacts(deps: {
           ...mind,
         };
       }
-      const at = castAt(user, scope.chat, scope.turn ?? null);
-      const record = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, at));
+      const at = await castAt(user, scope.chat, scope.turn ?? null);
+      const record = await CastRecord.read(deps.store, scope.user, at);
       // Only the turns RPE played are counted (`playedOf`, plan §7.3): a turn a migration carried was the previous build's to play, owes
       // no perception of RPE's, and its stage is not asked; what its characters took from it is in the mind files carried with them (§15.2).
-      const played = user.playedOf([...at.turns, ...(scope.turn === undefined ? [] : [scope.turn])]);
+      const played = await user.playedOf([...at.turns, ...(scope.turn === undefined ? [] : [scope.turn])]);
       const turn = scope.turn !== undefined && played.has(scope.turn) ? scope.turn : null;
       const earlier = at.turns.filter((t) => t !== scope.turn && played.has(t));
-      const chats = chatLine(user, scope.chat);
-      const characters = charactersOf(deps.store.db, scope.user, chats);
+      const chats = await chatLine(user, scope.chat);
+      const characters = await charactersOf(deps.store.db, scope.user, chats);
       // The jobs of a character's own agent that have its perceptions in hand at the reading (`inHandOf`): going on or waiting to, or ended
       // once the turn read began (what a job writes counts from the turn after it ended); one a turn after the reading started is none of them.
-      const began = scope.turn === undefined ? Number.POSITIVE_INFINITY : (user.turn(scope.turn)?.created ?? Number.POSITIVE_INFINITY);
+      const began = scope.turn === undefined ? Number.POSITIVE_INFINITY : ((await user.turn(scope.turn))?.created ?? Number.POSITIVE_INFINITY);
       const jobs = waits.size === 0 ? [] : await deps.jobs({ user: scope.user, chat: scope.chat }, began);
-      const inHand = inHandOf(jobs, at, began, playedByIn(deps.store.db, scope.user, chats));
+      const inHand = inHandOf(jobs, at, began, await playedByIn(deps.store.db, scope.user, chats));
       const waiting = waits.size === 0 ? [] : waitingOf(record, characters, played, inHand).filter((w) => w.untaken.length > 0 || waits.has("dream.due"));
       const groupOf = (character: Character): Group => castingInForce(record, character)?.as ?? "uncast";
       const asked = [...(turn !== null && (wanted.stage || wanted.lacking || wanted.carried || waits.has("stage.untaken")) ? [turn] : []), ...(wanted.path ? earlier : [])];
@@ -367,9 +368,19 @@ export function castFacts(deps: {
         perceivedIn.set(item.character, turns);
       }
       const known = new Map<string, Character | null>();
+      for (const c of characters) {
+        known.set(c.id, c);
+        if (!known.has(c.name)) known.set(c.name, c);
+      }
       const characterNamed = (said: string): Character | null => {
-        if (!known.has(said)) known.set(said, findCharacter(deps.store.db, scope.user, chats, said));
-        return known.get(said) ?? null;
+        if (known.has(said)) return known.get(said) ?? null;
+        const trimmed = said.trim();
+        const byId = characters.find((c) => c.id === trimmed);
+        if (byId !== undefined) { known.set(said, byId); return byId; }
+        const key = nameKey(said);
+        const found = characters.filter((c) => nameKey(c.name) === key).sort((a, b) => chats.indexOf(a.chat) - chats.indexOf(b.chat))[0] ?? null;
+        known.set(said, found);
+        return found;
       };
       /** The characters on stage at the turn read, each once, as the cast holds them: a name it holds no character for is none of them. */
       const uniqueCharacters = (names: readonly string[]) => {
@@ -453,7 +464,7 @@ export function castFacts(deps: {
       if (wanted.growthWaits) values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
       if (wanted.lacking) {
         const pm = await deps.playerMind(scope);
-        values["cast.base.lacking"] = await deps.store.afar(() => baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm));
+        values["cast.base.lacking"] = await baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm);
       }
       if (wanted.history) values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
       if (wanted.carried) {
@@ -562,10 +573,8 @@ async function dreamDue(input: WaitingInput): Promise<FactValue> {
   const { deps, scope, at, played, waiting, groupOf } = input;
   const u = deps.store.user(scope.user);
   const hours = (await deps.settings(scope)).dreamAfterHours;
-  const { now, ctx } = await deps.store.afar(() => ({
-    now: castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null,
-    ctx: worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat),
-  }));
+  const now = (await castClock(deps.store, scope.user, scope.chat, scope.turn ?? null))?.now ?? null;
+  const ctx = await worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat);
   const rows: { name: string; group: Group; held: JsonObject }[] = [];
   const asked = waiting.flatMap((w) => {
     // Where it is counted from: its last dream, else its first perception on a turn RPE played; a character that has perceived nothing has lived nothing to dream of.
@@ -614,13 +623,11 @@ async function sleepersAlong(store: Store, u: UserStore, at: CastAt, played: Rea
     if (i > 0) turns.add(at.turns[i - 1] as string);
     turns.add(t);
   }
-  await store.afar(() => {
-    for (const t of turns) {
-      if (asleep.has(t)) continue;
-      const entities = u.stateAt(t).state.world.entities;
-      asleep.set(t, new Set(people.filter((p) => entities[p]?.fields.activity === ASLEEP)));
-    }
-  });
+  for (const t of turns) {
+    if (asleep.has(t)) continue;
+    const entities = (await u.stateAt(t)).state.world.entities;
+    asleep.set(t, new Set(people.filter((p) => entities[p]?.fields.activity === ASLEEP)));
+  }
   return (person, t) => asleep.get(t)?.has(person) === true;
 }
 
@@ -662,8 +669,8 @@ async function sceneOpenedCarried(input: {
   }
   const group = playsGroup(agent) ? groupsOn(record, characters).get(groupKey(agent.plays)) : undefined;
   const members = !group ? [] : agent.job === undefined ? group.members : await deps.jobMembers?.(scope, agent.job, group) ?? [];
-  const names = await deps.store.afar(() => {
-    if (obsoletePersonal(deps.store, scope, agent)) return [];
+  const names: string[] = [];
+  if (!(await obsoletePersonal(deps.store, scope, agent))) {
     const reading: OwnReading = {
       store: deps.store,
       user: scope.user,
@@ -672,30 +679,29 @@ async function sceneOpenedCarried(input: {
       turn,
       job: agent.job ?? null,
       record,
-      clock: castClock(deps.store, scope.user, scope.chat, turn),
+      clock: await castClock(deps.store, scope.user, scope.chat, turn),
     };
-    const out: string[] = [];
     const seen = new Set<string>();
     const add = (who: string): void => {
       const k = nameKey(who);
       if (!seen.has(k)) {
         seen.add(k);
-        out.push(who);
+        names.push(who);
       }
     };
     if (playsGroup(agent)) {
       const presentKeys = new Set(present.map(nameKey));
       for (const m of members) {
         if (!presentKeys.has(nameKey(m.character.name))) continue;
-        for (const carried of carriedToward(reading, m.character, present)) add(carried.who);
+        for (const carried of await carriedToward(reading, m.character, present)) add(carried.who);
       }
     } else {
-      const self = findCharacter(deps.store.db, scope.user, chats, agent.plays!);
-      if (self === null) return [];
-      for (const carried of carriedToward(reading, self, present)) add(carried.who);
+      const self = await findCharacter(deps.store.db, scope.user, chats, agent.plays!);
+      if (self !== null) {
+        for (const carried of await carriedToward(reading, self, present)) add(carried.who);
+      }
     }
-    return out;
-  });
+  }
   if (names.length === 0) return { count: 0, names: [] };
 
   // Check whether `turn` itself lies in an open scene before walking `earlier` turns.

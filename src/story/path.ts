@@ -29,11 +29,11 @@ export interface StoryAt {
  * is not the chat's own (the path a generation was made on, a swipe's own line): the numbers and the replies are then those of that
  * line; left out, it is the chat's path as the store last compared it.
  */
-export function storyAt(user: UserStore, chat: string, turn: string | null, given?: readonly PathEntry[]): StoryAt {
-  const messages = given ?? user.path(chat);
+export async function storyAt(user: UserStore, chat: string, turn: string | null, given?: readonly PathEntry[]): Promise<StoryAt> {
+  const messages = given ?? (await user.path(chat));
   const numbers = new Map(messages.map((m, i) => [m.message, i]));
   // The chat's line of turns, each at the reply it stands at (`UserStore.line`): a turn a branch shares stays on it after a continue.
-  const line = given === undefined ? user.line(chat) : messages.flatMap((m, i) => (m.turn !== null && !m.user ? [{ turn: m.turn, at: i }] : []));
+  const line = given === undefined ? await user.line(chat) : messages.flatMap((m, i) => (m.turn !== null && !m.user ? [{ turn: m.turn, at: i }] : []));
   const replies = new Map(line.map((l) => [l.turn, l.at]));
   const onPath = line.map((l) => l.turn);
   let turns = onPath;
@@ -46,7 +46,7 @@ export function storyAt(user: UserStore, chat: string, turn: string | null, give
       let id: string | null = turn;
       while (id !== null && !replies.has(id)) {
         chain.push(id);
-        id = user.turn(id)?.parent ?? null;
+        id = (await user.turn(id))?.parent ?? null;
       }
       turns = [...(id === null ? [] : onPath.slice(0, onPath.indexOf(id) + 1)), ...chain.reverse()];
     }

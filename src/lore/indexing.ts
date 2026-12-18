@@ -14,7 +14,7 @@
 // first briefing from the database half alone, and again whenever the text it would hold differs from
 // the file (an entry changed in Lumiverse, or a run in another chat that changed lines this chat shares).
 
-import type { PgDb } from "../app";
+import type { PgQueryable } from "../app";
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { LinesPart } from "../app/guidance";
@@ -279,7 +279,7 @@ function joined(entry: LoreCatalogEntry, held: Held | undefined, bound: Bound | 
 
 export interface LoreIndexDeps {
   lore: Lore;
-  db: PgDb;
+  db: PgQueryable;
   writes: LoreWrites;
   /** What each reading of the overlays sees: the story's overlays as the store folded them at its point. */
   path: LorePath;
@@ -373,7 +373,7 @@ export class LoreIndex {
    * A note travels with the entry to every reader, as it does to every part of the lore map.
    */
   private async overlaysAt(user: string, chat: string, turn?: string): Promise<readonly OverlayRow[]> {
-    return this.deps.path.overlaysOffThread !== undefined ? await this.deps.path.overlaysOffThread(user, chat, turn) : this.deps.path.overlays(user, chat, turn);
+    return this.deps.path.overlaysOffThread !== undefined ? await this.deps.path.overlaysOffThread(user, chat, turn) : await this.deps.path.overlays(user, chat, turn);
   }
 
   private async noted(at: LoreAt, entries: LoreEntry[]): Promise<LoreEntry[]> {
@@ -430,7 +430,7 @@ export class LoreIndex {
 
     const at = await this.deps.lore.worldAtOffThread(ask);
     const shown = new Set([...first1, ...first3].map((l) => l.id));
-    const persons = this.personsOf(ask, entries, at);
+    const persons = await this.personsOf(ask, entries, at);
     const boundTo = new Map<string, string[]>();
     for (const record of at === null ? [] : horizonRecords(at)) {
       // A pin to a place holds for the places inside it.
@@ -516,34 +516,36 @@ export class LoreIndex {
     const stored = await storedBindings(this.deps.db, at.user);
     // Each record's name, read once however many entries are bound to it.
     const names = new Map<string, { what: string; linked: boolean }>();
-    const read = (r: BindingRow): { what: string; linked: boolean } => {
+    const read = async (r: BindingRow): Promise<{ what: string; linked: boolean }> => {
       if (!r.linked || r.record.startsWith("quest:")) return { what: r.record, linked: r.linked };
       const known = names.get(r.record);
       if (known !== undefined) return known;
-      const name = r.record.startsWith("cast:") ? this.deps.lore.castName(at, r.record.slice("cast:".length)) : recordName(world, r.record);
+      const name = r.record.startsWith("cast:") ? await this.deps.lore.castName(at, r.record.slice("cast:".length)) : recordName(world, r.record);
       const named = { what: name ?? r.record, linked: name !== null };
       names.set(r.record, named);
       return named;
     };
-    return new Map(
-      catalog.map((entry): [string, Bound] => {
-        const rows = inForce(stored.get(entry.id)).map((r) => ({ r, ...read(r) }));
-        const links: LoreLink[] = [...rows.map(({ r, linked }) => ({ record: r.record, linked, aspect: r.aspect, by: r.by })), ...(world === null ? [] : pinLinks(world, entry))];
-        return [entry.id, { links, defines: rows.map(({ r, what }) => ({ what, aspect: r.aspect })), owned: stored.get(entry.id)?.some((r) => r.by === "owner") === true }];
-      }),
-    );
+    const entries: [string, Bound][] = [];
+    for (const entry of catalog) {
+      const rows: { r: BindingRow; what: string; linked: boolean }[] = [];
+      for (const r of inForce(stored.get(entry.id))) rows.push({ r, ...(await read(r)) });
+      const links: LoreLink[] = [...rows.map(({ r, linked }) => ({ record: r.record, linked, aspect: r.aspect, by: r.by })), ...(world === null ? [] : pinLinks(world, entry))];
+      entries.push([entry.id, { links, defines: rows.map(({ r, what }) => ({ what, aspect: r.aspect })), owned: stored.get(entry.id)?.some((r) => r.by === "owner") === true }]);
+    }
+    return new Map(entries);
   }
 
   /**
    * The world person each cast character the entries are bound to is, as `entity:<id>`: the cast and the world meet by the character's
    * id or name (`Lore.personPlayed`), in `world`, the chat's world at `at` where the caller has read it.
    */
-  private personsOf(at: LoreAt, entries: readonly IndexedEntry[], world: WorldAt | null = this.deps.lore.worldAt(at)): Map<string, string> {
+  private async personsOf(at: LoreAt, entries: readonly IndexedEntry[], preReadWorld?: WorldAt | null): Promise<Map<string, string>> {
+    const world = preReadWorld !== undefined ? preReadWorld : await this.deps.lore.worldAt(at);
     const out = new Map<string, string>();
     for (const e of entries) {
       for (const l of e.links) {
         if (!l.linked || !l.record.startsWith("cast:") || out.has(l.record)) continue;
-        const person = this.deps.lore.personPlayed(at, l.record.slice("cast:".length), world);
+        const person = await this.deps.lore.personPlayed(at, l.record.slice("cast:".length), world);
         if (person !== null) out.set(l.record, `entity:${person.id}`);
       }
     }
@@ -712,10 +714,10 @@ export class LoreIndex {
    */
   async knownTo(at: LoreAt, plays: string): Promise<LoreEntry[] | null> {
     const world = await this.deps.lore.worldAtOffThread(at);
-    const person = this.deps.lore.personPlayed(at, plays, world);
+    const person = await this.deps.lore.personPlayed(at, plays, world);
     if (person === null) return null;
     const all = await this.entries(at);
-    const persons = this.personsOf(at, all, world);
+    const persons = await this.personsOf(at, all, world);
     const refs = new Set([`entity:${person.id}`]);
     const bound = all.filter((e) => isBoundTo(e, refs, persons));
     return bound.length === 0 ? [] : this.noted(at, await this.deps.lore.readAs(at, person.id, bound.map((e) => e.id)));

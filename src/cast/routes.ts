@@ -226,30 +226,30 @@ function deskClock(store: Store, state: StoreState): CastClock | null {
 }
 
 /** The cast at `turn` of the chat (null: its newest); a chat the user's store does not hold reads as an untouched one. */
-export function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, path?: ReturnType<typeof castAt>): Reading {
+export async function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, path?: ReturnType<typeof castAt> extends Promise<infer T> ? T : never): Promise<Reading> {
   const s = store.user(user);
-  if (turn === null && !state) state = s.projectedHead(chat).state;
+  if (turn === null && !state) state = (await s.projectedHead(chat)).state;
   const known = new Map<string, boolean>();
+  const resolvedPath = path ?? (await castAt(s, chat, turn));
+  for (const t of resolvedPath.turns) known.set(t, (await s.turn(t))?.imported === true);
   return {
     store,
     user,
     s,
-    chats: chatLine(s, chat),
+    chats: await chatLine(s, chat),
     ...(state && { state }),
-    record: CastRecord.read(store, user, path ?? castAt(s, chat, turn), null, state),
-    clock: state ? deskClock(store, state) : castClock(store, user, chat, turn),
+    record: await CastRecord.read(store, user, resolvedPath, null, state),
+    clock: state ? deskClock(store, state) : await castClock(store, user, chat, turn),
     imported(t) {
-      let was = known.get(t);
-      if (was === undefined) known.set(t, (was = s.turn(t)?.imported === true));
-      return was;
+      return known.get(t) === true;
     },
   };
 }
 
 /** The user's store, holding the chat the path names: for a change of it, whose route took the chat on first. */
-export function chatHeld(store: Store, user: string, chat: string): UserStore {
+export async function chatHeld(store: Store, user: string, chat: string): Promise<UserStore> {
   const s = store.user(user);
-  if (s.chat(chat) === null) throw new Refused(404, "no_chat", { id: chat });
+  if ((await s.chat(chat)) === null) throw new Refused(404, "no_chat", { id: chat });
   return s;
 }
 
@@ -257,10 +257,10 @@ export function chatHeld(store: Store, user: string, chat: string): UserStore {
  * The turn the query names, one of the chat's (none named: the chat's newest); a chat the user's store does not hold has none. A turn
  * that was joined to another (a continue's held turn) is answered as a fact naming the turn it joined, for the server to answer in its one place.
  */
-function asked(store: Store, user: string, chat: string, turn: string | undefined): string | null {
+async function asked(store: Store, user: string, chat: string, turn: string | undefined): Promise<string | null> {
   const s = store.user(user);
   if (turn === undefined) return null;
-  const row = s.turn(turn);
+  const row = await s.turn(turn);
   if (row?.chat !== chat) throw new Refused(404, "no_turn", { id: turn });
   if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
   return turn;
@@ -296,8 +296,8 @@ interface StrikeDone {
 }
 
 /** Cast page and Assistant edits share this selection; pass the resolved id across any subsequent await. */
-export function editTarget(r: Reading, who: string): Character {
-  const found = characterTarget(charactersOf(r.store.db, r.user, r.chats), who);
+export async function editTarget(r: Reading, who: string): Promise<Character> {
+  const found = characterTarget(await charactersOf(r.store.db, r.user, r.chats), who);
   if (found === "ambiguous_character") throw new Refused(409, found, { who });
   if (found === null || found === "no_character") throw new Refused(404, "no_character", { who });
   return found;
@@ -314,9 +314,9 @@ function strikeOf(body: CastStrike): StrikeAsked {
  * own, as every edit of his does; the next briefing tells the Author of it.
  */
 function struck(deps: CastRoutesDeps, user: string, chat: string, said: string, ask: StrikeAsked, confidence: number, near: NearSettings): Promise<StrikeDone> {
-  return deps.writes.run((db) => {
-    const r = readingAt(deps.store, user, chat, null);
-    const character = editTarget(r, said);
+  return deps.writes.run(async (db) => {
+    const r = await readingAt(deps.store, user, chat, null);
+    const character = await editTarget(r, said);
     const item = r.record.items.get(ask.id);
     // A casting is set, never struck: striking it would change nothing that is read.
     if (item === undefined || item.character !== character.id || item.part === "casting") throw new Refused(404, "page_no_entry", { who: character.name, id: ask.id });
@@ -329,33 +329,34 @@ function struck(deps: CastRoutesDeps, user: string, chat: string, said: string, 
     const gave = item.part === "perception" ? r.record.of(character.id, "knowledge", true).filter((k) => k.fields.from === item.id) : [];
     const back = ask.struck ? null : struckWith(item, gave);
     const also = back === null ? gave.filter((k) => !k.dropped) : back.with;
-    writeCast(
+    await writeCast(
       deps.store,
       writer,
       [item, ...also].map((i) => ({ character: character.id, part: i.part, item: i.id, value })),
     );
     const unread: Unread[] = [];
     const knowledge = item.part === "knowledge" ? [item] : also;
-    const ctx = knowledge.length > 0 ? worldAt(deps.store, user, null, null, chat) : null;
-    const record = (events: readonly LedgerEvent[]): void => {
-      if (events.length > 0) r.s.record(r.s.writeTarget({ chat }), holdingChanges(events, CAST_LANE, PLAYER, null).map((c) => ({ ...c, source: PLAYER })));
+    const ctx = knowledge.length > 0 ? await worldAt(deps.store, user, null, null, chat) : null;
+    const record = async (events: readonly LedgerEvent[]): Promise<void> => {
+      if (events.length > 0) await r.s.record(await r.s.writeTarget({ chat }), holdingChanges(events, CAST_LANE, PLAYER, null).map((c) => ({ ...c, source: PLAYER })));
     };
     if (back === null) {
       // As `cast_update` and `perceive` strike knowledge: each secret it gave is let go, unless other knowledge of theirs still gives it.
       const forgets = forgetsOf(ctx, 1, item.part, character, secretsLetGo(r.record, character.id, knowledge), unread);
-      record(forgets.flatMap((f) => f.events));
+      await record(forgets.flatMap((f) => f.events));
       return { item: item.id, changed: true, also: also.map((k) => k.id), letGo: forgets.flatMap((f) => (f.events.length > 0 ? [f.fact] : [])), held: [], left: [], unread };
     }
     // As `cast_update` holds knowledge of a secret: each secret the knowledge standing again gives is held again, once.
     const secretOf = (k: CastItem): string | null => (typeof k.fields.secret === "string" ? k.fields.secret : null);
     const asked = new Set<string>();
-    const holds = knowledge.flatMap((k) => {
+    const holds: { fact: string; events: LedgerEvent[] }[] = [];
+    for (const k of knowledge) {
       const fact = secretOf(k);
-      if (fact === null || asked.has(fact)) return [];
+      if (fact === null || asked.has(fact)) continue;
       asked.add(fact);
-      return secretsHeldAgain(ctx, { n: 1, op: item.part, field: "secret" }, character, k.fields.told_by, r.s.turn(k.opened), [fact], confidence, unread, near);
-    });
-    record(holds.flatMap((h) => h.events));
+      holds.push(...secretsHeldAgain(ctx, { n: 1, op: item.part, field: "secret" }, character, k.fields.told_by, await r.s.turn(k.opened), [fact], confidence, unread, near));
+    }
+    await record(holds.flatMap((h) => h.events));
     // What stays struck is said, with the secret it gave where no knowledge standing now gives that.
     const given = new Set([...r.record.of(character.id, "knowledge"), ...knowledge].flatMap((k) => secretOf(k) ?? []));
     const left = back.apart.map((k): LeftStruck => {
@@ -409,12 +410,12 @@ async function sizedBy(deps: CastRoutesDeps, user: string, chat: string): Promis
  */
 async function jobsAtReading(deps: CastRoutesDeps, r: Reading): Promise<JobsAt> {
   const { turn, chat } = r.record.at;
-  const began = turn === null ? Number.POSITIVE_INFINITY : (r.s.turn(turn)?.created ?? Number.POSITIVE_INFINITY);
-  return jobsAt(await deps.jobs({ user: r.user, chat }, 0), r.record.at, began, playedByIn(r.store.db, r.user, r.chats));
+  const began = turn === null ? Number.POSITIVE_INFINITY : ((await r.s.turn(turn))?.created ?? Number.POSITIVE_INFINITY);
+  return jobsAt(await deps.jobs({ user: r.user, chat }, 0), r.record.at, began, await playedByIn(r.store.db, r.user, r.chats));
 }
 
 /** Each character on the reading as the cast lists it, in the order given, with what waits for its own agent (`waiting.ts`; what a job of it has in hand, by `inHand`, left out) and, by `size`, how large that is and how many batches its agent would take it in as. */
-function membersOf(r: Reading, characters: readonly Character[], size: Sized, jobs: JobsAt): CastMemberShown[] {
+async function membersOf(r: Reading, characters: readonly Character[], size: Sized, jobs: JobsAt): Promise<CastMemberShown[]> {
   const counts = new Map<string, CastCounts>();
   const from = new Map<string, { carried: boolean; played: boolean }>();
   for (const item of r.record.items.values()) {
@@ -433,8 +434,8 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, jo
     if (kind === "files" && !item.dropped && isFiled(item)) mine.files.filed++;
   }
   const { at } = r.record;
-  const played = r.s.playedOf(at.turns);
-  const all = charactersOf(r.store.db, r.user, r.chats);
+  const played = await r.s.playedOf(at.turns);
+  const all = await charactersOf(r.store.db, r.user, r.chats);
   const waiting = new Map(recordWaits(r.record, characters, played, jobs, size === null ? null : { tokens: size.tokens, mindTokens: size.mindTokens, clock: r.clock }).map((w) => [w.character.id, w]));
   return characters.map((c) => {
     const casting = castingInForce(r.record, c);
@@ -516,7 +517,7 @@ function bounded<T, S>(all: readonly T[], size: number, skip: number, show: (ite
 async function sourcesShown(deps: CastRoutesDeps, r: Reading, character: Character): Promise<CastSourceShown[]> {
   const { db } = r.store;
   const scope = { user: r.user, chat: r.record.at.chat };
-  const bindings = bindingsOf(db, r.user, character.id);
+  const bindings = await bindingsOf(db, r.user, character.id);
   const asked = new Map<string, SourceNow | null | "unread">();
   await Promise.all(
     bindings.map(async (b) => {
@@ -534,7 +535,7 @@ async function sourcesShown(deps: CastRoutesDeps, r: Reading, character: Charact
     },
     scope,
     bindings,
-    baseOf(db, r.user, character.id, scope.chat).values(),
+    (await baseOf(db, r.user, character.id, scope.chat)).values(),
   );
   return states.map((s): CastSourceShown => ({ kind: s.kind, ref: s.ref, defines: s.defines, created: s.created, title: s.title, state: asked.get(sourceKey(s.kind, s.ref)) === "unread" ? "unread" : freshnessOf(s) }));
 }
@@ -546,15 +547,18 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
   const all = (part: RowPart): CastItem[] => r.record.of(character.id, part, true);
   const list = <S>(name: CharacterList, items: readonly CastItem[], show: (item: CastItem) => S) => bounded(items, ask.size, ask.part === null || ask.part === name ? ask.skip : 0, show);
   const standing = new Map(memoriesNow(r.record, character.id, r.clock?.now ?? null, settings).map((m) => [m.item.id, m]));
-  const versions = baseHistory(db, r.user, character.id, chat);
+  const versions = await baseHistory(db, r.user, character.id, chat);
   const newest = new Map(versions.map((v) => [v.part, v.version]));
-  const game = gameSide(r.store, r.user, chat, r.record.at.turn, character, r.state);
-  const [member] = membersOf(r, [character], await sizedBy(deps, r.user, chat), await jobsAtReading(deps, r));
-  const base = [...baseOf(db, r.user, character.id, chat).values()].sort((a, b) => BASE_PARTS.indexOf(a.part) - BASE_PARTS.indexOf(b.part));
+  const game = await gameSide(r.store, r.user, chat, r.record.at.turn, character, r.state);
+  const [member] = await membersOf(r, [character], await sizedBy(deps, r.user, chat), await jobsAtReading(deps, r));
+  const base = [...(await baseOf(db, r.user, character.id, chat)).values()].sort((a, b) => BASE_PARTS.indexOf(a.part) - BASE_PARTS.indexOf(b.part));
   const away = r.record.items.get(awayItemId(character.id));
   // The older minds pack's notes of a character are one of its carried files, shown with the names and dates the world gives them at the reading's point.
   const carried = all("mind").filter((i) => i.fields.kind === IMPORTED_KIND);
-  const ctx = carried.some((i) => isRecord(i.fields.minds)) ? worldAt(r.store, r.user, r.record.at.turn, null, chat, r.state) : null;
+  const ctx = carried.some((i) => isRecord(i.fields.minds)) ? await worldAt(r.store, r.user, r.record.at.turn, null, chat, r.state) : null;
+  const carriedKnowledge = await carriedShown(r, character);
+  const fileTexts = new Map<string, string | null>();
+  for (const i of carried) fileTexts.set(i.id, await importedText(r.store.db, r.user, i));
   return {
     listed: ask.size,
     character: member as CastMemberShown,
@@ -584,7 +588,7 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
     relationships: list("relationships", all("relationship"), (i) => entryShown(r, i)),
     // Its entries as the record keeps them, then, after the page of them that ends the list (`after` 0), what an earlier build holds that
     // it knows and filing its notes carries into entries (`knownOf`).
-    knowledge: knowledgeShown(list("knowledge", all("knowledge"), (i) => entryShown(r, i)), () => carriedShown(r, character)),
+    knowledge: knowledgeShown(list("knowledge", all("knowledge"), (i) => entryShown(r, i)), () => carriedKnowledge),
     history: list("history", all("history"), (i) => entryShown(r, i)),
     perceptions: list("perceptions", all("perception"), (i) => {
       const of = perceivedTurn(i);
@@ -594,7 +598,7 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
     files: list(
       "files",
       carried,
-      (i) => ({ ...entryShown(r, i), ...(isRecord(i.fields.minds) ? { fields: { ...i.fields, minds: mindsShown(i.fields.minds as JsonObject, ctx, r.clock) } } : {}), file: fileName(i), text: importedText(r.store.db, r.user, i), filed: isFiled(i) }),
+      (i) => ({ ...entryShown(r, i), ...(isRecord(i.fields.minds) ? { fields: { ...i.fields, minds: mindsShown(i.fields.minds as JsonObject, ctx, r.clock) } } : {}), file: fileName(i), text: fileTexts.get(i.id) ?? null, filed: isFiled(i) }),
     ),
   };
 }
@@ -605,8 +609,8 @@ function knowledgeShown<P extends { after: number }>(page: P, carried: () => Cas
 }
 
 /** What an earlier build holds that a character knows and that has no entry yet, as the one reading of knowledge gives it (`knownOf`): each statement's fields and the story time it was learned. */
-function carriedShown(r: Reading, character: Character): CastCarriedKnowledgeShown[] {
-  const ctx = worldAt(r.store, r.user, r.record.at.turn, null, r.record.at.chat);
+async function carriedShown(r: Reading, character: Character): Promise<CastCarriedKnowledgeShown[]> {
+  const ctx = await worldAt(r.store, r.user, r.record.at.turn, null, r.record.at.chat);
   return knownOf(r, ctx, character, { words: [], fact: null }, { struck: false, secrets: false }).flatMap((known) => {
     if (known.carried !== true) return [];
     const { carried: _carried, date, ...fields } = known;
@@ -634,26 +638,26 @@ export interface Edited {
  * change of no turn, placed after the newest reply, so it lands while a run goes on and in a branch with no turn of its own, and the next
  * briefing tells the Author of it. The pages are told to read again when anything changed. The answer is the character as the cast lists it then.
  */
-export async function edited(deps: CastRoutesDeps, user: string, chat: string, said: string, tool: string, make: (edit: Edit) => Edited): Promise<CastEdited> {
-  chatHeld(deps.store, user, chat);
-  const done = await deps.writes.run((db) => {
-    const r = readingAt(deps.store, user, chat, null);
-    const character = editTarget(r, said);
+export async function edited(deps: CastRoutesDeps, user: string, chat: string, said: string, tool: string, make: (edit: Edit) => Promise<Edited> | Edited): Promise<CastEdited> {
+  await chatHeld(deps.store, user, chat);
+  const done = await deps.writes.run(async (db) => {
+    const r = await readingAt(deps.store, user, chat, null);
+    const character = await editTarget(r, said);
     const now = (deps.now ?? Date.now)();
     const writer: CastWriter = { user, turn: null, chat, by: PLAYER, agent: null, job: null, at: r.clock?.now ?? null, now, source: PLAYER };
-    return { id: character.id, ...make({ db, r, character, writer, now }) };
+    return { id: character.id, ...(await make({ db, r, character, writer, now })) };
   }, tool);
   if (done.changed) deps.changed(chat);
-  const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
-  const character = charactersOf(deps.store.db, user, r.chats).find((c) => c.id === done.id) as Character;
+  const r = await readingAt(deps.store, user, chat, null);
+  const character = (await charactersOf(deps.store.db, user, r.chats)).find((c) => c.id === done.id) as Character;
   const lines = await castLines(deps.files(user, chat));
-  return { changed: done.changed, character: membersOf(r, [character], await sizedBy(deps, user, chat), await jobsAtReading(deps, r))[0] as CastMemberShown, notes: (done.notes ?? []).flatMap((u) => lines.line(u.line, u.fields) ?? []) };
+  return { changed: done.changed, character: (await membersOf(r, [character], await sizedBy(deps, user, chat), await jobsAtReading(deps, r)))[0] as CastMemberShown, notes: (done.notes ?? []).flatMap((u) => lines.line(u.line, u.fields) ?? []) };
 }
 
 /** The revision of each source bound to a character as Lumiverse holds it now, for the base the owner redraws to say what it was drawn against; one Lumiverse cannot be asked about, or holds none, is left out. */
 async function seenNow(deps: CastRoutesDeps, user: string, chat: string, character: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const b of bindingsOf(deps.store.db, user, character)) {
+  for (const b of await bindingsOf(deps.store.db, user, character)) {
     try {
       const now = await deps.sources({ user, chat }, { kind: b.kind, ref: b.ref });
       if (now !== null) out[sourceKey(b.kind, b.ref)] = now.revision;
@@ -673,36 +677,33 @@ export function castOps(deps: CastRoutesDeps) {
     /** Every character a chat knows, with what each holds on the path read: at the chat's newest turn, or as it stood at one of its turns. */
     list: (user: string, chat: string, turn: string | undefined) =>
       inWords(deps, user, chat, async (): Promise<CastList> => {
-        const at = asked(deps.store, user, chat, turn);
+        const at = await asked(deps.store, user, chat, turn);
         if (at === null) await deps.store.projections.ensureReady(user, chat);
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, at,
-          at === null ? deps.store.projections.state(user, chat) : undefined));
-        return { chat, turn: at, characters: membersOf(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await jobsAtReading(deps, r)) };
+        const r = await readingAt(deps.store, user, chat, at,
+          at === null ? await deps.store.projections.state(user, chat) : undefined);
+        return { chat, turn: at, characters: await membersOf(r, await charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await jobsAtReading(deps, r)) };
       }),
     /** Everything on one character's record, by kind; each list bounded by cast.queryItems, read further back with `part` and `skip`. */
     character: (user: string, chat: string, who: string, ask: { turn?: string | undefined; part?: CharacterList | undefined; skip?: number | undefined }) =>
       inWords(deps, user, chat, async (): Promise<CastCharacter> => {
-        const turn = asked(deps.store, user, chat, ask.turn);
+        const turn = await asked(deps.store, user, chat, ask.turn);
         const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
         const s = deps.store.user(user);
         if (turn === null) await s.projections.ensureReady(chat);
-        const character = findCharacter(deps.store.db, user, chatLine(s, chat), who);
+        const character = await findCharacter(deps.store.db, user, await chatLine(s, chat), who);
         if (character === null) throw new Refused(404, "no_character", { who });
-        const r = await deps.store.afar(() => {
-          const one = readingAt(deps.store, user, chat, turn, turn === null ? s.projections.state(chat, character.id) : undefined);
-          // An ensemble's membership depends on all the other castings.
-          if (one.state && castingInForce(one.record, character)?.group != null)
-            return readingAt(deps.store, user, chat, turn, s.projections.state(chat));
-          return one;
-        });
+        const one = await readingAt(deps.store, user, chat, turn, turn === null ? await s.projections.state(chat, character.id) : undefined);
+        const r = one.state && castingInForce(one.record, character)?.group != null
+          ? await readingAt(deps.store, user, chat, turn, await s.projections.state(chat))
+          : one;
         return { chat, turn, ...(await characterShown(deps, r, character, settings, { part: ask.part ?? null, skip: ask.skip ?? 0, size: settings.queryItems })) };
       }),
     reword: (user: string, chat: string, who: string, body: CastRewordAsk, origin: EditOrigin = { surface: "cast" }) =>
       inWords(deps, user, chat, async () => {
-        chatHeld(deps.store, user, chat);
-        const changed = await deps.writes.run((db) => {
-          const r = readingAt(deps.store, user, chat, null);
-          const character = editTarget(r, who);
+        await chatHeld(deps.store, user, chat);
+        const changed = await deps.writes.run(async (db) => {
+          const r = await readingAt(deps.store, user, chat, null);
+          const character = await editTarget(r, who);
           const item = r.record.items.get(body.id);
           const fields = { who: character.name, id: body.id };
           if (character.id !== who || !item || item.character !== who || (item.part !== "mind" && item.part !== "memory")) throw new Refused(404, "page_no_entry", fields);
@@ -713,8 +714,8 @@ export function castOps(deps: CastRoutesDeps) {
           if (item.fields.text === body.text) return false;
           const writer: CastWriter = { user, turn: null, chat, by: PLAYER, agent: null, job: null, at: r.clock?.now ?? null, now: (deps.now ?? Date.now)(), source: PLAYER };
           // Keep the private correction out of the owner-edit briefing.
-          const [row] = writeCast(deps.store, writer, [{ character: who, part: item.part, item: item.id, value: { text: body.text }, stamp: { cite: { tell: false } } }]);
-          if (row?.change !== undefined) deps.onReword?.(db, { user, chat, character: who, item: item.id, part: item.part, rev, change: row.change, origin });
+          const [row] = await writeCast(deps.store, writer, [{ character: who, part: item.part, item: item.id, value: { text: body.text }, stamp: { cite: { tell: false } } }]);
+          if (row?.change !== undefined) await deps.onReword?.(db, { user, chat, character: who, item: item.id, part: item.part, rev, change: row.change, origin });
           return true;
         }, "cast.reword");
         if (changed) deps.changed(chat);
@@ -723,13 +724,13 @@ export function castOps(deps: CastRoutesDeps) {
     /** Strikes an entry of a character's record, or takes its strike back, as the player's own change on the chat's newest turn. */
     strike: (user: string, chat: string, who: string, body: CastStrike) =>
       inWords(deps, user, chat, async (): Promise<CastStruck> => {
-        chatHeld(deps.store, user, chat);
+        await chatHeld(deps.store, user, chat);
         const ask = strikeOf(body);
         // How sure a secret held again is, as `cast_update` holds one, and how many near matches a secret the chat lacks is said with.
         const { secretConfidence } = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
         const done = await struck(deps, user, chat, who, ask, secretConfidence, (await deps.near?.(user, chat)) ?? IFACE_DEFAULTS);
         if (done.changed) deps.changed(chat);
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
+        const r = await readingAt(deps.store, user, chat, null);
         const lines = await castLines(deps.files(user, chat));
         return {
           changed: done.changed,
@@ -744,64 +745,61 @@ export function castOps(deps: CastRoutesDeps) {
     /** The perception record of a turn, or of the stretch of turns ending at it: who was on stage, how the stage was read, and for each the perceptions of that turn they have. */
     perceptions: (user: string, chat: string, ask: { turn?: string | undefined; count?: number | undefined }) =>
       inWords(deps, user, chat, async (): Promise<PerceptionRecord> => {
-        const turn = asked(deps.store, user, chat, ask.turn);
+        const turn = await asked(deps.store, user, chat, ask.turn);
         // The perceptions are read at the chat's head, his own later ones among them: a gap he filled is closed.
         const s = deps.store.user(user);
         await s.projections.ensureReady(chat);
-        const path = castAt(s, chat, turn, ask.count ?? 1);
+        const path = await castAt(s, chat, turn, ask.count ?? 1);
         const stretch = path.turns.slice(-(ask.count ?? 1));
-        // A turn a migration carried (the store's one test, `playedOf`) owes no perception of RPE's: what its characters took from it is
-        // in the old mind files carried with them (plan §15.2), shown with whether each is filed.
-        const played = s.playedOf(stretch);
+        const played = await s.playedOf(stretch);
         const stage = stretch.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user, chat }, stretch);
-        const r = await deps.store.afar(() => {
-          const chats = chatLine(s, chat);
-          const ids = new Set<string>();
-          for (const data of stage.values()) for (const name of data.participants ?? data.who ?? []) {
-            const person = findCharacter(deps.store.db, user, chats, name);
-            if (person) ids.add(person.id);
-          }
-          return readingAt(deps.store, user, chat, null, s.projectedHead(chat, [...ids]).state, turn === null ? path : undefined);
-        });
+        const chats = await chatLine(s, chat);
+        const ids = new Set<string>();
+        for (const data of stage.values()) for (const name of data.participants ?? data.who ?? []) {
+          const person = await findCharacter(deps.store.db, user, chats, name);
+          if (person) ids.add(person.id);
+        }
+        const r = await readingAt(deps.store, user, chat, null, (await s.projectedHead(chat, [...ids])).state, turn === null ? path : undefined);
         const perceived = new Map<string, string[]>();
         for (const item of r.record.items.values()) if (item.part === "perception" && !item.dropped) perceived.set(`${perceivedTurn(item)}\n${item.character}`, [...(perceived.get(`${perceivedTurn(item)}\n${item.character}`) ?? []), item.id]);
-        // What each character's own agent has taken in, as the chat stands now.
         const taken = new Map<string, Set<string>>();
         const takenBy = (character: string): Set<string> => {
           let set = taken.get(character);
           if (set === undefined) taken.set(character, (set = takenIn(r.record, character)));
           return set;
         };
-        const turns = stretch.map((t): StageTurnShown => {
+        const turns: StageTurnShown[] = [];
+        for (const t of stretch) {
           const read = stage.get(t);
           const carried = !played.has(t);
           const seen = new Set<string>();
-          const people = (read?.participants ?? read?.who ?? []).flatMap((name): StagePersonShown[] => {
-            const character = findCharacter(deps.store.db, user, r.chats, name);
+          const people: StagePersonShown[] = [];
+          for (const name of read?.participants ?? read?.who ?? []) {
+            const character = await findCharacter(deps.store.db, user, r.chats, name);
             const key = character?.id ?? `name:${nameKey(name)}`;
-            if (seen.has(key)) return [];
+            if (seen.has(key)) continue;
             seen.add(key);
-            return [{
+            people.push({
               name: character?.name ?? name,
               character: character?.id ?? null,
               casting: character === null ? null : (castingInForce(r.record, character)?.as ?? null),
               perceptions: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []),
               untaken: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []).filter((id) => !takenBy(character.id).has(id)),
               files: character === null || !carried ? [] : importedFiles(r.record, character.id).map((f) => ({ name: fileName(f), filed: isFiled(f) })),
-            }];
-          });
-          return { turn: t, message: r.record.at.replyOf(t), carried, read: read?.how ?? "none", people };
-        });
+            });
+          }
+          turns.push({ turn: t, message: r.record.at.replyOf(t), carried, read: read?.how ?? "none", people });
+        }
         return { chat, turns };
       }),
     /** Writes a perception for a character, corrects one or strikes one, as the player's own change placed after the newest reply. */
     perceive: (user: string, chat: string, who: string, body: CastPerceptionAsk) =>
       inWords(deps, user, chat, async (): Promise<CastPerceptionWritten> => {
-        chatHeld(deps.store, user, chat);
+        await chatHeld(deps.store, user, chat);
         // The turn it is of: one the store has, not joined to another, and on the chat's path.
-        const of = body.turn === undefined ? null : asked(deps.store, user, chat, body.turn);
-        const before = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
-        const character = editTarget(before, who);
+        const of = body.turn === undefined ? null : await asked(deps.store, user, chat, body.turn);
+        const before = await readingAt(deps.store, user, chat, null);
+        const character = await editTarget(before, who);
         const message = of === null ? undefined : before.record.at.replyOf(of);
         if (of !== null && message === null) throw new Refused(404, "no_turn", { id: of });
         const { turn: _turn, ...said } = body;
@@ -824,7 +822,7 @@ export function castOps(deps: CastRoutesDeps) {
         const data = answer.parts.flatMap((p, i) => (answer.kinds[i] === "data" && p.type === "text" ? [JSON.parse(p.text) as { perceptions?: { id: string | null; knowledge?: string[]; struck?: string[]; lets_go?: string[] }[] }] : []))[0];
         const done = data?.perceptions?.[0];
         if (done?.id != null) deps.changed(chat);
-        const now = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
+        const now = await readingAt(deps.store, user, chat, null);
         const item = done?.id == null ? undefined : now.record.items.get(done.id);
         return {
           id: done?.id ?? null,
@@ -838,10 +836,10 @@ export function castOps(deps: CastRoutesDeps) {
     /** Sets how large a part a character plays, as the owner's own change: pinned, it stands over the Author's castings; or takes the pin away. With it, or alone, the group whose ensemble plays it and whether it is parked. */
     casting: (user: string, chat: string, who: string, body: CastingAsk) =>
       inWords(deps, user, chat, () =>
-        edited(deps, user, chat, who, "setting a casting from the Cast page", (e): Edited => {
+        edited(deps, user, chat, who, "setting a casting from the Cast page", async (e): Promise<Edited> => {
           const id = e.character.id;
           const was = castingInForce(e.r.record, e.character);
-          const pin = (casting: Casting | null): void => pinCasting(e.db, user, id, casting, { chat, now: e.now });
+          const pin = (casting: Casting | null): Promise<void> => pinCasting(e.db, user, id, casting, { chat, now: e.now });
           // The group and the parked mark he gives that differ from what stands; a blank group, as null, takes it out of its group.
           const group = body.group === undefined ? undefined : body.group === null || body.group.trim() === "" ? null : body.group.trim();
           const prior = e.r.record.items.get(castingItemId(id))?.fields;
@@ -859,40 +857,40 @@ export function castOps(deps: CastRoutesDeps) {
             const unpin = e.character.pinned !== null;
             // Taking away a pin there is none of, with nothing else changed, changes nothing.
             if (!unpin && !sided) return { changed: false };
-            if (unpin) pin(null);
-            writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { ...(unpin ? { pinned: false } : {}), ...side } }]);
+            if (unpin) await pin(null);
+            await writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { ...(unpin ? { pinned: false } : {}), ...side } }]);
             return { changed: true };
           }
           if (was !== null && was.as === body.as && was.pinned === body.pin && (body.line === undefined || was.line === body.line) && !sided) return { changed: false };
           // A pin is his alone: set without one, any he made stands no more.
-          if (body.pin) pin(body.as);
-          else if (e.character.pinned !== null) pin(null);
-          writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...(body.line !== undefined ? { line: body.line } : {}), ...side } }]);
+          if (body.pin) await pin(body.as);
+          else if (e.character.pinned !== null) await pin(null);
+          await writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...(body.line !== undefined ? { line: body.line } : {}), ...side } }]);
           return { changed: true };
         }),
       ),
     /** Redraws documents of a character's base as the owner's own change: each document given that differs from the one in force is written as the next version of its part. */
     base: (user: string, chat: string, who: string, body: CastBaseAsk) =>
       inWords(deps, user, chat, async () => {
-        chatHeld(deps.store, user, chat);
-        const found = editTarget(await deps.store.afar(() => readingAt(deps.store, user, chat, null)), who);
+        await chatHeld(deps.store, user, chat);
+        const found = await editTarget(await readingAt(deps.store, user, chat, null), who);
         const seen = await seenNow(deps, user, chat, found.id);
-        return edited(deps, user, chat, found.id, "redrawing a base from the Cast page", (e): Edited => {
-          const standing = baseOf(e.db, user, e.character.id, chat);
+        return edited(deps, user, chat, found.id, "redrawing a base from the Cast page", async (e): Promise<Edited> => {
+          const standing = await baseOf(e.db, user, e.character.id, chat);
           const given = BASE_PARTS.filter((p) => body[p] !== undefined);
           if (given.length === 0) return { changed: false, notes: [{ line: "page_nothing_to_edit", fields: { who: e.character.name } }] };
           const texts: Partial<Record<BasePart, string>> = {};
           for (const p of given) if (standing.get(p)?.text !== body[p]) texts[p] = body[p] as string;
           if (Object.keys(texts).length === 0) return { changed: false };
-          const written = writeBase(e.db, { user, chat, turn: null, by: PLAYER, agent: null, now: e.now }, e.character.id, texts, seen);
-          writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "base", versions: Object.fromEntries(written.map((v) => [v.part, v.version])) } }]);
+          const written = await writeBase(e.db, { user, chat, turn: null, by: PLAYER, agent: null, now: e.now }, e.character.id, texts, seen);
+          await writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "base", versions: Object.fromEntries(written.map((v) => [v.part, v.version])) } }]);
           return { changed: true };
         });
       }),
     /** Binds a source to a character (a card, a persona, a lore entry or a memory entity Lumiverse holds), says again which side of it a bound source defines, or takes the binding away. */
     sources: (user: string, chat: string, who: string, body: CastSourceAsk) =>
       inWords(deps, user, chat, async () => {
-        chatHeld(deps.store, user, chat);
+        await chatHeld(deps.store, user, chat);
         const ref = body.ref.trim();
         // A source to bind is one Lumiverse holds now.
         if (body.drop !== true) {
@@ -901,19 +899,19 @@ export function castOps(deps: CastRoutesDeps) {
           });
           if (now === null) throw new Refused(404, "no_source", { n: 1, op: "bind", kind: body.kind, id: ref });
         }
-        return edited(deps, user, chat, who, "binding a source from the Cast page", (e): Edited => {
-          const bound = bindingsOf(e.db, user, e.character.id).find((b) => b.kind === body.kind && b.ref === ref);
+        return edited(deps, user, chat, who, "binding a source from the Cast page", async (e): Promise<Edited> => {
+          const bound = (await bindingsOf(e.db, user, e.character.id)).find((b) => b.kind === body.kind && b.ref === ref);
           if (body.drop === true) {
             if (bound === undefined) return { changed: false };
-            unbindSource(e.db, user, e.character.id, body.kind, ref);
-            writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, removed: true } }]);
+            await unbindSource(e.db, user, e.character.id, body.kind, ref);
+            await writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, removed: true } }]);
             return { changed: true };
           }
           // Said again without a side, a bound source keeps the one it defines.
           const defines = body.defines === undefined ? (bound?.defines ?? null) : body.defines;
           if (bound !== undefined && bound.defines === defines) return { changed: false };
-          bindSource(e.db, user, e.character.id, { kind: body.kind, ref, defines }, e.now);
-          writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, defines } }]);
+          await bindSource(e.db, user, e.character.id, { kind: body.kind, ref, defines }, e.now);
+          await writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, defines } }]);
           return { changed: true };
         });
       }),
@@ -921,10 +919,10 @@ export function castOps(deps: CastRoutesDeps) {
     person: (user: string, chat: string, who: string, body: CastPersonAsk) =>
       inWords(deps, user, chat, async () => {
         const near = (await deps.near?.(user, chat)) ?? IFACE_DEFAULTS;
-        return edited(deps, user, chat, who, "naming a character's person from the Cast page", (e): Edited => {
+        return edited(deps, user, chat, who, "naming a character's person from the Cast page", async (e): Promise<Edited> => {
           let person: string | null = null;
           if (body.person !== null) {
-            const ctx = worldAt(deps.store, user, null, null, chat);
+            const ctx = await worldAt(deps.store, user, null, null, chat);
             const found = ctx === null ? null : personNamed(ctx, body.person);
             if (found !== null && "many" in found) throw new Refused(409, "many_named", { n: 1, op: "cast", who: body.person, count: found.many.length, ids: found.many });
             if (found === null || "none" in found) {
@@ -934,8 +932,8 @@ export function castOps(deps: CastRoutesDeps) {
             person = found.id;
           }
           if (e.character.person === person) return { changed: false };
-          setPerson(e.db, user, e.character.id, person);
-          writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "person", person } }]);
+          await setPerson(e.db, user, e.character.id, person);
+          await writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "person", person } }]);
           return { changed: true };
         });
       }),

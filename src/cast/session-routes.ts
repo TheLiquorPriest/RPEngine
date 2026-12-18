@@ -86,11 +86,11 @@ function stateOf(view: StandingView | undefined, parked: boolean): SessionState 
 export function sessionOps(deps: SessionRoutesDeps) {
   const session = (user: string, chat: string, who: string): Promise<CastSessionShown> =>
     inWords(deps, user, chat, async (): Promise<CastSessionShown> => {
-      const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
-      const character = findCharacter(deps.store.db, user, r.chats, who);
+      const r = await readingAt(deps.store, user, chat, null);
+      const character = await findCharacter(deps.store.db, user, r.chats, who);
       if (character === null) throw new Refused(404, "no_character", { who });
       const casting = castingInForce(r.record, character);
-      const sheet = sheetSettings(deps.store.db, user, r.chats, character.id);
+      const sheet = await sheetSettings(deps.store.db, user, r.chats, character.id);
       const { key, definition: plays } = sessionKeyOf(character, casting);
       const [views, definitions, settings] = await Promise.all([deps.standing(user, chat), deps.definitions(user, chat), deps.configs().read(user, chat)]);
       const view = views.find((v) => v.key === key);
@@ -123,8 +123,8 @@ export function sessionOps(deps: SessionRoutesDeps) {
      */
     setProfile: (user: string, chat: string, who: string, body: CastSessionProfileAsk) =>
       inWords(deps, user, chat, async (): Promise<CastSessionShown> => {
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
-        const character = editTarget(r, who);
+        const r = await readingAt(deps.store, user, chat, null);
+        const character = await editTarget(r, who);
         const key = sessionProfileKey(sessionKeyOf(character, castingInForce(r.record, character)).key);
         const configs = deps.configs();
         const written = await configs.write(user, { level: "chat", chat, key, value: body.profile });

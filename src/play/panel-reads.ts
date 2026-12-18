@@ -5,7 +5,7 @@
 // `chip` table), each newest reply's clock (its turn's story time), and his changes made while a turn runs, marked pending until
 // that run ends (R-22). Reads only.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { calendarOf, formatClock, placeOffset } from "../engine/calendar";
 import { isRecord } from "../shared/json";
 import { CARRY_REPORT_CHIP, type CallMeterView, type Chip, IMPROVISED_CHIP, NEXT_MESSAGE_CHIP, OBJECTION_CHIP, type PendingMark, PLAYED_FOR_CHIP, UNDERSTUDY_CHIP, UNDERSTUDY_VALUE_WORDS, understudyFirstKvKey, WHOLE_FILES_CHIP, wholeFilesKvKey } from "../shared/state-view";
@@ -26,22 +26,21 @@ function p95(values: readonly number[]): number {
  * to end, lore searches and reads), with the average and 95th percentile over its last `turns` such turns; null before any. A run's
  * `input` already holds the tokens read from and written to the provider's cache (RPH's `Usage`), so they are not added again.
  */
-export function meterOf(db: Database, user: string, chat: string, turns: number): CallMeterView | null {
-  const rows = db
-    .query<Measure, [string, string, number]>(
-      `SELECT SUM(u.calls) AS calls, SUM(u.input + u.output) AS tokens,
-         SUM(MAX(0, COALESCE(r.ended, u.at) - COALESCE(r.started, r.received, u.at))) AS ms, SUM(u.lore_searches + u.lore_reads) AS lookups
-       FROM usage u LEFT JOIN turn_run r ON r.user = u.user AND r.id = u.run
-       WHERE u.user = ?1 AND u.chat = ?2 GROUP BY u.turn ORDER BY MAX(u.at) DESC LIMIT ?3`,
-    )
-    .all(user, chat, turns);
+export async function meterOf(db: PgQueryable, user: string, chat: string, turns: number): Promise<CallMeterView | null> {
+  const rows = await db.all<Measure>(
+    `SELECT SUM(u.calls)::bigint AS calls, SUM(u.input + u.output)::bigint AS tokens,
+       SUM(GREATEST(0, COALESCE(r.ended, u.at) - COALESCE(r.started, r.received, u.at)))::bigint AS ms, SUM(u.lore_searches + u.lore_reads)::bigint AS lookups
+     FROM usage u LEFT JOIN turn_run r ON r."user" = u."user" AND r.id = u.run
+     WHERE u."user" = $1 AND u.chat = $2 GROUP BY u.turn ORDER BY MAX(u.at) DESC LIMIT $3`,
+    [user, chat, turns],
+  );
   const newest = rows[0];
   if (newest === undefined) return null;
-  const of = (pick: (m: Measure) => number): number[] => rows.map(pick);
+  const of = (pick: (m: Measure) => number): number[] => rows.map((r) => Number(pick(r)));
   const keys = ["calls", "tokens", "ms", "lookups"] as const;
   const average = Object.fromEntries(keys.map((k) => [k, Math.round(of((m) => m[k]).reduce((a, b) => a + b, 0) / rows.length)])) as Measure;
   const high = Object.fromEntries(keys.map((k) => [k, p95(of((m) => m[k]))])) as Measure;
-  return { turn: { calls: newest.calls, tokens: newest.tokens, ms: newest.ms, lookups: newest.lookups }, average, p95: high };
+  return { turn: { calls: Number(newest.calls), tokens: Number(newest.tokens), ms: Number(newest.ms), lookups: Number(newest.lookups) }, average, p95: high };
 }
 
 /** A carried chip as the earlier engine kept it, when it holds what a chip shows; null for anything else (a tool approved for the chat). */
@@ -65,22 +64,22 @@ export interface NextMessageChipState {
  * an earlier turn is still being recorded, and the chips and cards the earlier engine kept for a carried turn on the path, as
  * records: the engine that would have answered them is gone, so they ask nothing.
  */
-export function chipsOf(db: Database, s: UserStore, user: string, chat: string, nextMessage: NextMessageChipState | null = null): Chip[] {
-  if (s.chat(chat) === null) return [];
-  let path: ReturnType<UserStore["path"]> | undefined;
-  const entries = () => path ??= s.path(chat);
-  const last = () => entries().at(-1)?.message ?? "";
-  const indexed = s.projections.isCurrent(chat);
-  const onPath = (turn: string) => indexed
-    ? !!db.query("SELECT 1 FROM store_proj_turn WHERE user=? AND chat=? AND turn=? AND message IS NOT NULL").get(user, chat, turn)
-    : entries().some(e => e.turn === turn);
+export async function chipsOf(db: PgQueryable, s: UserStore, user: string, chat: string, nextMessage: NextMessageChipState | null = null): Promise<Chip[]> {
+  if ((await s.chat(chat)) === null) return [];
+  let path: Awaited<ReturnType<UserStore["path"]>> | undefined;
+  const entries = async () => path ??= await s.path(chat);
+  const last = async () => (await entries()).at(-1)?.message ?? "";
+  const indexed = await s.projections.isCurrent(chat);
+  const onPath = async (turn: string) => indexed
+    ? !!(await db.get('SELECT 1 AS ok FROM store_proj_turn WHERE "user"=$1 AND chat=$2 AND turn=$3 AND message IS NOT NULL', [user, chat, turn]))
+    : (await entries()).some(e => e.turn === turn);
   const out: Chip[] = [];
   // Active turn blockers render first so they are never buried behind passive notices or carried chips.
   // First-message whole-file definition question (`4.01-tasks.md` §5.1 line 597, `4.01-crossing.md` §2.6):
   // names people's definitions (`character`, `ensemble`) first.
-  const hasKv = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get()?.n === 1;
+  const hasKv = (await db.get<{ present: string | null }>("SELECT to_regclass('kv') AS present"))?.present !== null;
   if (hasKv) {
-    const wfRow = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ?1 AND key = ?2").get(user, wholeFilesKvKey("waiting", chat));
+    const wfRow = await db.get<{ value: string }>('SELECT value FROM kv WHERE "user" = $1 AND key = $2', [user, wholeFilesKvKey("waiting", chat)]);
     if (wfRow !== null) {
       try {
         const parsed: unknown = JSON.parse(wfRow.value);
@@ -89,7 +88,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
           out.push({
             id: `${WHOLE_FILES_CHIP}${chat}`,
             kind: "confirm",
-            messageId: last(),
+            messageId: await last(),
             label: `Some agents still run on files from an earlier build: ${names.join(", ")}.`,
             detail: "Played as they are, this turn is not this build's. Those agents work as they did, and the lanes that are new do not stand in this chat.",
             actions: [
@@ -104,19 +103,17 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       }
     }
   }
-  const carried = db.query<{ id: string; turn: string; data: string }, [string, string]>("SELECT id, turn, data FROM chip WHERE user = ?1 AND chat = ?2 AND source = 'import' AND turn IS NOT NULL ORDER BY at, id").all(user, chat);
+  const carried = await db.all<{ id: string; turn: string; data: string }>('SELECT id, turn, data FROM chip WHERE "user" = $1 AND chat = $2 AND source = \'import\' AND turn IS NOT NULL ORDER BY at, id', [user, chat]);
   for (const row of carried) {
-    if (!onPath(row.turn)) continue;
+    if (!(await onPath(row.turn))) continue;
     const chip = carriedChip(JSON.parse(row.data));
     // A carried review card and Keep report are shown where RPE keeps them (the turn's card, the Migration page), not under the reply.
     if (chip === null || chip.kind === "keep_report" || chip.kind === "review") continue;
     out.push({ ...chip, id: row.id, actions: [], expires: "never" });
   }
-  const waiting = db
-    .query<{ id: string; turn: string | null; tool: string; lane: string }, [string, string]>("SELECT id, turn, tool, lane FROM approval WHERE user = ?1 AND chat = ?2 AND state = 'waiting' ORDER BY asked, id")
-    .all(user, chat);
+  const waiting = await db.all<{ id: string; turn: string | null; tool: string; lane: string }>('SELECT id, turn, tool, lane FROM approval WHERE "user" = $1 AND chat = $2 AND state = \'waiting\' ORDER BY asked, id', [user, chat]);
   for (const q of waiting) {
-    const message = (q.turn === null ? null : s.turn(q.turn)?.message) ?? last();
+    const message = (q.turn === null ? null : (await s.turn(q.turn))?.message) ?? (await last());
     out.push({
       id: `approval:${q.id}`,
       kind: "confirm",
@@ -132,13 +129,12 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
     });
   }
   // Carry report chip (`4.01-tasks.md` §5.1 line 598) when install carry left unseen diffs for this chat or globally.
-  const hasCarry = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'tree_carry_report'").get()?.n === 1;
+  const hasCarry = (await db.get<{ present: string | null }>("SELECT to_regclass('tree_carry_report') AS present"))?.present !== null;
   if (hasCarry) {
-    const reports = db
-      .query<{ agent: string; scenario: string; key: string; before_json: string; now_json: string }, [string, string]>(
-        "SELECT agent, scenario, key, before_json, now_json FROM tree_carry_report WHERE user = ?1 AND seen = 0 AND (chat IS NULL OR chat = ?2) ORDER BY id",
-      )
-      .all(user, chat);
+    const reports = await db.all<{ agent: string; scenario: string; key: string; before_json: string; now_json: string }>(
+      'SELECT agent, scenario, key, before_json, now_json FROM tree_carry_report WHERE "user" = $1 AND seen = 0 AND (chat IS NULL OR chat = $2) ORDER BY id',
+      [user, chat],
+    );
     const diffLines: string[] = [];
     for (const r of reports) {
       const formatVal = (raw: string): string => {
@@ -156,7 +152,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       out.push({
         id: `${CARRY_REPORT_CHIP}${chat}`,
         kind: "confirm",
-        messageId: last(),
+        messageId: await last(),
         label: `The update moved your settings for each agent into that agent's own files. ${diffLines.length} did not come out the same.`,
         detail: diffLines.join("\n"),
         actions: [{ id: "open_agents", label: "Open the Agents page", style: "primary" }],
@@ -171,7 +167,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       out.push({
         id: `${NEXT_MESSAGE_CHIP}${nextMessage.id}`,
         kind: "next_message",
-        messageId: last(),
+        messageId: await last(),
         label: "The last turn is still being recorded.",
         detail: `Still owed: ${what}. The record is ${nextMessage.behind} ${repliesWord} behind.`,
         actions: [
@@ -185,7 +181,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       out.push({
         id: `${NEXT_MESSAGE_CHIP}${nextMessage.id}`,
         kind: "next_message",
-        messageId: last(),
+        messageId: await last(),
         label: `Holding your message until the last turn is recorded. Still owed: ${what}.`,
         actions: [{ id: "go on", label: "Go on" }],
         expires: "next_send",
@@ -194,19 +190,18 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
     }
   }
   // Non-blocking chips for improvised writes whose box is `asked` (`4.01-tasks.md` §4.67 (c), §5.1).
-  const hasMeta = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger_meta'").get()?.n === 1;
+  const hasMeta = (await db.get<{ present: string | null }>("SELECT to_regclass('turn_ledger_meta') AS present"))?.present !== null;
   if (hasMeta) {
     const open = new Set<string>();
-    for (const r of db.query<{ id: string }, [string, string]>("SELECT id FROM turn WHERE user = ?1 AND chat = ?2 AND status = 'open'").all(user, chat)) {
+    for (const r of await db.all<{ id: string }>('SELECT id FROM turn WHERE "user" = $1 AND chat = $2 AND status = \'open\'', [user, chat])) {
       open.add(r.id);
     }
-    const impRows = db
-      .query<{ turn: string; value: string }, [string, string]>(
-        "SELECT turn, value FROM turn_ledger_meta WHERE user = ?1 AND kind = 'improvised' AND extra = ?2 ORDER BY rowid",
-      )
-      .all(user, chat);
+    const impRows = await db.all<{ turn: string; value: string }>(
+      'SELECT turn, value FROM turn_ledger_meta WHERE "user" = $1 AND kind = \'improvised\' AND extra = $2 ORDER BY turn, key',
+      [user, chat],
+    );
     for (const row of impRows) {
-      if (row.turn !== "" && !open.has(row.turn) && !onPath(row.turn)) continue;
+      if (row.turn !== "" && !open.has(row.turn) && !(await onPath(row.turn))) continue;
       try {
         const parsed: unknown = JSON.parse(row.value);
         if (!isRecord(parsed)) continue;
@@ -217,7 +212,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
         if (id === null || who === "" || what === "") continue;
         const near = typeof parsed.near === "string" && parsed.near.trim() !== "" ? parsed.near.trim() : null;
         const turnId = typeof parsed.turn === "string" ? parsed.turn : row.turn;
-        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last();
+        const message = (turnId !== "" ? (await s.turn(turnId))?.message : null) ?? (await last());
         out.push({
           id: `${IMPROVISED_CHIP}${turnId}:${id}`,
           kind: "improvised_ask",
@@ -237,13 +232,12 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       }
     }
     // Objections where `cast.objections` is `ask` (`4.01-tasks.md` §4.73 (d), §5.1 line 600).
-    const objRows = db
-      .query<{ turn: string; key: string; value: string }, [string, string]>(
-        "SELECT turn, key, value FROM turn_ledger_meta WHERE user = ?1 AND kind = 'objection' AND extra = ?2 ORDER BY rowid",
-      )
-      .all(user, chat);
+    const objRows = await db.all<{ turn: string; key: string; value: string }>(
+      'SELECT turn, key, value FROM turn_ledger_meta WHERE "user" = $1 AND kind = \'objection\' AND extra = $2 ORDER BY turn, key',
+      [user, chat],
+    );
     for (const row of objRows) {
-      if (row.turn !== "" && !open.has(row.turn) && !onPath(row.turn)) continue;
+      if (row.turn !== "" && !open.has(row.turn) && !(await onPath(row.turn))) continue;
       try {
         const parsed: unknown = JSON.parse(row.value);
         if (!isRecord(parsed)) continue;
@@ -253,7 +247,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
         const words = typeof parsed.words === "string" ? parsed.words : "";
         if (id === "" || who === "" || words === "") continue;
         const turnId = typeof parsed.turn === "string" ? parsed.turn : row.turn;
-        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last();
+        const message = (turnId !== "" ? (await s.turn(turnId))?.message : null) ?? (await last());
         out.push({
           id: `${OBJECTION_CHIP}${turnId}:${id}`,
           kind: "objection_ask",
@@ -271,17 +265,16 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       }
     }
     // Quiet reply mark for what the understudy played for the user's character (`4.01-tasks.md` §4.73 (c)).
-    const hasLedger = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger'").get()?.n === 1;
+    const hasLedger = (await db.get<{ present: string | null }>("SELECT to_regclass('turn_ledger') AS present"))?.present !== null;
     const playedForRows = hasLedger
-      ? db
-          .query<{ turn: string; key: string; value: string }, [string, string]>(
-            "SELECT m.turn, m.key, m.value FROM turn_ledger_meta m JOIN turn_ledger l ON l.user = m.user AND l.turn = m.turn WHERE m.user = ?1 AND l.chat = ?2 AND m.kind = 'played_for_user' ORDER BY m.rowid",
-          )
-          .all(user, chat)
+      ? await db.all<{ turn: string; key: string; value: string }>(
+          'SELECT m.turn, m.key, m.value FROM turn_ledger_meta m JOIN turn_ledger l ON l."user" = m."user" AND l.turn = m.turn WHERE m."user" = $1 AND l.chat = $2 AND m.kind = \'played_for_user\' ORDER BY m.turn, m.key',
+          [user, chat],
+        )
       : [];
     for (const row of playedForRows) {
-      if (!onPath(row.turn) || row.value.trim() === "") continue;
-      const message = s.turn(row.turn)?.message ?? last();
+      if (!(await onPath(row.turn)) || row.value.trim() === "") continue;
+      const message = (await s.turn(row.turn))?.message ?? (await last());
       out.push({
         id: `${PLAYED_FOR_CHIP}${row.turn}:${row.key}`,
         kind: "played_for_user",
@@ -295,7 +288,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
   }
   // First-turn understudy notice chip (`4.01-tasks.md` §4.73 (a), §5.1 line 601).
   if (hasKv) {
-    const usRow = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ?1 AND key = ?2").get(user, understudyFirstKvKey(chat));
+    const usRow = await db.get<{ value: string }>('SELECT value FROM kv WHERE "user" = $1 AND key = $2', [user, understudyFirstKvKey(chat)]);
     if (usRow !== null) {
       try {
         const parsed: unknown = JSON.parse(usRow.value);
@@ -303,7 +296,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
           const val = parsed.value;
           if (val === "off" || val === "mind" || val === "spirit" || val === "free") {
             const turnId = typeof parsed.turn === "string" ? parsed.turn : "";
-            const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last();
+            const message = (turnId !== "" ? (await s.turn(turnId))?.message : null) ?? (await last());
             out.push({
               id: `${UNDERSTUDY_CHIP}${chat}`,
               kind: "understudy_notice",
@@ -325,12 +318,16 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
 }
 
 /** The world's date and time at the end of each of the newest `most` replies' turns on the path, local to where his character is now (`place`). */
-export function replyClocks(s: UserStore, chat: string, world: WorldDoc, place: string | null, most: number): Record<string, string> {
+export async function replyClocks(s: UserStore, chat: string, world: WorldDoc, place: string | null, most: number): Promise<Record<string, string>> {
   const cal = calendarOf(world);
   const out: Record<string, string> = {};
   const count = Math.max(1, most);
-  const replies = s.projections.clocks(chat, count) ?? s.path(chat).filter(e => !e.user && e.turn !== null)
-    .slice(-count).map(e => ({ message: e.message, minutes: s.turn(e.turn!)?.storyTime ?? null }));
+  let replies = await s.projections.clocks(chat, count);
+  if (!replies) {
+    const tail = (await s.path(chat)).filter(e => !e.user && e.turn !== null).slice(-count);
+    replies = [];
+    for (const e of tail) replies.push({ message: e.message, minutes: (await s.turn(e.turn!))?.storyTime ?? null });
+  }
   for (const { message, minutes } of replies) {
     if (minutes !== null) out[message] = formatClock(cal, minutes, placeOffset(world, minutes, place));
   }
@@ -338,8 +335,8 @@ export function replyClocks(s: UserStore, chat: string, world: WorldDoc, place: 
 }
 
 /** His changes made since the running turn of the chat began, marked pending until it ends; none while no turn runs. */
-export function pendingOf(db: Database, s: UserStore, user: string, chat: string): PendingMark[] {
-  const running = db.query<{ received: number }, [string, string]>("SELECT received FROM turn_run WHERE user = ?1 AND chat = ?2 AND ended IS NULL ORDER BY received DESC LIMIT 1").get(user, chat);
+export async function pendingOf(db: PgQueryable, s: UserStore, user: string, chat: string): Promise<PendingMark[]> {
+  const running = await db.get<{ received: number }>('SELECT received FROM turn_run WHERE "user" = $1 AND chat = $2 AND ended IS NULL ORDER BY received DESC LIMIT 1', [user, chat]);
   if (running === null) return [];
-  return s.ownerChanges(chat).some((c) => c.source === "player" && c.created >= running.received) ? [{ panel: "*", entity: null }] : [];
+  return (await s.ownerChanges(chat)).some((c) => c.source === "player" && c.created >= running.received) ? [{ panel: "*", entity: null }] : [];
 }

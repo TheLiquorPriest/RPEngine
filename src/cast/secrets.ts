@@ -52,16 +52,16 @@ export function secretFact(said: string): FactId | null {
  * holding; for a job's call, with the job's own changes so far on top (`stateFor`), so a job sees what it recorded. Null when the chat
  * plays no world the store can read.
  */
-export function worldAt(store: Store, user: string, turn: string | null, job: string | null = null, chat = "", projected?: import("../store").StoreState): ReadContext | null {
+export async function worldAt(store: Store, user: string, turn: string | null, job: string | null = null, chat = "", projected?: import("../store").StoreState): Promise<ReadContext | null> {
   const u = store.user(user);
-  const state = projected?.world ?? (turn === null ? u.headFor(chat, job) : u.stateFor(turn, job)).state.world;
+  const state = projected?.world ?? (turn === null ? await u.headFor(chat, job) : await u.stateFor(turn, job)).state.world;
   const doc = store.env.worlds(state.revision);
   return doc === undefined ? null : store.env.registry.context(doc, state);
 }
 
-/** Async off-thread version of `worldAt`: runs long uncached folds on a worker thread so RPE's event loop is never blocked. */
+/** Async alias of `worldAt` kept for callers during the PostgreSQL cutover. */
 export function worldAtOffThread(store: Store, user: string, turn: string | null, job: string | null = null, chat = ""): Promise<ReadContext | null> {
-  return store.afar(() => worldAt(store, user, turn, job, chat));
+  return worldAt(store, user, turn, job, chat);
 }
 
 /** Who in the world a name is: the one person with that id or name, none, or the several so named. */

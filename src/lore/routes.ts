@@ -70,7 +70,7 @@ export function loreRoutes(deps: LoreRoutesDeps) {
       joined: true,
       handle: async ({ user, params }): Promise<TurnLore> => {
         // A turn joined to another (a continue's held turn) is answered as a fact, for the server to answer in its one place.
-        const row = deps.store.user(user).turn(params.turn);
+        const row = await deps.store.user(user).turn(params.turn);
         if (row !== null && row.chat === params.chat && row.joined !== null) throw new JoinedTurnError(params.turn, row.joined);
         const receipt = (await deps.turns.receipt?.(user, params.chat, params.turn)) ?? null;
         const held = (await deps.turns.held?.(user, params.chat, params.turn)) ?? null;
