@@ -40,7 +40,32 @@ export function useDeskTheme() {
     const drawer = el.closest(".rpe-drawer");
     const bar = drawer?.querySelector(".rpe-drawer-bar");
     const panel = drawer && scrollParent(drawer);
-    if (!panel || !bar) return restore;
+    if (!panel || !bar) {
+      // Standalone web shell: fit --desk-room to remaining viewport height below banners and above any fixed mobile bottom nav.
+      const win = doc.defaultView;
+      const fitWeb = () => {
+        const vh = doc.documentElement?.clientHeight || win?.innerHeight || 0;
+        if (!vh) return;
+        const top = Math.max(0, el.getBoundingClientRect().top);
+        let bottomNav = 0;
+        for (const nav of doc.querySelectorAll("nav")) {
+          const rect = nav.getBoundingClientRect();
+          if (rect.height > 0 && rect.top > vh / 2 && rect.bottom >= vh - 8 && win?.getComputedStyle(nav).position === "fixed") {
+            bottomNav = Math.max(bottomNav, rect.height);
+          }
+        }
+        const available = Math.max(260, Math.floor(vh - top - bottomNav - 12));
+        el.style.setProperty("--desk-room", available + "px");
+      };
+      const observer = typeof ResizeObserver === "function" ? new ResizeObserver(fitWeb) : null;
+      if (observer) {
+        if (doc.body) observer.observe(doc.body);
+        if (el.parentElement) observer.observe(el.parentElement);
+      }
+      win?.addEventListener("resize", fitWeb);
+      fitWeb();
+      return () => { observer?.disconnect(); win?.removeEventListener("resize", fitWeb); restore(); };
+    }
     // The host can resize the drawer without resizing the viewport.
     const frame = el.closest(".rpe-frame-page");
     const fit = () => {

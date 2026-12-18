@@ -253,7 +253,7 @@ export function ExtensionNotice(props: { word: ExtensionWord; onCheck: () => voi
       {rpe === null || rpe.registered ? null : (
         <Banner tone="neg" icon="alert" title="Chats on RPE's connection are not being played" actions={check}>
           <span>RPE's extension in Lumiverse does not hold RPE's registration.</span>
-          {rpe.why === null ? null : <span>{rpe.why}</span>}
+          {rpe.why === null ? null : <> <span>{rpe.why}</span></>}
         </Banner>
       )}
       {missing.length === 0 ? null : (

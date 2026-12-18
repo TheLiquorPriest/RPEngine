@@ -185,6 +185,7 @@ EOF
   local src id tag
   src="$(git rev-parse HEAD)"; id="$(git rev-parse --short=8 HEAD)"
   check_source "$src"
+  "$BUN" "$ROOT/scripts/check-plan-manifest.ts" "$ROOT" || die "check-plan-manifest refused this commit"
   tag="v$version"; [ "$type" = stable ] || tag="$tag-$type"
   if [ "$dry" = 0 ]; then
     [ -f "$LAST" ] && die "a cut waits to be published or thrown away ($LAST): publish it, or undo it as the cut-build skill says"
@@ -303,7 +304,7 @@ EOF
 
 case "${1:-}" in
   cut) shift; cut "$@" ;;
-  check) check_source; say "check passed ($(git rev-parse --short=8 HEAD))" ;;
+  check) check_source; "$BUN" "$ROOT/scripts/check-plan-manifest.ts" "$ROOT" || die "check-plan-manifest failed"; say "check passed ($(git rev-parse --short=8 HEAD))" ;;
   publish) publish ;;
   *) die "usage: scripts/release.sh cut <alpha|beta|rc|stable> [--dry-run] | check | publish" ;;
 esac

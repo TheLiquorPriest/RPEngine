@@ -32,9 +32,9 @@ export function studioPage(catalog: CatalogClient, chat: string, kind: Kind, lim
 export function StandingSessionCard({ row, open }: { row: SessionSummary; open(id: string): void }) {
   return <li class="lre-listrow">
     <button class="lre-listrow-hit" onClick={() => open(row.id)}>
-      <span class="lre-listrow-content"><strong class="lre-listrow-title">
+      <span class="lre-listrow-content"><span class="lre-listrow-text"><strong class="lre-listrow-title">
         {sessionDisplayName({ ...row.scope, displayName: row.scope.key ? undefined : row.title })}</strong>
-        <small>{when(row.updatedAt)}</small></span>
+        <span class="lre-listrow-sub">{when(row.updatedAt)}</span></span></span>
     </button>
   </li>;
 }
@@ -53,13 +53,13 @@ function Library({ chat, catalog, open }: { chat: string; catalog: CatalogClient
         onClick={() => { choose(k); older(undefined); }}>{titles[k]}</Button>)}
     </div>
     {page.problem && <p role="alert">{page.problem}</p>}
-    {page.loading ? <p role="status">Reading sessions…</p> : <ul class="lre-list">
+    {page.loading ? <p role="status">Reading sessions…</p> : <ul class="rpe-plain lre-list">
       {rows?.map(row => row.kind === "standing" ? <StandingSessionCard key={row.id} row={row} open={open} /> :
         <li key={row.id} class="lre-listrow">
         <button class="lre-listrow-hit" onClick={() => open(row.id)}>
-          <span class="lre-listrow-content"><strong class="lre-listrow-title">
+          <span class="lre-listrow-content"><span class="lre-listrow-text"><strong class="lre-listrow-title">
             {row.title || sessionDisplayName(row.scope)}</strong>
-            <small>{when(row.updatedAt)}</small></span>
+            <span class="lre-listrow-sub">{when(row.updatedAt)}</span></span></span>
         </button>
       </li>)}
       {!page.problem && !rows?.length && <li>No {titles[kind].toLowerCase()} sessions here.</li>}
