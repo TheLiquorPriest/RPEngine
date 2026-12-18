@@ -11286,7 +11286,13 @@ export interface RawRoutes {
     answers: "a WebSocket on the protocol rpe.live; 426 when the request is not a socket's, 400 when it offers protocols and not rpe.live";
     joined: false;
   };
-  /** Direct authenticated Chord WebSocket endpoint for rp-harness/client and rp-harness/ui. */
+  /** Direct authenticated Chord WebSocket endpoint under /api/v1/* for reverse-proxy-safe rp-harness/client connections. */
+  "GET /api/v1/rph/chord-ws": {
+    params: Record<string, never>;
+    answers: "a binary WebSocket on protocol rpe.chord; 426 if not a WebSocket upgrade, 400 if subprotocols omit rpe.chord";
+    joined: false;
+  };
+  /** Legacy root-path alias for the direct authenticated Chord WebSocket endpoint. */
   "GET /chord": {
     params: Record<string, never>;
     answers: "a binary WebSocket on protocol rpe.chord; 426 if not a WebSocket upgrade, 400 if subprotocols omit rpe.chord";

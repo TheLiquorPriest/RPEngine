@@ -5900,6 +5900,17 @@ Tunnel client-to-daemon Chord frames (open, send, close) when operating over Lum
 | Body | `{ op: "open" | "send" | "close"; linkId: string; frame?: string }` |
 | Reply | `{ ok: boolean; linkId: string }` |
 
+### `GET /api/v1/rph/chord-ws`
+
+Direct authenticated Chord WebSocket endpoint under /api/v1/* for reverse-proxy-safe rp-harness/client connections.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Answers | a binary WebSocket on protocol rpe.chord; 426 if not a WebSocket upgrade, 400 if subprotocols omit rpe.chord |
+
 ### `POST /api/v1/runs/:run/agents/:agent/answer`
 
 Answers one open player question.
@@ -6078,7 +6089,7 @@ Inspect a protected action without changing the work.
 
 ### `GET /chord`
 
-Direct authenticated Chord WebSocket endpoint for rp-harness/client and rp-harness/ui.
+Legacy root-path alias for the direct authenticated Chord WebSocket endpoint.
 
 | | |
 |---|---|

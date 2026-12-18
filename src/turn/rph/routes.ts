@@ -14,7 +14,8 @@ import type { RphService } from "./service";
 export const RPH_HEALTH_PATH = "/api/v1/rph/health";
 export const RPH_SESSIONS_PATH = "/api/v1/rph/sessions";
 export const RPH_CHORD_RELAY_PATH = "/api/v1/rph/chord";
-export const RPH_CHORD_WS_PATH = "/chord";
+export const RPH_CHORD_WS_PATH = "/api/v1/rph/chord-ws";
+export const RPH_CHORD_WS_LEGACY_PATH = "/chord";
 export const RPH_MCP_PATH = "/mcp";
 export const CHORD_PROTOCOL = "rpe.chord";
 export const CHORD_LIVE_PREFIX = "rph-chord:";
@@ -203,17 +204,18 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
       const svc = requireService();
       const limit = query.limit ?? 50;
       const archived = query.archived ?? false;
-      const raw = await svc.daemon.catalog.listSessions({
+      const scope = query.chat === "none"
+        ? { chatNone: true }
+        : query.chat !== undefined
+          ? { chat: query.chat }
+          : undefined;
+      const sessions: SessionSummary[] = await svc.daemon.catalog.listSessions({
         archived,
         ...(query.kind !== undefined ? { kind: query.kind } : {}),
-        limit: Math.max(limit, 200),
+        ...(scope ? { scope } : {}),
+        limit,
       });
-      const filtered: SessionSummary[] = raw.filter((s) => {
-        if (query.chat === "none") return !s.scope.chat;
-        if (query.chat !== undefined) return s.scope.chat === query.chat;
-        return true;
-      });
-      return { sessions: filtered.slice(0, limit) };
+      return { sessions };
     },
   });
 
@@ -312,37 +314,53 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
     },
   });
 
+  const handleChordWs = (
+    request: Request,
+    openChordSocket: import("../../app/routes").RawCall<string, "page">["openChordSocket"],
+    endpointPath: string,
+  ): Response | undefined => {
+    const svc = requireService();
+    const offered = (request.headers.get("sec-websocket-protocol") ?? "")
+      .split(",")
+      .map((p) => p.trim())
+      .filter((p) => p !== "");
+    if (offered.length > 0 && !offered.includes(CHORD_PROTOCOL)) {
+      return Response.json({ error: `Offer protocol ${CHORD_PROTOCOL} to open ${endpointPath}.` }, { status: 400 });
+    }
+    if (!openChordSocket) {
+      return Response.json({ error: "Chord WebSocket upgrades are only available over TCP." }, { status: 426 });
+    }
+    const { link, handlers } = createWebSocketChordLink();
+    const headers = offered.length > 0 ? { "Sec-WebSocket-Protocol": CHORD_PROTOCOL } : undefined;
+    const upgraded = openChordSocket({
+      onOpen(send, close) {
+        handlers.onOpen(send, close);
+        svc.daemon.acceptLink(link, { kind: "owner" });
+      },
+      onMessage: handlers.onMessage,
+      onClose: handlers.onClose,
+    }, headers);
+    return upgraded ? undefined : Response.json({ error: `Open ${endpointPath} as a WebSocket.` }, { status: 426 });
+  };
+
   const chordWsRoute = rawRoute({
     method: "GET",
     path: RPH_CHORD_WS_PATH,
     access: "page",
     group: "live",
-    does: "Direct authenticated Chord WebSocket endpoint for rp-harness/client and rp-harness/ui.",
+    does: "Direct authenticated Chord WebSocket endpoint under /api/v1/* for reverse-proxy-safe rp-harness/client connections.",
     answers: `a binary WebSocket on protocol ${CHORD_PROTOCOL}; 426 if not a WebSocket upgrade, 400 if subprotocols omit ${CHORD_PROTOCOL}`,
-    raw(request, { openChordSocket }) {
-      const svc = requireService();
-      const offered = (request.headers.get("sec-websocket-protocol") ?? "")
-        .split(",")
-        .map((p) => p.trim())
-        .filter((p) => p !== "");
-      if (offered.length > 0 && !offered.includes(CHORD_PROTOCOL)) {
-        return Response.json({ error: `Offer protocol ${CHORD_PROTOCOL} to open /chord.` }, { status: 400 });
-      }
-      if (!openChordSocket) {
-        return Response.json({ error: "Chord WebSocket upgrades are only available over TCP." }, { status: 426 });
-      }
-      const { link, handlers } = createWebSocketChordLink();
-      const headers = offered.length > 0 ? { "Sec-WebSocket-Protocol": CHORD_PROTOCOL } : undefined;
-      const upgraded = openChordSocket({
-        onOpen(send, close) {
-          handlers.onOpen(send, close);
-          svc.daemon.acceptLink(link, { kind: "owner" });
-        },
-        onMessage: handlers.onMessage,
-        onClose: handlers.onClose,
-      }, headers);
-      return upgraded ? undefined : Response.json({ error: "Open /chord as a WebSocket." }, { status: 426 });
-    },
+    raw: (request, { openChordSocket }) => handleChordWs(request, openChordSocket, RPH_CHORD_WS_PATH),
+  });
+
+  const chordWsLegacyRoute = rawRoute({
+    method: "GET",
+    path: RPH_CHORD_WS_LEGACY_PATH,
+    access: "page",
+    group: "live",
+    does: "Legacy root-path alias for the direct authenticated Chord WebSocket endpoint.",
+    answers: `a binary WebSocket on protocol ${CHORD_PROTOCOL}; 426 if not a WebSocket upgrade, 400 if subprotocols omit ${CHORD_PROTOCOL}`,
+    raw: (request, { openChordSocket }) => handleChordWs(request, openChordSocket, RPH_CHORD_WS_LEGACY_PATH),
   });
 
   const mcpHandler = async (request: Request, user: string): Promise<Response> => {
@@ -388,6 +406,7 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
       createSessionRoute,
       relayChordRoute,
       chordWsRoute,
+      chordWsLegacyRoute,
       mcpPostRoute,
       mcpGetRoute,
       mcpDeleteRoute,

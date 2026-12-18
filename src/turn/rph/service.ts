@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createRphDaemon,
+  formatChordError,
   mcpResult,
   type HostGuidanceProvider,
   type HostModelsProvider,
@@ -100,16 +101,20 @@ function defaultDomainMcpActions(app: App, getDaemon: () => RphDaemonHandle | un
         if (!daemon) return mcpResult({ sessions: [] });
         const limit = typeof args.limit === "number" && Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 50;
         const archived = typeof args.archived === "boolean" ? args.archived : false;
-        const all = await daemon.catalog.listSessions({ archived, limit: 200 });
         const chatFilter = typeof args.chat === "string" ? args.chat : undefined;
-        const kindFilter = typeof args.kind === "string" ? args.kind : undefined;
-        const filtered = all.filter((s) => {
-          if (kindFilter && s.kind !== kindFilter) return false;
-          if (chatFilter === "none") return !s.scope.chat;
-          if (chatFilter !== undefined) return s.scope.chat === chatFilter;
-          return true;
+        const kindFilter = typeof args.kind === "string" ? args.kind as "chat" | "assistant" | "job" | "story" | "standing" : undefined;
+        const scope = chatFilter === "none"
+          ? { chatNone: true }
+          : chatFilter !== undefined
+            ? { chat: chatFilter }
+            : undefined;
+        const sessions = await daemon.catalog.listSessions({
+          archived,
+          ...(kindFilter ? { kind: kindFilter } : {}),
+          ...(scope ? { scope } : {}),
+          limit,
         });
-        return mcpResult({ sessions: filtered.slice(0, limit) });
+        return mcpResult({ sessions });
       },
     },
   ];
@@ -204,7 +209,7 @@ export async function createRphService(options: RphServiceOptions): Promise<RphS
     },
     onError(error) {
       app.log.error("Embedded RPH daemon error.", {
-        error: error instanceof Error ? error.message : String(error),
+        error: formatChordError(error),
       } as JsonObject);
     },
   });

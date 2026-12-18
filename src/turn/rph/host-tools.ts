@@ -21,6 +21,7 @@ interface Tool {
   tier: string;
   right?: string;
   lane?: string;
+  lanes?: (args: JsonObject, ctx: object) => readonly string[] | Promise<readonly string[]>;
   run(args: JsonObject, ctx: object): Promise<{
     content?: HostToolResult["output"]; data?: JsonValue; details?: JsonObject; isError?: boolean; error?: boolean;
   }>;
@@ -80,9 +81,17 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
       for (const lane of new Set([tool.lane, "engine", "story", "external"])) {
         if (!lane) continue;
         const setting = await turns.approvals.permission(scope, lane);
-        permissions[lane] = { lane, setting, ...(setting === "confirm" ? { answer: { go: false } } : {}) };
+        permissions[lane] = {
+          lane,
+          setting,
+          ...(setting === "confirm" ? { answer: { go: call.approved === true } } : {}),
+        };
       }
-      if (tool.lane && permissions[tool.lane]?.setting !== "auto") return { isError: true, text: "approval_required" };
+      if (tool.lane) {
+        const laneSetting = permissions[tool.lane]?.setting;
+        if (laneSetting === "never") return { isError: true, text: "lane_disabled" };
+        if (laneSetting === "confirm" && call.approved !== true) return { isError: true, text: "approval_denied" };
+      }
     }
     const destination = scope.chat ?? (typeof call.args.chat === "string" ? call.args.chat : undefined);
     const hostDesk: DeskWrite | undefined = !story && deskTool(tool.name) ? {
@@ -160,16 +169,43 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
         if (!activeDefs.length) return false;
         return activeDefs.every(d => d.outOfReach.includes(tool.family) || d.outOfReach.includes(tool.name));
       };
+      const laneCache = new Map<string, string>();
+      const lanePermission = async (lane: string | undefined): Promise<string> => {
+        if (!lane) return "auto";
+        let cached = laneCache.get(lane);
+        if (cached === undefined) {
+          cached = await turns.approvals.permission(result.scope, lane);
+          laneCache.set(lane, cached);
+        }
+        return cached;
+      };
       const scoped: HostToolSpec[] = [];
       for (const t of result.tools) {
         if (opNames.has(t.name) || isExcluded(t)) continue;
         const direct = held.has(t.name);
+        let confirmLane: string | undefined;
+        if (t.tier !== "read") {
+          if (t.lane) {
+            if (await lanePermission(t.lane) === "confirm") confirmLane = t.lane;
+          } else if (t.lanes) {
+            for (const candidate of ["engine", "story", "external"] as const) {
+              if (await lanePermission(candidate) === "confirm") {
+                confirmLane = candidate;
+                break;
+              }
+            }
+          }
+        }
         scoped.push({
           name: t.name,
           description: t.description,
           inputSchema: t.parameters,
           replay: t.replay ?? (t.tier === "read" ? "safe" : "unsafe"),
           ...(!direct ? { namespace: t.family, deferred: true } : {}),
+          ...(confirmLane ? {
+            requiresApproval: true,
+            approvalPreview: { lane: confirmLane, family: t.family, tool: t.name },
+          } : {}),
         });
       }
       return operations.concat(scoped);

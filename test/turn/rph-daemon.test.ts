@@ -11,6 +11,9 @@ import { placeOf } from "rp-harness/helpers";
 import { lineLog, openApp } from "../../src/app";
 import { configOf, dataPaths } from "../../src/app/config";
 import { compose } from "../../src/app/compose";
+import { CHORD_PROTOCOL } from "../../src/turn/rph/routes";
+import { TOKEN_PROTOCOL_PREFIX } from "../../src/app/live";
+import { bindHostTools } from "../../src/turn/rph/host-tools";
 import { createRphService, listHostModels, resolveConnectionSecret } from "../../src/turn/rph/service";
 import { connectRpeDaemon } from "../../src/ui/rph/relay-link";
 import type { LiveUpdate, Road } from "../../src/ui/roads";
@@ -548,6 +551,181 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
       } finally {
         await catalog.close();
         await service.close();
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  test(
+    "serves /api/v1/rph/chord-ws and filters 300+ sessions by chat in SQLite without top-200 truncation",
+    async () => {
+      const dir = tempDataDir("rpe-w1-catalog-");
+      const { app, server, composed, baseUrl, token } = await openComposedApp(dir);
+      try {
+        const svc = composed.rph()!;
+        const base = 1_700_000_000_000;
+        for (let i = 0; i < 5; i++) {
+          await svc.daemon.catalog.upsertSession({
+            id: `w1-asst-${i}`, kind: "assistant", title: `Older Thread ${i}`,
+            scope: { user: OWNER, chat: "chat-alpha" },
+            dbPath: join(dir, `a${i}.sqlite`), archived: false,
+            createdAt: base + i, updatedAt: base + i, meta: {},
+          });
+        }
+        await svc.daemon.catalog.upsertSession({
+          id: "w1-chatless-0", kind: "assistant", title: "General Thread",
+          scope: { user: OWNER },
+          dbPath: join(dir, "g0.sqlite"), archived: false,
+          createdAt: base + 10, updatedAt: base + 10, meta: {},
+        });
+        for (let i = 0; i < 300; i++) {
+          await svc.daemon.catalog.upsertSession({
+            id: `w1-job-${i}`, kind: "job", title: `Job ${i}`,
+            scope: { user: OWNER, chat: "chat-alpha" },
+            dbPath: join(dir, `j${i}.sqlite`), archived: false,
+            createdAt: base + 10_000 + i, updatedAt: base + 10_000 + i, meta: {},
+          });
+        }
+
+        const headers = { authorization: `Bearer ${token}` };
+        const chatAssistantsRes = await fetch(
+          `${baseUrl}/api/v1/rph/sessions?chat=chat-alpha&kind=assistant&limit=50`,
+          { headers },
+        );
+        expect(chatAssistantsRes.status).toBe(200);
+        const chatAssistants = (await chatAssistantsRes.json()) as { sessions: { id: string }[] };
+        expect(chatAssistants.sessions.length).toBe(5);
+
+        const chatlessRes = await fetch(
+          `${baseUrl}/api/v1/rph/sessions?chat=none&limit=50`,
+          { headers },
+        );
+        expect(chatlessRes.status).toBe(200);
+        const chatless = (await chatlessRes.json()) as { sessions: { id: string }[] };
+        expect(chatless.sessions.map(s => s.id)).toContain("w1-chatless-0");
+
+        // Direct WebSocket connection on reverse-proxy-safe /api/v1/rph/chord-ws path
+        const wsClient = await connectRphDaemon({
+          url: `${baseUrl}/api/v1/rph/chord-ws`,
+          subprotocols: [CHORD_PROTOCOL, `${TOKEN_PROTOCOL_PREFIX}${token}`],
+          reconnect: false,
+        });
+        try {
+          const viaChord = await wsClient.listSessions({
+            kind: "assistant",
+            scope: { chat: "chat-alpha" },
+            limit: 50,
+          });
+          expect(viaChord.length).toBe(5);
+        } finally {
+          await wsClient.close();
+        }
+      } finally {
+        await server.stop();
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  test(
+    "confirm-lane write host tools park natively on Pi-Durable ApprovalSignal via bindHostTools and run once approved",
+    async () => {
+      const dir = tempDataDir("rpe-w1-confirm-");
+      const { app, server, composed } = await openComposedApp(dir);
+      const turns = composed.turns()!;
+      let fauxSvc: Awaited<ReturnType<typeof createRphService>> | null = null;
+      try {
+        const owner = app.auth.owner ?? OWNER;
+        const store = turns.store.user(owner);
+        await app.writes.run(() => store.createChat({ id: "chat-confirm" }), "creating confirm chat");
+        await turns.chats.place(owner, "chat-confirm", { character: null, chat: { name: "Harbor" } });
+        await turns.env.files.write(
+          { user: owner, chat: "chat-confirm", session: "s" },
+          "RPE.yml",
+          { op: "write", text: "permissions:\n  engine: confirm\n" },
+          "owner",
+        );
+
+        const clockBefore = store.headFor("chat-confirm", null).state.world.clock;
+        fauxSvc = await createRphService({
+          app,
+          dataDir: join(dir, "rph-confirm"),
+          workerMode: "prebuilt",
+          faux: [
+            {
+              calls: [{
+                name: "world_apply",
+                args: {
+                  operations: [{ op: "pass_time", minutes: 30, source: { from: "improvised" } }],
+                },
+              }],
+            },
+            "Clock advanced.",
+          ],
+        });
+        bindHostTools(fauxSvc, turns, app);
+
+        const catalog = await connectRphDaemon({
+          reconnect: false,
+          openLink: () => {
+            const [c, s] = createMemoryLinkPair();
+            fauxSvc!.daemon.acceptLink(s, { kind: "owner" });
+            return c;
+          },
+        });
+        try {
+          const created = await catalog.createSession({
+            kind: "assistant",
+            title: "Confirm Gate Thread",
+            scope: { user: owner, chat: "chat-confirm" },
+          });
+          const session = await catalog.openSession(created.id);
+          try {
+            await session.submit({ text: "Advance the clock by 30 minutes." });
+            const deadline = Date.now() + 10_000;
+            while (Date.now() < deadline && session.getSnapshot().pendingApprovals.length === 0) {
+              await Bun.sleep(25);
+            }
+            const parked = session.getSnapshot().pendingApprovals;
+            expect(parked.length).toBe(1);
+            expect(parked[0]?.tool).toBe("world_apply");
+            expect(parked[0]?.preview).toMatchObject({ lane: "engine", tool: "world_apply" });
+            expect(store.headFor("chat-confirm", null).state.world.clock).toBe(clockBefore);
+
+            const delivered = await session.answerApproval({
+              taskId: parked[0]!.taskId,
+              key: parked[0]!.key,
+              digest: parked[0]!.digest,
+              approved: true,
+            });
+            expect(delivered).toBe(true);
+
+            const doneDeadline = Date.now() + 10_000;
+            while (
+              Date.now() < doneDeadline &&
+              !session.getSnapshot().view.entries.some(e => JSON.stringify(e.model).includes("Clock advanced."))
+            ) {
+              await Bun.sleep(25);
+            }
+            const toolResults = session.getSnapshot().view.entries
+              .flatMap(e => e.model ?? [])
+              .filter(m => m.role === "toolResult");
+            expect(toolResults.length).toBeGreaterThan(0);
+            expect(JSON.stringify(toolResults)).not.toContain("approval_required");
+            expect(store.headFor("chat-confirm", null).state.world.clock).toBe(clockBefore + 30);
+          } finally {
+            await session.close();
+          }
+        } finally {
+          await catalog.close();
+        }
+      } finally {
+        await fauxSvc?.close();
+        await server.stop();
         await app.close();
         rmSync(dir, { recursive: true, force: true });
       }
