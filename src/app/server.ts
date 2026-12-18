@@ -135,7 +135,21 @@ function hostAllowed(config: AppConfig, listening: number, host: string | null):
   return answersTo(config, listening, name, port ?? 80);
 }
 
-/** Whether a page from `origin` may call RPE: one the config lists, Lumiverse's, or one of RPE's own addresses. */
+function urlPort(url: URL): number {
+  return url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port);
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return Object.hasOwn(LOOPBACK, lower) || /^127(\.\d{1,3}){3}$/.test(lower);
+}
+
+function sameOriginOrLoopbackAlias(a: URL, b: URL): boolean {
+  if (a.origin === b.origin) return true;
+  return a.protocol === b.protocol && urlPort(a) === urlPort(b) && isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname);
+}
+
+/** Whether a page from `origin` may call RPE: one the config lists, Lumiverse's (including loopback alias on the same port and scheme), or one of RPE's own addresses. */
 function originAllowed(config: AppConfig, listening: number, origin: string): boolean {
   if (config.origins.includes(origin)) return true;
   let url: URL;
@@ -145,9 +159,14 @@ function originAllowed(config: AppConfig, listening: number, origin: string): bo
     return false;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-  if (config.lumiverse.url !== null && new URL(config.lumiverse.url).origin === url.origin) return true;
-  const port = url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port);
-  return answersTo(config, listening, url.hostname.toLowerCase(), port);
+  if (config.lumiverse.url !== null) {
+    try {
+      if (sameOriginOrLoopbackAlias(new URL(config.lumiverse.url), url)) return true;
+    } catch {
+      // Ignore malformed configured URL.
+    }
+  }
+  return answersTo(config, listening, url.hostname.toLowerCase(), urlPort(url));
 }
 
 const OPENAI_TYPES: Readonly<Record<number, string>> = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 405: "invalid_request_error", 413: "invalid_request_error", 421: "invalid_request_error" };

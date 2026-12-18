@@ -588,14 +588,27 @@ export function sessionOps(deps: SessionRoutesDeps) {
     },
     /** The kept reports of the session measurement, newest received first, a page at a time: `after` is the id of the last report of the page before. */
     measurements(user: string, query: { after?: string | undefined; limit: number }) {
-      const rows = turns.store.db
-        .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string]>(
-          "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? ORDER BY at DESC, id DESC"
-        )
-        .all(user);
-      const from = query.after === undefined ? 0 : rows.findIndex((r) => r.id === query.after) + 1;
-      const items = rows.slice(from, from + query.limit).map((r) => ({ id: r.id, at: r.at, ran: r.ran, connection: r.connection, model: r.model, judge: r.judge, recommended: r.recommendation.trim() !== "" }));
-      return { items, next: from + items.length < rows.length ? (items[items.length - 1]?.id ?? null) : null };
+      const anchor = query.after === undefined
+        ? null
+        : turns.store.db.query<{ at: number; id: string }, [string, string]>(
+            "SELECT at, id FROM measurement WHERE user = ? AND id = ?"
+          ).get(user, query.after);
+      const fetchLimit = query.limit + 1;
+      const rows = anchor !== null
+        ? turns.store.db
+            .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string, number, number, string, number]>(
+              "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? AND (at < ? OR (at = ? AND id < ?)) ORDER BY at DESC, id DESC LIMIT ?"
+            )
+            .all(user, anchor.at, anchor.at, anchor.id, fetchLimit)
+        : turns.store.db
+            .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string, number]>(
+              "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? ORDER BY at DESC, id DESC LIMIT ?"
+            )
+            .all(user, fetchLimit);
+      const hasMore = rows.length > query.limit;
+      const page = hasMore ? rows.slice(0, query.limit) : rows;
+      const items = page.map((r) => ({ id: r.id, at: r.at, ran: r.ran, connection: r.connection, model: r.model, judge: r.judge, recommended: r.recommendation.trim() !== "" }));
+      return { items, next: hasMore ? (items[items.length - 1]?.id ?? null) : null };
     },
     /** One kept report of the session measurement, whole as it was sent, with when RPE received it. */
     measurement(user: string, id: string) {
@@ -791,17 +804,39 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       handle: async ({ user, params, query }) => {
         const s = turns.store.user(user);
         const view = await found(user, params.chat, params.session);
-        const byTurn = new Map<string, { at: number; runs: string[] }>();
-        for (const r of turns.store.db.query<{ id: string; turn: string; received: number }, [string, string, string]>("SELECT id, turn, received FROM turn_run WHERE user = ? AND chat = ? AND session = ? ORDER BY received, rowid").all(user, params.chat, view.id)) {
-          const held = byTurn.get(r.turn);
-          if (held === undefined) byTurn.set(r.turn, { at: r.received, runs: [r.id] });
-          else held.runs.push(r.id);
+        const anchor = query.after === undefined
+          ? null
+          : turns.store.db.query<{ at: number; turn: string }, [string, string, string, string]>(
+              "SELECT MIN(received) AS at, turn FROM turn_run WHERE user = ? AND chat = ? AND session = ? AND turn = ? GROUP BY turn"
+            ).get(user, params.chat, view.id, query.after);
+        const fetchLimit = query.limit + 1;
+        const pagedTurns = anchor !== null
+          ? turns.store.db.query<{ turn: string; at: number }, [string, string, string, number, number, string, number]>(
+              "SELECT turn, MIN(received) AS at FROM turn_run WHERE user = ? AND chat = ? AND session = ? GROUP BY turn HAVING at < ? OR (at = ? AND turn < ?) ORDER BY at DESC, turn DESC LIMIT ?"
+            ).all(user, params.chat, view.id, anchor.at, anchor.at, anchor.turn, fetchLimit)
+          : turns.store.db.query<{ turn: string; at: number }, [string, string, string, number]>(
+              "SELECT turn, MIN(received) AS at FROM turn_run WHERE user = ? AND chat = ? AND session = ? GROUP BY turn ORDER BY at DESC, turn DESC LIMIT ?"
+            ).all(user, params.chat, view.id, fetchLimit);
+        const hasMore = pagedTurns.length > query.limit;
+        const page = hasMore ? pagedTurns.slice(0, query.limit) : pagedTurns;
+        const runsByTurn = new Map<string, string[]>();
+        if (page.length > 0) {
+          const placeholders = page.map(() => "?").join(", ");
+          const turnIds = page.map((r) => r.turn);
+          for (const r of turns.store.db.query<{ id: string; turn: string }, string[]>(
+            `SELECT id, turn FROM turn_run WHERE user = ? AND chat = ? AND session = ? AND turn IN (${placeholders}) ORDER BY received, rowid`
+          ).all(user, params.chat, view.id, ...turnIds)) {
+            let list = runsByTurn.get(r.turn);
+            if (list === undefined) {
+              list = [];
+              runsByTurn.set(r.turn, list);
+            }
+            list.push(r.id);
+          }
         }
         const onPath = new Map(s.path(params.chat).flatMap((e) => (e.turn === null ? [] : [e.turn])).map((turn, i) => [turn, i + 1]));
-        const all = [...byTurn].map(([turn, w]) => ({ turn, n: onPath.get(turn) ?? null, at: w.at, runs: w.runs })).sort((a, b) => b.at - a.at || (a.turn < b.turn ? 1 : -1));
-        const from = query.after === undefined ? 0 : all.findIndex((r) => r.turn === query.after) + 1;
-        const items = all.slice(from, from + query.limit);
-        return { items, next: from + items.length < all.length ? (items[items.length - 1]?.turn ?? null) : null };
+        const items = page.map((w) => ({ turn: w.turn, n: onPath.get(w.turn) ?? null, at: w.at, runs: runsByTurn.get(w.turn) ?? [] }));
+        return { items, next: hasMore ? (items[items.length - 1]?.turn ?? null) : null };
       },
     }),
     route({

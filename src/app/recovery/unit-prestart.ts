@@ -61,6 +61,53 @@ function verify(root, tree) {
   }
   check(entries.size === 0);
 }
+function readSchemaVersion(dbPath) {
+  if (!stat(dbPath)) return null;
+  safe(dbPath);
+  const reader = new Database(dbPath, { readonly: true });
+  try {
+    const userVersion = reader.query("PRAGMA user_version").get()?.user_version ?? 0;
+    const hasMigration = !!reader.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'migration'").get();
+    const maxMigration = hasMigration ? (reader.query("SELECT max(version) AS v FROM migration").get()?.v ?? 0) : 0;
+    const maxBuildRow = hasMigration ? reader.query("SELECT build FROM migration ORDER BY at DESC, version DESC LIMIT 1").get() : null;
+    const schemaVersion = Math.max(Number(userVersion) || 0, Number(maxMigration) || 0);
+    return { schemaVersion, userVersion: Number(userVersion) || 0, maxMigration: Number(maxMigration) || 0, build: maxBuildRow?.build ?? null };
+  } finally {
+    reader.close();
+  }
+}
+function compareBuilds(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return null;
+  const parse = s => {
+    const parts = s.split(".");
+    if (!parts.length || parts.some(p => !/^\d+$/.test(p))) return null;
+    return parts.map(Number);
+  };
+  const pa = parse(a), pb = parse(b);
+  if (!pa || !pb) return null;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0, db = pb[i] ?? 0;
+    if (da !== db) return da < db ? -1 : 1;
+  }
+  return 0;
+}
+function assertNoSchemaDowngrade(targetDir, targetBuild, expectedSchema) {
+  const stored = readSchemaVersion(join(data, "rpe.db"));
+  if (!stored) return;
+  if (typeof expectedSchema === "number" && Number.isSafeInteger(expectedSchema) && stored.schemaVersion > expectedSchema) {
+    throw Error("Refusing unsafe schema downgrade.");
+  }
+  const manifestRaw = stat(targetDir) ? read(join(targetDir, "rpe.files.json")) : null;
+  const targetSchema = manifestRaw ? JSON.parse(manifestRaw).schemaVersion : undefined;
+  if (typeof targetSchema === "number" && Number.isSafeInteger(targetSchema) && stored.schemaVersion > targetSchema) {
+    throw Error("Refusing unsafe schema downgrade.");
+  }
+  const cmp = stored.build && targetBuild ? compareBuilds(stored.build, targetBuild) : null;
+  if (cmp !== null && cmp > 0) {
+    throw Error("Refusing unsafe schema downgrade.");
+  }
+}
 function manager(t) {
   const { file, unit } = t.service;
   check(/^rpe-[a-zA-Z0-9_.:-]+\.service$/.test(unit) && file.endsWith("/" + unit));
@@ -187,6 +234,7 @@ if (!t || t.phase === "testing" || t.phase === "confirmed") {
   if (!damaged && starts < +tries) {
     if (t?.cutover) check(delegated(t.cutover.launch.owner) &&
       JSON.stringify(t) === read(journal) && JSON.stringify(m) === read(marker));
+    if (t) assertNoSchemaDowngrade(current, t.candidate.build, t.candidate.schemaVersion);
     write(marker, JSON.stringify({ ...m, starts: starts + 1 }));
     process.exit(0);
   }
@@ -195,12 +243,14 @@ check(!t?.cutover);
 if (!t) {
   // A non-managed copy (or a marker left by the earlier updater).
   check(stat(good)?.isDirectory() && !stat(next));
+  assertNoSchemaDowngrade(good, m?.from, m?.schemaVersion);
   renameSync(current, next);
   renameSync(good, current);
 } else {
   check(t.original && t.previous && t.bun === process.execPath && uid > 0);
   reserve();
   check(["prepared", "testing", "restoring"].includes(t.phase));
+  assertNoSchemaDowngrade(stat(current) && stamp(current) === t.originalStamp ? current : good, t.original.build, t.original.schemaVersion);
   const { file, ctl, show } = manager(t);
   const loaded = show();
   check(loaded("NeedDaemonReload") === "no" || t.phase !== "testing");

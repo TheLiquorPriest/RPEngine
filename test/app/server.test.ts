@@ -252,6 +252,20 @@ describe("the server", () => {
     }
   });
 
+  test("allows loopback aliases of Lumiverse's origin on the same port and scheme and rejects mismatches", async () => {
+    for (const origin of ["http://localhost:7860", "http://[::1]:7860"]) {
+      const res = await fetch(`${server.url}/api/v1/probe/echo`, { method: "POST", headers: { ...page, origin, "content-type": "application/json" }, body: JSON.stringify({ text: "hi" }) });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("access-control-allow-origin")).toBe(origin);
+      expect(res.headers.get("vary")).toContain("Origin");
+    }
+    for (const origin of ["http://localhost:7861", "https://localhost:7860", "http://evil.example:7860"]) {
+      const res = await fetch(`${server.url}/api/v1/probe/echo`, { method: "POST", headers: { ...page, origin, "content-type": "application/json" }, body: JSON.stringify({ text: "hi" }) });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    }
+  });
+
   test("answers an allowed page's preflight, a loopback call from a public page included", async () => {
     const res = await fetch(`${server.url}/api/v1/probe/echo`, {
       method: "OPTIONS",

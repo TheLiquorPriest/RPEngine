@@ -1452,3 +1452,68 @@ test("the real transport registers before the runtime answers, renews, drops exp
   }
   expect(clock.pending).toBe(0);
 });
+
+test("non-systemd serve clears a stale swapped.json marker once listening", async () => {
+  const { serveCommand } = await import("../../src/app/commands/serve");
+  const places = appCopyPlaces(bed.paths.root);
+  await mkdir(places.root, { recursive: true, mode: 0o700 });
+  await writeFile(places.swapped, JSON.stringify({ from: "4.1.1.1.00", to: "4.1.1.2.00", starts: 1, at: Date.now() }));
+  const config = bed.config();
+  const stopDeferred = Promise.withResolvers<void>();
+  const out: string[] = [];
+  const io = {
+    ...cliIo(),
+    out: (line: string) => {
+      out.push(line);
+      if (line.includes("listens on")) stopDeferred.resolve();
+    },
+    stopped: () => stopDeferred.promise,
+    env: {},
+  };
+  const code = await serveCommand(bed.paths, config, io, { version: "4.1.1.2.00", areas: [] });
+  expect(code).toBe(0);
+  expect(out.some((l) => l.includes("listens on"))).toBeTrue();
+  expect(await Bun.file(places.swapped).exists()).toBeFalse();
+});
+
+test("before-start.mjs refuses unsafe schema downgrade on rollback and allows equal or newer targets", async () => {
+  const { preStart } = await import("../../src/app/recovery/unit-prestart");
+  const { realpathSync } = await import("node:fs");
+  const root = realpathSync(bed.paths.root);
+  const places = appCopyPlaces(root);
+  await mkdir(places.current, { recursive: true, mode: 0o755 });
+  await mkdir(places.knownGood, { recursive: true, mode: 0o755 });
+  await writeFile(places.beforeStart, preStart("0".repeat(64)));
+  await writeFile(join(places.current, "rpe.js"), "// new build");
+  await writeFile(join(places.knownGood, "rpe.js"), "// old build");
+  await writeFile(join(places.knownGood, STATEMENT_FILE), JSON.stringify({ build: "4.1.1.2.00", schemaVersion: 8, files: {} }));
+  await writeFile(places.swapped, JSON.stringify({ from: "4.1.1.2.00", to: "4.2.0.0.00", starts: 2, at: Date.now() }));
+
+  // 1. Refuse rollback when DB schema version is newer than known-good manifest
+  const dbPath = join(root, "rpe.db");
+  const db = new Database(dbPath, { create: true });
+  db.run("PRAGMA user_version = 12");
+  db.run("CREATE TABLE migration (user TEXT NOT NULL, area TEXT NOT NULL, version INTEGER NOT NULL, name TEXT, build TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (user, area, version))");
+  db.query("INSERT INTO migration (user, area, version, name, build, at) VALUES (?, ?, ?, ?, ?, ?)").run(OWNER, "store", 12, "future", "4.2.0.0.00", Date.now());
+  db.close();
+  await chmod(dbPath, 0o600);
+
+  const refused = Bun.spawn([process.execPath, places.beforeStart, root, "2"], { stdout: "ignore", stderr: "pipe" });
+  expect(await refused.exited).not.toBe(0);
+  const errText = await new Response(refused.stderr).text();
+  expect(errText).toContain("Refusing unsafe schema downgrade");
+  expect(await readFile(join(places.current, "rpe.js"), "utf8")).toBe("// new build");
+  expect(await Bun.file(places.swapped).exists()).toBeTrue();
+
+  // 2. Allow rollback when DB schema version and build are not newer than target
+  const db2 = new Database(dbPath, { readwrite: true });
+  db2.run("PRAGMA user_version = 8");
+  db2.run("DELETE FROM migration");
+  db2.query("INSERT INTO migration (user, area, version, name, build, at) VALUES (?, ?, ?, ?, ?, ?)").run(OWNER, "store", 8, "compat", "4.1.1.1.00", Date.now());
+  db2.close();
+
+  const allowed = Bun.spawn([process.execPath, places.beforeStart, root, "2"], { stdout: "ignore", stderr: "pipe" });
+  expect(await allowed.exited).toBe(0);
+  expect(await readFile(join(places.current, "rpe.js"), "utf8")).toBe("// old build");
+  expect(await Bun.file(places.swapped).exists()).toBeFalse();
+});

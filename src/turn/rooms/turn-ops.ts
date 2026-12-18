@@ -6,6 +6,7 @@ import { rm } from "node:fs/promises";
 import { RouteError } from "../../app";
 import type { App } from "../../app";
 import { loadGuidance } from "../../app/guidance";
+import { BG_CONTEXT } from "../../tree/ranged";
 import type { RunScope, Scope, SessionShown, Usage, RunView, JobRefusal } from "../../shared/api";
 import { formatChordError } from "rp-harness";
 import { openSessionClient, type SessionSummary, type SessionClient } from "rp-harness/client";
@@ -25,7 +26,8 @@ const publicRoom = ({ id }: { id: string }) => !id.startsWith("play/") || /^play
 export const emptyUsage = (): Usage => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
 
 export function turnServices(app: App, env: Turns["env"], host: RphService, mounted: () => Turns, changed: (job:JobView) => void) {
-  const { catalog, hostInstance } = host.daemon;
+  const { catalog, hostInstance, readPlane } = host.daemon;
+  const readCtx = BG_CONTEXT as Parameters<typeof readPlane.readConversation>[1];
   const { definitions, rules, external } = definitionsApi(app, env);
   const models = modelsApi(app);
   const jobs = env.store.jobs;
@@ -207,49 +209,114 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       return { sessions: items, next: rows.length > limit ? rows[limit - 1].id : undefined };
     },
     async standing(user: string, chat: string): Promise<StandingView[]> {
+      if (!owns(user)) return [];
       const scope = story(user, chat);
-      return await visit(scope, async client => {
-        const snapshot = client.getSnapshot(), live = running(user).filter(r => r.scope.session === scope.session).flatMap(r => r.sessions);
-        const observing = activeStory(host,scope.session)?.conversations;
-        const held = new Set(app.db.query<{key:string},string[]>(
-          "SELECT key FROM kv WHERE user=? AND key>=? AND key<? AND value='true'"
-        ).all(user,"standing/" + scope.session + "/","standing/" + scope.session + "/\uffff").map(r => r.key));
-        const counts = app.db.query<{ n: number }, [string,string,string]>(
-          "SELECT count(*) AS n FROM turn_ledger_piece p JOIN turn_ledger l USING(user,turn) WHERE user=? AND l.chat=? AND agent=?"
-        );
-        return Promise.all(snapshot.actors.filter(a => a.id !== "lead").map(async (a): Promise<StandingView> => {
-          const gates = pending(snapshot,a.conversationId);
-          const current = observing?.get(a.id);
-          const child = current ?? await client.openChild(a.conversationId);
-          try {
-            const docs = child.getSnapshot().view.docs;
-            const items = (docs["pi.inbox"] as {items:{mode:string}[]}|undefined)?.items ?? [];
-            const writes = items.filter(i => i.mode === "write").length;
-            const waiting = gates.pendingApprovals.length || gates.pendingQuestions.length;
-            const paused = held.has("standing/" + scope.session + "/" + a.conversationId);
-            return {
-              key:a.id, definition:a.id.split(":")[0], session:scope.session, plays:a.id.split(":")[1],
-              waiting:{words:items.length-writes+gates.pendingQuestions.length,payloads:writes+gates.pendingApprovals.length},
-              state:live.find(s => s.key === a.id)?.state ??
-                (paused ? "paused" : waiting ? "waiting" : docs["pi.live"]?.run ? "working" : "idle"),
-              stretches:counts.get(user,chat,a.id)!.n,
-            };
-          } finally { if (!current) await child.close(); }
+      const [storyRow, standingRows] = await Promise.all([
+        inScope(scope),
+        catalog.listSessions({ scope: { user, chat }, kind: "standing", limit: app.config.live.boardReadRows }),
+      ]);
+      const allLive = running(user).filter(r => r.scope.chat === chat);
+      const held = new Set(app.db.query<{key:string},string[]>(
+        "SELECT key FROM kv WHERE user=? AND key>=? AND key<? AND value='true'"
+      ).all(user,"standing/" + scope.session + "/","standing/" + scope.session + "/\uffff").map(r => r.key));
+      const counts = app.db.query<{ n: number }, [string,string,string]>(
+        "SELECT count(*) AS n FROM turn_ledger_piece p JOIN turn_ledger l USING(user,turn) WHERE user=? AND l.chat=? AND agent=?"
+      );
+      const out: StandingView[] = [];
+      const seen = new Set<string>();
+      if (storyRow) {
+        const live = allLive.filter(r => r.scope.session === scope.session).flatMap(r => r.sessions);
+        const actors = await readPlane.readActors(scope.session);
+        const views = await Promise.all(actors.filter(a => a.id !== "lead").map(async (a): Promise<StandingView | undefined> => {
+          const read = await readPlane.readConversation({ id: scope.session, conversationId: a.conversationId, limit: 1 }, readCtx);
+          if (!read) return undefined;
+          const docs = read.view.docs;
+          const items = (docs["pi.inbox"] as {items:{mode:string}[]}|undefined)?.items ?? [];
+          const writes = items.filter(i => i.mode === "write").length;
+          const approvals = read.pendingApprovals.filter(p => p.conversationId === undefined || p.conversationId === a.conversationId);
+          const questions = read.pendingQuestions.filter(q => q.conversationId === undefined || q.conversationId === a.conversationId);
+          const waiting = approvals.length || questions.length;
+          const paused = held.has("standing/" + scope.session + "/" + a.conversationId);
+          const plays = a.id.split(":")[1];
+          const inv = read.contextInventory;
+          const hasWindow = (inv.tokens ?? 0) > 0 || inv.items.length > 0;
+          return {
+            key: a.id,
+            definition: a.id.split(":")[0],
+            session: scope.session,
+            ...(plays !== undefined ? { plays } : {}),
+            waiting: { words: items.length - writes + questions.length, payloads: writes + approvals.length },
+            state: live.find(s => s.key === a.id)?.state ??
+              (paused ? "paused" : waiting ? "waiting" : (docs["pi.live"] as { run?: unknown } | undefined)?.run ? "working" : "idle"),
+            stretches: counts.get(user, chat, a.id)!.n,
+            ...(hasWindow ? { window: { tokens: inv.tokens ?? 0, of: inv.capacity ?? null } } : {}),
+          };
         }));
-      }) ?? [];
+        for (const v of views) {
+          if (!v || seen.has(v.key)) continue;
+          seen.add(v.key);
+          out.push(v);
+        }
+      }
+      const standalone = standingRows.filter(row => row.id !== scope.session && row.scope.user === user && row.scope.chat === chat);
+      if (standalone.length > 0) {
+        const summaries = await Promise.all(standalone.map(async (row): Promise<StandingView | undefined> => {
+          const s = await readPlane.readStandingSummary({ id: row.id }, readCtx);
+          if (!s) return undefined;
+          const key = row.scope.key ?? s.actor.id;
+          if (seen.has(key)) return undefined;
+          const live = allLive.filter(r => r.scope.session === row.id).flatMap(r => r.sessions);
+          const plays = key.includes(":") ? key.split(":")[1] : undefined;
+          const inv = s.contextInventory;
+          const hasWindow = (inv.tokens ?? 0) > 0 || inv.items.length > 0;
+          return {
+            key,
+            definition: row.scope.definition ?? key.split(":")[0],
+            session: row.id,
+            ...(plays !== undefined ? { plays } : {}),
+            waiting: { words: 0, payloads: 0 },
+            state: live.find(item => item.key === key)?.state ?? (s.activeRun ? "working" : "idle"),
+            stretches: s.actor.stretch || counts.get(user, chat, key)!.n,
+            ...(hasWindow ? { window: { tokens: inv.tokens ?? 0, of: inv.capacity ?? null } } : {}),
+          };
+        }));
+        for (const v of summaries) {
+          if (!v || seen.has(v.key)) continue;
+          seen.add(v.key);
+          out.push(v);
+        }
+      }
+      return out;
     },
     async holding(user: string, chat: string, actor: string): Promise<StandingWindowView | undefined> {
-      return visit(story(user, chat), async client => {
-        const named = client.getSnapshot().actors.find(a => a.id === actor);
-        if (!named) return;
-        const child = await client.openChild(named.conversationId);
-        try {
-          const { items, tokens } = child.getSnapshot().contextInventory;
-          return { key: actor, tokens: tokens ?? 0, count: items.length, items: items.map((i): StandingWindowView["items"][number] => ({
-            tokens: i.tokens ?? 0, name: String(i.entryId), kind: "entry", what: i.attachment ?? String(i.entryId),
-            state: i.omitted ? "let_go" : "carried" })), atWork: !!activeStory(host, client.getSnapshot().id) };
-        } finally { await child.close(); }
+      const toView = (sessionId: string, inventory: { items: { entryId: number; kind?: string; preview?: string; attachment?: string; tokens?: number; omitted?: boolean }[]; tokens?: number }): StandingWindowView => ({
+        key: actor,
+        tokens: inventory.tokens ?? 0,
+        count: inventory.items.length,
+        items: inventory.items.map((i): StandingWindowView["items"][number] => ({
+          tokens: i.tokens ?? 0,
+          name: String(i.entryId),
+          kind: i.kind || "entry",
+          what: i.preview || i.attachment || String(i.entryId),
+          state: i.omitted ? "let_go" : "carried",
+        })),
+        atWork: !!activeStory(host, sessionId),
       });
+      const scope = story(user, chat);
+      if (await inScope(scope)) {
+        const actors = await readPlane.readActors(scope.session);
+        const named = actors.find(a => a.id === actor);
+        if (named) {
+          const inventory = await readPlane.readContextInventory({ id: scope.session, conversationId: named.conversationId }, readCtx);
+          if (inventory) return toView(scope.session, inventory);
+        }
+      }
+      if (!owns(user)) return;
+      const standingRows = await catalog.listSessions({ scope: { user, chat }, kind: "standing", limit: app.config.live.boardReadRows });
+      const match = standingRows.find(row => row.scope.user === user && row.scope.chat === chat && (row.scope.key === actor || row.id === actor));
+      if (!match) return;
+      const inventory = await readPlane.readContextInventory({ id: match.id }, readCtx);
+      return inventory ? toView(match.id, inventory) : undefined;
     },
     async letGo(user: string, chat: string, key: string, names: {name: string; note?: string}[], _reason?: { why: string }) {
       const held = await sessions.holding(user,chat,key);
@@ -270,12 +337,45 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     },
     async carried(scope: Scope, mode: string) {
       if (mode === "nothing") return "";
-      return await visit(scope, async client => client.getSnapshot().view.entries.flatMap(e =>
-        e.model?.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(b => b.type === "text" ? [b.text] : [])) ?? []).join("\n")) ?? "";
+      if (!await inScope(scope)) return "";
+      const read = await readPlane.readConversation({ id: scope.session, limit: app.config.live.boardReadRows }, readCtx);
+      if (!read) return "";
+      return read.entries.flatMap(e =>
+        e.model?.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(b => b.type === "text" ? [b.text] : [])) ?? []).join("\n");
     },
     async compactions(scope: Scope): Promise<import("../../shared/api").CompactionShown[]> {
-      return await visit(scope, async c => c.getSnapshot().view.entries.filter(e => e.kind.includes("compaction")).map(e =>
-        ({ id: String(e.id), turn: scope.turn ?? "", summary: JSON.stringify(e.model ?? []), of: "run" as const, turns: [], at: 0, stands: true }))) ?? [];
+      if (!await inScope(scope)) return [];
+      const [items, inventory] = await Promise.all([
+        readPlane.listCompactions({ id: scope.session, limit: app.config.live.boardReadRows }),
+        readPlane.readContextInventory({ id: scope.session }, readCtx),
+      ]);
+      const byEntry = new Map((inventory?.items ?? []).map(i => [i.entryId, i]));
+      const ledgerRows = app.db.query<{ turn: string; created: number }, [string, string, string]>(
+        "SELECT turn, created FROM turn_ledger WHERE user=? AND chat=? AND session=? ORDER BY created ASC"
+      ).all(scope.user, scope.chat, scope.session);
+      const ordered = [...items].sort((a, b) => a.entryId - b.entryId);
+      let prevAt = 0;
+      return ordered.map((item) => {
+        const inv = byEntry.get(item.entryId);
+        const stands = inv ? inv.inContext && !inv.omitted : true;
+        const turns = item.at > 0
+          ? ledgerRows.filter(r => r.created > prevAt && r.created <= item.at).map(r => r.turn)
+          : [];
+        if (item.at > 0) prevAt = item.at;
+        const isTurns = turns.length > 0;
+        return {
+          id: String(item.entryId),
+          turn: scope.turn ?? turns.at(-1) ?? "",
+          summary: item.summary,
+          of: isTurns ? ("turns" as const) : ("run" as const),
+          turns,
+          at: item.at,
+          ...(item.tokens !== undefined ? { before: item.tokens } : {}),
+          ...(inv?.tokens !== undefined ? { after: inv.tokens } : {}),
+          stands,
+          ...(!stands ? { undone: true as const } : {}),
+        };
+      });
     },
     async uncompact(scope: Scope, id: string) {
       if (!await visit(scope, c => c.windowOp({ action: "bring_back", entryIds: [Number(id)] }))) throw new RouteError(409,"missing");
@@ -377,7 +477,23 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     async watches({user,chat,session,run}: {user:string;chat?:string;session?:string;run?:string}) {
       const job = run && await get(user,run);
       const key = job ? job.scope.session : session ?? (chat ? story(user,chat).session : "");
-      return key ? visit(chat ? {user,chat,session:key} : {user,session:key},async c => c.getSnapshot()) : undefined;
+      if (!key) return undefined;
+      const scope = chat ? {user,chat,session:key} : {user,session:key};
+      if (!await inScope(scope)) return undefined;
+      const read = await readPlane.readConversation({ id: key, limit: 1 }, readCtx);
+      if (!read) return undefined;
+      return {
+        id: read.session.id,
+        pid: 0,
+        view: read.view,
+        taskGraph: read.taskGraph,
+        actors: read.actors,
+        rooms: read.rooms,
+        pendingApprovals: read.pendingApprovals,
+        pendingQuestions: read.pendingQuestions,
+        contextInventory: read.contextInventory,
+        status: "live" as const,
+      };
     },
     windows: {
       async carry(scope: Scope, name: string, text: string, actorId: string) {
@@ -391,37 +507,45 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
           } finally { await room.close(); }
         });
       },
-      async list(scope: Scope) { return await visit(scope, async session => session.getSnapshot().rooms.filter(publicRoom)) ?? []; },
+      async list(scope: Scope) {
+        if (!await inScope(scope)) return [];
+        const { rooms } = await readPlane.readRooms({ id: scope.session });
+        return rooms.filter(publicRoom);
+      },
       async read(scope: Scope, id: string) {
-        return visit(scope, async client => {
-          const room = client.getSnapshot().rooms.find(room => room.id === id);
-          if (!room || !publicRoom(room)) return;
-          const handle = await client.openRoom(id);
-          try {
-            const actorId = room.members.find(id => id === "author" || id === "lead" || id === "director") ?? room.members[0];
-            const lines = room.messageCount && actorId
-              ? await handle.listMessages({ actorId, limit: app.config.live.boardReadRows }) : [];
-            const bounds = scope.turn && lines.length ? app.db.query<{start:number;end:number|null},string[]>(
-              `SELECT l.created AS start, (SELECT min(created) FROM turn_ledger WHERE user=l.user AND session=l.session
-                AND created>l.created) AS end FROM turn_ledger l WHERE l.user=? AND l.chat=? AND l.turn=?`
-            ).get(scope.user,scope.chat,scope.turn) : null;
-            const prefix = scope.turn + "/";
-            const owner = room.members[0], snapshot = client.getSnapshot();
-            const conversationId = snapshot.actors.find(a => a.id === owner)?.conversationId;
-            const artifacts = conversationId && await client.listArtifacts({conversationId,limit:app.config.live.boardReadRows});
-            const locked = new Set(artifacts ? artifacts.items.filter(item => item.locked).map(item => item.id) : []);
-            // Every member can update a room part. Nonmembers can only see the public room.
-            const readers = snapshot.actors.filter(a => !room.members.includes(a.id)).map(a => a.id);
-            return { ...room, name: room.id, lock: locked.has(id) ? id : null, inside: client.getSnapshot().rooms
-              .filter(child => publicRoom(child) && child.id.startsWith(id + "/")).map(child => child.id),
-              members: { owner: owner ?? "", writers: room.members.slice(1), readers },
-              parts: Object.entries(room.parts).filter(([name]) => id !== "reply" || !scope.turn || name.startsWith(prefix))
-                .map(([name, text], order) => ({ name: name.startsWith(prefix) ? name.slice(prefix.length) : name, text, order,
-                  lock: locked.has(id+"/"+name) ? id+"/"+name : undefined, versions: [{ version: room.revision, text, reason: undefined as string | undefined, turn: scope.turn ?? "" }] })),
-              conversation: lines.filter(l => !scope.turn || bounds && l.at >= bounds.start && (!bounds.end || l.at < bounds.end))
-                .map(l => ({ ...l, id: String(l.id), from: l.actorId, turn: scope.turn ?? "" })) };
-          } finally { await handle.close(); }
-        });
+        if (!await inScope(scope)) return;
+        const { rooms, messages } = await readPlane.readRooms({ id: scope.session, roomId: id, limit: app.config.live.boardReadRows });
+        const room = rooms.find(r => r.id === id);
+        if (!room || !publicRoom(room)) return;
+        const lines = messages ?? [];
+        const bounds = scope.turn && lines.length ? app.db.query<{start:number;end:number|null},string[]>(
+          `SELECT l.created AS start, (SELECT min(created) FROM turn_ledger WHERE user=l.user AND session=l.session
+            AND created>l.created) AS end FROM turn_ledger l WHERE l.user=? AND l.chat=? AND l.turn=?`
+        ).get(scope.user, scope.chat, scope.turn) : null;
+        const prefix = scope.turn + "/";
+        const owner = room.members[0];
+        const actors = await readPlane.readActors(scope.session);
+        // Every member can update a room part. Nonmembers can only see the public room.
+        const readers = actors.filter(a => !room.members.includes(a.id)).map(a => a.id);
+        return {
+          ...room,
+          name: room.id,
+          lock: null as string | null,
+          inside: rooms.filter(child => publicRoom(child) && child.id.startsWith(id + "/")).map(child => child.id),
+          members: { owner: owner ?? "", writers: room.members.slice(1), readers },
+          parts: Object.entries(room.parts)
+            .filter(([name]) => id !== "reply" || !scope.turn || name.startsWith(prefix))
+            .map(([name, text], order) => ({
+              name: name.startsWith(prefix) ? name.slice(prefix.length) : name,
+              text,
+              order,
+              lock: undefined as string | undefined,
+              versions: [{ version: room.revision, text, reason: undefined as string | undefined, turn: scope.turn ?? "" }],
+            })),
+          conversation: lines
+            .filter(l => !scope.turn || bounds && l.at >= bounds.start && (!bounds.end || l.at < bounds.end))
+            .map(l => ({ ...l, id: String(l.id), from: l.actorId, turn: scope.turn ?? "" })),
+        };
       },
     },
     usage: {
@@ -432,22 +556,29 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
           "SELECT DISTINCT agent AS id,definition FROM call WHERE user=? AND run=?").all(user,run);
         return {run,total:usage(user,"run=?",[run]),agents:agents.map(agent=>({agent,usage:usage(user,"run=? AND agent=?",[run,agent.id])}))};
       },
-      async window(scope:Scope, agent:string) {
-        const inventory = await visit(scope,async client => {
-          const actor = client.getSnapshot().actors.find(a => a.id === agent);
-          if (!actor) return;
-          const child = await client.openChild(actor.conversationId);
-          try { return child.getSnapshot().contextInventory; }
-          finally { await child.close(); }
-        });
+      async window(scope: Scope, agent: string) {
+        if (!await inScope(scope)) return;
+        const actors = await readPlane.readActors(scope.session);
+        const actor = actors.find(a => a.id === agent);
+        if (!actor && !(actors.length === 0 && agent === "lead")) return;
+        const usageWin = await readPlane.readUsageWindow(
+          actor ? { id: scope.session, conversationId: actor.conversationId } : { id: scope.session },
+          readCtx,
+        );
+        const inventory = usageWin?.contextInventory;
         if (!inventory) return;
         let window = inventory.capacity;
         if (!window) {
-          const connection = (await definitions.get(scope,agent.split(":")[0]))?.runsOn.connection;
-          if (connection) window = (await models.limits(scope.user,connection.id)).contextWindow?.tokens;
+          const connection = (await definitions.get(scope, agent.split(":")[0]))?.runsOn.connection;
+          if (connection) window = (await models.limits(scope.user, connection.id)).contextWindow?.tokens;
         }
-        if (window) return { used:inventory.tokens ?? inventory.items.reduce((n,i) => n+(i.tokens ?? 0),0),
-          window,reserve:(await turnSettings(env.files,scope,app.log)).reserve };
+        if (window) {
+          return {
+            used: inventory.tokens ?? inventory.items.reduce((n, i) => n + (i.tokens ?? 0), 0),
+            window,
+            reserve: (await turnSettings(env.files, scope, app.log)).reserve,
+          };
+        }
       },
     },
     parts: {

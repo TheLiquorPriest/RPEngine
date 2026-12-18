@@ -10,6 +10,7 @@ import { verifyBuild } from "../build-statement";
 import { managedSwap, requireFact, verifyRuntime, fragment } from "../recovery/unit";
 import { unitFor } from "./up-service";
 import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { type App, lineLog, openApp } from "../app";
 import { appCopyPlaces, copyUpdate, isInstalledCopy, recordedSource } from "../app-copy";
 import { currentKeys, NO_OWNER } from "../auth";
@@ -214,6 +215,9 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
       void after.renew?.().catch(() => {
         if (!life.signal.aborted) log.warn("RPE could not verify the recovery pairing after Update.");
       });
+    } else if (!pendingOperation(paths.root)) {
+      await app.builds.cameUp();
+      await rm(appCopyPlaces(paths.root).swapped, { force: true });
     }
     returning = false;
     if (life.signal.aborted) return 0;
