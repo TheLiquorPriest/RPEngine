@@ -27,14 +27,18 @@ export async function recordedView(options: { chat?: string; at?: string } = {})
   const doc = starter("world-fernwick", "Fernwick");
   const world = { ...doc, start: { ...doc.start, at: options.at ?? BEGINS } };
   const revision = hashJson(world);
-  const bed = makeBed();
-  const s = bed.store.user(USER);
-  await bed.writes.run(() => {
-    s.putWorld(revision, world);
-    s.createChat({ id: chat, world: world.id, revision });
-  });
-  // As it comes over a road: plain JSON, nothing shared with the builder.
-  return JSON.parse(JSON.stringify(await bed.state({}, USER, chat))) as StateView;
+  const bed = await makeBed();
+  try {
+    const s = bed.store.user(USER);
+    await bed.writes.run(async () => {
+      await s.putWorld(revision, world);
+      await s.createChat({ id: chat, world: world.id, revision });
+    });
+    // As it comes over a road: plain JSON, nothing shared with the builder.
+    return JSON.parse(JSON.stringify(await bed.state({}, USER, chat))) as StateView;
+  } finally {
+    await bed.close();
+  }
 }
 
 /** What the route answers for a chat RPE plays with no world: today's view of a chat that is not a world chat. */

@@ -744,7 +744,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
       at: 1_700_000_000_000,
     });
     expect(firstAsk).toBeUndefined();
-    expect(approvals.ofTurn(USER, CHAT, turn.id).length).toBe(1);
+    expect((await approvals.ofTurn(USER, CHAT, turn.id)).length).toBe(1);
 
     // User approves the turn's staging once
     await approvals.answer(USER, "ap-stage-1", { go: true });

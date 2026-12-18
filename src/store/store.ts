@@ -442,9 +442,12 @@ export function openStore(options: StoreOptions): Store {
 function migrateRevisionsOf(changes: Iterable<{ op: string; value: JsonValue }>): string[] {
   const revs: string[] = [];
   for (const c of changes) {
-    if (c.op !== STORE_OPS.marker) continue;
-    const body = validMarkerBody(c.value);
-    if (body?.kind === "migrate") revs.push(body.to);
+    if (c.op === STORE_OPS.marker) {
+      const body = validMarkerBody(c.value);
+      if (body?.kind === "migrate") revs.push(body.to);
+    } else if ((c.op === STORE_OPS.realityOpen || c.op === STORE_OPS.realityLink) && isRecord(c.value) && isRecord(c.value.world) && typeof c.value.world.revision === "string") {
+      revs.push(c.value.world.revision);
+    }
   }
   return revs;
 }

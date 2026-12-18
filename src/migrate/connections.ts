@@ -264,7 +264,7 @@ export async function carryConnections(port: ModelsPort, user: string, runtime: 
     delete keys[id];
     delete headers[id];
     delete places[id];
-    for (const what of earlier.keys()) if (what.startsWith(`key ${id}`) || what.startsWith(`value ${id}\u0000`)) drop.add(what);
+    for (const what of earlier.keys()) if (what.startsWith(`key ${id}`) || what.startsWith(`value ${id}\u001f`)) drop.add(what);
   }
   for (const c of book.connections) {
     // A connection removed in RPE takes no key back.
@@ -297,7 +297,7 @@ export async function carryConnections(port: ModelsPort, user: string, runtime: 
     if (values !== undefined) {
       const ours = { ...headers[c.id] };
       for (const [name, value] of Object.entries(values)) {
-        const what = `value ${c.id}\u0000${name}`;
+        const what = `value ${c.id}\u001f${name}`;
         const rotated = ours[name] !== undefined && ours[name] !== value && earlier.get(what) === printOf(c.id, ours[name] ?? "");
         if (ours[name] !== undefined && ours[name] !== value && !rotated) carried.kept++;
         else if (joins) {

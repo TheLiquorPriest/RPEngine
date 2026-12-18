@@ -36,7 +36,7 @@ export interface PinsCarried {
 }
 
 /** The identity a run keeps of a pin it put: its level's config, its file and its agent. */
-const keyOf = (config: string, file: string, agent: string): string => `pin ${config}\u0000${file}\u0000${agent}`;
+const keyOf = (config: string, file: string, agent: string): string => `pin ${config}\u001f${file}\u001f${agent}`;
 
 /** The agents RPE ships: folders (`agent.yml`, `identity.md`, `system-prompt.md`) and `.md` files of the shipped level's agents folder, by name. */
 async function shippedAgents(dir: string): Promise<Set<string>> {
@@ -111,7 +111,7 @@ export async function carryPins(input: { wanted: readonly PinWanted[]; globalCon
   }
   // An agent's `context.yml` an earlier run put pins in is looked at again, to take out what today's side no longer pins.
   for (const key of input.earlier.keys()) {
-    const m = /^pin ([^\u0000]*)\u0000([^\u0000]*)\u0000([^\u0000]*)$/.exec(key);
+    const m = /^pin ([^\u001f]*)\u001f([^\u001f]*)\u001f([^\u001f]*)$/.exec(key);
     if (m !== null) ensureTarget(m[1] ?? "", m[3] ?? "");
   }
   for (const { config, agent, wanted } of byTarget.values()) {
@@ -123,7 +123,7 @@ export async function carryPins(input: { wanted: readonly PinWanted[]; globalCon
     let changed = false;
     // What an earlier run put here and today's side no longer pins goes, where it still stands.
     for (const key of input.earlier.keys()) {
-      const m = /^pin ([^\u0000]*)\u0000([^\u0000]*)\u0000([^\u0000]*)$/.exec(key);
+      const m = /^pin ([^\u001f]*)\u001f([^\u001f]*)\u001f([^\u001f]*)$/.exec(key);
       if (m === null || m[1] !== config || m[3] !== agent) continue;
       const pinnedFile = m[2] ?? "";
       if (wantedFiles.has(pinnedFile)) continue;

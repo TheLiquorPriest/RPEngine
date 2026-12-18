@@ -36,7 +36,7 @@ export interface ChatSettingsCarried {
 }
 
 /** The identity a run keeps of a choice it put: the chat's config and the key. */
-const keyOf = (config: string, key: string): string => `chat setting ${config}\u0000${key}`;
+const keyOf = (config: string, key: string): string => `chat setting ${config}\u001f${key}`;
 
 /** One choice of a chat's, as today's side holds it, and the setting it becomes. */
 interface Wanted {
@@ -148,8 +148,8 @@ export async function carryChatSettings(input: { today: Today; chats: readonly s
       // What an earlier run put in this chat's file that today's side no longer has.
       const given = new Set(wanted.map((w) => keyOf(config, w.key)));
       for (const [what, was] of earlier) {
-        if (!what.startsWith(`chat setting ${config}\u0000`) || given.has(what) || put.has(what)) continue;
-        const key = what.slice(`chat setting ${config}\u0000`.length);
+        if (!what.startsWith(`chat setting ${config}\u001f`) || given.has(what) || put.has(what)) continue;
+        const key = what.slice(`chat setting ${config}\u001f`.length);
         const path = key.split(".");
         let ours: unknown = held;
         for (const part of path) ours = isRecord(ours) ? ours[part] : undefined;

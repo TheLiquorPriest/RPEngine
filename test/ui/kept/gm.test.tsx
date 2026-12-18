@@ -40,7 +40,7 @@ interface GmRpe {
 
 /** RPE as the GM view reaches it: the settings it bounds its edits by, the chat's state, its world (as `world` makes it), and the GM's parts, each as the route answers. */
 async function gmRpe(world: (doc: WorldDoc) => WorldDoc = (doc) => doc): Promise<GmRpe> {
-  const bed = makeBed();
+  const bed = await makeBed();
   const { doc } = await bed.plays("modern_slice_of_life");
   const parts = gmRoutes({ store: bed.store, settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), texts: () => shippedTexts(), writeChatSetting: async () => {} }).find((r) => r.path === "/api/v1/chats/:chat/gm/parts/:part");
   if (parts === undefined) throw new Error("RPE serves no GM parts route");

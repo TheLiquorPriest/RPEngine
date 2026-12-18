@@ -73,25 +73,33 @@ async function standingAt(
     if (t?.chat !== chat) return refuse(deps, user, chat, 404, "no_turn", { id: turn });
     if (t.joined !== null) throw new JoinedTurnError(turn, t.joined);
   }
-  const folded = turn === null ? await s.projectedHead(chat) : await s.stateAt(turn);
-  const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);
-  const tracks = doc?.tracks ?? {};
-  const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
-  const slice = questSliceOf(folded.state);
-  const knows = (quest: string): boolean => {
-    const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
-    return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
-  };
-  // Each world stage's objectives met or not, and the way on that holds, as the engine reads the conditions on this record.
-  const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
-  const baseViews = questViews(tracks, slice, read);
-  let trailTracks: Readonly<Record<string, TrackDef>> = tracks;
-  if (selectTracks !== undefined) {
-    const picked = selectTracks(baseViews, slice);
-    trailTracks = Object.fromEntries(picked.flatMap((id) => (Object.hasOwn(tracks, id) ? [[id, tracks[id] as TrackDef]] : [])));
+  const MAX_RETRIES = 4;
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const sk = await s.stateKey(chat, turn);
+    const latest = await s.chatOrUntouched(chat);
+    const folded = turn === null ? await s.projectedHead(chat) : await s.stateAt(turn);
+    const doc = latest.revision === null ? undefined : (deps.store.env.worlds(latest.revision) ?? (await deps.store.loadWorld(latest.revision)));
+    const tracks = doc?.tracks ?? {};
+    const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
+    const slice = questSliceOf(folded.state);
+    const knows = (quest: string): boolean => {
+      const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
+      return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
+    };
+    // Each world stage's objectives met or not, and the way on that holds, as the engine reads the conditions on this record.
+    const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
+    const baseViews = questViews(tracks, slice, read);
+    let trailTracks: Readonly<Record<string, TrackDef>> = tracks;
+    if (selectTracks !== undefined) {
+      const picked = selectTracks(baseViews, slice);
+      trailTracks = Object.fromEntries(picked.flatMap((id) => (Object.hasOwn(tracks, id) ? [[id, tracks[id] as TrackDef]] : [])));
+    }
+    const trails = await trailsOf(s, deps.store.env, chat, turn, trailTracks, folded.state.world.tracks, missed);
+    if ((await s.stateKey(chat, turn)) === sk) {
+      return { state: folded.state, views: withTrails(baseViews, tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
+    }
   }
-  const trails = await trailsOf(s, deps.store.env, chat, turn, trailTracks, folded.state.world.tracks, missed);
-  return { state: folded.state, views: withTrails(baseViews, tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
+  throw new RouteError(409, "The chat's state changed repeatedly while reading its quests; read it again.");
 }
 
 /**

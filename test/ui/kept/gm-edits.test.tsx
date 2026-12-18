@@ -28,7 +28,7 @@ afterAll(() => page.close());
 
 /** RPE as the GM view reaches it, the chat's live listeners held so the test can speak for the hub. */
 async function edits(): Promise<{ bed: Bed; root: PageElement; listeners: LiveListener[]; stop(): void }> {
-  const bed = makeBed();
+  const bed = await makeBed();
   await bed.plays("modern_slice_of_life");
   const parts = gmRoutes({ store: bed.store, settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), texts: () => shippedTexts(), writeChatSetting: async () => {} }).find((r) => r.path === "/api/v1/chats/:chat/gm/parts/:part");
   if (parts === undefined) throw new Error("RPE serves no GM parts route");

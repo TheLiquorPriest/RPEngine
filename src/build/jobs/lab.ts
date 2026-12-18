@@ -23,6 +23,7 @@ export function labRunners(deps: LabDeps): { playtest: JobRunner; check_world: J
   /** One lab job: the revision it plays, from its opening state, a step at a time. */
   const play = async (kind: "playtest" | "check_world", job: Parameters<JobRunner["run"]>[0], count: number, text: (i: number) => string): ReturnType<JobRunner["run"]> => {
     const read = await deps.worlds.read(job.user, job.world);
+    await deps.store.loadWorld(read.revision);
     const opening = initialStoreState(deps.store.env, read.revision);
     if (opening === null) throw new Error(`the world's revision ${read.revision} is not one RPE holds`);
     let state = opening.world;

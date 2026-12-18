@@ -496,7 +496,7 @@ export class TurnFacts extends OwedWork {
     await this.#closePeople(db, user, chat, "landed", people, targetTurn, closer);
   }
   async recordOverwrittenLater(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> {
-    const key = `${entry.who}\0${entry.turn}\0${this.d.now()}\0${crypto.randomUUID().slice(0, 8)}`;
+    const key = `${entry.who}\u001f${entry.turn}\u001f${this.d.now()}\u001f${crypto.randomUUID().slice(0, 8)}`;
     await this.#note(user, turn, "overwritten_later", key, JSON.stringify(entry), entry.turn);
   }
   async tableBeat(user: string, turn: string, table: string): Promise<string | null> {

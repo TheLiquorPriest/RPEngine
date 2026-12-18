@@ -254,9 +254,9 @@ interface Followed {
 
 const NAMES = "n";
 const REST = "s";
-const scopeOf = (chat: string, part: string): string => `${chat}\u0000${part}`;
-const docId = (chat: string, part: string, ref: string): string => `state\u0000${chat}\u0000${part}\u0000${ref}`;
-const refOfDoc = (id: string): string => id.slice(id.indexOf("\u0000", id.indexOf("\u0000", 6) + 1) + 1);
+const scopeOf = (chat: string, part: string): string => `${chat}\u001f${part}`;
+const docId = (chat: string, part: string, ref: string): string => `state\u001f${chat}\u001f${part}\u001f${ref}`;
+const refOfDoc = (id: string): string => id.slice(id.indexOf("\u001f", id.indexOf("\u001f", 6) + 1) + 1);
 
 export class StateIndex {
   readonly #store: StateIndexStore;

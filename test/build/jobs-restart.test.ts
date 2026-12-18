@@ -52,11 +52,8 @@ describe("Build jobs across restarts (4.99 (a))", () => {
     mkdirSync(join(dir, "files", "defaults", ".prompts"), { recursive: true });
     copyFileSync(join(guidanceRoot, ".prompts", "build-jobs.md"), join(dir, "files", "defaults", ".prompts", "build-jobs.md"));
     const files = guidanceFiles(dir, USER);
-    const bed = makeBed();
-    cleanups.push(() => {
-      bed.db.close();
-      return Promise.resolve();
-    });
+    const bed = await makeBed();
+    cleanups.push(() => bed.close());
     const { WorldService } = await import("../../src/worlds/service");
     const { JobHome } = await import("../../src/build/jobs/home");
     const worlds = new WorldService({ store: bed.store, writes: bed.writes, log: bed.log });
@@ -80,7 +77,7 @@ describe("Build jobs across restarts (4.99 (a))", () => {
     await home.start(USER, "refine", made.world.id, { instructions: "Add the old mill." });
     await home.idle();
     expect(Date.now() - beganAt).toBeLessThan(800);
-    const [summary] = home.list(USER, made.world.id);
+    const [summary] = await home.list(USER, made.world.id);
     expect(summary?.status).toBe("failed");
     // Exact wording from guidance/.prompts/build-jobs.md (`job_gone`).
     expect(summary?.message).toBe("RPH no longer has the job.");

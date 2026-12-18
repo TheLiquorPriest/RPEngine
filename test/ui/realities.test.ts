@@ -125,7 +125,7 @@ describe("what the pages send and ask where realities are concerned", () => {
   test("a chat of one reality makes no request for its realities from the World, GM or Map page", async () => {
     const page = openPage();
     try {
-      const bed = makeBed();
+      const bed = await makeBed();
       await bed.plays("modern_slice_of_life");
       const state = await bed.state();
       expect("realities" in state).toBe(false);
