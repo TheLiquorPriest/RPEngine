@@ -467,7 +467,7 @@ export class ImprovisedStore {
       if (rawText !== undefined && rawText !== "") value.text = rawText;
       if (rawName !== undefined && rawName !== "" && value.title === undefined && value.text === undefined) value.text = rawName;
       if (Object.keys(value).length > 0) {
-        recordStory(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null }, [
+        await recordStory(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null }, [
           { part: t.part as StoryPart, item: t.item, value, stamp: { source: PERSON_BY, precision: null, standing: null, cite: { improvised: item.id, action: "mend" } } },
         ]);
       }
@@ -493,7 +493,7 @@ export class ImprovisedStore {
       if (rawText !== undefined && rawText !== "") value.text = rawText;
       if (rawDesc !== undefined && rawDesc !== "" && value.text === undefined) value.text = rawDesc;
       if (Object.keys(value).length > 0) {
-        writeCast(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null, at: null, now, source: PERSON_BY }, [
+        await writeCast(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null, at: null, now, source: PERSON_BY }, [
           { character: t.character, part: t.part as RowPart, item: t.item, value, stamp: { source: PERSON_BY, precision: null, standing: null, cite: { improvised: item.id, action: "mend" } } },
         ]);
       }
@@ -587,7 +587,7 @@ export class ImprovisedStore {
     }
 
     if (t.kind === "story") {
-      recordStory(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null }, [
+      await recordStory(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null }, [
         { part: t.part as StoryPart, item: t.item, value: { drop: true, why: "Struck by player" }, stamp: { source: PERSON_BY, precision: null, standing: null, cite: { improvised: item.id, action: "strike" } } },
       ]);
       return;
@@ -603,7 +603,7 @@ export class ImprovisedStore {
     }
 
     if (t.kind === "cast") {
-      writeCast(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null, at: null, now, source: PERSON_BY }, [
+      await writeCast(this.d.store, { user, chat, turn: null, by: PERSON_BY, agent: null, job: null, at: null, now, source: PERSON_BY }, [
         { character: t.character, part: t.part as RowPart, item: t.item, value: { drop: true, why: "Struck by player" }, stamp: { source: PERSON_BY, precision: null, standing: null, cite: { improvised: item.id, action: "strike" } } },
       ]);
     }

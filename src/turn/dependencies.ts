@@ -308,7 +308,7 @@ export class SceneDependencies {
       await placeDerived(db, d.cut.scope, e.path, d.cut.scope.session, { table: "dependency_choice", row: choice!.seq, run: d.cut.run });
       requireChoice((await this.host.decision(db, d)) === undefined, "unavailable");
       return { item: now.item, changed: true };
-    }, "recording a scene dependency", signal);
+    }, "recording a scene dependency", signal, `evidence:${e.scope.user}:${e.path}`);
     if (result.changed) this.host.wake(targetOf(edit), result.item.decisionRev);
     return result.item;
   }

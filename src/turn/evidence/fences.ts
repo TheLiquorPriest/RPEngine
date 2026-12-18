@@ -116,7 +116,7 @@ export class Participants extends Journal implements ContractFences {
       }
       await this.insert(db, request, approval);
       return { prepared: true, fence, checks: approval.checks };
-    });
+    }, "fence prepare", undefined, `evidence:${this.user}:${e.path}`);
   }
 
   // Absence on this authenticated channel has exactly one representation.
@@ -199,7 +199,7 @@ export class Participants extends Journal implements ContractFences {
       await this.decide(db, entry, answer);
       await this.settle(db, entry);
       return answer;
-    });
+    }, "fence confirm", undefined, `evidence:${this.user}:${this.evidence.path}`);
   }
 
   // The placement writer calls this inside its own idempotent write. Only the
@@ -263,7 +263,7 @@ export class Participants extends Journal implements ContractFences {
       }
       if (current.settled || current.decision?.state === "committed") return;
       await db.run('UPDATE effect_fence SET peer = 1 WHERE "user" = $1 AND intent = $2', [this.user, entry.id]);
-    });
+    }, "fence acquire", undefined, `evidence:${this.user}:${e.path}`);
   }
 
   async recover(op: string, index: number): Promise<FenceDecision | undefined> {
@@ -306,7 +306,7 @@ export class Participants extends Journal implements ContractFences {
           const latest = await this.original({ op, index }, db);
           requireEvidence(latest && latest.id === current.id && same(latest.decision, decision), "conflict");
           if (!latest.settled) await this.settle(db, latest);
-        });
+        }, "fence settle", undefined, `evidence:${this.user}:${this.evidence.path}`);
       } else if (!current.peer) {
         // A pending owner still needs the original binding and current admission.
         const retry = await this.evidence.host.writes.run(async (db) => {
@@ -317,7 +317,7 @@ export class Participants extends Journal implements ContractFences {
           requireEvidence(approval.bindingRev === latest.pin.bindingRev && approval.checks.every(c => c.status === "satisfied")
             && same(approval.pinned, latest.pin.pinned) && same(approval.resources, latest.resources), "unresolved");
           return latest;
-        });
+        }, "fence retry", undefined, `evidence:${this.user}:${this.evidence.path}`);
         if (retry) await this.acquire(retry);
       }
     }
@@ -339,6 +339,6 @@ export class Participants extends Journal implements ContractFences {
       await this.record(db, entry, { ...entry.outcome, receipt: { ...entry.outcome.receipt, state: "refused", cause } });
       await this.decide(db, entry, { state: "aborted", fence: entry.pin.id, cause });
       if (entry.request.mode === "local") await this.settle(db, entry);
-    });
+    }, "fence abort", undefined, `evidence:${this.user}:${this.evidence.path}`);
   }
 }

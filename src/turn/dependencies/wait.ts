@@ -54,9 +54,6 @@ export class DependencyWaits {
     try {
       if (signal.aborted) return { interrupted: "cancel" };
       signal.addEventListener("abort", abort, { once: true });
-      await scan();
-      if (!selected || selected.ready || selected.blocked.some(row => row.state !== "pending")
-        || !selected.blocked.some(row => row.assignment === join.assignment)) return await finish.promise;
       stop = port.listen(update => {
         if (update.kind === "interrupt") return interrupt(update.reason);
         if (update.kind === "choice") {
@@ -75,6 +72,8 @@ export class DependencyWaits {
         void scan();
       });
       await scan();
+      if (!selected || selected.ready || selected.blocked.some(row => row.state !== "pending")
+        || !selected.blocked.some(row => row.assignment === join.assignment)) return await finish.promise;
       return await finish.promise;
     } finally {
       this.active.delete(key);

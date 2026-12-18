@@ -422,15 +422,15 @@ test("independent visit, payload and reader caps with cut-bound cursors", async 
   expect((await svc.list({ ...ask, cursor }, signal)).items[0]!.id).toBe("second");
   await expect(svc.list({ ...ask, cursor, beat: "elsewhere" }, signal)).rejects.toThrow("forbidden");
   f.cut.stamp = "moved";
-  await expect(svc.list({ ...ask, cursor }, signal)).rejects.toThrow("stale");
+  await expect((await f.service).list({ ...ask, cursor }, signal)).rejects.toThrow("stale");
   caps.pageBytes = 5;
-  await expect(svc.list(ask, signal)).rejects.toThrow("unavailable");
+  await expect((await f.service).list(ask, signal)).rejects.toThrow("unavailable");
   caps.pageBytes = 2000;
   caps.readSources = 1;
-  await expect(svc.gate(target, "reply.release")).rejects.toThrow("unavailable");
+  await expect((await f.service).gate(target, "reply.release")).rejects.toThrow("unavailable");
   caps.readSources = 20;
   caps.readBytes = 100;
-  await expect(svc.list(ask, signal)).rejects.toThrow("unavailable");
+  await expect((await f.service).list(ask, signal)).rejects.toThrow("unavailable");
 });
 
 test("one passive checkpoint, ordered replay, failed sibling, interruption, detach and retry", async () => {

@@ -351,21 +351,21 @@ function recordOf(user: string, r: RunRow): RunRecord {
 async function pageOf(db: PgDb, user: string, chat: string, limit: number, before?: string) {
   const from = before === undefined
     ? null
-    : await db.get<{ received: number; tie: string }>(
-        'SELECT received, id AS tie FROM turn_run WHERE "user" = $1 AND turn = $2 AND chat = $3 ORDER BY received DESC, id DESC LIMIT 1',
+    : await db.get<{ received: number; tie: number }>(
+        'SELECT received, seq AS tie FROM turn_run WHERE "user" = $1 AND turn = $2 AND chat = $3 ORDER BY received DESC, seq DESC LIMIT 1',
         [user, before, chat],
       );
   const args: (string | number)[] = [user, chat];
   let cursorClause = "";
   if (from) {
     args.push(from.received, from.tie);
-    cursorClause = `AND (r.received, r.id) < ($${args.length - 1}, $${args.length})`;
+    cursorClause = `AND (r.received, r.seq) < ($${args.length - 1}, $${args.length})`;
   }
   args.push(limit);
   const where = ` WHERE r."user" = $1 AND r.chat = $2 ${cursorClause}
-    AND r.id = (SELECT n.id FROM turn_run n WHERE n."user" = r."user" AND n.turn = r.turn ORDER BY n.received DESC, n.id DESC LIMIT 1)
+    AND r.seq = (SELECT n.seq FROM turn_run n WHERE n."user" = r."user" AND n.turn = r.turn ORDER BY n.received DESC, n.seq DESC LIMIT 1)
     AND EXISTS (SELECT 1 FROM turn t WHERE t."user" = r."user" AND t.id = r.turn)
-    ORDER BY r.received DESC, r.id DESC LIMIT $${args.length}`;
+    ORDER BY r.received DESC, r.seq DESC LIMIT $${args.length}`;
   return { where, args };
 }
 

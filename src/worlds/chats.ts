@@ -295,10 +295,10 @@ export class WorldChats {
       const other = row.world === world ? index : await this.deps.worlds.index(row.world, user);
       return { attached: false, revision, plays: { world: row.world, name: other?.name ?? row.world, revision, behind: other !== null && other.head !== revision }, waiting };
     }
-    if ((await this.deps.store.loadWorld(index.head)) === undefined) throw new WorldError("not_found", `the head revision ${index.head} of ${world} is not kept`);
+    if ((await s.loadWorld(index.head)) === undefined) throw new WorldError("not_found", `the head revision ${index.head} of ${world} is not kept`);
     // The revision the chat plays now is where the new world comes in from; one deleted along with its world, before a deletion kept what chats play, leaves nothing to come in from.
     const was = await s.projections.revision(chat) ?? BLANK_REVISION;
-    if (was !== BLANK_REVISION && (await this.deps.store.loadWorld(was)) === undefined) throw new WorldError("conflict", "The world this chat played was deleted before RPE kept the revisions chats play, so nothing is left to move the chat to another world from: start the story again in a new chat.");
+    if (was !== BLANK_REVISION && (await s.loadWorld(was)) === undefined) throw new WorldError("conflict", "The world this chat played was deleted before RPE kept the revisions chats play, so nothing is left to move the chat to another world from: start the story again in a new chat.");
     const marker = validMarkerBody({ kind: "migrate", to: index.head, merge: {} });
     if (marker === null) throw new WorldError("bad_request", "the world's head is no revision to attach");
     const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { tap: crypto.randomUUID(), request: { kind: "attach", world, from: was, to: index.head } } };

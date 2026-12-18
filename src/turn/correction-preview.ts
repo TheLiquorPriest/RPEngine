@@ -262,7 +262,7 @@ export class CorrectionPreview {
         !s || s.length > e.host.bytes || s.trim() !== s)) return { code: "correction_invalid" };
       e.bounded(query);
       return await e.db.tx(async (): Promise<T> => {
-        e.check("read", e.scope, signal);
+        await e.check("read", e.scope, signal);
         const version = reader.version();
         requireEvidence(version, "forbidden");
         const source = reader.revision(ref, rev);
@@ -294,7 +294,7 @@ export class CorrectionPreview {
         const next = walk.queue.length ? position(key, binding, walk) : null;
         const seal = next ? Math.ceil(next.length / 3) + 44 : 0;
         requireEvidence(Buffer.byteLength(JSON.stringify({ items: [item], next })) + seal <= bytes, "unavailable");
-        e.check("read", e.scope, signal);
+        await e.check("read", e.scope, signal);
         requireEvidence(reader.version() === version, "stale");
         return project(item, next);
       }, { readOnly: true, repeatableRead: true });

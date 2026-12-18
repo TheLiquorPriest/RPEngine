@@ -235,8 +235,9 @@ export async function fixture() {
     forBeat(beat: string) { return mounted.service(lease({ kind: "gate" }, beat)); },
     get service() { return mounted.service(lease({ kind: "gate" })); },
     async save(edit: DependencyEdit = edge, op = "press") {
-      admit(edit, op);
-      return (await mounted.service(lease({ kind: "gate" }))).decide(edit, op, signal);
+      const frozen = structuredClone(edit);
+      admit(frozen, op);
+      return (await mounted.service(lease({ kind: "gate" }))).decide(frozen, op, signal);
     },
     async restart() {
       await writes.close();

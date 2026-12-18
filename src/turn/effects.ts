@@ -60,6 +60,7 @@ export class EffectService extends Participants {
     const command = structuredClone(input);
     const request = identity(command);
     const e = this.evidence;
+    const lockKey = `evidence:${this.user}:${e.path}`;
     const entry = await e.host.writes.run(async (db) => {
       await e.check("read", e.scope, undefined, undefined, db);
       const old = await this.original(request.intent, db);
@@ -72,7 +73,7 @@ export class EffectService extends Participants {
       const approval = await this.assess(db, request);
       requireEvidence(approval.checks.every(c => c.status === "satisfied"), "unresolved");
       return await this.insert(db, request, approval);
-    });
+    }, "effect reserve", undefined, lockKey);
     if (entry && request.mode === "paired") await this.acquire(entry);
     const now = await this.match(request);
     if (now.outcome.receipt.state === "pending" && entry) {
@@ -118,6 +119,7 @@ export class EffectService extends Participants {
     const command = structuredClone(input);
     const request = identity(command);
     const e = this.evidence;
+    const lockKey = `evidence:${this.user}:${e.path}`;
     const entry = await e.host.writes.run(async (db) => {
       await e.check("read", e.scope, undefined, undefined, db);
       const current = await this.match(request, db);
@@ -136,7 +138,7 @@ export class EffectService extends Participants {
       signal?.throwIfAborted();
       await this.save(db, current, change);
       return current;
-    });
+    }, "effect commit", undefined, lockKey);
     // A lost acknowledgement cannot change the outcome. The separate recover method
     // also allows a close or restart to finish this exchange without replaying a writer.
     if (entry.peer && !entry.settled) {
@@ -163,7 +165,7 @@ export class EffectService extends Participants {
       const observed = await observe(db, structuredClone(entry.request), structuredClone(prior));
       requireEvidence(observed && (observed.state === "committed" || observed.state === "declined"), "unresolved");
       await this.place(db, entry, observed);
-    });
+    }, "effect recover", undefined, `evidence:${this.user}:${this.evidence.path}`);
   }
 
   private async place(db: PgTx, entry: Entry, observed: Observation): Promise<void> {
@@ -206,7 +208,7 @@ export class EffectService extends Participants {
       }
       await this.place(db, entry, observed);
       return await this.disclose(entry, db);
-    });
+    }, "effect reconcile", undefined, `evidence:${this.user}:${this.evidence.path}`);
   }
 
   protected reversal(command: Command, group: string, versions: Receipt[]): boolean {

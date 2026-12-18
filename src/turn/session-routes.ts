@@ -14,6 +14,7 @@ import { type Exactly, type Holds, type Infer, route, RouteError, seatUnkept, sh
 import type { WriteQueue } from "../app/database";
 import { portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
+import { pgTextArray } from "../store/pg-sql";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { closeOpenScene } from "../story";
 import type { UserStore } from "../store";
@@ -825,7 +826,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
         if (page.length > 0) {
           const turnIds = page.map((r) => r.turn);
           for (const r of await turns.store.db.all<{ id: string; turn: string }>(
-            'SELECT id, turn FROM turn_run WHERE "user" = $1 AND chat = $2 AND session = $3 AND turn = ANY($4::text[]) ORDER BY received, id',
+            `SELECT id, turn FROM turn_run WHERE "user" = $1 AND chat = $2 AND session = $3 AND turn = ANY(${pgTextArray("$4")}) ORDER BY received, id`,
             [user, params.chat, view.id, JSON.stringify(turnIds)],
           )) {
             let list = runsByTurn.get(r.turn);
