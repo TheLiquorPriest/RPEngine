@@ -35,7 +35,7 @@ async function carriedOver(): Promise<{ b: Bench; id: string }> {
   const b = await openBench();
   const first = await b.t.begin();
   expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, first.id)).error).toBeUndefined();
-  const id = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram")?.id ?? "";
+  const id = (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === "Bram")?.id ?? "";
   await b.t.write(first, [carried(id, "core.md", CORE), carried(id, "now.md", NOW_OLD), carried(id, "plans.md", PLANS)], "migration");
   await b.t.tie(first);
   const second = await b.t.begin();

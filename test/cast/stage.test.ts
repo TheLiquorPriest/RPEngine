@@ -93,7 +93,7 @@ describe("a character's game side", () => {
   test("there is none for a character the world holds no one by", async () => {
     const b = await openBench();
     await cast(b);
-    expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.name)).toContain("Hale");
+    expect((await charactersOf(b.t.db, USER, [CHAT])).map((c) => c.name)).toContain("Hale");
     expect(await castViews(["game-side"], { ...input(b), character: "Hale" })).toEqual([{ name: "game-side", text: "" }]);
   });
 });
@@ -103,7 +103,7 @@ describe("the Author's views of those on stage", () => {
     const b = await openBench();
     await cast(b);
     const t = b.t;
-    const bram = charactersOf(t.db, USER, [CHAT]).find((c) => c.name === "Bram")!;
+    const bram = (await charactersOf(t.db, USER, [CHAT])).find((c) => c.name === "Bram")!;
     const turn = await t.begin();
     await t.writes.run(() => writeStory(t.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, [{ part: "scene", item: null, value: { place: "The Common Room", who: [bram.id, "Bram"] } }]));
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("bram", "cellar"), goTo("bram", "common_room"), goTo("bram", "cellar"), goTo("odile", "common_room"))));
@@ -125,7 +125,7 @@ describe("the Author's views of those on stage", () => {
     const b = await openBench();
     const beat = await cast(b);
     const turn = await b.t.begin();
-    const odile = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Odile")?.id ?? "";
+    const odile = (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === "Odile")?.id ?? "";
     await b.t.write(turn, [{ character: odile, part: "mind", item: `imported:${odile}:core.md`, value: { kind: "imported", file: "core.md", text: "Odile. Keeps the cellar key.", entity: "odile", filed: false } }], "migration");
     await b.t.tie(turn);
 
@@ -145,7 +145,7 @@ describe("the Author's views of those on stage", () => {
     const turn = await b.t.begin();
     const more = Array.from({ length: 30 }, (_, i) => ({ op: "history", who: "Bram", text: `Fixture year ${i + 1}: Bram mends the roof again and counts the casks before the first frost.` }));
     expect((await b.call("cast_update", { operations: more }, turn.id)).error).toBeUndefined();
-    const odile = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Odile")?.id ?? "";
+    const odile = (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === "Odile")?.id ?? "";
     const old = "Odile. Keeps the cellar key. ".repeat(40).trim();
     await b.t.write(turn, [{ character: odile, part: "mind", item: `imported:${odile}:core.md`, value: { kind: "imported", file: "core.md", text: old, entity: "odile", filed: false } }], "migration");
     await b.t.tie(turn);

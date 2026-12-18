@@ -245,15 +245,15 @@ describe("striking from the page", () => {
 
   test("refuses in the story's words for an item the record does not hold, and for what it cannot read; writes nothing", async () => {
     const { page, ids } = await played();
-    const rows = (): number => page.t.db.query<{ n: number }, []>("SELECT count(*) AS n FROM change WHERE op LIKE 'story.%'").get()?.n ?? 0;
-    const before = rows();
+    const rows = async (): Promise<number> => (await page.t.db.get<{ n: number }>("SELECT count(*) AS n FROM change WHERE op LIKE 'story.%'"))?.n ?? 0;
+    const before = await rows();
     await expect(page.strike({ id: "b-nowhere", struck: true })).rejects.toMatchObject({ status: 404, message: words("unknown_id", { id: '"b-nowhere"' }) });
     await expect(page.strike({ id: ids.beat, struck: "yes" })).rejects.toMatchObject({ status: 400 });
     await expect(page.strike({ id: 7, struck: true })).rejects.toMatchObject({ status: 400 });
     await expect(page.strike({ id: ids.beat, struck: true, why: ["no"] })).rejects.toMatchObject({ status: 400 });
     // One user's chat is not another's to strike.
     await expect(page.strike({ id: ids.beat, struck: true }, OTHER)).rejects.toMatchObject({ status: 404, message: words("no_chat", { id: CHAT }) });
-    expect(rows()).toBe(before);
+    expect(await rows()).toBe(before);
   });
 
   test("in a branch with no turn of its own a strike lands on the branch's own line, and the chat it was branched from keeps its record", async () => {
@@ -293,7 +293,7 @@ describe("correcting from the page", () => {
     await page.t.writes.run(() => page.t.s.beginTurn({ chat: CHAT, kind: "new" }));
     const scene = await page.correct({ id: ids.scene, fields: { summary: "Wren hands over the letter." } });
     expect(scene.item.fields.summary).toBe("Wren hands over the letter.");
-    const owner = page.t.db.query<{ turn: string; source: string | null }, []>("SELECT turn, source FROM change WHERE op = 'story.write' ORDER BY id DESC LIMIT 2").all();
+    const owner = await page.t.db.all<{ turn: string; source: string | null }>("SELECT turn, source FROM change WHERE op = 'story.write' ORDER BY id DESC LIMIT 2");
     expect(owner).toEqual([
       { turn: "", source: "player" },
       { turn: "", source: "player" },
@@ -366,7 +366,7 @@ describe("the timeline, the coverage and the story so far", () => {
     const { page } = await played();
     // He hid the first three messages since RPE last compared the chat: the store's marks still show none hidden.
     const gone = page.t.shown.slice(0, 3).map((m) => m.id);
-    expect(page.t.s.path(CHAT).some((m) => m.hidden)).toBe(false);
+    expect((await page.t.s.path(CHAT)).some((m) => m.hidden)).toBe(false);
     Object.assign(page.window, { edge: page.t.shown[3]?.id ?? null, hiddenReadable: true, hidden: gone });
     const read = await page.coverage();
     expect([read.edge, read.hidden]).toEqual([3, [0, 1, 2]]);

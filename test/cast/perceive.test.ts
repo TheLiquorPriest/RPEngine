@@ -29,7 +29,7 @@ async function cast(b: Bench): Promise<void> {
 }
 
 /** The minds slice of the engine's state at the chat's head, as today's code keeps it. */
-const minds = (b: Bench): unknown => b.t.s.headState(CHAT).state.world.packs.minds;
+const minds = async (b: Bench): Promise<unknown> => (await b.t.s.headState(CHAT)).state.world.packs.minds;
 
 async function perceptions(b: Bench, who: string): Promise<JsonObject[]> {
   return dataOf(await b.call("cast_query", { who, part: "perceptions" }, null))["perceptions"] as JsonObject[];
@@ -87,16 +87,16 @@ describe("perceive", () => {
     expect(r.error).toBeUndefined();
     const played = await b.t.tie(turn);
 
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual(["odile"]);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([SECRET_LIVE]);
-    for (const other of ["bram", "wren", "tam"]) expect(heldSecrets(minds(b), other).lore).toEqual([]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual(["odile"]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([SECRET_LIVE]);
+    for (const other of ["bram", "wren", "tam"]) expect(heldSecrets(await minds(b), other).lore).toEqual([]);
     expect(await knowledge(b, "Odile")).toEqual([expect.objectContaining({ secret: SECRET, told_by: "Bram" }), expect.objectContaining({ fact: SECRET, held: true, learned: "told", told_by: "Bram" })]);
 
     await b.t.tie(await b.t.swipe());
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual([]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([]);
     await b.t.showSwipe(played);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([SECRET_LIVE]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([SECRET_LIVE]);
   });
 
   test("drop false stands the perception's knowledge and holdings again", async () => {
@@ -110,13 +110,13 @@ describe("perceive", () => {
     const second = await b.t.begin();
     expect((await b.call("perceive", { perceptions: [{ who: "Odile", id, drop: true }] }, second.id)).error).toBeUndefined();
     await b.t.tie(second);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([]);
     expect(await knowledge(b, "Odile")).toEqual([]);
     const third = await b.t.begin();
     const r = await b.call("perceive", { perceptions: [{ who: "Odile", id, drop: false }] }, third.id);
     expect(r.error).toBeUndefined();
     await b.t.tie(third);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([SECRET_LIVE]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([SECRET_LIVE]);
     expect((await knowledge(b, "Odile")).map((k) => [k.text ?? k.secret, k.held === true])).toEqual([
       ["The reeve is a forger.", false],
       [SECRET, false],
@@ -131,7 +131,7 @@ describe("perceive", () => {
     const r = await b.call("perceive", { perceptions: [{ who: "Wren", reach: "whole", content: "She reads the forged seal for what it is.", secrets: [SECRET] }] }, turn.id);
     expect(r.error).toBeUndefined();
     await b.t.tie(turn);
-    expect(heldSecrets(minds(b), "wren").lore).toEqual([SECRET_LIVE]);
+    expect(heldSecrets(await minds(b), "wren").lore).toEqual([SECRET_LIVE]);
   });
 
   test("a secret the chat does not hold, or an id that is no secret's, is left out: the perception is written, nobody holds it, and the answer says so", async () => {
@@ -157,7 +157,7 @@ describe("perceive", () => {
     await b.t.tie(turn);
     expect((await perceptions(b, "Bram")).map((p) => p.content)).toEqual(["He reads it."]);
     expect((await knowledge(b, "Bram")).map((k) => k.text)).toEqual(["The seal is forged."]);
-    expect(knowersOf(minds(b) as never, "wi:vale-book:e-9:2")).toEqual([]);
+    expect(knowersOf((await minds(b)) as never, "wi:vale-book:e-9:2")).toEqual([]);
   });
 
   test("a perception written later for an earlier reply is of that reply, and can be corrected by id", async () => {

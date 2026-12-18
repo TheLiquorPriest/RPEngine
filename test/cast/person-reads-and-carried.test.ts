@@ -26,7 +26,6 @@ import type { JsonObject } from "rp-harness/contracts";
 import { splitFile } from "../../src/app/guidance";
 import { renderTemplate } from "rp-harness/helpers";
 import { CAST_STORE_AREA, CAST_VIEWS, castFacts, castTools, castViews, type CastDeps, type CastViewName } from "../../src/cast";
-import { CAST_MIGRATIONS } from "../../src/cast/schema";
 import { castClock } from "../../src/cast/kit";
 import { PLACE_OPS, PLACE_STORE_AREA, type PromiseValue } from "../../src/places/fold";
 import { STORY_STORE_AREA } from "../../src/story";
@@ -36,9 +35,9 @@ import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { compileMaps } from "../../src/shared/maps";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
-import { migrateStore, openStore } from "../../src/store";
+import { openStore } from "../../src/store";
 import { WriteQueue } from "../../src/app/database";
-import { Database } from "bun:sqlite";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { hashOf, inventedWorld, registry } from "../store/fixtures";
 import { CHAT, dataOf, openBench, openTable, texts, tokensOf, USER, wordsFromFiles } from "./rig";
 
@@ -49,9 +48,9 @@ const AUTHOR: AgentRef = { id: "author-1", definition: "author" };
 const REFEREE: AgentRef = { id: "ref-1", definition: "referee" };
 const ENSEMBLE: AgentRef = { id: "ens-1", definition: "ensemble", plays: "the-watch" };
 
-const dbs: Database[] = [];
-afterEach(() => {
-  for (const db of dbs.splice(0)) db.close();
+const dbs: TestPgDatabase[] = [];
+afterEach(async () => {
+  for (const db of dbs.splice(0)) await db.close();
 });
 
 function shippedLayout(relPath: string): { render(fields: Readonly<Record<string, unknown>>): { text: string } } {
@@ -272,13 +271,9 @@ function lookTestWorld(): WorldDoc {
 
 async function openLookHarness(world: WorldDoc = lookTestWorld()) {
   const revision = hashJson(world);
-  const db = new Database(":memory:");
-  dbs.push(db);
-  migrateStore(db);
-  for (const m of CAST_MIGRATIONS) {
-    if ("sql" in m) db.run(m.sql);
-    else m.up(db, USER);
-  }
+  const pg = await openTestPgDb();
+  dbs.push(pg);
+  const { db } = pg;
   let clock = 0;
   const store = openStore({
     db,
@@ -438,11 +433,11 @@ describe("4.71 (a) look tool", () => {
       h.s.record(h.s.writeTarget({ chat: CHAT, turn: turn.id, job: null }), [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 60, cause: "tick" } }]),
     );
 
-    const staged = h.s.stateFor(turn.id, null).state;
+    const staged = (await h.s.stateFor(turn.id, null)).state;
     const trialBase = structuredClone(staged);
     trialBase.world.clock = 1200; // 8:00 PM in the table's trial vs 9:00 AM in staged state!
-    await h.writes.run(() => {
-      const trialRow = h.s.trials.open({
+    await h.writes.run(async () => {
+      const trialRow = await h.s.trials.open({
         turn: turn.id,
         chat: CHAT,
         name: "play/hall",
@@ -460,7 +455,7 @@ describe("4.71 (a) look tool", () => {
         now: 100,
       });
       // Inside the table's trial only: open the door so Garrick becomes visible!
-      h.s.trials.appendCall(
+      await h.s.trials.appendCall(
         trialRow.id,
         { index: 0, tool: "map_door", args: { place: "hall", square: [5, 3], state: "open" }, agent: REFEREE, clockBefore: 1200, clockAfter: 1200 },
         [{ lane: "engine", op: "space.door", value: doorEvent({ scope: "hall" }, [5, 3], "open") }],
@@ -486,7 +481,7 @@ describe("4.71 (a) look tool", () => {
 describe("4.71 (b) self_read part lived", () => {
   test("returns a scene's, day's, and turn's moments in lines and whole AFTER they were taken in, and never leaks another person's", async () => {
     const b = await openBench();
-    dbs.push(b.t.db);
+    dbs.push(b.t.pg);
     const setup = await b.t.begin();
     expect(
       (
@@ -539,7 +534,7 @@ describe("4.71 (b) self_read part lived", () => {
       t3.id,
     );
     const p3Id = String((dataOf(p3Res).perceptions as JsonObject[])[0]?.id);
-    const t3Clock = castClock(b.t.store, USER, CHAT, t3.id)!;
+    const t3Clock = (await castClock(b.t.store, USER, CHAT, t3.id))!;
     const day2 = t3Clock.day(t3Clock.now)!;
     await b.t.tie(t3);
 
@@ -618,7 +613,7 @@ describe("4.71 (b) self_read part lived", () => {
     const livedTurnId = await callRead({ part: "lived", turn: t1.id });
     expect((dataOf(livedTurnId).lived as JsonObject[]).map((x) => x.id)).toEqual([p1Id]);
 
-    const replyNum = b.t.record().at.replyOf(t2.id)!;
+    const replyNum = (await b.t.record()).at.replyOf(t2.id)!;
     const livedTurnNum = await callRead({ part: "lived", turn: replyNum });
     expect((dataOf(livedTurnNum).lived as JsonObject[]).map((x) => x.id)).toEqual([p2Id]);
 
@@ -632,7 +627,7 @@ describe("4.71 (b) self_read part lived", () => {
 describe("4.71 (c, d, e) mind_set because, cast:self(carried), and scene.opened.carried", () => {
   test("mind_set persists because, renders it in mind and carried views, names only present carried-toward people, and fires scene.opened.carried only at the first piece", async () => {
     const b = await openBench();
-    dbs.push(b.t.db);
+    dbs.push(b.t.pg);
     const t0 = await b.t.begin();
     expect(
       (
@@ -820,7 +815,7 @@ describe("4.71 (c, d, e) mind_set because, cast:self(carried), and scene.opened.
 describe("4.71 (f) cast_query known_about", () => {
   test("answers two people's lines across memories, knowledge, and perceptions, and refuses a played person's own session in words", async () => {
     const b = await openBench();
-    dbs.push(b.t.db);
+    dbs.push(b.t.pg);
     const turn = await b.t.begin();
     expect(
       (

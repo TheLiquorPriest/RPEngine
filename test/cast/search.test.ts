@@ -50,7 +50,7 @@ async function bram(b: Bench): Promise<string> {
   const turn = await b.t.begin();
   await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id);
   await b.t.tie(turn);
-  return b.t.record().items.values().find((i) => i.part === "casting")?.character ?? "";
+  return (await b.t.record()).items.values().find((i) => i.part === "casting")?.character ?? "";
 }
 
 /** Memories written on one turn of their own. */
@@ -77,7 +77,7 @@ describe("memories found by words through the index", () => {
     const b = await openBench({ search });
     const who = await bram(b);
     await write(b, [memory(who, { text: "The ferry left." }), memory(who, { text: "A bell rang." }), memory(who, { text: "The mill closed." })]);
-    const record = b.t.record();
+    const record = await b.t.record();
     const cues = ["ferry", "oak table", "north gate", "brass key", "bell"];
     const scanned = record.of(who, "memory").filter((m) => touches(m, cues)).map((m) => m.id);
     expect(scanned).toHaveLength(2);
@@ -92,7 +92,7 @@ describe("memories found by words through the index", () => {
     await write(b, [memory(who, { text: "The ferryman owes me a coin.", gist: "Ferryman's debt." })]);
     expect(await recalled(b, "ferryman")).toEqual(["The ferryman owes me a coin."]);
 
-    const id = b.t.record().of(who, "memory")[0]?.id ?? "";
+    const id = (await b.t.record()).of(who, "memory")[0]?.id ?? "";
     await write(b, [memory(who, { text: "The miller owes me a coin.", gist: "Miller's debt." }, id)]);
     expect(await recalled(b, "miller")).toEqual(["The miller owes me a coin."]);
     expect(await recalled(b, "ferryman")).toEqual([]);
@@ -114,8 +114,8 @@ describe("memories found by words through the index", () => {
         memory(who, { text: `Tale ${i}: the ${nouns[i % nouns.length]} waited by the ${places[i % places.length]}, and ${i % 40 === 0 ? "Wren Hale spoke" : "no one spoke"}.`, gist: `Tale ${i}`, ...(i % 40 === 0 ? { who: ["Wren"] } : {}) }),
       ),
     );
-    const record = b.t.record();
-    const clock = b.t.s.headState("chat-a").state.world.clock;
+    const record = await b.t.record();
+    const clock = (await b.t.s.headState("chat-a")).state.world.clock;
     const standing = memoriesNow(record, who, clock, CAST_DEFAULTS);
     expect(standing).toHaveLength(800);
     for (const cue of ["lantern", "Wren Hale", "the kiln by the hollow", "granary", "dragon", "Wren"]) {

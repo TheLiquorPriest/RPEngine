@@ -16,15 +16,15 @@ describe("bindings", () => {
   let shelf: Shelf;
   let index: LoreIndex;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-bindings-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
     shelf = new Shelf();
     const start = startingWorlds(coastWorld());
     // The Author's horizon: the net lofts, where Tobin is.
-    const worlds = { registry: start.registry, at: (user: string, chat: string) => { const at = start.at(user, chat); return at === null ? null : { ...at, horizon: ["net_lofts"] }; } };
-    index = new LoreIndex({ lore: new Lore({ books: shelf, worlds, turns: new Tags(), numbers: db.numbers }), db: db.db, writes: db.writes, path: { overlays: () => [] } });
+    const worlds = { registry: start.registry, at: async (user: string, chat: string) => { const at = await start.at(user, chat); return at === null ? null : { ...at, horizon: ["net_lofts"] }; } };
+    index = new LoreIndex({ lore: new Lore({ books: shelf, worlds, turns: new Tags(), numbers: db.numbers }), db: db.db, writes: db.writes, path: { overlays: async () => [] } });
   });
   afterAll(async () => {
     await db.close();
@@ -68,12 +68,12 @@ describe("bindings", () => {
     const world = { ...coastWorld(), lorePins: { characters: { nell: [{ lore: "keeper_log" }] }, places: { reed_coast: [{ lore: "ferry_draft" }] }, steps: {} } };
     const start = startingWorlds(world);
     // The cast knows Sefa as c-1; the horizon names the net lofts (inside the coast the ferry is pinned to) and Sefa.
-    const worlds = { registry: start.registry, castName: (_u: string, _c: string, said: string) => (said === "c-1" ? "Sefa Moor" : null), at: (user: string, chat: string) => { const at = start.at(user, chat); return at === null ? null : { ...at, horizon: ["net_lofts", "sefa"] }; } };
-    const idx = new LoreIndex({ lore: new Lore({ books: shelf, worlds, turns: new Tags(), numbers: db.numbers }), db: db.db, writes: db.writes, path: { overlays: () => [] } });
+    const worlds = { registry: start.registry, castName: async (_u: string, _c: string, said: string) => (said === "c-1" ? "Sefa Moor" : null), at: async (user: string, chat: string) => { const at = await start.at(user, chat); return at === null ? null : { ...at, horizon: ["net_lofts", "sefa"] }; } };
+    const idx = new LoreIndex({ lore: new Lore({ books: shelf, worlds, turns: new Tags(), numbers: db.numbers }), db: db.db, writes: db.writes, path: { overlays: async () => [] } });
     await idx.entries(AT);
-    await db.writes.run((d) => {
-      d.run("INSERT INTO lore_binding (user, entry, record, linked, aspect, by, created) VALUES (?, ?, 'cast:c-1', 1, 'background', 'casting', 1)", [USER, W.cove_route]);
-      d.run("INSERT INTO lore_binding (user, entry, record, linked, aspect, by, created) VALUES (?, ?, 'Tobin Reed', 0, '', 'run', 1)", [USER, W.tithe_law]);
+    await db.writes.run(async (d) => {
+      await d.run('INSERT INTO lore_binding ("user", entry, record, linked, aspect, by, created) VALUES ($1, $2, \'cast:c-1\', 1, \'background\', \'casting\', 1)', [USER, W.cove_route]);
+      await d.run('INSERT INTO lore_binding ("user", entry, record, linked, aspect, by, created) VALUES ($1, $2, \'Tobin Reed\', 0, \'\', \'run\', 1)', [USER, W.tithe_law]);
     });
     const map = await idx.loreMap({ ...AT, turn: "turn-1", ...scanned([]) });
     expect(map.bound?.map((l) => [l.id, l.bound])).toEqual([

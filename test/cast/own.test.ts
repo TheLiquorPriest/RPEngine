@@ -71,7 +71,7 @@ describe("mind_set", () => {
     expect(odile.error).toBeUndefined();
     const hers = await b.play("mind_set", { entries: [{ kind: "want", text: "The key back." }] }, turn.id, { id: "odile-1", definition: "character", plays: "Odile" });
     const hersId = String((dataOf(hers).entries as JsonObject[])[0]?.id);
-    const bram = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram")?.id ?? "";
+    const bram = (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === "Bram")?.id ?? "";
     await b.t.write(turn, [{ character: bram, part: "mind", item: `imported:${bram}:core.md`, value: { kind: "imported", file: "core.md", text: "Keeps the inn.", entity: "e-bram", filed: false } }], "migration");
 
     expect(() => b.play("mind_set", { entries: [{ kind: "dread", text: "The cellar." }] }, turn.id, BRAM)).toThrow("entries.0.kind: expected one of");
@@ -92,7 +92,7 @@ describe("mind_set", () => {
       "mind reads id, kind, text, about, from, because, drop, why, and a new one needs kind, text.",
       "Nothing was written. Send the call again with that put right.",
     ]);
-    expect(b.t.record(turn).of(bram, "mind").map((m) => m.fields.kind)).toEqual(["imported"]);
+    expect((await b.t.record(turn)).of(bram, "mind").map((m) => m.fields.kind)).toEqual(["imported"]);
     expect(texts(await b.play("mind_set", { entries: [{ kind: "want", text: "Quiet." }] }, turn.id, { id: "author-1", definition: "author" }))).toEqual(["mind_set is a character's own, and this agent plays no one."]);
     // A call with no turn is recorded as the owner's own change of no turn.
     expect((await b.play("mind_set", { entries: [{ kind: "want", text: "Quiet." }] }, null, BRAM)).error).toBeUndefined();
@@ -145,7 +145,7 @@ describe("relate", () => {
       "relationship reads with, text, trust, warmth, respect, fear, from, drop, why, and needs with.",
       "Nothing was written. Send the call again with that put right.",
     ]);
-    expect(b.t.record(turn).items.size).toBe(1);
+    expect((await b.t.record(turn)).items.size).toBe(1);
     expect(() => b.play("relate", {}, turn.id, BRAM)).toThrow("relationships: missing");
   });
 });

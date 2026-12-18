@@ -52,8 +52,8 @@ interface Page {
 }
 
 /** The player's own changes to the engine's state (the holdings a strike lets go or holds again): of no turn, with their source. */
-function ownChanges(t: Table): { op: string; source: string | null }[] {
-  return t.db.query<{ op: string; source: string | null }, [string]>("SELECT op, source FROM change WHERE chat = ? AND by = 'player' AND op NOT LIKE 'cast.%' ORDER BY ord").all(CHAT);
+async function ownChanges(t: Table): Promise<{ op: string; source: string | null }[]> {
+  return await t.db.all<{ op: string; source: string | null }>("SELECT op, source FROM change WHERE chat = $1 AND by = 'player' AND op NOT LIKE 'cast.%' ORDER BY ord", [CHAT]);
 }
 
 /** The Cast page over a table: the routes as the application mounts them, called through each route's own reader and handler; the chat's jobs are `jobs`, none unless given. */
@@ -105,7 +105,7 @@ interface Story {
 async function played(): Promise<Story> {
   const page = pageOn(await openTable());
   const { t } = page;
-  const made = await t.writes.run((db) => ({ bram: addCharacter(db, USER, CHAT, "Bram", 1).id, wren: addCharacter(db, USER, CHAT, "Wren", 1).id, odile: addCharacter(db, USER, CHAT, "Odile", 1).id }));
+  const made = await t.writes.run(async (db) => ({ bram: (await addCharacter(db, USER, CHAT, "Bram", 1)).id, wren: (await addCharacter(db, USER, CHAT, "Wren", 1)).id, odile: (await addCharacter(db, USER, CHAT, "Odile", 1)).id }));
   const { bram, wren, odile } = made;
   const carried = await importedTurn(t, [
     { character: bram, part: "casting", item: `casting:${bram}`, value: { as: "supporting", why: "He keeps the inn." } },
@@ -221,7 +221,7 @@ describe("the cast of a chat", () => {
     const jobs: JobRead[] = [];
     const page = pageOn(await openTable(), undefined, jobs);
     const { t } = page;
-    const { wren, odile } = await t.writes.run((db) => ({ wren: addCharacter(db, USER, CHAT, "Wren", 1).id, odile: addCharacter(db, USER, CHAT, "Odile", 1).id }));
+    const { wren, odile } = await t.writes.run(async (db) => ({ wren: (await addCharacter(db, USER, CHAT, "Wren", 1)).id, odile: (await addCharacter(db, USER, CHAT, "Odile", 1)).id }));
     const turn = await t.begin();
     await t.write(turn, [
       { character: wren, part: "casting", item: `casting:${wren}`, value: { as: "principal" } },
@@ -310,7 +310,7 @@ const ENTRY = "The cellar runs under the square.\n{{// Secret (known to Bram): T
 const SECRET = "wi:vale-book:e-7:0";
 
 /** The minds slice of the engine's state at the chat's head, as today's code keeps it. */
-const minds = (t: Table): never => (t.s.headState(CHAT).state.world.packs.minds ?? {}) as never;
+const minds = async (t: Table): Promise<never> => ((await t.s.headState(CHAT)).state.world.packs.minds ?? {}) as never;
 
 /** Chat B, branched from the chat at its newest reply: the same messages under its own ids, as the chat application shows them. */
 async function branchOf(t: Table): Promise<ShownMessage[]> {
@@ -377,24 +377,24 @@ describe("striking from the page", () => {
     expect(r.error).toBeUndefined();
     const tied = await b.t.tie(turn);
     const [given] = dataOf(r).perceptions as JsonObject[];
-    expect(knowersOf(minds(b.t), SECRET)).toEqual(["wren"]);
+    expect(knowersOf(await minds(b.t), SECRET)).toEqual(["wren"]);
 
     const page = pageOn(b.t);
     const done = await page.strike("Wren", { id: given?.id, struck: true, why: "It was another letter." });
     expect(done).toMatchObject({ changed: true, alsoStruck: given?.knowledge as string[], letGo: [SECRET], notes: [] });
-    expect(knowersOf(minds(b.t), SECRET)).toEqual([]);
+    expect(knowersOf(await minds(b.t), SECRET)).toEqual([]);
     expect((await page.one("Wren")).knowledge.map((k) => [k.struck, k.writes.at(-1)?.by])).toEqual([
       [true, "player"],
       [true, "player"],
     ]);
     // The holding is taken back by the player's own change, which belongs to no turn.
-    expect(ownChanges(b.t)).toEqual([{ op: "minds.forget", source: "player" }]);
+    expect(await ownChanges(b.t)).toEqual([{ op: "minds.forget", source: "player" }]);
   });
 
   test("refuses in the cast's words for an entry the character has not, and for what it cannot read; writes nothing", async () => {
     const { page, wren, ids } = await played();
-    const rows = (): number => page.t.db.query<{ n: number }, []>("SELECT count(*) AS n FROM change WHERE op = 'cast.write'").get()?.n ?? 0;
-    const before = rows();
+    const rows = async (): Promise<number> => (await page.t.db.get<{ n: number }>("SELECT count(*) AS n FROM change WHERE op = 'cast.write'"))?.n ?? 0;
+    const before = await rows();
     // Another character's entry, the casting, an id the record does not hold, someone the cast does not hold.
     await expect(page.strike("Bram", { id: ids.seal, struck: true })).rejects.toMatchObject({ status: 404, message: words("page_no_entry", { who: "Bram", id: ids.seal }) });
     await expect(page.strike("Wren", { id: `casting:${wren}`, struck: true })).rejects.toMatchObject({ status: 404, message: words("page_no_entry", { who: "Wren", id: `casting:${wren}` }) });
@@ -404,7 +404,7 @@ describe("striking from the page", () => {
     await expect(page.strike("Wren", { struck: true })).rejects.toMatchObject({ status: 400 });
     // One user's chat is not another's to strike.
     await expect(page.strike("Wren", { id: ids.seal, struck: true }, OTHER)).rejects.toMatchObject({ status: 404, message: words("no_chat", { id: CHAT }) });
-    expect(rows()).toBe(before);
+    expect(await rows()).toBe(before);
   });
 
   test("taking back a perception's strike stands the knowledge its strike struck with it and holds that knowledge's secret again; knowledge struck apart stays struck, and the answer says so", async () => {
@@ -414,12 +414,12 @@ describe("striking from the page", () => {
     // The player strikes what she knew of the wax on its own, then the whole perception.
     expect(await page.strike("Wren", { id: wax, struck: true })).toMatchObject({ changed: true, letGo: [] });
     expect(await page.strike("Wren", { id: perception, struck: true })).toMatchObject({ alsoStruck: [seal, secret], letGo: [SECRET] });
-    expect(knowersOf(minds(b.t), SECRET)).toEqual([]);
+    expect(knowersOf(await minds(b.t), SECRET)).toEqual([]);
 
     const back = await page.strike("Wren", { id: perception, struck: false });
     expect(back).toMatchObject({ changed: true, alsoStruck: [], letGo: [], alsoStood: [seal, secret], heldAgain: [SECRET] });
     expect(back.notes).toEqual([words("still_struck", { id: wax, from: perception, text: "The wax is still soft." })]);
-    expect(knowersOf(minds(b.t), SECRET)).toEqual(["wren"]);
+    expect(knowersOf(await minds(b.t), SECRET)).toEqual(["wren"]);
     expect((await page.one("Wren")).knowledge.map((k) => [k.id, k.struck])).toEqual([
       [seal, false],
       [wax, true],
@@ -432,10 +432,10 @@ describe("striking from the page", () => {
     const [secret] = knowledge;
     const page = pageOn(b.t);
     expect(await page.strike("Wren", { id: secret, struck: true })).toMatchObject({ changed: true, letGo: [SECRET] });
-    expect(knowersOf(minds(b.t), SECRET)).toEqual([]);
+    expect(knowersOf(await minds(b.t), SECRET)).toEqual([]);
     expect(await page.strike("Wren", { id: secret, struck: false })).toMatchObject({ changed: true, alsoStood: [], heldAgain: [SECRET], notes: [] });
-    expect(knowersOf(minds(b.t), SECRET)).toEqual(["wren"]);
-    expect(ownChanges(b.t)).toEqual([
+    expect(knowersOf(await minds(b.t), SECRET)).toEqual(["wren"]);
+    expect(await ownChanges(b.t)).toEqual([
       { op: "minds.forget", source: "player" },
       { op: "minds.learn", source: "player" },
     ]);
@@ -565,9 +565,9 @@ describe("striking from the page", () => {
   test("a strike made while a turn of the chat is open is applied after the newest reply: it is his own change, not written under the open turn", async () => {
     const { page, ids } = await played();
     const open = await page.t.begin();
-    const own = page.t.s.changes(open.id).length;
+    const own = (await page.t.s.changes(open.id)).length;
     await page.strike("Wren", { id: ids.seal, struck: true });
-    expect(page.t.s.changes(open.id)).toHaveLength(own);
+    expect(await page.t.s.changes(open.id)).toHaveLength(own);
     expect((await page.one("Wren")).knowledge.map((k) => [k.id, k.struck])).toEqual([
       [ids.seal, true],
       [ids.rent, true],
@@ -579,7 +579,7 @@ describe("the perception record and the player's own perception", () => {
   test("lists who on stage has a perception of a turn and who has none, says how the stage was read; a perception he writes closes the gap as his own change, and `knows: []` strikes what it gave", async () => {
     const t = await openTable();
     const first = await t.begin();
-    const { wren, bram } = await t.writes.run((db) => ({ wren: addCharacter(db, USER, CHAT, "Wren", 1).id, bram: addCharacter(db, USER, CHAT, "Bram", 1).id }));
+    const { wren, bram } = await t.writes.run(async (db) => ({ wren: (await addCharacter(db, USER, CHAT, "Wren", 1)).id, bram: (await addCharacter(db, USER, CHAT, "Bram", 1)).id }));
     await t.write(first, [
       { character: wren, part: "casting", item: `casting:${wren}`, value: { as: "principal" } },
       { character: bram, part: "casting", item: `casting:${bram}`, value: { as: "supporting" } },
@@ -597,13 +597,13 @@ describe("the perception record and the player's own perception", () => {
     ]);
 
     // His own change: of no turn, so the turn is not written under and a run in progress is no matter.
-    const changes = t.s.changes(first.id).length;
+    const changes = (await t.s.changes(first.id)).length;
     const written = await page.perceive("Bram", { turn: first.id, reach: "part", content: "The seal glints behind the bar.", knows: ["The seal is chipped."] });
     expect(written.id).not.toBeNull();
     expect(written.knowledge).toHaveLength(1);
     expect(written.entry?.writes[0]).toMatchObject({ turn: null, by: "player" });
     expect(written.entry?.of).toEqual({ turn: first.id, message: 1 });
-    expect(t.s.changes(first.id)).toHaveLength(changes);
+    expect(await t.s.changes(first.id)).toHaveLength(changes);
     expect((await page.record({ turn: first.id })).turns[0]?.people.map((p) => p.perceptions.length)).toEqual([1, 1, 0]);
 
     // He corrects it: he now knows nothing from it, so what it gave is struck.
@@ -622,11 +622,9 @@ describe("the owner's own edits of a character", () => {
     const { t } = page;
     t.shelf.put("entry", "e-112", "Wren's way of speaking", "r1");
     const told0 = told.length;
-    const parts = (): string[] =>
-      t.db
-        .query<{ value: string }, [string]>("SELECT value FROM change WHERE chat = ? AND by = 'player' AND op = 'cast.write' ORDER BY ord")
-        .all(CHAT)
-        .map((c) => String(JSON.parse(c.value).part));
+    const parts = async (): Promise<string[]> =>
+      (await t.db.all<{ value: string }>("SELECT value FROM change WHERE chat = $1 AND by = 'player' AND op = 'cast.write' ORDER BY ord", [CHAT]))
+        .map((c) => String((typeof c.value === "string" ? JSON.parse(c.value) : c.value).part));
 
     // Pinned as supporting, then as principal; a pin stands over the Author's casting, and is told in his own change.
     const pinned = await page.edit("casting", wren, { as: "supporting", pin: true });
@@ -661,7 +659,7 @@ describe("the owner's own edits of a character", () => {
     expect((await page.edit("person", odile, { person: null })).character.person).toBeNull();
 
     // Each is his own change in the story lane, which the briefing tells the Author of; the pages were told each time.
-    expect(parts()).toEqual(["casting", "casting", "casting", "edit", "edit", "edit", "edit", "edit"]);
+    expect(await parts()).toEqual(["casting", "casting", "casting", "edit", "edit", "edit", "edit", "edit"]);
     expect(told.length - told0).toBe(8);
   });
 

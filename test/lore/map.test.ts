@@ -17,10 +17,10 @@ describe("the lore map", () => {
   let db: LoreDb;
   let tags: Tags;
   let lore: Lore;
-  beforeAll(() => {
+  beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-map-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
     tags = new Tags();
     tags.set(USER, CHAT, "turn-1", [
       { id: "entry-lamp", book: ATLAS.id, title: "The lamp room", how: "keyword" },

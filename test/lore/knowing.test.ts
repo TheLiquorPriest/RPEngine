@@ -13,6 +13,7 @@ import type { JsonObject } from "../../src/shared/json";
 import type { LedgerEvent } from "../../src/shared/ledger";
 import { openStore, type Store, type UserStore } from "../../src/store/store";
 import type { TurnRow } from "../../src/store/types";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { CHAT, coastWorld, dbFile, type LoreDb, loreDb, POV, registry, Shelf, Tags, USER, W } from "./fixtures";
 
 const AT = { user: USER, chat: CHAT };
@@ -24,54 +25,57 @@ const ids = (entries: readonly { id: string }[]): string[] => entries.map((e) =>
 describe("who may know a world entry", () => {
   let dir: string;
   let db: LoreDb;
+  let pg: TestPgDatabase;
   let store: Store;
   let s: UserStore;
   let lore: Lore;
   let played = 0;
 
   /** A reply played on the chat, recording `events` as the GM's. */
-  function play(...events: LedgerEvent[]): TurnRow {
+  async function play(...events: LedgerEvent[]): Promise<TurnRow> {
     played++;
-    const turn = s.beginTurn({ chat: CHAT, kind: "normal" });
-    const { changes } = s.addChanges(turn.id, events.map((e) => ({ lane: "engine", op: e.type, value: e as unknown as JsonObject, by: "gm", source: "gm" })));
+    const turn = await s.beginTurn({ chat: CHAT, kind: "normal" });
+    const { changes } = await s.addChanges(turn.id, events.map((e) => ({ lane: "engine", op: e.type, value: e as unknown as JsonObject, by: "gm", source: "gm" })));
     expect(changes.every((c) => c.applied)).toBe(true);
-    return s.tieTurn(turn.id, { message: `message-${played}`, hash: `hash-${played}`, date: played });
+    return await s.tieTurn(turn.id, { message: `message-${played}`, hash: `hash-${played}`, date: played });
   }
 
   /** Whether the drowned crown's gate holds where the chat's path stands now. */
-  function crownGateHolds(): boolean {
-    const at = storeWorlds(store).at(USER, CHAT);
+  async function crownGateHolds(): Promise<boolean> {
+    const at = await storeWorlds(store).at(USER, CHAT);
     const entry = at?.world.lore.drowned_crown;
     if (!at || !entry) throw new Error("the coast's world was not read");
     return loreGateReader(at.registry, at.world, at.state)(entry);
   }
 
-  beforeAll(() => {
+  beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-knowing-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
+    pg = await openTestPgDb();
     const world = coastWorld();
     const revision = hashJson(world);
-    store = openStore({ db: ":memory:", registry: registry(), worlds: (r) => (r === revision ? world : undefined) });
+    store = openStore({ db: pg.db, registry: registry(), worlds: (r) => (r === revision ? world : undefined) });
     s = store.user(USER);
-    s.createChat({ id: CHAT, world: world.id, revision });
+    await s.createChat({ id: CHAT, world: world.id, revision });
     lore = new Lore({ books: new Shelf(), worlds: storeWorlds(store), turns: new Tags(), numbers: db.numbers });
   });
   afterAll(async () => {
     store.close();
+    await pg.close();
     await db.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
   test("a secret is read by its holder before its gate holds, and by nobody else even after it holds", async () => {
-    expect(crownGateHolds()).toBe(false);
+    expect(await crownGateHolds()).toBe(false);
     expect(ids(await lore.readAs(AT, "orrin", CROWN))).toEqual(CROWN);
     for (const who of [POV, "sefa", "tobin"]) expect(await lore.readAs(AT, who, CROWN)).toEqual([]);
     expect(ids(await lore.searchAs(AT, "orrin", { text: "crown" }))).toEqual(CROWN);
     expect(await lore.searchAs(AT, "tobin", { text: "crown" })).toEqual([]);
 
-    play({ type: "set", entity: POV, field: "place", value: "lighthouse" });
-    expect(crownGateHolds()).toBe(true);
+    await play({ type: "set", entity: POV, field: "place", value: "lighthouse" });
+    expect(await crownGateHolds()).toBe(true);
     expect(ids(await lore.readAs(AT, "orrin", CROWN))).toEqual(CROWN);
     for (const who of [POV, "sefa", "tobin"]) expect(await lore.readAs(AT, who, CROWN)).toEqual([]);
     expect(await lore.searchAs(AT, POV, { text: "crown" })).toEqual([]);
@@ -84,15 +88,15 @@ describe("who may know a world entry", () => {
     expect(await lore.readAs(AT, "tobin", COVE)).toEqual([]);
 
     // What a turn has staged counts at that turn, and nowhere else until it is played.
-    const open = s.beginTurn({ chat: CHAT, kind: "normal" });
-    s.addChanges(open.id, [{ lane: "engine", op: "link", value: { type: "link", rel: "knows", from: "tobin", to: "sefa" }, by: "gm", source: "gm" }, { lane: "engine", op: "link", value: { type: "link", rel: "knows", from: "tobin", to: "smugglers_cove" }, by: "gm", source: "gm" }]);
+    const open = await s.beginTurn({ chat: CHAT, kind: "normal" });
+    await s.addChanges(open.id, [{ lane: "engine", op: "link", value: { type: "link", rel: "knows", from: "tobin", to: "sefa" }, by: "gm", source: "gm" }, { lane: "engine", op: "link", value: { type: "link", rel: "knows", from: "tobin", to: "smugglers_cove" }, by: "gm", source: "gm" }]);
     expect(ids(await lore.readAs({ ...AT, turn: open.id }, "tobin", COVE))).toEqual(COVE);
     expect(await lore.readAs(AT, "tobin", COVE)).toEqual([]);
-    s.dropTurn(open.id);
+    await s.dropTurn(open.id);
 
-    play({ type: "link", rel: "knows", from: "tobin", to: "sefa" });
+    await play({ type: "link", rel: "knows", from: "tobin", to: "sefa" });
     expect(await lore.readAs(AT, "tobin", COVE)).toEqual([]);
-    play({ type: "link", rel: "knows", from: "tobin", to: "smugglers_cove" });
+    await play({ type: "link", rel: "knows", from: "tobin", to: "smugglers_cove" });
     expect(ids(await lore.readAs(AT, "tobin", COVE))).toEqual(COVE);
     expect(await lore.readAs(AT, POV, COVE)).toEqual([]);
   });
@@ -138,9 +142,9 @@ describe("who may know a world entry", () => {
     const fact = { type: "minds.fact", data: { fact: { id: "lore:drowned_crown", kind: "lore", claim: "Orrin hid the old queen's crown under the lighthouse stair.", about: [], truth: "true" } } } as unknown as LedgerEvent;
     const learn = (who: string, confidence: number): LedgerEvent => ({ type: "minds.learn", data: { who: [who], fact: "lore:drowned_crown", how: "told", by: "orrin", evidence: [], belief: "true", confidence, keptFrom: "everyone", msg: null, at: 1 } } as unknown as LedgerEvent);
     // Not sure enough: a suspicion makes no one a holder. Sure enough, told by Orrin, Sefa reads it, the gate shut or open, and Tobin still does not.
-    play(fact, learn("tobin", 0.4));
+    await play(fact, learn("tobin", 0.4));
     expect(await lore.readAs(AT, "tobin", CROWN)).toEqual([]);
-    play(learn("sefa", 1));
+    await play(learn("sefa", 1));
     expect(ids(await lore.readAs(AT, "sefa", CROWN))).toEqual(CROWN);
     expect(ids(await lore.searchAs(AT, "sefa", { text: "crown" }))).toEqual(CROWN);
     expect(await lore.readAs(AT, "tobin", CROWN)).toEqual([]);

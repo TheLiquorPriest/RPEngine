@@ -14,10 +14,10 @@ describe("one reader over the books and the world", () => {
   let dir: string;
   let db: LoreDb;
   let lore: Lore;
-  beforeAll(() => {
+  beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-read-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
     lore = new Lore({ books: new Shelf(), worlds: startingWorlds(), turns: new Tags(), numbers: db.numbers });
   });
   afterAll(async () => {
@@ -137,7 +137,7 @@ describe("a search through the index", () => {
   test("an entry named only by words the ranking leaves out is still found by its name said whole", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rpe-lore-read-"));
     const { file, backups } = dbFile(dir);
-    const db = loreDb(file, backups);
+    const db = await loreDb(file, backups);
     const shelf = new IndexedShelf();
     shelf.users.get(USER)?.entries.push({ id: "entry-them", book: ATLAS.id, comment: "Them", content: "The creatures of the deep marsh, never named aloud.", keys: ["them"], secondaryKeys: [], disabled: false, constant: false, vectorized: false, extensions: {}, revision: 1 });
     const lore = new Lore({ books: shelf, worlds: startingWorlds(), turns: new Tags(), numbers: db.numbers });

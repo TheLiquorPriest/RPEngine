@@ -99,7 +99,7 @@ describe("what a press needs, in words", () => {
   test("a parameter left out is said by its label, and one that takes one of a list by the names the Money panel's offers show, never an id", async () => {
     const bed = makeBed();
     await bed.plays("modern_slice_of_life");
-    const { registry, world, state } = headOf(bed.store, USER, CHAT);
+    const { registry, world, state } = await headOf(bed.store, USER, CHAT);
     const ctx = registry.context(world, state);
     const products = creditProducts(ctx);
     const apply = findAction(registry, world, "apply_credit");

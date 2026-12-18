@@ -37,11 +37,11 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 describe("the story brief", () => {
   test("holds exactly the open scene, the hot threads, the arcs of who the scene has on stage, the futures due, and the player model", async () => {
     const t = await openTable();
-    const clock = storyClock(t.store, USER, CHAT, null);
+    const clock = await storyClock(t.store, USER, CHAT, null);
     if (clock === null) throw new Error("the invented world keeps a clock");
     const at = (text: string): number => clock.read(text) ?? Number.NaN;
     await t.play([{ part: "scene", item: null, value: { title: "The ford", who: ["Corvin"] } }]);
-    const ford = t.record().of("scene")[0]?.id ?? "";
+    const ford = (await t.record()).of("scene")[0]?.id ?? "";
     await t.play([
       { part: "scene", item: ford, value: { close: true, summary: "Corvin is left at the ford." } },
       { part: "scene", item: null, value: { title: "The mill", who: ["Mira", "Tobin"], purpose: "Find the ledger.", tension: "Tobin lies about the key.", wants: "Mira wants the ledger.", ends: "The ledger is found." } },
@@ -60,7 +60,7 @@ describe("the story brief", () => {
       { part: "player", item: null, value: { text: "A dropped note.", drop: true } },
     ]);
     const turn = await t.begin();
-    const brief = storyBrief({ store: t.store, user: USER, chat: CHAT, turn: turn.id, layout: layouts["story-brief"] as TemplatePart });
+    const brief = await storyBrief({ store: t.store, user: USER, chat: CHAT, turn: turn.id, layout: layouts["story-brief"] as TemplatePart });
     const f = brief.fields;
     expect(f.scene).toMatchObject({ title: "The mill", who: { ".": ["Mira", "Tobin"] }, from: 2, to: 4 });
     expect(f.threads?.items.map((x) => x.text)).toEqual(["Where is the mill's ledger?"]);
@@ -87,9 +87,9 @@ describe("the story brief", () => {
       { part: "scene", item: null, value: { title: "The mill", who: ["Mira"] } },
       { part: "arc", item: keyedItemId("arc", "Mira"), value: { who: "Mira", stands: "Wary." } },
     ]);
-    const mill = t.record().of("scene")[0]?.id ?? "";
+    const mill = (await t.record()).of("scene")[0]?.id ?? "";
     await t.play([{ part: "scene", item: mill, value: { close: true } }]);
-    const brief = storyBrief({ store: t.store, user: USER, chat: CHAT, turn: null, layout: layouts["story-brief"] as TemplatePart });
+    const brief = await storyBrief({ store: t.store, user: USER, chat: CHAT, turn: null, layout: layouts["story-brief"] as TemplatePart });
     expect(brief).toEqual({ text: "", fields: {} });
   });
 
@@ -103,12 +103,12 @@ describe("the story brief", () => {
       { part: "scene", item: null, value: { title: "Recalled", first: "m0", last: "m1", close: true, summary: "Mira's father sold the mill." } },
     ]);
     const layout = layouts["story-brief"] as TemplatePart;
-    const brief = (): StoryBrief => storyBrief({ store: t.store, user: USER, chat: CHAT, turn: null, layout });
-    expect(brief().fields.scene).toMatchObject({ title: "The mill" });
+    const brief = (): Promise<StoryBrief> => storyBrief({ store: t.store, user: USER, chat: CHAT, turn: null, layout });
+    expect((await brief()).fields.scene).toMatchObject({ title: "The mill" });
 
     await t.removeIds(["m0"]);
-    expect(t.record().current("scene")?.fields.title).toBe("The mill");
-    const after = brief();
+    expect((await t.record()).current("scene")?.fields.title).toBe("The mill");
+    const after = await brief();
     expect(after.fields.scene).toMatchObject({ title: "The mill" });
     expect(after.fields.arcs?.items.map((x) => x.who)).toEqual(["Mira"]);
     expect(after.text).not.toContain("Recalled");
@@ -123,7 +123,7 @@ describe("the record's parts for the story so far", () => {
       { part: "scene", item: null, value: { title: "The ford" } },
       { part: "beat", item: null, value: { text: "Wren fords the river." } },
     ]);
-    const ford = t.record().of("scene")[0]?.id ?? "";
+    const ford = (await t.record()).of("scene")[0]?.id ?? "";
     await t.play([
       { part: "beat", item: null, value: { text: "Wren's boots fill with water." } },
       { part: "scene", item: ford, value: { summary: "Wren crosses the ford, soaked.", close: true } },
@@ -136,7 +136,7 @@ describe("the record's parts for the story so far", () => {
     const open = await t.begin();
     await t.write(open, [{ part: "beat", item: null, value: { text: "Not saved yet." } }]);
 
-    const parts = storyRecordParts({ store: t.store, user: USER, chat: CHAT, turn: open.id });
+    const parts = await storyRecordParts({ store: t.store, user: USER, chat: CHAT, turn: open.id });
     expect(parts).toEqual({
       chapters: [],
       scenes: [{ from: 0, to: 3, text: "Wren crosses the ford, soaked." }],
@@ -155,9 +155,9 @@ describe("the record's parts for the story so far", () => {
     expect(shown.text).not.toContain("boots");
 
     // Once the chapter has its summary, the parts carry it.
-    const chapter = t.record(open).of("chapter")[0]?.id ?? "";
+    const chapter = (await t.record(open)).of("chapter")[0]?.id ?? "";
     await t.write(open, [{ part: "chapter", item: chapter, value: { summary: "Wren reaches the road.", close: true } }]);
     await t.tie(open);
-    expect(storyRecordParts({ store: t.store, user: USER, chat: CHAT, turn: null }).chapters).toEqual([{ from: 0, to: 7, text: "Wren reaches the road." }]);
+    expect((await storyRecordParts({ store: t.store, user: USER, chat: CHAT, turn: null })).chapters).toEqual([{ from: 0, to: 7, text: "Wren reaches the road." }]);
   });
 });

@@ -33,7 +33,7 @@ function shelf(): { read: BookReader; asked: string[] } {
 }
 
 /** The minds slice of the engine's state at the chat's head, as today's code keeps it; none before anything is in it. */
-const minds = (b: Bench): { knowledge?: { facts: Record<string, JsonObject> } } => (b.t.s.headState(CHAT).state.world.packs.minds ?? {}) as never;
+const minds = async (b: Bench): Promise<{ knowledge?: { facts: Record<string, JsonObject> } }> => ((await b.t.s.headState(CHAT)).state.world.packs.minds ?? {}) as never;
 
 /** Bram, Odile and Wren cast in one played turn; the chat holds no fact of any secret. */
 async function cast(b: Bench): Promise<void> {
@@ -41,7 +41,7 @@ async function cast(b: Bench): Promise<void> {
   const r = await b.call("cast_update", { operations: ["Bram", "Odile", "Wren"].map((who) => ({ op: "cast", who, as: "principal" })) }, turn.id);
   expect(r.error).toBeUndefined();
   await b.t.tie(turn);
-  expect(minds(b).knowledge?.facts ?? {}).toEqual({});
+  expect((await minds(b)).knowledge?.facts ?? {}).toEqual({});
 }
 
 describe("a secret the chat holds no fact of yet", () => {
@@ -66,16 +66,16 @@ describe("a secret the chat holds no fact of yet", () => {
     expect(books.asked).toEqual(["vale-book/e-7"]);
     const played = await b.t.tie(turn);
 
-    expect(minds(b).knowledge?.facts[SECRET]).toMatchObject({ id: SECRET, kind: "wi", claim: "The reeve forged the seal.", truth: "true" });
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual(["odile", "wren"]);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([SECRET_LIVE]);
-    expect(heldSecrets(minds(b), "bram").lore).toEqual([]);
+    expect((await minds(b)).knowledge?.facts[SECRET]).toMatchObject({ id: SECRET, kind: "wi", claim: "The reeve forged the seal.", truth: "true" });
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual(["odile", "wren"]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([SECRET_LIVE]);
+    expect(heldSecrets(await minds(b), "bram").lore).toEqual([]);
 
     await b.t.tie(await b.t.swipe());
-    expect(minds(b).knowledge?.facts[SECRET]).toBeUndefined();
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
+    expect((await minds(b)).knowledge?.facts[SECRET]).toBeUndefined();
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual([]);
     await b.t.showSwipe(played);
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual(["odile", "wren"]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual(["odile", "wren"]);
   });
 
   test("a secret of the world's own lore is recorded from its entry", async () => {
@@ -87,8 +87,8 @@ describe("a secret the chat holds no fact of yet", () => {
     const r = await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "The ledger falls open at the reeve's page.", secrets: ["lore:reeve-debt"] }] }, turn.id);
     expect(r.error).toBeUndefined();
     await b.t.tie(turn);
-    expect(minds(b).knowledge?.facts["lore:reeve-debt"]).toMatchObject({ kind: "lore", claim: "The reeve owes the Lamplighters forty crowns.", about: ["bram"] });
-    expect(heldSecrets(minds(b), "bram").lore).toEqual(["reeve-debt"]);
+    expect((await minds(b)).knowledge?.facts["lore:reeve-debt"]).toMatchObject({ kind: "lore", claim: "The reeve owes the Lamplighters forty crowns.", about: ["bram"] });
+    expect(heldSecrets(await minds(b), "bram").lore).toEqual(["reeve-debt"]);
   });
 
   test("a secret the lore does not hold is left out and said: the perception is written, and no fact is recorded", async () => {
@@ -101,7 +101,7 @@ describe("a secret the chat holds no fact of yet", () => {
     expect(r.reports).toContain("Operation 1 (perception): this chat holds no secret wi:vale-book:e-7:5.");
     expect(r.reports).toContain("Operation 1 (perception): this chat holds no secret lore:no-such-entry.");
     await b.t.tie(turn);
-    expect(minds(b).knowledge?.facts ?? {}).toEqual({});
+    expect((await minds(b)).knowledge?.facts ?? {}).toEqual({});
   });
 });
 
@@ -125,7 +125,7 @@ describe("striking what gave a holding", () => {
     expect(s?.struck).toEqual(p1?.knowledge);
     expect(s?.lets_go).toBeUndefined();
     // Her own finding still gives it.
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual(["odile"]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual(["odile"]);
 
     const [k2] = p2?.knowledge as string[];
     const r = await b.call("cast_update", { operations: [{ op: "knowledge", who: "Odile", id: k2, drop: true, why: "The tools were someone else's." }] }, third.id);
@@ -134,12 +134,12 @@ describe("striking what gave a holding", () => {
     expect((dataOf(r).operations as JsonObject[])[0]?.lets_go).toEqual([SECRET]);
     const done = await b.t.tie(third);
     expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([]);
     const known = dataOf(await b.call("cast_query", { who: "Odile", part: "knowledge" }, null)).knowledge as JsonObject[];
     expect(known).toEqual([]);
 
     await b.t.tie(await b.t.swipe());
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual(["odile"]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual(["odile"]);
     await b.t.showSwipe(done);
     expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
   });
@@ -174,7 +174,7 @@ describe("striking what gave a holding", () => {
     expect(JSON.stringify(known)).not.toContain(SECRET);
     // Who holds no secret is answered with its rows alone.
     expect(dataOf(await b.call("cast_query", { who: "Wren", part: "knowledge" }, null)).knowledge).toEqual([]);
-    expect(heldSecrets(minds(b), "bram").lore).toEqual([KEY_LIVE]);
+    expect(heldSecrets(await minds(b), "bram").lore).toEqual([KEY_LIVE]);
     expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
 
     // A correction that sends neither leaves their knowledge as it stands.
@@ -210,15 +210,15 @@ describe("a holding written through cast_update", () => {
     expect(odile).toMatchObject({ holds: [KEY], now: { secret: KEY, how: "She had the key cut herself." } });
     expect(bram).toMatchObject({ holds: [SECRET], now: { text: "The reeve's seal is forged.", secret: SECRET } });
     const played = await b.t.tie(turn);
-    expect(minds(b).knowledge?.facts[KEY]).toMatchObject({ claim: "Odile keeps the only key." });
-    expect(minds(b).knowledge?.facts[SECRET]).toMatchObject({ claim: "The reeve forged the seal." });
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([KEY_LIVE]);
-    expect(heldSecrets(minds(b), "bram").lore).toEqual([SECRET_LIVE]);
+    expect((await minds(b)).knowledge?.facts[KEY]).toMatchObject({ claim: "Odile keeps the only key." });
+    expect((await minds(b)).knowledge?.facts[SECRET]).toMatchObject({ claim: "The reeve forged the seal." });
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([KEY_LIVE]);
+    expect(heldSecrets(await minds(b), "bram").lore).toEqual([SECRET_LIVE]);
 
     await b.t.tie(await b.t.swipe());
-    expect(knowersOf(minds(b) as never, KEY)).toEqual([]);
+    expect(knowersOf((await minds(b)) as never, KEY)).toEqual([]);
     await b.t.showSwipe(played);
-    expect(knowersOf(minds(b) as never, KEY)).toEqual(["odile"]);
+    expect(knowersOf((await minds(b)) as never, KEY)).toEqual(["odile"]);
   });
 
   test("knowledge given another secret holds the new one and lets the old go; a secret that cannot be held is left out and said, and knowledge with nothing else is not written", async () => {
@@ -234,7 +234,7 @@ describe("a holding written through cast_update", () => {
     expect(moved.error).toBeUndefined();
     expect((dataOf(moved).operations as JsonObject[])[0]).toMatchObject({ holds: [KEY], lets_go: [SECRET] });
     await b.t.tie(second);
-    expect(heldSecrets(minds(b), "bram").lore).toEqual([KEY_LIVE]);
+    expect(heldSecrets(await minds(b), "bram").lore).toEqual([KEY_LIVE]);
 
     const third = await b.t.begin();
     const half = await b.call("cast_update", { operations: [{ op: "knowledge", who: "Odile", text: "The cellar floods in spring.", secret: "wi:vale-book:e-7:5" }] }, third.id);
@@ -249,7 +249,7 @@ describe("a holding written through cast_update", () => {
     expect(texts(none)).toContain("Nothing was written. Send the call again with that put right.");
     await b.t.tie(third);
     expect((dataOf(await b.call("cast_query", { who: "Odile", part: "knowledge" }, null)).knowledge as JsonObject[]).map((k) => k.text)).toEqual(["The cellar floods in spring."]);
-    expect(heldSecrets(minds(b), "odile").lore).toEqual([]);
+    expect(heldSecrets(await minds(b), "odile").lore).toEqual([]);
   });
 
   test("a secret the chat does not hold names as many of the nearest it holds as the chat's engine.nearMatches says", async () => {
@@ -284,7 +284,7 @@ describe("a holding written whole, and held by the character's own person", () =
     expect(wordsFromFiles(r)).toBe(true);
     expect(r.reports).toContain("Operation 2 (perception): Wren was named as the one who told Wren; it is kept as first hand.");
     await b.t.tie(turn);
-    const holdings = (minds(b) as unknown as { knowledge: { holdings: Record<string, Record<string, JsonObject>> } }).knowledge.holdings;
+    const holdings = ((await minds(b)) as unknown as { knowledge: { holdings: Record<string, Record<string, JsonObject>> } }).knowledge.holdings;
     expect(holdings.odile?.[SECRET]).toMatchObject({ how: "inferred", belief: "uncertain", confidence: 0.4 });
     expect(holdings.wren?.[SECRET]).toMatchObject({ how: "witnessed", belief: "true", confidence: 0.8 });
   });

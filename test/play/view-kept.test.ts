@@ -18,7 +18,7 @@ describe("a chat's state view", () => {
     await bed.plays("modern_slice_of_life");
     await bed.turn();
     const view = await bed.state();
-    const state = bed.store.user(USER).headState(CHAT).state.world;
+    const state = (await bed.store.user(USER).headState(CHAT)).state.world;
     const doc = bed.store.env.worlds(state.revision);
     if (doc === undefined) throw new Error("the chat's world is not kept");
     const world = playedWorld(doc, state);
@@ -64,7 +64,7 @@ describe("a chat's state view", () => {
     const next = await bed.state();
     expect(next.panels).not.toBe(first.panels);
     expect(await bed.service.orgPage(USER, CHAT, org)).not.toBe(page);
-    expect(next.hud?.clock.minutes).toBe(s.headState(CHAT).state.world.clock);
+    expect(next.hud?.clock.minutes).toBe((await s.headState(CHAT)).state.world.clock);
   });
 
   test("is built again once the application's lines are given again, as a history file written gives them", async () => {

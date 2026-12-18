@@ -19,10 +19,10 @@ describe("a continue's held story changes", () => {
     await t.writes.run(() => recordStory(t.store, { ...AUTHOR, turn: held.id }, [{ part: "beat", item: null, value: { text: "The continue's beat." } }, { entry: "e-1", note: "The toll is paid." }]));
     await t.writes.run(() => t.s.joinTurn(held.id, extended.id));
 
-    expect(t.record().of("beat").map((b) => b.fields.text)).toEqual(["Wren pays the toll.", "The continue's beat."]);
-    expect(t.record().of("beat").map((b) => b.touched)).toEqual([extended.id, extended.id]);
-    expect(overlayRows(t.store, USER, CHAT, null).map((o) => [o.entry, o.note, o.turn])).toEqual([["e-1", "The toll is paid.", extended.id]]);
-    expect(() => t.record(held)).toThrow(JoinedTurnError);
+    expect((await t.record()).of("beat").map((b) => b.fields.text)).toEqual(["Wren pays the toll.", "The continue's beat."]);
+    expect((await t.record()).of("beat").map((b) => b.touched)).toEqual([extended.id, extended.id]);
+    expect((await overlayRows(t.store, USER, CHAT, null)).map((o) => [o.entry, o.note, o.turn])).toEqual([["e-1", "The toll is paid.", extended.id]]);
+    await expect(t.record(held)).rejects.toBeInstanceOf(JoinedTurnError);
     await expect(t.writes.run(() => writeStory(t.store, { ...AUTHOR, turn: held.id }, [{ part: "beat", item: null, value: { text: "Late." } }]))).rejects.toBeInstanceOf(JoinedTurnError);
   });
 });

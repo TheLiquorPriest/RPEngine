@@ -45,7 +45,7 @@ describe("a cast write's source", () => {
     expect(said(unnamed)).not.toContain("names no source");
 
     // What the store keeps on each change: the source's kind, and what it cites.
-    const rows = b.t.s.changes(turn.id).filter((c) => c.op === "cast.write");
+    const rows = (await b.t.s.changes(turn.id)).filter((c) => c.op === "cast.write");
     const kept = rows.map((c) => [(c.value as JsonObject).part, c.source, c.cite]);
     expect(kept).toContainEqual(["knowledge", null, null]);
     expect(kept).toContainEqual(["knowledge", "lore", { lore: "e-12" }]);
@@ -78,7 +78,7 @@ describe("a cast write's source", () => {
     expect(said(writes[1]!)).toMatch(/\\"source\\":\s*\\"character\\"/);
     expect(said(writes[2]!)).toMatch(/\\"source\\":\s*\\"character\\"/);
     // What the store keeps: every write of its own, the taken-in mark and the dream's settling among them, is the character's.
-    const own = b.t.s.changes(turn.id).filter((c) => c.op === "cast.write" && c.handle === BRAM.id);
+    const own = (await b.t.s.changes(turn.id)).filter((c) => c.op === "cast.write" && c.handle === BRAM.id);
     expect(own.length).toBeGreaterThanOrEqual(5);
     expect(own.filter((c) => c.source !== "character").map((c) => (c.value as JsonObject).part)).toEqual([]);
   });

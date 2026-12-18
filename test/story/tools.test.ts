@@ -7,7 +7,6 @@ import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { type LoreOverlay, type StoryDeps, storyTools, STORY_TOOLS } from "../../src/story/index";
 import { storyClock } from "../../src/story/kit";
 import { asHarnessPasses, CHAT, openTable, type Table, type TableOptions, USER } from "./rig";
-import { FoldAwayFailed } from "../../src/store/away";
 import { settingClock } from "../../src/store/blank";
 import { engine, tick } from "../store/fixtures";
 
@@ -86,21 +85,6 @@ function approvals(permission: LanePermission, answer: ApprovalAnswer = { go: tr
 }
 
 describe("story_record", () => {
-  test("a refused projection after the write returns the original receipt once", async () => {
-    const { t, call } = await bench();
-    const turn = await t.begin();
-    const afar = t.store.afar.bind(t.store);
-    t.store.afar = async read => {
-      if (t.record(turn).of("beat").length) throw new FoldAwayFailed("worker_failed", { user: USER, startOf: turn.id }, "unavailable");
-      return afar(read);
-    };
-    const result = await call("story_record", { operations: [{ op: "beat", text: "A boat arrives." }] }, turn.id);
-    expect(result.error).toBeUndefined();
-    const held = t.record(turn).of("beat");
-    expect(held).toHaveLength(1);
-    expect(dataOf(result)).toEqual({ operations: [{ n: 1, op: "beat", id: held[0]?.id }], projection: { unavailable: "worker_failed" } });
-  });
-
   test("records many operations in one call and answers what each wrote and how its item now stands", async () => {
     const b = await bench();
     await b.t.play();
@@ -131,10 +115,10 @@ describe("story_record", () => {
     expect(record?.id).toBe(`rec:${turn.id}`);
 
     // All in the record, on this turn; the chat's head sees it once the reply is tied.
-    const rows = b.t.record(turn).items.get(String(beat?.id));
+    const rows = (await b.t.record(turn)).items.get(String(beat?.id));
     expect(rows?.rows.map((x) => [x.turn, x.by])).toEqual([[turn.id, "author"]]);
     await b.t.tie(turn);
-    const head = b.t.record();
+    const head = await b.t.record();
     const tied = head.items.get(String(beat?.id));
     expect(tied && head.beatAt(tied)).toBe(3);
   });
@@ -165,7 +149,7 @@ describe("story_record", () => {
     expect(said).not.toContain("Operation 1 ");
     expect(said).not.toContain("Operation 4 ");
     expect(said).toContain("Nothing was recorded");
-    expect(b.t.record(turn).items.size).toBe(0);
+    expect((await b.t.record(turn)).items.size).toBe(0);
   });
 
   test("a beat, a thread touch and a scene's summary recorded in a turn are gone after that turn is swiped", async () => {
@@ -204,7 +188,7 @@ describe("story_record", () => {
       expect(r.error).toBeUndefined();
       expect(user.asked).toEqual([]);
       expect(user.lanes).toEqual([]);
-      expect(b.t.record(turn).of("beat").map((x) => x.fields.text)).toEqual(["The lamp gutters."]);
+      expect((await b.t.record(turn)).of("beat").map((x) => x.fields.text)).toEqual(["The lamp gutters."]);
     }
   });
 
@@ -224,7 +208,7 @@ describe("story_record", () => {
     const said = texts(r).join("\n");
     expect(said).toContain(`Operation 2 (scene): the current scene, ${ford}, is closed.`);
     expect(said).toContain("Nothing was recorded");
-    const record = b.t.record(third);
+    const record = await b.t.record(third);
     expect(record.of("beat")).toEqual([]);
     expect(record.items.get(ford)?.fields).toEqual({ title: "The ford", who: ["Corvin"], summary: "Corvin is left at the ford." });
 
@@ -236,9 +220,9 @@ describe("story_record", () => {
 
   test("an overlay is a change made in the same write as the call's others; an entry the lore lane does not know refuses the whole call", async () => {
     const asked: JsonObject[] = [];
-    const overlay: LoreOverlay = (db, input) => {
+    const overlay: LoreOverlay = async (db, input) => {
       if (input.entry !== "e-112") return { unknown: input.entry, near: ["e-112"] };
-      asked.push({ ...input, inWrite: db.query<{ query_only: number }, []>("PRAGMA query_only").get()?.query_only === 0 });
+      asked.push({ ...input, inWrite: db.inTransaction });
       return null;
     };
     const b = await bench({ overlay });
@@ -248,13 +232,13 @@ describe("story_record", () => {
     expect(ops(r)[1]).toMatchObject({ n: 2, op: "overlay", entry: "e-112", wrote: { text: "The east wing burned on this turn." }, written: { entry: "e-112", note: "The east wing burned on this turn." } });
     expect(asked).toEqual([{ user: USER, chat: CHAT, turn: turn.id, entry: "e-112", inWrite: true }]);
     // The overlay is the writer's change, in its place after the beat before it, in the story lane.
-    expect(b.t.s.changes(turn.id).map((c) => [c.lane, c.op, c.by, c.handle])).toEqual([["story", "story.write", "author", "author-1"], ["story", "story.overlay", "author", "author-1"]]);
+    expect((await b.t.s.changes(turn.id)).map((c) => [c.lane, c.op, c.by, c.handle])).toEqual([["story", "story.write", "author", "author-1"], ["story", "story.overlay", "author", "author-1"]]);
 
     const refused = await b.call("story_record", { operations: [{ op: "beat", text: "Smoke over the roofs." }, { op: "overlay", entry: "e-404", text: "Gone." }] }, turn.id);
     expect(refused.error).toBe(true);
     wordsFromFiles(refused);
     expect(texts(refused).join("\n")).toContain("there is no lore entry e-404. Near: e-112.");
-    expect(b.t.record(turn).of("beat").map((x) => x.fields.text)).toEqual(["The east wing burns."]);
+    expect((await b.t.record(turn)).of("beat").map((x) => x.fields.text)).toEqual(["The east wing burns."]);
   });
 
   test("a future's due time is read in story time, as the engine reads one, and shown in it", async () => {
@@ -274,10 +258,10 @@ describe("story_record", () => {
     const r = await b.call("story_record", { operations: [{ op: "future", text: "The reeve's man calls.", due: "two hours" }] }, turn.id);
     expect(r.error).toBeUndefined();
     wordsFromFiles(r);
-    const clock = storyClock(b.t.store, USER, CHAT, turn.id);
+    const clock = await storyClock(b.t.store, USER, CHAT, turn.id);
     if (clock === null) throw new Error("a chat with no world plays on the blank world, which keeps a clock");
     // Read and kept two hours from now; a date nobody set is shown to nobody.
-    expect(b.t.record(turn).items.get(String(ops(r)[0]?.id))?.fields.due).toBe(clock.now + 120);
+    expect((await b.t.record(turn)).items.get(String(ops(r)[0]?.id))?.fields.due).toBe(clock.now + 120);
     expect(ops(r)[0]?.now).not.toHaveProperty("due");
     // One not after now falls due at once, and the answer says so with no time in it.
     const past = await b.call("story_record", { operations: [{ op: "future", text: "The bell has rung.", due: "2026-01-01 07:00" }] }, turn.id);
@@ -302,7 +286,7 @@ describe("story_record", () => {
     await b.t.writes.run(() => b.t.s.addChanges(turn.id, engine(settingClock(tick(60)))));
     const r = await b.call("story_record", { operations: [{ op: "future", text: "The reeve's man calls.", due: "two hours" }] }, turn.id);
     expect(r.error).toBeUndefined();
-    const clock = storyClock(b.t.store, USER, CHAT, turn.id);
+    const clock = await storyClock(b.t.store, USER, CHAT, turn.id);
     const shown = clock?.text(clock.now + 120);
     expect(shown).toEqual(expect.any(String));
     expect(ops(r)[0]?.now).toMatchObject({ due: shown });

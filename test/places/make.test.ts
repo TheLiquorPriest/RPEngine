@@ -15,7 +15,7 @@ describe("a place made with the place operation", () => {
     });
     expect(made.error).toBeUndefined();
     expect((made.reports ?? []).join(" ")).toContain("no lore entry e-lost");
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     const slice = placeSliceOf(state);
     const id = Object.keys(slice.sources)[0] ?? "";
     expect(id).toBe("the_drowned_bell");

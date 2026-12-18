@@ -62,7 +62,7 @@ describe("lore proposals", () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "rpe-lore-proposals-"));
     const { file, backups } = dbFile(dir);
-    db = loreDb(file, backups);
+    db = await loreDb(file, backups);
     shelf = new Shelf();
     writes = new StandInWrites(shelf);
     proposals = new LoreProposals({ db: db.db, writes: db.writes, books: shelf, numbers: db.numbers, write: writes, now: () => 9 });
@@ -108,7 +108,7 @@ describe("lore proposals", () => {
       },
     });
     expect([entry("entry-lamp")?.content, entry("entry-lamp")?.revision]).toEqual(["Green glass, cracked in the great storm.", 2]);
-    expect(proposals.proposals(USER, { chat: CHAT }).items.map((p) => [p.id, p.status, p.write])).toEqual([
+    expect((await proposals.proposals(USER, { chat: CHAT })).items.map((p) => [p.id, p.status, p.write])).toEqual([
       [other.id, "rejected", null],
       [edit.id, "approved", 1],
     ]);
@@ -127,7 +127,7 @@ describe("lore proposals", () => {
     expect(await proposals.approve(USER, draft?.id ?? 0)).toEqual({ refused: "changed" });
     expect(writes.calls).toBe(calls);
     expect(entry("entry-lamp")?.content).toBe("Green glass, mended by the glazier.");
-    expect(proposals.proposals(USER).items.find((p) => p.id === draft?.id)).toMatchObject({ status: "refused", refused: "changed" });
+    expect((await proposals.proposals(USER)).items.find((p) => p.id === draft?.id)).toMatchObject({ status: "refused", refused: "changed" });
   });
 
   test("putting an entry back restores it, under the same check; an entry RPE made is taken away again", async () => {
@@ -139,7 +139,7 @@ describe("lore proposals", () => {
     const back = await proposals.putBack(USER, approved.written.id);
     expect(back).toMatchObject({ written: { kind: "put_back", of: approved.written.id, after: { content: "Green glass, mended by the glazier." } } });
     expect(entry("entry-lamp")?.content).toBe("Green glass, mended by the glazier.");
-    expect(proposals.writesMade(USER).items.find((w) => w.id === approved.written.id)?.putBack).toBe("written" in back ? back.written.id : -1);
+    expect((await proposals.writesMade(USER)).items.find((w) => w.id === approved.written.id)?.putBack).toBe("written" in back ? back.written.id : -1);
     expect(await proposals.putBack(USER, approved.written.id)).toEqual({ problem: "put_back_already" });
 
     // A new entry: it needs a book; once made, putting it back removes it.
@@ -217,7 +217,7 @@ describe("lore proposals", () => {
     if (held === undefined) throw new Error("the entry is held");
     entries.set("world-reed-coast/tithe_law", { ...held, stamp: "s-elsewhere" });
     expect(await mine.approve(USER, stale?.id ?? 0)).toEqual({ refused: "changed" });
-    expect(mine.one(USER, stale?.id ?? 0)).toMatchObject({ status: "refused", refused: "changed" });
+    expect(await mine.one(USER, stale?.id ?? 0)).toMatchObject({ status: "refused", refused: "changed" });
     // His own uncommitted draft of the world is never committed with it.
     entries.set("world-reed-coast/tithe_law", held);
     draftStored = true;
@@ -225,16 +225,16 @@ describe("lore proposals", () => {
     expect(await mine.approve(USER, blocked?.id ?? 0)).toEqual({ refused: "draft" });
     draftStored = false;
     // Put back: another revision of the world, under the same check.
-    const first_write = mine.writesMade(USER).items.find((w) => w.world !== null && w.kind === "edit");
+    const first_write = (await mine.writesMade(USER)).items.find((w) => w.world !== null && w.kind === "edit");
     entries.set("world-reed-coast/tithe_law", { ...held, stamp: "s-elsewhere" });
     expect(await mine.putBack(USER, first_write?.id ?? 0)).toMatchObject({ refused: "changed" });
     entries.set("world-reed-coast/tithe_law", held);
     expect(await mine.putBack(USER, first_write?.id ?? 0)).toMatchObject({ written: { kind: "put_back", world: "world-reed-coast", after: { content: "Every boat pays a tenth of its catch." } } });
     // The queue and the record are paged, newest first.
-    const page = mine.proposals(USER, { limit: 2 });
+    const page = await mine.proposals(USER, { limit: 2 });
     expect([page.items.length, page.next === null]).toEqual([2, false]);
-    const rest = mine.proposals(USER, { after: Number(page.next), limit: 1000 });
+    const rest = await mine.proposals(USER, { after: Number(page.next), limit: 1000 });
     expect(rest.next).toBeNull();
-    expect(mine.writesMade(USER, { limit: 1 }).next).not.toBeNull();
+    expect((await mine.writesMade(USER, { limit: 1 })).next).not.toBeNull();
   });
 });

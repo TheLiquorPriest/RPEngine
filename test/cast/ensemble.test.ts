@@ -36,29 +36,29 @@ async function household(): Promise<Bench> {
   return b;
 }
 
-const idOf = (b: Bench, name: string): string => charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === name)?.id ?? "";
+const idOf = async (b: Bench, name: string): Promise<string> => (await charactersOf(b.t.db, USER, [CHAT])).find((c) => c.name === name)?.id ?? "";
 
 describe("an ensemble's own tools", () => {
   test("act for the one member who names, each write under that member alone; without who, or naming someone outside the group, nothing is written and the members are named", async () => {
     const b = await household();
     const turn = await b.t.begin();
     const memory = { memories: [{ text: "Bram came in soaked to the knee.", gist: "Bram came in soaked.", weight: 1, who: ["Bram"] }] };
-    const before = b.t.record(turn).items.size;
+    const before = (await b.t.record(turn)).items.size;
     for (const who of [undefined, "Odile", "Nobody"]) {
       const r = await b.play("remember", { ...memory, ...(who !== undefined ? { who } : {}) }, turn.id, ENSEMBLE);
       expect(r.error).toBe(true);
       expect(texts(r).join(" ")).toContain("The members: Ada, Bram.");
     }
-    expect(b.t.record(turn).items.size).toBe(before);
+    expect((await b.t.record(turn)).items.size).toBe(before);
 
     expect((await b.play("remember", { who: "Ada", ...memory }, turn.id, ENSEMBLE)).error).toBeUndefined();
-    expect((await b.play("mind_set", { who: idOf(b, "Bram"), entries: [{ kind: "hiding", text: "Where I was tonight." }] }, turn.id, ENSEMBLE)).error).toBeUndefined();
+    expect((await b.play("mind_set", { who: await idOf(b, "Bram"), entries: [{ kind: "hiding", text: "Where I was tonight." }] }, turn.id, ENSEMBLE)).error).toBeUndefined();
     await b.t.tie(turn);
-    const record = b.t.record();
-    expect(record.of(idOf(b, "Ada"), "memory").map((m) => m.fields.text)).toEqual(["Bram came in soaked to the knee."]);
-    expect(record.of(idOf(b, "Bram"), "memory")).toEqual([]);
-    expect(record.of(idOf(b, "Bram"), "mind").map((m) => m.fields.text)).toEqual(["Where I was tonight."]);
-    expect(record.of(idOf(b, "Odile"), "memory")).toEqual([]);
+    const record = await b.t.record();
+    expect(record.of(await idOf(b, "Ada"), "memory").map((m) => m.fields.text)).toEqual(["Bram came in soaked to the knee."]);
+    expect(record.of(await idOf(b, "Bram"), "memory")).toEqual([]);
+    expect(record.of(await idOf(b, "Bram"), "mind").map((m) => m.fields.text)).toEqual(["Where I was tonight."]);
+    expect(record.of(await idOf(b, "Odile"), "memory")).toEqual([]);
 
     // Reading and reflecting are one member's too: Ada recalls her own memory, and comes to see what it meant; Bram has nothing of it.
     const later = await b.t.begin();
@@ -83,58 +83,58 @@ describe("what plays names", () => {
     expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Harlow", as: "principal" }, { op: "cast", who: "Ada", as: "supporting", group: "Harlow" }, { op: "cast", who: "Bram", as: "supporting", group: HOUSEHOLD }] }, turn.id)).error).toBeUndefined();
     await b.t.tie(turn);
     const scope = { user: USER, chat: CHAT };
-    const harlow = { id: idOf(b, "Harlow"), name: "Harlow" };
-    expect(playedAt(b.t.store, scope, `ensemble:${HOUSEHOLD}`)).toMatchObject({ id: KEY, name: HOUSEHOLD });
-    expect(playedAt(b.t.store, scope, `ensemble:${KEY}`)).toMatchObject({ id: KEY, name: HOUSEHOLD });
-    expect(playedAt(b.t.store, scope, KEY)).toMatchObject({ id: KEY, name: HOUSEHOLD });
-    expect(playedAt(b.t.store, scope, "Harlow")).toMatchObject(harlow);
-    expect(playedAt(b.t.store, scope, "ensemble:Harlow")).toMatchObject({ id: "harlow", name: "Harlow" });
-    expect(playedAt(b.t.store, scope, "Harlow", "ensemble")).toMatchObject({ id: "harlow", name: "Harlow" });
-    expect(playedAt(b.t.store, scope, "Harlow", "character")).toMatchObject(harlow);
-    expect(playedAt(b.t.store, scope, KEY, "character")).toBeUndefined();
-    expect(playedAt(b.t.store, scope, "Odile", "ensemble")).toBeUndefined();
+    const harlow = { id: await idOf(b, "Harlow"), name: "Harlow" };
+    expect(await playedAt(b.t.store, scope, `ensemble:${HOUSEHOLD}`)).toMatchObject({ id: KEY, name: HOUSEHOLD });
+    expect(await playedAt(b.t.store, scope, `ensemble:${KEY}`)).toMatchObject({ id: KEY, name: HOUSEHOLD });
+    expect(await playedAt(b.t.store, scope, KEY)).toMatchObject({ id: KEY, name: HOUSEHOLD });
+    expect(await playedAt(b.t.store, scope, "Harlow")).toMatchObject(harlow);
+    expect(await playedAt(b.t.store, scope, "ensemble:Harlow")).toMatchObject({ id: "harlow", name: "Harlow" });
+    expect(await playedAt(b.t.store, scope, "Harlow", "ensemble")).toMatchObject({ id: "harlow", name: "Harlow" });
+    expect(await playedAt(b.t.store, scope, "Harlow", "character")).toMatchObject(harlow);
+    expect(await playedAt(b.t.store, scope, KEY, "character")).toBeUndefined();
+    expect(await playedAt(b.t.store, scope, "Odile", "ensemble")).toBeUndefined();
 
     // Grouped supporting cast routes through castingInForce/sessionOf to their ensemble (and never spawns a rogue character session).
-    expect(playedAt(b.t.store, scope, "Bram")).toMatchObject({ id: KEY, name: HOUSEHOLD });
-    expect(playedAt(b.t.store, scope, "Bram", "ensemble")).toMatchObject({ id: KEY, name: HOUSEHOLD });
-    expect(playedAt(b.t.store, scope, "Bram", "character")).toBeUndefined();
-    const previous = playedAt(b.t.store, scope, harlow.id);
+    expect(await playedAt(b.t.store, scope, "Bram")).toMatchObject({ id: KEY, name: HOUSEHOLD });
+    expect(await playedAt(b.t.store, scope, "Bram", "ensemble")).toMatchObject({ id: KEY, name: HOUSEHOLD });
+    expect(await playedAt(b.t.store, scope, "Bram", "character")).toBeUndefined();
+    const previous = await playedAt(b.t.store, scope, harlow.id);
     expect(previous?.playedBy).toEqual({ definition: "character", key: `character:${harlow.id}` });
-    const group = playedAt(b.t.store, scope, "Bram");
+    const group = await playedAt(b.t.store, scope, "Bram");
     expect(group?.playedBy).toEqual({ definition: "ensemble", key: `ensemble:${KEY}` });
     expect(group?.membershipRev).toBeTruthy();
-    expect(playedAt(b.t.store, scope, `ensemble:${KEY}`)).toEqual(group);
-    expect(playedAt(b.t.store, scope, "Bram", "lead")).toBeUndefined();
-    expect(playedAt(b.t.store, scope, "Harlow", "lead")).toEqual(harlow);
-    expect(playedAt(b.t.store, scope, "character:Harlow", "ensemble")).toBeUndefined();
-    expect(playedAt(b.t.store, { ...scope, turn: "missing" }, harlow.id)).toBeUndefined();
+    expect(await playedAt(b.t.store, scope, `ensemble:${KEY}`)).toEqual(group);
+    expect(await playedAt(b.t.store, scope, "Bram", "lead")).toBeUndefined();
+    expect(await playedAt(b.t.store, scope, "Harlow", "lead")).toEqual(harlow);
+    expect(await playedAt(b.t.store, scope, "character:Harlow", "ensemble")).toBeUndefined();
+    expect(await playedAt(b.t.store, { ...scope, turn: "missing" }, harlow.id)).toBeUndefined();
 
     // Extras have no session at all, while ungrouped supporting cast keep their own character session.
     const t2 = await b.t.begin();
     expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Pip", as: "extra" }, { op: "cast", who: "Rowan", as: "supporting" }] }, t2.id)).error).toBeUndefined();
     await b.t.tie(t2);
-    expect(playedAt(b.t.store, scope, "Bram")).toEqual(group);
+    expect(await playedAt(b.t.store, scope, "Bram")).toEqual(group);
     const regroup = await b.t.begin();
     await b.play("cast_update", { operations: [{ op: "cast", who: "Harlow", as: "supporting", group: HOUSEHOLD }] }, regroup.id);
     await b.t.tie(regroup);
-    const after = playedAt(b.t.store, scope, "Harlow");
+    const after = await playedAt(b.t.store, scope, "Harlow");
     expect(after?.playedBy).toEqual(group?.playedBy);
     expect(after?.membershipRev).not.toBe(group?.membershipRev);
-    expect(playedAt(b.t.store, scope, previous!.playedBy!.key)).toEqual(after);
-    expect(playedAt(b.t.store, scope, `@character:${harlow.id}`)).toEqual(after);
-    expect(playedAt(b.t.store, scope, harlow.id, "character")).toBeUndefined();
-    expect(playedAt(b.t.store, scope, "Harlow", "ensemble")?.playedBy?.key).toBe("ensemble:harlow");
-    expect(playedAt(b.t.store, { ...scope, turn: turn.id }, harlow.id)?.playedBy).toEqual(previous?.playedBy);
+    expect(await playedAt(b.t.store, scope, previous!.playedBy!.key)).toEqual(after);
+    expect(await playedAt(b.t.store, scope, `@character:${harlow.id}`)).toEqual(after);
+    expect(await playedAt(b.t.store, scope, harlow.id, "character")).toBeUndefined();
+    expect((await playedAt(b.t.store, scope, "Harlow", "ensemble"))?.playedBy?.key).toBe("ensemble:harlow");
+    expect((await playedAt(b.t.store, { ...scope, turn: turn.id }, harlow.id))?.playedBy).toEqual(previous?.playedBy);
     const uncast = await b.t.writes.run((db) => addCharacter(db, USER, CHAT, "Dale", 2));
-    expect(playedAt(b.t.store, scope, uncast.id, "character")).toBeUndefined();
+    expect(await playedAt(b.t.store, scope, uncast.id, "character")).toBeUndefined();
     await b.t.writes.run((db) => bindSource(db, USER, harlow.id, { kind: "persona", ref: "persona-2", defines: null }, 3));
-    const protectedGroup = playedAt(b.t.store, scope, "Bram");
+    const protectedGroup = await playedAt(b.t.store, scope, "Bram");
     expect(protectedGroup?.user).toBe(true);
     expect(protectedGroup?.membershipRev).not.toBe(after?.membershipRev);
-    expect(playedAt(b.t.store, scope, KEY, "ensemble")).toEqual(protectedGroup);
-    expect(playedAt(b.t.store, scope, "Pip")).toBeUndefined();
-    expect(playedAt(b.t.store, scope, "Pip", "character")).toBeUndefined();
-    expect(playedAt(b.t.store, scope, "Rowan", "character")).toMatchObject({ id: idOf(b, "Rowan"), name: "Rowan" });
+    expect(await playedAt(b.t.store, scope, KEY, "ensemble")).toEqual(protectedGroup);
+    expect(await playedAt(b.t.store, scope, "Pip")).toBeUndefined();
+    expect(await playedAt(b.t.store, scope, "Pip", "character")).toBeUndefined();
+    expect(await playedAt(b.t.store, scope, "Rowan", "character")).toMatchObject({ id: await idOf(b, "Rowan"), name: "Rowan" });
   });
 
   test("where `played` finds nobody, the names nearest to what was said: the groups' names and keys for an ensemble, the characters' for another definition, as many as the chat's near matches say", async () => {
@@ -142,15 +142,15 @@ describe("what plays names", () => {
     const scope = { user: USER, chat: CHAT };
     const near = { nearMatches: 3, nearDistance: 0.25 };
     // A group named one letter off: its name and its key, the prefix that marks a group changing nothing.
-    expect(nearAt(b.t.store, scope, "ensemble", "The Harlow Househod", near).sort()).toEqual([HOUSEHOLD, KEY].sort());
-    expect(nearAt(b.t.store, scope, "ensemble", "ensemble:The Harlow Househod", near).sort()).toEqual([HOUSEHOLD, KEY].sort());
+    expect((await nearAt(b.t.store, scope, "ensemble", "The Harlow Househod", near)).sort()).toEqual([HOUSEHOLD, KEY].sort());
+    expect((await nearAt(b.t.store, scope, "ensemble", "ensemble:The Harlow Househod", near)).sort()).toEqual([HOUSEHOLD, KEY].sort());
     // A character named one letter off: the cast's names, nearest first, no more than the settings list.
-    expect(nearAt(b.t.store, scope, "character", "Adaa", near)).toHaveLength(3);
-    expect(nearAt(b.t.store, scope, "character", "Adaa", near)[0]).toBe("Ada");
-    expect(nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 1 })).toEqual(["Ada"]);
-    expect(nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 0 })).toEqual([]);
+    expect(await nearAt(b.t.store, scope, "character", "Adaa", near)).toHaveLength(3);
+    expect((await nearAt(b.t.store, scope, "character", "Adaa", near))[0]).toBe("Ada");
+    expect(await nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 1 })).toEqual(["Ada"]);
+    expect(await nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 0 })).toEqual([]);
     // No chat, no names.
-    expect(nearAt(b.t.store, { user: USER }, "character", "Adaa", near)).toEqual([]);
+    expect(await nearAt(b.t.store, { user: USER }, "character", "Adaa", near)).toEqual([]);
   });
 });
 

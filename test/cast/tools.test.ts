@@ -101,7 +101,7 @@ describe("cast_update", () => {
     expect(r.error).toBeUndefined();
     wordsFromFiles(r);
     const [card, entry, base, cast, growth, history, rel, know] = ops(r);
-    const bram = charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "";
+    const bram = (await charactersOf(b.t.db, USER, [CHAT]))[0]?.id ?? "";
     expect(bram).toMatch(/^c-\d+$/);
     for (const o of ops(r)) expect(o.who).toEqual({ id: bram, name: "Bram" });
     // Each answer says how that part stands once the whole call is written.
@@ -166,8 +166,8 @@ describe("cast_update", () => {
     const said = texts(r).join("\n");
     for (const part of ["Operation 2: op cannot be read", "Lumiverse holds no entry e-404", "trust runs from -100 to 100", "has no growth \"g-999\"", "Operation 7 (cast): as \"lead\" is not one of what a as can hold: extra, principal, supporting", "Nothing was written"]) expect(said).toContain(part);
     expect(said).toContain("There is no Hale in the cast");
-    expect(b.t.record(turn).of(charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "", "knowledge")).toEqual([]);
-    expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.name)).toEqual(["Bram"]);
+    expect((await b.t.record(turn)).of((await charactersOf(b.t.db, USER, [CHAT]))[0]?.id ?? "", "knowledge")).toEqual([]);
+    expect((await charactersOf(b.t.db, USER, [CHAT])).map((c) => c.name)).toEqual(["Bram"]);
 
     // A call with no turn is recorded as changes of no turn, the chat's own: it binds, draws and writes growth alike.
     const outside = await b.call("cast_update", { operations: [{ op: "base", who: "Bram", seed: "An innkeeper." }, { op: "growth", who: "Bram", text: "Grew bolder." }] });
@@ -221,7 +221,7 @@ describe("cast_update", () => {
       expect(r.error).toBeUndefined();
       expect(user.asked).toEqual([]);
       expect(user.lanes).toEqual([]);
-      expect(charactersOf(b.t.db, USER, [CHAT]).map((x) => x.name)).toEqual(["Bram"]);
+      expect((await charactersOf(b.t.db, USER, [CHAT])).map((x) => x.name)).toEqual(["Bram"]);
     }
   });
 
@@ -229,13 +229,13 @@ describe("cast_update", () => {
     const b = await bench();
     const turn = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "supporting" }] }, turn.id);
-    const bram = charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "";
+    const bram = (await charactersOf(b.t.db, USER, [CHAT]))[0]?.id ?? "";
     await b.t.writes.run((db) => pinCasting(db, USER, bram, "supporting"));
     const r = await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id);
     wordsFromFiles(r);
     expect(ops(r)[0]?.now).toEqual({ as: "supporting", pinned: true });
     expect(r.reports).toEqual(["Operation 1 (cast): the player pinned Bram as supporting, and that stands. Your casting is kept for when the pin is taken away."]);
-    expect(b.t.record(turn).castingOf(bram)?.as).toBe("principal");
+    expect((await b.t.record(turn)).castingOf(bram)?.as).toBe("principal");
   });
 });
 
@@ -385,7 +385,7 @@ describe("the cast's writing tools answer with receipts", () => {
       },
       turn.id,
     );
-    const bram = charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "";
+    const bram = (await charactersOf(b.t.db, USER, [CHAT]))[0]?.id ?? "";
     const who = { id: bram, name: "Bram" };
     // A bound source comes with its title as Lumiverse holds it; knowledge with the id it was written under.
     expect(dataOf(update)).toEqual({ operations: [{ n: 1, op: "bind", who, title: "The Gilded Hart" }, { n: 2, op: "cast", who }, { n: 3, op: "knowledge", who, id: expect.stringMatching(/^k-\d+$/) }] });
