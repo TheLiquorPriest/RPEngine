@@ -59,8 +59,8 @@ interface Played {
 }
 
 describe("the new fold against today's", () => {
-  test("time, place, coin and inventory are equal at the head and at every swipe", () => {
-    const { s, world, revision } = testStore();
+  test("time, place, coin and inventory are equal at the head and at every swipe", async () => {
+    const { s, world, revision } = await testStore();
     const reg = registry();
     const msgs = messages();
     // Each swipe's record, made on the path that showed when it was played, as today's build makes it.
@@ -90,7 +90,7 @@ describe("the new fold against today's", () => {
     const dropsOf = (out: FoldOutput): [string, number][] => out.notes.filter((n) => n.kind === "dropped").map((n) => [n.messageId, n.ref && "in" in n.ref ? n.ref.index : -1]);
 
     // The import: each swipe a turn, on the path it was played on; what today's fold applied there, its changes.
-    s.createChat({ id: "c", revision });
+    await s.createChat({ id: "c", revision });
     const turns = new Map<string, { id: string; node: string }>();
     const key = (id: Id, swipe: number): string => `${id}:${swipe}`;
     const turnOf = (id: Id, swipe: number): string => {
@@ -105,16 +105,16 @@ describe("the new fold against today's", () => {
         if (id.startsWith("u") || id === "a0") continue;
         const t = turns.get(key(id, p.picks[id] ?? 0));
         if (!t) throw new Error(`no turn for ${id}`);
-        on = s.extendPath(on, t.id);
+        on = await s.extendPath(on, t.id);
       }
       // In the order the migration's importer calls: begin, tie to the message, add what today's fold applied.
-      const t = s.beginTurn({ chat: "c", kind: p.swipe === 0 ? "normal" : "swipe", imported: true, on });
-      s.tieTurn(t.id, { message: p.id, hash: contentId(msgs[p.id].swipes[p.swipe] ?? "").hash, date: p.date });
+      const t = await s.beginTurn({ chat: "c", kind: p.swipe === 0 ? "normal" : "swipe", imported: true, on });
+      await s.tieTurn(t.id, { message: p.id, hash: contentId(msgs[p.id].swipes[p.swipe] ?? "").hash, date: p.date });
       const markers: ChangeInput[] = (p.markers ?? []).map(({ seq: _seq, at: _at, start: _start, ...body }) => ({ lane: "engine", op: "store.marker", value: body as unknown as JsonObject, by: "import", source: "import" }));
-      s.addChanges(t.id, [...markers, ...engine(...p.events).map((c) => ({ ...c, by: "import", source: "import" as const }))]);
+      await s.addChanges(t.id, [...markers, ...engine(...p.events).map((c) => ({ ...c, by: "import", source: "import" as const }))]);
       turns.set(key(p.id, p.swipe), { id: t.id, node: t.node });
     }
-    expect(s.isPlayed("c")).toBe(false);
+    expect(await s.isPlayed("c")).toBe(false);
 
     const four = (state: WorldState) => {
       const ctx = reg.context(world, state);
@@ -129,7 +129,7 @@ describe("the new fold against today's", () => {
     // At every swipe, along its own recorded path: the same state, and what does not apply there is what today's fold drops.
     for (const p of played) {
       const theirs = today(chainOf(msgs, { ...p.picks, [p.id]: p.swipe }, p.id));
-      const ours = s.stateAt(turnOf(p.id, p.swipe));
+      const ours = await s.stateAt(turnOf(p.id, p.swipe));
       expect(four(ours.state.world)).toEqual(four(theirs.state));
       expect(hashJson(ours.state.world)).toBe(hashJson(theirs.state));
       expect(ours.notApplied.length).toBe(dropsOf(theirs).length);
@@ -138,12 +138,12 @@ describe("the new fold against today's", () => {
     // At the head: the second reply flipped to its other swipe, with the third and fourth after it.
     const headPicks: Picks = { a1: 0, a2: 1, a3: 0, a4: 1 };
     const headChain = chainOf(msgs, headPicks, "a4");
-    s.sync(
+    await s.sync(
       "c",
       headChain.map((m) => ({ id: m.id, user: m.isUser, hash: contentId(m.swipes[m.swipeId] ?? "").hash, date: m.isUser ? null : (played.find((p) => p.id === m.id && p.swipe === m.swipeId)?.date ?? null), hidden: false })),
     );
     const theirs = today(headChain);
-    const ours = s.headState("c");
+    const ours = await s.headState("c");
     expect(four(ours.state.world)).toEqual(four(theirs.state));
     expect(hashJson(ours.state.world)).toBe(hashJson(theirs.state));
     // What no longer applies at the head is what today's fold drops there: handing over a lantern this swipe never made.
@@ -156,6 +156,6 @@ describe("the new fold against today's", () => {
       [turnOf("a3", 0), "link"],
     ]);
     // The four values differ between swipes, so equality above means something.
-    expect(four(ours.state.world)).not.toEqual(four(s.stateAt(turnOf("a4", 0)).state.world));
+    expect(four(ours.state.world)).not.toEqual(four((await s.stateAt(turnOf("a4", 0))).state.world));
   });
 });

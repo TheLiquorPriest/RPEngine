@@ -1,5 +1,4 @@
-// GM and Assistant descriptions (plan §6.8). On the application store this runs inside
-// the fold worker's read transaction. Only lines for the requested changes leave it.
+// GM and Assistant descriptions (plan §6.8, 4.1.1.3 W2). Reads only the requested changes from PostgreSQL.
 
 import { markerLines, authorLines } from "../engine/player-events";
 import { playedWorld } from "../engine/places-in-play";
@@ -7,13 +6,18 @@ import { readPass } from "../engine/read-pass";
 import { isRecord, type JsonValue } from "../shared/json";
 import type { MarkerBody } from "../shared/ledger";
 import { eventOf } from "./fold";
+import { pgBigintArray } from "./pg-sql";
 import type { Store } from "./store";
 import { STORE_OPS } from "./types";
 
-export function changeLines(store: Store, user: string, ids: readonly number[], bytes = Infinity) {
-  type Row = { id: number; op: string; chat: string; value: string };
-  const rows = store.db.query<Row, [string, string]>(`SELECT id, op, chat, value FROM change NOT INDEXED
-    WHERE user = ? AND id IN (SELECT value FROM json_each(?)) AND chat IS NOT NULL AND json_valid(value)`).all(user, JSON.stringify(ids));
+export async function changeLines(store: Store, user: string, ids: readonly number[], bytes = Infinity) {
+  if (ids.length === 0) return { lines: [] as [number, string][], oversized: [] as number[] };
+  type Row = { id: number; op: string; chat: string; value: string; [key: string]: unknown };
+  const rows = await store.db.all<Row>(
+    `SELECT id, op, chat, value FROM change
+     WHERE "user" = $1 AND id = ANY(${pgBigintArray("$2")}) AND chat IS NOT NULL AND public.rpe_try_jsonb(value) IS NOT NULL`,
+    [user, JSON.stringify(ids)],
+  );
   const candidates = rows.flatMap((row) => {
     const value = JSON.parse(row.value) as JsonValue;
     const event = eventOf(row.op, value);
@@ -24,10 +28,10 @@ export function changeLines(store: Store, user: string, ids: readonly number[], 
   const out: [number, string][] = [];
   const s = store.user(user);
   for (const [chat, changes] of byChat) {
-    const row = s.chat(chat);
+    const row = await s.chat(chat);
     if (row?.world == null) continue;
-    const state = s.projectedHead(chat).state.world;
-    const doc = store.env.worlds(state.revision) ?? (row.revision === null ? undefined : store.env.worlds(row.revision));
+    const state = (await s.projectedHead(chat)).state.world;
+    const doc = (await store.loadWorld(state.revision)) ?? (row.revision === null ? undefined : await store.loadWorld(row.revision));
     if (!doc) continue;
     const ctx = store.env.registry.context(playedWorld(doc, state), state);
     readPass(() => {

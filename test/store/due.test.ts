@@ -19,7 +19,7 @@ const DAY = 24 * 60;
 const ALL = Number.POSITIVE_INFINITY;
 
 /** Tam keeps the market from nine to five and the common room after; the vale's weather turns at six and at noon. */
-function scheduled() {
+async function scheduled() {
   const world = inventedWorld();
   world.schedules = {
     tam_day: { id: "tam_day", owner: "tam", target: "place", recurrence: { every: "day" }, slots: [{ start: "09:00", end: "17:00", value: "market_square" }, { start: "17:00", end: "22:00", value: "common_room" }] },
@@ -33,13 +33,13 @@ function scheduled() {
       ],
     },
   };
-  return played(world);
+  return await played(world);
 }
 
-function played(world: WorldDoc) {
-  const ts = testStore({ world });
-  ts.s.createChat({ id: "c", revision: ts.revision });
-  play(ts.s, "c", "m1", "Wren sits by the fire.", 1, []);
+async function played(world: WorldDoc) {
+  const ts = await testStore({ world });
+  await ts.s.createChat({ id: "c", revision: ts.revision });
+  await play(ts.s, "c", "m1", "Wren sits by the fire.", 1, []);
   return ts;
 }
 
@@ -77,8 +77,8 @@ function worldOf(schedules: readonly ScheduleDef[], calendar: Partial<CalendarDe
 }
 
 /** What the span brings due as today's engine walks it, day by day and every slot made: the starts of `scheduleInstants`, by what each slot sets. */
-function walked(world: WorldDoc, store: Store, from: number, to: number): [number, JsonValue][] {
-  const state = store.user("user-a").headState("c").state;
+async function walked(world: WorldDoc, store: Store, from: number, to: number): Promise<[number, JsonValue][]> {
+  const state = (await store.user("user-a").headState("c")).state;
   const ctx = store.env.registry.context(world, state.world);
   return scheduleInstants(world, chatSchedulesIn(ctx), from, to)
     .filter((i) => i.edge === "start")
@@ -86,10 +86,10 @@ function walked(world: WorldDoc, store: Store, from: number, to: number): [numbe
 }
 
 describe("what time brings due", () => {
-  test("passing six hours lists the slots that start in it, for the part of the tree asked about, and changes nothing", () => {
-    const { s, store } = scheduled();
+  test("passing six hours lists the slots that start in it, for the part of the tree asked about, and changes nothing", async () => {
+    const { s, store } = await scheduled();
     const due = timeDue(store);
-    const folded = s.headState("c");
+    const folded = await s.headState("c");
     const before = hashJson(folded.state);
     const from = folded.state.world.clock;
     const span = { from, to: from + 360 };
@@ -104,27 +104,27 @@ describe("what time brings due", () => {
     expect(due.due(folded.state, span, "common_room", ALL).items.map((d) => d.what)).toEqual(["vale_weather"]);
     expect(due.due(folded.state, span, "thornbury", ALL).items.map((d) => d.what)).toEqual(["tam_day", "vale_weather"]);
     // Nothing was applied: the state, the turn's changes and the head are as they were.
-    expect(hashJson(s.headState("c").state)).toBe(before);
+    expect(hashJson((await s.headState("c")).state)).toBe(before);
     expect(hashJson(folded.state)).toBe(before);
   });
 
-  test("the world state's due section lists them, worded by the layout", () => {
-    const { s, store } = scheduled();
-    const t = s.beginTurn({ chat: "c", kind: "normal" });
-    const lines = worldState(s, { chat: "c", turn: t.id, layout: SHIPPED_LAYOUT, due: timeDue(store), charsPerToken: 4 }).text.split("\n");
+  test("the world state's due section lists them, worded by the layout", async () => {
+    const { s, store } = await scheduled();
+    const t = await s.beginTurn({ chat: "c", kind: "normal" });
+    const lines = (await worldState(s, { chat: "c", turn: t.id, layout: SHIPPED_LAYOUT, due: timeDue(store), charsPerToken: 4 })).text.split("\n");
     expect(lines).toContain("Sat 1 Mar 2031, 9:00 AM: place at Market Square, Tam (tam_day)");
     expect(lines).toContain("Sat 1 Mar 2031, 12:00 PM: weather (vale_weather)");
   });
 });
 
 describe("what falls due, listed up to a bound and the rest counted", () => {
-  test("over three years every kind of recurrence lists what today's engine walks, soonest first, and a page of it says how many more", () => {
+  test("over three years every kind of recurrence lists what today's engine walks, soonest first, and a page of it says how many more", async () => {
     const world = worldOf(SCHEDULES);
-    const { s, store } = played(world);
-    const state = s.headState("c").state;
+    const { s, store } = await played(world);
+    const state = (await s.headState("c")).state;
     const from = state.world.clock;
     const to = from + 3 * 366 * DAY;
-    const whole = walked(world, store, from, to);
+    const whole = await walked(world, store, from, to);
     expect(whole.length).toBeGreaterThan(2000);
     const due = timeDue(store);
     const all = due.due(state, { from, to }, null, ALL);
@@ -137,20 +137,20 @@ describe("what falls due, listed up to a bound and the rest counted", () => {
     }
   });
 
-  test("over more years than the calendar's cycle the count of the rest is what walking every day gives", () => {
+  test("over more years than the calendar's cycle the count of the rest is what walking every day gives", async () => {
     // Every recurrence but the daily one, which walking four and a half centuries would take too long over.
     const world = worldOf(SCHEDULES.filter((s) => s.id !== "daily"));
-    const { s, store } = played(world);
-    const state = s.headState("c").state;
+    const { s, store } = await played(world);
+    const state = (await s.headState("c")).state;
     const from = state.world.clock;
     const to = from + 450 * 365 * DAY + 17 * DAY + 333;
-    const whole = walked(world, store, from, to);
+    const whole = await walked(world, store, from, to);
     const page = timeDue(store).due(state, { from, to }, null, 10);
     expect(page.items.map((i) => [i.at, i.what])).toEqual(whole.slice(0, 10));
     expect(page.more).toBe(whole.length - 10);
   });
 
-  test("a custom calendar's own cycle counts the same as walking every day", () => {
+  test("a custom calendar's own cycle counts the same as walking every day", async () => {
     const calendar: Partial<CalendarDef> = {
       system: "custom",
       epoch: "0100-01-01T00:00",
@@ -169,41 +169,41 @@ describe("what falls due, listed up to a bound and the rest counted", () => {
       calendar,
     );
     world.start = { ...world.start, at: "0100-02-10T08:00" };
-    const { s, store } = played(world);
-    const state = s.headState("c").state;
+    const { s, store } = await played(world);
+    const state = (await s.headState("c")).state;
     const from = state.world.clock;
     const to = from + 40 * 365 * DAY + 5 * DAY;
-    const whole = walked(world, store, from, to);
+    const whole = await walked(world, store, from, to);
     const page = timeDue(store).due(state, { from, to }, null, 5);
     expect(page.items.map((i) => [i.at, i.what])).toEqual(whole.slice(0, 5));
     expect(page.more).toBe(whole.length - 5);
   });
 
-  test("a holiday that does not come round with the calendar is counted within a cycle, and past one the answer has more without a number", () => {
+  test("a holiday that does not come round with the calendar is counted within a cycle, and past one the answer has more without a number", async () => {
     const world = worldOf([own("feasting", { every: "day", except: ["spring_feast", "midwinter"] }, ["19:00", "20:00", "e-feast"])]);
-    const { s, store } = played(world);
-    const state = s.headState("c").state;
+    const { s, store } = await played(world);
+    const state = (await s.headState("c")).state;
     const from = state.world.clock;
     const due = timeDue(store);
     const near = { from, to: from + 120 * 365 * DAY };
     const page = due.due(state, near, null, 3);
-    expect(page.more).toBe(walked(world, store, near.from, near.to).length - 3);
+    expect(page.more).toBe((await walked(world, store, near.from, near.to)).length - 3);
     const far = due.due(state, { from, to: from + 1000 * 365 * DAY }, null, 3);
     expect(far.items).toEqual(page.items);
     expect(far.more).toBeNull();
     // A recurrence that runs on no day without that holiday runs on none with it: nothing falls due, and nothing is said to.
     const never = worldOf([own("never", { every: "year", from: "2031-12-25", except: ["spring_feast", "midwinter"] }, ["10:00", "11:00", "never"])]);
-    const n = played(never);
-    expect(timeDue(n.store).due(n.s.headState("c").state, { from, to: from + 1000 * 365 * DAY }, null, 3)).toEqual({ items: [], more: 0 });
+    const n = await played(never);
+    expect(timeDue(n.store).due((await n.s.headState("c")).state, { from, to: from + 1000 * 365 * DAY }, null, 3)).toEqual({ items: [], more: 0 });
   });
 
-  test("a thousand years of a busy town's routines and weather comes back in well under a second, without building the span", () => {
+  test("a thousand years of a busy town's routines and weather comes back in well under a second, without building the span", async () => {
     const people = Array.from({ length: 20 }, (_, i) => own(`routine_${i}`, { every: "day" }, ["08:00", "17:00", `work_${i}`], ["17:00", "23:00", `home_${i}`]));
     const weekly = own("market", { every: "week", weekdays: [6] }, ["07:00", "15:00", "market"]);
     const weather = own("weather", { every: "day" }, ["00:00", "06:00", "night"], ["06:00", "12:00", "morning"], ["12:00", "18:00", "noon"], ["18:00", "24:00", "evening"]);
     const world = worldOf([...people, weekly, weather]);
-    const { s, store } = played(world);
-    const state = s.headState("c").state;
+    const { s, store } = await played(world);
+    const state = (await s.headState("c")).state;
     const from = state.world.clock;
     const days = 365_243;
     const due = timeDue(store);

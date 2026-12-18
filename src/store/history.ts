@@ -91,11 +91,12 @@ function namedBy(ref: string): string | null {
  * write always names (`namedBy`), only the changes naming one of them are read; where nothing stands placed before any turn of the
  * chat (`UserStore.anyPlaced`), no turn is asked what is.
  */
-export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" | "areas">, chat: string, asked: readonly ValueAsked[], turn?: string, missed: Map<string, Set<number>> = new Map()): ValueWrite[][] {
+export async function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" | "areas">, chat: string, asked: readonly ValueAsked[], turn?: string, missed: Map<string, Set<number>> = new Map()): Promise<ValueWrite[][]> {
   const outs = asked.map((): ValueWrite[] => []);
   if (asked.length === 0) return outs;
-  const path = store.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
-  const open = turn !== undefined && !path.includes(turn) && store.turn(turn)?.status === "open" ? store.turn(turn) : undefined;
+  const path = (await store.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+  const turnRow = turn !== undefined && !path.includes(turn) ? await store.turn(turn) : null;
+  const open = turnRow?.status === "open" ? turnRow : undefined;
   const parent = open?.parent ?? null;
   const end = turn === undefined ? path.length : open !== undefined ? (parent === null ? 0 : path.includes(parent) ? path.indexOf(parent) + 1 : path.length) : path.indexOf(turn) + 1;
   const at = new Map(asked.map((a, i) => [`${a.ref}\u0000${a.part}`, i]));
@@ -114,40 +115,49 @@ export function valueHistories(store: UserStore, env: Pick<FoldEnv, "registry" |
   const opened = open !== undefined && turn !== undefined ? turn : null;
   // What stands placed before each turn, read for all of them at once; whether one took effect there is read from that turn's state
   // (`changesBefore` reads it so), only where it wrote what is asked.
-  const placed = store.anyPlaced(chat) ? store.placedAlong(opened === null ? walked : [...walked, opened]) : null;
-  const tookEffect = (t: string): ((c: ChangeRow) => boolean) => {
+  const placed = (await store.anyPlaced(chat)) ? await store.placedAlong(opened === null ? walked : [...walked, opened]) : null;
+  const tookEffect = (t: string): ((c: ChangeRow) => Promise<boolean>) => {
     let m: Set<number> | undefined;
-    return (c: ChangeRow): boolean => {
+    return async (c: ChangeRow): Promise<boolean> => {
       if (m === undefined) {
-        // Key this read's projection by `foldKey(t)` so a concurrent state or mark change invalidates it while keeping only
-        // the placed change ids that failed to apply at `t` (no folded states held across retries past `statesPerChat`).
-        // `placed.get(t)` is unfiltered by `asked` or `naming`, so this projection is complete across any track/value selection.
-        const key = store.foldKey(t);
+        const key = await store.foldKey(t);
         m = missed.get(key);
         if (m === undefined) {
           const placedIds = new Set((placed?.get(t) ?? []).map((p) => p.id));
-          m = new Set(store.stateAt(t).notApplied.filter((x) => placedIds.has(x.change)).map((x) => x.change));
+          m = new Set((await store.stateAt(t)).notApplied.filter((x) => placedIds.has(x.change)).map((x) => x.change));
           missed.set(key, m);
         }
       }
       return !m.has(c.id);
     };
   };
-  const own = store.ownChanges(walked, naming);
+  const takeAsync = async (c: ChangeRow, t: string | null, n: number, applied: (c: ChangeRow) => Promise<boolean>): Promise<void> => {
+    seen.add(c.id);
+    const matches = writesOf(env, c.op, c.value).flatMap((w) => {
+      const i = at.get(`${w.ref}\u0000${w.part}`);
+      return i === undefined ? [] : [{ i, w }];
+    });
+    if (matches.length === 0) return;
+    const ok = await applied(c);
+    for (const { i, w } of matches) {
+      outs[i]?.push({ change: c, turn: t, n, applied: ok, value: w.value, kind: w.fact ? "fact" : "value", settledBy: null });
+    }
+  };
+  const own = await store.ownChanges(walked, naming);
   for (const [i, t] of walked.entries()) {
     const effect = tookEffect(t);
-    for (const c of placed?.get(t) ?? []) take(c, t, i + 1, effect);
+    for (const c of placed?.get(t) ?? []) await takeAsync(c, t, i + 1, effect);
     // A job's write on a turn counts where it takes effect, among what is placed before a later turn.
     for (const c of own.get(t) ?? []) take(c, t, i + 1, recorded);
   }
   // A turn begun and not yet tied to its reply stands after the turn it follows: what was placed before it and its own changes count there.
   if (opened !== null) {
     const effect = tookEffect(opened);
-    for (const c of placed?.get(opened) ?? []) take(c, opened, end + 1, effect);
-    for (const c of store.ownChanges([opened], naming).get(opened) ?? []) take(c, opened, end + 1, recorded);
+    for (const c of placed?.get(opened) ?? []) await takeAsync(c, opened, end + 1, effect);
+    for (const c of (await store.ownChanges([opened], naming)).get(opened) ?? []) take(c, opened, end + 1, recorded);
   }
   // At the head, his own edits after the path's last turn.
-  if (turn === undefined) for (const c of store.ownerChanges(chat)) if (!seen.has(c.id) && c.job === null) take(c, null, path.length + 1, recorded);
+  if (turn === undefined) for (const c of await store.ownerChanges(chat)) if (!seen.has(c.id) && c.job === null) take(c, null, path.length + 1, recorded);
   // A fact is settled by the first later exact record of its key's value (R-62).
   for (const out of outs) {
     for (const [i, w] of out.entries()) {

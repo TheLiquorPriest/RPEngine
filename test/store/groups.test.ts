@@ -8,11 +8,11 @@ import { engine, play, say, testStore } from "./fixtures";
 
 const set = (entity: string, field: string, value: string): LedgerEvent => ({ type: "set", entity, field, value });
 
-function chat() {
-  const ts = testStore();
-  ts.s.createChat({ id: "c", revision: ts.revision });
+async function chat() {
+  const ts = await testStore();
+  await ts.s.createChat({ id: "c", revision: ts.revision });
   // The Lamplighters set what their members wear and when they walk; the vale's guild above them sets an oath; Bram wears his own.
-  play(ts.s, "c", "m1", "The lamplighters muster.", 1, engine(
+  await play(ts.s, "c", "m1", "The lamplighters muster.", 1, engine(
     { type: "spawn", entity: { id: "guild", kind: "faction", name: "The Vale Guild", tier: "background", fields: { oath: "keep every light burning", uniform: "a guild sash" }, relations: [] } },
     { type: "link", rel: "member_of", from: "lamplighters", to: "guild" },
     set("lamplighters", "uniform", "a brass lamp badge"),
@@ -23,9 +23,9 @@ function chat() {
 }
 
 describe("a group's values reach its members", () => {
-  test("a member shows its group's value with where it is from, and its own where it has one", () => {
-    const { s } = chat();
-    const view = s.view("c");
+  test("a member shows its group's value with where it is from, and its own where it has one", async () => {
+    const { s } = await chat();
+    const view = await s.view("c");
     const odile = say(view, "odile", 0).split("\n");
     expect(odile).toContain("  · uniform: a brass lamp badge (from The Lamplighters)");
     expect(odile).toContain("  · rounds: dusk to dawn (from The Lamplighters)");
@@ -39,17 +39,17 @@ describe("a group's values reach its members", () => {
     expect(bram.some((l) => l.includes("a brass lamp badge"))).toBe(false);
     expect(bram).toContain("  · rounds: dusk to dawn (from The Lamplighters)");
     // As data: the value, and the level it comes from.
-    expect(view.node("odile")?.values.find((v) => v.key === "uniform")).toEqual({ key: "uniform", value: "a brass lamp badge", from: { ref: "entity:lamplighters", name: "The Lamplighters" } });
+    expect(view.node("odile")?.values.find((v: { key: string }) => v.key === "uniform")).toEqual({ key: "uniform", value: "a brass lamp badge", from: { ref: "entity:lamplighters", name: "The Lamplighters" } });
     // Someone in no group takes nothing from one.
     expect(say(view, "tam", 0).includes("from The Lamplighters")).toBe(false);
   });
 
-  test("a value set on the group changes it for every member that sets none, and leaving the group takes it away", () => {
-    const { s } = chat();
-    play(s, "c", "m2", "The rounds change for winter.", 2, engine(set("lamplighters", "rounds", "from the fourth bell")));
-    expect(say(s.view("c"), "odile", 0).split("\n")).toContain("  · rounds: from the fourth bell (from The Lamplighters)");
-    expect(say(s.view("c"), "bram", 0).split("\n")).toContain("  · rounds: from the fourth bell (from The Lamplighters)");
-    play(s, "c", "m3", "Odile hands in her badge.", 3, engine({ type: "unlink", rel: "member_of", from: "odile", to: "lamplighters" }));
-    expect(say(s.view("c"), "odile", 0).includes("The Lamplighters")).toBe(false);
+  test("a value set on the group changes it for every member that sets none, and leaving the group takes it away", async () => {
+    const { s } = await chat();
+    await play(s, "c", "m2", "The rounds change for winter.", 2, engine(set("lamplighters", "rounds", "from the fourth bell")));
+    expect(say(await s.view("c"), "odile", 0).split("\n")).toContain("  · rounds: from the fourth bell (from The Lamplighters)");
+    expect(say(await s.view("c"), "bram", 0).split("\n")).toContain("  · rounds: from the fourth bell (from The Lamplighters)");
+    await play(s, "c", "m3", "Odile hands in her badge.", 3, engine({ type: "unlink", rel: "member_of", from: "odile", to: "lamplighters" }));
+    expect(say(await s.view("c"), "odile", 0).includes("The Lamplighters")).toBe(false);
   });
 });

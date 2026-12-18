@@ -75,42 +75,51 @@ const FATES: Readonly<Record<string, Readonly<Record<string, Fate>>>> = {
 
 type Row = Record<string, unknown> & { _row: number };
 
-test("every store column that names a turn is one the join handles", () => {
+test("every store column that names a turn is one the join handles", async () => {
   let clock = 0;
-  const { store, s, revision } = testStore({ now: () => ++clock });
+  const { store, s, revision } = await testStore({ now: () => ++clock });
   const db = store.db;
-  s.createChat({ id: "c", revision });
-  play(s, "c", "m1", "Wren comes in from the rain.", 1, engine(tick(10)));
-  const into = play(s, "c", "m2", "Bram lends her a lantern.", 2, engine(make("lantern", "Lantern", POV)));
-  const held = s.beginTurn({ chat: "c", kind: "continue", on: into.node });
+  await s.createChat({ id: "c", revision });
+  await play(s, "c", "m1", "Wren comes in from the rain.", 1, engine(tick(10)));
+  const into = await play(s, "c", "m2", "Bram lends her a lantern.", 2, engine(make("lantern", "Lantern", POV)));
+  const held = await s.beginTurn({ chat: "c", kind: "continue", on: into.node });
   // Everything the store keeps by a held turn: its changes and a job's, a session it opened, one it closed, a state stored on it.
-  s.addChanges(held.id, engine(goTo(POV, "cellar")));
-  s.addChanges(held.id, engine(tick(5)).map((c) => ({ ...c, job: "j-cellar" })));
-  s.openSession({ chat: "c", scene: "the cellar", turn: held.id });
-  s.closeSession(s.openSession({ chat: "c", scene: "the inn", turn: into.id }).id, held.id);
-  s.setBase(held.id, s.stateAt(held.id).state.world);
+  await s.addChanges(held.id, engine(goTo(POV, "cellar")));
+  await s.addChanges(held.id, engine(tick(5)).map((c) => ({ ...c, job: "j-cellar" })));
+  await s.openSession({ chat: "c", scene: "the cellar", turn: held.id });
+  await s.closeSession((await s.openSession({ chat: "c", scene: "the inn", turn: into.id })).id, held.id);
+  await s.setBase(held.id, (await s.stateAt(held.id)).state.world);
   // A read kept of the held turn's node, as a reader stores one (`turn_read`), after the writes above, each of which lets it go.
-  db.run("INSERT INTO turn_read (user, node, kind, fingerprint, key, value) VALUES (?, ?, 'notes', ?, 'k', '[]')", [USER, held.node, store.fingerprint]);
+  await db.run('INSERT INTO turn_read ("user", node, kind, fingerprint, key, value) VALUES (?, ?, \'notes\', ?, \'k\', \'[]\')', [USER, held.node, store.fingerprint]);
   // A trial opened on the held turn moves to the extended turn on join.
-  const heldState = s.stateAt(held.id).state;
-  s.trials.open({ turn: held.id, chat: "c", name: "span", owner: "gm", who: "gm", seed: "seed-1", baseUpto: 0, openState: heldState, baseState: heldState, atClock: null, atLabel: null, beat: null, purpose: "span", isTable: false, now: 1 });
+  const heldState = (await s.stateAt(held.id)).state;
+  await s.trials.open({ turn: held.id, chat: "c", name: "span", owner: "gm", who: "gm", seed: "seed-1", baseUpto: 0, openState: heldState, baseState: heldState, atClock: null, atLabel: null, beat: null, purpose: "span", isTable: false, now: 1 });
 
   // The store's tables, as the database holds them, are the ones this test knows, column for column.
-  const tables = db
-    .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-    .all()
-    .map((r) => r.name);
+  const tables = (await db.all<{ name: string }>(
+    "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name = ANY(ARRAY(SELECT jsonb_array_elements_text(($1::text)::jsonb))) ORDER BY table_name",
+    [JSON.stringify(STORE_TABLES)],
+  )).map((r) => r.name);
   expect(tables).toEqual([...STORE_TABLES].sort());
   expect(Object.keys(FATES).sort()).toEqual(tables);
   for (const table of tables) {
-    const columns = db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    const columns = (await db.all<{ name: string }>(
+      "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ?",
+      [table],
+    )).map((c) => c.name);
     expect([table, columns.sort()]).toEqual([table, Object.keys(FATES[table] ?? {}).sort()]);
   }
 
-  const read = (): Record<string, Row[]> => Object.fromEntries(tables.map((t) => [t, db.query<Row, [string]>(`SELECT rowid AS _row, * FROM ${t} WHERE user = ?`).all(USER)]));
-  const before = read();
-  s.joinTurn(held.id, into.id);
-  const after = read();
+  const read = async (): Promise<Record<string, Row[]>> => {
+    const out: Record<string, Row[]> = {};
+    for (const t of tables) {
+      out[t] = (await db.all<Record<string, unknown>>(`SELECT * FROM ${t} WHERE "user" = ?`, [USER])).map((r, i) => ({ ...r, _row: i }));
+    }
+    return out;
+  };
+  const before = await read();
+  await s.joinTurn(held.id, into.id);
+  const after = await read();
 
   /** The rows whose column names `id`: a chat's path holds it among the entries it keeps as text. */
   const naming = (rows: readonly Row[], column: string, id: string): number[] => rows.filter((r) => (column === "path" ? String(r.path).includes(id) : r[column] === id)).map((r) => r._row);
