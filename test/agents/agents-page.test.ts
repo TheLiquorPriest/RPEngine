@@ -254,8 +254,8 @@ test("beforeFirstTurnAfterUpdate is true after an update before a turn runs, and
   beds.push(b);
 
   // Seed a `tree_default` update record to simulate an update having landed.
-  await b.app.writes.run((db) => {
-    db.run("INSERT INTO tree_default (user, path, before, removed, at) VALUES (?, ?, ?, 0, ?)", [USER, "@shipped/.agents/keeper.md", "old", Date.now() - 1000]);
+  await b.app.writes.run(async (db) => {
+    await db.run('INSERT INTO tree_default ("user", path, before, removed, at) VALUES ($1, $2, $3, 0, $4)', [USER, "@shipped/.agents/keeper.md", "old", Date.now() - 1000]);
   }, "seed update");
 
   const before = await b.page<AgentsReply>("GET", `/api/v1/agents?chat=${CHAT}`);

@@ -36,6 +36,7 @@ import { PREVIOUS_BRANCH_SETTING } from "../../src/migrate/going-back";
 import { WORLD_SETTINGS } from "../../src/worlds/limits";
 import { WEB_SETTING_DEFS } from "../../src/turn/web";
 import { ASSISTANT_SETTINGS } from "../../src/assistant/settings";
+import { AGENT_SETTINGS } from "../../src/agents/settings";
 import { CHAT, openTurnBed, USER, type TurnBed } from "../turn/bed";
 import { makeBed, type Bed } from "./helpers";
 
@@ -58,7 +59,8 @@ const OWN: Readonly<Record<string, { file: string; settings: readonly Setting[] 
   build: { file: "build/area.ts", settings: JOB_SETTINGS },
   play: { file: "play/area.ts", settings: [] },
   lumiverse: { file: "adapter/lumiverse/area.ts", settings: LUMIVERSE_SETTINGS },
-  agents: { file: "agents/area.ts", settings: [] },
+  agents: { file: "agents/area.ts", settings: AGENT_SETTINGS },
+  rph: { file: "turn/rph/area.ts", settings: [] },
   worlds: { file: "worlds/area.ts", settings: WORLD_SETTINGS },
   "going-back": { file: "migrate/engine-book.ts", settings: [PREVIOUS_BRANCH_SETTING] },
   assistant: { file: "assistant/area.ts", settings: ASSISTANT_SETTINGS },
@@ -178,6 +180,7 @@ function namedTimes(source: string): Record<string, number> {
     story: times(/\bstoryArea\(/g),
     build: times(/\bbuildArea\(/g),
     play: times(/\bplayArea\(/g),
+    rph: times(/\brphArea\(/g),
     lumiverse: times(/\bdoorArea\(/g) + times(/\bdoor\.area\b/g) - 1,
     agents: times(/\bagentsArea\(/g),
     worlds: times(/\bworldsArea\(/g),

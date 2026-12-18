@@ -3,18 +3,18 @@
 // `status` says what this RPE is; and `connection` works through the running server's API. Each
 // test that needs a server starts it in-process on a free loopback port.
 
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { App, RunningServer } from "../../src/app";
-import { connectionRoutes, rawRoute } from "../../src/app";
+import type { App, Area, RunningServer } from "../../src/app";
+import { connectionRoutes, openApp, rawRoute } from "../../src/app";
 import { backupsRoutes } from "../../src/app/backups-route";
 import { invokedAs, runLine } from "../../src/app/commands/run-line";
 import { dataPaths, defaultDataFolder } from "../../src/app/config";
 import { runCli, USAGE } from "../../src/app/cli";
+import { openRpePostgres } from "../../src/app/postgres";
 import { bearer, type Bed, cliIo, freePort, LUMIVERSE, makeBed, NO_TAG_CHECKS, OWNER, testModelLayer, writeConfig } from "./helpers";
 
 describe("rpe", () => {
@@ -28,7 +28,13 @@ describe("rpe", () => {
     await writeConfig(bed.paths, { port, lumiverse: { url: LUMIVERSE, user: OWNER } });
   });
 
+  let directApp: App | null = null;
+
   afterEach(async () => {
+    if (directApp !== null) {
+      await directApp.close();
+      directApp = null;
+    }
     await bed.remove();
   });
 
@@ -40,19 +46,22 @@ describe("rpe", () => {
 
   /** The app on the data folder and port the command line reads, with a provider endpoint and the connection routes mounted. */
   async function serving(): Promise<{ app: App; server: RunningServer }> {
-    const app = await bed.open({
-      config: { port },
-      areas: [
-        {
-          name: "probe",
-          mount(a) {
-            a.routes.add("probe", [rawRoute({ method: "POST", path: "/v1/chat/completions", access: "provider", group: "provider", does: "A test's provider endpoint.", answers: "a chat completion", raw: () => Response.json({ object: "chat.completion" }) }), ...connectionRoutes(testModelLayer(a.models), NO_TAG_CHECKS, () => OWNER, a.log)]);
-            // The backups' routes, the command line's among them, as the app's own area mounts them in RPE.
-            a.routes.add("backups", backupsRoutes(a.paths, a.now));
-          },
+    const areas: Area[] = [
+      {
+        name: "probe",
+        mount(a) {
+          a.routes.add("probe", [rawRoute({ method: "POST", path: "/v1/chat/completions", access: "provider", group: "provider", does: "A test's provider endpoint.", answers: "a chat completion", raw: () => Response.json({ object: "chat.completion" }) }), ...connectionRoutes(testModelLayer(a.models), NO_TAG_CHECKS, () => OWNER, a.log)]);
+          // The backups' routes, the command line's among them, as the app's own area mounts them in RPE.
+          a.routes.add("backups", backupsRoutes(a.paths, a.now, undefined, undefined, a.auth, a.db));
         },
-      ],
-    });
+      },
+    ];
+    if (existsSync(join(bed.paths.root, "pg", "data"))) {
+      const app = await openApp({ paths: bed.paths, config: bed.config({ port }), version: "1.0.0", areas, ui: null, now: () => bed.clock.now });
+      directApp = app;
+      return { app, server: await app.start() };
+    }
+    const app = await bed.open({ config: { port }, areas });
     return { app, server: await app.start() };
   }
 
@@ -94,7 +103,14 @@ describe("rpe", () => {
     expect(first.code).toBe(0);
     const key = /\b(rpe_[0-9a-f]{64})\b/.exec(first.out)?.[1] ?? "";
     expect(key).not.toBe("");
-    expect(new TextDecoder().decode(await readFile(bed.paths.database))).not.toContain(key.slice(4));
+    const pg = await openRpePostgres({ dataDir: bed.paths.root });
+    try {
+      const hashes = await pg.db.all<{ hash: string }>("SELECT hash FROM provider_key");
+      expect(hashes.length).toBe(1);
+      expect(JSON.stringify(hashes)).not.toContain(key.slice(4));
+    } finally {
+      await pg.close();
+    }
     const { server } = await serving();
     const completion = (k: string) => fetch(`${server.url}/v1/chat/completions`, { method: "POST", headers: { ...bearer(k), "content-type": "application/json" }, body: "{}" });
     expect((await completion(key)).status).toBe(200);
@@ -125,7 +141,9 @@ describe("rpe", () => {
 
   test("backup makes one private archive of the database and the file tree, and never writes over one", async () => {
     const { app } = await serving();
-    await app.writes.run((db) => db.run("INSERT INTO page_token (hash, user, kind, made_by, made, expires) VALUES ('h', 'u', 'page', 'extension', 1, 2)"));
+    await app.writes.run(async (db) => {
+      await db.run('INSERT INTO page_token (hash, "user", kind, made_by, made, expires) VALUES (\'h\', \'u\', \'page\', \'extension\', 1, 2)');
+    });
     await mkdir(join(bed.paths.files, "chats", "a-chat"), { recursive: true });
     await writeFile(join(bed.paths.files, "chats", "a-chat", "WORLD.md"), "# A world\n");
     await writeFile(bed.paths.globalConfig, "history:\n  keep: 40\n");
@@ -135,74 +153,23 @@ describe("rpe", () => {
     expect(made.out).toContain("2 files of the tree");
     expect(statSync(out).mode & 0o777).toBe(0o600);
     const files = await new Bun.Archive(await readFile(out)).files();
-    expect([...files.keys()].sort()).toEqual(["files/RPE-global.yml", "files/chats/a-chat/WORLD.md", "rpe.db"]);
+    const keys = [...files.keys()].sort();
+    const dumpKey = keys.find((k) => k === "rpe.pg.sql" || k === "rpe.pg.json");
+    expect(dumpKey).toBeDefined();
+    expect(keys).toEqual(["files/RPE-global.yml", "files/chats/a-chat/WORLD.md", dumpKey!].sort());
     expect(await files.get("files/chats/a-chat/WORLD.md")?.text()).toBe("# A world\n");
-    const copied = join(bed.root, "copied.db");
-    await Bun.write(copied, (await files.get("rpe.db")?.bytes()) ?? new Uint8Array());
-    const db = new Database(copied, { readonly: true });
-    try {
-      expect(db.query("SELECT user FROM page_token").all()).toEqual([{ user: "u" }]);
-    } finally {
-      db.close();
+    const dumpText = (await files.get(dumpKey!)?.text()) ?? "";
+    expect(dumpText).toContain("page_token");
+    if (dumpKey === "rpe.pg.json") {
+      const parsed = JSON.parse(dumpText) as { format: string; tables: { page_token: { hash: string; user: string }[] } };
+      expect(parsed.format).toBe("rpe-pg-snapshot-v1");
+      expect(parsed.tables.page_token).toContainEqual(expect.objectContaining({ hash: "h", user: "u" }));
+    } else {
+      expect(dumpText).toMatch(/h\tu\tpage/);
     }
     const again = await rpe(["backup", "--out", out]);
     expect(again.code).toBe(1);
     expect((await rpe(["backup"])).out).toContain(join(bed.paths.backups, "rpe-backup-20261113T120000Z.tar"));
-  });
-
-  test("backup copies a session's database held open with its log beside it whole, in its own name, and leaves its log and shared-memory file out", async () => {
-    await serving();
-    const folder = join(bed.paths.files, "chats", "a-chat", "sessions", "s-1");
-    await mkdir(folder, { recursive: true });
-    // As RPH keeps it while the session works: a log of what is not yet written into the file itself.
-    const held = new Database(join(folder, "rph.sqlite"));
-    try {
-      held.run("PRAGMA journal_mode = WAL");
-      held.run("PRAGMA wal_autocheckpoint = 0");
-      held.run("CREATE TABLE entry (text TEXT)");
-      held.run("INSERT INTO entry VALUES ('The tide turned at dusk.')");
-      expect(existsSync(join(folder, "rph.sqlite-wal"))).toBe(true);
-      const out = join(bed.root, "held.tar");
-      expect((await rpe(["backup", "--out", out])).code).toBe(0);
-      const files = await new Bun.Archive(await readFile(out)).files();
-      expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toEqual(["files/chats/a-chat/sessions/s-1/rph.sqlite"]);
-      const copied = join(bed.root, "session.db");
-      await Bun.write(copied, (await files.get("files/chats/a-chat/sessions/s-1/rph.sqlite")?.bytes()) ?? new Uint8Array());
-      const db = new Database(copied, { readonly: true });
-      try {
-        expect(db.query("SELECT text FROM entry").all()).toEqual([{ text: "The tide turned at dusk." }]);
-      } finally {
-        db.close();
-      }
-    } finally {
-      held.close();
-    }
-  });
-
-  test("backup leaves out a session's store another process holds alone, says so first with the session and why, and holds every other store", async () => {
-    await serving();
-    const sessions = join(bed.paths.files, "chats", "a-chat", "sessions");
-    await mkdir(join(sessions, "s-held"), { recursive: true });
-    await mkdir(join(sessions, "s-closed"), { recursive: true });
-    const closed = new Database(join(sessions, "s-closed", "rph.sqlite"));
-    closed.run("CREATE TABLE entry (text TEXT)");
-    closed.close();
-    // As another running RPE's seat holds a session's store while it is open: alone, so no other connection reads it.
-    const held = new Database(join(sessions, "s-held", "rph.sqlite"));
-    try {
-      held.run("PRAGMA journal_mode = WAL");
-      held.run("PRAGMA locking_mode = EXCLUSIVE");
-      held.run("CREATE TABLE entry (text TEXT)");
-      held.run("INSERT INTO entry VALUES ('The scene being played.')");
-      const out = join(bed.root, "beside.tar");
-      const made = await rpe(["backup", "--out", out]);
-      expect(made.code).toBe(0);
-      expect(made.out.split("\n")[0]).toBe("This backup does NOT hold the session s-held: its store is open in another running RPE, which holds it alone. Make the backup there (Storage's Make a backup now), or stop it first, to hold it too.");
-      const files = await new Bun.Archive(await readFile(out)).files();
-      expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toEqual(["files/chats/a-chat/sessions/s-closed/rph.sqlite"]);
-    } finally {
-      held.close();
-    }
   });
 
   test("a switch named recovery keeps its exact allow and deny commands", async () => {

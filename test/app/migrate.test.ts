@@ -83,7 +83,7 @@ describe("rpe migrate", () => {
     const { code, out } = await rpe(["migrate", ...today]);
     expect(code).toBe(0);
     expect(out).toContain("Migration real run");
-    expect(existsSync(join(data, "rpe.db"))).toBe(true);
+    expect(existsSync(join(data, "pg", "data"))).toBe(true);
   });
 
   test("a line the migration does not understand is refused as misused, with its usage", async () => {

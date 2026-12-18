@@ -142,14 +142,9 @@ export type NumberSettings<K extends string> = Readonly<Record<K, Setting & { re
 const HARNESS_ROWS: Readonly<Record<string, string>> = Object.freeze({
   "limits.turn.calls": "Calls in a turn across all agents",
   "reply.form": "How a connection marks its reply",
-  "reply.heldSentences": "Reply held back when a rule that interrupts covers it",
-  "reply.tailSentences": "Sentences shown again to an agent that goes on after a rule stopped it",
-  "reply.leadSampling": "The Author's sampling",
   "progress.silenceSeconds": "Thinking block in the chat",
-  "rules.judge": "The model that answers a `question:` rule",
   "compaction.reserveTokens": "Compaction starts",
   "compaction.keepTurns": "Compaction starts",
-  "compaction.recordsTokens": "Carried records before folding (records mode)",
   "calls.retries": "A model call that failed",
   "calls.silentAfterSeconds": "A model's answer that goes silent",
 });

@@ -8,7 +8,7 @@ import type { StockTraceRecord, TracePort } from "../../src/app/live";
 import type { StreamPiece, TraceRecord } from "../../src/shared/host-contracts";
 import type { App, LiveBatch, LiveData, LiveEvent, LivePublish, RunningServer } from "../../src/app";
 import { LIVE_KINDS, LIVE_PATH, LIVE_PROTOCOL, LIVE_TOKEN_ENDED, LiveHub, problemsOf, TOKEN_PROTOCOL_PREFIX } from "../../src/app";
-import { gatherLiveKinds, LIVE_JOBS, LIVE_SOCKET, liveTrace } from "../../src/app/live";
+import { gatherLiveKinds, LIVE_JOBS, LIVE_SOCKET, liveSockets, liveTrace } from "../../src/app/live";
 import { liveKind as eventKind, shape as eventShape } from "../../src/app";
 const TALK_KIND = eventKind("talk", { data: eventShape.object({ talk: eventShape.text(), say: eventShape.text(), text: eventShape.optional(eventShape.text()), agent: eventShape.optional(eventShape.text()) }), does: "Test stream" });
 import { isRecord } from "../../src/shared/json";
@@ -557,5 +557,55 @@ describe("the live socket's bounds", () => {
     p.socket.send(JSON.stringify({ op: "follow", chat: "chat-a" }));
     expect((await p.closed).code).toBe(LIVE_TOKEN_ENDED);
     expect(p.messages).toEqual([]);
+  });
+
+  test("serializes chord open, message, and close in strict FIFO order and copies reused buffers", async () => {
+    const hub = new LiveHub({ queueEvents: 8, now: () => 0 });
+    const gates: PromiseWithResolvers<number | null | false>[] = [];
+    const seen: string[] = [];
+    const closed = Promise.withResolvers<void>();
+    const handler = liveSockets(hub, {
+      messageBytes: 4096,
+      follows: 4,
+      chatIdChars: 64,
+      sockets: 4,
+      idleSeconds: 0,
+      now: () => 0,
+      holds: () => {
+        const g = Promise.withResolvers<number | null | false>();
+        gates.push(g);
+        return g.promise;
+      },
+    });
+    const ws = {
+      data: {
+        auth: { kind: "page", user: "u", credential: { hash: "h", kind: "page", expires: null } },
+        follows: new Map(),
+        counted: false,
+        chord: {
+          onOpen() { seen.push("open"); },
+          onMessage(bytes: Uint8Array) { seen.push(`msg:${new TextDecoder().decode(bytes)}`); },
+          onClose() { seen.push("close"); closed.resolve(); },
+        },
+      },
+      send() { return 1; },
+      close() {},
+      getBufferedAmount() { return 0; },
+    } as never;
+    const shared = Buffer.alloc(2);
+    handler.open!(ws);
+    shared.set([0x61, 0x31]);
+    handler.message!(ws, shared);
+    shared.set([0x62, 0x32]);
+    handler.message!(ws, shared);
+    shared.set([0x78, 0x78]);
+    handler.close!(ws, 1000, "");
+    // Resolve gates in reverse order (if any overlapped); FIFO queue must keep strict open -> msg:a1 -> msg:b2 -> close.
+    for (let i = 0; i < 4; i++) {
+      await Bun.sleep(0);
+      if (gates[i]) gates[i]!.resolve(null);
+    }
+    await closed.promise;
+    expect(seen).toEqual(["open", "msg:a1", "msg:b2", "close"]);
   });
 });

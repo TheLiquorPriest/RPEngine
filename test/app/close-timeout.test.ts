@@ -1,7 +1,7 @@
 // Bounded shutdown in `app.close()`: if an area's `stopping` hook never resolves, `app.close({ stopTimeoutMs })`
 // logs a warning naming the area after the timeout and proceeds cleanly to stop the server and close the database.
 
-import { Database } from "bun:sqlite";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { type Area, route, shape, WritesClosed } from "../../src/app";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -247,46 +247,73 @@ describe("app.close() bounded stopping hook timeout", () => {
     expect(bed.logs.some((line) => line.includes("deadline") && line.includes("database"))).toBe(true);
     await expect(app.writes.run(() => undefined)).rejects.toBeInstanceOf(WritesClosed);
     held.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await app.writes.settled();
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
     expect(attempt).toBe(1);
     await expect(app.db.get("SELECT 1")).rejects.toThrow();
   });
 
   test("an index transaction blocked at the deadline rolls back even if the lock subsequently clears", async () => {
     const app = await bed.open();
-    const lock = new Database(app.paths.index);
+    const lockPool = openRpePgPool(app.db.connectionUrl!, { max: 1 });
+    const lockDb = new PgDb(lockPool, true);
+    const held = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<void>();
+    const tx = lockDb.tx(async (t) => {
+      await t.exec("LOCK TABLE rpe_fts_messages IN EXCLUSIVE MODE");
+      locked.resolve();
+      await held.promise;
+    });
     try {
-      lock.run("BEGIN IMMEDIATE");
+      await locked.promise;
       const write = app.index.put("messages", "crew", [{ id: "note", revision: "one", scope: "dock", text: "lamp" }]);
       const failed = write.catch((error: unknown) => error);
+      // Let the INSERT actually reach PostgreSQL and block on the exclusive lock before starting close().
+      await Bun.sleep(10);
       await app.close({ stopTimeoutMs: 30 });
       expect(bed.logs.some((line) => line.includes("deadline") && line.includes("index"))).toBe(true);
-      lock.run("COMMIT");
+      held.resolve();
+      await tx;
       expect(app.settled).toBeFalse();
-    expect(await failed).toMatchObject({ message: expect.stringContaining("deadline") });
+      expect(await failed).toMatchObject({ message: expect.stringContaining("deadline") });
       await app.index.close();
-      expect(lock.query("SELECT count(*) AS n FROM messages_key").get()).toEqual({ n: 0 });
+      expect(await lockDb.get("SELECT count(*)::int AS n FROM rpe_fts_messages")).toEqual({ n: 0 });
     } finally {
-      lock.close();
+      held.resolve();
+      await tx.catch(() => {});
+      await lockDb.close();
     }
   });
 
-  test("a stopping hook blocked by another database writer cannot spend the full database busy timeout", async () => {
+  test("a stopping hook blocked by another database writer fails promptly at the deadline without committing", async () => {
+    const held = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<void>();
     const area: Area = { name: "harbour", stopping: async (app) => {
-      await app.writes.run((db) => db.run("CREATE TABLE late_entry (boat TEXT)"));
+      await app.writes.run(async (db) => {
+        await db.run("INSERT INTO late_entry (boat) VALUES ('kestrel')");
+      });
     } };
-    const app = await bed.open({ areas: [area] });
-    const lock = new Database(app.paths.database);
+    const app = await bed.open({ areas: [{ name: "schema", tables: [{ area: "build", migrations: [{ version: 1, pgSql: "CREATE TABLE late_entry (boat TEXT)" }] }] }, area] });
+    const lockPool = openRpePgPool(app.db.connectionUrl!, { max: 1 });
+    const lockDb = new PgDb(lockPool, true);
+    const tx = lockDb.tx(async (t) => {
+      await t.exec("LOCK TABLE late_entry IN EXCLUSIVE MODE");
+      locked.resolve();
+      await held.promise;
+    });
     try {
-      lock.run("BEGIN IMMEDIATE");
+      await locked.promise;
       const start = performance.now();
       await app.close({ stopTimeoutMs: 50 });
       expect(performance.now() - start).toBeLessThan(1000);
-      expect(bed.logs.some((line) => line.includes("error") && line.includes("locked"))).toBe(true);
-      lock.run("COMMIT");
-      expect(lock.query("SELECT name FROM sqlite_master WHERE name = 'late_entry'").get()).toBeNull();
+      expect(bed.logs.some((line) => line.includes("deadline"))).toBe(true);
+      held.resolve();
+      await tx;
+      expect(await lockDb.get("SELECT count(*)::int AS n FROM late_entry")).toEqual({ n: 0 });
     } finally {
-      lock.close();
+      held.resolve();
+      await tx.catch(() => {});
+      await lockDb.close();
     }
   });
 });

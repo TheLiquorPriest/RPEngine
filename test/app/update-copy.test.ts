@@ -550,7 +550,7 @@ describe("RPE's own copy takes a new build", () => {
     const { p, swap, prestart } = await managed();
     await exclusive(data, "update", async () => {
       await swap();
-      await prestart("database is locked");
+      await prestart("Unsafe service transition.");
       expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 0 });
     });
     await prestart();
@@ -1045,10 +1045,53 @@ describe("RPE's own copy takes a new build", () => {
     }
   });
 
-  // Reconstruct the shipped .00–.02 script without keeping a second copy of it.
+  // Reconstruct the shipped .00–.02 script (SHA-256 = PREVIOUS_START_HASH) without keeping a second copy of it.
   const previousStart = BEFORE_START.replace("const gid = process.getgid();\n", "")
     .replace(/    const okMode = [^]*?check\(okMode\);/, "    check((Number(s.uid) === owner || s.uid === 0n) && !(s.mode & 0o022n));")
-    .replace(` || sha(t.pre) === "${PREVIOUS_START_HASH}"`, "");
+    .replace(/\nfunction readSchemaVersion\(dbPath\) \{[^]*?\nfunction manager\(t\) \{/, "\nfunction manager(t) {")
+    .replace(` || sha(t.pre) === "${PREVIOUS_START_HASH}"`, "")
+    .replace(/const lock = join\(data, "\.service", "lock\.pid"\);[^]*?if \(t\?\.kind === "update"\) reserve\(\);/, [
+      "const lock = join(data, \".service\", \"lock.db\");",
+      "// A persisted intention is not a delegation after its writer has gone.",
+      "function delegated(owner) {",
+      "  const holder = join(data, \".service\", \"lock.holder\");",
+      "  const same = () => {",
+      "    const text = read(holder);",
+      "    const current = JSON.parse(text);",
+      "    const s = stat(holder);",
+      "    const receipt = current && sha(JSON.stringify({ text, stamp: [s.dev, s.ino, s.ctimeNs].join(\"/\"), mode: Number(s.mode & 0o777n) }));",
+      "    return current && receipt === t.cutover.launch.lease && current.pid === owner.pid && current.since === owner.since && current.what === owner.what;",
+      "  };",
+      "  safe(lock);",
+      "  check([\"migration\", \"repair\"].includes(owner.what) && same());",
+      "  const witness = new Database(lock, { readonly: true });",
+      "  try {",
+      "    witness.run(\"PRAGMA busy_timeout = 0\");",
+      "    witness.query(\"SELECT count(*) FROM sqlite_master\").get();",
+      "    return false;",
+      "  } catch (error) {",
+      "    return error.code === \"SQLITE_BUSY\" && same();",
+      "  } finally { witness.close(); }",
+      "}",
+      "let db;",
+      "function reserve() {",
+      "  if (db) return;",
+      "  if (!stat(lock)) {",
+      "    check(!stat(join(data, \".service\", \"return\")));",
+      "    return;",
+      "  }",
+      "  safe(lock);",
+      "  db = new Database(lock, { readwrite: true });",
+      "  db.run(\"PRAGMA busy_timeout = 0\");",
+      "  db.run(\"BEGIN EXCLUSIVE\");",
+      "  process.on(\"exit\", () => db.close());",
+      "  check(JSON.stringify(t) === read(journal) && JSON.stringify(m) === JSON.stringify(JSON.parse(read(marker))));",
+      "}",
+      "if (t?.kind === \"update\") reserve();",
+    ].join("\n"))
+    .replace("    if (t?.candidate) assertNoSchemaDowngrade(current, t.candidate.build, t.candidate.schemaVersion);\n", "")
+    .replace("  assertNoSchemaDowngrade(good, m?.from, m?.schemaVersion);\n", "")
+    .replace("  if (t.original) assertNoSchemaDowngrade(stat(current) && stamp(current) === t.originalStamp ? current : good, t.original.build, t.original.schemaVersion);\n", "");
 
   test("a service refresh replaces only the exact previous pre-start even on the same build", async () => {
     const { p, request, d, actions, text, service } = await replacement();
@@ -1084,10 +1127,11 @@ describe("RPE's own copy takes a new build", () => {
       await expectReturn(data, prior, "new2", hash, await copy.installed());
       await swap();
     });
-    // The outgoing updater wrote both the journal and the script on disk.
+    // The outgoing updater wrote both the journal and the script on disk (and held the legacy lock.db).
     if (updater === "previous") {
       await writeFile(p.beforeStart, previousStart);
       await writeFile(journal(data), JSON.stringify({ ...transition(data), pre: previousStart, candidatePreHash: undefined }));
+      await writeFile(join(data, ".service", "lock.db"), "");
     }
     await prestart();
     const pulse = { boot: "0".padStart(32, "d"), invocation: "e".repeat(32), pid: process.pid, sequence: 2, target: target(config), build: "new2" };

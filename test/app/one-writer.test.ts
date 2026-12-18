@@ -5,6 +5,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { App } from "../../src/app";
 import { connectionRoutes } from "../../src/app";
 import { runCli } from "../../src/app/cli";
@@ -57,7 +58,7 @@ describe("one writer", () => {
     expect([made.code, made.err]).toEqual([0, "Waiting for rpe backup (process " + process.pid + "), which holds the data folder, to finish..."]);
     expect(made.err).toContain("Waiting for rpe backup");
     expect(made.out).toMatch(/\brpe_[0-9a-f]{64}\b/);
-    expect(existsSync(bed.paths.database)).toBe(true);
+    expect(existsSync(join(bed.paths.root, "pg", "data"))).toBe(true);
 
     // A command held up for longer than the wait fails and says who holds the folder; nothing is written.
     await writeConfig(bed.paths, { port, lumiverse: { url: LUMIVERSE, user: OWNER }, commandLine: { waitMs: 100 } });

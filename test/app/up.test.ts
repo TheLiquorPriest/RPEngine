@@ -9,7 +9,7 @@ import { STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-
 import { target } from "../../src/app/recovery/runtime";
 import type { Driver } from "../../src/app/recovery/unit-install";
 import type { Host } from "../../src/app/commands/up-service";
-import { Database } from "bun:sqlite";
+import { openRpePostgres } from "../../src/app/postgres";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -147,16 +147,16 @@ describe("rpe up", () => {
   }
 
   /** The provider keys RPE keeps, as hashes, with whether each is in force. */
-  function providerKeys(): { hash: string; retired: number | null }[] {
-    const db = new Database(bed.paths.database, { readonly: true });
+  async function providerKeys(): Promise<{ hash: string; retired: number | null }[]> {
+    const pg = await openRpePostgres({ dataDir: bed.paths.root });
     try {
-      return db.query<{ hash: string; retired: number | null }, []>("SELECT hash, NULL AS retired FROM provider_key ORDER BY made, rowid").all();
+      return await pg.db.all<{ hash: string; retired: number | null }>("SELECT hash, NULL AS retired FROM provider_key ORDER BY made, hash");
     } finally {
-      db.close();
+      await pg.close();
     }
   }
 
-  const inForce = (): string[] => providerKeys().flatMap((k) => (k.retired === null ? [k.hash] : []));
+  const inForce = async (): Promise<string[]> => (await providerKeys()).flatMap((k) => (k.retired === null ? [k.hash] : []));
   const config = async (): Promise<Record<string, unknown>> => JSON.parse(await readFile(bed.paths.config, "utf8"));
   const only = (): Profile => {
     expect(lumiverse.connections.size).toBe(1);
@@ -168,7 +168,7 @@ describe("rpe up", () => {
     expect(first.code).toBe(0);
     const made = only();
     expect(made).toMatchObject({ name: "RPE", provider: "custom", api_url: `http://127.0.0.1:${port}/v1`, model: "rpe", has_api_key: true });
-    expect(inForce()).toEqual([secretHash(made.key ?? "")]);
+    expect(await inForce()).toEqual([secretHash(made.key ?? "")]);
     expect((await config()).lumiverse).toEqual({ url: lumiverse.url, user: ACCOUNT.id, connections: [made.id] });
     expect(first.out).toContain(`Made RPE's connection in Lumiverse, "RPE" (${made.id})`);
     expect(first.out).toContain("What is left for you to do:");
@@ -236,7 +236,7 @@ describe("rpe up", () => {
     expect((await up(ACCOUNT.password)).code).toBe(0);
     lumiverse.extensions.push({ identifier: "lumi_rp_engine", enabled: true });
     const files = [await readFile(bed.paths.config, "utf8"), await readFile(bed.paths.secrets, "utf8")];
-    const keys = providerKeys();
+    const keys = await providerKeys();
     const connections = JSON.stringify([...lumiverse.connections]);
     lumiverse.changes.length = 0;
     const again = await up(null);
@@ -245,7 +245,7 @@ describe("rpe up", () => {
     expect(lumiverse.signIns).toBe(1);
     expect(lumiverse.changes).toEqual([]);
     expect([await readFile(bed.paths.config, "utf8"), await readFile(bed.paths.secrets, "utf8")]).toEqual(files);
-    expect(providerKeys()).toEqual(keys);
+    expect(await providerKeys()).toEqual(keys);
     expect(JSON.stringify([...lumiverse.connections])).toBe(connections);
     expect(again.out).toContain("is already as it should be");
     expect(again.out).not.toContain("Install RPE's extension");
@@ -261,7 +261,7 @@ describe("rpe up", () => {
     const after = only();
     expect(after).toMatchObject({ id: before.id, name: "My RPE", provider: "custom", api_url: `http://127.0.0.1:${port}/v1`, model: "rpe", has_api_key: true });
     expect(after.key).not.toBe(oldKey);
-    expect(inForce()).toEqual([secretHash(after.key ?? "")]);
+    expect(await inForce()).toEqual([secretHash(after.key ?? "")]);
     expect(fixed.out).toContain("up to date: api_url, model, key");
     expect(fixed.out).toContain("the one before it no longer works");
   });
@@ -274,7 +274,7 @@ describe("rpe up", () => {
     const remade = only();
     expect(remade.id).not.toBe(gone);
     expect(((await config()).lumiverse as Record<string, unknown>).connections).toEqual([remade.id]);
-    expect(inForce()).toEqual([secretHash(remade.key ?? "")]);
+    expect(await inForce()).toEqual([secretHash(remade.key ?? "")]);
   });
 
   test("an ended sign-in asks for the password again", async () => {
@@ -288,13 +288,13 @@ describe("rpe up", () => {
 
   test("when Lumiverse refuses the change, the key before it keeps working", async () => {
     await up(ACCOUNT.password);
-    const kept = inForce();
+    const kept = await inForce();
     Object.assign(only(), { has_api_key: false, key: null });
     lumiverse.refusePut = true;
     const refused = await up(null);
     expect(refused.code).toBe(1);
     expect(refused.err).toContain("The connection is locked");
-    expect(inForce()).toEqual(kept);
+    expect(await inForce()).toEqual(kept);
   });
 
   /** A machine with systemd, as far as `rpe up --systemd` can tell: programs on its PATH that write down what they were asked, the extension's folder in Lumiverse's data folder, and a Bun to run RPE with. */

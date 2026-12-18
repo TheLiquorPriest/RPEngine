@@ -63,7 +63,7 @@ async function windowAtNextTurn(b: TurnBed): Promise<number | null> {
 }
 
 test("every setting RPH and RPE read is listed for a chat: the value in force, its default, and the level and file it comes from", async () => {
-  const b = await playedBed("history:\n  window: 30\nconnections:\n  Floor model:\n    reply:\n      form: two-step\n");
+  const b = await playedBed("history:\n  window: 30\nconnections:\n  Floor model:\n    reply:\n      form: tool\n");
   const made = await b.page<{ id: string; error?: string }>("POST", "/api/v1/connections", { connection: { name: "Floor model", provider: "deepseek", auth: "key", model: "deepseek-v4-flash" }, key: "sk-invented-0000-1111" });
   expect(made.body.error).toBeUndefined();
   await writeFile(await chatFile(b), "# This chat's own.\nhistory:\n  window: 12\nlimits:\n  turn:\n    calls: -1\n");
@@ -84,10 +84,10 @@ test("every setting RPH and RPE read is listed for a chat: the value in force, i
   expect(setting(body, "turn.passConnection").levels).toEqual(["global"]);
   // A value the setting does not take leaves its default in force, and says why.
   expect(setting(body, "limits.turn.calls")).toMatchObject({ value: null, from: "chat", passed: { value: -1 } });
-  expect(setting(body, "limits.turn.calls").passed?.why).toContain("a whole number, at least 0");
+  expect(setting(body, "limits.turn.calls").passed?.why).toContain("a whole number, at least 1");
   // Per connection: the one the global file names by its name, and by its id where no file names it.
-  expect(setting(body, "connections.Floor model.reply.form")).toMatchObject({ value: "two-step", from: "global", setFor: { kind: "connection", key: "Floor model", name: "Floor model" } });
-  expect(setting(body, `connections.${made.body.id}.jobs.perDay`)).toMatchObject({ value: null, from: null, setFor: { kind: "connection", key: made.body.id, name: "Floor model" } });
+  expect(setting(body, "connections.Floor model.reply.form")).toMatchObject({ value: "tool", from: "global", setFor: { kind: "connection", key: "Floor model", name: "Floor model" } });
+  expect(setting(body, `connections.${made.body.id}.usage.weights.output`)).toMatchObject({ value: null, from: null, setFor: { kind: "connection", key: made.body.id, name: "Floor model" } });
 
   // With no chat, the levels every chat shares.
   const shared = await settings(b, "GET", "");
@@ -163,8 +163,8 @@ test("a value of the wrong kind, a key RPE does not read, ~ where it is not take
     return answer.body.error;
   };
   expect(await refused({ level: "global", key: "history.window", value: 0 })).toBe("history.window takes a whole number, at least 1, or ~ for every message kept, not 0.");
-  expect(await refused({ level: "global", key: "connections.Floor model.reply.form", value: "three-step" })).toContain("one of tags, two-step");
-  expect(await refused({ level: "global", key: "reply.streamAnyway", value: ["Floor model", 3] })).toContain("a list of names");
+  expect(await refused({ level: "global", key: "connections.Floor model.reply.form", value: "three-step" })).toContain("one of tool, text, auto");
+  expect(await refused({ level: "global", key: "lore.books", value: ["Floor model", 3] })).toContain("a list of names");
   expect(await refused({ level: "global", key: "history.windows", value: 3 })).toBe('RPE reads no setting "history.windows".');
   expect(await refused({ level: "global", key: "reply.form", none: true })).toContain("takes no ~");
   expect(await refused({ level: "chat", chat: CHAT, key: "turn.passConnection", value: "Floor model" })).toBe("turn.passConnection is read from the global level alone.");

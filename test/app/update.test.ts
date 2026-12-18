@@ -282,14 +282,14 @@ test("rpe check reads the config and applies this build's migrations to a copy o
     };
     const passed = await check([]);
     expect(passed.code).toBe(0);
-    expect(passed.out).toContain(`RPE ${NEW} starts on the data folder ${bed.paths.root}: its config reads, and its database takes this build's tables`);
+    expect(passed.out).toContain(`RPE ${NEW} starts on the data folder ${bed.paths.root}: its config reads, and its PostgreSQL database takes this build's tables`);
     expect(readdirSync(into)).toEqual([]);
     expect(await kept()).toEqual(before);
 
-    const broken: Area = { name: "broken", tables: [{ area: "build", migrations: [{ version: 1, name: "a table the database has already", sql: "CREATE TABLE switch (x)" }] }] };
+    const broken: Area = { name: "broken", tables: [{ area: "build", migrations: [{ version: 1, name: "a table the database has already", pgSql: "CREATE TABLE switch (x TEXT)" }] }] };
     const failed = await check([broken]);
     expect(failed.code).toBe(1);
-    expect(failed.err).toContain("switch already exists");
+    expect(failed.err).toContain("already exists");
     expect(readdirSync(into)).toEqual([]);
 
     await writeConfig(bed.paths, { port: "not a port" });
@@ -306,13 +306,12 @@ test("rpe check with migrations pending makes one copy of the database in its sc
   await rpe();
   const into = await mkdtemp(join(tmpdir(), "rpe-check-test-"));
   try {
-    // A pending step of this build that notes the database files under the scratch folder as it runs: after any copy taken before it.
+    // A pending step of this build that notes the scratch cluster entries under `into` as it runs.
     const seen: string[] = [];
-    const noting: Area = { name: "noting", tables: [{ area: "build", migrations: [{ version: 1, name: "notes the copies", up: () => { seen.push(...readdirSync(into, { recursive: true }).map(String).filter((path) => path.endsWith(".db") && !path.includes("-wal"))); } }] }] };
+    const noting: Area = { name: "noting", tables: [{ area: "build", migrations: [{ version: 1, name: "notes the scratch cluster", pgUp: () => { seen.push(...readdirSync(into)); } }] }] };
     const io = { ...cliIo(), env: { RPE_DATA: bed.paths.root } };
     expect(await runCli(["check", "--into", into], io, { version: NEW, areas: [noting] })).toBe(0);
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toEndWith("rpe.db");
     expect(readdirSync(into)).toEqual([]);
   } finally {
     await rm(into, { recursive: true, force: true });

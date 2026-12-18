@@ -2,6 +2,7 @@
 
 import type { Area } from "../app";
 import { type AgentsReads, agentsReads, agentsRoutes, type AgentsRoutesDeps } from "./routes";
+import { AGENT_SETTINGS } from "./settings";
 
 /** `takes` is asked once the turn lane is mounted: the routes are made then. */
 export function agentsArea(takes: () => AgentsRoutesDeps): Area {
@@ -13,6 +14,7 @@ export function agentsArea(takes: () => AgentsRoutesDeps): Area {
   };
   return {
     name: "agents",
+    settings: AGENT_SETTINGS,
     fills: {
       assistant: {
         agents: {

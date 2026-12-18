@@ -3,7 +3,7 @@
 // still land. A throw from either is logged and RPE goes on; `stopping` runs for every mounted area,
 // also when the server never started. Each test starts the server in-process on a free loopback port.
 
-import { Database } from "bun:sqlite";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { App, Area } from "../../src/app";
 import { type Bed, makeBed } from "./helpers";
@@ -59,13 +59,16 @@ describe("an area's moments", () => {
   test("stopping runs first at close, in reverse order, while the server answers and writes land; one that throws is logged, and the app still closes", async () => {
     const writer: Area = {
       name: "writer",
-      tables: [{ area: "harness", migrations: [{ version: 1, sql: "CREATE TABLE seen (n INTEGER PRIMARY KEY, what TEXT NOT NULL)" }] }],
+      tables: [{ area: "harness", migrations: [{ version: 1, pgSql: "CREATE TABLE seen (n SERIAL PRIMARY KEY, what TEXT NOT NULL)" }] }],
       async stopping(app) {
-        await app.writes.run((db) => db.run("INSERT INTO seen (what) VALUES ('written while stopping')"));
+        await app.writes.run(async (db) => {
+          await db.run("INSERT INTO seen (what) VALUES ('written while stopping')");
+        });
         seen.push("writer stopping");
       },
     };
     const app = await bed.open({ areas: [writer, noting("door", "stopping"), noting("last")] });
+    const connectionUrl = app.db.connectionUrl;
     const { url } = await app.start();
     seen = [];
     await app.close();
@@ -73,11 +76,12 @@ describe("an area's moments", () => {
     expect(logged("door", "could not close its door")).toBe(true);
     expect(app.listening()).toBeNull();
     await expect(fetch(`${url}/api/v1/status`)).rejects.toThrow();
-    const db = new Database(bed.paths.database, { readonly: true });
+    const pool = openRpePgPool(connectionUrl!, { max: 1 });
+    const db = new PgDb(pool, true);
     try {
-      expect(db.query("SELECT what FROM seen").all()).toEqual([{ what: "written while stopping" }]);
+      expect(await db.all("SELECT what FROM seen")).toEqual([{ what: "written while stopping" }]);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 

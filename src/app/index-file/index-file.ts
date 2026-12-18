@@ -105,6 +105,8 @@ function tsQueryOf(query: string, prefix: boolean): string | null {
 export class IndexFile {
   #closed = false;
   #inFlight = 0;
+  #idle: PromiseWithResolvers<void> | null = null;
+  readonly #expireController = new AbortController();
   readonly #db: PgDb;
   readonly #batch: number;
 
@@ -163,6 +165,7 @@ export class IndexFile {
 
   expire(): void {
     this.#closed = true;
+    if (!this.#expireController.signal.aborted) this.#expireController.abort();
   }
 
   #checkOpen(): void {
@@ -175,11 +178,12 @@ export class IndexFile {
     if (docs.length === 0) return { written: 0 };
     const tbl = indexTable(index);
     this.#inFlight++;
-    try {
+    const work = (async () => {
       let written = 0;
       for (let at = 0; at < docs.length; at += this.#batch) {
         const chunk = docs.slice(at, at + this.#batch);
         await this.#db.tx(async (tx) => {
+          if (this.#closed) throw new IndexClosed("RPE reached its shutdown deadline before the index write finished.");
           for (const doc of chunk) {
             const res = await tx.run(
               `INSERT INTO ${tbl} ("user", id, revision, scope, tokens)
@@ -194,12 +198,34 @@ export class IndexFile {
             );
             written += res.changes;
           }
+          // Re-check after SQL unblocks so an expired shutdown rolls back instead of committing late.
+          if (this.#closed) throw new IndexClosed("RPE reached its shutdown deadline before the index write finished.");
         });
       }
       return { written };
-    } finally {
+    })();
+    const settled = work.finally(() => {
       this.#inFlight--;
-    }
+      if (this.#inFlight === 0 && this.#idle !== null) {
+        const done = this.#idle;
+        this.#idle = null;
+        done.resolve();
+      }
+    });
+    const onExpire = new Promise<never>((_resolve, reject) => {
+      const fail = () => reject(new IndexClosed("RPE reached its shutdown deadline before the index write finished."));
+      if (this.#expireController.signal.aborted) {
+        fail();
+        return;
+      }
+      this.#expireController.signal.addEventListener("abort", fail, { once: true });
+      void settled.then(
+        () => this.#expireController.signal.removeEventListener("abort", fail),
+        () => this.#expireController.signal.removeEventListener("abort", fail),
+      );
+    });
+    void settled.catch(() => {});
+    return await Promise.race([settled, onExpire]);
   }
 
   /** Drops the user's `ids` from `index`. */
@@ -384,5 +410,8 @@ export class IndexFile {
 
   async close(): Promise<void> {
     this.#closed = true;
+    if (this.#inFlight === 0) return;
+    this.#idle ??= Promise.withResolvers<void>();
+    await this.#idle.promise;
   }
 }

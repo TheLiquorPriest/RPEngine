@@ -37,6 +37,7 @@ export class WriteQueue {
   private inFlight = 0;
   private closed = false;
   private expired = false;
+  private readonly expireController = new AbortController();
   private idle: PromiseWithResolvers<void> | null = null;
   private shutdownDeadline: number | undefined;
 
@@ -74,36 +75,50 @@ export class WriteQueue {
 
     const record = this.tracking.getStore();
     this.inFlight++;
-    try {
-      return await this.db.tx(async (tx) => {
-        signal?.throwIfAborted();
-        if (this.expired) throw new WritesClosed(`RPE is stopping, so ${label} was not made.`);
-        let before = 0;
-        if (record) {
-          const row = await tx.get<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM change");
-          before = row?.id ?? 0;
+    const txPromise = this.db.tx(async (tx) => {
+      signal?.throwIfAborted();
+      if (this.expired) throw new Error(`RPE reached its shutdown deadline before ${label} could finish.`);
+      let before = 0;
+      if (record) {
+        const row = await tx.get<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM change");
+        before = row?.id ?? 0;
+      }
+      const value = await write(tx);
+      signal?.throwIfAborted();
+      if (this.expired || (this.shutdownDeadline !== undefined && performance.now() >= this.shutdownDeadline)) {
+        throw new Error(`RPE reached its shutdown deadline before ${label} could finish.`);
+      }
+      if (record) {
+        const rows = await tx.all<{ id: number }>("SELECT id FROM change WHERE id > $1 ORDER BY id", [before]);
+        if (rows.length > 0) {
+          await record(tx, rows.map((r) => r.id));
         }
-        const value = await write(tx);
-        signal?.throwIfAborted();
-        if (this.shutdownDeadline !== undefined && performance.now() >= this.shutdownDeadline) {
-          throw new Error(`RPE reached its shutdown deadline before ${label} could finish.`);
-        }
-        if (record) {
-          const rows = await tx.all<{ id: number }>("SELECT id FROM change WHERE id > $1 ORDER BY id", [before]);
-          if (rows.length > 0) {
-            await record(tx, rows.map((r) => r.id));
-          }
-        }
-        return value;
-      }, lockKey ? { lockKey } : undefined);
-    } finally {
+      }
+      return value;
+    }, lockKey ? { lockKey } : undefined);
+    const settled = txPromise.finally(() => {
       this.inFlight--;
       if (this.inFlight === 0 && this.idle !== null) {
         const done = this.idle;
         this.idle = null;
         done.resolve();
       }
-    }
+    });
+    const onExpire = new Promise<never>((_resolve, reject) => {
+      const fail = () => reject(new Error(`RPE reached its shutdown deadline before ${label} could finish.`));
+      if (this.expireController.signal.aborted) {
+        fail();
+        return;
+      }
+      this.expireController.signal.addEventListener("abort", fail, { once: true });
+      void settled.then(
+        () => this.expireController.signal.removeEventListener("abort", fail),
+        () => this.expireController.signal.removeEventListener("abort", fail),
+      );
+    });
+    // Prevent unhandled rejection on `txPromise` if `onExpire` won the race.
+    void settled.catch(() => {});
+    return await Promise.race([settled, onExpire]);
   }
 
   /** Resolves once every in-flight write has finished. */
@@ -119,10 +134,13 @@ export class WriteQueue {
     return this.settled();
   }
 
-  /** Marks shutdown deadline expired so no further writes begin. */
+  /** Marks shutdown deadline expired so no further writes begin and in-flight callers fail promptly. */
   expire(): void {
     this.closed = true;
     this.expired = true;
+    if (!this.expireController.signal.aborted) {
+      this.expireController.abort();
+    }
     if (this.inFlight === 0 && this.idle !== null) {
       const done = this.idle;
       this.idle = null;

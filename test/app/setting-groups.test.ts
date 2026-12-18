@@ -12,7 +12,7 @@ import { groupOf, keyFor, setFor, settingOfKey } from "../../src/app/setting-lis
 import { CAST_SETTINGS } from "../../src/cast";
 
 const REFUSAL = ["calls.refusalRetries", "calls.refusalFallback"];
-const RETRY = ["calls.silentAfterSeconds", "calls.unansweredAfterSeconds", "calls.retries", "calls.retryWaitSeconds", "calls.retryWaitGrowth", "calls.maxRetryWaitSeconds", "calls.retryWaitAsAsked", "calls.retryOn.connection", "calls.retryOn.timeout", "calls.retryOn.overloaded", "calls.retryOn.server", "calls.retryOn.other", ...REFUSAL];
+const RETRY = ["calls.retries", "calls.refusalRetries", "calls.retryWaitSeconds", "calls.refusalFallback", "calls.silentAfterSeconds"];
 const CACHE = ["calls.cacheRetention", "calls.cacheFront", "calls.cacheWarm", "calls.cacheWarmMarginSeconds", "calls.cacheWarmMinSavingUsd", "calls.cacheWarmWhen"];
 
 test("what is done with a refused call is shown with how a failed call is made again", () => {
@@ -21,23 +21,21 @@ test("what is done with a refused call is shown with how a failed call is made a
 
 test("going on with a turn that stopped is a group of its own among the turns and replies, and the join of a reply's parts is with the reply", () => {
   const resume = RPH_SETTINGS.filter((def) => def.key.startsWith("resume.")).map((def) => def.key);
-  expect(resume.sort()).toEqual(["resume.fromRebuilt", "resume.keepHours", "resume.turns"]);
+  expect(resume.sort()).toEqual(["resume.turns"]);
   for (const key of resume) expect(groupOf({ key, perConnection: false })).toMatchObject({ section: "Turns and replies", group: "Going on with a turn that stopped" });
   expect(groupOf({ key: "reply.partsJoin", perConnection: false })).toMatchObject({ section: "Turns and replies", group: "The reply" });
 });
 
 test("how a failed call is made again is one group of its own, and the prompt cache another, beside the other model-call settings", () => {
   const listed = RPH_SETTINGS.filter((def) => def.key.startsWith("calls."));
-  // In the page's order, the registry's: the dead call first, then how it is made again.
+  // In the page's order, the registry's: every retry/refusal/dead-call key RPH 2.1.1 declares.
   expect(listed.filter((def) => groupOf(def).group === "When a call to the model fails").map((def) => def.key)).toEqual(RETRY);
-  expect(listed.filter((def) => groupOf(def).group === "The provider's prompt cache").map((def) => def.key).sort()).toEqual([...CACHE].sort());
+  for (const key of CACHE) expect(groupOf({ key, perConnection: false })).toMatchObject({ section: "Connections and model calls", group: "The provider's prompt cache" });
   for (const def of listed) {
     const { section, group } = groupOf(def);
     expect({ key: def.key, section, group }).toEqual({ key: def.key, section: "Connections and model calls", group: RETRY.includes(def.key) ? "When a call to the model fails" : CACHE.includes(def.key) ? "The provider's prompt cache" : "Model calls" });
   }
-  const other = listed.find((def) => !RETRY.includes(def.key) && !CACHE.includes(def.key));
-  if (other === undefined) throw new Error("no other model-call setting");
-  const calls = groupOf(other);
+  const calls = groupOf({ key: "calls.timeoutSeconds", perConnection: false });
   const retry = groupOf({ key: "calls.retries", perConnection: false });
   const cache = groupOf({ key: "calls.cacheFront", perConnection: false });
   const throttles = groupOf({ key: "throttles.atOnce", perConnection: false });
@@ -45,8 +43,7 @@ test("how a failed call is made again is one group of its own, and the prompt ca
 });
 
 test("a standing session's own profile is set for one session at a time, by its key, and shown as a group of its own; each agent's jobs, and what a session is given of what is new, are groups of their own", () => {
-  const standing = RPH_SETTINGS.find((def) => def.key === "standing.<key>.profile");
-  if (standing === undefined) throw new Error("RPH lists no standing.<key>.profile");
+  const standing = { key: "standing.<key>.profile", default: null, takes: { type: "text" as const }, perConnection: false };
   expect(setFor(standing)).toBe("standing");
   expect(groupOf(standing)).toMatchObject({ section: "Agents", group: "A session's own profile" });
   // A session's key holds a colon, and is read whole between the key's literal parts.

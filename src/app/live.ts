@@ -1634,17 +1634,29 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
   let open = 0;
   const budgets = new WeakMap<LiveSocketData, LiveBudget>();
   const backedUp = new WeakSet<LiveSocketData>();
+  const knownExpires = new WeakMap<LiveSocketData, number | null | false>();
+  const queues = new WeakMap<LiveSocketData, Promise<void>>();
+  const enqueue = (ws: ServerWebSocket<LiveSocketData>, work: () => Promise<void> | void): void => {
+    const prev = queues.get(ws.data) ?? Promise.resolve();
+    const next = prev.then(work, work).catch(() => {});
+    queues.set(ws.data, next);
+  };
   const capacity = Math.min(0xffff_ffff, options.messageBytes * hub.queueEvents);
+  const endSocket = (ws: ServerWebSocket<LiveSocketData>): void => {
+    knownExpires.set(ws.data, false);
+    clearTimeout(ws.data.ends);
+    ws.data.ends = undefined;
+    for (const following of ws.data.follows.values()) following.stop();
+    ws.data.follows.clear();
+    ws.close(LIVE_SOCKET.tokenEnded.code, LIVE_SOCKET.tokenEnded.reason);
+  };
   /** Whether the socket's credential still holds; else the socket is closed. A credential's end does not move, so one timer looks again then. */
   const holding = async (ws: ServerWebSocket<LiveSocketData>): Promise<boolean> => {
     const credential = ws.data.auth.credential;
     const until = credential === null ? false : await options.holds(credential.hash);
+    knownExpires.set(ws.data, until);
     if (until === false) {
-      clearTimeout(ws.data.ends);
-      ws.data.ends = undefined;
-      for (const following of ws.data.follows.values()) following.stop();
-      ws.data.follows.clear();
-      ws.close(LIVE_SOCKET.tokenEnded.code, LIVE_SOCKET.tokenEnded.reason);
+      endSocket(ws);
       return false;
     }
     if (until !== null && ws.data.ends === undefined) {
@@ -1672,8 +1684,8 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
     sendPings: true,
     open(ws) {
       if (ws.data.chord) {
-        void holding(ws).then((ok) => {
-          if (!ok) return;
+        enqueue(ws, async () => {
+          if (!(await holding(ws))) return;
           ws.data.chord?.onOpen((bytes) => {
             try { ws.send(bytes); } catch { /* closed */ }
           }, () => {
@@ -1689,70 +1701,81 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
       open++;
       budgets.set(ws.data, new LiveBudget(() => capacity));
       ws.data.counted = true;
-      void holding(ws);
+      enqueue(ws, async () => {
+        await holding(ws);
+      });
     },
-    async message(ws, message) {
-      if (!(await holding(ws))) return;
-      if (ws.data.chord) {
-        const bytes = typeof message === "string"
-          ? new TextEncoder().encode(message)
-          : message instanceof Uint8Array
-            ? message
-            : new Uint8Array(message as ArrayBuffer);
-        ws.data.chord.onMessage(bytes);
-        return;
-      }
-      let asked: unknown;
-      try {
-        asked = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
-      } catch {
-        refuse(ws, "Messages on the live socket are JSON.");
-        return;
-      }
-      if (problemsOf(hub.socket.asks, asked).length > 0) {
-        refuse(ws, `Send {"op":"follow","chat":"<chat id>"} or {"op":"unfollow","chat":"<chat id>"}; in place of a chat id, ${LIVE_JOBS} follows your jobs and ${LIVE_USER} your own events.`);
-        return;
-      }
-      // Held to the declaration just above.
-      const ask = asked as Infer<typeof LIVE_SOCKET.asks>;
-      const chat = ask.chat;
-      const follows = ws.data.follows;
-      if (ask.op === "unfollow") {
-        follows.get(chat)?.stop();
-        follows.delete(chat);
-        return;
-      }
-      if (follows.has(chat)) return;
-      const refused = refusalOf(ws, chat);
-      if (refused !== null) {
-        refuse(ws, refused);
-        return;
-      }
-      if (follows.size >= options.follows) {
-        refuse(ws, `This socket follows ${follows.size} chats and names, the most one socket may (the setting liveSocket.maxFollows): unfollow one first.`);
-        return;
-      }
-      sendTo(ws, { type: "following", chat, seq: hub.seq(chat) });
-      // Bun takes a message it cannot write at once and says so (-1); 0 means the socket is going.
-      follows.set(chat, hub.follow(chat, {
-        budget: budgets.get(ws.data),
-        writable: () => !backedUp.has(ws.data),
-        active: () => {
-          if (!holding(ws)) return false;
-          const refusal = refusalOf(ws, chat);
-          if (refusal === null) return true;
+    message(ws, message) {
+      // Copy synchronously into a fresh ArrayBuffer before enqueueing (`Buffer.slice()` only returns a view).
+      const copied: string | Uint8Array = typeof message === "string"
+        ? message
+        : message instanceof Uint8Array
+          ? Uint8Array.from(message)
+          : new Uint8Array(message as ArrayBuffer).slice();
+      enqueue(ws, async () => {
+        if (!(await holding(ws))) return;
+        if (ws.data.chord) {
+          const bytes = typeof copied === "string" ? new TextEncoder().encode(copied) : copied;
+          ws.data.chord.onMessage(bytes);
+          return;
+        }
+        let asked: unknown;
+        try {
+          asked = JSON.parse(typeof copied === "string" ? copied : new TextDecoder().decode(copied));
+        } catch {
+          refuse(ws, "Messages on the live socket are JSON.");
+          return;
+        }
+        if (problemsOf(hub.socket.asks, asked).length > 0) {
+          refuse(ws, `Send {"op":"follow","chat":"<chat id>"} or {"op":"unfollow","chat":"<chat id>"}; in place of a chat id, ${LIVE_JOBS} follows your jobs and ${LIVE_USER} your own events.`);
+          return;
+        }
+        // Held to the declaration just above.
+        const ask = asked as Infer<typeof LIVE_SOCKET.asks>;
+        const chat = ask.chat;
+        const follows = ws.data.follows;
+        if (ask.op === "unfollow") {
           follows.get(chat)?.stop();
           follows.delete(chat);
-          refuse(ws, refusal);
-          return false;
-        },
-        take: (_batch, text) => {
-          const sent = ws.send(text);
-          if (sent === 0) ws.close(TOO_MANY_SOCKETS);
-          if (sent < 0) backedUp.add(ws.data);
-          return sent > 0;
-        },
-      }));
+          return;
+        }
+        if (follows.has(chat)) return;
+        const refused = refusalOf(ws, chat);
+        if (refused !== null) {
+          refuse(ws, refused);
+          return;
+        }
+        if (follows.size >= options.follows) {
+          refuse(ws, `This socket follows ${follows.size} chats and names, the most one socket may (the setting liveSocket.maxFollows): unfollow one first.`);
+          return;
+        }
+        sendTo(ws, { type: "following", chat, seq: hub.seq(chat) });
+        // Bun takes a message it cannot write at once and says so (-1); 0 means the socket is going.
+        follows.set(chat, hub.follow(chat, {
+          budget: budgets.get(ws.data),
+          writable: () => !backedUp.has(ws.data),
+          active: () => {
+            const known = knownExpires.get(ws.data);
+            if (known === false || (typeof known === "number" && known <= options.now())) {
+              endSocket(ws);
+              return false;
+            }
+            void holding(ws);
+            const refusal = refusalOf(ws, chat);
+            if (refusal === null) return true;
+            follows.get(chat)?.stop();
+            follows.delete(chat);
+            refuse(ws, refusal);
+            return false;
+          },
+          take: (_batch, text) => {
+            const sent = ws.send(text);
+            if (sent === 0) ws.close(TOO_MANY_SOCKETS);
+            if (sent < 0) backedUp.add(ws.data);
+            return sent > 0;
+          },
+        }));
+      });
     },
     drain(ws) {
       // A page that fell behind is caught up once its socket has sent everything it held, so the hub, not the
@@ -1763,7 +1786,13 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
       if (ws.data.catchUp !== undefined || ws.getBufferedAmount() > 0) return;
       ws.data.catchUp = setImmediate(() => {
         ws.data.catchUp = undefined;
-        if (!ws.data.counted || !holding(ws)) return;
+        if (!ws.data.counted) return;
+        const known = knownExpires.get(ws.data);
+        if (known === false || (typeof known === "number" && known <= options.now())) {
+          endSocket(ws);
+          return;
+        }
+        void holding(ws);
         backedUp.delete(ws.data);
         const follows = ws.data.follows;
         for (const [chat, following] of follows) {
@@ -1778,18 +1807,18 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
       });
     },
     close(ws) {
+      clearTimeout(ws.data.ends);
+      ws.data.ends = undefined;
       if (ws.data.chord) {
-        clearTimeout(ws.data.ends);
-        ws.data.ends = undefined;
-        ws.data.chord.onClose();
+        enqueue(ws, () => {
+          ws.data.chord?.onClose();
+        });
         return;
       }
       if (ws.data.counted) {
         ws.data.counted = false;
         open--;
       }
-      clearTimeout(ws.data.ends);
-      ws.data.ends = undefined;
       clearImmediate(ws.data.catchUp);
       ws.data.catchUp = undefined;
       for (const following of ws.data.follows.values()) following.stop();
