@@ -8,13 +8,10 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Database } from "bun:sqlite";
-import { IMPORTED_KIND } from "../cast/carried";
-import { isFiled } from "../cast/imported";
-import { castAt } from "../cast/path";
-import { CastRecord } from "../cast/record";
+import type { PgQueryable } from "../app";
 import type { JsonObject } from "../shared/json";
 import type { Store } from "../store";
+import { hasUnfiledImportedMindPg } from "./content-pg";
 import type { ChatCarried } from "./briefing";
 import type { ChatEngine, JournalRead } from "./chats";
 import { goingBack, lastSwap, PREVIOUS_PERMISSIONS, shellWord, swapSteps } from "./going-back";
@@ -116,7 +113,7 @@ export interface MigrationPage {
 }
 
 export interface MigrationPageInput {
-  db: Database;
+  db: PgQueryable;
   user: string;
   /** The extension's identifier in Lumiverse, which the swap's and going back's steps name. */
   identifier: string;
@@ -158,17 +155,17 @@ export function summaryOf(report: MigrationReport): ReportSummary {
 }
 
 /** The report a page's route reads; null where there is none (no real run yet, no rehearsal read). */
-export function reportFor(input: Pick<MigrationPageInput, "db" | "user" | "rehearsals">, of: ReportOf): MigrationReport | null {
-  if (of === "run") return lastReport(input.db, input.user);
+export async function reportFor(input: Pick<MigrationPageInput, "db" | "user" | "rehearsals">, of: ReportOf): Promise<MigrationReport | null> {
+  if (of === "run") return await lastReport(input.db, input.user);
   const held = input.rehearsals.held(input.user);
   return held.state === "ready" ? held.report : null;
 }
 
 /** The report's printed text: the rehearsal's as it was made, the run's as the run printed it. */
-export function textFor(input: Pick<MigrationPageInput, "db" | "user" | "rehearsals">, of: ReportOf, print: (report: MigrationReport) => string): string | null {
+export async function textFor(input: Pick<MigrationPageInput, "db" | "user" | "rehearsals">, of: ReportOf, print: (report: MigrationReport) => string): Promise<string | null> {
   const held = input.rehearsals.held(input.user);
   if (of === "rehearsal") return held.state === "ready" ? held.text : null;
-  const report = lastReport(input.db, input.user);
+  const report = await lastReport(input.db, input.user);
   return report === null ? null : print(report);
 }
 
@@ -196,10 +193,16 @@ export function offRpeOf(report: MigrationReport, at: Placing): OffRpe[] {
 }
 
 /** `offRpeOf` as Lumiverse and RPE hold the chats now. */
-export function offRpeNow(input: Pick<MigrationPageInput, "user" | "database" | "rehearsals" | "rpeConnections" | "store">, report: MigrationReport): OffRpe[] {
+export async function offRpeNow(input: Pick<MigrationPageInput, "user" | "database" | "rehearsals" | "rpeConnections" | "store">, report: MigrationReport): Promise<OffRpe[]> {
   const mine = input.store?.user(input.user);
+  const played = new Set<string>();
+  if (mine !== undefined) {
+    for (const c of report.offRpe ?? []) {
+      if (await mine.playedIn(c.chat)) played.add(c.chat);
+    }
+  }
   const lumiverse = report.sources?.lumiverse ?? (input.database === null ? null : dirname(input.database));
-  return offRpeOf(report, { now: input.rehearsals.lumiverseNow(input.user, lumiverse), rpe: new Set(input.rpeConnections ?? []), played: (chat) => mine?.playedIn(chat) ?? false });
+  return offRpeOf(report, { now: input.rehearsals.lumiverseNow(input.user, lumiverse), rpe: new Set(input.rpeConnections ?? []), played: (chat) => played.has(chat) });
 }
 
 /**
@@ -207,11 +210,16 @@ export function offRpeNow(input: Pick<MigrationPageInput, "user" | "database" | 
  * chat's head holds them, is marked filed (`cast_update` `filed`); and where the chat carried notes, which have no mark of their own, a job
  * of the chat has ended done since the run read it (the filing job is what files them). Read from RPE's store, which the caller gives.
  */
-function filedOn(store: Store, user: string, chat: string, notes: boolean, since: number): boolean {
+async function filedOn(store: Store, user: string, chat: string, notes: boolean, since: number): Promise<boolean> {
   const mine = store.user(user);
-  if (mine.chat(chat) === null) return false;
-  const unfiled = [...CastRecord.read(store, user, castAt(mine, chat, null)).items.values()].some((i) => i.part === "mind" && i.fields.kind === IMPORTED_KIND && !i.dropped && !isFiled(i));
-  return !unfiled && (!notes || store.db.query("SELECT 1 FROM job WHERE user = ? AND chat = ? AND state = 'done' AND started >= ? LIMIT 1").get(user, chat, since) !== null);
+  if ((await mine.chat(chat)) === null) return false;
+  if (await hasUnfiledImportedMindPg(store, user, chat)) return false;
+  if (!notes) return true;
+  const row = await store.db.get<{ ok: number }>(
+    'SELECT 1 AS ok FROM job WHERE "user" = $1 AND chat = $2 AND state = \'done\' AND started >= $3 LIMIT 1',
+    [user, chat, since],
+  );
+  return row !== null;
 }
 
 /** The ids of the folders (`<id>/`) or files (`<id>.md`) of a folder, in name order; none where it is not there. */
@@ -240,8 +248,8 @@ function headerModel(file: string): string | null {
 }
 
 /** The Migration page's summary for `user`. */
-export function migrationPage(input: MigrationPageInput): MigrationPage {
-  const report = lastReport(input.db, input.user);
+export async function migrationPage(input: MigrationPageInput): Promise<MigrationPage> {
+  const report = await lastReport(input.db, input.user);
   const held = input.rehearsals.held(input.user);
   const rehearsal: RehearsalShown = held.state === "ready" ? { state: "ready", summary: summaryOf(held.report) } : held;
   const taken = report?.runtime?.taken ?? null;
@@ -269,14 +277,14 @@ export function migrationPage(input: MigrationPageInput): MigrationPage {
     return out;
   }
   // The chats the run found off RPE, as Lumiverse and RPE hold them now.
-  out.offRpe.push(...offRpeNow(input, report));
+  out.offRpe.push(...(await offRpeNow(input, report)));
   // The chats whose record of why is kept, while it is kept, named as Lumiverse's database names them (the folder the run read, else the one RPE's config names, as the list of chats reads it), with the line that runs it again over that folder, the one that carries that chat alone, and, where a switch was made, the one that goes back; and those the last run carried that an earlier one could not. The page runs neither: a real run is refused while RPE answers.
   const lumiverse = sources?.lumiverse ?? (input.database === null ? null : dirname(input.database));
   const stage = new Map(notCarriedOf(report).map((c) => [c.chat, c.stage]));
-  const standing = new Set(importedChats(input.db, input.user).map((c) => c.chat));
+  const standing = new Set((await importedChats(input.db, input.user)).map((c) => c.chat));
   const kept: NotCarried[] = failedChats(input.data).map((chat) => ({ chat, stage: readFailure(input.data, chat)?.stage ?? stage.get(chat) ?? "fold", stands: standing.has(chat) }));
   const line = ["rpe", "migrate", "--lumiverse", lumiverse ?? "", "--user", input.user];
-  out.notCarried = notCarriedShown(kept, report, { again: line.map(shellWord).join(" "), one: (chat) => [...line, "--chat", chat].map(shellWord).join(" "), back: lastSwap(input.db, input.user) === null ? null : "rpe down" }, { lumiverse, user: input.user }, input.data);
+  out.notCarried = notCarriedShown(kept, report, { again: line.map(shellWord).join(" "), one: (chat) => [...line, "--chat", chat].map(shellWord).join(" "), back: (await lastSwap(input.db, input.user)) === null ? null : "rpe down" }, { lumiverse, user: input.user }, input.data);
   if (out.run !== null) out.run.counts.offRpe = out.offRpe.filter((c) => !c.done).length;
   const tree = input.tree;
   const at = (path: string): boolean => tree !== undefined && existsSync(join(tree.files, path));
@@ -302,7 +310,7 @@ export function migrationPage(input: MigrationPageInput): MigrationPage {
     const model = file === null ? null : headerModel(file);
     out.waiting.push({ kind: "connection", where: c.where, connection: c.connection, agent: c.to?.agent ?? null, path: c.to === null ? null : `${IMPORTED}/${c.to.path}`, done: model !== null && model !== "default" });
   }
-  const answers = answersOf(input.db, input.user);
+  const answers = await answersOf(input.db, input.user);
   for (const c of report.chats) {
     const w = c.waiting;
     if (w.questions > 0) {
@@ -312,7 +320,7 @@ export function migrationPage(input: MigrationPageInput): MigrationPage {
   }
   // A staged change is done once a turn that stands took its held request, or he dropped it; only where the run carried it as one.
   const carriedChat = (chat: string): boolean => (report.imports ?? []).some((i) => i.chatId === chat && i.outcome !== "not imported");
-  for (const c of report.chats) if (c.waiting.staged > 0) out.waiting.push({ kind: "staged", chat: c.chatId, staged: c.waiting.staged, done: carriedChat(c.chatId) && stagedTaken(input.db, input.user, c.chatId) });
+  for (const c of report.chats) if (c.waiting.staged > 0) out.waiting.push({ kind: "staged", chat: c.chatId, staged: c.waiting.staged, done: carriedChat(c.chatId) && (await stagedTaken(input.db, input.user, c.chatId)) });
   for (const c of report.chats) {
     const w = c.waiting;
     if (w.chips > 0 || w.rollback) out.waiting.push({ kind: "chat", chat: c.chatId, chips: w.chips, reviewCards: w.reviewCards, rollback: w.rollback, done: false });
@@ -320,8 +328,8 @@ export function migrationPage(input: MigrationPageInput): MigrationPage {
   const ranAt = Number.isNaN(Date.parse(report.at)) ? 0 : Date.parse(report.at);
   for (const c of report.imports ?? []) {
     if (c.outcome !== "imported" && c.outcome !== "replaced") continue;
-    const carried = chatRecord(input.db, input.user, c.chatId)?.carried ?? null;
-    if (carried !== null && (carried.characters.length > 0 || carried.notes !== null)) out.waiting.push({ kind: "filing", chat: c.chatId, characters: carried.characters.length, notes: carried.notes !== null, done: input.store !== undefined && filedOn(input.store, input.user, c.chatId, carried.notes !== null, ranAt) });
+    const carried = (await chatRecord(input.db, input.user, c.chatId))?.carried ?? null;
+    if (carried !== null && (carried.characters.length > 0 || carried.notes !== null)) out.waiting.push({ kind: "filing", chat: c.chatId, characters: carried.characters.length, notes: carried.notes !== null, done: input.store !== undefined && (await filedOn(input.store, input.user, c.chatId, carried.notes !== null, ranAt)) });
   }
   out.waiting.push(...rows);
   for (const p of pins?.forAuthor ?? []) out.waiting.push({ kind: "pin", file: p.file, role: p.role, done: false });
@@ -410,10 +418,10 @@ export interface PageChatOne extends PageChat {
   carried: ChatCarried | null;
 }
 
-export function chatOne(input: Pick<MigrationPageInput, "db" | "user">, report: MigrationReport, names: ReadonlyMap<string, string>, chat: string, of: ReportOf, off?: readonly OffRpe[]): PageChatOne | null {
+export async function chatOne(input: Pick<MigrationPageInput, "db" | "user">, report: MigrationReport, names: ReadonlyMap<string, string>, chat: string, of: ReportOf, off?: readonly OffRpe[]): Promise<PageChatOne | null> {
   const listed = chatsOf(report, names, null, off).find((c) => c.chat === chat);
   if (listed === undefined) return null;
-  return { ...listed, read: report.chats.find((c) => c.chatId === chat) ?? null, carried: of === "run" ? (chatRecord(input.db, input.user, chat)?.carried ?? null) : null };
+  return { ...listed, read: report.chats.find((c) => c.chatId === chat) ?? null, carried: of === "run" ? ((await chatRecord(input.db, input.user, chat))?.carried ?? null) : null };
 }
 
 /** Where a chat's state differed from today's fold, in the order the run checked it. */

@@ -19,8 +19,8 @@
 // entity at the turn, the player as the world's point of view, and "world" as nobody; a place as the
 // world in play names it, a place made in play among them.
 
-import type { Database } from "bun:sqlite";
-import { castingItemId, type CastWrite, type CastWriter, chatLine, findCharacter, pinCasting, writeCast } from "../cast";
+import type { PgQueryable } from "../app";
+import { castingItemId, type CastWrite, type CastWriter } from "../cast";
 import type { ReadContext } from "../engine/registry";
 import type { WorldState } from "../engine/state";
 import { recStoryOf } from "../engine/story/record";
@@ -28,9 +28,9 @@ import type { JsonObject } from "../shared/json";
 import { hashJson } from "../shared/hash";
 import type { Beat, CastStanding, Draft, Rec } from "../shared/ledger";
 import type { Store, TurnRow, UserStore } from "../store";
-import { type StoryWrite, writeStory } from "../story";
-import { type StoryClock, storyClock } from "../story/kit";
-import { refreshStoryBases } from "../story/upgrade";
+import type { StoryWrite } from "../story";
+import type { StoryClock } from "../story/kit";
+import { chatLinePg, findCharacterPg, pinCastingPg, refreshStoryBasesPg, storyClockPg, writeCastPg, writeStoryPg } from "./content-pg";
 import { importedTurns, pathTurns, recordOf } from "./history";
 import { MIGRATION_WRITER } from "./minds";
 import type { People } from "./people";
@@ -115,8 +115,8 @@ interface Names {
 }
 
 /** The names a beat's record is told with, at `turn`: a state the store cannot fold there is RPE's own fault, which stops the run. */
-function namesAt(store: Store, s: UserStore, turn: TurnRow): Names {
-  const world: WorldState = s.stateAt(turn.id).state.world;
+async function namesAt(store: Store, s: UserStore, turn: TurnRow): Promise<Names> {
+  const world: WorldState = (await s.stateAt(turn.id)).state.world;
   const doc = store.env.worlds(world.revision);
   // The world as play has it (`registry.context`, as the cast's `worldAt` reads it): the chat's own draft and the places made in play over the revision.
   const played: ReadContext | null = doc === undefined ? null : store.env.registry.context(doc, world);
@@ -167,14 +167,14 @@ function futureValue(draft: Draft, names: Names): JsonObject {
  * entry the rehearsal counts is accounted for: `inside` is its count of a chat's (null where it counted
  * none), and `fate` says what came of a chat this run did not import.
  */
-export function carryStory(input: { db: Database; store: Store; s: UserStore; chats: readonly string[]; people: People; now: number; inside: ReadonlyMap<string, number>; fate: (chat: string) => ChatFate; earlier: ReadonlyMap<string, string> }): StoryCarried {
+export async function carryStory(input: { db: PgQueryable; store: Store; s: UserStore; chats: readonly string[]; people: People; now: number; inside: ReadonlyMap<string, number>; fate: (chat: string) => ChatFate | Promise<ChatFate>; earlier: ReadonlyMap<string, string> }): Promise<StoryCarried> {
   const { db, store, s, people } = input;
   const out: StoryCarried = { beats: 0, struck: 0, futures: 0, castings: 0, pinned: 0, perceptions: 0, takenIn: 0, exposureLeft: 0, digestedUnknown: 0, pinsKept: [], put: new Map(), leftOut: 0, shared: 0, unheld: 0, apart: [], byChat: [] };
   for (const chat of input.chats) {
-    const turns = importedTurns(db, s, chat);
+    const turns = await importedTurns(db, s, chat);
     const counts = { chat, beats: 0, struck: 0, futures: 0, castings: 0, perceptions: 0, takenIn: 0, exposureLeft: 0, digestedUnknown: 0 };
     // A branch's copies of the records it shares are the source's, written with the source's turns; what no turn holds is all its rehearsal counted besides.
-    const copies = pathTurns(db, s, chat).reduce((n, t) => n + (t.turn.chat === chat ? 0 : stored(t.record)), 0);
+    const copies = (await pathTurns(db, s, chat)).reduce((n, t) => n + (t.turn.chat === chat ? 0 : stored(t.record)), 0);
     out.shared += copies;
     out.unheld += (input.inside.get(chat) ?? 0) - copies - turns.reduce((n, t) => n + stored(t.record), 0);
     const order: string[] = [];
@@ -185,20 +185,21 @@ export function carryStory(input: { db: Database; store: Store; s: UserStore; ch
       const kept = part.beats.length + part.struck.length + part.cast.length + part.drafts.length;
       out.leftOut += stored(record) - kept;
       if (kept === 0) continue;
-      const names = namesAt(store, s, turn);
-      const clock: StoryClock | null = part.beats.length > 0 ? storyClock(store, s.id, chat, turn.id) : null;
+      const names = await namesAt(store, s, turn);
+      const clock: StoryClock | null = part.beats.length > 0 ? await storyClockPg(store, s.id, chat, turn.id) : null;
       const story: StoryWrite[] = [
         ...part.beats.map((b): StoryWrite => ({ part: "beat", item: beatItem(b.id), value: beatValue(b, names, clock) })),
         ...part.struck.map((x): StoryWrite => ({ part: "beat", item: beatItem(x.beat), value: { drop: true, why: x.why } })),
         ...part.drafts.map((d): StoryWrite => ({ part: "future", item: futureItem(d.id), value: futureValue(d, names) })),
       ];
-      const cast = part.cast.map((c): CastWrite => {
-        const character = people.of(turn, c.entity).id;
-        return { character, part: "casting", item: castingItemId(character), value: { as: c.standing, why: c.why ?? null } };
-      });
+      const cast: CastWrite[] = [];
+      for (const c of part.cast) {
+        const character = (await people.of(turn, c.entity)).id;
+        cast.push({ character, part: "casting", item: castingItemId(character), value: { as: c.standing, why: c.why ?? null } });
+      }
       const writer: CastWriter = { user: s.id, turn: turn.id, by: MIGRATION_WRITER, agent: null, job: null, at: turn.storyTime, now: input.now, source: "import" };
-      if (story.length > 0) writeStory(store, { user: s.id, chat, turn: turn.id, by: MIGRATION_WRITER, agent: null, job: null, source: "import" }, story);
-      if (cast.length > 0) writeCast(store, writer, cast);
+      if (story.length > 0) await writeStoryPg(store, { user: s.id, chat, turn: turn.id, by: MIGRATION_WRITER, agent: null, job: null, source: "import" }, story);
+      if (cast.length > 0) await writeCastPg(store, writer, cast);
       // Whom each beat reached, and how, as the cast's perceptions of this turn; and each principal's beats up to the last its mind took in (`digestedTo`) marked taken in, so only later ones reach it as not yet taken in.
       const reached: { beat: string; character: string }[] = [];
       const perceptions: CastWrite[] = [];
@@ -211,13 +212,13 @@ export function carryStory(input: { db: Database; store: Store; s: UserStore; ch
             continue;
           }
           const told = e.from === undefined ? null : names.person(e.from);
-          const character = people.of(turn, entity).id;
+          const character = (await people.of(turn, entity)).id;
           reached.push({ beat: b.id, character });
           perceptions.push({ character, part: "perception", item: null, at: b.at, value: { beat: beatItem(b.id), moment: b.what, reach: e.reach, content: e.got ?? (e.reach === "whole" ? b.what : b.surface), ...(told !== null ? { told_by: told } : {}) } });
         }
       }
       if (perceptions.length > 0) {
-        const rows = writeCast(store, writer, perceptions);
+        const rows = await writeCastPg(store, writer, perceptions);
         for (const [i, r] of reached.entries()) {
           const row = rows[i];
           if (row !== undefined) perceived.set(r.beat, (perceived.get(r.beat) ?? new Map<string, string>()).set(r.character, row.item));
@@ -232,14 +233,14 @@ export function carryStory(input: { db: Database; store: Store; s: UserStore; ch
           counts.digestedUnknown++;
           continue;
         }
-        const character = people.of(turn, c.entity).id;
+        const character = (await people.of(turn, c.entity)).id;
         for (let i = digested.get(character) ?? 0; i <= to; i++) {
           const item = perceived.get(order[i] as string)?.get(character);
           if (item !== undefined) taken.push({ character, part: "perception", item, value: { taken: true } });
         }
         digested.set(character, Math.max(digested.get(character) ?? 0, to + 1));
       }
-      if (taken.length > 0) writeCast(store, writer, taken);
+      if (taken.length > 0) await writeCastPg(store, writer, taken);
       counts.takenIn += taken.length;
       counts.beats += part.beats.length;
       counts.struck += part.struck.length;
@@ -257,29 +258,37 @@ export function carryStory(input: { db: Database; store: Store; s: UserStore; ch
     out.digestedUnknown += counts.digestedUnknown;
   }
   // The starting states the import set stand for every turn before theirs: they are given the story just written, and what the store held of them is let go.
-  refreshStoryBases(db, s.id);
+  await refreshStoryBasesPg(db, s.id);
   store.dropCaches();
   const carried = new Set(input.chats);
-  out.apart = apartBy([...input.inside].filter(([chat]) => !carried.has(chat)), input.fate);
+  const apartEntries: [string, number, ChatFate][] = [];
+  for (const [chat, count] of input.inside) {
+    if (!carried.has(chat)) apartEntries.push([chat, count, await input.fate(chat)]);
+  }
+  const fateMap = new Map(apartEntries.map(([chat, , fate]) => [chat, fate]));
+  out.apart = apartBy(
+    apartEntries.map(([chat, count]) => [chat, count] as const),
+    (chat) => fateMap.get(chat) ?? { why: "not carried", kept: false },
+  );
   // The player's pins, as each chat shows them now: the latest casting on its path of each person whose character is the chat's, its standing where the player pinned it, none where they didn't or no casting of the person is on the path. A pin he set or took away in RPE since a run put the one it left (or one no run put) is his own, and stays as he set it, named.
   for (const chat of input.chats) {
     const latest = new Map<string, { pinned: boolean; standing: CastStanding }>();
-    for (const entry of s.path(chat)) {
-      const record = entry.turn === null ? null : recordOf(db, s.id, entry.turn);
+    for (const entry of await s.path(chat)) {
+      const record = entry.turn === null ? null : await recordOf(db, s.id, entry.turn);
       if (record !== null) for (const c of recStoryOf(record).cast) latest.set(c.entity, { pinned: c.pinned === true, standing: c.standing });
     }
-    const line = chatLine(s, chat);
-    for (const { entity, character } of peopleOf(db, s.id, chat)) {
+    const line = await chatLinePg(s, chat);
+    for (const { entity, character } of await peopleOf(db, s.id, chat)) {
       const c = latest.get(entity);
       const wanted = c?.pinned === true ? c.standing : null;
       const what = `casting pin ${character}`;
-      const now = findCharacter(db, s.id, line, character)?.pinned ?? null;
+      const now = (await findCharacterPg(db, s.id, line, character))?.pinned ?? null;
       const was = input.earlier.get(what);
       if (now !== wanted && (was === undefined ? now !== null : hashJson(now) !== was)) {
         out.pinsKept.push({ chat, character, standing: now });
         continue;
       }
-      if (now !== wanted) pinCasting(db, s.id, character, wanted);
+      if (now !== wanted) await pinCastingPg(db, s.id, character, wanted);
       out.put.set(what, hashJson(wanted));
       if (wanted !== null) out.pinned++;
     }

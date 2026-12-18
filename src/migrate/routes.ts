@@ -5,10 +5,8 @@
 // whose report the running RPE holds in memory, writing nothing; and, for a migrated chat, its carried turns with what each
 // old engine recorded of the reply. Every route but the rehearsal's start is a read of RPE's database or of what RPE holds.
 
-import { join } from "node:path";
-import { dirname } from "node:path";
-import type { Database } from "bun:sqlite";
-import { type Infer, route, RouteError, shape } from "../app";
+import { join, dirname } from "node:path";
+import { type Infer, type PgQueryable, type PgTx, route, RouteError, shape } from "../app";
 import { type AppConfig, type DataPaths, SHIPPED_FOLDER } from "../app/config";
 import { readText } from "../app/disk";
 import type { Registry } from "../engine/registry-impl";
@@ -52,7 +50,7 @@ import { failureFile, readFailure } from "./failures";
 /** What the presses of the waiting list take from the app: its clock, its one writer of the database, the packs, and what the composition gives (the store, the tree's writer as him and its folder names); a press whose part is not given is refused in words. */
 export interface MigratePresses {
   now(): number;
-  write<T>(work: () => T, label: string): Promise<T>;
+  write<T>(work: (tx: PgTx) => Promise<T> | T, label: string): Promise<T>;
   registry: Registry;
   store?(): Store;
   writeAsUser?(user: string, path: string, text: string): Promise<string>;
@@ -62,7 +60,7 @@ export interface MigratePresses {
 
 export interface MigrateRoutesDeps {
   /** RPE's database. */
-  db: Database;
+  db: PgQueryable;
   /** The extension's identifier in Lumiverse, which the steps of the swap and of going back name. */
   identifier: string;
   /** RPE's data folder, where a rehearsal weighs the disk the real run would take and reads the rows he gave; its `RPE-global.yml` sets the page sizes. */
@@ -116,9 +114,9 @@ type PageAsk = { after?: string | undefined; limit: number };
 export function migrationReads(deps: MigrateRoutesDeps) {
   const presses = deps.presses;
   const page = (user: string): MigrationPageInput => pageOf(deps, user);
-  const report = (user: string, of: string): MigrationReport => {
+  const report = async (user: string, of: string): Promise<MigrationReport> => {
     const which = reportOf(of);
-    const found = reportFor(page(user), which);
+    const found = await reportFor(page(user), which);
     if (found === null) throw new RouteError(404, which === "run" ? "No real run of the migration has been made in this data folder yet." : "No rehearsal has been read from this page since RPE started.");
     return found;
   };
@@ -132,64 +130,64 @@ export function migrationReads(deps: MigrateRoutesDeps) {
     },
     /** The Migration page's summary: the last real run and the page's rehearsal in brief, the folders a rehearsal reads, the backup, what waits on the user, the swap's steps and going back's. */
     async summary(user: string) {
-      const p = migrationPage({ ...page(user), given: (await rowsGiven(deps.paths)).given });
+      const p = await migrationPage({ ...page(user), given: (await rowsGiven(deps.paths)).given });
       // What today's build put in Lumiverse is a document the migration kept as JSON; it is carried as it is.
       return { ...p, lumiverse: p.lumiverse === null ? null : { ...p.lumiverse } };
     },
     /** One chat's record of why a run could not carry it. */
-    failure(user: string, chat: string) {
+    async failure(user: string, chat: string) {
       // Only a chat of his that a run looked at: the records are in his data folder, but each is a chat's of one user.
-      const failure = lastReport(deps.db, user)?.imports?.some((c) => c.chatId === chat) === true ? readFailure(deps.paths.root, chat) : null;
+      const failure = (await lastReport(deps.db, user))?.imports?.some((c) => c.chatId === chat) === true ? readFailure(deps.paths.root, chat) : null;
       if (failure === null) throw new RouteError(404, "No record of a failure is kept for that chat.");
       const { format: _, ...rest } = failure;
       return { path: failureFile(deps.paths.root, chat), failure: rest };
     },
     /** A page of a report's rows (`run`: the last real run's; `rehearsal`: the page's). */
-    rows: (user: string, of: string, query: PageAsk) => pageAfter(rowsOf(report(user, of)), (r) => r.row, query.after, query.limit),
+    rows: async (user: string, of: string, query: PageAsk) => pageAfter(rowsOf(await report(user, of)), (r) => r.row, query.after, query.limit),
     /** A page of a report's chats, each by its name in Lumiverse; `q` keeps those whose name or id holds it. */
-    chats(user: string, of: string, query: PageAsk & { q?: string | undefined }) {
-      const r = report(user, of);
-      return pageAfter(chatsOf(r, names(user, r), query.q ?? null, offRpeNow(page(user), r)), (c) => c.chat, query.after, query.limit);
+    async chats(user: string, of: string, query: PageAsk & { q?: string | undefined }) {
+      const r = await report(user, of);
+      return pageAfter(chatsOf(r, names(user, r), query.q ?? null, await offRpeNow(page(user), r)), (c) => c.chat, query.after, query.limit);
     },
     /** One chat of a report in full. */
-    chat(user: string, of: string, id: string) {
+    async chat(user: string, of: string, id: string) {
       const which = reportOf(of);
-      const r = report(user, which);
-      const one = chatOne(page(user), r, names(user, r), id, which, offRpeNow(page(user), r));
+      const r = await report(user, which);
+      const one = await chatOne(page(user), r, names(user, r), id, which, await offRpeNow(page(user), r));
       if (one === null) throw new RouteError(404, `The report names no chat ${id}.`);
       const { read, carried, ...chat } = one;
       // What today's readers found of it and what was carried of it are documents the migration made; they are carried as they are.
       return { chat, read: read === null ? null : JSON.parse(JSON.stringify(read)), carried: carried === null ? null : JSON.parse(JSON.stringify(carried)) };
     },
     /** A page of where a chat's state differed from today's fold. */
-    differences: (user: string, of: string, chat: string, query: PageAsk) =>
-      pageAfter(differencesOf(report(user, of), chat), (d) => `${d.turn} ${d.at === "head" ? "head" : `${d.at.message}:${d.at.swipe}`}`, query.after, query.limit),
+    differences: async (user: string, of: string, chat: string, query: PageAsk) =>
+      pageAfter(differencesOf(await report(user, of), chat), (d) => `${d.turn} ${d.at === "head" ? "head" : `${d.at.message}:${d.at.swipe}`}`, query.after, query.limit),
     /** A page of the things a report found; `q` keeps those whose place, path, row or note holds it, `row` those of one row. */
-    items: (user: string, of: string, query: PageAsk & { q?: string | undefined; row?: string | undefined }) => pageAfter(itemsOf(report(user, of), query.q ?? null, query.row ?? null), (i) => `${i.where}: ${i.path}`, query.after, query.limit),
+    items: async (user: string, of: string, query: PageAsk & { q?: string | undefined; row?: string | undefined }) => pageAfter(itemsOf(await report(user, of), query.q ?? null, query.row ?? null), (i) => `${i.where}: ${i.path}`, query.after, query.limit),
     /** A report's printed text. */
-    text(user: string, of: string) {
-      const text = textFor(page(user), reportOf(of), reportText);
+    async text(user: string, of: string) {
+      const text = await textFor(page(user), reportOf(of), reportText);
       if (text === null) throw new RouteError(404, "There is no such report yet.");
       return { text };
     },
     /** A report whole, with its printed text and the name to save it under. */
-    file(user: string, of: string) {
-      const r = report(user, of);
+    async file(user: string, of: string) {
+      const r = await report(user, of);
       return { name: `rpe-migration-${r.mode === "real run" ? "run" : "rehearsal"}-${r.at.replace(/[^0-9TZ]/g, "")}.json`, report: JSON.parse(JSON.stringify(r)), text: reportText(r) };
     },
     /** A migrated chat's carried turns, in the order the run imported them; `from` is how many to pass over, `limit` how many to give. */
     async carried(user: string, chat: string, query: { from?: number | undefined; limit?: number | undefined }) {
       const p = await carriedPage(deps.paths.globalConfig);
       const from = query.from ?? 0;
-      const read = oldRecords(deps.db, user, chat, { from, limit: Math.min(query.limit ?? p.size, p.most) });
+      const read = await oldRecords(deps.db, user, chat, { from, limit: Math.min(query.limit ?? p.size, p.most) });
       return { ...read, more: from + read.turns.length < read.total };
     },
     /** What an old engine recorded on a reply the migration carried. A turn joined to another is a `JoinedTurnError`. */
-    carriedTurn(user: string, chat: string, turn: string) {
+    async carriedTurn(user: string, chat: string, turn: string) {
       // A turn joined to another (a continue's held turn) is answered as a fact, for the server to answer in its one place.
-      const row = presses?.store?.().user(user).turn(turn);
+      const row = await presses?.store?.().user(user).turn(turn);
       if (row !== undefined && row !== null && row.chat === chat && row.joined !== null) throw new JoinedTurnError(turn, row.joined);
-      const found = oldRecord(deps.db, user, turn);
+      const found = await oldRecord(deps.db, user, turn);
       if (found === null || found.chat !== chat) throw new RouteError(404, `Turn ${turn} of chat ${chat} is not one a migration carried.`);
       return found;
     },
@@ -266,8 +264,8 @@ export function migrationActs(deps: MigrateRoutesDeps) {
     async answer(user: string, chat: string, body: Infer<typeof answerBody>) {
       const p = needs(presses, "the presses");
       const store = needs(p.store, "RPE's store")();
-      const last = lastReport(deps.db, user);
-      const lumiverse = last?.sources?.lumiverse ?? migrationPage(page(user)).sources.lumiverse;
+      const last = await lastReport(deps.db, user);
+      const lumiverse = last?.sources?.lumiverse ?? (await migrationPage(page(user))).sources.lumiverse;
       if (lumiverse === null) throw new RouteError(409, "No run has read the previous build's data here, and RPE's config names no Lumiverse database: run the migration first.");
       try {
         const done = await answerPaused({
@@ -289,10 +287,10 @@ export function migrationActs(deps: MigrateRoutesDeps) {
     },
     /** Starts a rehearsal over today's data, read-only, and answers its report in brief once read; one under way is refused. */
     async rehearse(user: string, body: Infer<typeof rehearsalBody>) {
-      const p = migrationPage(page(user));
+      const p = await migrationPage(page(user));
       const lumiverse = body.lumiverse?.trim() || p.sources.lumiverse;
       if (lumiverse === null) throw new RouteError(400, "Say where Lumiverse's data folder is (the one holding lumiverse.db): RPE's config names no Lumiverse database, and no run has read one yet.");
-      const last = lastReport(deps.db, user)?.sources;
+      const last = (await lastReport(deps.db, user))?.sources;
       const runtime = body.runtime === undefined ? p.sources.runtime : body.runtime;
       // Told there is no runtime, the rehearsal reads none; the folders the last run was told to ignore, else this machine's own, are looked at so that what that leaves out is said.
       const ignored = runtime === null ? (last?.ignored ?? page(user).runtime) : undefined;

@@ -1,10 +1,13 @@
 // The migration's registration with the application (plan §4.1): its tables, its setting and its page's routes, with the
 // page's rehearsals held in memory for as long as RPE runs, and the presses of what waits on him.
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { Area } from "../app";
 import { createRegistry } from "../engine/registry-impl";
 import { ALL_PACKS } from "../packs/index";
 import { rehearsal } from "./migrate";
+import { importSqliteRpeToPostgres } from "./postgres";
 import { Rehearsals } from "./rehearse-job";
 import { type MigrationActs, migrationActs, type MigrationReads, migrationReads, migrateRoutes, type MigratePresses, type MigrateRoutesDeps } from "./routes";
 import { MIGRATE_SETTINGS } from "./setting-list";
@@ -39,7 +42,22 @@ export function migrateArea(takes: MigrateTakes): Area {
         },
       },
     },
-    mount: (at) => {
+    mount: async (at) => {
+      // Non-destructive one-way first-boot import from legacy `rpe.db` into PostgreSQL (idempotent; skips in <10ms on restarts).
+      const sqlitePath = join(at.paths.root, "rpe.db");
+      if (existsSync(sqlitePath)) {
+        const imported = await importSqliteRpeToPostgres({ sqlitePath, db: at.db, now: at.now });
+        if (!imported.skipped) {
+          at.log.info("imported legacy rpe.db into PostgreSQL without modifying the source file", {
+            sourcePath: imported.sourcePath,
+            totalRows: imported.totalRows,
+            elapsedMs: imported.elapsedMs,
+            canonicalizedCharacters: imported.canonicalizedCharacters,
+            autoTitledSessions: imported.autoTitledSessions,
+            warnings: imported.warnings.length,
+          });
+        }
+      }
       // A rehearsal from the page reads today's data and RPE's database through the running RPE's own connection, and writes nothing.
       const rehearsals = new Rehearsals((sources) => rehearsal(sources, { data: at.paths.root, db: at.db, owner: at.config.lumiverse.user, now: () => new Date(at.now()) }), at.now);
       const registry = createRegistry(ALL_PACKS);
@@ -51,7 +69,7 @@ export function migrateArea(takes: MigrateTakes): Area {
         rehearsals,
         presses: {
           now: at.now,
-          write: (work, label) => at.writes.run(() => work(), label),
+          write: (work, label) => at.writes.run((tx) => work(tx), label),
           registry,
           ...(takes.store === undefined ? {} : { store: takes.store }),
           ...(takes.writeAsUser === undefined ? {} : { writeAsUser: takes.writeAsUser }),

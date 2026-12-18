@@ -10,10 +10,11 @@
 
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import type { PgQueryable } from "../app";
 import { diskTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { openQuiet } from "./quiet-db";
-import { lastReport } from "./tables";
+import { hasPgTable, lastReport } from "./tables";
 
 /**
  * The permissions the previous build asks for, as its manifest names them (`spindle.json` of the build
@@ -186,43 +187,55 @@ export interface SwapRecord {
 // The two tables below are the migration's (`tables.ts`, step 8: `migration_swap`, `migration_no_going_back`); before that step
 // is there, nothing is read from them.
 
-function hasTable(db: Database, name: string): boolean {
-  return (db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.n ?? 0) > 0;
-}
-
 /** Keeps the swap's record. */
-export function keepSwap(db: Database, user: string, record: SwapRecord): void {
-  db.run("INSERT OR REPLACE INTO migration_swap (user, at, record) VALUES (?, ?, ?)", [user, record.at, JSON.stringify(record)]);
+export async function keepSwap(db: PgQueryable, user: string, record: SwapRecord): Promise<void> {
+  await db.run(
+    'INSERT INTO migration_swap ("user", at, record) VALUES ($1, $2, $3) ON CONFLICT ("user", at) DO UPDATE SET record = EXCLUDED.record',
+    [user, record.at, JSON.stringify(record)],
+  );
 }
 
 /** Takes a swap's record out again, where the swap put back what it did. */
-export function dropSwap(db: Database, user: string, at: string): void {
-  db.run("DELETE FROM migration_swap WHERE user = ? AND at = ?", [user, at]);
+export async function dropSwap(db: PgQueryable, user: string, at: string): Promise<void> {
+  await db.run('DELETE FROM migration_swap WHERE "user" = $1 AND at = $2', [user, at]);
 }
 
 /** The last swap's record; null where no swap went through in this data folder. */
-export function lastSwap(db: Database, user: string): SwapRecord | null {
-  if (!hasTable(db, "migration_swap")) return null;
-  const row = db.query<{ record: string }, [string]>("SELECT record FROM migration_swap WHERE user = ? ORDER BY at DESC, rowid DESC LIMIT 1").get(user);
+export async function lastSwap(db: PgQueryable, user: string): Promise<SwapRecord | null> {
+  if (!(await hasPgTable(db, "migration_swap"))) return null;
+  const row = await db.get<{ record: string }>(
+    'SELECT record FROM migration_swap WHERE "user" = $1 ORDER BY at DESC LIMIT 1',
+    [user],
+  );
   return row === null ? null : (JSON.parse(row.record) as SwapRecord);
 }
 
 /** When he said he will not go back; null where he has not. */
-export function noGoingBack(db: Database, user: string): string | null {
-  if (!hasTable(db, "migration_no_going_back")) return null;
-  return db.query<{ at: string }, [string]>("SELECT at FROM migration_no_going_back WHERE user = ?").get(user)?.at ?? null;
+export async function noGoingBack(db: PgQueryable, user: string): Promise<string | null> {
+  if (!(await hasPgTable(db, "migration_no_going_back"))) return null;
+  const row = await db.get<{ at: string }>(
+    'SELECT at FROM migration_no_going_back WHERE "user" = $1',
+    [user],
+  );
+  return row?.at ?? null;
 }
 
 /** Keeps his word that he will not go back, once: said again, the first time stands. When it was said. */
-export function sayNoGoingBack(db: Database, user: string, at: string): string {
-  db.run("INSERT OR IGNORE INTO migration_no_going_back (user, at) VALUES (?, ?)", [user, at]);
-  return noGoingBack(db, user) ?? at;
+export async function sayNoGoingBack(db: PgQueryable, user: string, at: string): Promise<string> {
+  await db.run(
+    'INSERT INTO migration_no_going_back ("user", at) VALUES ($1, $2) ON CONFLICT ("user") DO NOTHING',
+    [user, at],
+  );
+  return (await noGoingBack(db, user)) ?? at;
 }
 
 /** Whether RPE holds a key Lumiverse's connections send and none of them is the one the swap took: a key made since took its place (a data folder of the first build). */
-export function takenKeyReplaced(db: Database, user: string): boolean {
-  if (!hasTable(db, "provider_key")) return false;
-  const row = db.query<{ all: number; taken: number }, [string]>("SELECT count(*) AS \"all\", coalesce(sum(taken), 0) AS taken FROM provider_key WHERE user = ?").get(user);
+export async function takenKeyReplaced(db: PgQueryable, user: string): Promise<boolean> {
+  if (!(await hasPgTable(db, "provider_key"))) return false;
+  const row = await db.get<{ all: number; taken: number }>(
+    'SELECT count(*)::bigint AS "all", coalesce(sum(taken), 0)::bigint AS taken FROM provider_key WHERE "user" = $1',
+    [user],
+  );
   return row !== null && row.all > 0 && row.taken === 0;
 }
 
@@ -264,9 +277,9 @@ export interface ChatNow {
  * and the chats Lumiverse holds now (null: not read): the identifier the swap used, else `identifier`;
  * RPE's connections now (`rpe`, its config's); `own`, RPE's own connection where it did not take today's.
  */
-export function goingBackFacts(db: Database, user: string, input: { identifier: string; branch: string; rpe: readonly string[]; own: string | null; chats: readonly ChatNow[] | null }): GoingBackFacts {
-  const swap = lastSwap(db, user);
-  const taken = lastReport(db, user)?.runtime?.taken ?? null;
+export async function goingBackFacts(db: PgQueryable, user: string, input: { identifier: string; branch: string; rpe: readonly string[]; own: string | null; chats: readonly ChatNow[] | null }): Promise<GoingBackFacts> {
+  const swap = await lastSwap(db, user);
+  const taken = (await lastReport(db, user))?.runtime?.taken ?? null;
   return {
     identifier: swap?.identifier ?? input.identifier,
     runtime: taken === null ? null : { name: taken.name, source: taken.source },
@@ -274,6 +287,6 @@ export function goingBackFacts(db: Database, user: string, input: { identifier: 
     own: input.own,
     moved: swap === null || input.chats === null ? [] : movedSince(swap, input.chats, new Set([...swap.taken, ...input.rpe])),
     earlier: swap?.earlier ?? [],
-    keyReplaced: swap !== null && swap.keyTaken && swap.taken.length > 0 && takenKeyReplaced(db, user) ? swap.taken : [],
+    keyReplaced: swap !== null && swap.keyTaken && swap.taken.length > 0 && (await takenKeyReplaced(db, user)) ? swap.taken : [],
   };
 }

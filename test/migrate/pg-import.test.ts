@@ -4,9 +4,6 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compose } from "../../src/app/compose";
-import { APP_MIGRATIONS } from "../../src/app/schema";
-import { Migrations, migrate } from "../../src/app/migrations";
 import { openRpePostgres } from "../../src/app/postgres";
 import { importSqliteRpeToPostgres, readPgMigrationImports } from "../../src/migrate/postgres";
 
@@ -14,20 +11,53 @@ function sha256(file: string): string {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
+function seedLegacyRpeSqlite(legacy: Database): void {
+  legacy.exec(`
+    CREATE TABLE chat (
+      user TEXT NOT NULL, id TEXT NOT NULL, world TEXT, revision TEXT,
+      source_chat TEXT, source_message TEXT, head TEXT, path TEXT NOT NULL DEFAULT '[]',
+      created INTEGER NOT NULL, deleted INTEGER, heard TEXT NOT NULL DEFAULT '{}',
+      heard_count INTEGER NOT NULL DEFAULT 0, compared INTEGER, seed TEXT, started INTEGER,
+      was_on INTEGER, engine TEXT, kept TEXT, PRIMARY KEY (user, id)
+    );
+    CREATE TABLE turn (
+      user TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, parent TEXT,
+      node TEXT, depth INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+      message TEXT, hash TEXT, date INTEGER, created INTEGER NOT NULL,
+      PRIMARY KEY (user, id)
+    );
+    CREATE TABLE change (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, turn TEXT NOT NULL,
+      ord INTEGER NOT NULL, lane TEXT NOT NULL, op TEXT NOT NULL, value TEXT NOT NULL,
+      applied INTEGER NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE TABLE "character" (
+      n INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, id TEXT NOT NULL,
+      chat TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, created INTEGER NOT NULL, person TEXT
+    );
+    CREATE TABLE talk (
+      user TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, opened INTEGER NOT NULL,
+      PRIMARY KEY (user, id)
+    );
+    CREATE TABLE effect_intent (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, owner TEXT NOT NULL,
+      op TEXT NOT NULL, idx INTEGER NOT NULL, path TEXT NOT NULL, body TEXT NOT NULL
+    );
+    CREATE TABLE effect_receipt (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL,
+      intent INTEGER NOT NULL, body TEXT NOT NULL
+    );
+  `);
+}
+
 describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () => {
   test("imports populated rpe.db readonly without mutation, syncs BIGSERIAL sequences, canonicalizes sessions, and skips restarts in <10ms", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rpe-pg-import-"));
     try {
-      // 1. Build a real legacy SQLite rpe.db across all 11 areas.
+      // 1. Build a real legacy SQLite rpe.db spanning core, world, cast, talk, and FK effect tables.
       const sqlitePath = join(dir, "rpe.db");
       const legacy = new Database(sqlitePath, { create: true });
-      const comp = compose();
-      const allMigs = new Migrations();
-      allMigs.add("app", APP_MIGRATIONS);
-      for (const area of comp.areas) {
-        for (const t of area.tables ?? []) allMigs.add(t.area, t.migrations);
-      }
-      migrate(legacy, allMigs, { user: "u1", version: "4.1.1.2.00", backups: null, now: () => 1700000000000 });
+      seedLegacyRpeSqlite(legacy);
 
       // Seed representative rows across multiple areas including BIGSERIAL + FK tables.
       legacy.run(

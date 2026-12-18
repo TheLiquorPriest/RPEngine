@@ -7,7 +7,7 @@
 // Continue's, is the turn; a job he started himself, or one whose generation left no reply, belongs to the chat alone. A chat's earlier carried
 // jobs go first, so a later run puts each on the turns it made then. The approvals he kept for a chat are carried with the turns (`turn-things.ts`).
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { isRecord } from "../shared/json";
 import type { UserStore } from "../store";
 import { importedTurns, pathTurns } from "./history";
@@ -33,7 +33,7 @@ export interface CarriedJobRow {
 }
 
 /** The turn lane's writer of a carried job (`carryJob`), inside the caller's write. */
-export type KeepCarriedJob = (db: Database, user: string, job: CarriedJobRow) => void;
+export type KeepCarriedJob = (db: PgQueryable, user: string, job: CarriedJobRow) => Promise<void> | void;
 
 /** What a run did with his jobs. */
 export interface JobsCarried {
@@ -54,9 +54,9 @@ const ENDED: Readonly<Record<string, CarriedJobRow["state"]>> = { done: "ended",
 const num = (value: unknown, otherwise: number): number => (typeof value === "number" && Number.isFinite(value) ? value : otherwise);
 
 /** The turn each generation a chat's carried replies name is the reply of: a reply's own and each Continue's, by the generation's id; those of the turns a branch shares with the chat it was made from too. */
-function turnsOfGenerations(db: Database, s: UserStore, chat: string): Map<string, string> {
+async function turnsOfGenerations(db: PgQueryable, s: UserStore, chat: string): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  for (const { turn, record } of [...importedTurns(db, s, chat), ...pathTurns(db, s, chat)]) {
+  for (const { turn, record } of [...(await importedTurns(db, s, chat)), ...(await pathTurns(db, s, chat))]) {
     const harness = recHarnessOf(record);
     if (harness === null) continue;
     const own = harness.record?.generationId;
@@ -66,13 +66,18 @@ function turnsOfGenerations(db: Database, s: UserStore, chat: string): Map<strin
 }
 
 /** Carries his jobs of the chats `chats` into the job history through `keep`. */
-export async function carryJobs(input: { today: Today; items: readonly Item[]; db: Database; s: UserStore; user: string; chats: ReadonlySet<string>; keep: KeepCarriedJob | undefined }): Promise<JobsCarried> {
+export async function carryJobs(input: { today: Today; items: readonly Item[]; db: PgQueryable; s: UserStore; user: string; chats: ReadonlySet<string>; keep: KeepCarriedJob | undefined }): Promise<JobsCarried> {
   const { today, db, s, user, keep } = input;
   const out: JobsCarried = { written: keep !== undefined, carried: 0, left: 0, unfinished: 0, onTurn: 0 };
   const docs = input.items.filter((i) => i.where === "user storage" && i.row === "approvals-jobs" && i.fate === "carried" && /^harness\/docs\/jobs\/[^/]+\.json$/.test(i.path));
   if (keep === undefined) return out;
   // What an earlier run carried of these chats' jobs goes first: its turns were replaced with the chats', so each job is put on the turn it has now.
-  for (const chat of input.chats) db.run("DELETE FROM job WHERE user = ? AND chat = ? AND value IS NOT NULL AND json_extract(value, '$.carried') = 1", [user, chat]);
+  for (const chat of input.chats) {
+    await db.run(
+      'DELETE FROM job WHERE "user" = $1 AND chat = $2 AND value IS NOT NULL AND ((value::jsonb)->>\'carried\') IN (\'1\', \'true\')',
+      [user, chat],
+    );
+  }
   const generations = new Map<string, Map<string, string>>();
   const blob = async (hash: unknown): Promise<string | null> => (typeof hash === "string" && hash !== "" ? today.userView.read(blobPath("harness", hash)) : null);
   for (const item of docs) {
@@ -89,7 +94,7 @@ export async function carryJobs(input: { today: Today; items: readonly Item[]; d
     const by = isRecord(job.by) && job.by.who === "agent" ? { agent: typeof job.by.id === "string" ? job.by.id : "", role: typeof job.by.role === "string" ? job.by.role : "" } : "user";
     const usage = isRecord(job.usage) ? job.usage : {};
     const created = num(job.createdAt, 0);
-    const chatTurns = generations.get(job.chatId) ?? turnsOfGenerations(db, s, job.chatId);
+    const chatTurns = generations.get(job.chatId) ?? (await turnsOfGenerations(db, s, job.chatId));
     generations.set(job.chatId, chatTurns);
     const turn = typeof job.basis === "string" ? (chatTurns.get(job.basis) ?? null) : null;
     const report = (await blob(job.report)) ?? (typeof job.reason === "string" ? job.reason : null);
@@ -108,7 +113,9 @@ export async function carryJobs(input: { today: Today; items: readonly Item[]; d
       report,
       transcript,
     };
-    db.transaction(() => keep(db, user, row))();
+    await db.tx(async (tx) => {
+      await keep(tx, user, row);
+    });
     out.carried++;
     if (turn !== null) out.onTurn++;
   }
