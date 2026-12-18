@@ -511,8 +511,8 @@ export class TurnLedgerStore extends TurnFacts {
     const accounts = new Map<string,LedgerLandedOtherwise>();
     const landed = metaRows.some(m => m.kind === "landed_otherwise");
     const projections = this.d.store.projections;
-    if (landed && !projections.isCurrent(user,chat)) await projections.backfillChat(user,chat);
-    const head = landed && projections.state(user,chat);
+    if (landed) await projections.ensureReady(user,chat);
+    const head = landed ? u.projectedHead(chat).state : false;
     const people = head && sliceOf(head.areas).items;
     for (const {kind,key,value,extra} of metaRows) {
       if (kind === "landed_otherwise") {

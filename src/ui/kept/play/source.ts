@@ -10,7 +10,7 @@ import type { StateView } from "../../../shared/state-view";
 import { createStore, type Readable } from "../../store";
 import { replyOf, type RpeClient } from "../../client";
 import { errorWords } from "../../words";
-import { boardLine, foldRun, NO_RUN, samePath, sameRun, type Position, type RunLine, type RunSnapshot } from "./activity";
+import { activityLine, foldRun, NO_RUN, samePath, sameRun, type Position, type RunLine, type RunSnapshot } from "./activity";
 
 /** The live kind RPE publishes on a chat once its state changed (`src/play/live.ts`), with no data of its own. */
 export const STATE_CHANGED = "state";
@@ -197,9 +197,9 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
   };
 
   const snapshot = async (signal: AbortSignal): Promise<RunSnapshot> => {
-    const page = replyOf(await client.call("GET /api/v1/chats/:chat/board", { chat }, { signal, singleAttempt: true }));
+    const page = replyOf(await client.call("GET /api/v1/chats/:chat/activity", { chat }, { signal, singleAttempt: true }));
     signal.throwIfAborted();
-    const result = boardLine(chat, page);
+    const result = activityLine(chat, page);
     const turn = result.halted;
     if (!turn || dirty) return result;
     const { halted } = replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn/halted", { chat, turn }, { signal }));

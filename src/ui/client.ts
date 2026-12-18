@@ -767,7 +767,7 @@ export function createClient(connector: Connector): RpeClient {
       const path = pathOf(key.slice(space + 1), params as Readonly<Record<string, string>>, options.query);
       const body = options.body === undefined ? undefined : JSON.stringify(options.body);
       const asked: Asked = { key, method, path };
-      if (key === "GET /api/v1/chats/:chat/board" && options.signal && options.singleAttempt && !path.includes("?")) {
+      if (key === "GET /api/v1/chats/:chat/activity" && options.signal && options.singleAttempt && !path.includes("?")) {
         return readAnswer(await board((params as { chat: string }).chat, path, options.signal), asked) as Answer<typeof key>;
       }
       // A read the page has out already is not asked again: the second asker shares its answer, and reads its own copy of it.

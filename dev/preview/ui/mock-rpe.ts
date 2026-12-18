@@ -391,9 +391,8 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
   if (path === "/api/v1/status/extension") return answer(200, standing);
   if (path.startsWith("/api/v1/connections")) return connectionsAnswer(request, path);
   if (path.startsWith("/api/v1/rph/")) return rphAnswer(request, url, sendOn);
-  if (path.endsWith("/board")) return answer(200, {
-    scope: { space: path.split("/")[4], branch: "main", epoch: "preview" }, epoch: "preview", asOf: "now",
-    access: "preview", activeComplete: true, waitingRev: null, watermarks: [], runs: [], rows: [], streamHeads: [], gaps: [], more: false,
+  if (path.endsWith("/activity")) return answer(200, {
+    asOf: new Date().toISOString(), active: [], runs: [], more: false,
   });
   if (path.endsWith("/perceptions")) return answer(200, { chat: path.split("/")[4], turns: [
     { turn: "turn-31", people: [{ name: "Moira", perceptions: ["bell", "rope"] }, { name: "Ash", perceptions: ["bell"] }] },

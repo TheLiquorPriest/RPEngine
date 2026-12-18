@@ -93,6 +93,7 @@ test("scoped model documents, mounted definitions and host tool receipts", async
       const { id } = await service.daemon.catalog.createSession({ kind: "assistant", scope: { user, chat } });
       const defs = await tools.definitions({ sessionId: id }, ctx);
       expect(defs.length).toBeGreaterThanOrEqual(70);
+      await turns.store.projections.ensureReady(user, chat);
       const before = store.headFor(chat, null).state.world.clock;
       const result = await tools.invoke({ sessionId: id, conversationId: 1, actorId: "lead", callId: "first", tool: "world_apply", args }, ctx);
       console.log("registered host tools", defs.length);
@@ -235,6 +236,7 @@ test("startup carries each historical identity once, preserves backups and rever
     const base = join(initial.app.paths.files, "chats", folders.character, folders.chat);
     const paths = [join(base, "rph.sqlite"), join(initial.app.paths.files, "jobs/sessions/task/rph.sqlite"),
       join(base, "sessions/st-keeper/rph.sqlite")];
+    await initial.turns.store.projections.ensureReady(user, chat);
     const old = initial.store.headFor(chat, null).state.world.clock;
     const id = await initial.app.writes.run(db => {
       db.run("INSERT INTO talk (user,id,chat,opened) VALUES(?,?,?,?)", [user, "thread", chat, 1]);
@@ -251,7 +253,7 @@ test("startup carries each historical identity once, preserves backups and rever
     for (const [i, path] of paths.entries()) await seed(path, keys[i]!);
     const snapshots = new Map<string, string>();
     for (const first of [true, false]) {
-      const { service, app, http, close, store } = await boot(root);
+      const { service, app, http, close, store, turns } = await boot(root);
       try {
         const list = () => service.daemon.catalog.listSessions({ limit: 10 });
         await until(async () => (await list()).length === 3);
@@ -268,6 +270,7 @@ test("startup carries each historical identity once, preserves backups and rever
         }
         expect(app.db.query("SELECT call FROM talk_change WHERE change=?").get(id)).toEqual({ call: "before" });
         expect(await (await http("rph/changes/" + id + "/undo", "POST")).json()).toMatchObject({ alreadyUndone: !first });
+        await turns.store.projections.ensureReady(user, chat);
         expect(store.headFor(chat, null).state.world.clock).toBe(old);
       } finally { await close(); }
     }

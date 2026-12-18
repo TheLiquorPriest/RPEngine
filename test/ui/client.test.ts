@@ -508,7 +508,7 @@ describe("a chat's live updates", () => {
     const client = open();
     const read = (chat: string, cursor?: string, on = client) => {
       const stop = new AbortController();
-      const answer = on.call("GET /api/v1/chats/:chat/board", { chat },
+      const answer = on.call("GET /api/v1/chats/:chat/activity", { chat },
         { singleAttempt: true, signal: stop.signal, query: { cursor } }).catch(e => e);
       return { stop, answer };
     };
@@ -1120,7 +1120,7 @@ describe("the page's settings in the drawer's client", () => {
       let key: string | null = "one";
       const client = track(createClient(webConnector(ADDRESS, { get: () => key, set: (next) => { key = next; } }, deps)));
       const view = new AbortController();
-      const old = client.call("GET /api/v1/chats/:chat/board", { chat: "chat-1" }, { signal: view.signal }).catch((error) => error);
+      const old = client.call("GET /api/v1/chats/:chat/activity", { chat: "chat-1" }, { signal: view.signal }).catch((error) => error);
       await started.promise;
       view.abort();
       key = "two";
@@ -1149,7 +1149,7 @@ describe("the page's settings in the drawer's client", () => {
     });
     const client = track(createClient(extensionConnector(new Channel(() => { throw new Error("unexpected relay"); }), deps)));
     const release = new AbortController();
-    const key = "GET /api/v1/chats/:chat/board";
+    const key = "GET /api/v1/chats/:chat/activity";
     const old = client.call(key, { chat: "chat-1" }, { signal: release.signal }).catch((error) => error);
     await started.promise;
     release.abort();
@@ -1168,14 +1168,14 @@ describe("the page's settings in the drawer's client", () => {
       ? { status: 410, body: { error: "gone" } }
       : { status: 202, body: { answer: "gone" } });
     const client = track(createClient(extensionConnector(channel, browser(refused, "open", timers).deps)));
-    const answer = client.call("GET /api/v1/chats/:chat/board", { chat: "chat-1" }, { signal: new AbortController().signal }).catch((error) => error);
+    const answer = client.call("GET /api/v1/chats/:chat/activity", { chat: "chat-1" }, { signal: new AbortController().signal }).catch((error) => error);
     await settle();
     timers.advance(1000);
     await settle();
     timers.advance(1000);
     await settle();
     expect(await answer).toMatchObject({ status: 410 });
-    expect(channel.requests.map((r) => r.path.split("/").at(-1))).toEqual(["board", "gone", "board", "gone"]);
+    expect(channel.requests.map((r) => r.path.split("/").at(-1))).toEqual(["activity", "gone", "activity", "gone"]);
 
     const { deps, fetched } = browser(async (url) => url.includes("/api/v1/status") ? rpeStatus(url) : refused());
     const direct = track(createClient(extensionConnector(channel, deps)));

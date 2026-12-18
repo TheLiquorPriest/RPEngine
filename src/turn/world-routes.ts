@@ -764,7 +764,10 @@ export function worldRoutes(turns: Turns) {
       group: "state",
       does: "Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section.",
       reply: worldPromisesReply,
-      handle: ({ user, params }) => turns.store.afar(() => ops.listPromises(user, params.chat)),
+      async handle({ user, params }) {
+        await turns.store.projections.ensureReady(user, params.chat);
+        return await turns.store.afar(() => ops.listPromises(user, params.chat));
+      },
     }),
     route({
       method: "POST",

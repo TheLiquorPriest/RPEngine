@@ -650,6 +650,7 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
           "owner",
         );
 
+        await turns.store.projections.ensureReady(owner, "chat-confirm");
         const clockBefore = store.headFor("chat-confirm", null).state.world.clock;
         fauxSvc = await createRphService({
           app,

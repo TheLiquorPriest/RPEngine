@@ -89,7 +89,9 @@ export interface OverlayNote {
 export function overlayRows(store: Store, user: string, chat: string, turn: string | null): OverlayRow[] {
   const u = store.user(user);
   if (u.chat(chat) === null) return [];
-  const folded = turn === null ? u.headState(chat) : u.stateAt(turn);
+  const folded = turn === null
+    ? (store.thread === "worker" && !store.projections.isCurrent(user, chat) ? u.headState(chat) : u.projectedHead(chat))
+    : u.stateAt(turn);
   return storySliceOf(folded.state).overlays.map((o, i) => ({ id: i + 1, entry: o.entry, note: o.note, turn: o.turn, number: o.n, by: o.by, agent: null }));
 }
 

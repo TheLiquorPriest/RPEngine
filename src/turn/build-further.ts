@@ -200,7 +200,7 @@ export class BuildFurtherService {
   listPromises(user: string, chat: string): WorldPromiseItem[] {
     const u = this.d.store.user(user);
     if (u.chat(chat) === null) return [];
-    const folded = u.headState(chat);
+    const folded = u.projectedHead(chat);
     const doc = this.d.store.env.worlds(folded.state.world.revision);
     if (doc === undefined) return [];
     const ctx = this.d.store.env.registry.context(doc, folded.state.world);
@@ -499,9 +499,10 @@ export class BuildFurtherService {
       }
     });
 
+    await this.d.store.projections.ensureReady(user, chat);
     return await this.d.store.afar(() => {
       const view = u.view(chat);
-      const folded = u.headState(chat);
+      const folded = u.projectedHead(chat);
       const doc = this.d.store.env.worlds(folded.state.world.revision);
       if (doc === undefined) return [];
       const ctx = this.d.store.env.registry.context(doc, folded.state.world);

@@ -179,7 +179,9 @@ export function storeWorlds(store: Store, castName?: LoreWorlds["castName"]): Lo
     const row = s.chat(chat);
     if (row === null || row.revision === null) return null;
     if (turn !== undefined && s.turn(turn)?.chat !== chat) throw new StoreInputError(`turn ${turn} is not one of chat ${chat}'s`);
-    const folded = (turn === undefined ? s.headState(chat) : s.stateAt(turn)).state;
+    const folded = (turn === undefined
+      ? (store.thread === "worker" && !store.projections.isCurrent(user, chat) ? s.headState(chat) : s.projectedHead(chat))
+      : s.stateAt(turn)).state;
     const state = folded.world;
     const world = store.env.worlds(state.revision);
     if (world === undefined) throw new Error(`The world revision ${state.revision} that chat ${chat} stands on is not available, so its lore cannot be read.`);
@@ -188,7 +190,10 @@ export function storeWorlds(store: Store, castName?: LoreWorlds["castName"]): Lo
   return {
     registry,
     at,
-    atOffThread: (user, chat, turn) => store.offThread(() => at(user, chat, turn)),
+    atOffThread: async (user, chat, turn) => {
+      if (turn === undefined) await store.projections.ensureReady(user, chat);
+      return await store.offThread(() => at(user, chat, turn));
+    },
     ...(castName !== undefined ? { castName } : {}),
   };
 }

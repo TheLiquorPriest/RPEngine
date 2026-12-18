@@ -71,6 +71,12 @@ export function lorePort(
 ): CancellableLore {
   async function prepare(req: Request, brief: ReadBrief, active: AbortSignal, search: boolean): Promise<LoreReadInput> {
     const { scope, who, group, view, ids } = req;
+    if (reads) checkRead(brief, reads.store, scope);
+    if (reads && scope.chat && scope.turn === undefined && !reads.store.projections.isCurrent(scope.user, scope.chat)) {
+      await reads.store.projections.ensureReady(scope.user, scope.chat);
+      active.throwIfAborted();
+      checkRead(brief, reads.store, scope);
+    }
     const restricted = group !== null || who.plays !== undefined || (view !== null && leavesOutSecrets(view));
     const sources = await lore.readSources(scope, search ? null : ids, restricted, brief.limits, active, !!booksFor);
     active.throwIfAborted();

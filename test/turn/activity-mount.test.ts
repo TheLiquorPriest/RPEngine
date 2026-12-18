@@ -50,6 +50,7 @@ test("a durable job parks before the write and accepts the exact approval only o
     await b.turns.place(USER,CHAT);
     await b.turns.env.files.write(scope,"RPE.yml",{op:"write",text:"permissions:\n  engine: confirm\njobs:\n  atOnce: 1\n  perDay: 3\n"},"owner");
     const {jobs,live} = b.turns.harness;
+    await b.turns.store.projections.ensureReady(USER, CHAT);
     const clock = () => b.turns.store.user(USER).headFor(CHAT,null).state.world.clock;
     const before = clock();
     const start = async () => {

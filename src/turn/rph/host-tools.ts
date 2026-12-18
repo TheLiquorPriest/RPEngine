@@ -104,6 +104,9 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
       }
     }
     const destination = scope.chat ?? (typeof call.args.chat === "string" ? call.args.chat : undefined);
+    if (destination && !turns.store.projections.isCurrent(user, destination)) {
+      await turns.store.projections.ensureReady(user, destination);
+    }
     const hostDesk: DeskWrite | undefined = !story && deskTool(tool.name) ? {
       ids: [], replayed: false,
       authorize(owner, chat) {

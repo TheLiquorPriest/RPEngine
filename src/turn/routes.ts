@@ -276,18 +276,12 @@ export interface TurnPage {
   briefChars: number;
 }
 
-import { initialStoreState } from "../store/fold";
-import { BLANK_REVISION } from "../store";
-
 function projected(store: Store, user: string, chat: string) {
-  const state = store.projections.state(user, chat);
-  if (!state && !store.user(user).chat(chat)) return initialStoreState(store.env, BLANK_REVISION)!;
-  if (!state) throw new RouteError(409, "projection_unavailable");
-  return state;
+  return store.user(user).projectedHead(chat).state;
 }
 
 async function prepareHead(store: Store, user: string, chat: string) {
-  if (!store.projections.isCurrent(user, chat)) await store.projections.backfillChat(user, chat);
+  await store.projections.ensureReady(user, chat);
 }
 
 export function projectTurnPage(store: Store, _head: () => StoreState, input: TurnPage): Infer<typeof turnsReply> {

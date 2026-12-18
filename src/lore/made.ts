@@ -21,13 +21,14 @@ function namesOf(raw: unknown): string[] {
 
 /** `MadeThing`s of a chat at its head: canon records that name someone, then the places the story made, then the people it made. */
 export function madeOf(deps: { store: Store; lore: Lore }): (user: string, chat: string) => Promise<MadeThing[]> {
-  return async (user, chat) =>
-    await deps.store.offThread(() => {
+  return async (user, chat) => {
+    await deps.store.projections.ensureReady(user, chat);
+    return await deps.store.offThread(() => {
       const s = deps.store.user(user);
       if (s.chat(chat) === null) return [];
       const out: MadeThing[] = [];
       // A canon record about no one has no name for activation to find it by: it stays in the story so far.
-      for (const item of Object.values(storySliceOf(s.headState(chat).state).items)) {
+      for (const item of Object.values(storySliceOf(s.projectedHead(chat).state).items)) {
         if (item.part !== "canon" || item.dropped) continue;
         const text = typeof item.fields.text === "string" ? item.fields.text.trim() : "";
         const who = namesOf(item.fields.who);
@@ -54,4 +55,5 @@ export function madeOf(deps: { store: Store; lore: Lore }): (user: string, chat:
       }
       return out;
     });
+  };
 }

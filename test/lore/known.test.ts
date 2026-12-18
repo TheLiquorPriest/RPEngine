@@ -117,6 +117,7 @@ test("one worker snapshot preserves group variants and source identity across a 
   for (const member of many) doc.entities[member.id] = { ...doc.entities.tobin!, ...member };
   const revision = hashJson(doc);
   const store = openStore({ db: db.db, registry: registry(), worlds: (r) => r === revision ? doc : undefined });
+  store.projections.enqueue = (work, label) => db.writes.run(work, label);
   try {
     await db.writes.run(() => {
       for (const m of CAST_MIGRATIONS) {
