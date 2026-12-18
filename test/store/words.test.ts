@@ -70,10 +70,10 @@ function foreign(value: unknown, words: Set<string>): string[] {
   return bad;
 }
 
-function played() {
-  const ts = testStore();
+async function played() {
+  const ts = await testStore();
   const { s } = ts;
-  s.createChat({ id: "c", revision: ts.revision });
+  await s.createChat({ id: "c", revision: ts.revision });
   const changes: ChangeInput[] = [
     ...engine(pay("acct_wren", 250, "Two nights at the inn"), ...hand("knife", "satchel", POV), { type: "link", rel: "equipped", from: "knife", to: POV }, { type: "set", entity: "cask", field: "gone", value: true }, { type: "set", entity: "lamplighters", field: "uniform", value: "a brass lamp badge" }, { type: "set", entity: "nobody", field: "mood", value: "glad" }),
     { lane: "engine", ...factStore.change({ about: `entity:${POV}`, key: "mood", value: "wary of strangers" }), by: "gm", precision: "vague", standing: "assumed" },
@@ -82,14 +82,14 @@ function played() {
     { lane: "story", op: "story.horizon", value: { list: ["common_room", "tam"] }, by: "author", source: "author" },
     { lane: "engine", ...factStore.change({ about: "place:cellar", key: "door", value: "left unlocked", replaces: "f-000000000000" }), by: "gm", source: "gm" },
   ];
-  const t = play(s, "c", "m1", "Wren pays for two nights and keeps her knife to hand.", 1, changes);
+  const t = await play(s, "c", "m1", "Wren pays for two nights and keeps her knife to hand.", 1, changes);
   return { ...ts, t, changes };
 }
 
 describe("no words of the store reach an agent", () => {
-  test("every string a view, a fact or a report holds comes from the world, the changes or a code", () => {
-    const { s, world, t, changes } = played();
-    const view = s.view("c");
+  test("every string a view, a fact or a report holds comes from the world, the changes or a code", async () => {
+    const { s, world, t, changes } = await played();
+    const view = await s.view("c");
     const labels = Object.values(view.state.world.entities).map((e) => kindDef(registry(), world, e.kind)?.label ?? e.kind);
     const words = vocabulary(world, changes, labels, t.id);
     // The whole world, and two points whose own query shows what they take from above: a room, and a member of a group.
@@ -102,14 +102,14 @@ describe("no words of the store reach an agent", () => {
     const flags = new Set(all.flatMap((l) => Object.keys(l.fields)));
     for (const flag of ["worn", "equipped", "gone", "reflection", "system", "from", "precision", "standing", "turn"]) expect([flag, flags.has(flag)]).toEqual([flag, true]);
     const nodes = ["world", "groups", "elsewhere", ...Object.keys(world.places), ...Object.keys(view.state.world.entities)].map((at) => view.node(at));
-    const recorded = s.changes(t.id);
+    const recorded = await s.changes(t.id);
     expect(recorded.some((c) => c.reports.length > 0)).toBe(true);
     expect(foreign({ all, nodes, horizon: view.horizon(), recorded: recorded.map((c) => ({ reports: c.reports })), facts: factStore.of(view.state, `entity:${POV}`) }, words)).toEqual([]);
   });
 
-  test("a part with no lines words nothing at all, and the shipped part words every kind of line", () => {
-    const { s } = played();
-    const view = s.view("c").query("world", "full");
+  test("a part with no lines words nothing at all, and the shipped part words every kind of line", async () => {
+    const { s } = await played();
+    const view = (await s.view("c")).query("world", "full");
     if (!view) throw new Error("no view");
     expect(renderView(view, "")).toBe("");
     expect(renderView(view, readPart("---\ndescription: only a description\n---\n{{horizon}}"))).toBe("");
@@ -118,12 +118,12 @@ describe("no words of the store reach an agent", () => {
     // Change a word in the part and the view follows it, and nothing else changes.
     const edited = readPart(`---\nlines:\n  level_place: '{{name}} — a place'\n---\n`);
     expect(renderView(view, edited).split("\n").every((l) => / — a place$/.test(l.trim()))).toBe(true);
-    expect(say(s.view("c"), "cellar", 0).split("\n")[0]).toBe("The Cellar [cellar] (place) — 1 person (Odile), changed turn 1, note: uneasy since the fire");
+    expect(say(await s.view("c"), "cellar", 0).split("\n")[0]).toBe("The Cellar [cellar] (place) — 1 person (Odile), changed turn 1, note: uneasy since the fire");
   });
 
-  test("what the fold says of a change is a code and its values", () => {
-    const { s, t } = played();
-    const reports = s.changes(t.id).flatMap((c) => c.reports);
+  test("what the fold says of a change is a code and its values", async () => {
+    const { s, t } = await played();
+    const reports = (await s.changes(t.id)).flatMap((c) => c.reports);
     expect(reports).toContainEqual({ code: "missing_entity" });
     expect(reports).toContainEqual({ code: "replaces_none", values: { id: "f-000000000000" } });
     for (const r of reports) expect(Object.keys(r).every((k) => k === "code" || k === "values")).toBe(true);
@@ -131,29 +131,30 @@ describe("no words of the store reach an agent", () => {
     expect(JSON.stringify(asJson)).not.toMatch(/"text"/);
   });
 
-  test("every line of the world state is a recorded value too, and a layout that places nothing words nothing", () => {
-    const { s, world, t, changes } = played();
-    const next = s.beginTurn({ chat: "c", kind: "normal" });
-    const labels = Object.values(s.view("c").state.world.entities).map((e) => kindDef(registry(), world, e.kind)?.label ?? e.kind);
-    const due = { due: () => ({ items: [{ at: s.view("c").state.world.clock + 30, kind: "schedule", where: "place:market_square", who: ["tam"], what: "the bell rings" }], more: 0 }) };
-    const block = worldState(s, { chat: "c", turn: next.id, layout: SHIPPED_LAYOUT, due, map: { text: () => ({ grid: "g", drawn: "d", text: "#.#" }) }, charsPerToken: 4 });
+  test("every line of the world state is a recorded value too, and a layout that places nothing words nothing", async () => {
+    const { s, world, t, changes } = await played();
+    const next = await s.beginTurn({ chat: "c", kind: "normal" });
+    const labels = Object.values((await s.view("c")).state.world.entities).map((e) => kindDef(registry(), world, e.kind)?.label ?? e.kind);
+    const clock = (await s.view("c")).state.world.clock;
+    const due = { due: () => ({ items: [{ at: clock + 30, kind: "schedule", where: "place:market_square", who: ["tam"], what: "the bell rings" }], more: 0 }) };
+    const block = await worldState(s, { chat: "c", turn: next.id, layout: SHIPPED_LAYOUT, due, map: { text: () => ({ grid: "g", drawn: "d", text: "#.#" }) }, charsPerToken: 4 });
     for (const section of ["horizon", "above", "around", "outline", "due", "open", "changed", "unsettled"] as const) expect([section, (block.sections[section]?.length ?? 0) > 0]).toEqual([section, true]);
     // What the store kept of each change (its reports' codes and values) is recorded data too.
     // The realism preset's id is a code, as a report's is.
-    expect(foreign(block.sections, vocabulary(world, changes, s.changes(t.id), labels, t.id, "the bell rings", "#.#", ["story", "grounded", "simulation", "custom"]))).toEqual([]);
-    expect(worldState(s, { chat: "c", turn: next.id, layout: "", due, charsPerToken: 4 }).text).toBe("");
+    expect(foreign(block.sections, vocabulary(world, changes, await s.changes(t.id), labels, t.id, "the bell rings", "#.#", ["story", "grounded", "simulation", "custom"]))).toEqual([]);
+    expect((await worldState(s, { chat: "c", turn: next.id, layout: "", due, charsPerToken: 4 })).text).toBe("");
   });
 
-  test("what an Upgrade put back reaches a model as a code with values from the world, never in today's own words", () => {
+  test("what an Upgrade put back reaches a model as a code with values from the world, never in today's own words", async () => {
     // A second revision of the world in which the errand's stage "Asked" is gone: the Upgrade puts it back to its new start.
     const base = inventedWorld();
     const errand = base.tracks.errand as NonNullable<typeof base.tracks.errand>;
     const second = { ...inventedWorld(), tracks: { errand: { ...errand, start: "sent", stages: { sent: { label: "Sent for", next: [{ to: "done", when: "false" }] }, done: { label: "Delivered", next: [] } } } } };
-    const ts = testStore({ world: base, more: [second] });
+    const ts = await testStore({ world: base, more: [second] });
     const { s } = ts;
-    s.createChat({ id: "c", revision: ts.revision });
-    const t = play(s, "c", "m1", "Word comes of the letter.", 1, [{ lane: "engine", op: "store.marker", value: { kind: "migrate", to: hashJson(second), merge: {} }, by: "player", source: "player" }]);
-    const reports = s.changes(t.id).flatMap((c) => c.reports);
+    await s.createChat({ id: "c", revision: ts.revision });
+    const t = await play(s, "c", "m1", "Word comes of the letter.", 1, [{ lane: "engine", op: "store.marker", value: { kind: "migrate", to: hashJson(second), merge: {} }, by: "player", source: "player" }]);
+    const reports = (await s.changes(t.id)).flatMap((c) => c.reports);
     expect(reports).toEqual([{ code: "track_reset", values: { track: "errand", label: "The sealed letter", from: "Asked", to: "Sent for" } }]);
     expect(foreign(reports, vocabulary(base, second))).toEqual([]);
   });

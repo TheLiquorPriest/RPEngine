@@ -7,9 +7,9 @@ import type { JsonObject } from "../../src/shared/json";
 import { draftEvent, NO_DRAFT } from "../../src/engine/world-draft";
 import { engine, goTo, play, POV, say, testStore } from "./fixtures";
 
-function chat() {
-  const ts = testStore();
-  ts.s.createChat({ id: "c", revision: ts.revision });
+async function chat() {
+  const ts = await testStore();
+  await ts.s.createChat({ id: "c", revision: ts.revision });
   return ts;
 }
 
@@ -51,9 +51,9 @@ function shapeOf(text: string, depth: number): void {
 }
 
 describe("the tree view", () => {
-  test("the engine's data reads as one tree, nested as the engine records it", () => {
-    const { s } = chat();
-    const view = s.view("c");
+  test("the engine's data reads as one tree, nested as the engine records it", async () => {
+    const { s } = await chat();
+    const view = await s.view("c");
     expect(lines(say(view, "world", 1))).toEqual([
       "The Hollow Vale [world] (world) — 4 people (Bram, Wren, Odile), 6 things, 7 places, 1 group, 2 records, 1 open",
       "  · time: Sat 1 Mar 2031, 8:00 AM (calendar)",
@@ -78,9 +78,9 @@ describe("the tree view", () => {
     ]);
   });
 
-  test("each value shows where it comes from; a level that sets its own keeps it, and a change on the town reaches every place in it", () => {
-    const { s, world } = chat();
-    const cellar = lines(say(s.view("c"), "cellar", 0));
+  test("each value shows where it comes from; a level that sets its own keeps it, and a change on the town reaches every place in it", async () => {
+    const { s, world } = await chat();
+    const cellar = lines(say(await s.view("c"), "cellar", 0));
     expect(cellar).toContain("  · law: the watch's rules (from Thornbury)");
     expect(cellar).toContain("  · owner: bram (from The Lamp and Ladle)");
     expect(cellar).toContain("  · region: region_vale (from Hollow Vale)");
@@ -88,48 +88,48 @@ describe("the tree view", () => {
     expect(cellar).toContain("  · weather: rain (weather, from The vale's weather)");
     // What only describes a level stays with it.
     expect(cellar.some((l) => l.includes("A crooked inn"))).toBe(false);
-    expect(lines(say(s.view("c"), "far_road", 0))).toContain("  · law: the Vale charter (from Hollow Vale)");
+    expect(lines(say(await s.view("c"), "far_road", 0))).toContain("  · law: the Vale charter (from Hollow Vale)");
     // Play sets the town's curfew earlier: every place in the town that sets none takes it.
     const town = world.places.thornbury;
     if (!town) throw new Error("no town");
     const curfew = draftEvent(world, NO_DRAFT, { collection: "places", id: "thornbury", value: { ...town, fields: { ...town.fields, curfew: "dusk" } } as unknown as JsonObject });
-    play(s, "c", "m1", "The watch rings the curfew early.", 1, engine(curfew));
-    expect(lines(say(s.view("c"), "cellar", 0))).toContain("  · curfew: dusk (from Thornbury)");
-    expect(lines(say(s.view("c"), "market_square", 0))).toContain("  · curfew: dusk (from Thornbury)");
-    expect(lines(say(s.view("c"), "far_road", 0)).some((l) => l.includes("curfew"))).toBe(false);
+    await play(s, "c", "m1", "The watch rings the curfew early.", 1, engine(curfew));
+    expect(lines(say(await s.view("c"), "cellar", 0))).toContain("  · curfew: dusk (from Thornbury)");
+    expect(lines(say(await s.view("c"), "market_square", 0))).toContain("  · curfew: dusk (from Thornbury)");
+    expect(lines(say(await s.view("c"), "far_road", 0)).some((l) => l.includes("curfew"))).toBe(false);
   });
 
-  test("every level carries a reflection of what is beneath it, kept current as the state changes, with an agent's own line", () => {
-    const { s } = chat();
-    const header = (at: string): string => lines(say(s.view("c"), at, 0))[0] ?? "";
-    expect(header("cellar")).toBe("The Cellar [cellar] (place) — 1 person (Odile), 1 thing");
-    expect(header("market_square")).toBe("Market Square [market_square] (place) — 1 person, 1 thing");
-    play(s, "c", "m1", "Tam ducks into the cellar out of the rain.", 1, [...engine(goTo("tam", "cellar")), { lane: "story", op: "store.note", value: { at: "cellar", text: "uneasy since the fire" }, by: "author", source: "author" }]);
-    expect(header("cellar")).toBe("The Cellar [cellar] (place) — 2 people (Odile), 1 thing, changed turn 1, note: uneasy since the fire");
-    expect(header("market_square")).toBe("Market Square [market_square] (place) — 1 thing");
-    expect(header("thornbury")).toContain("changed turn 1");
-    expect(header("far_road")).not.toContain("changed");
+  test("every level carries a reflection of what is beneath it, kept current as the state changes, with an agent's own line", async () => {
+    const { s } = await chat();
+    const header = async (at: string): Promise<string> => lines(say(await s.view("c"), at, 0))[0] ?? "";
+    expect(await header("cellar")).toBe("The Cellar [cellar] (place) — 1 person (Odile), 1 thing");
+    expect(await header("market_square")).toBe("Market Square [market_square] (place) — 1 person, 1 thing");
+    await play(s, "c", "m1", "Tam ducks into the cellar out of the rain.", 1, [...engine(goTo("tam", "cellar")), { lane: "story", op: "store.note", value: { at: "cellar", text: "uneasy since the fire" }, by: "author", source: "author" }]);
+    expect(await header("cellar")).toBe("The Cellar [cellar] (place) — 2 people (Odile), 1 thing, changed turn 1, note: uneasy since the fire");
+    expect(await header("market_square")).toBe("Market Square [market_square] (place) — 1 thing");
+    expect(await header("thornbury")).toContain("changed turn 1");
+    expect(await header("far_road")).not.toContain("changed");
   });
 
-  test("a query is a point and a depth, in the same shape at every level", () => {
-    const { s } = chat();
-    const view = s.view("c");
+  test("a query is a point and a depth, in the same shape at every level", async () => {
+    const { s } = await chat();
+    const view = await s.view("c");
     for (const [at, depth] of [["world", 1], ["world", 3], ["vale", 2], ["lamp_ladle", 1], ["common_room", 2], [POV, 3], ["groups", 1]] as const) shapeOf(say(view, at, depth), depth);
     shapeOf(say(view, "world", "full"), 99);
     expect(view.query("cella", 1)).toBeNull();
   });
 
-  test("the horizon is the Author's list: only a recorded change sets it, and it goes with its turn", () => {
-    const { s } = chat();
-    expect(s.view("c").horizon()).toEqual([]);
-    play(s, "c", "m1", "She means to look in on the cellar.", 1, [{ lane: "story", op: "story.horizon", value: { list: ["cellar", "tam", { at: "the_harbour", depth: 1 }] }, by: "author", source: "author" }]);
-    expect(s.view("c").horizon()).toEqual([
+  test("the horizon is the Author's list: only a recorded change sets it, and it goes with its turn", async () => {
+    const { s } = await chat();
+    expect((await s.view("c")).horizon()).toEqual([]);
+    await play(s, "c", "m1", "She means to look in on the cellar.", 1, [{ lane: "story", op: "story.horizon", value: { list: ["cellar", "tam", { at: "the_harbour", depth: 1 }] }, by: "author", source: "author" }]);
+    expect((await s.view("c")).horizon()).toEqual([
       { at: "cellar", ref: "place:cellar", name: "The Cellar", depth: "full" },
       { at: "tam", ref: "entity:tam", name: "Tam", depth: "full" },
       { at: "the_harbour", ref: null, name: null, depth: 1 },
     ]);
     // Another swipe of that reply sets none: with it showing, the horizon is as it was before.
-    play(s, "c", "m1", "She sits by the fire instead.", 2, [], { target: "m1" });
-    expect(s.view("c").horizon()).toEqual([]);
+    await play(s, "c", "m1", "She sits by the fire instead.", 2, [], { target: "m1" });
+    expect((await s.view("c")).horizon()).toEqual([]);
   });
 });

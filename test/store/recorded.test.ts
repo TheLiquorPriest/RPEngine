@@ -39,7 +39,7 @@ function worldOf(r: Recorded): WorldDoc {
 const PER_TURN = 12;
 
 describe("a ledger recorded on an earlier build, folded through the store", () => {
-  test.each(recorded.map((r) => [r.name, r] as const))("%s ends where today's reducers end", (_name, r) => {
+  test.each(recorded.map((r) => [r.name, r] as const))("%s ends where today's reducers end", async (_name, r) => {
     const world = worldOf(r);
     expect(hashJson(world)).toBe(r.worldHash);
     const reg = registry();
@@ -51,21 +51,21 @@ describe("a ledger recorded on an earlier build, folded through the store", () =
       applyEvent(reg, e, direct, ctx);
     }
     // The store: the same events as turns of changes, one reply after another.
-    const { s, store } = testStore({ world, snapshotEvery: 5 });
-    s.createChat({ id: "c", revision: r.worldHash });
+    const { s, store } = await testStore({ world, snapshotEvery: 5 });
+    await s.createChat({ id: "c", revision: r.worldHash });
     for (let i = 0; i * PER_TURN < r.events.length; i++) {
-      const t = s.beginTurn({ chat: "c", kind: "normal" });
-      const { changes } = s.addChanges(t.id, engine(...r.events.slice(i * PER_TURN, (i + 1) * PER_TURN)));
+      const t = await s.beginTurn({ chat: "c", kind: "normal" });
+      const { changes } = await s.addChanges(t.id, engine(...r.events.slice(i * PER_TURN, (i + 1) * PER_TURN)));
       expect(changes.every((c) => c.applied)).toBe(true);
-      s.tieTurn(t.id, { message: `m${i}`, hash: hashOf(`reply ${i}`), date: i });
+      await s.tieTurn(t.id, { message: `m${i}`, hash: hashOf(`reply ${i}`), date: i });
     }
-    const ours = s.headState("c").state.world;
+    const ours = (await s.headState("c")).state.world;
     expect(hashJson(ours)).toBe(hashJson(direct));
     expect(ours.clock).toBe(r.clock);
     expect(ours.accounts).toEqual(r.balances);
     expect(objOf(objOf(objOf(ours.packs.economy).holdings).quotes)).toEqual(r.quotes);
     // A cold start, from the nearest snapshot, ends in the same place.
     store.dropCaches();
-    expect(hashJson(s.headState("c").state.world)).toBe(hashJson(direct));
+    expect(hashJson((await s.headState("c")).state.world)).toBe(hashJson(direct));
   });
 });

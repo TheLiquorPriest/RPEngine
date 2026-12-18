@@ -9,7 +9,7 @@ import { hashJson } from "../../src/shared/hash";
 import { timeDue } from "../../src/store/due";
 import { factStore } from "../../src/store/facts";
 import { openStore } from "../../src/store/store";
-import { STORY_STORE_AREA } from "../../src/story";
+import { STORY_STORE_AREA } from "../../src/story/fold";
 import type { WorldDoc } from "../../src/shared/world";
 import type { ChangeInput } from "../../src/store/types";
 import { renderView, wordLine, type ViewLine } from "../../src/store/words";
@@ -24,10 +24,10 @@ const MAP: MapText = { text: ({ place }) => (place === "common_room" ? { grid: "
 /** What time brings due, as a test gives it: the market opening in the span asked for, for the whole world (a level's reflection asks of its own and finds none). */
 const DUE: DueSource = { due: (_state, span, at) => (at === null ? { items: [{ at: span.from + 90, kind: "schedule", where: "place:market_square", who: ["tam"], what: "the market opens" }], more: 0 } : { items: [], more: 0 }) };
 
-function played() {
-  const ts = testStore();
+async function played() {
+  const ts = await testStore();
   const { s } = ts;
-  s.createChat({ id: "c", revision: ts.revision });
+  await s.createChat({ id: "c", revision: ts.revision });
   // Each written by its agent's own call, as an agent's write is: with its handle.
   const written: ChangeInput[] = [
     { lane: "story", op: "story.horizon", value: { list: ["common_room", "tam"] }, by: "author", source: "author" },
@@ -37,15 +37,15 @@ function played() {
     ...engine({ type: "set", entity: "nobody", field: "mood", value: "glad" }),
   ];
   const first = written.map((c): ChangeInput => ({ ...c, handle: `${c.by}-1` }));
-  play(s, "c", "m1", "Wren buys the room a round.", 1, first);
-  const t2 = s.beginTurn({ chat: "c", kind: "normal" });
+  await play(s, "c", "m1", "Wren buys the room a round.", 1, first);
+  const t2 = await s.beginTurn({ chat: "c", kind: "normal" });
   return { ...ts, t2 };
 }
 
 describe("the world state", () => {
-  test("holds all eight sections, laid out by the layout, each line a recorded value", () => {
-    const { s, t2 } = played();
-    const block = worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, map: MAP, due: DUE, charsPerToken: 4 });
+  test("holds all eight sections, laid out by the layout, each line a recorded value", async () => {
+    const { s, t2 } = await played();
+    const block = await worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, map: MAP, due: DUE, charsPerToken: 4 });
     const at = HEADINGS.map((h) => block.text.indexOf(h));
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -55,7 +55,7 @@ describe("the world state", () => {
     const map = lines.indexOf("  +---+");
     expect(lines.slice(map, map + 3)).toEqual(["  +---+", "  |W.B|", "  +---+"]);
     expect(lines.indexOf("  · weather: rain (weather)")).toBeLessThan(map);
-    expect(lines).toContain("    · mood: \"on edge\" (vague, turn 1) [" + (s.stateAt(t2.id).state.facts[`entity:${POV}`]?.[0]?.id ?? "") + "]");
+    expect(lines).toContain("    · mood: \"on edge\" (vague, turn 1) [" + ((await s.stateAt(t2.id)).state.facts[`entity:${POV}`]?.[0]?.id ?? "") + "]");
     expect(lines.some((l) => l.startsWith("Tam [tam] (Character)"))).toBe(true);
     // The chain above, each by its own values and its reflection; around it, the room beside it.
     const above = block.sections.above?.map((l) => l.fields.ref);
@@ -76,14 +76,14 @@ describe("the world state", () => {
     expect(block.tokens).toBeLessThanOrEqual(WORLD_STATE_DEFAULTS.budget);
   });
 
-  test("a horizon entry that names nothing in the world is shown in the Author's own words, in its place, once", () => {
-    const ts = testStore();
+  test("a horizon entry that names nothing in the world is shown in the Author's own words, in its place, once", async () => {
+    const ts = await testStore();
     const { s } = ts;
-    s.createChat({ id: "c", revision: ts.revision });
+    await s.createChat({ id: "c", revision: ts.revision });
     const storm = "the storm coming in off the sea";
-    play(s, "c", "m1", "Wren looks to the door.", 1, [{ lane: "story", op: "story.horizon", value: { list: [storm, "common_room", storm] }, by: "author", source: "author" }]);
-    const t2 = s.beginTurn({ chat: "c", kind: "normal" });
-    const block = worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, map: MAP, charsPerToken: 4 });
+    await play(s, "c", "m1", "Wren looks to the door.", 1, [{ lane: "story", op: "story.horizon", value: { list: [storm, "common_room", storm] }, by: "author", source: "author" }]);
+    const t2 = await s.beginTurn({ chat: "c", kind: "normal" });
+    const block = await worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, map: MAP, charsPerToken: 4 });
     const lines = block.text.split("\n");
     const words = `${storm} (on the horizon in your own words: nothing in the world is called that)`;
     expect(lines.filter((l) => l === words)).toHaveLength(1);
@@ -92,27 +92,27 @@ describe("the world state", () => {
     expect(block.sections.horizon?.find((l) => l.kind === "horizon_words")).toEqual({ kind: "horizon_words", depth: 0, fields: { text: storm } });
   });
 
-  test("a section switched off is absent, a moved one moves, and with no map or due list to hand there is nothing of either", () => {
-    const { s, t2 } = played();
+  test("a section switched off is absent, a moved one moves, and with no map or due list to hand there is nothing of either", async () => {
+    const { s, t2 } = await played();
     const off = SHIPPED_LAYOUT.replace(/\{\{#due\}\}[\s\S]*?\{\{\/due\}\}\n/, "");
-    const block = worldState(s, { chat: "c", turn: t2.id, layout: off, map: MAP, due: DUE, charsPerToken: 4 });
+    const block = await worldState(s, { chat: "c", turn: t2.id, layout: off, map: MAP, due: DUE, charsPerToken: 4 });
     expect(block.text).not.toContain("### Due");
     expect(block.sections.due).toBeUndefined();
     expect(block.text).not.toContain("the market opens");
     for (const h of HEADINGS.filter((x) => x !== "### Due")) expect(block.text).toContain(h);
     const moved = SHIPPED_LAYOUT.replace(/(\{\{#unsettled\}\}[\s\S]*?\{\{\/unsettled\}\}\n)/, "").replace("{{#horizon}}", "{{#unsettled}}\n### Unsettled\n\n{{unsettled}}\n{{/unsettled}}\n{{#horizon}}");
-    expect(worldState(s, { chat: "c", turn: t2.id, layout: moved, charsPerToken: 4 }).text.startsWith("### Unsettled")).toBe(true);
-    const bare = worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 }).text;
+    expect((await worldState(s, { chat: "c", turn: t2.id, layout: moved, charsPerToken: 4 })).text.startsWith("### Unsettled")).toBe(true);
+    const bare = (await worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 })).text;
     // With no source of what falls due or of maps, there is neither section nor line to say so.
     expect(bare).not.toContain("### Due");
     expect(bare).not.toContain("No map is drawn here");
   });
 
-  test("a chat with no world compiles one from its first turn", () => {
-    const ts = testStore();
-    ts.s.createChat({ id: "c" });
-    const t = ts.s.beginTurn({ chat: "c", kind: "normal" });
-    const block = worldState(ts.s, { chat: "c", turn: t.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 });
+  test("a chat with no world compiles one from its first turn", async () => {
+    const ts = await testStore();
+    await ts.s.createChat({ id: "c" });
+    const t = await ts.s.beginTurn({ chat: "c", kind: "normal" });
+    const block = await worldState(ts.s, { chat: "c", turn: t.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 });
     expect(block.text).toContain("### The rest of the world, in outline");
     // With no horizon, the outline opens on the world's own line, which says nothing is recorded yet.
     expect(block.sections.outline?.map((l) => l.kind)).toEqual(["realism", "level_world"]);
@@ -120,26 +120,27 @@ describe("the world state", () => {
     expect(block.sections.due).toBeUndefined();
   });
 
-  test("on a world of 5,000 things it fits the budget with the horizon whole, in a few milliseconds", () => {
+  test("on a world of 5,000 things it fits the budget with the horizon whole, in a few milliseconds", async () => {
     const world = bigWorld();
     const revision = hashJson(world);
-    const store = openStore({ db: ":memory:", registry: registry(), worlds: (r) => (r === revision ? world : undefined), areas: [STORY_STORE_AREA] });
-    const s = store.user(USER);
-    s.createChat({ id: "c", revision });
+    const ts = await testStore({ world });
+    const { store, s } = ts;
+    try {
+    await s.createChat({ id: "c", revision });
     const room = String(world.entities[POV]?.fields.place);
-    const t1 = s.beginTurn({ chat: "c", kind: "normal" });
-    s.addChanges(t1.id, [{ lane: "story", op: "story.horizon", value: { list: [room, "group_3"] }, by: "author", source: "author" }]);
-    s.tieTurn(t1.id, { message: "m1", hash: hashOf("Wren looks around."), date: 1 });
-    const t2 = s.beginTurn({ chat: "c", kind: "normal" });
+    const t1 = await s.beginTurn({ chat: "c", kind: "normal" });
+    await s.addChanges(t1.id, [{ lane: "story", op: "story.horizon", value: { list: [room, "group_3"] }, by: "author", source: "author" }]);
+    await s.tieTurn(t1.id, { message: "m1", hash: hashOf("Wren looks around."), date: 1 });
+    const t2 = await s.beginTurn({ chat: "c", kind: "normal" });
     const entities = Object.keys(world.entities).length;
     expect(entities).toBeGreaterThanOrEqual(5000);
-    const compile = () => worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_PART, map: MAP, due: DUE, charsPerToken: 4 });
+    const compile = async () => await worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_PART, map: MAP, due: DUE, charsPerToken: 4 });
     // The first compile at a turn also builds the tree over its state; later ones reuse it.
     const cold = performance.now();
-    const block = compile();
+    const block = await compile();
     const first = performance.now() - cold;
     // The horizon whole: the room and the group, every line of each as a full query gives it.
-    const view = s.viewAt(t2.id);
+    const view = await s.viewAt(t2.id);
     const whole = [view.query(room, "full"), view.query("group_3", "full")].flatMap((q) => q?.lines ?? []);
     expect(block.sections.horizon?.filter((l) => l.kind !== "map")).toEqual(whole);
     expect(renderView(whole, SHIPPED_PART).split("\n").length).toBeGreaterThan(50);
@@ -153,31 +154,33 @@ describe("the world state", () => {
     const runs: number[] = [];
     for (let i = 0; i < 9; i++) {
       const t0 = performance.now();
-      compile();
+      await compile();
       runs.push(performance.now() - t0);
     }
     const median = [...runs].sort((a, b) => a - b)[4] ?? Number.NaN;
     console.log(`world state on ${entities} entities: first ${first.toFixed(2)} ms (the tree built), then median ${median.toFixed(2)} ms over 9 runs; ${block.tokens} tokens besides the horizon, ${block.text.length} characters in all`);
     expect(median).toBeLessThan(100);
-    store.close();
-  });
+    } finally {
+      await ts.close();
+    }
+  }, 30_000);
 
-  test("holds its budget: with 600 rooms beside the scene every section but the horizon fits, and a section cut short says how much it left out", () => {
+  test("holds its budget: with 600 rooms beside the scene every section but the horizon fits, and a section cut short says how much it left out", async () => {
     const roomy = inventedWorld();
     const inn = roomy.places.common_room?.parent ?? "";
     for (let i = 1; i <= 600; i++) roomy.places[`room_${i}`] = { id: `room_${i}`, name: `Guest room ${i} on the upper landing`, parent: inn, fields: {} };
-    const ts = testStore({ world: roomy });
+    const ts = await testStore({ world: roomy });
     const { s } = ts;
-    s.createChat({ id: "c", revision: ts.revision });
-    play(s, "c", "m1", "Wren looks down the long landing.", 1, [
+    await s.createChat({ id: "c", revision: ts.revision });
+    await play(s, "c", "m1", "Wren looks down the long landing.", 1, [
       { lane: "story", op: "story.horizon", value: { list: ["common_room"] }, by: "author", source: "author" },
       { lane: "engine", ...factStore.change({ about: `entity:${POV}`, key: "mood", value: "lost" }), by: "gm", precision: "vague" },
     ]);
-    const t2 = s.beginTurn({ chat: "c", kind: "normal" });
-    const block = worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, map: MAP, due: DUE, charsPerToken: 4 });
+    const t2 = await s.beginTurn({ chat: "c", kind: "normal" });
+    const block = await worldState(s, { chat: "c", turn: t2.id, layout: SHIPPED_LAYOUT, map: MAP, due: DUE, charsPerToken: 4 });
     expect(block.tokens).toBeLessThanOrEqual(WORLD_STATE_DEFAULTS.budget);
     // The horizon whole, whatever the rest takes.
-    const whole = s.viewAt(t2.id).query("common_room", "full")?.lines ?? [];
+    const whole = (await s.viewAt(t2.id)).query("common_room", "full")?.lines ?? [];
     expect(block.sections.horizon?.filter((l) => l.kind !== "map")).toEqual(whole);
     // Around it: the rooms that fit, then the layout's line counting the rest.
     const around = block.sections.around ?? [];
@@ -191,24 +194,24 @@ describe("the world state", () => {
     expect(block.sections.outline?.length ?? 0).toBeGreaterThan(0);
   });
 
-  test("a change that stopped applying is listed once, in the next briefing", () => {
-    const ts = testStore();
+  test("a change that stopped applying is listed once, in the next briefing", async () => {
+    const ts = await testStore();
     const { s } = ts;
-    s.createChat({ id: "c", revision: ts.revision });
-    play(s, "c", "m1", "Bram lends her a lantern.", 1, engine(make("lantern", "Lantern", POV)));
-    play(s, "c", "m2", "She sets it on the cask.", 2, engine(...hand("lantern", POV, "cask")));
+    await s.createChat({ id: "c", revision: ts.revision });
+    await play(s, "c", "m1", "Bram lends her a lantern.", 1, engine(make("lantern", "Lantern", POV)));
+    await play(s, "c", "m2", "She sets it on the cask.", 2, engine(...hand("lantern", POV, "cask")));
     // The other swipe of the first reply: no lantern was lent, so setting it down no longer applies.
-    const candle = s.beginTurn({ chat: "c", kind: "swipe", on: null });
-    s.tieTurn(candle.id, { message: "m1", hash: hashOf("No lantern tonight."), date: 11 });
-    const flipped = s.sync("c", shown(["u1", "light"], ["m1", "No lantern tonight.", 11], ["u2", "down"], ["m2", "She sets it on the cask.", 2]));
+    const candle = await s.beginTurn({ chat: "c", kind: "swipe", on: null });
+    await s.tieTurn(candle.id, { message: "m1", hash: hashOf("No lantern tonight."), date: 11 });
+    const flipped = await s.sync("c", shown(["u1", "light"], ["m1", "No lantern tonight.", 11], ["u2", "down"], ["m2", "She sets it on the cask.", 2]));
     expect(flipped.notApplied.map((n) => n.op)).toEqual(["unlink", "link"]);
-    const reports = (turn: string): string[] =>
-      (worldState(s, { chat: "c", turn, layout: SHIPPED_LAYOUT, charsPerToken: 4 }).sections.unsettled ?? []).filter((l) => l.kind === "unsettled_stopped").map((l) => `${String(l.fields.op)} ${String(l.fields.turn)}`);
-    const next = s.beginTurn({ chat: "c", kind: "normal" });
-    expect(reports(next.id)).toEqual(["unlink 2", "link 2"]);
-    s.addChanges(next.id, engine(tick(5)));
-    s.tieTurn(next.id, { message: "m3", hash: hashOf("She waits."), date: 3 });
-    expect(reports(s.beginTurn({ chat: "c", kind: "normal" }).id)).toEqual([]);
+    const reports = async (turn: string): Promise<string[]> =>
+      ((await worldState(s, { chat: "c", turn, layout: SHIPPED_LAYOUT, charsPerToken: 4 })).sections.unsettled ?? []).filter((l) => l.kind === "unsettled_stopped").map((l) => `${String(l.fields.op)} ${String(l.fields.turn)}`);
+    const next = await s.beginTurn({ chat: "c", kind: "normal" });
+    expect(await reports(next.id)).toEqual(["unlink 2", "link 2"]);
+    await s.addChanges(next.id, engine(tick(5)));
+    await s.tieTurn(next.id, { message: "m3", hash: hashOf("She waits."), date: 3 });
+    expect(await reports((await s.beginTurn({ chat: "c", kind: "normal" })).id)).toEqual([]);
   });
 });
 
@@ -216,14 +219,14 @@ describe("what falls due in the world state", () => {
   const DAY = 24 * 60;
 
   /** Tam keeps the market from nine to five and the common room after; the vale's weather turns at six and at noon: four starts a day. */
-  function scheduledStore() {
+  async function scheduledStore() {
     const world = inventedWorld();
     world.schedules = {
       tam_day: { id: "tam_day", owner: "tam", target: "place", recurrence: { every: "day" }, slots: [{ start: "09:00", end: "17:00", value: "market_square" }, { start: "17:00", end: "22:00", value: "common_room" }] },
       vale_weather: { id: "vale_weather", target: "weather", recurrence: { every: "day" }, slots: [{ start: "06:00", end: "12:00", value: "rain" }, { start: "12:00", end: "18:00", value: "sun" }] },
     };
-    const ts = testStore({ world });
-    ts.s.createChat({ id: "c", revision: ts.revision });
+    const ts = await testStore({ world });
+    await ts.s.createChat({ id: "c", revision: ts.revision });
     return { ...ts, world };
   }
 
@@ -242,19 +245,19 @@ describe("what falls due in the world state", () => {
     };
   }
 
-  test("after a turn whose clock moved two days on, the next world state lists what fell due in those two days, and what is due from the new time on", () => {
-    const { s, store, world } = scheduledStore();
-    const first = play(s, "c", "m1", "Wren sits by the fire.", 1, []);
-    const since = s.headState("c").state.world.clock;
+  test("after a turn whose clock moved two days on, the next world state lists what fell due in those two days, and what is due from the new time on", async () => {
+    const { s, store, world } = await scheduledStore();
+    const first = await play(s, "c", "m1", "Wren sits by the fire.", 1, []);
+    const since = (await s.headState("c")).state.world.clock;
     // The clock's ✎ two days on, as the play panels record it on the chat's newest turn.
-    s.addChanges(first.id, [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 2 * DAY, cause: "advance" }, by: "player", source: "player" }]);
-    const next = s.beginTurn({ chat: "c", kind: "normal" });
-    const now = s.stateAt(next.id).state.world.clock;
+    await s.addChanges(first.id, [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 2 * DAY, cause: "advance" }, by: "player", source: "player" }]);
+    const next = await s.beginTurn({ chat: "c", kind: "normal" });
+    const now = (await s.stateAt(next.id)).state.world.clock;
     expect(now).toBe(since + 2 * DAY);
 
     const due = timeDue(store);
-    const block = worldState(s, { chat: "c", turn: next.id, layout: SHIPPED_LAYOUT, due, charsPerToken: 4 });
-    const fell = due.due(s.stateAt(next.id).state, { from: since, to: now }, null, Number.POSITIVE_INFINITY).items;
+    const block = await worldState(s, { chat: "c", turn: next.id, layout: SHIPPED_LAYOUT, due, charsPerToken: 4 });
+    const fell = due.due((await s.stateAt(next.id)).state, { from: since, to: now }, null, Number.POSITIVE_INFINITY).items;
     // Eight slots start in the two days; the point-of-view character's hunger, fatigue and social needs also cross their lines in them.
     expect(fell.length).toBe(8 + 3);
     const calendar = calendarOf(world);
@@ -271,28 +274,28 @@ describe("what falls due in the world state", () => {
     expect(block.sections.due?.filter((l) => l.kind === "due").every((l) => typeof l.fields.after === "number" && l.fields.after > 0)).toBe(true);
 
     // A turn whose clock did not move lists nothing as fallen due.
-    s.tieTurn(next.id, { message: "m2", hash: hashOf("She waits."), date: 2 });
-    const after = s.beginTurn({ chat: "c", kind: "normal" });
-    expect(worldState(s, { chat: "c", turn: after.id, layout: SHIPPED_LAYOUT, due, charsPerToken: 4 }).sections.passed).toBeUndefined();
+    await s.tieTurn(next.id, { message: "m2", hash: hashOf("She waits."), date: 2 });
+    const after = await s.beginTurn({ chat: "c", kind: "normal" });
+    expect((await worldState(s, { chat: "c", turn: after.id, layout: SHIPPED_LAYOUT, due, charsPerToken: 4 })).sections.passed).toBeUndefined();
   });
 
-  test("a due span of a century costs no more than a decade's: the list stops at what the budget can show, and what is shown with what is counted as left is everything that falls due, once", () => {
-    const { s, store } = scheduledStore();
-    play(s, "c", "m1", "Wren sits by the fire.", 1, []);
-    const next = s.beginTurn({ chat: "c", kind: "normal" });
-    const state = s.stateAt(next.id).state;
+  test("a due span of a century costs no more than a decade's: the list stops at what the budget can show, and what is shown with what is counted as left is everything that falls due, once", async () => {
+    const { s, store } = await scheduledStore();
+    await play(s, "c", "m1", "Wren sits by the fire.", 1, []);
+    const next = await s.beginTurn({ chat: "c", kind: "normal" });
+    const state = (await s.stateAt(next.id)).state;
     const now = state.world.clock;
     // A layout that holds the due section alone, and a budget that shows one line of each list at most: what it can show is the bound.
     const layout = `${SHIPPED_LAYOUT.slice(0, SHIPPED_LAYOUT.indexOf("\n---\n") + 5)}{{#due}}\n{{due}}\n{{/due}}\n`;
     const budget = { budget: 60 };
-    const listed = (dueAhead: number) => {
+    const listed = async (dueAhead: number) => {
       const due = counted(timeDue(store));
-      const block = worldState(s, { chat: "c", turn: next.id, layout, due: due.source, settings: { ...budget, dueAhead }, charsPerToken: 4 });
+      const block = await worldState(s, { chat: "c", turn: next.id, layout, due: due.source, settings: { ...budget, dueAhead }, charsPerToken: 4 });
       return { made: due.made(), lines: block.sections.due ?? [] };
     };
-    const day = listed(DAY);
-    const decade = listed(10 * 365 * DAY);
-    const century = listed(100 * 365 * DAY);
+    const day = await listed(DAY);
+    const decade = await listed(10 * 365 * DAY);
+    const century = await listed(100 * 365 * DAY);
     expect(day.lines.some((l) => l.kind === "left_out")).toBe(true);
     expect(century.made).toBeLessThanOrEqual(decade.made);
     // The lists hold what concerns their own parts, so what each shows and what it counts as left make what the store's due list says falls due in the span.
@@ -333,20 +336,20 @@ describe("a thing at hand that holds a great deal", () => {
   }
 
   /** The world state at the second turn of a chat on `world`, as its lines. */
-  function atHand(world: WorldDoc, settings: Partial<WorldStateSettings> = {}, layout: string = SHIPPED_LAYOUT): string[] {
-    const ts = testStore({ world });
-    ts.s.createChat({ id: "c", revision: ts.revision });
-    play(ts.s, "c", "m1", "Wren looks around.", 1, []);
-    const t2 = ts.s.beginTurn({ chat: "c", kind: "normal" });
-    const block = worldState(ts.s, { chat: "c", turn: t2.id, layout, charsPerToken: 4, settings });
+  async function atHand(world: WorldDoc, settings: Partial<WorldStateSettings> = {}, layout: string = SHIPPED_LAYOUT): Promise<string[]> {
+    const ts = await testStore({ world });
+    await ts.s.createChat({ id: "c", revision: ts.revision });
+    await play(ts.s, "c", "m1", "Wren looks around.", 1, []);
+    const t2 = await ts.s.beginTurn({ chat: "c", kind: "normal" });
+    const block = await worldState(ts.s, { chat: "c", turn: t2.id, layout, charsPerToken: 4, settings });
     ts.store.close();
     return block.text.split("\n").map((l) => l.trim());
   }
 
   const lineOf = (lines: string[], start: string): string => lines.find((l) => l.startsWith(start)) ?? "";
 
-  test("is given closed: its own line and values, what it holds by name, how large that is, and the query that opens it; a small one is given whole", () => {
-    const lines = atHand(stocked(40));
+  test("is given closed: its own line and values, what it holds by name, how large that is, and the query that opens it; a small one is given whole", async () => {
+    const lines = await atHand(stocked(40));
     // The chest: its line counts what it holds and names the query; its own value stays; one line names the ledgers and their size.
     expect(lineOf(lines, "Iron chest [chest]")).toMatch(/40 things.* \[opened by world_query at entity:chest\]$/);
     expect(lines).toContain("· lock: brass");
@@ -360,8 +363,8 @@ describe("a thing at hand that holds a great deal", () => {
     expect(lines.some((l) => l.startsWith("Spoon a [spoon_a]"))).toBe(true);
   });
 
-  test("nobody is closed, nor a thing that carries someone: the container inside it is, and what a person carries stays listed", () => {
-    const lines = atHand(stocked(40));
+  test("nobody is closed, nor a thing that carries someone: the container inside it is, and what a person carries stays listed", async () => {
+    const lines = await atHand(stocked(40));
     // Odile rides the cart: the cart stays open so she is seen, and its crate of nails is closed.
     expect(lineOf(lines, "Hand cart [cart]")).not.toContain("opened by world_query");
     expect(lines.some((l) => l.startsWith("Odile [odile]"))).toBe(true);
@@ -374,18 +377,18 @@ describe("a thing at hand that holds a great deal", () => {
     expect(lineOf(lines, "Post sack [sack]")).toContain("[opened by world_query at entity:sack]");
   });
 
-  test("the size is the setting's, and a layout with no folded line closes nothing", () => {
+  test("the size is the setting's, and a layout with no folded line closes nothing", async () => {
     const world = stocked(40);
-    const roomy = atHand(world, { foldTokens: 1_000_000 });
+    const roomy = await atHand(world, { foldTokens: 1_000_000 });
     expect(roomy.some((l) => l.startsWith("Ledger 39 [ledger_39]"))).toBe(true);
     expect(roomy.some((l) => l.includes("not shown here"))).toBe(false);
     // His own layout, written before the line existed: every thing at hand is given open.
-    const own = atHand(world, {}, SHIPPED_LAYOUT.replace(/^ {2}folded: .*\n/m, ""));
+    const own = await atHand(world, {}, SHIPPED_LAYOUT.replace(/^ {2}folded: .*\n/m, ""));
     expect(own.some((l) => l.startsWith("Ledger 39 [ledger_39]"))).toBe(true);
     expect(own.some((l) => l.startsWith("Nail 39 [nail_39]"))).toBe(true);
     expect(lineOf(own, "Iron chest [chest]")).not.toContain("opened by world_query");
     // And at nothing, every thing that holds anything is closed, the spoon box with them.
-    const none = atHand(world, { foldTokens: 0 });
+    const none = await atHand(world, { foldTokens: 0 });
     expect(lineOf(none, "Spoon box [box]")).toContain("[opened by world_query at entity:box]");
     expect(lineOf(none, "· holds Spoon a, Spoon b")).toContain("tokens, not shown here");
   });
