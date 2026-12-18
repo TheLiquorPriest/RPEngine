@@ -2,7 +2,7 @@
 // Boots one local zero-DBA PostgreSQL 17.x cluster per test process with a pre-migrated
 // template database (`rpe_test_tpl`), cloning an isolated database per test in ~15 ms.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensurePostgresConnection, type PostgresHandle, type PostgresStorageStatus } from "rp-harness";
@@ -45,14 +45,32 @@ async function getSharedCluster(): Promise<SharedCluster> {
         await tplDb.close();
       }
 
+      let cleaned = false;
+      const stopPidSync = () => {
+        if (cleaned) return;
+        cleaned = true;
+        try {
+          const pidFile = join(rootDir, "pg", "data", "postmaster.pid");
+          const pid = Number(readFileSync(pidFile, "utf8").split("\n")[0]?.trim());
+          if (Number.isInteger(pid) && pid > 0) {
+            try { process.kill(pid, "SIGTERM"); } catch {}
+          }
+        } catch {}
+        try {
+          rmSync(rootDir, { recursive: true, force: true });
+        } catch {}
+      };
       const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
         void admin.close().catch(() => {}).finally(() => {
           rmSync(rootDir, { recursive: true, force: true });
         });
       };
+      process.once("exit", stopPidSync);
       process.once("beforeExit", cleanup);
-      process.once("SIGINT", () => { cleanup(); process.exit(130); });
-      process.once("SIGTERM", () => { cleanup(); process.exit(143); });
+      process.once("SIGINT", () => { stopPidSync(); process.exit(130); });
+      process.once("SIGTERM", () => { stopPidSync(); process.exit(143); });
 
       return { rootDir, admin, templateDb };
     })();

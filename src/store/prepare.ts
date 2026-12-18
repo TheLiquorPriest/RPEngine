@@ -1,22 +1,15 @@
-// A chat's states made ready for the store that runs (plan §18.1 row 0.5: "snapshots every 25 turns keep a cold start short"). The
-// store keeps its snapshots under its own identity (`storeIdentity`), which an update leaves as it was; where it changed (a bump of
-// `FOLD_VERSION` or a pack's version, the first start after snapshots were kept under a build's id, an import under another identity),
-// no snapshot of a chat serves it. RPE builds only the requested chat on a worker (4.1.1 §4).
-// Standalone stores without workers still prepare old snapshots in stretches, most recently played first.
+// A chat's states made ready for the store that runs (plan §18.1 row 0.5, 4.1.1.3 W2).
+// Under async PostgreSQL, reads simply await the batched loader and optional CPU `offloadFold`;
+// standalone callers may still prepare missing periodic snapshots in stretches, most recently played first.
 
 import type { JsonValue } from "../shared/json";
 import type { ChatPreparing } from "../shared/preparing";
-import { AwayAsked, barred, FoldAway, FoldAwayFailed, foldJobKey } from "./away";
 import type { Store } from "./store";
 
-/** How long a reading over many turns works before it lets the thread go (`inStretches`). */
+/** How long a reading over many turns works before it yields the event loop (`inStretches`). */
 export const STRETCH_MS = 50;
 
-/**
- * Lets RPE's thread go: whatever waits to run runs before the work that awaits this goes on. By a timer and not `setImmediate`: an
- * immediate runs ahead of the disk's answers, so a request that reads the disk several times while stretches run would wait one whole
- * stretch for each read.
- */
+/** Yields the event loop so pending I/O and requests run between stretches. */
 export function letGo(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, 0);
@@ -24,42 +17,25 @@ export function letGo(): Promise<void> {
 }
 
 /**
- * `work` over each of `items` in order, letting the thread go every `STRETCH_MS` (`letGo`); `around` runs each stretch inside it (the
- * chat's lines a stretch is worded in, which hold only while synchronous work runs). Each item runs with the store's bar on (`barred`):
- * one whose fold is too long for RPE's thread (`FoldAway`) has it folded on a thread, and the walk goes on from that item, the states
- * before it held; persistent worker failure or repeated refusal surfaces `FoldAwayFailed` cleanly without falling back to RPE's thread.
- * What each item gave, in order.
+ * Runs `work` over each of `items` in order, yielding every `STRETCH_MS` (`letGo`).
+ * Supports both synchronous and async `work` callbacks.
  */
-export async function inStretches<I, T>(items: readonly I[], work: (item: I) => T, around: (stretch: () => void) => void = (stretch) => stretch()): Promise<T[]> {
+export async function inStretches<I, T>(
+  items: readonly I[],
+  work: (item: I) => T | Promise<T>,
+  around: (stretch: () => Promise<void>) => Promise<void> | void = (stretch) => stretch(),
+): Promise<T[]> {
   const out: T[] = [];
-  // Track refusals per item so a valid long walk that re-reads an evicted node across later items never trips the single-item refusal budget.
-  let asked = new AwayAsked();
   let at = 0;
   while (at < items.length) {
     const began = performance.now();
     const startAt = at;
-    const refused: { by: FoldAway | null } = { by: null };
-    around(() => {
-      try {
-        for (; at < items.length && (at === startAt || performance.now() - began < STRETCH_MS); at++) out.push(barred(() => work(items[at] as I)));
-      } catch (error) {
-        if (!(error instanceof FoldAway)) throw error;
-        refused.by = error;
+    await around(async () => {
+      for (; at < items.length && (at === startAt || performance.now() - began < STRETCH_MS); at++) {
+        out.push(await work(items[at] as I));
       }
     });
-    if (at > startAt) asked = new AwayAsked();
-    if (refused.by === null) {
-      if (at < items.length) await letGo();
-      continue;
-    }
-    if (!asked.again(refused.by.job)) {
-      throw new FoldAwayFailed("repeated_refusal", refused.by.job, `An off-thread fold for ${foldJobKey(refused.by.job)} was refused repeatedly during a stretch walk.`, { cause: refused.by });
-    }
-    const away = refused.by.away();
-    if (away === null) {
-      throw new FoldAwayFailed("unavailable", refused.by.job, `No worker thread was available to fold ${foldJobKey(refused.by.job)}.`, { cause: refused.by });
-    }
-    await away;
+    if (at < items.length) await letGo();
   }
   return out;
 }
@@ -68,54 +44,45 @@ export interface PreparerDeps {
   store: Store;
   /** The user this RPE belongs to: the one whose chats are made ready. */
   user: () => string;
-  /** Runs a write in RPE's write queue. */
-  write: (write: () => void, label: string) => Promise<unknown>;
+  /** Runs a write in RPE's write queue (or directly on PostgreSQL). */
+  write: (write: () => Promise<void> | void, label: string) => Promise<unknown>;
   log: {
     info(message: string, data: Record<string, JsonValue>): void;
     warn(message: string, data: Record<string, JsonValue>): void;
   };
 }
 
-/** The pass over the chats whose states this build cannot use yet, and the reads that wait for it. */
+/** The pass over chats whose states this build cannot use yet, and the reads that wait for it. */
 export class Preparer {
   private user = "";
   private queue: string[] = [];
+  private loaded: Promise<void> | null = null;
+  private queueReady = false;
   private current: string | null = null;
   private readonly waiting = new Map<string, PromiseWithResolvers<void>>();
   private stopped = false;
   private running: Promise<void> | null = null;
-  /** Whether the pass was begun: its user known and the chats that want it listed. */
   private begun = false;
-  /** How far the chat made ready now (`current`) is. */
   private progress: { done: number; of: number | null } = { done: 0, of: null };
 
   constructor(private readonly deps: PreparerDeps) {}
 
-  /**
-   * Attach the writer before the first cold read. RPE calls this once it
-   * listens, and so does the first read that names a chat (`ready`, `preparing`).
-   */
+  /** Attach the writer before the first cold read and start background preparation when queued. */
   start(): void {
     if (this.begun || this.stopped) return;
     this.user = this.deps.user();
     if (this.user === "") return;
     this.begun = true;
-    // Existing snapshots stay valid. The first requesting chat gets the worker
-    // immediately, without a startup walk over every chat or path.
-    if (this.deps.store.thread === "rpe") {
-      this.deps.store.projections.enqueue = this.deps.write;
-      return;
-    }
-    this.queue = this.deps.store.user(this.user).unprepared();
-    if (this.queue.length === 0 && !this.deps.store.thread) return;
-    if (this.queue.length) this.deps.log.info("RPE makes ready the states of chats this build cannot use yet, one chat at a time; a read of one waits for it.", { chats: this.queue.length });
+    this.deps.store.projections.enqueue = this.deps.write;
     this.running = this.run();
   }
 
-  /** Resolves once `chat` is ready for this build: at once for one the pass does not hold; one still waiting is taken next. */
+  /** Resolves once `chat` is ready for this build. */
   async ready(user: string, chat: string): Promise<void> {
     this.start();
-    if (user !== this.user || (this.current !== chat && !this.queue.includes(chat))) return;
+    if (user !== this.user) return;
+    if (!this.queueReady && this.loaded !== null) await this.loaded;
+    if (this.current !== chat && !this.queue.includes(chat)) return;
     if (this.current !== chat) this.queue = [chat, ...this.queue.filter((c) => c !== chat)];
     let waits = this.waiting.get(chat);
     if (waits === undefined) {
@@ -125,7 +92,7 @@ export class Preparer {
     await waits.promise;
   }
 
-  /** How far the pass is with `chat`, from what it keeps as it goes: null where it does not hold it (ready already, or never wanting). */
+  /** How far the pass is with `chat`, or null when it does not hold it. */
   preparing(user: string, chat: string): ChatPreparing | null {
     this.start();
     if (user !== this.user) return null;
@@ -137,10 +104,8 @@ export class Preparer {
   /** Ends the pass after the stretch that runs; every read that waits goes on. */
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.deps.store.thread === "rpe") {
-      this.deps.store.projections.enqueue = undefined;
-      await this.deps.store.projections.settled();
-    }
+    this.deps.store.projections.enqueue = undefined;
+    await this.deps.store.projections.settled();
     this.queue = [];
     for (const waits of this.waiting.values()) waits.resolve();
     this.waiting.clear();
@@ -148,6 +113,23 @@ export class Preparer {
   }
 
   private async run(): Promise<void> {
+    let markLoaded!: () => void;
+    this.loaded = new Promise<void>((resolve) => {
+      markLoaded = resolve;
+    });
+    try {
+      this.queue = await this.deps.store.user(this.user).unprepared();
+    } catch (error) {
+      this.queueReady = true;
+      markLoaded();
+      this.deps.log.warn("Could not list chats waiting for snapshot preparation.", { error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    this.queueReady = true;
+    markLoaded();
+    if (this.queue.length) {
+      this.deps.log.info("RPE makes ready the states of chats this build cannot use yet, one chat at a time; a read of one waits for it.", { chats: this.queue.length });
+    }
     for (let chat = this.queue.shift(); chat !== undefined && !this.stopped; chat = this.queue.shift()) {
       this.current = chat;
       try {
@@ -162,7 +144,6 @@ export class Preparer {
     }
   }
 
-  /** One chat, stretch after stretch, what each stretch held stored before the next; one line in the log once it is ready. */
   private async prepare(chat: string): Promise<void> {
     const s = this.deps.store.user(this.user);
     const began = performance.now();
@@ -171,33 +152,13 @@ export class Preparer {
     let longest = 0;
     let after: string | null = null;
     let left = Number.POSITIVE_INFINITY;
-    // Reset per-stretch once forward progress lands so a long chat legitimately re-reading a node across stretches never trips the refusal cap.
-    let asked = new AwayAsked();
     this.progress = { done: 0, of: null };
     while (!this.stopped) {
       const at = performance.now();
-      let step;
-      try {
-        step = barred(() => s.prepareNext(chat, after, STRETCH_MS));
-      } catch (error) {
-        // A step over the bar (a chat's heavy first turn, a heavy turn of an import) is folded on a thread, and the stretch asked for
-        // again, now from the state the thread held; persistent failure or repeated refusal surfaces cleanly so RPE's thread is not held.
-        if (!(error instanceof FoldAway)) throw error;
-        if (!asked.again(error.job)) {
-          throw new FoldAwayFailed("repeated_refusal", error.job, `An off-thread fold for ${foldJobKey(error.job)} was refused repeatedly while preparing chat ${chat}.`, { cause: error });
-        }
-        const away = error.away();
-        if (away === null) {
-          throw new FoldAwayFailed("unavailable", error.job, `No worker thread was available to fold ${foldJobKey(error.job)}.`, { cause: error });
-        }
-        await away;
-        continue;
-      }
+      const step = await s.prepareNext(chat, after, STRETCH_MS);
       longest = Math.max(longest, performance.now() - at);
       if (step.at === null) break;
-      // A stretch that ends where the one before it ended, with as many snapshots wanting, made none: its snapshot could not be stored.
       if (step.at === after && step.left >= left) throw new Error("a stretch's snapshot could not be stored");
-      asked = new AwayAsked();
       stretches++;
       changes += step.changes;
       if (step.left < left) await this.deps.write(() => s.storeHeld(), "snapshots of a chat made ready for this build");

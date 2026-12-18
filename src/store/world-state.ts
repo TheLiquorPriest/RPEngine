@@ -264,14 +264,14 @@ function said(v: JsonValue): string {
  * The world state for a chat at the start of a turn: the block the turn lane gives the Author, and
  * each section as lines. Refuses a turn that is not the chat's.
  */
-export function worldState(store: UserStore, input: WorldStateInput): WorldStateBlock {
-  const turn = store.turn(input.turn);
+export async function worldState(store: UserStore, input: WorldStateInput): Promise<WorldStateBlock> {
+  const turn = await store.turn(input.turn);
   if (!turn || turn.chat !== input.chat) throw new StoreInputError(`no turn ${input.turn} in chat ${input.chat}`);
   const part = typeof input.layout === "string" ? readPart(input.layout, "world-state") : input.layout;
   const settings: WorldStateSettings = { ...WORLD_STATE_DEFAULTS, ...input.settings };
   const head = input.head;
-  const folded = head === undefined ? store.stateAt(turn.id) : head.state;
-  const view = head === undefined ? store.viewAt(turn.id) : head.view;
+  const folded = head === undefined ? await store.stateAt(turn.id) : head.state;
+  const view = head === undefined ? await store.viewAt(turn.id) : head.view;
   const state = view.state;
   const placed = new Set(part.body.fields);
   const want = (s: WorldStateSection): boolean => placed.has(s);
@@ -335,8 +335,8 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
     const visible = beside.filter((ref) => visiblePlace(view, ref));
     sections.around = [...visible.flatMap((ref) => view.level(ref, 0, "none", reading) ?? []), ...onTheWay(view, scenePlace === null ? [] : [scenePlace, ...visible], input.due, settings.dueAhead, budget, nameOf)];
   }
-  const before = head !== undefined ? turn : turn.parent === null ? null : store.turn(turn.parent);
-  const lastRows = before === null ? [] : store.changes(before.id);
+  const before = head !== undefined ? turn : turn.parent === null ? null : await store.turn(turn.parent);
+  const lastRows = before === null ? [] : await store.changes(before.id);
   // How many more a section's span holds than its lines list (null: more, uncounted); its cut counts them with what it leaves out.
   const beyond: Partial<Record<WorldStateSection, number | null>> = {};
   const now = state.world.clock;
@@ -355,7 +355,7 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   // those: what the section says is left, it lists, and the count is the list's. Every item of the span is read to tell which are left, up
   // to `READ_THROUGH`; past that the section does not count, and says so.
   if (want("passed") && input.due !== undefined && before !== null && lastRows.some((r) => r.applied && r.op === "clock")) {
-    const since = head?.since?.clock ?? store.startOf(before.id).state.world.clock;
+    const since = head?.since?.clock ?? (await store.startOf(before.id)).state.world.clock;
     if (now > since) {
       const listed = dueShown(part, input.due, state, { from: since, to: now }, budget, (d) => dueLine("fell_due", d, { ago: now - d.at }), null, (d) => lastRows.some((r) => answers(d, r)), [], READ_THROUGH);
       const counted = listed.more === 0;
@@ -416,7 +416,7 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   }
   // What changed since the turn before began: its own changes (a job's written on it count where they take effect) and what is
   // placed before this turn (a job's that took effect, his own).
-  if (want("changed")) sections.changed = changedLines(view, [...lastRows.filter((c) => c.job === null).map((change) => ({ change, applied: change.applied })), ...(head === undefined ? store.changesBefore(turn.id) : head.placed)], nameOf);
+  if (want("changed")) sections.changed = changedLines(view, [...lastRows.filter((c) => c.job === null).map((change) => ({ change, applied: change.applied })), ...(head === undefined ? await store.changesBefore(turn.id) : head.placed)], nameOf);
   if (want("unsettled")) {
     const lines: ViewLine[] = [];
     for (const ref of [...within, ...chain]) {
@@ -433,16 +433,16 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
     // Every change of the turn before, and every change placed since (a job's, his own), that carries a report, did not apply, names
     // no source, or is an invention with no gap check or consent: wherever in the world it is.
     const listed = new Set<number>();
-    for (const u of store.unsettledOf(input.chat, before?.id ?? null, head === undefined ? turn.id : undefined, head?.placed)) {
+    for (const u of await store.unsettledOf(input.chat, before?.id ?? null, head === undefined ? turn.id : undefined, head?.placed)) {
       listed.add(u.change.id);
       lines.push(unsettledChange(u, before !== null && u.turn === before.id ? before.depth + 1 : null, nameOf, view));
     }
     // What stopped applying is told once, in the first briefing after, by its thing and its value: what the turn before started
     // from, its own briefing told.
-    const told = new Set(before === null ? [] : head?.since?.missed ?? store.startOf(before.id).notApplied.map((x) => x.change));
+    const told = new Set(before === null ? [] : head?.since?.missed ?? (await store.startOf(before.id)).notApplied.map((x) => x.change));
     for (const x of folded.notApplied) {
       if (x.op === "cast.observe" || told.has(x.change) || listed.has(x.change)) continue;
-      const t = x.turn === "" ? null : store.turn(x.turn);
+      const t = x.turn === "" ? null : await store.turn(x.turn);
       lines.push({ kind: "unsettled_stopped", depth: 0, fields: { op: x.op, ...(t === null ? { between: true } : { turn: t.depth + 1 }), ...aboutField(x.about ?? [], nameOf, view), ...clockField(clockWay(x.op, x.value ?? undefined)), value: said(x.value ?? null), codes: x.reports.map((r) => r.code) } });
     }
     // The holds that cannot be, each once, with the fix the tidy would make as its operations.

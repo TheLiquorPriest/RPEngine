@@ -1,11 +1,11 @@
-// Named trials stored beside what a turn staged (`4.01-means.md` §4.1, task 4.65): a working copy
-// of a turn's staged state taken when opened, kept in SQLite so it survives an RPE restart with its
-// deterministic seed, ordered call log, staged-state snapshot, changes, and recorded draws. Scoped
-// to `(user, turn)` so a swipe leaves a turn's trials off the path with it and a continue's join
-// carries them along.
+// Named trials stored beside what a turn staged on PostgreSQL (`4.01-means.md` §4.1, task 4.65,
+// 4.1.1.3 W2): a working copy of a turn's staged state taken when opened, kept in PostgreSQL so it
+// survives an RPE restart with its deterministic seed, ordered call log, staged-state snapshot,
+// changes, and recorded draws.
 
-import type { Database } from "bun:sqlite";
 import type { JsonObject } from "../shared/json";
+import { pgTextArray } from "./pg-sql";
+import type { PgQueryable } from "./postgres/client";
 import type { ChangeInput, RealityId, StoreState } from "./types";
 
 /** Lifecycle status of a named trial. */
@@ -110,6 +110,7 @@ interface RawTrialRow {
   kept_until: number | null;
   created: number;
   updated: number;
+  [key: string]: unknown;
 }
 
 function hydrate(r: RawTrialRow): TrialRow {
@@ -143,19 +144,20 @@ function hydrate(r: RawTrialRow): TrialRow {
 /** User-scoped persistence for named trials in the store's `trial` table. */
 export class TrialStore {
   constructor(
-    private readonly db: Database,
+    private readonly dbSource: PgQueryable | (() => PgQueryable),
     private readonly user: string,
   ) {}
 
-  /** Opens and persists a new trial; caller must run inside the write queue. */
-  open(input: OpenTrialInput): TrialRow {
-    const row = this.db
-      .query<RawTrialRow, [string, string, string, string, string, string, string, number, string, string, number | null, string | null, string | null, string | null, number, number, number]>(
-        `INSERT INTO trial (user, turn, chat, name, owner, who, status, seed, base_upto, open_state, base_state, at_clock, at_label, beat, purpose, is_table, calls, changes, draws, kept_until, created, updated)
-         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', NULL, ?, ?)
-         RETURNING *`,
-      )
-      .get(
+  private get db(): PgQueryable {
+    return typeof this.dbSource === "function" ? this.dbSource() : this.dbSource;
+  }
+
+  async open(input: OpenTrialInput): Promise<TrialRow> {
+    const row = await this.db.get<RawTrialRow>(
+      `INSERT INTO trial ("user", turn, chat, name, owner, who, status, seed, base_upto, open_state, base_state, at_clock, at_label, beat, purpose, is_table, calls, changes, draws, kept_until, created, updated)
+       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', NULL, ?, ?)
+       RETURNING *`,
+      [
         this.user,
         input.turn,
         input.chat,
@@ -173,87 +175,125 @@ export class TrialStore {
         input.isTable ? 1 : 0,
         input.now,
         input.now,
-      );
+      ],
+    );
     if (row === null) throw new Error("failed to insert trial row");
     return hydrate(row);
   }
 
-  /** Returns the open trial named `name` on `turn`, or null. */
-  openByName(turn: string, name: string): TrialRow | null {
-    const row = this.db
-      .query<RawTrialRow, [string, string, string]>("SELECT * FROM trial WHERE user = ? AND turn = ? AND name = ? AND status = 'open' ORDER BY id DESC LIMIT 1")
-      .get(this.user, turn, name);
+  async openByName(turn: string, name: string): Promise<TrialRow | null> {
+    const row = await this.db.get<RawTrialRow>(
+      'SELECT * FROM trial WHERE "user" = ? AND turn = ? AND name = ? AND status = \'open\' ORDER BY id DESC LIMIT 1',
+      [this.user, turn, name],
+    );
     return row ? hydrate(row) : null;
   }
 
-  /** Returns all open trials owned by `owner` on `turn`, oldest first. */
-  openOfOwner(turn: string, owner: string): TrialRow[] {
-    return this.db
-      .query<RawTrialRow, [string, string, string]>("SELECT * FROM trial WHERE user = ? AND turn = ? AND owner = ? AND status = 'open' ORDER BY id")
-      .all(this.user, turn, owner)
-      .map(hydrate);
+  async openOfOwner(turn: string, owner: string): Promise<TrialRow[]> {
+    const rows = await this.db.all<RawTrialRow>(
+      'SELECT * FROM trial WHERE "user" = ? AND turn = ? AND owner = ? AND status = \'open\' ORDER BY id',
+      [this.user, turn, owner],
+    );
+    return rows.map(hydrate);
   }
 
-  /** Returns all open trials on `turn`, oldest first. */
-  openOfTurn(turn: string): TrialRow[] {
-    return this.db
-      .query<RawTrialRow, [string, string]>("SELECT * FROM trial WHERE user = ? AND turn = ? AND status = 'open' ORDER BY id")
-      .all(this.user, turn)
-      .map(hydrate);
+  async openOfTurn(turn: string): Promise<TrialRow[]> {
+    const rows = await this.db.all<RawTrialRow>(
+      'SELECT * FROM trial WHERE "user" = ? AND turn = ? AND status = \'open\' ORDER BY id',
+      [this.user, turn],
+    );
+    return rows.map(hydrate);
   }
 
-  /** Returns every trial (open, kept, or dropped) recorded on `turn`, oldest first. */
-  allOfTurn(turn: string): TrialRow[] {
-    return this.db
-      .query<RawTrialRow, [string, string]>("SELECT * FROM trial WHERE user = ? AND turn = ? ORDER BY id")
-      .all(this.user, turn)
-      .map(hydrate);
+  async allOfTurn(turn: string): Promise<TrialRow[]> {
+    const rows = await this.db.all<RawTrialRow>(
+      'SELECT * FROM trial WHERE "user" = ? AND turn = ? ORDER BY id',
+      [this.user, turn],
+    );
+    return rows.map(hydrate);
   }
 
-  /** Returns every trial recorded on any turn in `turns`, oldest first (for the turn ledger across joined turns). */
-  allOfTurns(turns: readonly string[]): TrialRow[] {
+  async allOfTurns(turns: readonly string[]): Promise<TrialRow[]> {
     if (turns.length === 0) return [];
-    return this.db
-      .query<RawTrialRow, [string, string]>("SELECT * FROM trial WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY id")
-      .all(this.user, JSON.stringify(turns))
-      .map(hydrate);
+    const rows = await this.db.all<RawTrialRow>(
+      `SELECT * FROM trial WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")}) ORDER BY id`,
+      [this.user, JSON.stringify(turns)],
+    );
+    return rows.map(hydrate);
   }
 
-  /** Appends a call, its changes, and any draws to an open trial. */
-  appendCall(id: number, call: TrialCallRecord, addedChanges: readonly ChangeInput[], addedDraws: readonly TrialDraw[], now: number): TrialRow {
-    const existing = this.db.query<RawTrialRow, [string, number]>("SELECT * FROM trial WHERE user = ? AND id = ?").get(this.user, id);
+  async appendCall(
+    id: number,
+    call: TrialCallRecord,
+    addedChanges: readonly ChangeInput[],
+    addedDraws: readonly TrialDraw[],
+    now: number,
+  ): Promise<TrialRow> {
+    const existing = await this.db.get<RawTrialRow>(
+      'SELECT * FROM trial WHERE "user" = ? AND id = ?',
+      [this.user, id],
+    );
     if (existing === null) throw new Error(`trial ${id} not found`);
     const cur = hydrate(existing);
     const calls = [...cur.calls, call];
     const changes = [...cur.changes, ...addedChanges];
     const draws = [...cur.draws, ...addedDraws];
-    this.db.run("UPDATE trial SET calls = ?, changes = ?, draws = ?, updated = ? WHERE user = ? AND id = ?", [JSON.stringify(calls), JSON.stringify(changes), JSON.stringify(draws), now, this.user, id]);
+    await this.db.run(
+      'UPDATE trial SET calls = ?, changes = ?, draws = ?, updated = ? WHERE "user" = ? AND id = ?',
+      [JSON.stringify(calls), JSON.stringify(changes), JSON.stringify(draws), now, this.user, id],
+    );
     return { ...cur, calls, changes, draws, updated: now };
   }
 
-  /** Updates a trial after a partial `keep` with `until`, keeping the remaining span open for the next `keep`. */
-  updateRemainder(
+  async updateRemainder(
     id: number,
-    patch: { openState: StoreState; baseState: StoreState; baseUpto: number; calls: TrialCallRecord[]; changes: ChangeInput[]; draws: TrialDraw[]; keptUntil: number; now: number },
-  ): void {
-    this.db.run(
-      "UPDATE trial SET open_state = ?, base_state = ?, base_upto = ?, calls = ?, changes = ?, draws = ?, kept_until = ?, updated = ? WHERE user = ? AND id = ?",
-      [JSON.stringify(patch.openState), JSON.stringify(patch.baseState), patch.baseUpto, JSON.stringify(patch.calls), JSON.stringify(patch.changes), JSON.stringify(patch.draws), patch.keptUntil, patch.now, this.user, id],
+    patch: {
+      openState: StoreState;
+      baseState: StoreState;
+      baseUpto: number;
+      calls: TrialCallRecord[];
+      changes: ChangeInput[];
+      draws: TrialDraw[];
+      keptUntil: number;
+      now: number;
+    },
+  ): Promise<void> {
+    await this.db.run(
+      'UPDATE trial SET open_state = ?, base_state = ?, base_upto = ?, calls = ?, changes = ?, draws = ?, kept_until = ?, updated = ? WHERE "user" = ? AND id = ?',
+      [
+        JSON.stringify(patch.openState),
+        JSON.stringify(patch.baseState),
+        patch.baseUpto,
+        JSON.stringify(patch.calls),
+        JSON.stringify(patch.changes),
+        JSON.stringify(patch.draws),
+        patch.keptUntil,
+        patch.now,
+        this.user,
+        id,
+      ],
     );
   }
 
-  /** Marks a trial `kept` or `dropped`, optionally updating its recorded draws. */
-  setStatus(id: number, status: Exclude<TrialStatus, "open">, now: number, draws?: readonly TrialDraw[]): void {
+  async setStatus(id: number, status: Exclude<TrialStatus, "open">, now: number, draws?: readonly TrialDraw[]): Promise<void> {
     if (draws !== undefined) {
-      this.db.run("UPDATE trial SET status = ?, draws = ?, updated = ? WHERE user = ? AND id = ?", [status, JSON.stringify(draws), now, this.user, id]);
+      await this.db.run(
+        'UPDATE trial SET status = ?, draws = ?, updated = ? WHERE "user" = ? AND id = ?',
+        [status, JSON.stringify(draws), now, this.user, id],
+      );
     } else {
-      this.db.run("UPDATE trial SET status = ?, updated = ? WHERE user = ? AND id = ?", [status, now, this.user, id]);
+      await this.db.run(
+        'UPDATE trial SET status = ?, updated = ? WHERE "user" = ? AND id = ?',
+        [status, now, this.user, id],
+      );
     }
   }
 
-  /** Drops every still-open trial on `turn` (called when the turn's reply is released). Returns how many dropped. */
-  dropOpenForTurn(turn: string, now: number): number {
-    const res = this.db.run("UPDATE trial SET status = 'dropped', updated = ? WHERE user = ? AND turn = ? AND status = 'open'", [now, this.user, turn]);
+  async dropOpenForTurn(turn: string, now: number): Promise<number> {
+    const res = await this.db.run(
+      'UPDATE trial SET status = \'dropped\', updated = ? WHERE "user" = ? AND turn = ? AND status = \'open\'',
+      [now, this.user, turn],
+    );
     return res.changes;
   }
 }
