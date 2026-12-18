@@ -18,7 +18,7 @@ export function arcsOnStage(store: Store, user: string, chat: string, turn: stri
   if (u.chat(chat) === null) return arcs.filter((a) => namesOf(a).some((n) => named.has(nameKey(n))));
   const characters = charactersOf(store.db, user, chatLine(u, chat));
   const record = CastRecord.read(store, user, castAt(u, chat, turn));
-  const entities = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world.entities;
+  const entities = (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state.world.entities;
   const nameOfPerson = (c: Character): string | null => (c.person !== null && Object.hasOwn(entities, c.person) ? (entities[c.person]?.name ?? null) : null);
   /** The character a name is: by id, by its name, or by the name of the world's person it is. */
   const characterOf = (name: string): Character | undefined => {

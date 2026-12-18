@@ -80,6 +80,12 @@ export function placesOps(deps: PlacesRoutesDeps) {
     /** The chat's places as it plays them, a page at a time, at the chat's newest turn or as it stood at one of its turns. */
     list: async (user: string, chat: string, ask: { turn?: string | undefined; after?: string | undefined; limit: number }): Promise<PlacesPage> => {
       const at = await readingAt(deps, user, chat, ask.turn ?? null);
+      if (ask.turn === undefined && at.u.projections.isCurrent(chat)) {
+        const ids = at.u.projections.places(chat, { after: ask.after, limit: ask.limit + 1 });
+        if (!ids) return refuse(deps, user, chat, 409, "place_gone", { id: ask.after! });
+        const items = ids.slice(0, ask.limit).map(id => placeRow(at, id)!);
+        return { items, next: ids.length > items.length ? items.at(-1)?.place ?? null : null };
+      }
       const rows = placeRows(at);
       const start = ask.after === undefined ? 0 : rows.findIndex((r) => r.place === ask.after) + 1;
       if (start === 0 && ask.after !== undefined) return refuse(deps, user, chat, 409, "place_gone", { id: ask.after });

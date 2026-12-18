@@ -116,7 +116,7 @@ export async function turnDue(store: Store, user: string, turn: string, most: nu
     const start = saved ? null : s.startOf(turn).state;
     const from = saved?.from ?? start!.world.clock;
     if (saved && saved.to <= from) return { turn, span: null, items: [], more: 0 };
-    const end = (saved && chat ? s.projections.state(chat) : null) ?? s.stateAt(turn).state;
+    const end = saved && chat ? s.projectedHead(chat).state : s.stateAt(turn).state;
     const to = end.world.clock;
     if (to <= from) return { turn, span: null, items: [], more: 0 };
     const changes = s.changes(turn);

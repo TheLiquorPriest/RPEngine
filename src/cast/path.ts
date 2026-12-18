@@ -18,9 +18,10 @@ export interface CastAt {
 }
 
 /** The cast's path in `chat`, read at `turn` (null: the chat's head). */
-export function castAt(user: UserStore, chat: string, turn: string | null): CastAt {
+export function castAt(user: UserStore, chat: string, turn: string | null, count?: number): CastAt {
   // The chat's line of turns, each at the reply it stands at (`UserStore.line`): a turn a branch shares stays on it after a continue.
-  const line = user.line(chat);
+  const line = turn === null && count !== undefined && user.projections.isCurrent(chat)
+    ? user.projections.recent(chat, count) : user.line(chat);
   const replies = new Map(line.map((l) => [l.turn, l.at]));
   const onPath = line.map((l) => l.turn);
   let turns = onPath;

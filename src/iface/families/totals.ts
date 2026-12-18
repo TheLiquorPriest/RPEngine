@@ -57,11 +57,11 @@ const totals = readTool({
     // read from a second copy; both stop at the same minute, which is `reached`.
     const seed = `totals:${call.scope.chat}`;
     const kept = (upto: number) => {
-      const w = new Working(r.registry, r.doc, r.state.world);
+      const w = new Working(r.registry, r.doc, { ...r.state.world, entities: { ...r.state.world.entities } });
       return { w, run: standingRun(r.registry, w, upto, { runSeed: seed, cause: "advance" }) };
     };
     const lived = (upto: number) => {
-      const w = new Working(r.registry, r.doc, r.state.world);
+      const w = new Working(r.registry, r.doc, { ...r.state.world, entities: { ...r.state.world.entities } });
       return { w, run: advance(r.registry, w, upto, { runSeed: seed, mode: "timelapse", cause: "advance", includePov: true, povRoutine: false, interrupts: ALL_NOTE, unitCap: clampUnitCap(r.state.world.time.unitCap) }) };
     };
     let books = kept(to);

@@ -1,11 +1,8 @@
 // A chat's states made ready for the store that runs (plan §18.1 row 0.5: "snapshots every 25 turns keep a cold start short"). The
 // store keeps its snapshots under its own identity (`storeIdentity`), which an update leaves as it was; where it changed (a bump of
 // `FOLD_VERSION` or a pack's version, the first start after snapshots were kept under a build's id, an import under another identity),
-// no snapshot of a chat serves it, and the first fold of each of its turns would run from the chat's start. Once RPE listens, each such
-// chat is folded once along its path, the chat played most recently first, in stretches that let RPE's one thread go between them, each
-// stretch's snapshot stored as soon as it is folded; the log says, for each chat, how long it took. RPE answers meanwhile: a read of a
-// chat not yet ready waits for it (`ready`), and that chat is taken next. Readings that work over many turns at once let the thread go
-// the same way (`inStretches`).
+// no snapshot of a chat serves it. RPE builds only the requested chat on a worker (4.1.1 §4).
+// Standalone stores without workers still prepare old snapshots in stretches, most recently played first.
 
 import type { JsonValue } from "../shared/json";
 import type { ChatPreparing } from "../shared/preparing";
@@ -95,28 +92,24 @@ export class Preparer {
   constructor(private readonly deps: PreparerDeps) {}
 
   /**
-   * Starts the pass over every chat that wants a snapshot this build can use (`UserStore.unprepared`), and returns at once. RPE calls
-   * it once it listens, and so does the first read that names a chat (`ready`, `preparing`): RPE answers requests from the moment it
-   * listens, before every area was told it started, and a read let past a pass not yet begun folds its chat's whole path in one piece
-   * on RPE's thread.
+   * Attach the writer before the first cold read. RPE calls this once it
+   * listens, and so does the first read that names a chat (`ready`, `preparing`).
    */
   start(): void {
     if (this.begun || this.stopped) return;
     this.user = this.deps.user();
     if (this.user === "") return;
     this.begun = true;
-    if (this.deps.store.thread === "rpe") this.deps.store.projections.enqueue = this.deps.write;
+    // Existing snapshots stay valid. The first requesting chat gets the worker
+    // immediately, without a startup walk over every chat or path.
+    if (this.deps.store.thread === "rpe") {
+      this.deps.store.projections.enqueue = this.deps.write;
+      return;
+    }
     this.queue = this.deps.store.user(this.user).unprepared();
     if (this.queue.length === 0 && !this.deps.store.thread) return;
     if (this.queue.length) this.deps.log.info("RPE makes ready the states of chats this build cannot use yet, one chat at a time; a read of one waits for it.", { chats: this.queue.length });
-    this.running = this.run().then(async () => {
-      if (this.stopped || this.deps.store.thread !== "rpe") return;
-      try {
-        await this.deps.store.projections.backfillUser(this.user, this.deps.write, () => this.stopped);
-      } catch (error) {
-        this.deps.log.warn("Chat projection backfill failed.", { error: String(error) });
-      }
-    });
+    this.running = this.run();
   }
 
   /** Resolves once `chat` is ready for this build: at once for one the pass does not hold; one still waiting is taken next. */
@@ -144,7 +137,10 @@ export class Preparer {
   /** Ends the pass after the stretch that runs; every read that waits goes on. */
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.deps.store.thread === "rpe") this.deps.store.projections.enqueue = undefined;
+    if (this.deps.store.thread === "rpe") {
+      this.deps.store.projections.enqueue = undefined;
+      await this.deps.store.projections.settled();
+    }
     this.queue = [];
     for (const waits of this.waiting.values()) waits.resolve();
     this.waiting.clear();

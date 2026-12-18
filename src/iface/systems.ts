@@ -94,6 +94,7 @@ interface Level {
 
 /** What one reading holds: the context over the state, the state's marks, the level, and whether the player could see it. */
 interface Read {
+  passengers?: (vehicle: string) => string[];
   ctx: ReadContext;
   marks: StoreState["marks"];
   /** The state itself, for what its marks say of the clock. */
@@ -384,7 +385,7 @@ function vehicleRows(r: Read, id: EntityId): RowOut[] {
   const at = `entity:${id}`;
   const cls = rowOf(ctx, "vehicles.classes", strOf(e.fields.class));
   const driver = driverOf(ctx, id);
-  const aboard = Object.keys(ctx.state.entities)
+  const aboard = (r.passengers?.(id) ?? Object.keys(ctx.state.entities))
     .sort()
     .filter((x) => !isGone(ctx.state, x) && kindIs(ctx.registry, ctx.world, own(ctx.state.entities, x)?.kind ?? "", "person") && own(ctx.state.entities, x)?.relations.some((rel) => rel.type === "in" && rel.to === id) === true)
     .map((x) => nameOf(ctx, x));
@@ -506,8 +507,8 @@ export function systemsAt(store: Store, user: string, chat: string, asked: strin
     if (t?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     if (t.joined !== null) throw new JoinedTurnError(turn, t.joined);
   }
-  const folded = turn === null ? s.headState(chat) : s.stateAt(turn);
-  const tree = turn === null ? s.view(chat) : s.viewAt(turn);
+  const folded = turn === null ? s.projectedHead(chat) : s.stateAt(turn);
+  const tree = s.viewIn(folded.state);
   const ref = tree.resolve(asked);
   if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${chat} is called ${asked}.`);
   const doc = store.env.worlds(folded.state.world.revision);
@@ -517,6 +518,9 @@ export function systemsAt(store: Store, user: string, chat: string, asked: strin
     const ctx = store.env.registry.context(doc, folded.state.world);
     const hidden = level.kind === "entity" ? !couldSeeEntity(ctx.registry, ctx.world, ctx.state, ctx.world.pov, level.id) : level.kind === "place" ? !canSeePlace(ctx.registry, ctx.world, ctx.state, ctx.world.pov, level.id) : false;
     const read: Read = { ctx, marks: folded.state.marks, stored: folded.state, level, pov: ctx.world.pov, hidden };
+    if (turn === null) read.passengers = vehicle => [...new Set(s.projections.listRelations(chat, {
+      entityId: vehicle, kind: "in", limit: Infinity,
+    }).filter(rel => rel.to === vehicle).map(rel => rel.from))];
     const systems: SystemOut[] = [];
     for (const { system, title, build } of SYSTEMS) {
       try {

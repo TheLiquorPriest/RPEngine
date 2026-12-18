@@ -126,15 +126,15 @@ export function stateOps(turns: Turns) {
     async notApplied(user: string, chat: string): Promise<Infer<typeof notAppliedReply>> {
       return await turns.store.afar(() => {
         const s = heldBy(turns, user, chat);
-        const folded = s.headState(chat);
-        const path = s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
-        const first = path.findIndex((t) => folded.rebased.includes(t));
-        const before = first > 0 ? path[first - 1] : undefined;
-        const items = folded.notApplied.map((x) => {
-          const at = path.indexOf(x.turn);
-          return { change: String(x.change), turn: x.turn, n: at < 0 ? path.length + 1 : at + 1, op: x.op, words: x.op, reason: x.reports.map((r) => r.code).join(", ") };
-        });
-        return { reply: before === undefined ? null : { turn: before, n: first }, items };
+        const folded = s.projectedHead(chat);
+        if (!folded.rebased.length && !folded.notApplied.length) return { reply: null, items: [] };
+        const positions = s.projections.placements(chat, folded);
+        if (!positions) throw new RouteError(409, "The chat changed while reading its path.");
+        const items = folded.notApplied.map(x => ({
+          change: String(x.change), turn: x.turn, n: positions.number(x.turn), op: x.op,
+          words: x.op, reason: x.reports.map(r => r.code).join(", "),
+        }));
+        return { reply: positions.reply, items };
       });
     },
   };
@@ -185,7 +185,7 @@ export function stateRoutes(turns: Turns) {
         await turns.store.afar(() => {
           const s = held(user, params.chat);
           const chat = s.chatOrUntouched(params.chat);
-          const { state } = s.headState(params.chat);
+          const { state } = s.projectedHead(params.chat);
           const doc = turns.store.env.worlds(state.world.revision);
           if (doc === undefined) throw new RouteError(404, `The world revision ${state.world.revision} of chat ${params.chat} is not held.`);
           return { chat: chat.id, world: chat.world, revision: state.world.revision, engine: ENGINE_VERSION, seed: chat.seed, clock: state.world.clock, worldDoc: doc as unknown as JsonValue, state: state.world as unknown as JsonValue };

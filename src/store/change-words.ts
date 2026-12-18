@@ -26,7 +26,7 @@ export function changeLines(store: Store, user: string, ids: readonly number[], 
   for (const [chat, changes] of byChat) {
     const row = s.chat(chat);
     if (row?.world == null) continue;
-    const state = s.headState(chat).state.world;
+    const state = s.projectedHead(chat).state.world;
     const doc = store.env.worlds(state.revision) ?? (row.revision === null ? undefined : store.env.worlds(row.revision));
     if (!doc) continue;
     const ctx = store.env.registry.context(playedWorld(doc, state), state);

@@ -19,7 +19,6 @@ interface Open {
   store: Store;
   failures: AwayFailure[];
   logs: FoldDone["logs"];
-  head?: { key: string; state: StoreState };
 }
 
 /** Close the thread's read-only database connection and drop its `storedWorlds` cache once idle this long. */
@@ -106,21 +105,14 @@ export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: read
   });
 }
 
-/** Project a page in the fold worker's transaction. Keep just the last immutable head
- * until idle close. A path move, revision, owner edit or fold mark invalidates it. */
+/** Lazy projected rows belong to this read transaction only. */
 export function projectAway<T>(input: { brief: StoreBrief; user: string; chat: string }, areas: readonly StoreArea[],
   read: (store: Store, head: () => StoreState) => T): T {
   return snapshot(input.brief, areas, IDLE_CLOSE_MS, (opened) => {
     const { store, failures } = opened;
     const s = store.user(input.user);
-    const value = read(store, () => {
-      const stamp = s.undoStamp(input.chat);
-      const key = JSON.stringify([input.user, input.chat, stamp]);
-      if (stamp && opened.head?.key === key) return opened.head.state;
-      const state = s.headState(input.chat).state;
-      if (stamp && !failures.length) opened.head = { key, state };
-      return state;
-    });
+    let head: StoreState | undefined;
+    const value = read(store, () => head ??= s.projectedHead(input.chat).state);
     if (failures.length) throw new StoreInputError("The page's state could not be read.");
     return value;
   });

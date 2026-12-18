@@ -79,7 +79,7 @@ async function standingAt(
     }
     const key = s.stateKey(chat, turn);
     if (heldHead === null || heldHead.key !== key) {
-      heldHead = { key, folded: turn === null ? s.headState(chat) : s.stateAt(turn) };
+      heldHead = { key, folded: turn === null ? s.projectedHead(chat) : s.stateAt(turn) };
     }
     const folded = heldHead.folded;
     const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);

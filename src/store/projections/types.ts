@@ -8,12 +8,16 @@ import type { DueEntry } from "../world-state";
 export type Scope = [user: string, chat: string, node: string, reality: string];
 export interface ProjectionOptions { node?: string | null; reality?: string | null }
 export interface Page extends ProjectionOptions { limit?: number; offset?: number }
-export interface EntityFilter extends Page { ids?: readonly string[]; kind?: string; place?: string; holder?: string; standing?: string }
+export interface Browse extends ProjectionOptions {
+  at: string | null; holder: string | null; here: string | null | undefined;
+  tier: string | undefined; gone: string; after: string | undefined; limit: number | undefined;
+}
+export interface EntityFilter extends Page { entitiesOnly?: boolean; ids?: readonly string[]; kind?: string; place?: string; holder?: string; standing?: string }
 export interface SearchFilter extends EntityFilter { query: string; omitQuests?: boolean }
 export interface RelationFilter extends Page { entityId?: string; kind?: string }
-export interface CastFilter extends Page { name?: string }
+export interface CastFilter extends Page { name?: string; ids?: readonly string[] }
 export interface StoryFilter extends Page { kind?: string; sceneId?: string; status?: string }
-export interface DueFilter extends Page { before?: number; after?: number }
+export interface DueFilter extends Page { phase?: "slot" | "next"; before?: number; after?: number }
 
 export interface ProjectionMark {
   user: string; chat: string; node: string; reality: string; fingerprint: string;
@@ -51,11 +55,16 @@ export interface TurnSpan {
   limit: number;
 }
 export interface StoryPosition {
+  chapter?: string | null;
+  scene?: string | null;
+  messages?: { number: number; id: string }[];
   span: { from: number | null; to: number | null } | null;
   numbers: Record<string, number | null>;
   replies: Record<string, number | null>;
 }
 export interface StoryMeta {
+  coverage: { count: number; hidden: number[];
+    stretches: { from: number; to: number; covered: boolean; beats: boolean; summarized: boolean }[] };
   scene: string | null;
   chapter: string | null;
   counts: Record<string, number>;

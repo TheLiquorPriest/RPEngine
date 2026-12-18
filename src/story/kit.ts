@@ -152,7 +152,7 @@ export interface StoryClock {
 export function storyClock(store: Store, user: string, chat: string, turn: string | null): StoryClock | null {
   const u = store.user(user);
   if (u.chat(chat) === null) return null;
-  return clockOfState(store.env, (turn === null ? u.headState(chat) : u.stateAt(turn)).state);
+  return clockOfState(store.env, (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state);
 }
 
 /** The story time of a folded state, as `storyClock` reads it; null where the world the state is played on cannot be found. */
@@ -162,7 +162,9 @@ export function clockOfState(env: Pick<Store["env"], "worlds" | "registry">, fol
   if (doc === undefined) return null;
   const world = env.registry.context(doc, state).world;
   const cal = calendarOf(world);
-  const offset = (at: number): number => placeOffset(world, at, placeOfEntity(state, world.pov));
+  // A clock can outlive its head. Resolve its place while that head is current.
+  const place = placeOfEntity(state, world.pov);
+  const offset = (at: number): number => placeOffset(world, at, place);
   const shown = clockRecorded(folded);
   return {
     now: state.clock,

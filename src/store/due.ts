@@ -174,6 +174,11 @@ export function otherDue(store: Store, ctx: ReadContext, state: StoreState, view
 
 /** What time brings due over the store's states: what the world state and the engine's tools take as `due`. */
 export function timeDue(store: Store, slotsOnly = false): DueSource {
+  // Overview asks twice about each neighboring level in the same span.
+  // File each item under its ancestors once, preserving order and deduplicating
+  // a person and place that both fall under the same level.
+  type Batch = { from: number; to: number; all: ReturnType<typeof otherDue>; byLevel: Map<string, ReturnType<typeof otherDue>> };
+  const batches = new WeakMap<StoreState, Batch>();
   return {
     due(state, span, at, most, except = []) {
       const doc = store.env.worlds(state.world.revision);
@@ -190,7 +195,12 @@ export function timeDue(store: Store, slotsOnly = false): DueSource {
       const inside = (ref: string): boolean => within(ref, root);
       // The parts whose own lists hold what concerns them (`except`): what concerns one of them is not listed or counted here.
       const elsewhere = except.flatMap((ref) => view.resolve(ref) ?? []);
-      const listedElsewhere = (ref: string): boolean => elsewhere.some((top) => within(ref, top));
+      const excluded = new Set(elsewhere);
+      const listedElsewhere = (ref: string): boolean => {
+        if (!excluded.size) return false;
+        for (let r: string | null = ref; r !== null; r = view.parentOf(r)) if (excluded.has(r)) return true;
+        return false;
+      };
       // What each slot's start is listed as, worked out once for the slot; null for a slot not listed here.
       const entries = new Map<ScheduleDef, (Omit<DueEntry, "at"> | null)[]>();
       const entryOf = (schedule: ScheduleDef, slot: number): Omit<DueEntry, "at"> | null => {
@@ -227,8 +237,22 @@ export function timeDue(store: Store, slotsOnly = false): DueSource {
         }
       }
       // The rest of what falls due, each kind kept to the part asked about.
-      const others = slotsOnly ? [] : otherDue(store, ctx, state, view, span.from, span.to)
-        .filter((o) => (root === null || o.refs.some((r) => r !== null && inside(r))) && !o.refs.some((r) => r !== null && listedElsewhere(r)))
+      let batch = batches.get(state);
+      if (!slotsOnly && (!batch || batch.from !== span.from || batch.to !== span.to)) {
+        const all = otherDue(store, ctx, state, view, span.from, span.to);
+        batch = { from: span.from, to: span.to, all, byLevel: new Map() };
+        if (projectedDue.has(state)) batches.set(state, batch);
+        for (const row of all) {
+          for (const ref of row.refs) for (let r = ref; r !== null; r = view.parentOf(r)) {
+            let entries = batch.byLevel.get(r);
+            if (!entries) batch.byLevel.set(r, entries = []);
+            if (entries.at(-1) === row) break;
+            entries.push(row);
+          }
+        }
+      }
+      const others = slotsOnly ? [] : (root === null ? batch!.all : batch!.byLevel.get(root) ?? [])
+        .filter((o) => !o.refs.some((r) => r !== null && listedElsewhere(r)))
         .map((o) => o.entry)
         .sort((a, b) => a.at - b.at);
       // A span that holds more than the list has room for is cut so that the routine's many starts never crowd out the rest: the rest

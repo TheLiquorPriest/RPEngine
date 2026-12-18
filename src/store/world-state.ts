@@ -36,7 +36,7 @@ import { aboutOf, type FoldEnv } from "./fold";
 import { sceneOf } from "./realities";
 import type { HeadRead, UserStore } from "./store";
 import { LANES, STORE_OPS, StoreInputError, type ChangeRow, type Mark, type StoreState, type UnsettledChange } from "./types";
-import { factFields, HORIZON, markFields, type TreeView, type ViewReading } from "./view";
+import { factFields, HORIZON, markFields, projectedScene, type TreeView, type ViewReading } from "./view";
 import { readPart, wordLine, type Part, type ViewLine } from "./words";
 
 /** The story area's read of the scene the chat is in (`{ scene, place, who }`, null when none is open; PlanStory-5). */
@@ -57,6 +57,8 @@ function ancestorsOf(view: TreeView, ref: string): string[] {
 
 /** The place the open scene's record names (the story's `scene` read), found in the tree, on any state the store gives; none when no scene is open or its place is not found. */
 export function openScenePlaceOf(view: TreeView): string | null {
+  const indexed = projectedScene.get(view.state);
+  if (indexed) return indexed.scene;
   const area = view.env.areas?.get(HORIZON.area);
   const read = area?.reads && Object.hasOwn(area.reads, SCENE_READ) ? area.reads[SCENE_READ] : undefined;
   const scene = read?.(view.state.areas?.[HORIZON.area] ?? area?.initial?.() ?? {}, {});
@@ -353,7 +355,7 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   // those: what the section says is left, it lists, and the count is the list's. Every item of the span is read to tell which are left, up
   // to `READ_THROUGH`; past that the section does not count, and says so.
   if (want("passed") && input.due !== undefined && before !== null && lastRows.some((r) => r.applied && r.op === "clock")) {
-    const since = store.startOf(before.id).state.world.clock;
+    const since = head?.since?.clock ?? store.startOf(before.id).state.world.clock;
     if (now > since) {
       const listed = dueShown(part, input.due, state, { from: since, to: now }, budget, (d) => dueLine("fell_due", d, { ago: now - d.at }), null, (d) => lastRows.some((r) => answers(d, r)), [], READ_THROUGH);
       const counted = listed.more === 0;
@@ -431,13 +433,13 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
     // Every change of the turn before, and every change placed since (a job's, his own), that carries a report, did not apply, names
     // no source, or is an invention with no gap check or consent: wherever in the world it is.
     const listed = new Set<number>();
-    for (const u of store.unsettledOf(input.chat, before?.id ?? null, head === undefined ? turn.id : undefined)) {
+    for (const u of store.unsettledOf(input.chat, before?.id ?? null, head === undefined ? turn.id : undefined, head?.placed)) {
       listed.add(u.change.id);
       lines.push(unsettledChange(u, before !== null && u.turn === before.id ? before.depth + 1 : null, nameOf, view));
     }
     // What stopped applying is told once, in the first briefing after, by its thing and its value: what the turn before started
     // from, its own briefing told.
-    const told = new Set(before === null ? [] : store.startOf(before.id).notApplied.map((x) => x.change));
+    const told = new Set(before === null ? [] : head?.since?.missed ?? store.startOf(before.id).notApplied.map((x) => x.change));
     for (const x of folded.notApplied) {
       if (x.op === "cast.observe" || told.has(x.change) || listed.has(x.change)) continue;
       const t = x.turn === "" ? null : store.turn(x.turn);

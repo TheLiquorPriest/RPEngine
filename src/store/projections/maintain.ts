@@ -1,6 +1,7 @@
 // 4.1.1 §4. Publish under the store's own savepoint. Keep one active node per
 // chat. A head change moves the index keys, never copies a world's rows per turn.
 import type { Database } from "bun:sqlite";
+import { inReality, sceneOf } from "../realities";
 import { barred, FoldAway } from "../away";
 import type { Store } from "../store";
 import { StoreInputError } from "../types";
@@ -18,7 +19,7 @@ export function headOf(db: Database, user: string, chat: string) {
 }
 
 // The source is a UUID. Keep it verbatim as well as the safely representable integer stamp.
-const stamp = (mark: string) => Number(BigInt(Bun.hash(mark)) & 0x1fffffffffffffn);
+const stamp = (mark: string) => Number(BigInt(Bun.hash("head-metadata-1:" + mark)) & 0x1fffffffffffffn);
 export const scopeOf = (m: ProjectionMark): Scope => [m.user, m.chat, m.node, m.reality];
 export function current(store: Store, user: string, chat: string, head: Head, reality?: string | null) {
   const scene = reality == null;
@@ -29,7 +30,7 @@ export function current(store: Store, user: string, chat: string, head: Head, re
 }
 
 export function clear(db: Database, user: string, chat: string) {
-  for (const table of tables) db.query(`DELETE FROM store_proj_${table} WHERE user=? AND chat=?`).run(user, chat);
+  for (const table of [...tables, "turn"]) db.query(`DELETE FROM store_proj_${table} WHERE user=? AND chat=?`).run(user, chat);
 }
 
 function members(db: Database, user: string, chat: string) {
@@ -45,25 +46,44 @@ export function prepare(store: Store, user: string, chat: string) {
   const reader = store.user(user);
   const folded = reader.headState(chat);
   const data = extract(store, folded, members(store.db, user, chat));
+  const messages = reader.path(chat);
+  let visible = 0;
+  const line = reader.line(chat).map(item => {
+    const entry = messages[item.at];
+    // A continued branch can have two played turns sharing one reply.
+    // Only the displayed entry counts in the page's numbering.
+    const shown = entry?.turn === item.turn;
+    return { ...item, n: shown ? ++visible : null, message: shown && !entry.user ? entry.message : null };
+  });
   const story = folded.state.areas?.story;
   const desk = store.env.areas?.get("story")?.reads?.desk;
   if (story && desk && data[0]?.story.length) {
-    const { rows, scene, chapter } = desk(story, {
-      chat, messages: reader.path(chat), line: reader.line(chat),
+    const { rows, scene, chapter, coverage } = desk(story, {
+      chat, messages, line,
     } as unknown as import("../../shared/json").JsonObject) as unknown as Omit<StoryMeta, "counts"> & { rows: Record<string, StoryPosition> };
     const counts: Record<string, number> = Object.create(null);
     for (const item of data[0].story) counts[item.kind] = (counts[item.kind] ?? 0) + 1;
-    for (const d of data) d.layout = { rows, meta: { scene, chapter, counts } };
+    for (const d of data) d.layout = { rows, meta: { scene, chapter, counts, coverage } };
   }
-  if (head.turn && reader.turn(head.turn)?.node === head.node && reader.stateAt(head.turn).state === folded.state) {
+  // The World overview includes ended jobs. Keep that overlay separate
+  // from the ordinary head, which never includes those jobs.
+  const after = reader.afterHead(chat);
+  const scene = data.find(d => d.scene)!;
+  const pending = after.placed.some(p => p.change.job !== null);
+  if (pending) scene.otherRefs = JSON.stringify({ ...JSON.parse(scene.otherRefs), pending: after.state });
+  const start = head.turn ? reader.startOf(head.turn) : undefined;
+  const since = start && {
+    clock: start.state.world.clock, missed: start.notApplied.map(x => x.change),
+    clocks: Object.fromEntries([sceneOf(start.state), ...Object.keys(start.state.others ?? {})]
+      .map(id => [id, inReality(start.state, id)!.world.clock])),
+  };
+  scene.missed = JSON.stringify({ notApplied: folded.notApplied, rebased: folded.rebased,
+    turn: after.turn, placed: after.placed, pending, since });
+  if (start && head.turn && reader.turn(head.turn)?.node === head.node && reader.stateAt(head.turn).state === folded.state) {
     for (const d of data) d.nativeTurn = head.turn;
-    try {
-      elapsed(store, head.turn, reader.startOf(head.turn).state, folded.state, data.find(d => d.scene)!);
-    } catch (error) {
-      if (!(error instanceof FoldAway)) throw error;
-    }
+    elapsed(store, head.turn, start.state, folded.state, scene);
   }
-  return { head, data, fingerprint: store.fingerprint };
+  return { head, data, line, fingerprint: store.fingerprint };
 }
 
 type Values = (string | number | null)[];
@@ -109,7 +129,8 @@ function publish(store: Store, head: Head, scope: Scope, d: ProjectionData) {
   sync(db, scope, "cast", "character_id,name,person_id,standing,location,doc_json",
     d.cast.map(c => [c.characterId, c.name, c.personId, c.standing, c.location, JSON.stringify(c.doc)]));
   const byStart = (id: string) => d.layout?.rows[id]?.span?.from ?? Infinity;
-  const ordered = [...d.story].sort((a, b) => byStart(a.itemId) - byStart(b.itemId) || a.ord - b.ord);
+  const rankOf = (kind: string) => kind === "chapter" ? 0 : kind === "scene" ? 1 : 2;
+  const ordered = [...d.story].sort((a, b) => byStart(a.itemId) - byStart(b.itemId) || rankOf(a.kind) - rankOf(b.kind) || a.ord - b.ord);
   sync(db, scope, "story", "item_id,kind,scene_id,status,ord,desk_ord,desk,doc_json",
     ordered.map((s, i) => [s.itemId, s.kind, s.sceneId, s.status, s.ord, i, d.layout ? JSON.stringify(d.layout.rows[s.itemId]) : null, JSON.stringify(s.doc)]));
   const timed: Values[] = [];
@@ -130,6 +151,12 @@ export function install(store: Store, user: string, chat: string, result: Return
   const { head, data, fingerprint } = result;
   const now = headOf(db, user, chat);
   if (!now || head.node !== now.node || head.mark !== now.mark || head.revision !== now.revision || fingerprint !== store.fingerprint) return false;
+  // Update only changed positions (including continuations sharing a reply).
+  db.query("DELETE FROM store_proj_turn WHERE user=? AND chat=? AND ord>=?").run(user, chat, result.line.length);
+  db.query(`INSERT INTO store_proj_turn
+    SELECT ?,?,key,value->>'$.turn',value->>'$.at',value->>'$.message',value->>'$.n' FROM json_each(?) WHERE 1
+    ON CONFLICT(user,chat,ord) DO UPDATE SET turn=excluded.turn,reply=excluded.reply,message=excluded.message,n=excluded.n
+    WHERE turn<>excluded.turn OR reply<>excluded.reply OR message IS NOT excluded.message OR n IS NOT excluded.n`).run(user, chat, JSON.stringify(result.line));
   const ids = JSON.stringify(data.map(d => d.reality));
   for (const table of tables) {
     db.query(`DELETE FROM store_proj_${table} WHERE user=? AND chat=? AND reality NOT IN (SELECT value FROM json_each(?))`).run(user, chat, ids);

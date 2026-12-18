@@ -226,8 +226,9 @@ function deskClock(store: Store, state: StoreState): CastClock | null {
 }
 
 /** The cast at `turn` of the chat (null: its newest); a chat the user's store does not hold reads as an untouched one. */
-export function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState): Reading {
+export function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, path?: ReturnType<typeof castAt>): Reading {
   const s = store.user(user);
+  if (turn === null && !state) state = s.projectedHead(chat).state;
   const known = new Map<string, boolean>();
   return {
     store,
@@ -235,7 +236,7 @@ export function readingAt(store: Store, user: string, chat: string, turn: string
     s,
     chats: chatLine(s, chat),
     ...(state && { state }),
-    record: CastRecord.read(store, user, castAt(s, chat, turn), null, state),
+    record: CastRecord.read(store, user, path ?? castAt(s, chat, turn), null, state),
     clock: state ? deskClock(store, state) : castClock(store, user, chat, turn),
     imported(t) {
       let was = known.get(t);
@@ -673,7 +674,7 @@ export function castOps(deps: CastRoutesDeps) {
     list: (user: string, chat: string, turn: string | undefined) =>
       inWords(deps, user, chat, async (): Promise<CastList> => {
         const at = asked(deps.store, user, chat, turn);
-        if (at === null) await deps.store.projections.backfillChat(user, chat);
+        if (at === null) await deps.store.projections.ensureReady(user, chat);
         const r = await deps.store.afar(() => readingAt(deps.store, user, chat, at,
           at === null ? deps.store.projections.state(user, chat) : undefined));
         return { chat, turn: at, characters: membersOf(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await jobsAtReading(deps, r)) };
@@ -684,7 +685,7 @@ export function castOps(deps: CastRoutesDeps) {
         const turn = asked(deps.store, user, chat, ask.turn);
         const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
         const s = deps.store.user(user);
-        if (turn === null) await s.projections.backfillChat(chat);
+        if (turn === null) await s.projections.ensureReady(chat);
         const character = findCharacter(deps.store.db, user, chatLine(s, chat), who);
         if (character === null) throw new Refused(404, "no_character", { who });
         const r = await deps.store.afar(() => {
@@ -745,12 +746,23 @@ export function castOps(deps: CastRoutesDeps) {
       inWords(deps, user, chat, async (): Promise<PerceptionRecord> => {
         const turn = asked(deps.store, user, chat, ask.turn);
         // The perceptions are read at the chat's head, his own later ones among them: a gap he filled is closed.
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
-        const stretch = castAt(r.s, chat, turn).turns.slice(-(ask.count ?? 1));
+        const s = deps.store.user(user);
+        await s.projections.ensureReady(chat);
+        const path = castAt(s, chat, turn, ask.count ?? 1);
+        const stretch = path.turns.slice(-(ask.count ?? 1));
         // A turn a migration carried (the store's one test, `playedOf`) owes no perception of RPE's: what its characters took from it is
         // in the old mind files carried with them (plan §15.2), shown with whether each is filed.
-        const played = r.s.playedOf(stretch);
+        const played = s.playedOf(stretch);
         const stage = stretch.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user, chat }, stretch);
+        const r = await deps.store.afar(() => {
+          const chats = chatLine(s, chat);
+          const ids = new Set<string>();
+          for (const data of stage.values()) for (const name of data.participants ?? data.who ?? []) {
+            const person = findCharacter(deps.store.db, user, chats, name);
+            if (person) ids.add(person.id);
+          }
+          return readingAt(deps.store, user, chat, null, s.projectedHead(chat, [...ids]).state, turn === null ? path : undefined);
+        });
         const perceived = new Map<string, string[]>();
         for (const item of r.record.items.values()) if (item.part === "perception" && !item.dropped) perceived.set(`${perceivedTurn(item)}\n${item.character}`, [...(perceived.get(`${perceivedTurn(item)}\n${item.character}`) ?? []), item.id]);
         // What each character's own agent has taken in, as the chat stands now.

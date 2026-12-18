@@ -97,9 +97,9 @@ export class BuildLore {
   async pins(user: UserId, at: { world: WorldId } | { chat: ChatId }): Promise<LorePinsView> {
     const said = (message: string): void => this.deps.log.warn(`[LumiRPEngine] ${message}`);
     if ("world" in at) return pinViews(this.deps.books, await this.working(user, at.world), user, said);
-    const played = this.deps.store.user(user).headState(at.chat).state.world.revision;
+    const played = await this.deps.store.user(user).projections.revision(at.chat);
     const world = this.deps.store.user(user).chat(at.chat)?.world ?? null;
-    if (world === null) throw new LoreError("bad_request", "this chat is not attached to a world");
+    if (world === null || played === undefined) throw new LoreError("bad_request", "this chat is not attached to a world");
     return pinViews(this.deps.books, (await this.deps.worlds.read(user, world, played)).world, user, said);
   }
 

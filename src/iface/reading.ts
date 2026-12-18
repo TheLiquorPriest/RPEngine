@@ -181,10 +181,8 @@ export class Reading {
       if (tableTrial !== null) return { state: foldInputsOnto(env, tableTrial.baseState, tableTrial.changes, turn.id), turn, fromTrial: true };
     }
     try {
-      if (!call.agent.job && (call.tool === "world_query" || call.tool === "world_search") &&
-          (!turn || store.projections.native(call.scope.chat, turn.id))) {
-        const state = store.projections.state(call.scope.chat);
-        if (state) return { state, turn };
+      if (!call.agent.job && (!turn || ((call.tool === "world_query" || call.tool === "world_search") && store.projections.native(call.scope.chat, turn.id)))) {
+        return { state: store.projectedHead(call.scope.chat).state, turn };
       }
       return { state: (turn ? store.stateFor(turn.id, call.agent.job ?? null) : store.headFor(call.scope.chat, call.agent.job ?? null)).state, turn };
     } catch (error) {

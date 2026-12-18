@@ -50,8 +50,8 @@ export class RulesService {
     const say = (line: string, fields: Record<string, unknown> = {}): string => answerWords(part, line, fields);
     const work: RulesDeps = { worlds: this.deps.worlds, s: this.deps.store.user(user), registry: this.deps.store.env.registry, writes: this.deps.writes, user, chat };
     try {
-      // Prewarm the chat's head off-thread before `applyRules` reads it so cold or over-bar folds never run on RPE's thread or replay writes.
-      if (profileOf(ask.rules) !== null && work.s.chat(chat)?.world != null) {
+      // Only a committed rule change needs the authoritative state for write validation.
+      if (!ask.preview && profileOf(ask.rules) !== null && work.s.chat(chat)?.world != null) {
         await this.deps.store.afar(() => {
           if (work.s.chat(chat)?.world != null) work.s.headState(chat);
         });

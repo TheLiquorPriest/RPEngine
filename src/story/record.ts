@@ -58,7 +58,7 @@ export class StoryRecord {
   static read(store: Store, user: string, at: StoryAt, job: string | null = null): StoryRecord {
     const u = store.user(user);
     if (at.turn === null) {
-      const state = u.headState(at.chat).state;
+      const state = u.projectedHead(at.chat).state;
       const head = storySliceOf(state);
       if (job === null) return new StoryRecord(at, head, questSliceOf(state));
       // His own job's writes are changes of no turn, placed when it ends: until then only the job reads them, on top of the head.

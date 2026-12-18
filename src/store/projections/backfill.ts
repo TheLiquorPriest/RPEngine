@@ -1,6 +1,6 @@
 // 4.1.1 §4. A reader worker prepares rows in a single WAL snapshot. Only the
 // writer installs them, after checking the source again inside its savepoint.
-import type { StoreAway } from "../away";
+import { FoldAway, unasked, type StoreAway } from "../away";
 import type { Store } from "../store";
 import { StoreInputError } from "../types";
 import { current, headOf, install, prepare } from "./maintain";
@@ -39,6 +39,9 @@ export class Backfill {
     if (prior) return prior;
     const head = headOf(this.store.db, user, chat);
     if (!head || (node !== undefined && (node ?? "~") !== head.node)) throw new StoreInputError("No such chat head");
+    // Synchronous readers run inside Store.afar, awayAgain or a rollbackable
+    // write. Resume that exact read once the committed generation is indexed.
+    if (this.away) throw new FoldAway({ user, head: chat, node: head.node === "~" ? null : head.node, jobs: false, project: true }, null, this.store);
     if (this.readOnly()) throw new StoreInputError("Head projection unavailable on reader");
     return this.store.db.transaction(() => {
       install(this.store, user, chat, this.store.forProjection(() => prepare(this.store, user, chat)));
@@ -46,6 +49,19 @@ export class Backfill {
       if (!mark) throw new StoreInputError("No such reality");
       return mark;
     })();
+  }
+
+  async ensureReady(user: string, chat: string): Promise<boolean> {
+    if (this.isCurrent(user, chat)) return true;
+    if (!headOf(this.store.db, user, chat)) return false;
+    await this.backfillChat(user, chat);
+    if (this.isCurrent(user, chat)) return true;
+    if (!headOf(this.store.db, user, chat)) return false;
+    throw new StoreInputError("Head projection unavailable");
+  }
+
+  async settled() {
+    await Promise.allSettled(this.pending.values());
   }
 
   async backfillChat(user: string, chat: string, write?: Write): Promise<void> {
@@ -56,7 +72,7 @@ export class Backfill {
     if (!write && !this.enqueue && this.readOnly()) return;
     const pending = this.pending.get(key);
     if (pending) return pending;
-    const task = this.fill(user, chat, write ?? this.enqueue);
+    const task = unasked(() => this.fill(user, chat, write ?? this.enqueue));
     this.pending.set(key, task);
     try { await task; } finally { this.pending.delete(key); }
   }

@@ -22,7 +22,7 @@ export function chatContext(store: Store, user: string, chat: string, reality: s
   const s = store.user(user);
   const row = store.db.query<{ world: string | null; revision: string | null }, [string, string]>("SELECT world, revision FROM chat WHERE user=? AND id=?").get(user, chat);
   if (row === null || row.world === null) throw new RouteError(404, `Chat ${chat} plays no world of yours.`);
-  const head = snapshot?.() ?? s.headState(chat).state;
+  const head = snapshot?.() ?? s.projectedHead(chat).state;
   const state = stateIn(head, chat, reality, store.env.worlds).world;
   const doc = store.env.worlds(state.revision) ?? (row.revision === null || state !== head.world ? undefined : store.env.worlds(row.revision));
   if (doc === undefined) throw new RouteError(404, `Chat ${chat}'s world is not kept.`);

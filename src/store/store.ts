@@ -247,6 +247,7 @@ export interface HeadRead {
   /** The newest turn on the chat's path, which the head stands after; null where the chat has none. */
   turn: string | null;
   state: Folded;
+  since?: { clock: number; missed: number[]; clocks: Record<string, number> };
   view: TreeView;
   /** What stands placed after that turn: his own changes since it and the ended jobs' changes pending. */
   placed: { change: ChangeRow; about: string[]; applied: boolean; reports: Report[] }[];
@@ -451,7 +452,8 @@ function changeOf(r: ChangeDb): ChangeRow {
   };
 }
 
-function chatOf(r: ChatDb): ChatRow {
+type ChatSummary = Pick<ChatDb, "id" | "world" | "revision" | "source_chat" | "source_message" | "head" | "created" | "deleted" | "seed" | "started" | "was_on" | "engine">;
+function chatOf(r: ChatSummary): ChatRow {
   return { id: r.id, world: r.world as WorldId | null, revision: r.revision as RevisionId | null, sourceChat: r.source_chat, sourceMessage: r.source_message, head: r.head, created: r.created, deleted: r.deleted, seed: r.seed ?? r.id, started: r.started ?? r.created, wasOn: r.was_on === null ? null : r.was_on === 1, engine: r.engine };
 }
 
@@ -719,6 +721,11 @@ export class Store {
   /** The fold pool owns the cold state and history. Never retry these projections in place. */
   async readChanges(user: string, changes: ChangeRead): Promise<ChangeResult> {
     if (this.away === null) return this.db.transaction(() => this.user(user).projectChanges(changes))();
+    if (changes.kind === "words") {
+      const chats = this.db.query<{ chat: string }, [string, string]>(`SELECT DISTINCT chat FROM change NOT INDEXED
+        WHERE user=? AND id IN (SELECT value FROM json_each(?)) AND chat IS NOT NULL`).all(user, JSON.stringify(changes.ids));
+      await Promise.all(chats.map(({ chat }) => this.projections.ensureReady(user, chat)));
+    }
     const done = await this.away.run({ path: this.away.path, ...this.forThreads }, { user, changes });
     if (!done.projection || done.failures.length) throw new StoreInputError("change projection");
     return done.projection;
@@ -984,6 +991,7 @@ export class Store {
    * Clears the in-flight entry before settling so immediate retries after a stale write or persistent failure start a fresh worker run.
    */
   private foldAway(away: StoreAway, job: FoldJob): Promise<KeptAwayFold[]> {
+    if ("head" in job && job.project) return this.projections.ensureReady(job.user, job.head).then(() => []);
     // One coalesced recovery flight per canonical job key so concurrent askers share both the initial fold and any transient retry.
     const key = `${job.user}\u0000${foldJobKey(job)}`;
     const going = this.goingAway.get(key);
@@ -1665,7 +1673,7 @@ export class UserStore {
   createChat(input: { id: string; world?: WorldId | null; revision?: RevisionId | null; seed?: string; started?: number; wasOn?: boolean | null; engine?: string | null }): ChatRow {
     if (this.chat(input.id)) throw new StoreInputError(`chat ${input.id} exists`);
     const now = this.store.now();
-    this.write(false, () =>
+    this.write(false, () => {
       this.db.run("INSERT INTO chat (user, id, world, revision, created, seed, started, was_on, engine) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
         this.id,
         input.id,
@@ -1676,24 +1684,34 @@ export class UserStore {
         input.started ?? now,
         input.wasOn === undefined || input.wasOn === null ? null : input.wasOn ? 1 : 0,
         input.engine ?? null,
-      ]),
-    );
+      ]);
+      // A standalone store has no worker or application queue to install a
+      // first projection once the connection becomes read-only.
+      if (!this.store.thread && (!input.revision || this.store.env.worlds(input.revision))) maintain(this.store, this.id, input.id);
+    });
     return this.chat(input.id) as ChatRow;
   }
 
   chat(id: string): ChatRow | null {
-    const r = this.chatDb(id);
+    const r = this.db.query<ChatSummary, [string, string]>(`SELECT id,world,revision,source_chat,source_message,head,created,deleted,seed,started,was_on,engine
+      FROM chat WHERE user=? AND id=?`).get(this.id, id);
     return r ? chatOf(r) : null;
   }
 
   /** The chat's row, or for a chat the store does not hold the row an untouched chat reads as (no world, its id for its seed), never stored. */
   chatOrUntouched(id: string): ChatRow {
-    return chatOf(this.chatRead(id));
+    return this.chat(id) ?? chatOf(this.chatRead(id));
   }
 
   /** The chat's row as stored, its path included; null for a chat the store does not know. */
   private chatDb(id: string): ChatDb | null {
     return this.db.query<ChatDb, [string, string]>("SELECT * FROM chat WHERE user = ? AND id = ?").get(this.id, id);
+  }
+
+  worldChats(of: { chat?: string; world?: string }) {
+    return this.db.query<{ id: string; world: string }, string[]>(`SELECT id,world FROM chat WHERE user=? AND deleted IS NULL
+      AND world IS NOT NULL${of.world === undefined ? "" : " AND world=?"}${of.chat === undefined ? "" : " AND id=?"}
+      ORDER BY created,rowid`).all(this.id, ...[of.world, of.chat].filter((s): s is string => s !== undefined));
   }
 
   /** The user's chats, oldest first; a chat deleted while a branch still shares its turns is left out. Each chat's path is not read. */
@@ -2354,7 +2372,7 @@ export class UserStore {
       ]);
       // Inserting a message may change story positions without moving a node.
       if (row.head === head && row.path !== JSON.stringify(after)) {
-        this.db.run("UPDATE store_proj_mark SET fingerprint='' WHERE user=? AND chat=? AND story_count>0", [this.id, chat]);
+        this.db.run("UPDATE store_proj_mark SET fingerprint='' WHERE user=? AND chat=?", [this.id, chat]);
       }
       maintain(this.store, this.id, chat);
       const notApplied = found.rebased ? this.headState(chat).notApplied : [];
@@ -3212,7 +3230,7 @@ export class UserStore {
   stateKey(chat: string, turnId: string | null): string {
     const mark = this.store.markOf(this.id, chat);
     if (turnId !== null) return `${this.foldKey(turnId)}\u0000${chat}\u0000turn\u0000${mark}`;
-    const row = this.chatRead(chat);
+    const row = this.chat(chat) ?? { head: null, revision: null };
     if (row.head === null) return `${this.id}\u0000${chat}\u0000~${row.revision ?? ""}\u0000${mark}`;
     return `${this.id}\u0000${row.head}\u0000${chat}\u0000head\u0000${mark}`;
   }
@@ -3336,6 +3354,23 @@ export class UserStore {
       folded = this.laidOn(chat, end, endTurn, this.foldPath(end, endTurn, chain), true, run);
     }
     return { ...folded, messages, at, known: row !== null };
+  }
+
+  /** 4.1.1 §4. Read-only, scoped to this generation. A missing chat has
+   * always read as the initial blank world, without creating a stored chat. */
+  projectedHead(chat: string, character?: string | readonly string[]): Folded {
+    // A queued mutation must validate its own uncommitted changes. Waiting
+    // for a queued projection install here would wait on this very write.
+    if (this.store.thread === "rpe" && this.db.inTransaction &&
+        !this.db.query<{ query_only: number }, []>("PRAGMA query_only").get()?.query_only) return this.headState(chat);
+    return this.store.projections.folded(this.id, chat, character) ?? this.initial(null);
+  }
+
+  projectedAfterHead(chat: string): HeadRead {
+    const read = this.store.projections.after(this.id, chat);
+    if (read) return read;
+    const state = this.initial(null);
+    return { turn: null, state, view: this.viewIn(state.state), placed: [] };
   }
 
   /**
@@ -3519,11 +3554,11 @@ export class UserStore {
   }
 
   /**
-   * Folds and holds a chat's current state, with its tree, ahead of its first question: a help for a caller that learns first that a
-   * generation is coming. The question folds and holds a chat not held all the same.
+   * Prepare a projected view for a caller that knows a generation is coming.
+   * As for view(), a cold request on the application thread runs in Store.afar.
    */
   holdAhead(chat: string): void {
-    this.store.viewOf(this.headState(chat).state);
+    this.view(chat);
   }
 
   /**
@@ -4248,7 +4283,7 @@ export class UserStore {
    * reading of one is. Only what someone made is listed (`bySomeone`: an agent's own call, or a person), since only that is anyone's
    * to settle: never RPE's own records, a migration's rows, or the rows a write brings with it, as the turn's counts leave them out.
    */
-  unsettledOf(chat: string, turnId: string | null, next?: string): UnsettledChange[] {
+  unsettledOf(chat: string, turnId: string | null, next?: string, trailing?: HeadRead["placed"]): UnsettledChange[] {
     const t = turnId === null ? null : this.turnToWrite(turnId);
     const row = this.chatOrThrow(chat);
     let upto = next;
@@ -4259,7 +4294,7 @@ export class UserStore {
         (at >= 0 ? onPath[at + 1] : undefined) ??
         this.db.query<{ id: string }, [string, string, string]>("SELECT id FROM turn WHERE user = ? AND chat = ? AND parent = ? AND status <> 'joined' ORDER BY created DESC LIMIT 1").get(this.id, chat, t.id)?.id;
     }
-    const placed: { change: ChangeRow; applied: boolean; reports: Report[] }[] = upto !== undefined ? this.changesBefore(upto) : t !== null ? this.trailingAfter(row, t) : [];
+    const placed: { change: ChangeRow; applied: boolean; reports: Report[] }[] = upto !== undefined ? this.changesBefore(upto) : t !== null && row.head === t.node ? trailing ?? this.trailingAfter(row, t) : [];
     const env = this.store.env;
     const out: UnsettledChange[] = [];
     const consider = (change: ChangeRow, turn: string | null, applied: boolean, reports: readonly Report[]): void => {
@@ -4303,6 +4338,7 @@ export class UserStore {
     const view = this.store.viewOf(state.state);
     if (row.head === null) return { turn: null, state, view, placed: [] };
     const turn = this.db.query<{ turn: string }, [string, string]>("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(this.id, row.head)?.turn ?? null;
+    if (!this.ownerIn(chat) && (!turn || !this.jobEndedSince(turn))) return { turn, state, view, placed: [] };
     const path = this.chainRows(row.head);
     const ids = [...this.jobsPending(path), ...(this.ownerIn(chat) ? this.placeOwner(path, false, chat).after : [])].map((c) => c.id);
     const missed = new Map(state.notApplied.map((n) => [n.change, n.reports]));
@@ -4667,7 +4703,7 @@ export class UserStore {
 
   /** The tree over the chat's current state. */
   view(chat: string): TreeView {
-    return this.store.viewOf(this.headState(chat).state);
+    return this.store.viewOf(this.projectedHead(chat).state);
   }
 
   /** The tree over the state at a turn. */
@@ -4694,8 +4730,8 @@ export class UserStore {
    * With no job, or none of its changes applied, the head's state.
    */
   headFor(chat: string, job: string | null): Folded {
+    if (job === null) return this.projectedHead(chat);
     const base = this.headState(chat);
-    if (job === null) return base;
     const mine = this.db.query<ChangeDb, [string, string, string]>("SELECT * FROM change WHERE user = ? AND chat = ? AND job = ? AND applied = 1 ORDER BY ord").all(this.id, chat, job).map(changeOf);
     if (mine.length === 0) return base;
     const head = this.chatOrThrow(chat).head;

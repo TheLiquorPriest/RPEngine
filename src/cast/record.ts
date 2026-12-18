@@ -155,14 +155,28 @@ export function characterTarget(characters: readonly Character[], said: string):
   return found;
 }
 
-// The identity table lives outside the fold. Invalidate the line that can
-// see this identity inside the very same write, including inherited sheets.
+// Identity edits do not change the fold. Keep the indexed name and binding
+// current on the character's own chat and its branches in the same write.
 function changedMember(db: Database, user: string, id: string) {
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='store_proj_mark'").get()) return;
-  db.query(`WITH RECURSIVE line(chat) AS (
-    SELECT chat FROM character WHERE user=?1 AND id=?2
-    UNION SELECT c.id FROM chat c JOIN line l ON c.source_chat=l.chat WHERE c.user=?1)
-    UPDATE store_proj_mark SET fingerprint='' WHERE user=?1 AND chat IN line`).run(user,id);
+  const rows = db.query<{ chat: string; node: string; reality: string; name: string; person: string | null; place: string | null; standing: string | null }, [string, string]>(
+    `WITH RECURSIVE line(chat) AS (
+      SELECT chat FROM character WHERE user=?1 AND id=?2
+      UNION SELECT c.id FROM chat c JOIN line l ON c.source_chat=l.chat WHERE c.user=?1)
+    SELECT m.chat,m.node,m.reality,c.name,c.person,e.place,json_extract(e.doc_json,'$.fields.standing') standing
+    FROM character c JOIN store_proj_mark m ON m.user=c.user AND m.chat IN line
+    LEFT JOIN store_proj_entity e ON e.user=m.user AND e.chat=m.chat AND e.node=m.node AND e.reality=m.reality AND e.id='entity:'||c.person
+    WHERE c.user=?1 AND c.id=?2`).all(user, id);
+  for (const r of rows) {
+    const scope = [user, r.chat, r.node, r.reality];
+    const changed = db.query(`UPDATE store_proj_cast SET name=?,person_id=?,standing=?,location=?
+      WHERE user=? AND chat=? AND node=? AND reality=? AND character_id=?`)
+      .run(r.name, r.person, typeof r.standing === "string" ? r.standing : null, r.place, ...scope, id);
+    if (changed.changes) continue;
+    db.query("INSERT INTO store_proj_cast VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(...scope, id, r.name, r.person, typeof r.standing === "string" ? r.standing : null, r.place, "{}");
+    db.query("UPDATE store_proj_mark SET cast_count=cast_count+1 WHERE user=? AND chat=? AND node=? AND reality=?").run(...scope);
+  }
 }
 
 /** A new character of `chat`, inside the caller's write. Its id is given from its row. `person` is the world's person it is, where that is known. */
