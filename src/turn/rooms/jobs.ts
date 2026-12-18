@@ -5,6 +5,7 @@ import type { JobView, JobStart, JobAnswer, JobResumeOptions } from "../../app/h
 import type { JobRefusal, RunScope } from "../../shared/api";
 import { portTexts, readConfig } from "../../app/config-read";
 import type { Setting } from "../../app/setting-list";
+import { formatChordError } from "rp-harness";
 import { isRecord } from "../../shared/json";
 import type { Turns } from "../lane";
 import { harnessTools } from "../rph/definitions-api";
@@ -30,7 +31,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
   const records = env.store.jobs, observing = new Map<string, Observer>();
   const get = (user: string, id: string) => records.get({ user }, id);
   const closing = new AbortController();
-  const report = (error: unknown) => app.log.error("Job recovery failed.", { error: String(error) });
+  const report = (error: unknown) => app.log.error("Job recovery failed.", { error: formatChordError(error) });
   async function switches(user: string) {
     const settings = await env.store.get({ user }, "jobs/switches");
     return { off: isRecord(settings) && settings.off === true, held: isRecord(settings) && settings.held === true };

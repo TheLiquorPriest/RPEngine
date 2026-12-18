@@ -7,6 +7,7 @@ import { RouteError } from "../../app";
 import type { App } from "../../app";
 import { loadGuidance } from "../../app/guidance";
 import type { RunScope, Scope, SessionShown, Usage, RunView, JobRefusal } from "../../shared/api";
+import { formatChordError } from "rp-harness";
 import { openSessionClient, type SessionSummary, type SessionClient } from "rp-harness/client";
 import { isRecord } from "../../shared/json";
 import type { Turns } from "../lane";
@@ -76,7 +77,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         const client = await openSessionClient(hostInstance,id);
         if (closed || workers.state()[id]?.status !== "running") return client.close();
         talks.set(id,{client,scope:chat ? {user,chat,session:id} : {user,session:id},started:status.startedAt ?? row.createdAt});
-      }).catch(error => app.log.warn("Could not observe live session.",{error:String(error)})).finally(() => watching.delete(id)));
+      }).catch(error => app.log.warn("Could not observe live session.",{error:formatChordError(error)})).finally(() => watching.delete(id)));
     }
   }
   const followed = workers.changes.follow({ advance: syncTalks, end() {} });
@@ -174,7 +175,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       const paths = new Map<string,string>();
       let before: SessionSummary | undefined;
       do {
-        const rows: SessionSummary[] = await catalog.listSessions({limit:app.config.live.boardReadRows,before});
+        const rows: SessionSummary[] = await catalog.listSessions({ scope: { user, chat }, limit: app.config.live.boardReadRows, before });
         for (const row of rows) if (owns(user) && row.scope.user === user && row.scope.chat === chat) {
           if (activeStory(host,row.id) || observing.has(row.scope.job ?? "")) return {
             refused:"working" as const,sessions:[row.id],jobs:row.scope.job ? [row.scope.job] : [] };

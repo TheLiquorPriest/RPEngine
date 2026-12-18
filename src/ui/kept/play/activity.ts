@@ -263,26 +263,27 @@ export function activityLine(chat: string, page: ChatActivity): RunSnapshot {
     ended: false,
   };
   const waiting = new Map<string, Waiting>();
+  const addWait = (runId: string, id: string, at: number, words: string) => {
+    const key = `${runId}:${id}`;
+    const older = waiting.get(key);
+    if (!older || older.at > at) waiting.set(key, { at, words });
+  };
   for (const run of live) {
     for (const wait of run.waits ?? []) {
       if (wait.ended !== undefined) continue;
       if (wait.reason.on === "approval" || wait.reason.on === "player") {
         const who = "agent" in wait && wait.agent ? agentWords(wait.agent.definition) : "An agent";
-        const key = `${run.run}:${wait.id}`;
-        if (!waiting.has(key)) waiting.set(key, { at: wait.since, words: who });
+        addWait(run.run, wait.id, wait.since, who);
       }
     }
     for (const ask of run.asking ?? []) {
-      const key = `${run.run}:ask:${ask.id}`;
-      if (!waiting.has(key)) waiting.set(key, { at: ask.at, words: agentWords(ask.agent.definition) });
+      addWait(run.run, ask.id, ask.at, agentWords(ask.agent.definition));
     }
     for (const ap of run.pendingApprovals ?? []) {
-      const key = `${run.run}:ap:${ap.key}`;
-      if (!waiting.has(key)) waiting.set(key, { at: run.started, words: "An agent" });
+      addWait(run.run, ap.key, run.started, "An agent");
     }
     for (const pq of run.pendingQuestions ?? []) {
-      const key = `${run.run}:pq:${pq.key}`;
-      if (!waiting.has(key)) waiting.set(key, { at: run.started, words: "An agent" });
+      addWait(run.run, pq.key, run.started, "An agent");
     }
   }
   const agents = Object.fromEntries((head.agents ?? []).map(a => [a.id, a.definition]));
