@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { playedWorld } from "../../../src/engine/places-in-play";
 import { initialState } from "../../../src/engine/world-state";
 import { editMap } from "../../../src/iface/map/edit";
@@ -7,15 +7,22 @@ import { MAP_DEFAULTS } from "../../../src/shared/map-config";
 import { walk } from "../../../src/packs/space/core/grid-path";
 import { printMap } from "../../../src/iface/map/print";
 import { isRecord } from "../../../src/shared/json";
-import { testStore } from "../../store/fixtures";
+import { type TestStore, testStore } from "../../store/fixtures";
 import { CELLAR, picture, registry, worldWith } from "./fixtures";
 
+const stores: TestStore[] = [];
+afterEach(async () => {
+  for (const t of stores.splice(0)) await t.close();
+});
+
 describe("changing part of a grid", () => {
-  test("walls up a door, sets a table in a rectangle and water on a line, kept square by square over the world's own map", () => {
+  test("walls up a door, sets a table in a rectangle and water on a line, kept square by square over the world's own map", async () => {
     const world = worldWith(CELLAR);
-    const { s, revision } = testStore({ world });
-    s.createChat({ id: "c", revision });
-    const turn = s.beginTurn({ chat: "c", kind: "normal" });
+    const ts = await testStore({ world });
+    stores.push(ts);
+    const { s, revision } = ts;
+    await s.createChat({ id: "c", revision });
+    const turn = await s.beginTurn({ chat: "c", kind: "normal" });
     const start = initialState(world, revision, registry());
     const edited = editMap(
       world,
@@ -40,7 +47,7 @@ describe("changing part of a grid", () => {
       { code: "not_in_legend", values: { symbol: "?" } },
       { code: "fell_off", values: { stroke: 5, symbol: "#", count: 1, width: 9, height: 5 } },
     ]);
-    const { changes, state } = s.addChanges(turn.id, edited.changes.map((c) => ({ ...c, by: "gm", source: "gm" as const })));
+    const { changes, state } = await s.addChanges(turn.id, edited.changes.map((c) => ({ ...c, by: "gm", source: "gm" as const })));
     // The squares of a symbol no legend names are a change of their own, which stands as assumed.
     expect(changes.map((c) => [c.op, c.applied, c.reports, c.standing ?? null])).toEqual([
       ["space.squares", true, [], null],

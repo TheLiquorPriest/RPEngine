@@ -3,46 +3,39 @@
 // `WORLD_QUERY` (`spot`, `at: "place:..."`, and `at: "quests"`) offload long historical folds to the
 // worker thread with 0 errors and 0 `guardLong` warnings.
 
-import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
 import type { JsonObject, Scope } from "rp-harness/contracts";
 import type { ToolCtx, ToolResult } from "../../src/shared/host-contracts";
-import { openDatabase, WriteQueue } from "../../src/app/database";
+import { WriteQueue } from "../../src/app/database";
 import { Workers } from "../../src/app/workers/pool";
 import { readLimits } from "../../src/app/workers/reads";
 import { loadGuidance } from "../../src/app/guidance";
 import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
 import { answerLines } from "../../src/iface/tools";
-import { CAST_MIGRATIONS } from "../../src/cast/schema";
 import { sliceOf } from "../../src/store/realities";
 import { putBindings } from "../../src/lore/bindings";
-import { LORE_MIGRATIONS } from "../../src/lore/schema";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { hashJson } from "../../src/shared/hash";
-import { awayAgain, type FoldDone, type FoldJob, type StoreBrief } from "../../src/store/away";
-import { foldAway } from "../../src/store/away-thread";
+import type { OffloadFoldFn, OffloadFoldInput } from "../../src/store/away";
 import { timeDue } from "../../src/store/due";
-import { migrateStore } from "../../src/store/schema";
+import { foldSteps } from "../../src/store/fold";
 import { openStore } from "../../src/store/store";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { RPE_GUIDANCE } from "../../src/tree/shipped";
 import { compiledSpot } from "../../src/turn/world-overview";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CHAT, DUE, PORTS, registry, USER, world } from "./rig";
 
-const folder = mkdtempSync(join(tmpdir(), "rpe-wq-offthread-"));
-afterAll(() => rmSync(folder, { recursive: true, force: true }));
-
-function threadOn(file: string): { path: string; jobs: FoldJob[]; run(brief: StoreBrief, job: FoldJob): Promise<FoldDone> } {
-  const jobs: FoldJob[] = [];
+function offloadRecorder(storeRef: { current: ReturnType<typeof openStore> | null }): { jobs: OffloadFoldInput[]; offloadFold: OffloadFoldFn } {
+  const jobs: OffloadFoldInput[] = [];
   return {
-    path: file,
     jobs,
-    run: async (brief, job) => {
-      jobs.push(job);
-      return foldAway({ brief, job }, [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA]);
+    offloadFold: async (input) => {
+      jobs.push(input);
+      const res = foldSteps(storeRef.current!.envOf(input.user), input.start, input.steps);
+      return { ...res, snapshots: [] };
     },
   };
 }
@@ -74,37 +67,38 @@ function shippedFilesPort(): FilesPort {
   } as unknown as FilesPort;
 }
 
-test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quests) fold >600-change history off-thread with 0 errors and 0 guardLong warnings", async () => {
-  const file = join(folder, "long-chat.db");
-  const away = threadOn(file);
+test("compiledSpot and WORLD_QUERY (spot, place, quests) fold >600-change history via offloadFold with 0 errors and 0 guardLong warnings", async () => {
+  const storeRef: { current: ReturnType<typeof openStore> | null } = { current: null };
+  const away = offloadRecorder(storeRef);
   const said: string[] = [];
   const doc = world();
   const revision = hashJson(doc);
-  const db = openDatabase(file, 2_000);
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
 
   // Default workerFoldAt is 500; we record >600 changes before setting a place fact and a quest stage
   // so folding historical turns for `placeLines` -> `factReader` -> `timeOf` and `queryQuests` -> `trailsOf`
-  // exceeds `guardLong`'s bar!
+  // exceeds `workerFoldAt`.
   const store = openStore({
     db,
     registry: registry(),
     worlds: (r: string) => (r === revision ? doc : undefined),
     areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA],
-    away,
+    offloadFold: away.offloadFold,
     workerFoldAt: 500,
     snapshotEvery: 10_000,
     turnStatesKept: 0,
     log: (message) => said.push(message),
   });
+  storeRef.current = store;
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
   const workers = new Workers({ threads: 1, name: "read", log: { debug() {}, info() {}, warn() {}, error() {} } });
 
   try {
-    await writes.run(() => {
-      s.putWorld(revision, doc);
-      s.createChat({ id: CHAT, world: doc.id, revision });
+    await writes.run(async () => {
+      await s.putWorld(revision, doc);
+      await s.createChat({ id: CHAT, world: doc.id, revision });
     });
 
     // Build >600 changes along the chat path before recording a place fact and a quest update.
@@ -125,7 +119,6 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
       (
         await engineTools({
           store: s,
-          offThread: <T>(read: () => T) => store.offThread(read),
           env: store.env,
           writes,
           files: shippedTexts(),
@@ -176,23 +169,16 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     const guidance = loadGuidance(filesPort, scope);
     const noopLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
 
-    // 1. `compiledSpot` inside `awayAgain` (non-turn route mode, e.g. Agents page preview):
-    // Even if a caller catches errors (as Agents page previews do), `compiledSpot` must NOT throw FoldAway!
+    // 1. `compiledSpot` (non-turn route mode, e.g. Agents page preview):
     store.dropCaches();
     away.jobs.length = 0;
     said.length = 0;
-    const spotBlock = await awayAgain(async () => {
-      try {
-        return await compiledSpot(
-          { store, files: filesPort, due: DUE, log: noopLog },
-          { user: USER, chat: CHAT, session: "no-session" },
-          guidance,
-          ["common_room"],
-        );
-      } catch (error) {
-        throw new Error(`compiledSpot threw inside route preview: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    });
+    const spotBlock = await compiledSpot(
+      { store, files: filesPort, due: DUE, log: noopLog },
+      { user: USER, chat: CHAT, session: "no-session" },
+      guidance,
+      ["common_room"],
+    );
     expect(spotBlock).not.toBeNull();
     expect(spotBlock?.text).toContain("Patched after the storm.");
     expect(away.jobs.length).toBeGreaterThan(0);
@@ -229,12 +215,10 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     expect(resQuests.error).toBeFalsy();
     expect(resQuests.content.map((c) => (c.type === "text" ? c.text : "")).join("\n")).toContain("The sealed letter");
     // Unlike historical place evidence, current quest status is materialized.
-    expect(s.projections.native(CHAT, headTurn.id)).toBe(true);
+    expect(await s.projections.native(CHAT, headTurn.id)).toBe(true);
     expect(away.jobs).toHaveLength(0);
     expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
 
-    const binding = LORE_MIGRATIONS.find((m) => m.version === 10)!;
-    if ("sql" in binding) await writes.run(() => db.run(binding.sql));
     let source = { title: "Atlas", revision: "v2" };
     const looked: string[] = [];
     const aliases: string[] = [];
@@ -257,12 +241,12 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     expect((await query({ at: "quests" })).content).toEqual(resQuests.content);
     expect(away.jobs).toHaveLength(0);
     expect((await query({ spot: "table" })).content).toEqual((await callWq({ spot: "table" })).content);
-    await writes.run(() => {
+    await writes.run(async (tx) => {
       const place = [{ record: "place:common_room", linked: true, aspect: "layout" }];
-      putBindings(db, USER, "e-1", "owner", place, null, 1);
-      putBindings(db, USER, "e-2", "run", place, null, 2);
-      putBindings(db, USER, "e-2", "owner", [{ ...place[0]!, record: "place:cellar" }], null, 3);
-      putBindings(db, "other", "e-3", "owner", place, null, 4);
+      await putBindings(tx, USER, "e-1", "owner", place, null, 1);
+      await putBindings(tx, USER, "e-2", "run", place, null, 2);
+      await putBindings(tx, USER, "e-2", "owner", [{ ...place[0]!, record: "place:cellar" }], null, 3);
+      await putBindings(tx, "other", "e-3", "owner", place, null, 4);
     });
     expect((await query({ at: "place:common_room" })).error).toBeFalsy();
     expect(looked).toEqual(["e-1"]);
@@ -302,37 +286,39 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     await workers.close();
     await writes.close();
     store.close();
+    await pg.close();
   }
 });
 
 test("compiledSpot and WORLD_QUERY fold 12+ distinct historical fact turns (> statesPerChat = 8) on a cold cache with 0 LRU thrashing and 0 guardLong warnings", async () => {
-  const file = join(folder, "many-fact-turns.db");
-  const away = threadOn(file);
+  const storeRef: { current: ReturnType<typeof openStore> | null } = { current: null };
+  const away = offloadRecorder(storeRef);
   const said: string[] = [];
   const doc = world();
   const revision = hashJson(doc);
-  const db = openDatabase(file, 2_000);
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
 
   const store = openStore({
     db,
     registry: registry(),
     worlds: (r: string) => (r === revision ? doc : undefined),
     areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA],
-    away,
+    offloadFold: away.offloadFold,
     workerFoldAt: 500,
     statesPerChat: 8,
     snapshotEvery: 10_000,
     turnStatesKept: 0,
     log: (message) => said.push(message),
   });
+  storeRef.current = store;
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
 
   try {
-    await writes.run(() => {
-      s.putWorld(revision, doc);
-      s.createChat({ id: CHAT, world: doc.id, revision });
+    await writes.run(async () => {
+      await s.putWorld(revision, doc);
+      await s.createChat({ id: CHAT, world: doc.id, revision });
     });
 
     // Build >550 changes along the chat path so every subsequent turn exceeds `workerFoldAt = 500`.
@@ -353,7 +339,6 @@ test("compiledSpot and WORLD_QUERY fold 12+ distinct historical fact turns (> st
       (
         await engineTools({
           store: s,
-          offThread: <T>(read: () => T) => store.offThread(read),
           env: store.env,
           writes,
           files: shippedTexts(),
@@ -442,12 +427,13 @@ test("compiledSpot and WORLD_QUERY fold 12+ distinct historical fact turns (> st
   } finally {
     await writes.close();
     store.close();
+    await pg.close();
   }
 });
 
 test("a held question rechecks the actual trial, reality, authorization and generation before handing a source to its reader", async () => {
-  const db = openDatabase(join(folder, "trials.db"), 2000);
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
   const doc = world();
   const revision = hashJson(doc);
   const store = openStore({ db, registry: registry(), worlds: (r) => r === revision ? doc : undefined });
@@ -455,17 +441,13 @@ test("a held question rechecks the actual trial, reality, authorization and gene
   const s = store.user(USER);
   const workers = new Workers({ threads: 1, name: "trial", log: { debug() {}, info() {}, warn() {}, error() {} } });
   try {
-    const turn = await writes.run(() => {
-      for (const m of CAST_MIGRATIONS) {
-        if ("sql" in m) db.run(m.sql);
-        else m.up(db, USER);
-      }
-      s.putWorld(revision, doc);
-      s.createChat({ id: CHAT, world: doc.id, revision });
-      return s.beginTurn({ chat: CHAT, kind: "new" });
+    const turn = await writes.run(async () => {
+      await s.putWorld(revision, doc);
+      await s.createChat({ id: CHAT, world: doc.id, revision });
+      return await s.beginTurn({ chat: CHAT, kind: "new" });
     });
     const scope = { user: USER, chat: CHAT, turn: turn.id, session: "s" };
-    const state = structuredClone(s.stateFor(turn.id, null).state);
+    const state = structuredClone((await s.stateFor(turn.id, null)).state);
     const other = structuredClone(sliceOf(state));
     other.reality = { ...other.reality, id: "r2", name: "Hidden inlet" };
     other.world.entities.bram!.fields.mood = "trial-only";
@@ -478,7 +460,7 @@ test("a held question rechecks the actual trial, reality, authorization and gene
     const tools = await engineTools({
       store: s, env: store.env, writes, files: shippedTexts(), reads: { store, workers, scope: () => scope }, search: stateScan, ...PORTS,
       spotOf: async () => {
-        if (swap) await writes.run(() => db.run("UPDATE turn SET generation = ? WHERE user = ? AND id = ?", ["replacement", USER, turn.id]));
+        if (swap) await writes.run((tx) => tx.run('UPDATE turn SET generation = $1 WHERE "user" = $2 AND id = $3', ["replacement", USER, turn.id]));
         return null;
       },
     });
@@ -516,5 +498,6 @@ test("a held question rechecks the actual trial, reality, authorization and gene
     await workers.close();
     await writes.close();
     store.close();
+    await pg.close();
   }
 });

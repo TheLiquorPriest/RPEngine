@@ -38,7 +38,7 @@ test("an add to a field that holds no number is recorded as given, the value unc
   const r = await t.call("world_apply", { operations: [{ op: "set", at: "bram", key: "mood", add: 2, ...SRC }] });
   expect(r.error).toBeUndefined();
   expect((r.reports ?? []).some((x) => x.includes("holds no number"))).toBe(true);
-  expect(t.s.stateAt(t.turn.id).state.world.entities.bram?.fields.mood).toBe("steady");
+  expect((await t.s.stateAt(t.turn.id)).state.world.entities.bram?.fields.mood).toBe("steady");
   expect((dataOf(r).operations as JsonObject[])[0]?.applied).toBe(true);
 });
 
@@ -47,7 +47,7 @@ test("an operation that recorded nothing is not applied, and a fact names the la
   const story = await t.call("world_apply", { operations: [{ op: "fact", about: "wren", key: "coin", value: "spent most of it", lane: "story", ...SRC }] });
   expect(story.error).toBeUndefined();
   expect((dataOf(story).operations as JsonObject[])[0]?.lane).toBe("story");
-  expect(t.s.changes(t.turn.id).at(-1)?.lane).toBe("story");
+  expect((await t.s.changes(t.turn.id)).at(-1)?.lane).toBe("story");
   const bad = await t.call("world_apply", { operations: [{ op: "fact", about: "wren", key: "coin", value: "x", lane: "elsewhere", ...SRC }] });
   expect(bad.error).toBe(true);
   expect(texts(bad)[0]).toContain("It is one of: engine, story");
@@ -70,7 +70,7 @@ test("a throw in a tool is answered as a fault, logged, with the error in the de
 
 test("a turn whose staged changes were dropped, a job that has ended and a turn joined to another are told, and record nothing", async () => {
   const t = await rig();
-  const before = t.s.changes(t.turn.id).length;
+  const before = (await t.s.changes(t.turn.id)).length;
   const set = { operations: [{ op: "set", at: "bram", key: "mood", value: "sour", ...SRC }] };
   const run = async (ctx: ToolCtx): Promise<ToolResult> => t.tools.get("world_apply")?.run(set, ctx) as Promise<ToolResult>;
 
@@ -94,5 +94,5 @@ test("a turn whose staged changes were dropped, a job that has ended and a turn 
   const dropped = await run(ctxOf(other.id));
   expect(dropped.error).toBe(true);
   expect(texts(dropped)[0]).toContain(other.id);
-  expect(t.s.changes(t.turn.id).length).toBe(before);
+  expect((await t.s.changes(t.turn.id)).length).toBe(before);
 });

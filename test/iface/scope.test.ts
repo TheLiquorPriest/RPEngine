@@ -18,7 +18,7 @@ test("a call of no turn is recorded as his own change, a roll of no turn is draw
   const talk = await as(null, "world_apply", set("sour"));
   expect(talk.error).toBeUndefined();
   expect(JSON.stringify(talk.content)).not.toContain("turn_needed");
-  const own = t.s.ownerChanges(CHAT);
+  const own = await t.s.ownerChanges(CHAT);
   expect(own.length).toBe(1);
   expect(own[0]).toMatchObject({ by: "assistant", job: null });
   expect(JSON.stringify((await as(null, "world_query", { at: "bram" })).content)).toContain("sour");
@@ -38,8 +38,8 @@ test("a call of no turn is recorded as his own change, a roll of no turn is draw
 
   // His own write of a job that has ended is told, and records nothing.
   await t.writes.run(() => t.s.endJob("job-1"));
-  const before = t.s.ownerChanges(CHAT).length;
+  const before = (await t.s.ownerChanges(CHAT)).length;
   const late = await as("job-1", "world_apply", set("late"));
   expect(JSON.stringify(late.content)).toContain("job-1");
-  expect(t.s.ownerChanges(CHAT).length).toBe(before);
+  expect((await t.s.ownerChanges(CHAT)).length).toBe(before);
 });

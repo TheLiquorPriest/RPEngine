@@ -34,7 +34,7 @@ describe("the reads say what they did", () => {
     const t = await rig();
     const set = await t.call("world_apply", { operations: [{ op: "set", at: "wren", key: "cash", value: "40", ...SRC }] });
     expect(set.error).toBeUndefined();
-    expect(t.s.stateAt(t.turn.id).state.world.accounts.acct_wren).toBe(4000);
+    expect((await t.s.stateAt(t.turn.id)).state.world.accounts.acct_wren).toBe(4000);
     const forty = await t.call("world_apply", { operations: [{ op: "set", at: "wren", key: "cash", value: "forty", ...SRC }] });
     expect(forty.error).toBe(true);
     expect(texts(forty)[0]).toContain("value cannot be read");
@@ -56,7 +56,7 @@ describe("roll", () => {
     const sum = await t.call("roll", { sum: "12.50 * 3 * 1.08" });
     expect(sum.error).toBeUndefined();
     expect(dataOf(sum).sum).toEqual({ expression: "12.50 * 3 * 1.08", total: 40.5 });
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     const half = await t.call("roll", { who: "wren", for: "to climb", dice: "1d20", sum: "2 + 3" });
     expect(((dataOf(half).roll as JsonObject).sum as JsonObject).total).toBe(5);
     const bad = await t.call("roll", { sum: "2 +" });

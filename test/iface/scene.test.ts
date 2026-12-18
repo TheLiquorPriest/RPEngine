@@ -33,7 +33,7 @@ describe("the first turn of a chat with no world", () => {
     expect(r.error).toBeUndefined();
     expect(r.reports ?? []).toEqual(["Operation 7 (fact): no lane was named, so this fact is recorded in the engine lane."]);
     expect((dataOf(r).operations as JsonObject[]).map((o) => o.applied)).toEqual(Array(8).fill(true));
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     const doc = t.deps.env.worlds(state.world.revision);
     if (!doc) throw new Error("no blank world");
     const places = Object.values(playedWorld(doc, state.world).places);
@@ -53,7 +53,7 @@ describe("the first turn of a chat with no world", () => {
     const refused = async (args: JsonObject): Promise<string[]> => {
       const r: ToolResult = await t.call("world_apply", args);
       expect(r.error).toBe(true);
-      expect(t.s.changes(t.turn.id)).toEqual([]);
+      expect((await t.s.changes(t.turn.id))).toEqual([]);
       wordsFromFiles(r);
       return texts(r);
     };

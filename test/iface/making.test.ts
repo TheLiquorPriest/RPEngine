@@ -15,7 +15,7 @@ const ASKED: ItemOpOptions = { ...PLAIN, advise: true };
 async function working(without?: string): Promise<Working> {
   const t = await rig();
   const reg = without === undefined ? registry() : createRegistry(ALL_PACKS.filter((p) => p.id !== without));
-  return new Working(reg, world(), t.s.stateAt(t.turn.id).state.world);
+  return new Working(reg, world(), (await t.s.stateAt(t.turn.id)).state.world);
 }
 
 const idOf = (out: ItemOpApplied | ItemOpRefusal): string => ("made" in out && out.made !== undefined ? out.made : "");

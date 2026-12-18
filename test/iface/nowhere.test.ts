@@ -17,7 +17,7 @@ describe("never at a place that is not there", () => {
     expect(r.error).toBe(true);
     expect(texts(r).some((x) => x.startsWith("Operation 2 (horizon): there is nothing called place:keepers_kitchen"))).toBe(true);
     expect(texts(r).some((x) => x.includes("kept on the horizon as words"))).toBe(false);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     wordsFromFiles(r);
   });
 
@@ -29,7 +29,7 @@ describe("never at a place that is not there", () => {
     await t.writes.run(() => t.s.addChanges(t.turn.id, [{ lane: "story", op: HORIZON.op, value: { list: [{ at: "place:keepers_kitchen", depth: "full" }] }, by: "author-1" }]));
     const person = await t.call("world_apply", { operations: [{ op: "spawn", kind: "person", name: "Ida Pell", at: "the back room", source: src }] });
     const thing = await t.call("world_apply", { operations: [{ op: "spawn", name: "Wet coat", on: "the peg by the stove", source: src }] });
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     const doc = t.deps.env.worlds(state.world.revision);
     if (!doc) throw new Error("no blank world");
     const places = new Set(Object.keys(playedWorld(doc, state.world).places));

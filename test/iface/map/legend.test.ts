@@ -2,7 +2,7 @@
 // each symbol's value a few words, not one of the format's kinds of square. Played as the harness
 // plays a call (checked and coerced by pi, then run). Every name here is made up.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { HostTool, ToolResult } from "../../../src/shared/host-contracts";
 import type { JsonObject } from "rp-harness/contracts";
@@ -34,9 +34,15 @@ async function play(t: Rig, tool: string, args: JsonObject): Promise<ToolResult>
   return r;
 }
 
+const rigs: Rig[] = [];
+afterEach(async () => {
+  for (const t of rigs.splice(0)) await t.close?.();
+});
+
 /** A blank world with an island and a keeper on it, the island with no map yet. */
 async function island(): Promise<Rig> {
   const t = await rig({}, "blank");
+  rigs.push(t);
   const r = await t.call("world_apply", {
     operations: [
       { op: "place", kind: "place", name: "Gull Skerry", ...SRC },
@@ -85,11 +91,11 @@ describe("a map's legend given in words", () => {
 
   test("a symbol of more than one character is answered with what a legend entry holds, and nothing is recorded", async () => {
     const t = await island();
-    const before = t.s.changes(t.turn.id).length;
+    const before = (await t.s.changes(t.turn.id)).length;
     const r = await play(t, "map_lay", { place: "Gull Skerry", rows: ROWS, legend: { ...LIVE_LEGEND, "~~": "deep water" }, ...SRC });
     expect(r.error).toBe(true);
     expect(texts(r)[0]).toStartWith('map_lay: legend ~~ cannot be read, you sent "deep water". A legend entry is one character, and what its squares are: wall, floor or door;');
-    expect(t.s.changes(t.turn.id).length).toBe(before);
+    expect((await t.s.changes(t.turn.id)).length).toBe(before);
   });
 
   test("map_edit reads its legend the same way", async () => {

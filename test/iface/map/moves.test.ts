@@ -1,13 +1,19 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mapLines } from "../../../src/iface/map/words";
 import { gridMoves } from "../../../src/iface/map/moves";
 import { shippedTexts } from "../../../src/iface/texts";
+import { hashJson } from "../../../src/shared/hash";
 import type { JsonObject } from "../../../src/shared/json";
 import type { MapDoc, WorldDoc } from "../../../src/shared/world";
 import { initialStoreState, type FoldEnv } from "../../../src/store/fold";
 import type { StoreState } from "../../../src/store/types";
-import { testStore } from "../../store/fixtures";
+import { type TestStore, testStore } from "../../store/fixtures";
 import { INN, registry, worldWith } from "./fixtures";
+
+const stores: TestStore[] = [];
+afterEach(async () => {
+  for (const t of stores.splice(0)) await t.close();
+});
 
 const ZONED: MapDoc = { id: "market_zoned", scope: "market_square", layout: ["hh...", "hh...", "....."], legend: { h: { zone: "fountain" } }, cellMeters: 1.524 };
 
@@ -19,24 +25,26 @@ function innWorld(): WorldDoc {
 }
 
 function stateOf(world: WorldDoc): { env: FoldEnv; state: StoreState; revision: string } {
-  const { revision, worlds } = testStore({ world });
-  const env: FoldEnv = { registry: registry(), worlds: (r) => worlds.get(r) };
+  const revision = hashJson(world);
+  const env: FoldEnv = { registry: registry(), worlds: (r) => (r === revision ? world : undefined) };
   const state = initialStoreState(env, revision);
   if (!state) throw new Error("no state");
   return { env, state, revision };
 }
 
 describe("placing on squares for the everyday operations", () => {
-  test("a square given is recorded as today's position event, and applies", () => {
+  test("a square given is recorded as today's position event, and applies", async () => {
     const world = innWorld();
     const { env, state } = stateOf(world);
     const placed = gridMoves().place({ state, env, who: "wren", place: "common_room", square: [6, 5] });
     expect(placed).toEqual({ events: [{ type: "space.pos", data: { entity: "wren", at: { scope: "common_room", x: 5, y: 4 }, from: null } }] });
-    const { s, revision } = testStore({ world });
-    s.createChat({ id: "c", revision });
-    const turn = s.beginTurn({ chat: "c", kind: "normal" });
+    const ts = await testStore({ world });
+    stores.push(ts);
+    const { s, revision } = ts;
+    await s.createChat({ id: "c", revision });
+    const turn = await s.beginTurn({ chat: "c", kind: "normal" });
     const events = "events" in placed ? placed.events : [];
-    const { changes, state: after } = s.addChanges(turn.id, events.map((e: JsonObject) => ({ lane: "engine" as const, op: "space.pos", value: e })));
+    const { changes, state: after } = await s.addChanges(turn.id, events.map((e: JsonObject) => ({ lane: "engine" as const, op: "space.pos", value: e })));
     expect(changes[0]?.applied).toBe(true);
     expect(after.world.entities.wren?.fields).toMatchObject({ x: 5, y: 4 });
   });

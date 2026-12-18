@@ -11,8 +11,7 @@
 // - GM's `world:due` includes `world_step` / `world_step_off` and `reality_rests` / `reality_runs`
 //   while `offscreen:due` no longer does.
 
-import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { AgentRef } from "../../src/shared/host-contracts";
 import type { FilesPort, JsonObject } from "rp-harness/contracts";
@@ -27,17 +26,20 @@ import { PLACE_STORE_AREA, promisesOf, placeSliceOf } from "../../src/places/fol
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { openStore } from "../../src/store/store";
-import { migrateStore } from "../../src/store/schema";
 import { readPart } from "../../src/store/words";
 import { worldSpot } from "../../src/store/spot";
 import { WORLD_STATE_DEFAULTS } from "../../src/store/world-state";
 import { timeDue } from "../../src/store/due";
-import { CAST_MIGRATIONS } from "../../src/cast";
 import { givenViews, type EventsDeps } from "../../src/turn/events";
 import { TurnLedgerStore } from "../../src/turn/ledger";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { mapView, NO_WORDING, SHIPPED_GUIDANCE } from "../../src/iface/index";
-import { CHAT, dataOf, registry, rig, texts, USER, world } from "./rig";
+import { openTestPgDb } from "../helpers/pg-test";
+import { CHAT, dataOf, registry, type Rig, rig, texts, USER, world } from "./rig";
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
 
 const WORLD_STATE_LAYOUT = await Bun.file(join(SHIPPED_GUIDANCE, ".prompts", "world-state.md")).text();
 
@@ -196,7 +198,7 @@ describe("4.68 (b), (c), (f): stage operation of world_apply", () => {
     });
     expect(regular.error).toBeUndefined();
     expect(regular.reports).toBeUndefined();
-    expect(placesMade(r.s.stateFor(r.turn.id, null).state.world)).toBe(1);
+    expect(placesMade((await r.s.stateFor(r.turn.id, null)).state.world)).toBe(1);
 
     // `stage` does NOT count toward `placeCap` and emits no `place_past_cap` report even when cap is already reached
     const staged = await r.call("world_apply", {
@@ -206,7 +208,7 @@ describe("4.68 (b), (c), (f): stage operation of world_apply", () => {
     expect(staged.error).toBeUndefined();
     expect(staged.reports).toBeUndefined();
     // Staged place is not counted in `placesMade`
-    expect(placesMade(r.s.stateFor(r.turn.id, null).state.world)).toBe(1);
+    expect(placesMade((await r.s.stateFor(r.turn.id, null)).state.world)).toBe(1);
     const stagedText = texts(staged).join("\n");
     expect(stagedText).toContain("Back Room");
     expect(stagedText).toContain("was made, in Market Square, for b01");
@@ -221,7 +223,7 @@ describe("4.68 (b), (c), (f): stage operation of world_apply", () => {
     expect(overCap.reports?.some((rep) => rep.includes("places in play already"))).toBe(true);
 
     // Promise marks are recorded in the fold-backed place slice (stage and making calls like `place` mark what they were not given, 4.69 (b))
-    const state = r.s.stateFor(r.turn.id, null).state;
+    const state = (await r.s.stateFor(r.turn.id, null)).state;
     const promises = Object.values(promisesOf(placeSliceOf(state)));
     const backRoomPromise = promises.find((p) => p.name === "Back Room");
     expect(backRoomPromise).toBeDefined();
@@ -236,7 +238,7 @@ describe("4.68 (b), (c), (f): stage operation of world_apply", () => {
 
     // Swiping (a fresh turn branching from before this turn) does not carry the Promise
     const swiped = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "new" }));
-    const swipedPromises = Object.values(promisesOf(placeSliceOf(r.s.stateFor(swiped.id, null).state)));
+    const swipedPromises = Object.values(promisesOf(placeSliceOf((await r.s.stateFor(swiped.id, null)).state)));
     expect(swipedPromises.length).toBe(0);
   });
 
@@ -303,8 +305,8 @@ describe("4.68 (b), (c), (f): stage operation of world_apply", () => {
     const placeId = spotRef!.slice("place:".length);
 
     // Verify 12x8 grid from `worldState.spotMedium`
-    const state = r.s.stateFor(r.turn.id, null).state;
-    const played = r.s.viewFor(r.turn.id, null).world;
+    const state = (await r.s.stateFor(r.turn.id, null)).state;
+    const played = (await r.s.viewFor(r.turn.id, null)).world;
     const grid = gridOf(played, placeId);
     expect(grid).toBeDefined();
     expect(grid?.width).toBe(12);
@@ -340,14 +342,14 @@ describe("4.68 (b), (c), (f): stage operation of world_apply", () => {
     const laterRig = await rig({
       beatHour: () => "2031-03-01 10:00",
     });
-    const bramBefore = laterRig.s.stateFor(laterRig.turn.id, null).state.world.entities.bram?.fields.place;
+    const bramBefore = (await laterRig.s.stateFor(laterRig.turn.id, null)).state.world.entities.bram?.fields.place;
     const laterRes = await laterRig.call("world_apply", {
       why: "stage a later beat",
       operations: [{ op: "stage", beat: "b09", name: "Evening Pier", kind: "spot", in: "thornbury", size: "small", present: [{ who: "bram", square: [2, 2] }], source: "author" }],
     });
     expect(laterRes.error).toBeUndefined();
     expect(texts(laterRes).join("\n")).toContain("later hour");
-    expect(laterRig.s.stateFor(laterRig.turn.id, null).state.world.entities.bram?.fields.place).toBe(bramBefore);
+    expect((await laterRig.s.stateFor(laterRig.turn.id, null)).state.world.entities.bram?.fields.place).toBe(bramBefore);
   });
 });
 
@@ -361,7 +363,7 @@ describe("4.68 (d) & (e): spot on a way and grid inside a vehicle", () => {
       operations: [{ op: "place", way: "far_road", along: 0.25, source: "author" }],
     });
     expect(p1.error).toBeUndefined();
-    const w1 = r.s.viewFor(r.turn.id, null).world;
+    const w1 = (await r.s.viewFor(r.turn.id, null)).world;
     const spot1 = Object.values(w1.places).find((p) => p.fields.way === "far_road");
     expect(spot1).toBeDefined();
     expect(spot1!.fields.region).toBe("weather_north");
@@ -375,7 +377,7 @@ describe("4.68 (d) & (e): spot on a way and grid inside a vehicle", () => {
       operations: [{ op: "stage", name: "South Turnout", way: "far_road", along: "24 km from Thornbury", source: "author" }],
     });
     expect(p2.error).toBeUndefined();
-    const w2 = r.s.viewFor(r.turn.id, null).world;
+    const w2 = (await r.s.viewFor(r.turn.id, null)).world;
     const spot2 = Object.values(w2.places).find((p) => p.name === "South Turnout");
     expect(spot2).toBeDefined();
     expect(spot2!.fields.region).toBe("weather_south");
@@ -386,14 +388,14 @@ describe("4.68 (d) & (e): spot on a way and grid inside a vehicle", () => {
       operations: [{ op: "move", who: "wagon", to: spot1!.id, source: "author" }],
     });
     expect(mv1.error).toBeUndefined();
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.wagon?.fields.place).toBe(spot1!.id);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.wagon?.fields.place).toBe(spot1!.id);
 
     const mv2 = await r.call("world_apply", {
       why: "wagon continues to the second turnout",
       operations: [{ op: "move", who: "wagon", to: spot2!.id, source: "author" }],
     });
     expect(mv2.error).toBeUndefined();
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.wagon?.fields.place).toBe(spot2!.id);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.wagon?.fields.place).toBe(spot2!.id);
 
     // 4. Lay a grid INSIDE the wagon via `stage { vehicle: "wagon", size: "small", present: [...] }`
     const stageWagon = await r.call("world_apply", {
@@ -412,8 +414,8 @@ describe("4.68 (d) & (e): spot on a way and grid inside a vehicle", () => {
     expect(stageWagon.error).toBeUndefined();
 
     // Verify grid exists scoped to `wagon` (8x6 from `worldState.spotSmall`)
-    const s3 = r.s.stateFor(r.turn.id, null).state;
-    const w3 = r.s.viewFor(r.turn.id, null).world;
+    const s3 = (await r.s.stateFor(r.turn.id, null)).state;
+    const w3 = (await r.s.viewFor(r.turn.id, null)).world;
     const wagonGrid = gridOf(w3, "wagon");
     expect(wagonGrid).toBeDefined();
     expect(wagonGrid?.width).toBe(8);
@@ -437,8 +439,8 @@ describe("4.68 (d) & (e): spot on a way and grid inside a vehicle", () => {
       source: "author",
     });
     expect(placeRes.error).toBeUndefined();
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.tam?.fields.x).toBe(4);
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.tam?.fields.y).toBe(3);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.tam?.fields.x).toBe(4);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.tam?.fields.y).toBe(3);
 
     const editRes = await r.call("map_edit", {
       at: "wagon",
@@ -475,15 +477,15 @@ describe("4.68 (a) & (g): givenViews for world:spot(<beat>) and GM world:due wit
   test("givenViews serves world:spot(b03) via ledger and includes world_step and reality_rests/reality_runs on world:due", async () => {
     const doc = world();
     const revision = hashJson(doc);
-    const db = new Database(":memory:");
-    migrateStore(db);
-    for (const step of HARNESS_MIGRATIONS) db.exec(step.sql);
-    for (const step of CAST_MIGRATIONS) {
-      if ("sql" in step && typeof step.sql === "string") db.exec(step.sql);
-      else if ("up" in step && typeof step.up === "function") step.up(db, USER);
-    }
+    const pg = await openTestPgDb();
+    const { db } = pg;
     const store = openStore({ db, registry: registry(), worlds: (r: string) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
     const writes = new WriteQueue(db, 10);
+    closers.push(async () => {
+      await writes.close();
+      store.close();
+      await pg.close();
+    });
     const ledger = new TurnLedgerStore({
       db,
       writes,

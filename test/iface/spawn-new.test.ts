@@ -15,7 +15,7 @@ describe("spawn of what is there already", () => {
     expect(r.reports?.[0]).toContain("stood under that name already");
     expect(r.reports?.[0]).toContain("[cask]");
     wordsFromFiles(r);
-    const casks = Object.values(t.s.stateAt(t.turn.id).state.world.entities).filter((e) => e.name === "Cask of cider");
+    const casks = Object.values((await t.s.stateAt(t.turn.id)).state.world.entities).filter((e) => e.name === "Cask of cider");
     expect(casks).toHaveLength(2);
   });
 

@@ -8,10 +8,6 @@
 // isolation, `pass_time` `beat` hour recording, and off-stage refusal. Every name and word is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { AgentRef, HostTool, ToolCtx } from "../../src/shared/host-contracts";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { TrialProducer, TrialTransition } from "../../src/iface/trials";
@@ -21,19 +17,23 @@ import type { WorldDoc } from "../../src/shared/world";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
-import { migrateStore } from "../../src/store/schema";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { openStore } from "../../src/store/store";
 import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CHAT as BED_CHAT, openTurnBed, playsWorld, type TurnBed, USER as BED_USER } from "../turn/bed";
-import { CHAT, dataOf, PORTS, registry, rig, texts, USER, wordsFromFiles, world as baseWorld } from "./rig";
+import { CHAT, dataOf, PORTS, registry, type Rig, rig, texts, USER, wordsFromFiles, world as baseWorld } from "./rig";
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
 
 const SRC = { from: "prose", message: "m-1" };
 const beds: TurnBed[] = [];
-const temps: string[] = [];
 
 afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
-  for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 /** Year-boundary world with opening balances, ranged sales flow, late invoice, paid invoice, timesheet, and year close. */
@@ -244,16 +244,16 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect((ops[1]?.due as JsonObject[]).length).toBeGreaterThan(0);
 
     // Nothing was staged on the turn; Bram's mood and clock are untouched.
-    expect(r.s.changes(r.turn.id)).toEqual([]);
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.bram?.fields.mood).toBe("steady");
+    expect((await r.s.changes(r.turn.id))).toEqual([]);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.bram?.fields.mood).toBe("steady");
 
     // Dry-run on a searchable write tool (`gm_set_entity`) keeps nothing too.
     const drySearchable = await r.call("gm_set_entity", { entity: "bram", tier: "supporting", source: SRC, trial: true });
     expect(drySearchable.error).toBeUndefined();
     wordsFromFiles(drySearchable);
     expect(texts(drySearchable).join("\n")).toContain("tried and nothing was kept");
-    expect(r.s.changes(r.turn.id)).toEqual([]);
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.bram?.tier).not.toBe("supporting");
+    expect((await r.s.changes(r.turn.id))).toEqual([]);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.bram?.tier).not.toBe("supporting");
   });
 
   test("(a)(b)(c) two calls in a named trial stand on each other, reads with the name see them across sessions, only owner writes/keeps/drops, and drop records draws", async () => {
@@ -296,7 +296,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     wordsFromFiles(c2);
 
     // Nothing is staged on the turn yet!
-    expect(r.s.changes(r.turn.id)).toEqual([]);
+    expect((await r.s.changes(r.turn.id))).toEqual([]);
 
     // Another session (`author`) CANNOT write into or drop gm's trial.
     const intruderWrite = await callTool(
@@ -338,8 +338,8 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(dropped.error).toBeUndefined();
     wordsFromFiles(dropped);
     expect(texts(dropped).join("\n")).toContain("plan-a is dropped");
-    expect(r.s.changes(r.turn.id)).toEqual([]);
-    const rows = r.s.trials.allOfTurn(r.turn.id);
+    expect((await r.s.changes(r.turn.id))).toEqual([]);
+    const rows = await r.s.trials.allOfTurn(r.turn.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.status).toBe("dropped");
     expect(rows[0]!.draws.some((d) => d.op === "check" && d.what.includes("pick_lock"))).toBe(true);
@@ -360,9 +360,9 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
       { turn: r.turn.id, agent: gm },
     );
     expect(rolled.error).toBeUndefined();
-    const trialRowBeforeKeep = r.s.trials.openByName(r.turn.id, "lock-try")!;
+    const trialRowBeforeKeep = (await r.s.trials.openByName(r.turn.id, "lock-try"))!;
     expect(trialRowBeforeKeep.draws).toHaveLength(1);
-    const trialMood = r.s.trials.openByName(r.turn.id, "lock-try")!.changes.find((c) => c.op === "set" && (c.value as JsonObject).field === "mood")?.value as JsonObject;
+    const trialMood = (await r.s.trials.openByName(r.turn.id, "lock-try"))!.changes.find((c) => c.op === "set" && (c.value as JsonObject).field === "mood")?.value as JsonObject;
     expect(trialMood).toBeDefined();
 
     // Meanwhile, someone else moves Bram's `mood` on the staged state to `"weary"`.
@@ -373,7 +373,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
       { turn: r.turn.id, agent: { id: "author-1", definition: "author", key: "author" } },
     );
     expect(stagedMove.error).toBeUndefined();
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.bram?.fields.mood).toBe("weary");
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.bram?.fields.mood).toBe("weary");
 
     // Keep "lock-try": refuses nothing, writes the trial's exact roll & mood, and reports `trial_kept_over` naming both values!
     const kept = await callTool(r.tools, "trial", { keep: "lock-try" }, { turn: r.turn.id, agent: gm });
@@ -386,15 +386,15 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(keptText).toContain("trial lock-try is kept");
 
     // Staged state holds the exact roll draw & mood from the trial.
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.bram?.fields.mood).toBe(trialMood.value);
-    const keptRow = r.s.trials.allOfTurn(r.turn.id).find((t) => t.name === "lock-try")!;
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.bram?.fields.mood).toBe(trialMood.value);
+    const keptRow = (await r.s.trials.allOfTurn(r.turn.id)).find((t) => t.name === "lock-try")!;
     expect(keptRow.status).toBe("kept");
     expect(keptRow.draws).toEqual(trialRowBeforeKeep.draws);
     expect(accepted.map(a => a.action)).toEqual(["open", "rehearse", "keep"]);
     expect(accepted.every(a => a.trial.id === keptRow.id)).toBe(true);
     expect(accepted[1].rehearsal?.rows.map(row => row.value)).toEqual(trialRowBeforeKeep.changes.map(row => row.value));
     expect(accepted[1].rehearsal?.rows.every(row => row.applied && row.id < 0)).toBe(true);
-    expect(accepted[2].changes).toEqual(r.s.changes(r.turn.id).slice(-trialRowBeforeKeep.changes.length).map(row => row.id));
+    expect(accepted[2].changes).toEqual((await r.s.changes(r.turn.id)).slice(-trialRowBeforeKeep.changes.length).map(row => row.id));
   });
 
   test("(c) keep with until stages up to each hour/beat across events on either side of the cut and matches whole-span state, dates, and draws", async () => {
@@ -415,10 +415,15 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     // Rig B: same exact trial opened with the same turn id & owner, kept whole in one call.
     const makeSameTurnRig = async (turnId: string) => {
       const revision = hashJson(doc);
-      const db = new Database(":memory:");
-      migrateStore(db);
+      const pg = await openTestPgDb();
+      const { db } = pg;
       const store = openStore({ db, registry: registry(), worlds: (r) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
       const writes = new WriteQueue(db, 10);
+      closers.push(async () => {
+        await writes.close();
+        store.close();
+        await pg.close();
+      });
       const s = store.user(USER);
       await writes.run(() => s.createChat({ id: CHAT, world: doc.id, revision }));
       const turn = await writes.run(() => s.beginTurn({ id: turnId, chat: CHAT, kind: "new" }));
@@ -452,8 +457,8 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     wordsFromFiles(k1);
     expect(texts(k1).join("\n")).toContain("kept up to");
     expect(texts(k1).join("\n")).toContain("stays in the trial for the next keep");
-    const stateAfterK1 = splitRig.s.stateFor(splitRig.turn.id, null).state.world;
-    expect(stateAfterK1.clock).toBeLessThan(wholeRig.s.stateFor(wholeRig.turn.id, null).state.world.clock);
+    const stateAfterK1 = (await splitRig.s.stateFor(splitRig.turn.id, null)).state.world;
+    expect(stateAfterK1.clock).toBeLessThan((await wholeRig.s.stateFor(wholeRig.turn.id, null)).state.world.clock);
     // Trial is still open holding the remainder!
     expect(splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).not.toBeNull();
 
@@ -472,8 +477,8 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).toBeNull();
 
     // Compare final world states, balances, transactions, dates, and draws: MUST match byte-for-byte!
-    const splitFinal = splitRig.s.stateFor(splitRig.turn.id, null).state.world;
-    const wholeFinal = wholeRig.s.stateFor(wholeRig.turn.id, null).state.world;
+    const splitFinal = (await splitRig.s.stateFor(splitRig.turn.id, null)).state.world;
+    const wholeFinal = (await wholeRig.s.stateFor(wholeRig.turn.id, null)).state.world;
     expect(splitFinal.clock).toBe(wholeFinal.clock);
     expect(splitFinal.accounts).toEqual(wholeFinal.accounts);
     expect(splitFinal.entities).toEqual(wholeFinal.entities);
@@ -543,8 +548,8 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(out).toContain("What the trial inv-rest held past");
     expect(out).toContain("was dropped");
     // Trial is now dropped (no open remainder).
-    expect(r.s.trials.openByName(r.turn.id, "inv-rest")).toBeNull();
-    expect(r.s.trials.allOfTurn(r.turn.id).find((t) => t.name === "inv-rest")?.status).toBe("dropped");
+    expect(await r.s.trials.openByName(r.turn.id, "inv-rest")).toBeNull();
+    expect((await r.s.trials.allOfTurn(r.turn.id)).find((t) => t.name === "inv-rest")?.status).toBe("dropped");
   });
 
   test("(d) two table trials keep independent clocks, wakingWindow reads a table trial automatically, and keep never writes the turn's clock", async () => {
@@ -562,7 +567,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     const refA: AgentRef = { id: "ref-dock", definition: "referee", key: "ref:dock" };
     const refB: AgentRef = { id: "ref-tavern", definition: "referee", key: "ref:tavern" };
     const actor: AgentRef = { id: "char-1", definition: "character", key: "character:wren" };
-    const startClock = r.s.stateFor(r.turn.id, null).state.world.clock;
+    const startClock = (await r.s.stateFor(r.turn.id, null)).state.world.clock;
 
     // Open two concurrent table trials at different beats' hours (`b1` = 10:00, `b2` = 15:00).
     const openDock = await callTool(r.tools, "trial", { open: "play/dock", at: "b1", for: "dock table" }, { turn: r.turn.id, agent: refA });
@@ -571,7 +576,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(openTavern.error).toBeUndefined();
 
     // Neither moved the turn's staged clock; table->beat recorded for both!
-    expect(r.s.stateFor(r.turn.id, null).state.world.clock).toBe(startClock);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.clock).toBe(startClock);
     expect(tableBeats).toEqual([
       { table: "play/dock", beat: "b1" },
       { table: "play/tavern", beat: "b2" },
@@ -607,7 +612,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(tavernMove.error).toBeUndefined();
 
     // Staged clock is STILL untouched!
-    expect(r.s.stateFor(r.turn.id, null).state.world.clock).toBe(startClock);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.clock).toBe(startClock);
 
     // Piece woken by `play/dock` reads `play/dock` automatically WITHOUT naming `trial:`!
     const autoDock = await callTool(r.tools, "world_query", { at: "bram", depth: "full" }, { turn: r.turn.id, agent: actor, wakingWindow: "play/dock" });
@@ -625,65 +630,72 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(keptDock.error).toBeUndefined();
     wordsFromFiles(keptDock);
     expect(texts(keptDock).join("\n")).toContain("The clock is not among them: time counted at a table is that table's own.");
-    expect(r.s.stateFor(r.turn.id, null).state.world.entities.bram?.fields.mood).toBe("salt-stung");
-    expect(r.s.stateFor(r.turn.id, null).state.world.clock).toBe(startClock);
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.entities.bram?.fields.mood).toBe("salt-stung");
+    expect((await r.s.stateFor(r.turn.id, null)).state.world.clock).toBe(startClock);
   });
 
   test("(b) a named trial survives an RPE restart with its state, seed, calls, and draws intact", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "rpe-trial-restart-"));
-    temps.push(dir);
-    const dbPath = join(dir, "rpe.sqlite");
+    const pg = await openTestPgDb();
     const doc = richSpanWorld();
     const revision = hashJson(doc);
     const gm: AgentRef = { id: "gm-1", definition: "gm", key: "gm" };
 
-    // Process 1: open DB, open trial "overnight", make 2 calls (including a check roll), then close DB!
+    // Process 1: open DB, open trial "overnight", make 2 calls (including a check roll), then close pool!
     let turnId = "";
     let drawBeforeRestart = "";
-    {
-      const db1 = new Database(dbPath);
-      migrateStore(db1);
-      const store1 = openStore({ db: db1, registry: registry(), worlds: (r) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
-      const writes1 = new WriteQueue(db1, 10);
-      const s1 = store1.user(USER);
-      await writes1.run(() => s1.createChat({ id: CHAT, world: doc.id, revision }));
-      const turn1 = await writes1.run(() => s1.beginTurn({ chat: CHAT, kind: "new" }));
-      turnId = turn1.id;
-      const tools1 = new Map((await engineTools({ store: s1, env: store1.env, writes: writes1, files: shippedTexts(), search: stateScan, ...PORTS })).map((t) => [t.name, t]));
+    try {
+      {
+        const pool1 = openRpePgPool(pg.connectionUrl, { max: 4 });
+        const db1 = new PgDb(pool1, true);
+        const store1 = openStore({ db: db1, registry: registry(), worlds: (r) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
+        const writes1 = new WriteQueue(db1, 10);
+        const s1 = store1.user(USER);
+        await writes1.run(() => s1.createChat({ id: CHAT, world: doc.id, revision }));
+        const turn1 = await writes1.run(() => s1.beginTurn({ chat: CHAT, kind: "new" }));
+        turnId = turn1.id;
+        const tools1 = new Map((await engineTools({ store: s1, env: store1.env, writes: writes1, files: shippedTexts(), search: stateScan, ...PORTS })).map((t) => [t.name, t]));
 
-      expect((await callTool(tools1, "trial", { open: "overnight", for: "survives restart" }, { turn: turnId, agent: gm })).error).toBeUndefined();
-      expect(
-        (await callTool(tools1, "world_apply", { operations: [{ op: "spawn", kind: "item", name: "Storm Lantern", at: "market_square", source: SRC }], trial: "overnight" }, { turn: turnId, agent: gm })).error,
-      ).toBeUndefined();
-      expect(
-        (await callTool(tools1, "world_apply", { operations: [{ op: "act", action: "test_lock", who: "bram", source: SRC }], trial: "overnight" }, { turn: turnId, agent: gm })).error,
-      ).toBeUndefined();
-      drawBeforeRestart = JSON.stringify(s1.trials.openByName(turnId, "overnight")!.draws);
-      db1.close();
-    }
+        expect((await callTool(tools1, "trial", { open: "overnight", for: "survives restart" }, { turn: turnId, agent: gm })).error).toBeUndefined();
+        expect(
+          (await callTool(tools1, "world_apply", { operations: [{ op: "spawn", kind: "item", name: "Storm Lantern", at: "market_square", source: SRC }], trial: "overnight" }, { turn: turnId, agent: gm })).error,
+        ).toBeUndefined();
+        expect(
+          (await callTool(tools1, "world_apply", { operations: [{ op: "act", action: "test_lock", who: "bram", source: SRC }], trial: "overnight" }, { turn: turnId, agent: gm })).error,
+        ).toBeUndefined();
+        drawBeforeRestart = JSON.stringify((await s1.trials.openByName(turnId, "overnight"))!.draws);
+        await writes1.close();
+        store1.close();
+        await db1.close();
+      }
 
-    // Process 2 (fresh restart on the same SQLite file): trial is still open with all state, calls, and draws!
-    {
-      const db2 = new Database(dbPath);
-      const store2 = openStore({ db: db2, registry: registry(), worlds: (r) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
-      const writes2 = new WriteQueue(db2, 10);
-      const s2 = store2.user(USER);
-      const tools2 = new Map((await engineTools({ store: s2, env: store2.env, writes: writes2, files: shippedTexts(), search: stateScan, ...PORTS })).map((t) => [t.name, t]));
+      // Process 2 (fresh restart on the same PostgreSQL database): trial is still open with all state, calls, and draws!
+      {
+        const pool2 = openRpePgPool(pg.connectionUrl, { max: 4 });
+        const db2 = new PgDb(pool2, true);
+        const store2 = openStore({ db: db2, registry: registry(), worlds: (r) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
+        const writes2 = new WriteQueue(db2, 10);
+        const s2 = store2.user(USER);
+        const tools2 = new Map((await engineTools({ store: s2, env: store2.env, writes: writes2, files: shippedTexts(), search: stateScan, ...PORTS })).map((t) => [t.name, t]));
 
-      const listed = await callTool(tools2, "trial", { list: true }, { turn: turnId, agent: gm });
-      expect(listed.error).toBeUndefined();
-      expect(texts(listed).join("\n")).toContain("overnight");
-      expect(JSON.stringify(s2.trials.openByName(turnId, "overnight")!.draws)).toBe(drawBeforeRestart);
+        const listed = await callTool(tools2, "trial", { list: true }, { turn: turnId, agent: gm });
+        expect(listed.error).toBeUndefined();
+        expect(texts(listed).join("\n")).toContain("overnight");
+        expect(JSON.stringify((await s2.trials.openByName(turnId, "overnight"))!.draws)).toBe(drawBeforeRestart);
 
-      const queried = await callTool(tools2, "world_query", { at: "market_square", depth: "full", trial: "overnight" }, { turn: turnId, agent: gm });
-      expect(queried.error).toBeUndefined();
-      expect(texts(queried).join("\n")).toContain("Storm Lantern");
+        const queried = await callTool(tools2, "world_query", { at: "market_square", depth: "full", trial: "overnight" }, { turn: turnId, agent: gm });
+        expect(queried.error).toBeUndefined();
+        expect(texts(queried).join("\n")).toContain("Storm Lantern");
 
-      const kept = await callTool(tools2, "trial", { keep: "overnight" }, { turn: turnId, agent: gm });
-      expect(kept.error).toBeUndefined();
-      const stateAfter = s2.stateFor(turnId, null).state.world;
-      expect(Object.values(stateAfter.entities).some((e) => e.name === "Storm Lantern")).toBe(true);
-      db2.close();
+        const kept = await callTool(tools2, "trial", { keep: "overnight" }, { turn: turnId, agent: gm });
+        expect(kept.error).toBeUndefined();
+        const stateAfter = (await s2.stateFor(turnId, null)).state.world;
+        expect(Object.values(stateAfter.entities).some((e) => e.name === "Storm Lantern")).toBe(true);
+        await writes2.close();
+        store2.close();
+        await db2.close();
+      }
+    } finally {
+      await pg.close();
     }
   });
 
@@ -761,6 +773,6 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     const swipeTurn = await b.app.writes.run(() => u.beginTurn({ chat: BED_CHAT, kind: "swipe", on: turn1.parent }));
     const ledgerSwipe = await b.turns.ledger.read(BED_USER, BED_CHAT, swipeTurn.id);
     expect(ledgerSwipe.trials).toEqual([]);
-    expect(u.trials.allOfTurn(swipeTurn.id)).toEqual([]);
+    expect(await u.trials.allOfTurn(swipeTurn.id)).toEqual([]);
   }, 60_000);
 });

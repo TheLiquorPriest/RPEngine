@@ -47,8 +47,8 @@ describe("money nobody gave", () => {
     const t = await rig();
     const r = await t.call("world_apply", { operations: [{ op: "pay", who: "tam", to: "bram", amount: 3, for: "a mug of cider", ...PROSE }] });
     expect(r.error).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
-    const world = t.s.stateAt(t.turn.id).state.world;
+    const rows = await t.s.changes(t.turn.id);
+    const world = (await t.s.stateAt(t.turn.id)).state.world;
     expect(madeUp(rows, world, "tam", "bram")).toBe(false);
     expect(world.accounts[`${EXTERNAL_ACCOUNT_PREFIX}tam`]).toBe(-300);
     expect(world.accounts[`${EXTERNAL_ACCOUNT_PREFIX}bram`]).toBe(300);
@@ -65,7 +65,7 @@ describe("money nobody gave", () => {
     const t = await rig();
     const r = await t.call("world_apply", { operations: [{ op: "pay", who: "wren", to: "bram", amount: 3, for: "a mug of cider", ...PROSE }] });
     expect(r.error).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     const opened = rows.filter((row) => row.op === "materialize");
     expect(opened.length).toBe(1);
     expect(opened.every(authored)).toBe(true);
@@ -73,7 +73,7 @@ describe("money nobody gave", () => {
     expect(paid.length).toBeGreaterThan(0);
     expect(paid.every(asSaid)).toBe(true);
     expect(rows.filter(bookkeeping).every(filledIn)).toBe(true);
-    const world = t.s.stateAt(t.turn.id).state.world;
+    const world = (await t.s.stateAt(t.turn.id)).state.world;
     expect(world.accounts.acct_wren).toBe(900);
     expect(madeUp([], world, "wren", "bram")).toBe(false);
     wordsFromFiles(r);
@@ -89,8 +89,8 @@ describe("money nobody gave", () => {
     expect(gift.error).toBeUndefined();
     const credit = await t.call("apply_credit", { who: "odile", product: "loan", amount: 40, term: 12, ...PROSE });
     expect(credit.error).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
-    const world = t.s.stateAt(t.turn.id).state.world;
+    const rows = await t.s.changes(t.turn.id);
+    const world = (await t.s.stateAt(t.turn.id)).state.world;
     expect(madeUp(rows, world, "tam", "bram", "odile", "lamplighters")).toBe(false);
     // Bram holds the one account the call opened, and nothing else.
     const bramsAccounts = Object.values(world.entities).filter((e) => e.kind === "account" && JSON.stringify(e.fields.owners ?? []).includes('"bram"'));
@@ -101,10 +101,10 @@ describe("money nobody gave", () => {
 
   test("a GM correction of an account nobody opened opens it first, as a change of its own outside the correction, and leaves the books as today's correction does", async () => {
     const t = await rig();
-    const before = structuredClone(t.s.stateAt(t.turn.id).state.world);
+    const before = structuredClone((await t.s.stateAt(t.turn.id)).state.world);
     const r = await t.call("gm_adjust_money", { account: "Wren's coin", amount: 5, ...PROSE });
     expect(r.error).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     const opened = rows.filter((row) => row.op === "materialize");
     expect(opened.length).toBe(1);
     expect(opened.every(authored)).toBe(true);
@@ -120,7 +120,7 @@ describe("money nobody gave", () => {
     if (!Array.isArray(events)) throw new Error("the economy corrects an account");
     expect(events.some((e) => e.type === "materialize")).toBe(true);
     for (const e of events as LedgerEvent[]) expect(today.apply(e)).toBeNull();
-    const after = t.s.stateAt(t.turn.id).state.world;
+    const after = (await t.s.stateAt(t.turn.id)).state.world;
     expect(after.accounts.acct_wren).toBe(1700);
     expect(after.accounts).toEqual(today.state.accounts);
     expect(after.materialized).toEqual(today.state.materialized);
@@ -130,10 +130,10 @@ describe("money nobody gave", () => {
 
   test("the band someone the world keeps no accounts for is taken to start from, and the band a payment moves them to, are recorded as assumed in the payment's unit, each today's", async () => {
     const t = await rig();
-    const before = structuredClone(t.s.stateAt(t.turn.id).state.world);
+    const before = structuredClone((await t.s.stateAt(t.turn.id)).state.world);
     const r = await t.call("world_apply", { operations: [{ op: "pay", who: "wren", to: "tam", amount: 20_000, for: "a house by the quay", ...PROSE }] });
     expect(r.error).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     const kept = rows.filter(bookkeeping);
     expect(kept.every(filledIn)).toBe(true);
     // The economy's own bookkeeping for that payment, event for event, each recorded in the payment's unit.
@@ -141,7 +141,7 @@ describe("money nobody gave", () => {
     const payment = rows.filter((row) => row.op !== "materialize");
     expect(new Set(payment.map((row) => (row.value as JsonObject).group)).size).toBe(1);
     expect(payment.filter((row) => !bookkeeping(row)).every(asSaid)).toBe(true);
-    const after = t.s.stateAt(t.turn.id).state.world;
+    const after = (await t.s.stateAt(t.turn.id)).state.world;
     expect(after.entities.tam?.fields.wealth).toBe("comfortable");
     expect(after.accounts[`${EXTERNAL_ACCOUNT_PREFIX}tam`]).toBe(2_000_000);
     wordsFromFiles(r);
@@ -154,10 +154,10 @@ describe("money nobody gave", () => {
     const op = (dataOf(r).operations as JsonObject[])[0];
     expect(op).toMatchObject({ op: "fill_in_detail", applied: true, source: { from: "default" }, standing: "assumed" });
     expect(r.marks).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     expect(rows.map((row) => row.op)).toEqual(["materialize"]);
     expect(rows.every((row) => row.source === "default" && row.standing === "assumed" && row.cite === null)).toBe(true);
-    const world = t.s.stateAt(t.turn.id).state.world;
+    const world = (await t.s.stateAt(t.turn.id)).state.world;
     expect(Object.keys(world.entities).filter((id) => id.startsWith("tam:")).length).toBeGreaterThan(0);
     expect((dataOf(r).changed as JsonObject[]).some((c) => c.new === true && String(c.at).startsWith("entity:tam:"))).toBe(true);
     wordsFromFiles(r);
@@ -165,7 +165,7 @@ describe("money nobody gave", () => {
     // Asked again, nothing more is drawn: the answer says so and nothing is recorded.
     const again = await t.call("fill_in_detail", { who: "tam", part: "money" });
     saidNotReported(again, "nothing was filled in for Tam [tam]");
-    expect(t.s.changes(t.turn.id).length).toBe(rows.length);
+    expect((await t.s.changes(t.turn.id)).length).toBe(rows.length);
     wordsFromFiles(again);
   });
 
@@ -174,7 +174,7 @@ describe("money nobody gave", () => {
     const r = await t.call("fill_in_detail", { who: "tam", part: "manners" });
     expect(r.error).toBe(true);
     expect(texts(r).some((x) => x.includes("gear") && x.includes("money") && x.includes("vehicles"))).toBe(true);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     wordsFromFiles(r);
   });
 });

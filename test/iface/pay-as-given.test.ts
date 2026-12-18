@@ -27,7 +27,7 @@ function moneyWorld(): WorldDoc {
 async function pay(args: JsonObject, doc: WorldDoc = moneyWorld()) {
   const t = await rig({}, doc);
   const r = await t.call("world_apply", { operations: [{ op: "pay", ...args, ...PROSE }] });
-  return { t, r, accounts: () => t.s.stateAt(t.turn.id).state.world.accounts, world: () => t.s.stateAt(t.turn.id).state.world };
+  return { t, r, accounts: async () => (await t.s.stateAt(t.turn.id)).state.world.accounts, world: async () => (await t.s.stateAt(t.turn.id)).state.world };
 }
 
 describe("pay as given", () => {
@@ -38,7 +38,7 @@ describe("pay as given", () => {
     wordsFromFiles(bad.r);
     const closed = await pay({ who: "wren", to: "bram", amount: 90, method: "acct_chk" });
     expect(closed.r.error).toBeUndefined();
-    expect(closed.accounts().acct_chk).toBe(5000 - 9000);
+    expect((await closed.accounts()).acct_chk).toBe(5000 - 9000);
     expect(closed.r.reports?.join(" ")).toContain("Wren's checking [acct_chk] is closed");
     wordsFromFiles(closed.r);
   });
@@ -53,10 +53,10 @@ describe("pay as given", () => {
   test("500 paid into a card that owes 200 moves 500 and reports 300 past what was owed", async () => {
     const { r, accounts } = await pay({ who: "wren", to: "acct_visa", amount: 5, method: "acct_wren" });
     expect(r.error).toBeUndefined();
-    expect(accounts().acct_visa).toBe(-20000 + 500);
+    expect((await accounts()).acct_visa).toBe(-20000 + 500);
     expect(r.reports).toBeUndefined();
     const big = await pay({ who: "wren", to: "acct_visa", amount: 250, method: "acct_wren" });
-    expect(big.accounts().acct_visa).toBe(-20000 + 25000);
+    expect((await big.accounts()).acct_visa).toBe(-20000 + 25000);
     expect(big.r.reports?.join(" ")).toContain("$50.00 past what was owed");
     wordsFromFiles(big.r);
   });
@@ -64,11 +64,11 @@ describe("pay as given", () => {
   test("goods naming the seller's lantern hand it to the payer as sold; goods that name nothing keep the words", async () => {
     const lantern = await pay({ who: "wren", to: "bram", amount: 2, goods: "Lantern" });
     expect(lantern.r.error).toBeUndefined();
-    expect(lantern.world().entities.lantern?.relations).toContainEqual({ type: "in", to: "wren" });
+    expect((await lantern.world()).entities.lantern?.relations).toContainEqual({ type: "in", to: "wren" });
     expect(lantern.r.reports).toBeUndefined();
     const meal = await pay({ who: "wren", to: "bram", amount: 2, goods: "a hot meal" });
     expect(meal.r.error).toBeUndefined();
-    expect(Object.keys(meal.world().entities).length).toBe(Object.keys(moneyWorld().entities).length);
+    expect(Object.keys((await meal.world()).entities).length).toBe(Object.keys(moneyWorld().entities).length);
     expect(meal.r.reports?.join(" ")).toContain("a hot meal");
     wordsFromFiles(meal.r);
   });
@@ -81,18 +81,18 @@ describe("pay as given", () => {
     doc.realism.levels.money = 0;
     const zero = await pay({ who: "tam", to: "bram", amount: 3 }, doc);
     expect(zero.r.error).toBeUndefined();
-    expect(zero.accounts()["economy.external:bram"]).toBe(300);
-    const memo = JSON.stringify(zero.t.s.changes(zero.t.turn.id).map((c) => c.value));
+    expect((await zero.accounts())["economy.external:bram"]).toBe(300);
+    const memo = JSON.stringify((await zero.t.s.changes(zero.t.turn.id)).map((c) => c.value));
     expect(memo).not.toContain("Payment");
   });
 
   test("a payment posts the amount alone; with world_terms it may bring the world's sums, each its own change as assumed", async () => {
     const plain = await pay({ who: "wren", to: "bram", amount: 3, for: "a mug of cider" });
-    const posts = plain.t.s.changes(plain.t.turn.id).filter((c) => c.op === "post");
+    const posts = (await plain.t.s.changes(plain.t.turn.id)).filter((c) => c.op === "post");
     expect(posts.length).toBe(1);
     const termed = await pay({ who: "wren", to: "bram", amount: 3, for: "a mug of cider", world_terms: true });
     expect(termed.r.error).toBeUndefined();
-    for (const c of termed.t.s.changes(termed.t.turn.id).filter((c) => c.op === "post").slice(1)) {
+    for (const c of (await termed.t.s.changes(termed.t.turn.id)).filter((c) => c.op === "post").slice(1)) {
       expect(c.source).toBe("default");
       expect(c.standing).toBe("assumed");
     }

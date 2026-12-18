@@ -2,8 +2,7 @@
 // the world state names the scene's reality only where the chat holds more than one; a character's agent reaches only the realities its
 // character stands in. Every world, place and person here is invented.
 
-import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { HostTool, ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import type { JsonObject } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
@@ -15,11 +14,11 @@ import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { inReality } from "../../src/store/realities";
-import { migrateStore } from "../../src/store/schema";
 import { openStore, type UserStore } from "../../src/store/store";
 import type { StoreState, TurnRow } from "../../src/store/types";
 import { worldState } from "../../src/store/world-state";
 import { type EngineDeps, engineTools, shippedTexts, stateScan } from "../../src/iface/index";
+import { openTestPgDb } from "../helpers/pg-test";
 import { inventedWorld, POV, registry, SHIPPED_LAYOUT } from "../store/fixtures";
 import { dataOf, PORTS, texts, wordsFromFiles } from "./rig";
 
@@ -55,8 +54,13 @@ interface Table {
   s: UserStore;
   turn: TurnRow;
   call(name: string, args: JsonObject, agent?: ToolCtx["agent"]): Promise<ToolResult>;
-  state(): StoreState;
+  state(): Promise<StoreState>;
 }
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
 
 /** The cast's binding of a character to the world's person: the Hollow Vale's Wren is the cast's Wren. */
 const BOUND: NonNullable<EngineDeps["person"]> = (_scope, plays) => (plays === "Wren" ? POV : null);
@@ -65,10 +69,15 @@ const BOUND: NonNullable<EngineDeps["person"]> = (_scope, plays) => (plays === "
 async function table(person: EngineDeps["person"] = BOUND): Promise<Table> {
   const docs = [inventedWorld(), mirrorWorld(), barrenWorld(), mirrorWithWren(), mirrorWithStranger()];
   const byRevision = new Map(docs.map((d) => [hashJson(d), d]));
-  const db = new Database(":memory:");
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
   const store = openStore({ db, registry: registry(), worlds: (r: string) => byRevision.get(r), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
   const writes = new WriteQueue(db, 10);
+  closers.push(async () => {
+    await writes.close();
+    store.close();
+    await pg.close();
+  });
   const s = store.user("user-a");
   const main = docs[0] as WorldDoc;
   await writes.run(() => s.createChat({ id: "chat-a", world: main.id, revision: hashJson(main) }));
@@ -83,7 +92,7 @@ async function table(person: EngineDeps["person"] = BOUND): Promise<Table> {
     if (tool === undefined) throw new Error(`no tool ${name}`);
     return tool.run(args, { scope: { user: "user-a", chat: "chat-a", session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${++calls}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined });
   };
-  return { s, turn, call, state: () => s.stateAt(turn.id).state };
+  return { s, turn, call, state: async () => (await s.stateAt(turn.id)).state };
 }
 
 /** The world state's layout as it stood before realities: the shipped one without the part that names the scene's reality. */
@@ -95,8 +104,8 @@ describe("a chat of one reality", () => {
   test("is handed the world state it was handed before, word for word, and every tool answers as before", async () => {
     const t = await table();
     expect(LAYOUT_BEFORE).not.toBe(SHIPPED_LAYOUT);
-    const now = worldState(t.s, { chat: "chat-a", turn: t.turn.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 });
-    const before = worldState(t.s, { chat: "chat-a", turn: t.turn.id, layout: LAYOUT_BEFORE, charsPerToken: 4 });
+    const now = await worldState(t.s, { chat: "chat-a", turn: t.turn.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 });
+    const before = await worldState(t.s, { chat: "chat-a", turn: t.turn.id, layout: LAYOUT_BEFORE, charsPerToken: 4 });
     expect(now.reality).toBeUndefined();
     expect(now.text).toBe(before.text);
     // A call that names the one reality reads what a call that names none reads.
@@ -115,7 +124,7 @@ describe("a chat of one reality", () => {
       const r = await t.call("world_apply", { operations: ops, ...(reality !== undefined ? { reality } : {}) });
       expect(r.error).toBeUndefined();
       // The turn's id and each row's time are a run's own; nothing else may differ.
-      const rows = t.s.changes(t.turn.id).map(({ turn: _turn, created: _created, ...row }) => row);
+      const rows = (await t.s.changes(t.turn.id)).map(({ turn: _turn, created: _created, ...row }) => row);
       const answer = texts(r).map((x) => x.replaceAll(t.turn.id, "<turn>"));
       return { rows, answer, data: dataOf(r) };
     };
@@ -154,7 +163,7 @@ describe("realities in the tools", () => {
     wordsFromFiles(went);
     expect(went.error).toBeUndefined();
     expect(said(went)).toContain("Wren [wren] went from The Hollow Vale [r1] to Through the door [r2], arriving at Market Square [market_square]");
-    const state = t.state();
+    const state = await t.state();
     expect(state.world.entities[POV]?.fields[AWAY_FIELD]).toBe("r2");
     expect(inReality(state, "r2")?.world.entities[POV]?.fields.place).toBe("market_square");
     // She is read where the call names, and is not there to be found where she left.
@@ -164,21 +173,21 @@ describe("realities in the tools", () => {
     // A write that names the reality is recorded there, and only there.
     const set = await t.call("world_apply", { operations: [{ op: "set", at: "bram", key: "mood", value: "wary", source: SOURCE }], reality: "Through the door" });
     expect(set.error).toBeUndefined();
-    const after = t.state();
+    const after = await t.state();
     expect(inReality(after, "r2")?.world.entities.bram?.fields.mood).toBe("wary");
     expect(after.world.entities.bram?.fields.mood).toBeUndefined();
-    expect(t.s.changes(t.turn.id).at(-1)?.reality).toBe("r2");
+    expect((await t.s.changes(t.turn.id)).at(-1)?.reality).toBe("r2");
   });
 
   test("travel to a world that does not define a traveller's kind is refused with the kinds, and nothing is recorded", async () => {
     const t = await table();
     await t.call("reality_open", { name: "The empty side", world: "world-barren", source: SOURCE });
-    const before = t.s.changes(t.turn.id).length;
+    const before = (await t.s.changes(t.turn.id)).length;
     const r = await t.call("travel", { who: "bram", to: "The empty side", at: "market_square", source: SOURCE });
     expect(r.error).toBe(true);
     expect(said(r)).toContain("the world of The empty side [r2] defines no kind character");
     wordsFromFiles(r);
-    expect(t.s.changes(t.turn.id).length).toBe(before);
+    expect((await t.s.changes(t.turn.id)).length).toBe(before);
   });
 
   test("an opening with scene: true moves the scene, and the world state then names the reality it is in", async () => {
@@ -186,9 +195,9 @@ describe("realities in the tools", () => {
     const r = await t.call("reality_open", { name: "Through the door", world: "The Mirror Vale", scene: true, source: SOURCE });
     expect(said(r)).toContain("The scene is in it now.");
     // One act: the opening and the scene's move are one change, recorded in one write.
-    expect(t.s.changes(t.turn.id).map((c) => [c.op, c.applied, isRecord(c.value) ? c.value.scene : undefined])).toEqual([["store.reality.open", true, true]]);
-    expect(t.state().reality?.id).toBe("r2");
-    const block = worldState(t.s, { chat: "chat-a", turn: t.turn.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 });
+    expect((await t.s.changes(t.turn.id)).map((c) => [c.op, c.applied, isRecord(c.value) ? c.value.scene : undefined])).toEqual([["store.reality.open", true, true]]);
+    expect((await t.state()).reality?.id).toBe("r2");
+    const block = await worldState(t.s, { chat: "chat-a", turn: t.turn.id, layout: SHIPPED_LAYOUT, charsPerToken: 4 });
     expect(block.text.startsWith("The scene is in Through the door [r2], a reality of the world The Mirror Vale: the world state is of that reality alone.")).toBe(true);
     expect(said(await t.call("realities", {}))).toContain("The scene is in Through the door [r2].");
   });
@@ -231,7 +240,7 @@ describe("what a character's agent may know", () => {
     const reached = async (): Promise<unknown[]> => (dataOf(await t.call("realities", {}, wren)).realities as JsonObject[]).map((x) => x.id);
     expect((await t.call("travel", { who: "wren", to: "r2", at: "market_square", as: "wren_here", source: SOURCE })).error).toBeUndefined();
     // The copy left knows the id she goes by where she went.
-    expect(t.state().world.entities[POV]?.fields.reality_away_as).toBe("wren_here");
+    expect((await t.state()).world.entities[POV]?.fields.reality_away_as).toBe("wren_here");
     expect(await reached()).toEqual(["r1", "r2"]);
     // Hale holds wren_here in the far side and is no one she is; once she goes there herself, under yet another id, it is hers too.
     expect((await t.call("travel", { who: "wren_here", to: "r3", at: "market_square", as: "wren_far", reality: "r2", source: SOURCE })).error).toBeUndefined();

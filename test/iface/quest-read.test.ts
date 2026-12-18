@@ -39,8 +39,8 @@ test("a quest moved over two turns reads, in the turn after, as the page reads i
     ["done", null, null, false],
   ]);
   // The page's record of it, at the chat's head.
-  const head = t.s.headState(CHAT).state;
-  const views = withTrails(questViews(doc.tracks, questSliceOf(head)), doc.tracks, trailsOf(t.s, t.deps.env, CHAT, null, doc.tracks, head.world.tracks));
+  const head = (await t.s.headState(CHAT)).state;
+  const views = withTrails(questViews(doc.tracks, questSliceOf(head)), doc.tracks, await trailsOf(t.s, t.deps.env, CHAT, null, doc.tracks, head.world.tracks));
   const fleet = views.find((v) => v.id === "fleet");
   if (fleet === undefined) throw new Error("no quest");
   const standing = Object.fromEntries(Object.entries(head.world.tracks).map(([id, s]) => [id, s.stage]));

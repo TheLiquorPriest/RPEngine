@@ -5,8 +5,7 @@
 // a door leaves it as drawn; and the map shows in `world_query`. Every word of every answer is a
 // line of the map's part, or the map's own picture.
 
-import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { HostTool, ToolCtx, ToolResult } from "../../../src/shared/host-contracts";
 import type { JsonObject } from "rp-harness/contracts";
@@ -15,9 +14,9 @@ import { isRecord } from "../../../src/shared/json";
 import { WriteQueue } from "../../../src/app/database";
 import { hashJson } from "../../../src/shared/hash";
 import type { WorldDoc } from "../../../src/shared/world";
-import { migrateStore } from "../../../src/store/schema";
 import { openStore, type UserStore } from "../../../src/store/store";
 import { type EngineDeps, engineTools, Lines, mapView, mapWording, SHIPPED_GUIDANCE, shippedTexts, stateScan } from "../../../src/iface/index";
+import { openTestPgDb } from "../../helpers/pg-test";
 import { PORTS } from "../rig";
 import { drawnOf } from "../../../src/packs/space/core/grid-model";
 import { CELLAR, INN, registry, TOWN, withAuthoredMarket, worldWith } from "./fixtures";
@@ -35,14 +34,23 @@ const layoutFile: unknown = Bun.YAML.parse((await Bun.file(join(SHIPPED_GUIDANCE
 const layoutLines = isRecord(layoutFile) && isRecord(layoutFile.lines) ? Object.entries(layoutFile.lines).flatMap(([name, said]) => (typeof said === "string" ? [`${name}: ${said}`] : [])) : [];
 const layoutPatterns = strict(`---\nformat: lines\n---\n${layoutLines.join("\n")}`);
 
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
 /** A store over `world` with one chat and a first turn, and the engine's tools, called on a turn (the first unless named). */
 async function mapRig(world: WorldDoc, more: (deps: EngineDeps) => Promise<Partial<EngineDeps>> = async () => ({})) {
   const revision = hashJson(world);
-  const db = new Database(":memory:");
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
   const env = { registry: registry(), worlds: (r: string) => (r === revision ? world : undefined) };
   const store = openStore({ db, ...env });
   const writes = new WriteQueue(db, 10);
+  closers.push(async () => {
+    await writes.close();
+    await pg.close();
+  });
   const s: UserStore = store.user(USER);
   await writes.run(() => s.createChat({ id: CHAT, world: world.id, revision }));
   const first = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new" }));
@@ -146,7 +154,7 @@ describe("map_place and map_view", () => {
     const off = await t.call("map_place", { at: "The Common Room", pieces: [{ who: "Wren", square: [13, 2] }], ...SRC });
     expect([unknown.error, off.error]).toEqual([true, true]);
     expect(texts(off)[0]).toBe("square: square (13,2) is off the map of The Common Room [common_room], which is 12 by 8 squares.");
-    expect(t.s.changes(t.first.id).length).toBe(0);
+    expect((await t.s.changes(t.first.id)).length).toBe(0);
     wordsFromFiles(unknown);
     wordsFromFiles(off);
   });
@@ -309,7 +317,7 @@ describe("map_lay and map_edit", () => {
     const huge = await t.call("map_lay", { place: "The Far Road", width: 50_000, height: 50_000, ...SRC });
     expect(performance.now() - started).toBeLessThan(1000);
     expect(texts(huge)[0]).toStartWith("map_lay: a map is at most 64 by 64 squares, and this one would be 50000 by 50000. Lay it in parts:");
-    expect(t.s.changes(t.first.id).length).toBe(0);
+    expect((await t.s.changes(t.first.id)).length).toBe(0);
     const most = await t.call("map_lay", { place: "The Far Road", width: 64, height: 64, ...SRC });
     expect(opOf(most).laid).toMatchObject({ width: 64, height: 64 });
   });
@@ -321,7 +329,7 @@ describe("map_lay and map_edit", () => {
     expect(texts(edited)).toContain("4 squares of the map of The Cellar [cellar] were drawn anew, and its legend changed for b.");
     // `?` is no symbol of the legend: read as floor, reported so the GM names it, and its square a change of its own that stands as assumed.
     expect(edited.reports).toEqual(["map_edit: no legend names ?, so it reads as floor, and what was drawn with it is recorded as assumed. Give it an entry in the legend to say what it is."]);
-    expect(t.s.changes(t.first.id).map((c) => [c.op, c.standing ?? null])).toEqual([["space.squares", null], ["space.squares", "assumed"]]);
+    expect((await t.s.changes(t.first.id)).map((c) => [c.op, c.standing ?? null])).toEqual([["space.squares", null], ["space.squares", "assumed"]]);
     wordsFromFiles(edited);
     // Through the open door and over the bar: seen, and no way across.
     const view = await t.call("map_measure", { at: "The Cellar", from: [2, 3], to: [8, 3] });
@@ -359,11 +367,11 @@ describe("map_lay and map_edit", () => {
       "map_edit: 2 squares of stroke 2 (#) are off the map, which is 12 by 8 squares, and were not drawn.",
     ]);
     wordsFromFiles(feet);
-    const before = t.s.changes(t.first.id).length;
+    const before = (await t.s.changes(t.first.id)).length;
     const off = await t.call("map_edit", { at: "The Cellar", strokes: [{ symbol: "#", rect: [[20, 20], [30, 30]] }], ...SRC });
     expect(off.error).toBe(true);
     expect(texts(off)).toEqual(["map_edit: 121 squares of stroke 1 (#) are off the map, which is 9 by 5 squares, and were not drawn.", "Nothing was recorded. Send the call again with that put right."]);
-    expect(t.s.changes(t.first.id).length).toBe(before);
+    expect((await t.s.changes(t.first.id)).length).toBe(before);
     wordsFromFiles(off);
   });
 });
@@ -444,7 +452,7 @@ describe("what the map tools never refuse", () => {
     expect(r.error).toBeUndefined();
     expect(texts(r)).toContain("Wren [wren] stands at (2,2).");
     expect(r.reports).toContain("map_place: Wren [wren] stands over Tam [tam].");
-    expect(t.s.changes(t.first.id).at(-1)).toMatchObject({ op: "space.pos", standing: "assumed", source: "default" });
+    expect((await t.s.changes(t.first.id)).at(-1)).toMatchObject({ op: "space.pos", standing: "assumed", source: "default" });
     wordsFromFiles(r);
   });
 
@@ -452,7 +460,7 @@ describe("what the map tools never refuse", () => {
     const t = await mapRig(worldWith(INN));
     const r = await t.call("map_place", { at: "The Common Room", pieces: [{ who: "Wren", square: [2, 2], standing: "established" }, { who: "Bram", square: [4, 4], source: { from: "gm" }, standing: "assumed" }], source: { from: "prose", message: "m-9" } });
     expect(r.error).toBeUndefined();
-    expect(t.s.changes(t.first.id).map((c) => [c.op, c.standing, c.source])).toEqual([["space.pos", "established", "prose"], ["space.pos", "assumed", "gm"]]);
+    expect((await t.s.changes(t.first.id)).map((c) => [c.op, c.standing, c.source])).toEqual([["space.pos", "established", "prose"], ["space.pos", "assumed", "gm"]]);
     expect((opOf(r).pieces as JsonObject[]).map((p) => [p.who, p.standing])).toEqual([["Wren [wren]", "established"], ["Bram [bram]", "assumed"]]);
   });
 
@@ -479,7 +487,7 @@ describe("what the map tools never refuse", () => {
     const t = await mapRig(worldWith(INN));
     const r = await t.call("map_lay", { place: "The Far Road", rows: ["#####", "#.T.#", "#####"], feet: 5, ...SRC });
     expect(r.reports).toEqual(["map_lay: no legend names T, so it reads as floor, and what was drawn with it is recorded as assumed. Give it an entry in the legend to say what it is."]);
-    expect(t.s.changes(t.first.id).map((c) => [c.op, c.standing, c.source])).toEqual([["engine.world", "assumed", "default"]]);
+    expect((await t.s.changes(t.first.id)).map((c) => [c.op, c.standing, c.source])).toEqual([["engine.world", "assumed", "default"]]);
     wordsFromFiles(r);
   });
 });
@@ -493,7 +501,7 @@ describe("a grid authored without a map, as every starter world's is", () => {
     // The doorway is walled up and a puddle drawn: kept as the chat's change over the grid.
     const edited = await t.call("map_edit", { at: "Market Square", strokes: [{ symbol: "#", squares: [[3, 1]] }, { symbol: "~", squares: [[2, 3]] }], legend: { "~": { terrain: "puddle" } }, ...SRC });
     expect(edited.error).toBeUndefined();
-    expect(t.s.changes(t.first.id).map((c) => c.op)).toEqual(["space.squares"]);
+    expect((await t.s.changes(t.first.id)).map((c) => c.op)).toEqual(["space.squares"]);
     expect(texts(await t.call("map_view", { at: "Market Square" }))[0]).toContain("   1  # # # # # #\n   2  # a b b a #\n   3  # ~ a a a +");
     // The world names a hatch a door, so it locks.
     const locked = await t.call("map_door", { at: "Market Square", door: [6, 3], state: "locked", ...SRC });

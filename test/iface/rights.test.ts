@@ -144,7 +144,7 @@ describe("tool rights declarations and enforcement (4.63)", () => {
       lane: "engine", op: "set", value: { type: "set", entity: "bram", field: "mood", value: "busy" },
     }))));
     await b.app.writes.run(() => store.tieTurn(turn.id, { message: source.message, hash: "first" }));
-    const before = store.changes(turn.id);
+    const before = await store.changes(turn.id);
     const args = { at: "world", depth: 0 };
     const keeper = ctx("keeper");
     const author = ctx("author");
@@ -172,10 +172,10 @@ describe("tool rights declarations and enforcement (4.63)", () => {
     const approved: ToolCtx = { ...keeper, right: "merge", permissions: { engine: { lane: "engine", setting: "confirm", answer: { go: true } } } };
     expect((await write.run(review, { ...approved, scope: other.scope })).error).toBe(true);
     expect((await write.run({ ...review, operations: [...review.operations, { op: "place", what: "knife", at: "cellar", source }] }, approved)).error).toBe(true);
-    expect(store.changes(turn.id)).toEqual(before);
+    expect(await store.changes(turn.id)).toEqual(before);
     const result = await write.run(review, approved);
     expect(result.error).toBeUndefined();
-    expect(store.changes(turn.id).slice(before.length)).toContainEqual(expect.objectContaining({ handle: keeper.agent.id, source: "prose", cite: { message: source.message } }));
+    expect((await store.changes(turn.id)).slice(before.length)).toContainEqual(expect.objectContaining({ handle: keeper.agent.id, source: "prose", cite: { message: source.message } }));
     expect((await write.run(review, approved)).error).toBe(true);
     expect(await query(keeper)).not.toHaveProperty("tidy");
   });

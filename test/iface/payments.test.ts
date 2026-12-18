@@ -22,13 +22,13 @@ describe("cash", () => {
     const moved = await apply(t, [{ op: "set", at: "wren", key: "cash", add: "-3", ...SRC }]);
     expect(moved.error).toBeUndefined();
     expect(moved.reports).toBeUndefined();
-    let world = t.s.stateAt(t.turn.id).state.world;
+    let world = (await t.s.stateAt(t.turn.id)).state.world;
     expect(world.accounts.acct_wren).toBe(900);
     expect(world.entities.wren?.fields.cash).toBeUndefined();
 
     const set = await apply(t, [{ op: "set", at: "wren", key: "cash", value: "40", ...SRC }]);
     expect(set.error).toBeUndefined();
-    world = t.s.stateAt(t.turn.id).state.world;
+    world = (await t.s.stateAt(t.turn.id)).state.world;
     expect(world.accounts.acct_wren).toBe(4000);
     expect(world.entities.wren?.fields.cash).toBeUndefined();
     wordsFromFiles(set);
@@ -38,7 +38,7 @@ describe("cash", () => {
     const t = await rig();
     const r = await apply(t, [{ op: "set", at: "wren", key: "cash", add: -50, ...SRC }]);
     expect(r.error).toBeUndefined();
-    expect(t.s.stateAt(t.turn.id).state.world.accounts.acct_wren).toBe(-3800);
+    expect((await t.s.stateAt(t.turn.id)).state.world.accounts.acct_wren).toBe(-3800);
     expect(r.reports).toEqual([expect.stringContaining("held $12.00")]);
     wordsFromFiles(r);
   });
@@ -48,7 +48,7 @@ describe("cash", () => {
     const r = await apply(t, [{ op: "set", at: "wren", key: "cash", value: "40 silver", ...SRC }]);
     expect(r.error).toBe(true);
     expect(texts(r).some((x) => x.includes("40 silver") && x.includes("a number, in the world's main coin"))).toBe(true);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     wordsFromFiles(r);
   });
 });
@@ -56,10 +56,10 @@ describe("cash", () => {
 describe("pay", () => {
   test("a purchase pays the one named in to, not the market", async () => {
     const t = await rig();
-    const before = t.s.stateAt(t.turn.id).state.world.accounts;
+    const before = (await t.s.stateAt(t.turn.id)).state.world.accounts;
     const r = await apply(t, [{ op: "pay", who: "wren", to: "bram", amount: 3, goods: "Cask of cider", ...SRC }]);
     expect(r.error).toBeUndefined();
-    const after = t.s.stateAt(t.turn.id).state.world.accounts;
+    const after = (await t.s.stateAt(t.turn.id)).state.world.accounts;
     const gained = Object.keys(after).filter((id) => (after[id] ?? 0) > (before[id] ?? 0) && id !== "acct_wren");
     expect(gained).toEqual([`${EXTERNAL_ACCOUNT_PREFIX}bram`]);
     expect(after[`${EXTERNAL_ACCOUNT_PREFIX}bram`]).toBe(300);
@@ -71,7 +71,7 @@ describe("pay", () => {
     const covered = await apply(t, [{ op: "pay", who: "wren", to: "bram", amount: 3, for: "a mug of cider", ...SRC }]);
     expect(covered.error).toBeUndefined();
     expect(covered.reports).toBeUndefined();
-    expect(t.s.stateAt(t.turn.id).state.world.accounts.acct_wren).toBe(900);
+    expect((await t.s.stateAt(t.turn.id)).state.world.accounts.acct_wren).toBe(900);
 
     const short = await apply(t, [{ op: "pay", who: "wren", to: "bram", amount: 50, for: "the horse", ...SRC }]);
     expect((dataOf(short).operations as JsonObject[])[0]?.applied).toBe(true);

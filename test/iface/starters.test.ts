@@ -14,13 +14,13 @@ describe("the starters' actions", () => {
     test(`${starter}: each of its ${Object.keys(doc.actions).length} actions is carried out in a new chat of its world`, async () => {
       for (const [id, action] of Object.entries(doc.actions)) {
         const t = await rig({}, doc);
-        const state = t.s.stateAt(t.turn.id).state.world;
+        const state = (await t.s.stateAt(t.turn.id)).state.world;
         // Each argument it takes, as the palette offers it to the player's character.
         const params = Object.fromEntries(Object.keys(action.params).flatMap((name) => paramCandidates(registry(), doc, state, action, name, doc.pov).slice(0, 1).map((pick) => [name, pick])));
         const r = await t.call("world_apply", { operations: [{ op: "act", action: id, params, source: { from: "gm" } }] });
         expect({ action: id, refused: r.error === true ? texts(r) : null }).toEqual({ action: id, refused: null });
         expect((dataOf(r).operations as JsonObject[])[0]?.applied).toBe(true);
-        const flags = t.s.stateAt(t.turn.id).state.world.packs.story?.flags as JsonObject | undefined;
+        const flags = (await t.s.stateAt(t.turn.id)).state.world.packs.story?.flags as JsonObject | undefined;
         for (const effect of action.outcomes.default ?? []) {
           const name = effect.type === "story.flag" ? effect.args?.name : undefined;
           if (typeof name !== "string" || name.startsWith("=")) continue;

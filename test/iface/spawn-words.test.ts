@@ -26,8 +26,8 @@ async function scene(): Promise<Rig> {
   return t;
 }
 
-function entityNamed(t: Rig, name: string): { id: string; fields: JsonObject } {
-  const [id, e] = Object.entries(t.s.stateAt(t.turn.id).state.world.entities).find(([, x]) => x.name === name) ?? [];
+async function entityNamed(t: Rig, name: string): Promise<{ id: string; fields: JsonObject }> {
+  const [id, e] = Object.entries((await t.s.stateAt(t.turn.id)).state.world.entities).find(([, x]) => x.name === name) ?? [];
   if (id === undefined || e === undefined) throw new Error(`no ${name}`);
   return { id, fields: e.fields as JsonObject };
 }
@@ -49,26 +49,26 @@ describe("spawn somewhere given in words", () => {
     const r = await t.call("world_apply", asHarnessPasses(tool, call));
     expect(r.error).toBeUndefined();
     wordsFromFiles(r);
-    const kitchen = String(entityNamed(t, "Ida Pell").fields.place);
-    const shed = String(entityNamed(t, "Ada Lorne").fields.place);
+    const kitchen = String((await entityNamed(t, "Ida Pell")).fields.place);
+    const shed = String((await entityNamed(t, "Ada Lorne")).fields.place);
     expect(r.reports).toEqual([
       "Operation 4 (fact): no lane was named, so this fact is recorded in the engine lane.",
       `Operation 5 (spawn): nothing goes by peg by the stove, so Wet coat was made at Keeper's kitchen [${kitchen}], which is recorded as assumed, and those words are kept on it as where it was said to be.`,
       `Operation 6 (spawn): nothing goes by the hat box by the door, so Oilskin hat was made at Boat shed [${shed}], which is recorded as assumed, and those words are kept on it as where it was said to be.`,
     ]);
-    expect(entityNamed(t, "Wet coat").fields).toMatchObject({ place: kitchen });
+    expect((await entityNamed(t, "Wet coat")).fields).toMatchObject({ place: kitchen });
     // Where its owner is, when the call names who it is for.
-    expect(entityNamed(t, "Oilskin hat").fields).toMatchObject({ place: shed });
-    expect(entityNamed(t, "Tin mug").fields.place).toBe(kitchen);
+    expect((await entityNamed(t, "Oilskin hat")).fields).toMatchObject({ place: shed });
+    expect((await entityNamed(t, "Tin mug")).fields.place).toBe(kitchen);
     // Each change of a spawn code placed stands as assumed, with the call's own source; one the call placed stands as the call gave it.
-    const rows = t.s.changes(t.turn.id);
-    const recorded = (name: string): unknown[] => {
-      const { id } = entityNamed(t, name);
+    const rows = await t.s.changes(t.turn.id);
+    const recorded = async (name: string): Promise<unknown[]> => {
+      const { id } = await entityNamed(t, name);
       return [...new Set(rows.filter((row) => JSON.stringify(row.value).includes(`"${id}"`)).map((row) => `${row.source}/${row.standing}`))];
     };
-    expect(recorded("Wet coat")).toEqual(["prose/assumed"]);
-    expect(recorded("Oilskin hat")).toEqual(["prose/assumed"]);
-    expect(recorded("Tin mug")).toEqual(["prose/null"]);
+    expect(await recorded("Wet coat")).toEqual(["prose/assumed"]);
+    expect(await recorded("Oilskin hat")).toEqual(["prose/assumed"]);
+    expect(await recorded("Tin mug")).toEqual(["prose/null"]);
   });
 
   test("with no one named and no scene to put it in, the thing is made at no place, its words kept, and the call says so", async () => {
@@ -77,6 +77,6 @@ describe("spawn somewhere given in words", () => {
     expect(r.error).toBeUndefined();
     wordsFromFiles(r);
     expect(r.reports?.[0]).toContain("Wet coat was made at no place");
-    expect(entityNamed(t, "Wet coat").fields.place).toBeUndefined();
+    expect((await entityNamed(t, "Wet coat")).fields.place).toBeUndefined();
   });
 });

@@ -34,13 +34,13 @@ const operation = (r: Awaited<ReturnType<Awaited<ReturnType<typeof rigged>>["t"]
 describe("a payday inside a skip", () => {
   test("every payday of thirty days is paid, the answer says how many times, and the answer's words are the files' lines", async () => {
     const { t, doc } = await rigged();
-    const start = t.s.stateAt(t.turn.id).state.world.clock;
+    const start = (await t.s.stateAt(t.turn.id)).state.world.clock;
     const paydays = occurrences(doc, { every: "week" }, start, start + 30 * DAY);
     expect(paydays.length).toBeGreaterThanOrEqual(4);
-    expect(balance(t.s.stateAt(t.turn.id).state.world, "acct_wren")).toBe(0);
+    expect(balance((await t.s.stateAt(t.turn.id)).state.world, "acct_wren")).toBe(0);
     const r = await t.call("world_apply", { operations: [{ op: "pass_time", for: "30 days", source: SRC }] });
     expect(r.error).toBeUndefined();
-    const after = t.s.stateAt(t.turn.id).state.world;
+    const after = (await t.s.stateAt(t.turn.id)).state.world;
     expect(after.clock).toBe(start + 30 * DAY);
     expect(balance(after, "acct_wren")).toBe(1200 + 2000 * paydays.length);
     expect(balance(after, "acct_bram")).toBe(100000 - 2000 * paydays.length);
@@ -53,24 +53,24 @@ describe("a payday inside a skip", () => {
 
   test("a skip that ends half an hour after the payday has paid it, once; one that ends before it pays nothing, and the next pays it once", async () => {
     const { t, doc } = await rigged();
-    const start = t.s.stateAt(t.turn.id).state.world.clock;
+    const start = (await t.s.stateAt(t.turn.id)).state.world.clock;
     const first = occurrences(doc, { every: "week" }, start, start + 30 * DAY)[0];
     if (first === undefined) throw new Error("the wage has no payday in thirty days");
     const payday = first.at;
-    const wren = () => balance(t.s.stateAt(t.turn.id).state.world, "acct_wren");
+    const wren = async () => balance((await t.s.stateAt(t.turn.id)).state.world, "acct_wren");
     // An hour before payday: nothing is paid, and the clock stands where it was asked to.
     await t.call("world_apply", { operations: [{ op: "pass_time", minutes: payday - start - 60, source: SRC }] });
-    expect(t.s.stateAt(t.turn.id).state.world.clock).toBe(payday - 60);
-    expect(wren() === 0 || wren() === 1200).toBe(true);
-    const before = wren();
+    expect((await t.s.stateAt(t.turn.id)).state.world.clock).toBe(payday - 60);
+    expect((await wren()) === 0 || (await wren()) === 1200).toBe(true);
+    const before = await wren();
     // Half an hour past it, in the middle of a part of the day: it is paid now.
     await t.call("world_apply", { operations: [{ op: "pass_time", minutes: 90, source: SRC }] });
-    expect(t.s.stateAt(t.turn.id).state.world.clock).toBe(payday + 30);
-    expect(wren()).toBe(1200 + 2000);
-    expect(before).toBeLessThan(wren());
+    expect((await t.s.stateAt(t.turn.id)).state.world.clock).toBe(payday + 30);
+    expect(await wren()).toBe(1200 + 2000);
+    expect(before).toBeLessThan(await wren());
     // The rest of the day: not paid again.
     await t.call("world_apply", { operations: [{ op: "pass_time", minutes: 600, source: SRC }] });
-    expect(wren()).toBe(1200 + 2000);
+    expect(await wren()).toBe(1200 + 2000);
   });
 });
 
@@ -82,13 +82,13 @@ describe("what no record arranges", () => {
         bram_mood: { id: "bram_mood", owner: "bram", target: "mood", recurrence: { every: "day" }, slots: [{ start: "09:00", end: "17:00", value: "cheerful" }] },
       };
     });
-    const place = (): unknown => t.s.stateAt(t.turn.id).state.world.entities.tam?.fields.place;
-    const where = place();
+    const place = async (): Promise<unknown> => (await t.s.stateAt(t.turn.id)).state.world.entities.tam?.fields.place;
+    const where = await place();
     const r = await t.call("world_apply", { operations: [{ op: "pass_time", for: "two hours", source: SRC }] });
     expect(r.error).toBeUndefined();
     // Bram's mood is set by his schedule at nine; Tam stays where the story has him.
-    expect(t.s.stateAt(t.turn.id).state.world.entities.bram?.fields.mood).toBe("cheerful");
-    expect(place()).toBe(where);
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities.bram?.fields.mood).toBe("cheerful");
+    expect(await place()).toBe(where);
     // The rig's list holds an arrival: the answer says that nothing it lists has happened.
     expect(texts(r).some((x) => x.includes("nothing in due has happened yet"))).toBe(true);
     wordsFromFiles(r);

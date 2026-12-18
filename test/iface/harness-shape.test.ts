@@ -11,13 +11,10 @@
 // Every name and word here is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { h } from "preact";
 import type { HostTool } from "../../src/shared/host-contracts";
 import type { JsonSchema } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
-import { migrate, Migrations } from "../../src/app/migrations";
-import { APP_MIGRATIONS } from "../../src/app/schema";
 import { setSwitch, Switches } from "../../src/app/switches";
 import { FAMILIES } from "../../src/assistant/tools/list";
 import { CAST_TOOLS } from "../../src/cast/tools";
@@ -27,13 +24,16 @@ import { STORY_TOOLS } from "../../src/story/tools";
 import { runsThings, switchesIn } from "../../src/ui/pages/files/waiting";
 import { WaitingSection } from "../../src/ui/pages/settings/waiting";
 import { TALK_OF_CHAT } from "../assistant/talk";
+import { openTestPgDb } from "../helpers/pg-test";
 import { inventedWorld } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "../turn/bed";
 import { expand, textOf as vnodeText } from "../ui/vnodes";
-import { rig } from "./rig";
+import { type Rig, rig } from "./rig";
 
 const beds: TurnBed[] = [];
+const rigs: Rig[] = [];
 afterEach(async () => {
+  for (const r of rigs.splice(0)) await r.close?.();
   for (const b of beds.splice(0)) await b.close();
 });
 
@@ -77,6 +77,7 @@ describe("4.100 tool schemas, data, reader delegation, Assistant families, and r
 
   test("tools declare dataSchema and return structured data beside text on success and omit it on error", async () => {
     const t = await rig();
+    rigs.push(t);
     for (const tool of t.tools.values()) expect(tool.dataSchema).toEqual({ type: "object" });
 
     const queried = await t.call("world_query", { at: "thornbury", due: "six hours" });
@@ -130,15 +131,13 @@ describe("4.100 tool schemas, data, reader delegation, Assistant families, and r
   }, 60_000);
 
   test("code-mode switch toggles cleanly via Switches/setSwitch and renders in Settings WaitingSection and Files Waiting", async () => {
-    const db = new Database(":memory:");
-    const migrations = new Migrations();
-    migrations.add("app", APP_MIGRATIONS);
-    migrate(db, migrations, { user: USER, version: "test", backups: null, now: () => 1000 });
+    const pg = await openTestPgDb();
+    const { db } = pg;
     const writes = new WriteQueue(db, 1000);
     const switches = new Switches(db, writes, () => 1000, USER);
     try {
       expect(await switches.state(USER, { kind: "code-mode", name: "codemode", target: "scripts" })).toBe("waiting");
-      const waitingRow = switches.list()[0];
+      const waitingRow = (await switches.list())[0];
       expect(waitingRow).toMatchObject({ user: USER, name: "codemode", kind: "code-mode", what: "scripts", state: "waiting" });
 
       // Settings WaitingSection shows `rpe allow codemode` while waiting.
@@ -159,7 +158,8 @@ describe("4.100 tool schemas, data, reader delegation, Assistant families, and r
       expect(onHtml).toContain("rpe deny codemode");
       expect((await writes.run((wdb) => setSwitch(wdb, USER, "codemode", "off", 3000)))?.state).toBe("off");
     } finally {
-      db.close();
+      await writes.close();
+      await pg.close();
     }
   });
 });

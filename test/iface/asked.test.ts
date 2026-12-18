@@ -68,7 +68,7 @@ describe("asked once", () => {
     const r = await gated(t, approvals, "item_condition", { item: "knife", delta: -10, ...SRC });
     expect(approvals.questions).toEqual(["item_condition:engine"]);
     expect((dataOf(r as ToolResult).operations as JsonObject[])[0]).toMatchObject({ op: "item_condition", applied: true });
-    expect(t.s.changes(t.turn.id).length).toBeGreaterThan(0);
+    expect((await t.s.changes(t.turn.id)).length).toBeGreaterThan(0);
   });
 
   test("under Confirm, a map write is asked about once, by its lane", async () => {
@@ -84,7 +84,7 @@ describe("asked once", () => {
     const t = await rig();
     expect(await gated(t, approvals, "item_condition", { item: "knife", delta: -10, ...SRC })).toBeNull();
     expect(approvals.questions).toEqual(["item_condition:engine"]);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
   });
 
   test("under Confirm, world_apply declares its lanes once each, asks nothing when unreadable, and runs permitted ops when one lane is refused", async () => {
@@ -126,7 +126,7 @@ describe("held back", () => {
     expect(said.some((x) => x.includes("needs what the player held back"))).toBe(true);
     // Neither sends the agent to make the thing earlier in the call nor to send the same call again: the player's setting would hold it again.
     expect(said.some((x) => x.includes("can be made earlier in this same call") || x.includes("Send the call again"))).toBe(false);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     wordsFromFiles(r);
   });
 
@@ -137,7 +137,7 @@ describe("held back", () => {
     expect(r.error).toBe(true);
     expect(texts(r).some((x) => x.includes("Operation 1 (spawn) was not applied: the player said no") && x.includes("no strangers tonight"))).toBe(true);
     expect(texts(r).some((x) => x.includes("needs what the player held back"))).toBe(true);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     wordsFromFiles(r);
   });
 });

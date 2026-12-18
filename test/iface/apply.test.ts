@@ -3,10 +3,6 @@
 // nothing in it; and answers that say what would have worked. Every name here is made up.
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { openDatabase } from "../../src/app/database";
 import { Workers } from "../../src/app/workers/pool";
 import type { JsonObject } from "rp-harness/contracts";
 import type { AreaCtx } from "../../src/iface/kit";
@@ -37,33 +33,33 @@ describe("squares on a map", () => {
     expect(texts(crossed)).toContain("Operation 1 (move): Bram [bram]: from (4,3) to (11,3) is 7 squares (35 ft), 7 squares of movement, 2 rounds, 12 seconds.");
     const walled = await t.call("world_apply", { operations: [{ op: "move", who: "tam", to: "common_room", square: [1, 4], source: src }] });
     expect(walled.reports?.some((x) => x.includes("Tam [tam] stands on (1,4), which block the way; it was put there all the same."))).toBe(true);
-    expect(t.s.stateAt(t.turn.id).state.world.entities.tam?.fields).toMatchObject({ place: "common_room", x: 0, y: 3 });
-    const recorded = t.s.changes(t.turn.id).length;
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities.tam?.fields).toMatchObject({ place: "common_room", x: 0, y: 3 });
+    const recorded = (await t.s.changes(t.turn.id)).length;
     const zero = await t.call("world_apply", { operations: [{ op: "place", what: "tam", square: [0, 3], source: src }] });
     expect(zero.error).toBe(true);
     expect(texts(zero).some((x) => x.startsWith("Operation 1 (place): square cannot be read"))).toBe(true);
-    expect(t.s.changes(t.turn.id).length).toBe(recorded);
+    expect((await t.s.changes(t.turn.id)).length).toBe(recorded);
     for (const r of [crossed, zero]) wordsFromFiles(r);
   });
 
   test("whoever changes place stands on no square of the new one; a companion named with a square gets it", async () => {
     const t = await rig({ grid: gridMoves(await mapLines(shippedTexts())) }, mapped());
     const src = { from: "prose", message: "m-7" };
-    const fieldsOf = (id: string): JsonObject => (t.s.stateAt(t.turn.id).state.world.entities[id]?.fields ?? {}) as JsonObject;
+    const fieldsOf = async (id: string): Promise<JsonObject> => ((await t.s.stateAt(t.turn.id)).state.world.entities[id]?.fields ?? {}) as JsonObject;
     const set = await t.call("world_apply", { operations: [{ op: "place", what: "bram", square: [4, 3], source: src }, { op: "place", what: "tam", at: "common_room", square: [5, 3], source: src }] });
     expect(set.error).toBeUndefined();
-    expect(fieldsOf("tam")).toMatchObject({ x: 4, y: 2 });
+    expect(await fieldsOf("tam")).toMatchObject({ x: 4, y: 2 });
     const left = await t.call("world_apply", { operations: [{ op: "move", who: "bram", to: "market_square", with: ["tam"], source: src }] });
     expect(left.error).toBeUndefined();
     for (const id of ["bram", "tam"]) {
-      expect(fieldsOf(id)).toMatchObject({ place: "market_square" });
-      expect(fieldsOf(id)).not.toHaveProperty("x");
+      expect(await fieldsOf(id)).toMatchObject({ place: "market_square" });
+      expect(await fieldsOf(id)).not.toHaveProperty("x");
     }
     const back = await t.call("world_apply", { operations: [{ op: "move", who: "bram", to: "common_room", with: [{ who: "tam", square: [6, 3] }], source: src }] });
     expect(back.error).toBeUndefined();
-    expect(fieldsOf("tam")).toMatchObject({ place: "common_room", x: 5, y: 2 });
-    expect(fieldsOf("bram")).toMatchObject({ place: "common_room" });
-    expect(fieldsOf("bram")).not.toHaveProperty("x");
+    expect(await fieldsOf("tam")).toMatchObject({ place: "common_room", x: 5, y: 2 });
+    expect(await fieldsOf("bram")).toMatchObject({ place: "common_room" });
+    expect(await fieldsOf("bram")).not.toHaveProperty("x");
   });
 });
 
@@ -83,7 +79,7 @@ describe("one call builds on itself", () => {
       ],
     });
     expect(r.error).toBeUndefined();
-    const stored = t.s.stateAt(t.turn.id).state;
+    const stored = (await t.s.stateAt(t.turn.id)).state;
     const byName = (name: string): string => Object.entries(stored.world.entities).find(([, e]) => e.name === name)?.[0] ?? "";
     const ines = byName("Ines Varga");
     expect(stored.world.entities[ines]?.fields.place).toBe("common_room");
@@ -107,7 +103,7 @@ describe("one call builds on itself", () => {
     });
     expect(r.error).toBe(true);
     expect(texts(r).some((x) => x.startsWith("Operation 1 (move): Pell Ardent is not recorded yet"))).toBe(true);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     wordsFromFiles(r);
   });
 });
@@ -126,7 +122,7 @@ describe("a world with nothing in it", () => {
       ],
     });
     expect(r.error).toBeUndefined();
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     const doc = t.deps.env.worlds(state.world.revision);
     if (!doc) throw new Error("no blank world");
     const places = playedWorld(doc, state.world).places;
@@ -146,7 +142,7 @@ describe("a world with nothing in it", () => {
     expect(again.error).toBeUndefined();
     expect(again.reports).toHaveLength(1);
     expect(again.reports?.[0]).toContain("stood under that name already");
-    const after = t.s.stateAt(t.turn.id).state;
+    const after = (await t.s.stateAt(t.turn.id)).state;
     expect(Object.values(playedWorld(doc, after.world).places).filter((p) => p.name === "Gull Skerry")).toHaveLength(2);
   });
 
@@ -162,7 +158,7 @@ describe("a world with nothing in it", () => {
     expect(r.error).toBeUndefined();
     expect(r.reports).toEqual(["Operation 1 (place): a place has no tier, so that was not kept."]);
     expect(r.reports?.filter((x) => x.includes("so that was not kept"))).toHaveLength(1);
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     const doc = t.deps.env.worlds(state.world.revision);
     if (!doc) throw new Error("no blank world");
     const places = Object.values(playedWorld(doc, state.world).places);
@@ -183,7 +179,7 @@ describe("answers that say what would work", () => {
     expect(said.split("It is one of:")).toHaveLength(2);
     expect(said).toMatch(/kind cannot be read, you sent "building"\. It is one of: character, thing, person, .*, region \(Weather region\), .*\./);
     expect(said).toContain("spawn needs name, and also takes kind, at, in, on, beside, tier, fields, bestiary, type, class, qty, owner, description, why, near.");
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     wordsFromFiles(r);
   });
 
@@ -233,26 +229,22 @@ describe("answers that say what would work", () => {
 });
 
 describe("reviewed item merges", () => {
-  const folder = mkdtempSync(join(tmpdir(), "item-review-"));
   const workers = new Workers({ threads: 1, name: "item-review", log: { debug() {}, info() {}, warn() {}, error() {} } });
   const reviews: Rig[] = [];
   async function withReader(more: Partial<Rig["deps"]> = {}, doc = world()) {
-    const db = openDatabase(join(folder, crypto.randomUUID() + ".db"), 2000);
-    const t = await rig(more, doc, db);
+    const t = await rig(more, doc);
     reviews.push(t);
     t.deps.reads = { workers, store: t.store, scope: () => ({ user: USER, chat: CHAT, session: "s-1", turn: t.turn.id }) };
     return t;
   }
   afterEach(async () => {
     for (const t of reviews.splice(0)) {
-      await t.writes.close();
       t.store.close();
-      t.store.db.close();
+      await t.close?.();
     }
   });
   afterAll(async () => {
     await workers.close();
-    rmSync(folder, { recursive: true, force: true });
   });
   const source = { from: "prose", message: "m-42" };
   const merge = { op: "merge", keep: "purse", drop: "satchel", source };
@@ -272,36 +264,36 @@ describe("reviewed item merges", () => {
     const t = await rig({ receipts: { chars: 380, keep: async () => "receipt.md" } }, doc);
     const tool = t.tools.get("world_apply")!;
     const ctx = context(t, "keeper");
-    const before = t.s.stateAt(t.turn.id).state.world.entities;
+    const before = (await t.s.stateAt(t.turn.id)).state.world.entities;
     const args = { operations: [merge] };
     expect(await tool.lanes!(args, ctx)).toEqual([{ lane: "engine", args }]);
     const dry = await tool.run({ ...args, trial: true }, ctx);
     expect(dry.error).toBeUndefined();
     const expected = (dataOf(dry).operations as JsonObject[])[0]!.expected;
     expect(expected).toBeString();
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     const kept: number[] = [];
     ctx.keepChanges = (_, ids) => { kept.push(...ids); };
     const reviewed = { operations: [{ ...merge, expected }] };
     const result = await tool.run(reviewed, ctx);
     expect(result.error).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     expect(kept).toEqual(rows.map((r) => r.id));
     expect(kept.length).toBeGreaterThan(4);
     expect(result.kept).toBe("receipt.md");
     expect(result.details).toMatchObject({ changes: kept });
     expect(dataOf(result).operations).toMatchObject([{ op: "merge", applied: true, keep: "purse", drop: "satchel", changes: kept }]);
     for (const row of rows) expect(row).toMatchObject({ applied: true, lane: "engine", source: "prose", cite: { message: "m-42" }, handle: "reviewer" });
-    const after = t.s.stateAt(t.turn.id).state.world.entities;
+    const after = (await t.s.stateAt(t.turn.id)).state.world.entities;
     expect(after.purse?.fields.qty).toBe(2);
     expect(after.satchel?.fields.merged_into).toBe("purse");
     expect(after.knife?.relations).toContainEqual({ type: "in", to: "purse" });
     expect(after.odile?.relations).toContainEqual({ ...grant, to: "purse" });
     expect(after.odile?.relations).not.toContainEqual(grant);
     expect((await tool.run(args, ctx)).error).toBe(true);
-    expect(t.s.changes(t.turn.id)).toEqual(rows);
+    expect(await t.s.changes(t.turn.id)).toEqual(rows);
     expect(await t.writes.run(() => t.s.dropStaged(t.turn.id, ctx.agent.id))).toBe(rows.length);
-    expect(t.s.stateAt(t.turn.id).state.world.entities).toEqual(before);
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities).toEqual(before);
   });
 
   const confirmed: AreaCtx["permissions"] = { engine: { lane: "engine", setting: "confirm", answer: { go: true } } };
@@ -364,7 +356,7 @@ describe("reviewed item merges", () => {
       expect((await tool.run({ operations: [merge], trial: true }, ctx)).error).toBe(true);
     }
     expect(reads).toBe(0);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
   });
 
   test("the narrow right reviews a dry run and stages only the approved batch", async () => {
@@ -385,10 +377,10 @@ describe("reviewed item merges", () => {
     expect((await tool.run(stale, { ...ctx, permissions: confirmed })).details).toMatchObject({ refused: { n: 2, code: "stale" } });
     const no = await tool.run(reviewed, { ...ctx, permissions: { engine: { lane: "engine", setting: "confirm", answer: { go: false } } } });
     expect(dataOf(no).operations).toMatchObject([{ held: "declined" }, { held: "declined" }]);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
     const result = await tool.run(reviewed, { ...ctx, permissions: confirmed });
     expect(result.data).toMatchObject({ operations: [{ applied: true, keep: "purse" }, { applied: true, keep: "bell" }] });
-    expect(t.s.changes(t.turn.id).every((row) => row.lane === "engine" && row.handle === ctx.agent.id)).toBe(true);
+    expect((await t.s.changes(t.turn.id)).every((row) => row.lane === "engine" && row.handle === ctx.agent.id)).toBe(true);
   });
 
   for (const batch of [false, true]) test(`confirmation cannot refresh an unreviewed ${batch ? "second merge" : "pair"} after a concurrent edit`, async () => {
@@ -405,12 +397,12 @@ describe("reviewed item merges", () => {
     expect(await tool.lanes!(pinned, ctx)).toEqual([{ lane: "engine", args: pinned }]);
     const moved = await t.call("world_apply", { operations: [{ op: "place", what: "satchel", at: "cellar", source }] });
     expect(moved.error).toBeUndefined();
-    const before = t.s.changes(t.turn.id);
+    const before = await t.s.changes(t.turn.id);
     for (const request of [pinned, args]) {
       const result = await tool.run(request, { ...ctx, permissions: confirmed });
       expect(result.details).toMatchObject({ refused: { n: prior.length + 1, op: "merge", code: "stale" } });
       expect(JSON.stringify(result)).not.toContain("knife");
-      expect(t.s.changes(t.turn.id)).toEqual(before);
+      expect(await t.s.changes(t.turn.id)).toEqual(before);
     }
     const retry = await tool.run({ ...args, trial: true }, ctx);
     const reviewed = (dataOf(retry).operations as JsonObject[]).map(({ keep, drop, expected }) => ({ op: "merge", keep, drop, expected, source }));
@@ -432,7 +424,7 @@ describe("reviewed item merges", () => {
     } };
     const result = await tool.run({ operations: [{ ...merge, expected }] }, { ...ctx, permissions: confirmed });
     expect(result.details).toMatchObject({ refused: { n: 1, op: "merge", code: "stale" } });
-    expect(t.s.changes(t.turn.id).some((row) => row.handle === ctx.agent.id)).toBe(false);
+    expect((await t.s.changes(t.turn.id)).some((row) => row.handle === ctx.agent.id)).toBe(false);
   });
 
   test("invalid, secret, ambiguous, stale and conflicting pairs fail the entire batch", async () => {
@@ -450,7 +442,7 @@ describe("reviewed item merges", () => {
     const stale = { operations: [{ ...merge, drop: "cask", expected: "stale" }] };
     expect(await tool.lanes!(stale, context(t))).toEqual([]);
     expect((await tool.run(stale, { ...context(t), permissions: {} })).details).toMatchObject({ refused: { n: 1, op: "merge", code: "stale" } });
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
   });
 
   test("the standing reviewer needs the right, enabled capability and engine permission", async () => {
@@ -469,7 +461,7 @@ describe("reviewed item merges", () => {
     const files = shippedTexts();
     t.deps.files = { read: async (kind, name) => name === "item_merge" ? undefined : files.read(kind, name) };
     expect((await tool.run(args, ctx)).error).toBe(true);
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
   });
 
   test("only visible turn matches reach a review and its exact pair is actionable by the keeper", async () => {
@@ -486,13 +478,13 @@ describe("reviewed item merges", () => {
     expect(pairs).toMatchObject([{ keep: "cask", drop, exact: true, merge: { op: "merge", keep: "cask", drop } }]);
     expect((pairs[0]!.merge as JsonObject).expected).toBeString();
     expect(JSON.stringify([spawned, t.s.changes(t.turn.id)])).not.toContain("private_cask");
-    expect(t.s.stateAt(t.turn.id).state.world.entities[drop]?.fields.merged_into).toBeUndefined();
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities[drop]?.fields.merged_into).toBeUndefined();
     const other = await tool.run({ operations: [{ op: "place", what: "knife", at: "cellar", source }] }, context(t, "clerk"));
     expect(other.data).not.toHaveProperty("tidy");
     const result = await tool.run({ operations: [{ ...(pairs[0]!.merge as JsonObject), source }] }, { ...context(t, "keeper"), permissions: confirmed });
     expect(result.error).toBeUndefined();
     expect(result.data).toMatchObject({ operations: [{ keep: "cask", drop, applied: true, source }] });
-    expect(t.s.stateAt(t.turn.id).state.world.entities[drop]?.fields.merged_into).toBe("cask");
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities[drop]?.fields.merged_into).toBe("cask");
     expect(result.data).not.toHaveProperty("tidy");
   });
 
@@ -527,8 +519,8 @@ describe("reviewed item merges", () => {
     let recorded = false;
     let reread = 0;
     ctx.keepChanges = () => { recorded = true; };
-    t.s.changes = (id) => {
-      const rows = changes(id);
+    t.s.changes = async (id) => {
+      const rows = await changes(id);
       if (recorded) reread += rows.length;
       return rows;
     };
@@ -625,7 +617,7 @@ describe("reviewed item merges", () => {
       const result = await write.run({ operations: [{ op: "spawn", name: "Cask of cider", at: "cellar", source }] }, context(t));
       expect(result.error).toBeUndefined();
       expect(result.data).not.toHaveProperty("tidy", expect.arrayContaining([expect.objectContaining({ kind: "duplicate" })]));
-      expect(t.s.changes(t.turn.id).length).toBeGreaterThan(0);
+      expect((await t.s.changes(t.turn.id)).length).toBeGreaterThan(0);
     }
   });
 
@@ -647,7 +639,7 @@ describe("reviewed item merges", () => {
     const moved = await t.tools.get("world_apply")!.run({ operations: [{ op: "place", what: "knife", at: "cellar", source }] }, ctx);
     expect(reported).toBe(true);
     expect(moved.error).toBeUndefined();
-    expect(moved.details).toMatchObject({ changes: t.s.changes(t.turn.id).map(({ id }) => id) });
+    expect(moved.details).toMatchObject({ changes: (await t.s.changes(t.turn.id)).map(({ id }) => id) });
   });
 
   for (const stop of [false, true]) test(`a committed receipt survives ${stop ? "cancellation" : "a failed advice read"}`, async () => {
@@ -696,7 +688,7 @@ describe("reviewed item merges", () => {
     const tool = t.tools.get("world_apply")!;
     const ctx = context(t);
     expect((await tool.run({ operations: [merge] }, { ...ctx, scope: { user: USER, chat: CHAT, session: "s-1", turn: abandoned.id } })).error).toBe(true);
-    expect(t.s.changes(abandoned.id)).toEqual([]);
+    expect((await t.s.changes(abandoned.id))).toEqual([]);
     const opened = await t.tools.get("reality_open")!.run({ name: "Mirror", from: { reality: "r1", turn: earlier }, source }, ctx);
     expect(opened.error).toBeUndefined();
     const dry = await tool.run({ operations: [merge], trial: true }, ctx);
@@ -704,12 +696,12 @@ describe("reviewed item merges", () => {
     expect((await tool.run({ reality: "r2", operations: [{ ...merge, expected }] }, ctx)).error).toBe(true);
     const written = await tool.run({ reality: "r2", operations: [merge] }, ctx);
     expect(written.error).toBeUndefined();
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     expect(inReality(state, "r2")?.world.entities.satchel?.fields.merged_into).toBe("purse");
     expect(state.world.entities.satchel?.fields.merged_into).toBeUndefined();
     await t.writes.run(() => t.s.tieTurn(t.turn.id, { message: "m-2", hash: "second" }));
     expect((await tool.run({ operations: [merge] }, { ...ctx, scope: { user: USER, chat: CHAT, session: "s-1", turn: earlier } })).error).toBe(true);
-    expect(t.s.changes(earlier)).toEqual([]);
+    expect((await t.s.changes(earlier))).toEqual([]);
   });
 
   test("a concurrent edit invalidates the read, cancellation and failed receipt storage leave no merge", async () => {
@@ -739,7 +731,7 @@ describe("reviewed item merges", () => {
     ctx.keepChanges = () => { throw new Error("interrupted"); };
     expect((await tool.run(args, ctx)).error).toBe(true);
     expect(t.s.changes(t.turn.id)).toEqual(staged);
-    expect(t.s.stateAt(t.turn.id).state.world.entities.satchel?.fields.merged_into).toBeUndefined();
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities.satchel?.fields.merged_into).toBeUndefined();
   });
 });
 
@@ -750,7 +742,7 @@ describe("the tool's worked example", () => {
     expect(r.error).toBeUndefined();
     expect(r.reports ?? []).toEqual([]);
     expect((dataOf(r).operations as JsonObject[]).every((o) => o.applied === true)).toBe(true);
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     const doc = t.deps.env.worlds(state.world.revision);
     if (!doc) throw new Error("no blank world");
     const places = Object.values(playedWorld(doc, state.world).places);

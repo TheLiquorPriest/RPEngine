@@ -33,7 +33,7 @@ describe("the horizon", () => {
     expect(r.reports).toBeUndefined();
     expect(texts(r).some((x) => x.startsWith("Operation 8 (horizon): the tower and its lamp names no place, person or thing, so it is kept on the horizon as words."))).toBe(true);
     expect(texts(r).some((x) => x.startsWith("Operation 8 (horizon): the storm names no place, person or thing, so it is kept on the horizon as words."))).toBe(true);
-    const state = t.s.stateAt(t.turn.id).state;
+    const state = (await t.s.stateAt(t.turn.id)).state;
     const horizon = horizonOf(t.deps.env, state).map((h) => h.at);
     const kitchen = horizon[0] ?? "";
     expect(kitchen.startsWith("place:")).toBe(true);
@@ -48,7 +48,7 @@ describe("the horizon", () => {
     const call = { operations: [...SCENE, { op: "horizon", list, source: { from: "author" } }] };
     const r = await t.call("world_apply", asHarnessPasses(tool, call));
     expect(r.error).toBeUndefined();
-    const horizon = horizonOf(t.deps.env, t.s.stateAt(t.turn.id).state);
+    const horizon = horizonOf(t.deps.env, (await t.s.stateAt(t.turn.id)).state);
     expect(horizon.map((h) => [h.at.split(":")[0], h.depth])).toEqual([
       ["entity", "full"],
       ["place", 1],
@@ -68,7 +68,7 @@ describe("the horizon", () => {
     expect(r.error).toBe(true);
     wordsFromFiles(r);
     expect(texts(r)[0]).toStartWith("Operation 3 (horizon): Ada Lorne fits more than one:");
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
   });
 
   test("it asks no source: sent with none in a call otherwise applied, it is neither marked nor said to be unsourced, and the call comes back clean", async () => {
@@ -80,6 +80,6 @@ describe("the horizon", () => {
     expect(r.marks ?? []).toEqual([]);
     expect(texts(r).some((x) => x.includes("marked unsourced"))).toBe(false);
     wordsFromFiles(r);
-    expect(horizonOf(t.deps.env, t.s.stateAt(t.turn.id).state)).toHaveLength(1);
+    expect(horizonOf(t.deps.env, (await t.s.stateAt(t.turn.id)).state)).toHaveLength(1);
   });
 });
