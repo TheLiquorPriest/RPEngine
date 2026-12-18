@@ -23,7 +23,7 @@ test("tagged ruling releases one reply and ties the saved swipe by hash", async 
     expect(ledger.pieces.map(p => p.agent)).toEqual(["author"]);
     expect(ledger.state).toBe("settled");
     expect(ledger.usage.calls).toBeGreaterThanOrEqual(4);
-    expect(b.turns.runs.record(USER, turn.id)?.usage?.calls).toBeGreaterThanOrEqual(4);
+    expect((await b.turns.runs.record(USER, turn.id))?.usage?.calls).toBeGreaterThanOrEqual(4);
   } catch (error) {
     console.error(b.logged.filter(l => l.level === "error" || l.level === "warn").slice(-5));
     throw error;
@@ -50,7 +50,7 @@ test("scene tells the GM, writes through the narrator, then wakes keeper and cle
     expect(ledger.pieces.map(p => p.agent).sort()).toEqual(["author", "clerk", "gm", "keeper", "narrator"]);
     expect(ledger.owed.map(o => [o.lane, o.status]).sort()).toEqual([["clerk", "closed"], ["keeper", "closed"]]);
   } catch (error) {
-    console.error(b.logged.slice(-4), b.turns.runs.ofChatKept(USER, CHAT, 1).map(r => [r.status, r.error]));
+    console.error(b.logged.slice(-4), (await b.turns.runs.ofChatKept(USER, CHAT, 1)).map(r => [r.status, r.error]));
     throw error;
   } finally { await b.close(); }
 }, 60000);
@@ -63,7 +63,7 @@ const draft = (text: string) => [use("workflow", { name: "line" }), use("reply_e
 const post = (to: string) => use("say", { room: "play/stage", to, text: "Water level." });
 const park = (actor: string) => use("listen", { from: "director" }, actor);
 const working = (b: TurnBed, agent: string) => b.until("an active " + agent, () =>
-  b.app.db.query<{ turn: string }, [string]>("SELECT turn FROM turn_ledger_piece WHERE state='working' AND agent=?").get(agent));
+  b.app.db.get<{ turn: string }>("SELECT turn FROM turn_ledger_piece WHERE state='working' AND agent=$1", [agent]));
 
 test("a provider credit error on owed work stays passive", async () => {
   const b = await openTurnBed({ answers: [
@@ -75,10 +75,10 @@ test("a provider credit error on owed work stays passive", async () => {
     const gen = await generate(b);
     expect(gen.reply?.content).toBe("A bell.");
     const turn = await settledTurn(b, gen.generationId!);
-    const failure = b.app.db.query<{ value: string }, [string]>(
-      "SELECT value FROM turn_ledger_meta WHERE turn=? AND kind='owed_failed' AND key='clerk'").get(turn.id);
+    const failure = await b.app.db.get<{ value: string }>(
+      "SELECT value FROM turn_ledger_meta WHERE turn=$1 AND kind='owed_failed' AND key='clerk'", [turn.id]);
     expect(failure?.value).toContain("Insufficient Balance");
-    expect(b.turns.runs.ofTurn(USER, turn.id)).toHaveLength(1);
+    expect(await b.turns.runs.ofTurn(USER, turn.id)).toHaveLength(1);
   } finally { await b.close(); }
 }, 60000);
 
@@ -90,7 +90,7 @@ test("asking on the next message interrupts the owed stretch, and Stop ends its 
     expect((await generate(b)).reply?.content).toBe("First.");
     const first = await working(b, "keeper");
     const room = async (turn: string) => b.turns.harness.windows.read({user:USER, chat:CHAT, turn,
-      session:b.turns.runs.record(USER,turn)!.session},"play/stage");
+      session:(await b.turns.runs.record(USER,turn))!.session},"play/stage");
     await b.until("a committed partial write", async () => (await room(first.turn))?.parts.some(p=>p.text==="First."));
     b.host.send(CHAT, "I catch it.");
     const next = generate(b);
@@ -101,8 +101,8 @@ test("asking on the next message interrupts the owed stretch, and Stop ends its 
     expect(second.turn).not.toBe(first.turn);
     expect((await room(first.turn))?.parts.some(p=>p.text==="First.")).toBe(true);
     expect((await b.page("POST", path + "/turns/" + second.turn + "/stop")).body).toMatchObject({ stopped: true });
-    expect(b.turns.runs.ofChat(USER, CHAT)).toHaveLength(0);
-    expect(b.turns.runs.ofTurn(USER,second.turn)).toHaveLength(1);
+    expect(await b.turns.runs.ofChat(USER, CHAT)).toHaveLength(0);
+    expect(await b.turns.runs.ofTurn(USER,second.turn)).toHaveLength(1);
     expect((await b.turns.ledger.read(USER, CHAT, first.turn)).owed[0]?.status).not.toBe("closed");
   } finally { await b.close(); }
 }, 60000);
@@ -115,7 +115,7 @@ for (const fork of [false,true]) test("Go on after restart " + (fork ? "forks at
     b.host.send(CHAT, "I wait.");
     const before = generate(b).catch(() => null);
     const { turn } = await working(b, "author");
-    await b.until("a durable lead entry", () => b.turns.harness.visit({user:USER,chat:CHAT,session:b.turns.runs.record(USER,turn)!.session},
+    await b.until("a durable lead entry", async () => b.turns.harness.visit({user:USER,chat:CHAT,session:(await b.turns.runs.record(USER,turn))!.session},
       async c => {
         const actor = c.getSnapshot().actors.find(a => a.id === "author")!;
         const entries = await c.entries({conversationId:actor.conversationId,limit:10});
@@ -151,9 +151,9 @@ test("production plays a table with a referee and a standing character before re
   const b = await openTurnBed({ answers });
   try {
     await playsWorld(b, world());
-    const actor = await b.app.writes.run(() => {
-      const c = addCharacter(b.app.db, USER, CHAT, "Quin", Date.now());
-      pinCasting(b.app.db, USER, c.id, "principal", { chat: CHAT, now: Date.now() });
+    const actor = await b.app.writes.run(async (db) => {
+      const c = await addCharacter(db, USER, CHAT, "Quin", Date.now());
+      await pinCasting(db, USER, c.id, "principal", { chat: CHAT, now: Date.now() });
       return "character:" + c.id;
     });
     const send = (from: string, to: string, room = "play/stage"): TurnBedOptions["answers"][number] => ({ actor: from, calls: [
@@ -179,7 +179,7 @@ test("production plays a table with a referee and a standing character before re
     expect(ledger.pieces.map(p => p.agent).sort()).toEqual(["author",actor,"clerk","director","keeper","narrator","referee"].sort());
     expect(ledger.owed.map(o => o.status)).toEqual(["closed","closed"]);
     expect(ledger.outline.beats[0]?.part).toBe("beat");
-    const writes = b.turns.store.user(USER).changes(turn.id);
+    const writes = await b.turns.store.user(USER).changes(turn.id);
     expect(JSON.stringify(writes)).toContain("Three bells.");
   } finally { await b.close(); }
 }, 60000);
@@ -188,8 +188,8 @@ test("a line survives an edit and the next swipe rebinds all standing conversati
   const line = (text: string) => [...draft(text), { actor: "author", text: "Closed." }];
   const b = await openTurnBed({ answers: [...line("Dawn."), ...line("Noon."), ...line("Night.")] });
   try {
-    const point = (turn: string) => JSON.parse(b.app.db.query<{value:string},[string]>(
-      "SELECT value FROM turn_ledger_meta WHERE turn=? AND kind='company' AND key='author'").get(turn)!.value);
+    const point = async (turn: string) => JSON.parse((await b.app.db.get<{value:string}>(
+      "SELECT value FROM turn_ledger_meta WHERE turn=$1 AND kind='company' AND key='author'", [turn]))!.value);
     b.host.send(CHAT, "First watch.");
     const first = await settledTurn(b, (await generate(b)).generationId!);
     b.host.editMessage(CHAT, first.message!, "Sunrise.");
@@ -203,7 +203,7 @@ test("a line survives an edit and the next swipe rebinds all standing conversati
     const third = await settledTurn(b, swipe.generationId!);
     expect(third.parent).toBe(first.id);
     expect(third.hash).toBe(textHash("Night."));
-    expect(point(third.id).conversationId).not.toBe(point(second.id).conversationId);
+    expect((await point(third.id)).conversationId).not.toBe((await point(second.id)).conversationId);
   } finally { await b.close(); }
 }, 60000);
 
@@ -215,13 +215,13 @@ test("a queued depth request is claimed and activates the requested workflow on 
   ] });
   try {
     await b.turns.requests.hold(USER, CHAT, { kind: "depth", asked: { choice: "ruling", words: null } }, Date.now());
-    expect(b.turns.requests.waiting(USER, CHAT)).toHaveLength(1);
+    expect(await b.turns.requests.waiting(USER, CHAT)).toHaveLength(1);
     b.host.send(CHAT, "Check the harbor lantern.");
     const gen = await generate(b);
     expect(gen.error).toBeNull();
     expect(gen.reply?.content).toBe("The harbor lantern burns steady.");
     const turn = await settledTurn(b, gen.generationId!);
-    expect(b.turns.requests.waiting(USER, CHAT)).toHaveLength(0);
+    expect(await b.turns.requests.waiting(USER, CHAT)).toHaveLength(0);
     const ledger = await b.turns.ledger.read(USER, CHAT, turn.id);
     expect(ledger.message.workflow).toBe("ruling");
     expect(ledger.state).toBe("settled");

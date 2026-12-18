@@ -162,10 +162,10 @@ export function replying(reply: string, _intent?: string): Step[] {
 /** The turn a generation was played as, once Lumiverse's end of it is recorded (tied, or dropped) and no run of the chat goes on. */
 export async function settledTurn(b: TurnBed, generation: string): Promise<TurnRow> {
   const store = b.turns.store.user(USER);
-  return await b.until(`the turn of generation ${generation} to be settled`, () => {
-    const run = b.turns.runs.byGeneration(USER, generation);
-    const turn = run === null ? null : store.turn(run.turn);
-    return turn !== null && turn.status !== "open" && b.turns.runs.ofChat(USER, CHAT).length === 0 ? turn : null;
+  return await b.until(`the turn of generation ${generation} to be settled`, async () => {
+    const run = await b.turns.runs.byGeneration(USER, generation);
+    const turn = run === null ? null : await store.turn(run.turn);
+    return turn !== null && turn.status !== "open" && (await b.turns.runs.ofChat(USER, CHAT)).length === 0 ? turn : null;
   });
 }
 
@@ -181,9 +181,9 @@ export async function acceptWholeFiles(b: TurnBed, chat = CHAT): Promise<void> {
 export async function playsWorld(b: TurnBed, doc: WorldDoc): Promise<void> {
   const revision = hashJson(doc);
   const store = b.turns.store.user(USER);
-  await b.app.writes.run(() => {
-    store.putWorld(revision, doc);
-    store.createChat({ id: CHAT, world: doc.id, revision });
+  await b.app.writes.run(async () => {
+    await store.putWorld(revision, doc);
+    await store.createChat({ id: CHAT, world: doc.id, revision });
   });
 }
 

@@ -81,7 +81,7 @@ test("the world state's lines of what changed and what is unsettled tell the clo
     for (const to of presses) expect((await r.time({ control: "pause", scope: { all: true }, to })).applied).toBe(true);
     setSystemTime(new Date(Date.now() + 1000));
     const next = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "normal" }), "the next turn").finally(() => setSystemTime());
-    const block = worldState(r.s, { chat: CHAT, turn: next.id, layout, charsPerToken: 3.2 });
+    const block = await worldState(r.s, { chat: CHAT, turn: next.id, layout, charsPerToken: 3.2 });
     const changed = block.text.split("\n").filter((line) => line.startsWith("engine: ") && line.includes("of the player's own"));
     expect(changed).toEqual([expect.stringContaining(`(${said})`)]);
     expect(block.text).not.toMatch(/engine\.pause|store\.marker/);

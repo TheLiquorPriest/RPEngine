@@ -34,13 +34,13 @@ test("a continue's own streaming text and reply reach the chat's live view under
 
   const records = heard.flatMap((e) => (e.kind === "trace" ? [e.data] : []));
   // The continue ran on a turn of its own, which joined the turn at its end.
-  const held = b.turns.runs.byGeneration(USER, continuing.generationId!)?.held ?? null;
+  const held = (await b.turns.runs.byGeneration(USER, continuing.generationId!))?.held ?? null;
   const started = records.filter((r) => r.event.kind === "run_started" && (r.scope.turn === turn.id || r.scope.turn === held)).map((r) => r.run);
   expect(started.length).toBe(2);
   expect(new Set(started).size).toBe(2);
   expect(started).not.toContain(turn.id);
   const [firstRun, continueRun] = started as [string, string];
-  expect(b.turns.runs.ofTurn(USER, turn.id).map((r) => r.traceRun)).toEqual([firstRun, continueRun]);
+  expect((await b.turns.runs.ofTurn(USER, turn.id)).map((r) => r.traceRun)).toEqual([firstRun, continueRun]);
 
   // The continue's streaming text reaches the chat, named by its run alone.
   const deltas = heard.flatMap((e) => (e.kind === "delta" ? [e.data] : []));

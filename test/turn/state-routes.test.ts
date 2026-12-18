@@ -64,8 +64,8 @@ describe("the state routes", () => {
     expect(exported.status).toBe(200);
     expect(replyProblems(b.app, "GET /api/v1/chats/:chat/state/export", exported.body)).toEqual([]);
     const store = b.turns.store.user(USER);
-    const head = store.headState(CHAT).state.world;
-    const row = store.chat(CHAT);
+    const head = (await store.headState(CHAT)).state.world;
+    const row = await store.chat(CHAT);
     expect(exported.body).toMatchObject({ chat: CHAT, revision: head.revision, engine: ENGINE_VERSION, seed: row?.seed, clock: head.clock });
     expect(exported.body.state).toEqual(JSON.parse(JSON.stringify(head)));
     const doc = exported.body.worldDoc;
@@ -73,7 +73,7 @@ describe("the state routes", () => {
     // A chat RPE does not hold reads as an untouched one, and nothing of it is made; a caller that is not the owner's page reads nothing.
     const untouched = await b.page<Export>("GET", "/api/v1/chats/chat-elsewhere/state/export");
     expect(untouched).toMatchObject({ status: 200, body: { chat: "chat-elsewhere", world: null } });
-    expect(b.turns.store.user(USER).chat("chat-elsewhere")).toBeNull();
+    expect(await b.turns.store.user(USER).chat("chat-elsewhere")).toBeNull();
     expect((await fetch(`${b.listening.url}/api/v1/chats/${CHAT}/state/export`)).status).toBe(401);
   });
 
@@ -92,8 +92,8 @@ describe("the state routes", () => {
     // edit and ended job lands strictly before its target turn.
     for (let i = 0; i < 12; i++) {
       if (i > 0) {
-        await b.app.writes.run(() => {
-          s.addOwnerChanges(CHAT, [
+        await b.app.writes.run(async () => {
+          await s.addOwnerChanges(CHAT, [
             {
               lane: "engine",
               op: STORE_OPS.value,
@@ -103,18 +103,18 @@ describe("the state routes", () => {
               source: "player",
             },
           ]);
-          if (i <= 10) s.endJob(`courier-job-${i}`);
+          if (i <= 10) await s.endJob(`courier-job-${i}`);
         });
         await Bun.sleep(2);
       }
-      await b.app.writes.run(() => {
+      await b.app.writes.run(async () => {
         const extra =
           i === 0
             ? [{ lane: "story" as const, op: STORE_OPS.fact, value: { id: "fact-tide-0", about: "world", key: "tide_mark", value: "low at dawn" }, by: "keeper", source: "prose" as const }]
             : i === 2
               ? [{ lane: "engine" as const, op: STORE_OPS.value, value: { at: "world", key: "tide_mark", value: "exact-high" }, precision: "exact" as const, by: "gm", source: "gm" as const }]
               : [];
-        const t = play(s, CHAT, `m-${i}`, `Pier turn ${i}.`, i + 1, [
+        const t = await play(s, CHAT, `m-${i}`, `Pier turn ${i}.`, i + 1, [
           ...engine(tick(5), tick(5), tick(5), tick(5), tick(5), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")),
           ...extra,
           // Record the link on the original swipe, then remove it on turn two.
@@ -124,7 +124,7 @@ describe("the state routes", () => {
         ]);
         turns.push(t.id);
         if (i < 10) {
-          s.addChanges(t.id, [
+          await s.addChanges(t.id, [
             {
               lane: "engine",
               op: "stage",
@@ -137,17 +137,17 @@ describe("the state routes", () => {
       await Bun.sleep(2);
     }
     // Trailing owner write at head (after turn 12).
-    await b.app.writes.run(() => {
-      s.addOwnerChanges(CHAT, [
+    await b.app.writes.run(async () => {
+      await s.addOwnerChanges(CHAT, [
         { lane: "engine", op: STORE_OPS.value, value: { at: "world", key: "tide_mark", value: "owner-trailing-head" }, by: "player", source: "player" },
       ]);
     });
 
     // Build a joined turn to verify 409 joined-turn refusal on `/state/history` and `/journal`.
-    const joinedId = await b.app.writes.run(() => {
+    const joinedId = await b.app.writes.run(async () => {
       const head = turns.at(-1)!;
-      const cont = s.beginTurn({ chat: CHAT, kind: "continue", on: s.turn(head)!.node });
-      s.joinTurn(cont.id, head);
+      const cont = await s.beginTurn({ chat: CHAT, kind: "continue", on: (await s.turn(head))!.node });
+      await s.joinTurn(cont.id, head);
       return cont.id;
     });
 
@@ -271,12 +271,12 @@ describe("the state routes", () => {
     await b.app.writes.run(() => s.addChanges(alt0.id,engine(tick(5),tick(5),tick(5),tick(5),tick(5),tick(5))));
     await b.app.writes.run(() => s.tieTurn(alt0.id,{message:"m-0",hash:hashOf("Swiped pier turn 0."),date:100}));
     expect(alt0.id).not.toBe(turns[0]);
-    await b.app.writes.run(() => {
+    await b.app.writes.run(async () => {
       const msgs = shown(
         ["m-0", "Swiped pier turn 0.", 100],
         ...Array.from({ length: 11 }, (_, idx): [string, string, number] => [`m-${idx + 1}`, `Pier turn ${idx + 1}.`, idx + 2]),
       );
-      s.sync(CHAT, msgs);
+      await s.sync(CHAT, msgs);
     });
     b.turns.store.dropCaches();
     b.logged.length = 0;

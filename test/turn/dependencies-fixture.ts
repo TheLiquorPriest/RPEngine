@@ -5,11 +5,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Basis, Delivery, EffectIntent, PieceSummary, Ref, Sequence, SourceMaterial, TrustedChatScope, WorkEvent } from "../../src/shared/host-contracts";
-import { openDatabase, WriteQueue } from "../../src/app/database";
-import { migrate, Migrations } from "../../src/app/migrations";
+import { WriteQueue } from "../../src/app/database";
 import type { DependencyCommand, DependencyEdit } from "../../src/shared/api/dependencies";
-import { STORE_MIGRATIONS } from "../../src/store";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { EvidenceService } from "../../src/turn/evidence";
 import {
   type DependencyCut, type ReceivingRequest,
@@ -19,6 +17,7 @@ import {
 import {
   mountDependencies, type DependencyLease, type DependencyLocator, type ProducerPiece,
 } from "../../src/turn/dependencies/mount";
+import { openTestPgDb } from "../helpers/pg-test";
 import { testStore, USER } from "../store/fixtures";
 
 export const target = { scene: "hall", beat: "doorway", consumingInput: "entry" };
@@ -45,35 +44,30 @@ export async function protectedReference(text: string) {
 
 export async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), "dependencies-"));
-  const file = join(dir, "test.db");
-  let db = openDatabase(file, 2000);
-  cleanup.push(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
-  function upgrade(add: boolean) {
-    const registry = new Migrations();
-    registry.add("store", STORE_MIGRATIONS);
-    const prior = HARNESS_MIGRATIONS.filter(s => s.version < 37);
-    registry.add("harness", add ? HARNESS_MIGRATIONS : prior);
-    migrate(db, registry, { user: USER, version: add ? "after" : "before", backups: join(dir, "backups"), now: () => 1 });
-  }
-  upgrade(false);
-  const { s, store, world, revision } = testStore({ db });
+  const pg = await openTestPgDb();
+  let db: PgDb = pg.db;
+  cleanup.push(async () => {
+    if (!db.closed) await db.close().catch(() => {});
+    await pg.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const { s, store, world, revision } = await testStore({ db });
   const chat = "inn";
-  s.createChat({ id: chat, world: world.id, revision });
-  function begin(input: string, turn: string, session?: string): DependencyCut {
-    const t = s.beginTurn({ chat, id: turn, kind: "new" });
-    const sid = session ?? s.openSession({ chat, scene: target.scene, turn }).id;
+  await s.createChat({ id: chat, world: world.id, revision });
+  async function begin(input: string, turn: string, session?: string): Promise<DependencyCut> {
+    const t = await s.beginTurn({ chat, id: turn, kind: "new" });
+    const sid = session ?? (await s.openSession({ chat, scene: target.scene, turn })).id;
     const run = "run-" + turn;
-    db.run("INSERT INTO turn_ledger(user,turn,chat,session,message,created) VALUES(?,?,?,?, '{}',0)", [USER, turn, chat, sid]);
-    db.run("INSERT INTO turn_run(user,id,trace_run,turn,chat,session,kind,status,received) VALUES(?,?,?,?,?,?,'new','running',0)",
+    await db.run('INSERT INTO turn_ledger("user",turn,chat,session,message,created) VALUES($1,$2,$3,$4,\'{}\',0)', [USER, turn, chat, sid]);
+    await db.run('INSERT INTO turn_run("user",id,trace_run,turn,chat,session,kind,status,received) VALUES($1,$2,$3,$4,$5,$6,\'new\',\'running\',0)',
       [USER, run, run, turn, chat, sid]);
     const scope: TrustedChatScope = { user: USER, chat, session: sid, turn, host: "story", principal: "author",
       grant: ref("executive"), generation: "boot", path: { space: "fiction", branch: "east", epoch: "first",
         scene: target.scene, input, turn, attempt: "exec" } };
-    return { scope, run, work: { assignment: "executive", piece: "lead", attempt: "exec", session: sid, run }, holdRev: "one", node: t.node, head: s.chat(chat)!.head, reader: "writer", incarnation: "one",
+    return { scope, run, work: { assignment: "executive", piece: "lead", attempt: "exec", session: sid, run }, holdRev: "one", node: t.node, head: (await s.chat(chat))!.head, reader: "writer", incarnation: "one",
       input: ref(input), stamp: "cut", paused: false };
   }
-  let cut = begin(target.consumingInput, "first");
-  upgrade(true);
+  let cut = await begin(target.consumingInput, "first");
   let writes = new WriteQueue(db, 50);
   cleanup.push(async () => { await writes.close(); });
   const basis = (): Basis => ({ scope: cut.scope.path, sources: [], contracts: [], reads: [] });
@@ -131,9 +125,9 @@ export async function fixture() {
           if (!store) return;
           return { complete: true, sources: [], peers: [{ chat, session: cut.scope.session, store, generation: scope.generation }] };
         },
-        intake(db, event) {
+        async intake(db, event) {
           const entry = events.get(event.id);
-          if (entry?.delivery) receiving.delivery(db, entry.delivery);
+          if (entry?.delivery) await receiving.delivery(db, entry.delivery);
           return undefined;
         },
       });
@@ -160,7 +154,7 @@ export async function fixture() {
       piece: () => proof,
       request: (_, __, stage) => requests.get(stage),
       decision(into) {
-        requireChoice(into === db && into.inTransaction && !facts.rollback, "unavailable");
+        requireChoice(into.inTransaction && !facts.rollback, "unavailable");
         return undefined;
       },
       wake: (_, rev) => facts.wakes.push(rev),
@@ -242,22 +236,21 @@ export async function fixture() {
     get service() { return mounted.service(lease({ kind: "gate" })); },
     async save(edit: DependencyEdit = edge, op = "press") {
       admit(edit, op);
-      return mounted.service(lease({ kind: "gate" })).decide(edit, op, signal);
+      return (await mounted.service(lease({ kind: "gate" }))).decide(edit, op, signal);
     },
     async restart() {
       await writes.close();
-      db.close();
-      db = openDatabase(file, 2000);
-      upgrade(true);
+      await db.close();
+      db = new PgDb(openRpePgPool(pg.connectionUrl, { max: 6 }), true);
       writes = new WriteQueue(db, 50);
       connect();
     },
     async later() {
-      await writes.run(() => {
-        s.tieTurn("first", { message: "reply", hash: dependencyDigest("reply"), date: 1 });
-        db.run("UPDATE turn_ledger SET released_at=1");
-        db.run("UPDATE turn_run SET ended=1,released=1");
-        cut = begin("correction", "second", cut.scope.session);
+      await writes.run(async () => {
+        await s.tieTurn("first", { message: "reply", hash: dependencyDigest("reply"), date: 1 });
+        await db.run("UPDATE turn_ledger SET released_at=1");
+        await db.run("UPDATE turn_run SET ended=1,released=1");
+        cut = await begin("correction", "second", cut.scope.session);
         proof.basis = basis();
       });
       connect();

@@ -41,12 +41,12 @@ test("off as shipped a turn's end asks nothing; with hiding by messages on, it h
 
   // "Never during a turn", as far as RPE can know it: the reply that landed counts for nothing once its run ended, but a generation
   // Lumiverse told begun that is no run's of RPE's does, until it ends.
-  expect(b.turns.lane.busy(USER, CHAT)).toBe(false);
+  expect(await b.turns.lane.busy(USER, CHAT)).toBe(false);
   b.turns.lane.changed({ kind: "generation-started", chat: CHAT, generation: "gen-elsewhere", model: null });
-  expect(b.turns.lane.busy(USER, CHAT)).toBe(true);
+  expect(await b.turns.lane.busy(USER, CHAT)).toBe(true);
   b.turns.lane.changed({ kind: "generation-ended", chat: CHAT, generation: "gen-elsewhere", message: null });
   await b.turns.lane.settled();
-  expect(b.turns.lane.busy(USER, CHAT)).toBe(false);
+  expect(await b.turns.lane.busy(USER, CHAT)).toBe(false);
 
   await set(b, "history.hide.by", "messages");
   await set(b, "history.hide.keep", 4);

@@ -17,44 +17,51 @@ test("next input can wait or go on without releasing another pause or stopping u
     windows: () => ({ read: async () => undefined, list: async () => [] }), live: () => ({ waiting: async () => [], running: () => [] }) });
   const target = { user: USER, chat, session: f.cut.scope.session, turn: "first", input: "correction", epoch: "first", revision: "1" };
   await f.later();
-  await writes.run(into => {
-    into.run("INSERT INTO turn_ledger_owed(user,turn,chat,item,lane,created) VALUES(?,?,?,?,?,?)",
+  await writes.run(async (into) => {
+    await into.run('INSERT INTO turn_ledger_owed("user",turn,chat,item,lane,created) VALUES($1,$2,$3,$4,$5,$6)',
       [USER, "first", chat, "committed", "keeper", 1]);
   });
   let active = true;
   let fail = false;
   const order: string[] = [];
-  const recover = (): SettlementHold | null => {
-    const row = db.query<{ value: string }, string[]>("SELECT value FROM kv WHERE user=? AND key=?").get(USER, "settlement");
+  let cachedHold: SettlementHold | null = null;
+  const recover = async (): Promise<SettlementHold | null> => {
+    const row = await db.get<{ value: string }>('SELECT value FROM kv WHERE "user"=$1 AND key=$2', [USER, "settlement"]);
     return row ? JSON.parse(row.value) : null;
   };
   let authorized = true;
-  const pause = () => db.query("SELECT value FROM kv WHERE user=? AND key=?").get(USER, "user");
-  await writes.run(into => into.run("INSERT INTO kv VALUES(?,?,?)", [USER, "user", "paused"]));
+  const pause = () => db.get('SELECT value FROM kv WHERE "user"=$1 AND key=$2', [USER, "user"]);
+  await writes.run(async (into) => {
+    await into.run("INSERT INTO kv VALUES($1,$2,$3)", [USER, "user", "paused"]);
+  });
   const saved: string[] = [];
   const port: SettlementPort = {
     current: () => { if (!authorized) throw Error("revoked"); return target; },
-    recover,
+    recover: () => cachedHold,
     snapshot: () => ({ active, authorCloseTurns: ["first"], turns: ["first"], what: ["keeper"], behind: 1, owedJobs: [], takeInRuns: [] }),
     async checkpoint(t) {
       order.push("checkpoint");
       const hold: SettlementHold = { ...t, id: "private", reason: "settlement" };
-      await writes.run(into => into.run("INSERT INTO kv VALUES(?,?,?)", [USER, hold.reason, JSON.stringify(hold)]));
+      await writes.run(async (into) => {
+        await into.run("INSERT INTO kv VALUES($1,$2,$3)", [USER, hold.reason, JSON.stringify(hold)]);
+      });
+      cachedHold = hold;
       return hold;
     },
-    held: (into, h) => into.inTransaction && recover()?.id === h.id && h.revision === target.revision,
-    freshOwed(into) {
+    held: async (into, h) => into.inTransaction && (await recover())?.id === h.id && h.revision === target.revision,
+    async freshOwed(into) {
       order.push("owed");
-      into.run("INSERT OR IGNORE INTO turn_ledger_owed(user,turn,chat,item,lane,created) VALUES(?,?,?,?,?,?)",
+      await into.run('INSERT INTO turn_ledger_owed("user",turn,chat,item,lane,created) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',
         [USER, "second", chat, "new", "keeper", 2]);
       return undefined;
     },
-    release(into, h) {
-      expect(into.query("SELECT item FROM turn_ledger_owed WHERE user=? ORDER BY created").all(USER))
+    async release(into, h) {
+      expect(await into.all('SELECT item FROM turn_ledger_owed WHERE "user"=$1 ORDER BY created', [USER]))
         .toEqual([{ item: "committed" }, { item: "new" }]);
       if (fail) throw Error("abort");
       order.push("release");
-      expect(into.run("DELETE FROM kv WHERE user=? AND key=?", [USER, h.reason]).changes).toBe(1);
+      expect((await into.run('DELETE FROM kv WHERE "user"=$1 AND key=$2', [USER, h.reason])).changes).toBe(1);
+      cachedHold = null;
       return undefined;
     },
   };
@@ -78,14 +85,14 @@ test("next input can wait or go on without releasing another pause or stopping u
   fail = true;
   await gate.answer(USER, chat, "go on");
   await expect(newer).rejects.toThrow("abort");
-  expect(db.query("SELECT item FROM turn_ledger_owed").all()).toEqual([{ item: "committed" }]);
-  expect(recover()?.id).toBe("private");
+  expect(await db.all("SELECT item FROM turn_ledger_owed")).toEqual([{ item: "committed" }]);
+  expect((await recover())?.id).toBe("private");
   fail = false;
   order.length = 0;
   expect((await open("go on"))?.choice).toBe("went_on");
   expect(order).toEqual(["owed", "release"]);
-  expect(recover()).toBeNull();
-  expect(pause()).toEqual({ value: "paused" });
+  expect(await recover()).toBeNull();
+  expect(await pause()).toEqual({ value: "paused" });
   const cancelled = new AbortController();
   const checkpoint = port.checkpoint;
   port.checkpoint = async (t, s) => {
@@ -95,17 +102,17 @@ test("next input can wait or go on without releasing another pause or stopping u
     return held;
   };
   expect(await gate.gate(USER, chat, { mode: "go on", lead: "lead" }, undefined, { progress() {} }, cancelled.signal)).toBeNull();
-  expect(recover()?.id).toBe("private");
+  expect((await recover())?.id).toBe("private");
   authorized = false;
   await expect(open("go on")).rejects.toThrow("revoked");
   authorized = true;
   target.input = "replacement";
   await expect(open("go on")).rejects.toThrow("stale");
-  expect(recover()?.input).toBe("correction");
+  expect((await recover())?.input).toBe("correction");
   target.input = "correction";
   expect((await open("go on"))?.choice).toBe("went_on");
-  expect(recover()).toBeNull();
-  expect(pause()).toEqual({ value: "paused" });
+  expect(await recover()).toBeNull();
+  expect(await pause()).toEqual({ value: "paused" });
   active = true;
   const last = open("wait");
   gate.close();

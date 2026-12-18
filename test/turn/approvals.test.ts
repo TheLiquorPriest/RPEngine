@@ -28,9 +28,19 @@ async function port(
     read: async () => ({ status: "read", text: chat }),
   } as unknown as Pick<FilesPort, "layers" | "read">;
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined, debug: () => undefined } as unknown as Log;
-  const writes = { run: async <T>(write: (d: PgTx) => Promise<T> | T): Promise<T> => db.tx(write) };
+  const pendingWrites: Promise<unknown>[] = [];
+  const writes = {
+    run: <T>(write: (d: PgTx) => Promise<T> | T): Promise<T> => {
+      const p = db.tx(async (d) => await write(d));
+      pendingWrites.push(p);
+      return p;
+    },
+  };
   return {
     db,
+    drain: async () => {
+      await Promise.allSettled(pendingWrites);
+    },
     close: async () => {
       if (owned !== null) await owned.close();
     },
@@ -129,8 +139,8 @@ describe("the approvals port", () => {
         ["user-a", "rph-kept-1", "chat-a", "t-1", null, JSON.stringify(AGENT), "call-new", "world_apply", "engine", "{}", 1000],
       );
 
-      const { approvals } = await port("", { db: handle.db });
-      await approvals.ready();
+      const { approvals, drain } = await port("", { db: handle.db });
+      await drain();
       expect((await approvals.waitingIn("user-a", "chat-a")).map((q) => q.id)).toEqual(["rph-kept-1"]);
       expect((await approvals.ofTurn("user-a", "chat-a", "t-1")).map((q) => [q.id, q.state])).toEqual([
         ["rph-kept-1", "waiting"],

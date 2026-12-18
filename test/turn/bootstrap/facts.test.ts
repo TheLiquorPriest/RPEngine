@@ -47,7 +47,7 @@ test("each fact's counts change exactly when its own records are written, and ne
   expect(out.error).toBeNull();
   const turn = (await settledTurn(b, out.generationId!)).id;
   const store = b.turns.store.user(USER);
-  const [greeting] = store.path(CHAT);
+  const [greeting] = await store.path(CHAT);
   expect(b.host.chats.get(CHAT)?.messages[0]?.content).toBe(GREETING);
   const at = { user: USER, chat: CHAT, turn, by: "author", agent: "author-1", job: null, now: Date.now() };
   const story = (writes: StoryWrite[]) => b.app.writes.run(() => writeStory(b.turns.store, at, writes));

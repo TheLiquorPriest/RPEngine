@@ -92,22 +92,22 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
     const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     const target = (await settledTurn(b, gen.generationId!)).id;
     const u = b.turns.store.user(USER);
-    const original = u.path(CHAT).map(({ message, user, hash, date, hidden }) => ({ id: message, user, hash, date, hidden }));
+    const original = (await u.path(CHAT)).map(({ message, user, hash, date, hidden }) => ({ id: message, user, hash, date, hidden }));
     const bram = await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1000));
-    const tie = (message: string, hash: string, swipe = false) => {
-      const t = u.beginTurn({ chat: CHAT, kind: swipe ? "swipe" : "new", target: swipe ? message : null });
-      return u.tieTurn(t.id, { message, hash }).id;
+    const tie = async (message: string, hash: string, swipe = false) => {
+      const t = await u.beginTurn({ chat: CHAT, kind: swipe ? "swipe" : "new", target: swipe ? message : null });
+      return (await u.tieTurn(t.id, { message, hash })).id;
     };
     const item = (source: string) => landedItem(target, source, bram.id);
-    const deliver = (message: string, text: string) => b.app.writes.run((db) => {
-      const writer = tie(message, text);
+    const deliver = (message: string, text: string) => b.app.writes.run(async (db) => {
+      const writer = await tie(message, text);
       for (const [source, what] of [["a", text], ["aside", "Kettle."]] as const) {
         const mark = source === "a" ? "_replaces" : "_addition";
-        u.addChanges(writer, [{ lane: "story", op: "cast.write", by: "keeper", value: {
+        await u.addChanges(writer, [{ lane: "story", op: "cast.write", by: "keeper", value: {
           character: bram.id, part: "perception", item: item(source),
           value: { of: target, content: what, landed: true, [mark]: source },
         } }]);
-        b.turns.ledger.recordLanded(db, USER, target, { who: `character:${bram.id}`, characterId: bram.id, what, source, writer });
+        await b.turns.ledger.recordLanded(db, USER, target, { who: `character:${bram.id}`, characterId: bram.id, what, source, writer });
       }
       return writer;
     });
@@ -129,8 +129,8 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
       { id: "two", hash: "Changed.", user: false, hidden: false },
       { id: "three", hash: "Revised.", user: false, hidden: false },
     ]));
-    const missed = u.headState(CHAT).notApplied;
-    expect(u.changes(third).map((c) => (missed.find((m) => m.change === c.id) ?? c).reports[0]?.code)).toEqual(["later_value", "later_value"]);
+    const missed = (await u.headState(CHAT)).notApplied;
+    expect((await u.changes(third)).map((c) => (missed.find((m) => m.change === c.id) ?? c).reports[0]?.code)).toEqual(["later_value", "later_value"]);
     expect(await accounts()).toEqual(["Player."]);
     await b.restart();
     expect(await accounts()).toEqual(["Player."]);
@@ -147,19 +147,19 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     const turn = await settledTurn(b, gen.generationId!);
 
     // Populate 49 additional pieces (total 50 pieces including the Author lead) with calls and speeches.
-    await b.app.writes.run((db) => {
+    await b.app.writes.run(async (db) => {
       for (let i = 1; i <= 49; i++) {
         const run = `run-watch-${i}`;
         const agent = `agent-watch-${i}`;
         const id = pieceIdOf(run, agent);
-        db.run(
-          `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
-           VALUES (?, ?, ?, ?, ?, 'character', ?, ?, 'stretch', NULL, NULL, 0, 'author', 'play/pier', 'done', '[]', ?, ?, NULL, NULL)`,
+        await db.run(
+          `INSERT INTO turn_ledger_piece ("user", turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, "window", state, waiting_on, started, ended, error, listed_turns)
+           VALUES ($1, $2, $3, $4, $5, 'character', $6, $7, 'stretch', NULL, NULL, 0, 'author', 'play/pier', 'done', '[]', $8, $9, NULL, NULL)`,
           [USER, turn.id, id, run, agent, `character:c-watch-${i}`, `c-watch-${i}`, 10_000 + i * 10, 10_500 + i * 10],
         );
-        db.run(
-          `INSERT INTO turn_ledger_call (user, turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at)
-           VALUES (?, ?, ?, ?, 1, 1, 800, 100, 0, 120, NULL, NULL, '{"input":0.001,"output":0.002,"cacheRead":0,"cacheWrite":0,"total":0.003}', NULL, 0, 250, ?)`,
+        await db.run(
+          `INSERT INTO turn_ledger_call ("user", turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at)
+           VALUES ($1, $2, $3, $4, 1, 1, 800, 100, 0, 120, NULL, NULL, '{"input":0.001,"output":0.002,"cacheRead":0,"cacheWrite":0,"total":0.003}', NULL, 0, 250, $5)`,
           [USER, turn.id, run, agent, 10_250 + i * 10],
         );
       }

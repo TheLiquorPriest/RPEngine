@@ -60,10 +60,11 @@ describe("a turn is tied to the swipe its generation wrote", () => {
   test("a page following the chat is told its state changed once the turn is tied, and reading again then finds the turn on the chat's path", async () => {
     const b = await bed({ answers: [replying("The lamp turns.")] });
     const store = b.turns.store.user(USER);
-    const found = onStatePush(b, () => store.path(CHAT).flatMap((e) => (e.turn === null ? [] : [e.turn])));
+    const found = onStatePush(b, () => store.path(CHAT).then((entries) => entries.flatMap((e) => (e.turn === null ? [] : [e.turn]))));
     const turn = await settledTurn(b, await play(b, "normal", "I climb the stairs."));
-    expect(found.length).toBeGreaterThan(0);
-    expect(found.at(-1)).toEqual([turn.id]);
+    const snapshots = await Promise.all(found);
+    expect(snapshots.length).toBeGreaterThan(0);
+    expect(snapshots.at(-1)).toEqual([turn.id]);
   });
 });
 
@@ -91,23 +92,23 @@ describe("every step of the commit (plan §10.8)", () => {
     const saved = b.db.rows("SELECT id, content FROM messages WHERE chat_id = ? ORDER BY index_in_chat DESC LIMIT 1", CHAT)[0]!;
     expect(String(saved.content)).toBe("The lamp turns.");
     expect(turn).toMatchObject({ status: "done", message: String(saved.id), hash: textHash("The lamp turns.") });
-    expect(b.turns.runs.byGeneration(USER, generation)).toMatchObject({ saved: null });
+    expect(await b.turns.runs.byGeneration(USER, generation)).toMatchObject({ saved: null });
   });
 
   test("a missed end tied at the next intake: a new reply whose end RPE never heard is tied to what Lumiverse saved when the next turn comes in", async () => {
     const b = await bed({ answers: [replying("The lamp turns."), replying("Wren nods.")] });
     const hear = missEnds(b);
     const first = await play(b, "normal", "I climb the stairs.");
-    await b.until("the first run to be over", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+    await b.until("the first run to be over", async () => (await b.turns.runs.ofChat(USER, CHAT)).length === 0);
     const store = b.turns.store.user(USER);
-    const firstTurn = b.turns.runs.byGeneration(USER, first)!.turn;
-    expect(store.turn(firstTurn)?.status).toBe("open");
+    const firstTurn = (await b.turns.runs.byGeneration(USER, first))!.turn;
+    expect((await store.turn(firstTurn))?.status).toBe("open");
     hear();
 
     await settledTurn(b, await play(b, "normal", "I wait for the light."));
     const saved = b.db.rows("SELECT id FROM messages WHERE chat_id = ? AND content = ?", CHAT, "The lamp turns.")[0]!;
-    expect(store.turn(firstTurn)).toMatchObject({ status: "done", message: String(saved.id), hash: textHash("The lamp turns.") });
-    expect(b.turns.runs.byGeneration(USER, first)?.settled).not.toBeNull();
+    expect(await store.turn(firstTurn)).toMatchObject({ status: "done", message: String(saved.id), hash: textHash("The lamp turns.") });
+    expect((await b.turns.runs.byGeneration(USER, first))?.settled).not.toBeNull();
   });
 
   test("a missed continue end tied at the next intake: the continue's turn is tied to the joined text Lumiverse saved when the next turn comes in", async () => {
@@ -116,14 +117,14 @@ describe("every step of the commit (plan §10.8)", () => {
     b.host.presets.get(PRESET)!.continuePostfix = " ";
     const hear = missEnds(b);
     const goneOn = await play(b, "continue");
-    await b.until("the continue's run to be over", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+    await b.until("the continue's run to be over", async () => (await b.turns.runs.ofChat(USER, CHAT)).length === 0);
     const store = b.turns.store.user(USER);
-    expect(b.turns.runs.byGeneration(USER, goneOn)?.settled).toBeNull();
-    expect(store.turn(turn.id)?.hash).toBe(textHash("The lamp turns."));
+    expect((await b.turns.runs.byGeneration(USER, goneOn))?.settled).toBeNull();
+    expect((await store.turn(turn.id))?.hash).toBe(textHash("The lamp turns."));
     hear();
 
     await settledTurn(b, await play(b, "normal", "I wait for the light."));
-    expect(store.turn(turn.id)).toMatchObject({ status: "done", message: turn.message, hash: textHash("The lamp turns. Then it stops.") });
-    expect(b.turns.runs.byGeneration(USER, goneOn)?.settled).not.toBeNull();
+    expect(await store.turn(turn.id)).toMatchObject({ status: "done", message: turn.message, hash: textHash("The lamp turns. Then it stops.") });
+    expect((await b.turns.runs.byGeneration(USER, goneOn))?.settled).not.toBeNull();
   });
 });

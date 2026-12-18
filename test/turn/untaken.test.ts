@@ -65,13 +65,30 @@ test("a read of a chat RPE does not hold answers as an untouched chat reads, and
   expect(differs).toEqual([]);
 
   // Nothing of it was made: no row, no folder, and its id in no row of RPE's database.
-  expect(b.turns.store.user(USER).chat(UNTAKEN)).toBeNull();
-  expect(b.turns.chats.folders(USER, UNTAKEN)).toBeNull();
-  const tables = b.app.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all();
-  const holding = tables.filter(({ name }) => {
-    const columns = b.app.db.query<{ name: string }, []>(`SELECT name FROM pragma_table_info('${name}')`).all();
-    return columns.some((c) => b.app.db.query(`SELECT 1 FROM "${name}" WHERE CAST("${c.name}" AS TEXT) LIKE ? LIMIT 1`).get(`%${UNTAKEN}%`) !== null);
-  });
-  expect(holding.map((t) => t.name)).toEqual([]);
+  expect(await b.turns.store.user(USER).chat(UNTAKEN)).toBeNull();
+  expect(await b.turns.chats.folders(USER, UNTAKEN)).toBeNull();
+  const tables = await b.app.db.all<{ name: string }>(
+    "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'",
+  );
+  const holding: string[] = [];
+  for (const { name } of tables) {
+    const columns = await b.app.db.all<{ name: string }>(
+      "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1",
+      [name],
+    );
+    let found = false;
+    for (const c of columns) {
+      const hit = await b.app.db.get(
+        `SELECT 1 FROM "${name}" WHERE CAST("${c.name}" AS TEXT) LIKE $1 LIMIT 1`,
+        [`%${UNTAKEN}%`],
+      );
+      if (hit !== null) {
+        found = true;
+        break;
+      }
+    }
+    if (found) holding.push(name);
+  }
+  expect(holding).toEqual([]);
   expect((await readdir(b.app.paths.root, { recursive: true })).filter((p) => p.includes(UNTAKEN))).toEqual([]);
 });

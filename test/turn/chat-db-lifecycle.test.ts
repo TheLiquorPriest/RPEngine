@@ -14,14 +14,14 @@ test("a catalog story survives restart and compaction without pruning earlier da
       const gen = await b.host.generate({chat:CHAT,connection:CONNECTION,preset:PRESET});
       expect(gen.error).toBeNull();
       const turn = await settledTurn(b,gen.generationId!);
-      return b.turns.runs.record(USER,turn.id)!.session;
+      return (await b.turns.runs.record(USER,turn.id))!.session;
     }
     const session = await play();
     const catalog = () => b.composition.rph()!.daemon.catalog;
     expect((await catalog().getSession(session))?.kind).toBe("story");
     const { dbPath } = await catalog().location(session);
     expect(Bun.file(dbPath).size).toBeGreaterThan(0);
-    const folders = b.turns.chats.folders(USER,CHAT)!;
+    const folders = (await b.turns.chats.folders(USER,CHAT))!;
     const earlier = join(b.app.paths.files,"chats",folders.character,folders.chat,"sessions","s-uncarried");
     await mkdir(earlier,{recursive:true});
     await writeFile(join(earlier,"rph.sqlite"),"not sqlite");
