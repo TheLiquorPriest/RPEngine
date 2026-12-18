@@ -209,7 +209,7 @@ export interface TurnLaneDeps {
 export interface MigratedSource {
   part: string;
   notice: string;
-  fields(user: string, chat: string): Fields | null;
+  fields(user: string, chat: string): Promise<Fields | null> | Fields | null;
 }
 function lines(part: TemplatePart | LinesPart | undefined): LinesPart | undefined {
   return part?.format === "lines" ? part : undefined;

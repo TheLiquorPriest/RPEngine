@@ -2,7 +2,7 @@
 
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { PgDb } from "../../store/postgres";
+import type { PgDb, PgQueryable, PgTx } from "../../store/postgres";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import type { TreeLayout } from "../../migrate/own-files";
 import { TREE_TABLES, TreeChats } from "../../tree/chats";
@@ -17,9 +17,9 @@ async function toolsIn(folder: string): Promise<string[]> {
 }
 
 /** The tree's notes over the run's own PostgreSQL database. */
-function notesOf(db: PgDb, files: string): TreeNotes {
-  const writes = { run: async <T>(write: (tx: PgDb) => Promise<T> | T): Promise<T> => await db.tx((tx) => Promise.resolve(write(tx as unknown as PgDb))) };
-  return new TreeNotes({ files, db, writes, chats: new TreeChats(db, writes, files) });
+function notesOf(db: PgQueryable, files: string): TreeNotes {
+  const writes = { run: async <T>(write: (tx: PgTx) => Promise<T> | T): Promise<T> => await db.tx((tx) => Promise.resolve(write(tx))) };
+  return new TreeNotes({ files, db: db as PgDb, writes, chats: new TreeChats(db as PgDb, writes, files) });
 }
 
 /** The file tree's layout as the migration takes it: the folders of the user's own files, the tree's tables, and each chat's own folder, placed as the tree places a chat. */
@@ -32,7 +32,7 @@ export function treeLayout(): TreeLayout {
     tables: TREE_TABLES,
     // The run is the one writer of RPE's database while it runs, so the tree's writes go to it directly.
     chatFolder: async (db, files, user, chat, names) => {
-      const at = await new TreeChats(db, { run: async (write) => await db.tx((tx) => Promise.resolve(write(tx as unknown as PgDb))) }, files).place(user, chat, names);
+      const at = await new TreeChats(db as PgDb, { run: async (write) => await db.tx((tx) => Promise.resolve(write(tx))) }, files).place(user, chat, names);
       return join(CHATS_FOLDER, at.character, at.chat);
     },
     recordVersion: (db, files, user, chat, turn, path, before, after, by, at, stands) => notesOf(db, files).recordVersion(user, chat, turn, path, before, after, by, at, stands),

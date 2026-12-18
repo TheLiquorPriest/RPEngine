@@ -18,7 +18,7 @@ import type { Store } from "../../store/store";
 import type { LoreReadInput, LoreSearchInput, SearchOutput } from "../../lore/port";
 import type { CatalogueInput } from "../../lore/lore";
 import type { WorldDoc } from "../../shared/world";
-import type { FoldDone, FoldJob, StoreBrief } from "../../store/away";
+import type { OffloadFoldInput, OffloadFoldOutput } from "../../store/away";
 import type { LabStepInput, LabStepOutput } from "../../worker/background-lane";
 import { grepLines } from "./grep";
 
@@ -36,8 +36,8 @@ async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
     const source = file && (await import("../../adapter/lumiverse/book-snapshot")).openBookSnapshot(
       file, { ...brief.limits, readBytes: brief.remaining }, sources.plan?.named ?? null);
     try {
-      return await project(input, store, (user, chat, said) =>
-        findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null, source?.books);
+      return await project(input, store, async (user, chat, said) =>
+        (await findCharacter(store.db, user, await chatLine(store.user(user), chat), said))?.name ?? null, source?.books);
     } finally {
       source?.close();
     }
@@ -45,15 +45,6 @@ async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
 }
 
 export const TASKS = {
-  sessionStore: async ({ path, to }: { path: string; to?: string }) => {
-    const { Database } = await import("bun:sqlite");
-    const db = new Database(path, { readonly: !!to });
-    try {
-      if (to) db.run("VACUUM INTO ?", [to]);
-      else { db.run("PRAGMA wal_checkpoint(TRUNCATE)"); db.run("VACUUM"); }
-      return true;
-    } finally { db.close(); }
-  },
   prepareLegacy: async (input: { path: string; dataDir: string }) =>
     (await import("../../turn/rph/carry-forward")).prepareSeat(input.path, input.dataDir),
   turnTotals: (listed: { name: string; bytes: number; folder: boolean }[]) => {
@@ -67,43 +58,8 @@ export const TASKS = {
     for (const file of listed) if (file.folder) file.bytes = totals.get(file.name) ?? 0;
     return listed;
   },
-  usageSpan: async ({ path, user, within, turns, weights, offset }: {
-    path: string; user: string; within: { chat?: string; from?: number; to?: number }; turns?: number;
-    weights: import("../../turn/usage").UsageWeights; offset: number;
-  }) => {
-    const [{ Database }, { Runs }, { CallRows }] = await Promise.all([
-      import("bun:sqlite"), import("../../turn/runs"), import("../../turn/usage"),
-    ]);
-    const db = new Database(path, { readonly: true, strict: true });
-    try {
-      return db.transaction(() => {
-        const played = turns === undefined ? undefined : Runs.newestPlayed(db, user, turns, within);
-        const of = played ? { turns: played.flatMap(p => p.under) } : within;
-        return { from: played ? played.at(-1)?.received ?? null : within.from ?? null, to: within.to ?? null,
-          turns: played?.length ?? null, ...CallRows.sums(db, user, of, offset, weights) };
-      })();
-    } finally { db.close(); }
-  },
-  turnPage: async (input: import("../../turn/routes").TurnPage & { brief: StoreBrief }) => {
-    const [{ projectAway }, { STORE_AREAS }, { projectTurnPage }] = await Promise.all([
-      import("../../store/away-thread"), import("../../turn/store-areas"), import("../../turn/routes"),
-    ]);
-    return projectAway(input, STORE_AREAS, (store, head) => projectTurnPage(store, head, input));
-  },
   chatRead: async (input: import("../../adapter/lumiverse/db").ChatRead) =>
     (await import("../../adapter/lumiverse/db")).projectChat(input),
-  gmThings: async (input: import("../../play/gm-read").GmThingsRequest) => {
-    const [{ projectAway }, { STORE_AREAS }, { projectThings }] = await Promise.all([
-      import("../../store/away-thread"), import("../../turn/store-areas"), import("../../play/gm-read"),
-    ]);
-    return projectAway(input, STORE_AREAS, (store, head) => projectThings(store, head, input));
-  },
-  gmParts: async (input: import("../../play/gm-read").GmBatch) => {
-    const [{ projectAway }, { STORE_AREAS }, { projectParts }] = await Promise.all([
-      import("../../store/away-thread"), import("../../turn/store-areas"), import("../../play/gm-read"),
-    ]);
-    return projectAway(input, STORE_AREAS, (store, head) => projectParts(store, head, input));
-  },
   loreRead: async (packet: Packet<LoreReadInput>) =>
     loreSnapshot(packet, (await import("../../lore/port")).projectLore),
   loreSearch: async (packet: Packet<LoreSearchInput>): Promise<ReadResult<SearchOutput>> =>
@@ -112,25 +68,33 @@ export const TASKS = {
     const input = (await import("./reads")).unpack(packet);
     const [{ snapshot }, { STORE_AREAS }, { projectWorld }, { castAt }, { CastRecord, chatLine, charactersOf, findCharacter }, { holdersOf }, { ReadRefused }] =
       await Promise.all([import("../../iface/read-snapshot"), import("../../turn/store-areas"), import("../../iface/world-query"), import("../../cast/path"), import("../../cast/record"), import("../../quests/holders"), import("./reads")]);
-    return snapshot(STORE_AREAS, input.brief, input.context.scope, (store) => projectWorld(input, store, {
-      person: (at, plays) => findCharacter(store.db, at.user, chatLine(store.user(at.user), at.chat), plays)?.person ?? null,
-      ...(input.holders && {
-        questHolders: (user, chat, turn, quest) => {
-          const u = store.user(user);
-          const chars = charactersOf(store.db, user, chatLine(u, chat));
-          return holdersOf(CastRecord.read(store, user, castAt(u, chat, turn)).items.values(), (id) => chars.find((c) => c.id === id)?.name, quest);
-        },
-      }),
-    }, (user, record) => {
-      const limit = input.brief.limits.readSources;
-      const rows = store.db.query<{ entry: string; aspect: string; by: string }, [string, string, number]>(
-        `SELECT entry, aspect, by FROM lore_binding b WHERE user = ? AND record = ?
-         AND (by != 'run' OR NOT EXISTS (SELECT 1 FROM lore_binding o WHERE o.user=b.user AND o.entry=b.entry AND o.by='owner'))
-         ORDER BY created, rowid LIMIT ?`,
-      ).all(user, record, limit + 1);
-      if (rows.length > limit) throw new ReadRefused("oversized");
-      return rows;
-    }));
+    return snapshot(STORE_AREAS, input.brief, input.context.scope, async (store) => {
+      const plays = input.context.agent.plays;
+      const boundPerson = plays === undefined
+        ? input.person
+        : (await findCharacter(store.db, input.context.scope.user, await chatLine(store.user(input.context.scope.user), input.context.scope.chat), plays))?.person ?? null;
+      return await projectWorld(input, store, {
+        person: () => boundPerson,
+        ...(input.holders && {
+          questHolders: async (user, chat, turn, quest) => {
+            const u = store.user(user);
+            const chars = await charactersOf(store.db, user, await chatLine(u, chat));
+            const record = await CastRecord.read(store, user, await castAt(u, chat, turn));
+            return holdersOf(record.items.values(), (id) => chars.find((c) => c.id === id)?.name, quest);
+          },
+        }),
+      }, async (user, record) => {
+        const limit = input.brief.limits.readSources;
+        const rows = await store.db.all<{ entry: string; aspect: string; by: string }>(
+          `SELECT entry, aspect, by FROM lore_binding b WHERE "user" = $1 AND record = $2
+           AND (by != 'run' OR NOT EXISTS (SELECT 1 FROM lore_binding o WHERE o."user" = b."user" AND o.entry = b.entry AND o.by = 'owner'))
+           ORDER BY created, entry, aspect, by LIMIT $3`,
+          [user, record, limit + 1],
+        );
+        if (rows.length > limit) throw new ReadRefused("oversized");
+        return rows;
+      });
+    });
   },
   /** A request's body as JSON; throws a SyntaxError for one that is not. */
   parseJson: (bytes: Uint8Array): unknown => JSON.parse(decoder.decode(bytes)),
@@ -147,13 +111,27 @@ export const TASKS = {
   /** A pattern tested on the lines of one file's text: the grep of the agents' files, which the pool may end when its time is out. */
   grepLines,
   /**
-   * A fold longer than the store runs where it is asked (`store.workerFoldAt`): the thread reads the database file on a connection of its
-   * own, folds with the shipped packs and the areas the store was opened with, and answers with the states it held and the snapshots
-   * it found worth storing, which the store takes as its own.
+   * Pure-CPU fold offload (`StoreOptions.offloadFold`): zero database handles cross to the worker thread.
    */
-  fold: async (input: { brief: StoreBrief; job: FoldJob }): Promise<FoldDone> => {
-    const [{ foldAway }, { STORE_AREAS }] = await Promise.all([import("../../store/away-thread"), import("../../turn/store-areas")]);
-    return foldAway(input, STORE_AREAS);
+  offloadFold: async (input: OffloadFoldInput): Promise<OffloadFoldOutput> => {
+    const [{ foldSteps }, { indexAreas }, { snapshotRows }, { createRegistry }, { ALL_PACKS }, { STORE_AREAS }] = await Promise.all([
+      import("../../store/fold"),
+      import("../../store/areas"),
+      import("../../store/snapshot"),
+      import("../../engine/registry-impl"),
+      import("../../packs/index"),
+      import("../../turn/store-areas"),
+    ]);
+    const env = { registry: createRegistry(ALL_PACKS), worlds: () => undefined, areas: indexAreas(STORE_AREAS) };
+    const snapshots: OffloadFoldOutput["snapshots"] = [];
+    let count = 0;
+    const { state, upto, notApplied, rebased } = foldSteps(env, input.start, input.steps, (step, st, u, na, rb) => {
+      count++;
+      if (input.snapshotEvery > 0 && count % input.snapshotEvery === 0) {
+        snapshots.push([step.node, u, snapshotRows(st, na, rb)]);
+      }
+    });
+    return { state, upto, notApplied, rebased, snapshots };
   },
   /** A large library's catalogue (`Lore.catalog`): each entry's id, title, keys, size, how it activates, revision and public text, from the rows alone. */
   catalogue: async (input: CatalogueInput) => (await import("../../lore/lore")).catalogueOf(input),

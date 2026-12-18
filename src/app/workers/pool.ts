@@ -241,11 +241,11 @@ export class Workers {
     if (signal?.aborted) return Promise.reject(signal.reason);
     // The separate index writer drains every admitted change, including its close checkpoint.
     // Reserve one extra waiting place for the store's serialized fold.
-    const reader = !["parseJson", "fold"].includes(task);
+    const reader = !["parseJson", "offloadFold"].includes(task);
     const estimate = reader ? Math.max(this.#readBytes, (input as { bytes?: SharedArrayBuffer })?.bytes?.byteLength ?? 0) : 0;
     const blocked = reader && this.#readers > 0 && (this.#readers >= this.#siblings || this.#decoding + estimate > this.#decodedBytes);
     const overflow = reader && this.#backlog ? this.#siblings : 0;
-    const reserved = task === "fold" && !this.#queue.some(job => job.task === "fold");
+    const reserved = task === "offloadFold" && !this.#queue.some(job => job.task === "offloadFold");
     if (!reserved && (blocked || this.#full()) && this.#queue.length >= this.#backlog + overflow)
       return Promise.reject(new WorkersBusy(task));
     const done = Promise.withResolvers<TaskOutput<N>>();
@@ -460,7 +460,7 @@ export class Workers {
   }
 
   #failed(job: Job, error: unknown): void {
-    const privateRead = job.task === "chatRead" || job.task === "gmThings" || job.task === "bookPage" || job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
+    const privateRead = job.task === "chatRead" || job.task === "bookPage" || job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
     this.#log.warn("a task failed on a worker thread", { workers: this.#name, task: job.task, error: privateRead ? "unavailable" : error instanceof Error ? error.message : String(error) });
     job.reject(error);
   }

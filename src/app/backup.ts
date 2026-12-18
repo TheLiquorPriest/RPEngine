@@ -34,8 +34,8 @@ export interface BackupMade {
 
 export interface StoreCopier {
   admit?(): Promise<BackupAdmission>;
-  retained?(): boolean;
-  owns(path: string): boolean;
+  retained?(): Promise<boolean> | boolean;
+  owns(path: string): Promise<boolean> | boolean;
   copy(path: string, to: string): Promise<boolean>;
 }
 
@@ -112,7 +112,7 @@ export async function observeBackup(
   let gate: BackupAdmission | undefined;
   try {
     const retained = await retainedBackup(db, owner);
-    if (stores?.retained && stores.retained() !== retained) throw new Error("unavailable");
+    if (stores?.retained && (await stores.retained()) !== retained) throw new Error("unavailable");
     if (retained) {
       try { gate = await stores?.admit?.(); }
       catch { throw new Error("unavailable"); }

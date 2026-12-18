@@ -173,35 +173,20 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       return {session, conversations:1, entries:(await summary(row)).turns, bytes, done:!how?.plan, sessions:[session],
         jobs:row.scope.job ? [row.scope.job] : [], folders:[], files:[dbPath], unattributed:[], earlier:[]};
     },
-    async copyStore(owner: {user:string;chat?:string;session?:string;earlier?:true}, to: string) {
-      if (!owns(owner.user)) return { copied:false };
-      const row = owner.earlier ? undefined : owner.session ? await inScope({ ...owner,session:owner.session })
-        : owner.chat ? await inScope(story(owner.user,owner.chat)) : undefined;
-      const path = owner.earlier ? await seats.earlier(owner) : row ? (await catalog.location(row.id)).dbPath : await seats.file(owner);
-      return { copied: owns(owner.user) && await Bun.file(path).exists() && await app.workers.run("sessionStore",{path,to}) };
+    async copyStore(_owner: {user:string;chat?:string;session?:string;earlier?:true}, _to: string) {
+      // RPH 2.1.1.10+ sessions live in the shared PostgreSQL database (backed up via pg_dump); no per-session SQLite file exists to copy.
+      return { copied: false };
     },
-    async compactStore(user:string,chat:string) {
-      const paths = new Map<string,string>();
-      let before: SessionSummary | undefined;
-      do {
-        const rows: SessionSummary[] = await catalog.listSessions({ scope: { user, chat }, limit: app.config.live.boardReadRows, before });
-        for (const row of rows) if (owns(user) && row.scope.user === user && row.scope.chat === chat) {
-          if (activeStory(host,row.id) || observing.has(row.scope.job ?? "")) return {
-            refused:"working" as const,sessions:[row.id],jobs:row.scope.job ? [row.scope.job] : [] };
-          const loc = await catalog.location(row.id);
-          if (!loc.meta.legacy && await Bun.file(loc.dbPath).exists()) paths.set(row.id,loc.dbPath);
+    async compactStore(user: string, chat: string) {
+      // PostgreSQL autovacuum maintains RPH session storage without per-session SQLite VACUUM locks.
+      if (!owns(user)) return { refused: "none" as const };
+      const rows = await catalog.listSessions({ scope: { user, chat }, limit: app.config.live.boardReadRows });
+      for (const row of rows) {
+        if (row.scope.user === user && row.scope.chat === chat && (activeStory(host, row.id) || observing.has(row.scope.job ?? ""))) {
+          return { refused: "working" as const, sessions: [row.id], jobs: row.scope.job ? [row.scope.job] : [] };
         }
-        before = rows.at(-1);
-      } while (before);
-      if (!paths.size) return {refused:"none" as const};
-      const bytes = {before:0,after:0};
-      for (const [id,path] of paths) {
-        await host.daemon.stopSession(id);
-        bytes.before += Bun.file(path).size;
-        await app.workers.run("sessionStore",{path});
-        bytes.after += Bun.file(path).size;
       }
-      return {bytes};
+      return { refused: "none" as const };
     },
     async get(scope: Scope) {
       const row = await inScope(scope);

@@ -184,7 +184,7 @@ export interface CarriedRecord {
 
 /** The migration's records, as the application reads them (`oldRecord`): the user's own, by turn; null for a turn no migration carried. */
 export interface CarriedPort {
-  record(user: string, turn: string): CarriedRecord | null;
+  record(user: string, turn: string): Promise<CarriedRecord | null> | CarriedRecord | null;
 }
 
 /** A panel's press as the turn lane keeps it (`src/turn/requests.ts`): its action, where it has one, and the values the player gave it. */

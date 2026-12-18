@@ -66,7 +66,7 @@ export interface DeskWrite {
   ids: number[];
   replayed: boolean;
   undo: DeskUndo;
-  record(user: string, chat: string, warm: () => Promise<void>, write: () => OwnerEdited & { changes: ChangeRow[] }): Promise<OwnerEdited>;
+  record(user: string, chat: string, warm: () => Promise<void>, write: () => Promise<OwnerEdited & { changes: ChangeRow[] }> | (OwnerEdited & { changes: ChangeRow[] })): Promise<OwnerEdited>;
 }
 
 interface Link {
@@ -270,7 +270,7 @@ export class DeskEffects {
             const reality = sceneOf((await this.store.user(user).headState(chat)).state);
             requireEvidence(reality === (execution?.reality ?? intent.basis.scope.reality), "stale");
             signal.throwIfAborted();
-            const { undo, advised, changes } = write();
+            const { undo, advised, changes } = await write();
             if (!undo) return { state: "refused", changes: [], prior: [], resultRefs: [], original: null, result: null };
             const ids = changes.map(c => c.id);
             effects.evidence.bounded(changes, ids.length);

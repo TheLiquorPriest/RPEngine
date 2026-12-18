@@ -113,7 +113,7 @@ export const family: AssistantFamily = {
           const ops = promptOps(call.deps.turns());
           const sizes = await ops.sizes(call.scope.user, chat);
           const after = text(args.after);
-          const page = ops.history(call.scope.user, chat, { limit: Math.min(whole(args.limit) ?? sizes.default, sizes.most), ...(after === "" ? {} : { after }) });
+          const page = await ops.history(call.scope.user, chat, { limit: Math.min(whole(args.limit) ?? sizes.default, sizes.most), ...(after === "" ? {} : { after }) });
           const reply = call.reply();
           if (page.items.length === 0) return reply.line("prompt_map_history_none");
           return reply.line("prompt_map_history", { n: page.items.length, one: page.items.length === 1, more: page.next !== null }).data({ chat, history: plain(page) });

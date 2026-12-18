@@ -8,8 +8,9 @@ import { revoke, stillWithdrawn, withdraw } from "./recovery";
 import { resolve } from "node:path";
 import { type LumiverseCall, markConnection, TODAYS_MODEL } from "../../adapter/lumiverse/install-calls";
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
-import { type ChatNow, goingBack, goingBackFacts, lastSwap, previousBranch, readRpe } from "../../migrate/going-back";
+import { type ChatNow, goingBack, goingBackFacts, lastSwap, previousBranch } from "../../migrate/going-back";
 import { LumiverseDb } from "../../migrate/lumiverse-db";
+import { openRpePostgres } from "../postgres";
 import { type AppConfig, type DataPaths, dataPaths, defaultDataFolder, loadConfig } from "../config";
 import type { CliIO } from "../cli";
 import { accountSystemctl, removeRpeService, rpeServiceOf } from "../up";
@@ -92,24 +93,32 @@ export async function downCommand(argv: readonly string[], io: CliIO): Promise<n
   const branch = await previousBranch(paths.globalConfig);
   // RPE answers to today's model name once the swap took today's connection over; else the connection its config names is its own.
   const own = config.lumiverse.models.some((m) => TODAYS_MODEL.test(m)) ? null : (config.lumiverse.connections[0] ?? null);
-  const swap = user === null ? null : readRpe(paths.database, (db) => lastSwap(db, user));
-  // Each chat as Lumiverse holds it now, where the swap read it: those moved onto RPE's connections since are named.
-  let chats: ChatNow[] | null = null;
-  if (swap !== null && user !== null) {
-    try {
-      const lumiverse = LumiverseDb.open(swap.lumiverse, user);
+  const pg = user === null ? null : await openRpePostgres({ dataDir: paths.root }).catch(() => null);
+  try {
+    const swap = user === null || pg === null ? null : await lastSwap(pg.db, user);
+    // Each chat as Lumiverse holds it now, where the swap read it: those moved onto RPE's connections since are named.
+    let chats: ChatNow[] | null = null;
+    if (swap !== null && user !== null) {
       try {
-        chats = lumiverse.chats();
-      } finally {
-        lumiverse.close();
+        const lumiverse = LumiverseDb.open(swap.lumiverse, user);
+        try {
+          chats = lumiverse.chats();
+        } finally {
+          lumiverse.close();
+        }
+      } catch (error) {
+        io.out(`Lumiverse's chats could not be read at ${swap.lumiverse} (${error instanceof Error ? error.message : String(error)}): the chats moved onto RPE's connections since the switch are not named below.`);
       }
-    } catch (error) {
-      io.out(`Lumiverse's chats could not be read at ${swap.lumiverse} (${error instanceof Error ? error.message : String(error)}): the chats moved onto RPE's connections since the switch are not named below.`);
     }
+    if (swap !== null && swap.taken.length > 0) await unmark(swap.taken, paths, config, io);
+    const facts =
+      user === null || pg === null
+        ? { identifier: EXTENSION_IDENTIFIER, runtime: null, branch, own }
+        : await goingBackFacts(pg.db, user, { identifier: EXTENSION_IDENTIFIER, branch, rpe: config.lumiverse.connections, own, chats });
+    io.out("");
+    for (const line of goingBack(facts)) io.out(line);
+    return 0;
+  } finally {
+    await pg?.close();
   }
-  if (swap !== null && swap.taken.length > 0) await unmark(swap.taken, paths, config, io);
-  const facts = (user === null ? null : readRpe(paths.database, (db) => goingBackFacts(db, user, { identifier: EXTENSION_IDENTIFIER, branch, rpe: config.lumiverse.connections, own, chats }))) ?? { identifier: EXTENSION_IDENTIFIER, runtime: null, branch, own };
-  io.out("");
-  for (const line of goingBack(facts)) io.out(line);
-  return 0;
 }

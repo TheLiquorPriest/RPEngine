@@ -414,7 +414,7 @@ export const CARRIED_SESSION = "";
  * or saved otherwise than released (`saved_differs`, plan §6.3, §10.8). Inside a queued write; one per turn, a second replaces it. It
  * names no session (`CARRIED_SESSION`) and no run of RPH's: RPE played no run of it.
  */
-export async function keepCarriedRun(db: PgTx, run: CarriedRun): Promise<void> {
+export async function keepCarriedRun(db: PgQueryable, run: CarriedRun): Promise<void> {
   await db.run(
     `INSERT INTO turn_run ("user", id, turn, chat, session, kind, status, received, released, finished, ended, settled, reply, base, saved)
      VALUES ($1, $2, $3, $4, $5, 'new', 'released', $6, $7, $8, $9, $10, $11, '', $12)

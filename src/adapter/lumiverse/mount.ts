@@ -356,7 +356,7 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
     async mount(at) {
       app = at;
       // Every connection that is RPE's is let in by its own key (RPE's own, or one taken at the swap), for the models that key is paired with, and answered under its own model name (R-109).
-      const keyModels = (request: Request): string[] | null => at.auth.providerModels(bearerOf(request), rpeModels());
+      const keyModels = (request: Request) => at.auth.providerModels(bearerOf(request), rpeModels());
       const { url, user } = at.config.lumiverse;
       if (url !== null && user !== null) {
         const p = build(at, user, url, storedSignIn(await at.secrets.read("lumiverse")));

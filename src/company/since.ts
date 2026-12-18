@@ -51,7 +51,7 @@ export interface SinceDeps {
   parts(scope: Scope): { part(name: string): Promise<PromptPart | undefined> };
   sizes(scope: Scope): Promise<SinceSizes>;
   /** A turn's reply as saved, with when it went out (milliseconds); null before it has gone out, or for a turn RPE did not play. */
-  reply(user: string, turn: string): { text: string; at: number | null } | null;
+  reply(user: string, turn: string): Promise<{ text: string; at: number | null } | null> | { text: string; at: number | null } | null;
   /** The chat as the agents' `chat_read` reads it, hidden messages as the chat's setting lets them be read; null where RPE has no Lumiverse to read. */
   chat(): Pick<ChatPort, "read"> | null;
   log: Log;
@@ -295,7 +295,7 @@ async function turnSince(r: Reading, result: PromptPart | undefined): Promise<st
     const row = await u.turn(s.turn);
     if (row === null) continue;
     const next = turns[i + 1] === undefined ? null : await u.turn(turns[i + 1]?.turn ?? "");
-    const saved = r.deps.reply(r.scope.user, s.turn);
+    const saved = await r.deps.reply(r.scope.user, s.turn);
     const reply = saved !== null && (s.after === null || saved.at === null || saved.at > s.after) ? saved.text : null;
     const own = (await u.changes(s.turn)).filter((c) => s.after === null || c.created > s.after);
     const opened = await openedIn(u, record, s);
@@ -334,18 +334,21 @@ function messageFields(m: ChatMessage): JsonObject {
  */
 async function chatSince(r: Reading, port: Pick<ChatPort, "read">): Promise<string> {
   const { at } = r.w;
-  const ranges = r.w.turns.flatMap((s, i): { s: Span; from: number; to: number }[] => {
+  const ranges: { s: Span; from: number; to: number }[] = [];
+  for (let i = 0; i < r.w.turns.length; i++) {
+    const s = r.w.turns[i]!;
     const reply = at.replyOf(s.turn);
     if (i === 0 && r.w.from === "since") {
       // The stretch had the player's message before it; what is new of its own turn is the reply, where it went out after it began.
-      const saved = r.deps.reply(r.scope.user, s.turn);
+      const saved = await r.deps.reply(r.scope.user, s.turn);
       const after = reply !== null && (s.after === null || saved === null || saved.at === null || saved.at > s.after);
-      return after ? [{ s, from: reply, to: reply }] : [];
+      if (after) ranges.push({ s, from: reply, to: reply });
+      continue;
     }
     const from = at.startOf(s.turn);
     const to = reply ?? at.messages.length - 1;
-    return from === null || to < from ? [] : [{ s, from, to }];
-  });
+    if (from !== null && to >= from) ranges.push({ s, from, to });
+  }
   const first = ranges[0];
   const last = ranges.at(-1);
   const messages = first === undefined || last === undefined ? [] : await port.read(r.scope, { from: first.from, to: last.to + 1 });

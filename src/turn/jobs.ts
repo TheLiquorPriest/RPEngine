@@ -73,7 +73,7 @@ const CARRIED_STATES: Readonly<Record<CarriedJob["state"], JobState>> = { ended:
  * beside its report, its turn kept where it belonged to one. Its end is not recorded as the store's (`ended` stays empty): it recorded
  * nothing in RPE, so no turn is told of it and nothing of it is placed. A job already there is left as it is.
  */
-export async function carryJob(into: PgTx, user: string, job: CarriedJob): Promise<void> {
+export async function carryJob(into: PgQueryable, user: string, job: CarriedJob): Promise<void> {
   const view: JobView & { carried: true; transcript?: string } = {
     id: job.id,
     agent: job.agent,

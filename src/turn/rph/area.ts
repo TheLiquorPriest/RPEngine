@@ -10,7 +10,7 @@ export type { RphService } from "./service";
 
 export interface RphAreaOptions {
   faux?: import("./service").RphServiceOptions["faux"];
-  resolveChatFolders?: (user: string, chat: string) => { character: string; chat: string } | null;
+  resolveChatFolders?: (user: string, chat: string) => Promise<{ character: string; chat: string } | null> | { character: string; chat: string } | null;
   resolveDefaultModel?: import("./service").RphServiceOptions["resolveDefaultModel"];
   hostTools?: RphHostToolBinding;
   domainMcpActions?: readonly McpDomainAction[];

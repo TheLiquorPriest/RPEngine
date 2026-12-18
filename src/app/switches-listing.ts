@@ -28,7 +28,7 @@ export interface SwitchesListingDeps {
   /** The scope the user's files are read at: a chat's, or with no chat the levels every chat shares. */
   scope(user: string, chat: string | null): Scope;
   /** Every chat RPE keeps a folder for, for the user, that Lumiverse has not deleted: each has files of its own and its character's. */
-  chats(user: string): readonly string[];
+  chats(user: string): Promise<readonly string[]> | readonly string[];
   log(): Log;
 }
 
@@ -75,7 +75,7 @@ export function switchesListing(deps: SwitchesListingDeps): SwitchesListing {
       else for (const thing of found) names.add(namedKey(thing.kind, thing.name));
     };
     await take(null);
-    const chats = [...deps.chats(user)];
+    const chats = [...(await deps.chats(user))];
     await Promise.all(
       Array.from({ length: Math.min(AT_ONCE, chats.length) }, async () => {
         for (let chat = chats.pop(); chat !== undefined; chat = chats.pop()) await take(chat);

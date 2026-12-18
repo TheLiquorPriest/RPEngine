@@ -193,7 +193,7 @@ export const family: AssistantFamily = {
       async run(args, call) {
         const after = text(args.after);
         const limit = typeof args.limit === "number" ? args.limit : undefined;
-        const page = opsOf(call).measurements(call.scope.user, { ...(after === "" ? {} : { after }), limit: limit ?? opsOf(call).pageSize() });
+        const page = await opsOf(call).measurements(call.scope.user, { ...(after === "" ? {} : { after }), limit: limit ?? opsOf(call).pageSize() });
         const reply = call.reply();
         if (page.items.length === 0) return reply.line("measurements_none");
         return reply.line("measurements_listed", { n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ items: plain(page.items), next: page.next });

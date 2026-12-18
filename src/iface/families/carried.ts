@@ -29,7 +29,7 @@ const TURN_CARRIED: ToolSpec = {
     const turn = await store.turn(id);
     if (turn === null || turn.chat !== call.scope.chat) return saysUnreadable(reply, { missing: "turn", id, exist: (await store.line(call.scope.chat)).slice(-call.settings.nearMatches).map((t) => t.turn) });
     if (turn.joined !== null) return saysUnreadable(reply, { missing: "joined", id: turn.id, into: turn.joined });
-    const record = call.deps.carried?.record(call.scope.user, turn.id) ?? null;
+    const record = (await call.deps.carried?.record(call.scope.user, turn.id)) ?? null;
     if (record === null) return reply.line("carried_none", { turn: turn.id });
 
     // The parts a record has, by the name `part` takes: its fields, its unplayed reason and departures where it has them, each text by its path.

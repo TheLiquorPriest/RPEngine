@@ -251,7 +251,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     external: () => made().harness.external,
     owner: () => app().config.lumiverse.user,
     scope: (user, chat) => scope(user, chat ?? NO_CHAT),
-    chats: (user) => made().chats.placed(user).filter((c) => c.deleted === null).map((c) => c.chat),
+    chats: async (user) => (await made().chats.placed(user)).filter((c) => c.deleted === null).map((c) => c.chat),
     log: () => app().log,
   });
   // A chat RPE has not played yet is placed by the one placer its first turn and its jobs use: under its character, by Lumiverse's own names for both.
@@ -259,7 +259,7 @@ export function compose(options: ComposeOptions = {}): Composition {
   // The levels of the agents' tree that have a config file, where they are on disk: a chat's own once it has its folder, or placed for a write.
   const settingLevels = async (chat: string | null, make = false) => {
     const owner = app().config.lumiverse.user ?? "";
-    const folders = chat === null ? null : make ? await place(owner, chat) : made().chats.folders(owner, chat);
+    const folders = chat === null ? null : make ? await place(owner, chat) : await made().chats.folders(owner, chat);
     return levelFiles({ files: app().paths.files, character: folders?.character ?? null, chat: folders?.chat ?? null });
   };
   // Every level's config file there is, whichever chat is open, for a change every level must follow (a profile renamed or removed):
@@ -268,7 +268,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     const files = app().paths.files;
     const found = new Map<string, LevelFound>();
     for (const f of levelFiles({ files, character: null, chat: null })) if (f.level === "global") found.set(f.disk, { ...f, where: "every chat" });
-    for (const c of made().chats.placed(app().config.lumiverse.user ?? ""))
+    for (const c of await made().chats.placed(app().config.lumiverse.user ?? ""))
       for (const f of levelFiles({ files, character: c.character, chat: c.folder })) {
         if (found.has(f.disk)) continue;
         if (f.level === "character") found.set(f.disk, { ...f, where: `${c.character}'s chats` });
@@ -289,9 +289,9 @@ export function compose(options: ComposeOptions = {}): Composition {
   });
   const sessionsOf = harness.sessions;
   // The root session a store of the tree is the database of, for the install's user.
-  const storeOf = (path: string) => {
+  const storeOf = async (path: string) => {
     const owner = app().config.lumiverse.user ?? "";
-    return storeOwner(path, owner, made().chats.placed(owner));
+    return storeOwner(path, owner, await made().chats.placed(owner));
   };
   // "Apply now" (R-119): the chat's open session starts its opening block afresh; none open, nothing to renew. A chat not placed yet is placed, as any write at its level places it.
   const apply = async (user: string, chat: string): Promise<{ session: string | null }> => {
@@ -341,7 +341,7 @@ export function compose(options: ComposeOptions = {}): Composition {
           unread: (user: string, chat: string | null) => unreadSettingsFor(made().harness, chat === null ? { user } : scope(user, chat)),
           carry: async (user: string, chat: string | null, only) => {
             const own = carryOwn();
-            const loc = own.locationOf(user, chat);
+            const loc = await own.locationOf(user, chat);
             const atScope = chat === null ? { user } : scope(user, chat);
             return await carryScope({ ...carryDeps(), own }, user, atScope, loc, only);
           },
@@ -353,20 +353,20 @@ export function compose(options: ComposeOptions = {}): Composition {
       // Every session's store in a backup the app makes, copied through RPH: through the connection that holds it open where one does.
       stores: {
         retained: () => retainedBackup(app().db, app().auth.owner),
-        owns: (path) => storeOf(path) !== null,
+        owns: async (path) => (await storeOf(path)) !== null,
         copy: async (path, to) => {
-          const owner = storeOf(path);
-          return owner !== null && (await made().harness.sessions.copyStore(owner, to)).copied;
+          const owner = await storeOf(path);
+          return owner !== null && Boolean((await made().harness.sessions.copyStore(owner, to)).copied);
         },
       },
       // The Runtime page's timings: the latest turns' moments, as the turn lane keeps them, of one chat or the newest across chats.
       turns: async (user, chat, limit) => {
         const runs = made().runs;
         const out: TurnTimes[] = [];
-        for (const c of chat === null ? runs.chats(user) : [{ chat, last: Number.POSITIVE_INFINITY }]) {
+        for (const c of chat === null ? await runs.chats(user) : [{ chat, last: Number.POSITIVE_INFINITY }]) {
           const oldest = out.length < limit ? Number.NEGATIVE_INFINITY : (out[limit - 1]?.received ?? Number.NEGATIVE_INFINITY);
           if (c.last < oldest) break;
-          for (const r of runs.ofChatKept(user, c.chat, limit)) out.push({ chat: c.chat, turn: r.turn, received: r.received, started: r.started, firstWord: r.firstWord, released: r.released, ended: r.ended, intent: r.intent, thinking: r.thinking, intake: r.intake, wait: r.wait });
+          for (const r of await runs.ofChatKept(user, c.chat, limit)) out.push({ chat: c.chat, turn: r.turn, received: r.received, started: r.started, firstWord: r.firstWord, released: r.released, ended: r.ended, intent: r.intent, thinking: r.thinking, intake: r.intake, wait: r.wait });
           out.sort((a, b) => b.received - a.received);
         }
         return out.slice(0, limit);
@@ -387,9 +387,9 @@ export function compose(options: ComposeOptions = {}): Composition {
     migrateArea({
       identifier: EXTENSION_IDENTIFIER,
       // His own file at the global level of the tree, written as he writes one on the Files page: `path` below the level's folder (`.agents/x.md`).
-      writeAsUser: (user, path, text) => {
+      writeAsUser: async (user, path, text) => {
         const own = new OwnFiles({ files: app().paths.files, chats: made().chats, writes: app().writes, now: app().now });
-        return own.writeAsUser(user, own.locationOf(user, null), `${MOUNTS.global}${path}`, "global", text);
+        return await own.writeAsUser(user, await own.locationOf(user, null), `${MOUNTS.global}${path}`, "global", text);
       },
       // His answer to a paused chat lands the held turns' changes through the turn lane's store.
       store: () => made().store,
@@ -513,25 +513,23 @@ export function compose(options: ComposeOptions = {}): Composition {
         for (const { name, right, rightStates } of tools) if (right !== undefined) map.set(name, { right, ...(rightStates && { rightStates }) });
         return map;
       },
-      beforeFirstTurnAfterUpdate: (user, chat) => {
+      beforeFirstTurnAfterUpdate: async (user, chat) => {
         const updateAt =
-          app()
-            .db.query<{ at: number | null }, [string]>("SELECT MAX(at) AS at FROM tree_default WHERE user = ?")
-            .get(user)?.at ?? 0;
+          (await app().db.get<{ at: number | null }>('SELECT MAX(at) AS at FROM tree_default WHERE "user" = $1', [user]))?.at ?? 0;
         if (updateAt <= 0) return false;
         const runs = made().runs;
         if (chat !== null) {
-          const latest = runs.ofChatKept(user, chat, 1)[0];
+          const latest = (await runs.ofChatKept(user, chat, 1))[0];
           return latest === undefined || latest.received < updateAt;
         }
-        const chats = runs.chats(user);
+        const chats = await runs.chats(user);
         const latestGlobal = chats.reduce((max, c) => Math.max(max, c.last), 0);
         return latestGlobal < updateAt;
       },
     })),
     bootstrapArea({
       turns: made,
-      carried: async (app, user) => (lastReport(app.db, user)?.imports ?? []).filter((c) => c.outcome === "imported" || c.outcome === "replaced").map((c) => c.chatId),
+      carried: async (app, user) => ((await lastReport(app.db, user))?.imports ?? []).filter((c) => c.outcome === "imported" || c.outcome === "replaced").map((c) => c.chatId),
     }),
     castArea(() => ({
       store: made().store,
@@ -556,8 +554,8 @@ export function compose(options: ComposeOptions = {}): Composition {
     companyArea(() => ({
       store: made().store,
       files: made().files,
-      reply: (user, turn) => {
-        const run = made().runs.reply(user, turn);
+      reply: async (user, turn) => {
+        const run = await made().runs.reply(user, turn);
         return run === null || run.released === null ? null : { text: run.saved ?? run.base + run.reply, at: run.released };
       },
       chat: () => door.lumiverse()?.chat as ChatPort | undefined ?? null,

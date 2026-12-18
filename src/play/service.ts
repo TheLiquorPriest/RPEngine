@@ -391,7 +391,7 @@ export class PlayService {
       chipsOf(db, s, user, chat, turn === null ? (this.deps.nextMessagePending?.(user, chat) ?? null) : null),
       meterOf(db, user, chat, taps.meterTurns),
       turning ? pendingOf(db, s, user, chat) : Promise.resolve([]),
-      turn === null ? told().then((t) => this.deps.requests.notCarried(user, chat, t).flatMap((r) => pressOf(r) ?? [])) : Promise.resolve([]),
+      turn === null ? told().then(async (t) => (await this.deps.requests.notCarried(user, chat, t)).flatMap((r) => pressOf(r) ?? [])) : Promise.resolve([]),
     ]);
     return chatView({
       store: this.deps.store,
@@ -408,7 +408,7 @@ export class PlayService {
       pending,
       clocksMost: taps.clocksMost,
       // What waits for his next message from a panel: one at a time, the turn lane's held request; a turn of the past shows none.
-      staged: turn === null ? (this.deps.requests.waiting(user, chat).map(stagedOf).findLast((s) => s !== null) ?? null) : null,
+      staged: turn === null ? ((await this.deps.requests.waiting(user, chat)).map(stagedOf).findLast((s) => s !== null) ?? null) : null,
       // What a turn of the path was told from a panel and did not carry out, until he sends it again or drops it; the newest turn is left
       // out while a run of the chat goes on, for it may still act. A turn of the past shows none.
       notCarried,
@@ -620,7 +620,7 @@ export class PlayService {
   /** A panel's tap held for his next message, in place of one that waited; the same tap again takes it back, and the answer is null. */
   private async hold(user: string, chat: string, tap: PanelTap): Promise<RequestRecord | null> {
     const asked = await this.pressed(user, chat, tap, "");
-    const same = this.deps.requests.waiting(user, chat).find((w) => w.kind === "panel" && (w.asked as PanelAsk).action === asked.action && JSON.stringify((w.asked as PanelAsk).values) === JSON.stringify(asked.values));
+    const same = (await this.deps.requests.waiting(user, chat)).find((w) => w.kind === "panel" && (w.asked as PanelAsk).action === asked.action && JSON.stringify((w.asked as PanelAsk).values) === JSON.stringify(asked.values));
     if (same !== undefined) {
       await this.deps.requests.withdraw(user, chat, same.id);
       return null;
@@ -640,7 +640,7 @@ export class PlayService {
     let asked: PanelAsk;
     let words = "";
     if ("request" in ask) {
-      const waits = this.deps.requests.waiting(user, chat).find((w) => w.id === ask.request && w.kind === "panel");
+      const waits = (await this.deps.requests.waiting(user, chat)).find((w) => w.id === ask.request && w.kind === "panel");
       if (waits === undefined) throw new Refused("not_found", { line: "no_request", fields: { request: ask.request } });
       asked = waits.asked as PanelAsk;
     } else {

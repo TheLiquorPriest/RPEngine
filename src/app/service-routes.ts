@@ -183,7 +183,7 @@ export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "list
   };
 }
 
-export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept" | "paths" | "db" | "migrated">, turns?: TurnsTimed, ops: ServiceOps = serviceOps(at, turns)) {
+export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept" | "paths" | "db" | "pg" | "migrated">, turns?: TurnsTimed, ops: ServiceOps = serviceOps(at, turns)) {
   const { builds } = at;
   return [
     route({

@@ -410,7 +410,7 @@ export interface AgentsRoutesDeps {
   /** Each named skill's file as it stands for a chat (or for none), by name; one that no level holds is left out. */
   skillSizes(user: string, chat: string | null, names: readonly string[]): Promise<ReadonlyMap<string, SkillSize>>;
   /** Persisted carry comparison differences for the chat (and global), newest first. */
-  carryReport?(user: string, chat: string | null): { id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before: JsonValue; now: JsonValue; seen: boolean }[];
+  carryReport?(user: string, chat: string | null): Promise<{ id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before: JsonValue; now: JsonValue; seen: boolean }[]> | { id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before: JsonValue; now: JsonValue; seen: boolean }[];
   /** Marks carry comparison differences as seen for the chat (or global). */
   markCarryReportSeen?(user: string, chat: string | null): Promise<void>;
   /** Tree root folder (`app.paths.files`) and `OwnFiles` writer for inspecting and editing agent folders. */
@@ -419,7 +419,7 @@ export interface AgentsRoutesDeps {
   /** Host tools' declared rights and any restricted states for disagreement detection. */
   toolRights?(user: string, chat: string | null): Promise<ReadonlyMap<string, Pick<HostTool, "right" | "rightStates">>>;
   /** Whether the chat (or globally when null) is before its first turn after an update (`4.01-tasks.md` §4.64 (f)). */
-  beforeFirstTurnAfterUpdate?(user: string, chat: string | null): boolean;
+  beforeFirstTurnAfterUpdate?(user: string, chat: string | null): Promise<boolean> | boolean;
 }
 
 /** The tools a definition loads skills with: `skill_load`, or `tool_use`, which reaches every family. */
@@ -739,7 +739,7 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       reply: agentsReply,
       handle: async ({ user, query }) => {
         const chat = query.chat ?? null;
-        const before = deps.beforeFirstTurnAfterUpdate?.(user, chat);
+        const before = await deps.beforeFirstTurnAfterUpdate?.(user, chat);
         return {
           chat,
           agents: await reads.list(user, chat, runAsFrom(query)),
@@ -919,7 +919,7 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       does: "Differences recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders.",
       query: { chat: chatQuery },
       reply: carryReportReply,
-      handle: ({ user, query }) => ({ chat: query.chat ?? null, diffs: deps.carryReport ? deps.carryReport(user, query.chat ?? null) : [] }),
+      handle: async ({ user, query }) => ({ chat: query.chat ?? null, diffs: deps.carryReport ? await deps.carryReport(user, query.chat ?? null) : [] }),
     }),
     route({
       method: "POST",

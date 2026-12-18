@@ -44,7 +44,7 @@ export const family: AssistantFamily = {
       example: {},
       async run(_args, call) {
         return await requesting(call, async (requests, user, chat) => {
-          const waiting = requests.waiting(user, chat).requests;
+          const waiting = (await requests.waiting(user, chat)).requests;
           if (waiting.length === 0) return call.reply().line("requests_none", { chat });
           return call.reply().line("requests_listed", { chat, n: waiting.length, one: waiting.length === 1 }).data({ chat, requests: plain(waiting) });
         });

@@ -42,7 +42,7 @@ export interface RphServiceOptions {
   workerBundlePath?: string;
   faux?: NonNullable<Parameters<typeof createRphDaemon>[0]>["faux"];
   hostTools?: RphHostToolBinding;
-  resolveChatFolders?: (user: string, chat: string) => { character: string; chat: string } | null;
+  resolveChatFolders?: (user: string, chat: string) => Promise<{ character: string; chat: string } | null> | { character: string; chat: string } | null;
   resolveDefaultModel?: (ask: HostModelDefaultAsk) => Promise<HostModelDefault | null>;
   domainMcpActions?: readonly McpDomainAction[];
 }
@@ -161,7 +161,7 @@ export async function createRphService(options: RphServiceOptions): Promise<RphS
       const filesRoot = app.paths.files;
       const user = ask.scope?.user ?? app.auth.owner ?? "";
       const chat = ask.scope?.chat;
-      const folders = chat && options.resolveChatFolders ? options.resolveChatFolders(user, chat) : null;
+      const folders = chat && options.resolveChatFolders ? await options.resolveChatFolders(user, chat) : null;
       const worldDir = folders ? join(filesRoot, "chats", folders.character) : undefined;
       const chatDir = folders ? join(filesRoot, "chats", folders.character, folders.chat) : undefined;
       return {

@@ -160,9 +160,7 @@ export const family: AssistantFamily = {
         const user = call.scope.user;
         const chat = text(args.chat);
         const runs = liveOps(turns).running(user, chat === "" ? undefined : chat);
-        const questions = reviewOps(turns)
-          .waiting(user)
-          .filter((q) => chat === "" || q.chat === chat);
+        const questions = (await reviewOps(turns).waiting(user)).filter((q) => chat === "" || q.chat === chat);
         const sessions = runs.flatMap(r => r.sessions.map(s => ({ ...s, chat: r.scope.chat, run: r.run })));
         const asks = runs.flatMap(r => (r.asking ?? []).filter(q => q.run === r.run && q.state === "open")
           .map(q => ({ ...q, kind: r.waits?.some(w => w.reason.on === "approval" && w.reason.id === q.id) ? "approval" : "player", chat: r.scope.chat, agent: q.agent.id })));

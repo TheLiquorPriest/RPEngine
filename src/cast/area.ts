@@ -84,7 +84,7 @@ export function castArea(takes: () => CastTakes): Area {
         const scope: Scope = { ...run, chat: run.chat };
         const { user, chat } = scope;
         const turn = scope.turn ?? null;
-        const on = stageAt(taken.store, user, chat, turn);
+        const on = await stageAt(taken.store, user, chat, turn);
         if (on === null || on.who.length === 0) return "";
         const [layouts, settings, tokens] = await Promise.all([taken.layouts(scope, names), taken.settings(user, chat), taken.tokens(user, chat)]);
         const views = await castPresentViews(names, { store: taken.store, user, chat, turn, job, present: on.who, cues: stageCues(on), sources: taken.sources, layouts, settings, tokens });

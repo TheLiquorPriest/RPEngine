@@ -97,7 +97,7 @@ export class BuildLore {
     const said = (message: string): void => this.deps.log.warn(`[LumiRPEngine] ${message}`);
     if ("world" in at) return pinViews(this.deps.books, await this.working(user, at.world), user, said);
     const played = await this.deps.store.user(user).projections.revision(at.chat);
-    const world = this.deps.store.user(user).chat(at.chat)?.world ?? null;
+    const world = (await this.deps.store.user(user).chat(at.chat))?.world ?? null;
     if (world === null || played === undefined) throw new LoreError("bad_request", "this chat is not attached to a world");
     return pinViews(this.deps.books, (await this.deps.worlds.read(user, world, played)).world, user, said);
   }
@@ -162,7 +162,7 @@ export class BuildLore {
    * the draft in turn with the world's other writes, so two saves at once never pick the same one.
    */
   async save(user: UserId, chat: ChatId, excerpt?: string): Promise<{ worldId: WorldId; id: string }> {
-    const world = this.deps.store.user(user).chat(chat)?.world ?? null;
+    const world = (await this.deps.store.user(user).chat(chat))?.world ?? null;
     if (world === null) throw new LoreError("bad_request", "this chat is not attached to a world");
     const messages = await this.deps.messages(user, chat);
     const reply = messages.filter((m) => m.role !== "user" && m.text.trim() !== "").at(-1);
