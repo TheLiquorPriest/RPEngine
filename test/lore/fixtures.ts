@@ -2,10 +2,9 @@
 // invented entries standing in for a user's Lumiverse books, the tags of invented turns, and RPE's
 // database with the lore's tables. Every name and text here is made up.
 
-import type { Database } from "bun:sqlite";
 import { join } from "node:path";
-import { openDatabase, WriteQueue } from "../../src/app/database";
-import { migrate, Migrations } from "../../src/app/migrations";
+import { WriteQueue } from "../../src/app/database";
+import type { PgDb } from "../../src/store/postgres";
 import { createRegistry, type Registry } from "../../src/engine/registry-impl";
 import { initialState } from "../../src/engine/world-state";
 import { hashJson } from "../../src/shared/hash";
@@ -14,8 +13,8 @@ import { defaultTiers } from "../../src/shared/tiers";
 import { DEFAULT_CURRENCY, type LoreEntryDef, WORLD_FORMAT, type WorldDoc } from "../../src/shared/world";
 import { ALL_PACKS, defaultTables } from "../../src/packs/index";
 import { giveWorldNumbers } from "../../src/lore/ids";
-import { type ActivatedEntry, EntryNumbers, LORE_MIGRATIONS, type LoreBook, type LoreBookEntry, type LoreBooks, type LoreMapAsk, type LoreTurns, type LoreWorlds, type LoreWrites } from "../../src/lore/index";
-import { STORE_MIGRATIONS } from "../../src/store";
+import { type ActivatedEntry, EntryNumbers, type LoreBook, type LoreBookEntry, type LoreBooks, type LoreMapAsk, type LoreTurns, type LoreWorlds, type LoreWrites } from "../../src/lore/index";
+import { openTestPgDb } from "../helpers/pg-test";
 
 export const USER = "user-coast";
 export const OTHER_USER = "user-inland";
@@ -116,7 +115,7 @@ export function coastWorld(): WorldDoc {
 export function startingWorlds(world: WorldDoc = coastWorld()): LoreWorlds {
   const reg = registry();
   const at = { registry: reg, world, state: initialState(world, hashJson(world), reg) };
-  return { registry: reg, at: (user, chat) => (user === USER && chat === CHAT ? at : null) };
+  return { registry: reg, at: async (user, chat) => (user === USER && chat === CHAT ? at : null) };
 }
 
 const row = (book: string, id: string, comment: string, keys: string[], content: string, more: Partial<LoreBookEntry> = {}): LoreBookEntry => ({ id, book, comment, keys, content, secondaryKeys: [], disabled: false, constant: false, vectorized: false, extensions: {}, revision: 1, ...more });
@@ -192,23 +191,19 @@ export class Tags implements LoreTurns {
 }
 
 export interface LoreDb {
-  db: Database;
+  db: PgDb;
   /** The application's write queue over it. */
   writes: LoreWrites;
   numbers: EntryNumbers;
   close(): Promise<void>;
 }
 
-/** RPE's database with the store's tables and the lore's, brought up by the application's own runner, every write through its queue. */
-export function loreDb(file: string, backups: string, numberCoast = true): LoreDb {
-  const db = openDatabase(file, 2_000);
-  const migrations = new Migrations();
-  // As on RPE's database, the store's turns are there: an overlay's write reads whether its turn was joined to another.
-  migrations.add("store", STORE_MIGRATIONS);
-  migrations.add("lore", LORE_MIGRATIONS);
-  migrate(db, migrations, { user: USER, version: "lore-test", backups, now: () => 0 });
+/** An isolated PostgreSQL database with all RPE tables, every write through the write queue. */
+export async function loreDb(_file?: string, _backups?: string, numberCoast = true): Promise<LoreDb> {
+  const testDb = await openTestPgDb();
+  const { db } = testDb;
   // The coast's own entries have been seen, in this order, so each goes by the id `W` gives it.
-  if (numberCoast) giveWorldNumbers(db, USER, "world-reed-coast", COAST_KEYS);
+  if (numberCoast) await giveWorldNumbers(db, USER, "world-reed-coast", COAST_KEYS);
   const queue = new WriteQueue(db, 50);
   return {
     db,
@@ -216,7 +211,7 @@ export function loreDb(file: string, backups: string, numberCoast = true): LoreD
     numbers: new EntryNumbers(db, queue),
     async close() {
       await queue.close();
-      db.close();
+      await testDb.close();
     },
   };
 }

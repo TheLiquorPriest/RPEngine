@@ -2,11 +2,11 @@
 // write queue, and the engine's tools over the shipped guidance. Every name here is made up.
 
 import { expect } from "bun:test";
-import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import type { HostTool, ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
+import type { PgDb } from "../../src/store/postgres";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
 import { createRegistry, type Registry } from "../../src/engine/registry-impl";
@@ -15,10 +15,10 @@ import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { BLANK_REVISION } from "../../src/store/blank";
-import { migrateStore } from "../../src/store/schema";
 import { openStore, type Store, type UserStore } from "../../src/store/store";
 import type { TurnRow } from "../../src/store/types";
 import { BESTIARY_SCHEMA, BESTIARY_TABLE, type DueList, type EngineDeps, engineTools, gridMoves, Lines, mapView, NO_WORDING, SHIPPED_GUIDANCE, shippedTexts, stateScan } from "../../src/iface/index";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { inventedWorld } from "../store/fixtures";
 
 export const USER = "user-a";
@@ -62,6 +62,7 @@ export const DUE: DueList = {
 export const PORTS = { due: DUE, grid: gridMoves(), map: mapView(NO_WORDING) };
 
 export interface Rig {
+  pg?: TestPgDatabase;
   store: Store;
   s: UserStore;
   writes: WriteQueue;
@@ -69,18 +70,20 @@ export interface Rig {
   tools: Map<string, HostTool>;
   deps: EngineDeps;
   call(name: string, args: JsonObject, agent?: { id: string; definition: string; parent?: string }, permissions?: ToolCtx["permissions"]): Promise<ToolResult>;
+  close?(): Promise<void>;
 }
 
 /** The tools on a chat of `doc`, or of the blank world a chat that names none plays (`"blank"`). */
-export async function rig(more: Partial<EngineDeps> = {}, doc: WorldDoc | "blank" = world(), db = new Database(":memory:")): Promise<Rig> {
+export async function rig(more: Partial<EngineDeps> = {}, doc: WorldDoc | "blank" = world(), existingDb?: PgDb): Promise<Rig> {
   const revision = doc === "blank" ? BLANK_REVISION : hashJson(doc);
-  migrateStore(db);
+  const pg = existingDb === undefined ? await openTestPgDb() : undefined;
+  const db = existingDb ?? pg!.db;
   const store = openStore({ db, registry: registry(), worlds: (r: string) => (doc !== "blank" && r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
-  await writes.run(() => {
-    if (doc !== "blank" && db.filename !== ":memory:") s.putWorld(revision, doc);
-    s.createChat(doc === "blank" ? { id: CHAT } : { id: CHAT, world: doc.id, revision });
+  await writes.run(async () => {
+    if (doc !== "blank") await s.putWorld(revision, doc);
+    await s.createChat(doc === "blank" ? { id: CHAT } : { id: CHAT, world: doc.id, revision });
   });
   const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new" }));
   const deps: EngineDeps = { store: s, env: store.env, writes, files: shippedTexts(), search: stateScan, ...PORTS, ...more };
@@ -91,7 +94,20 @@ export async function rig(more: Partial<EngineDeps> = {}, doc: WorldDoc | "blank
     const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined, ...(permissions === undefined ? {} : { permissions }) };
     return tool.run(args, ctx);
   };
-  return { store, s, writes, turn, tools, deps, call };
+  return {
+    ...(pg !== undefined ? { pg } : {}),
+    store,
+    s,
+    writes,
+    turn,
+    tools,
+    deps,
+    call,
+    async close() {
+      await writes.close();
+      await pg?.close();
+    },
+  };
 }
 
 /** The data part of an answer: its first part that is JSON. */

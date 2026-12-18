@@ -1,16 +1,16 @@
 // The engine's tools on an invented chat with the places' area and a reader of the lore it holds: bound entries and their revisions, as a test sets them.
 
-import { Database } from "bun:sqlite";
 import type { HostTool, ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import type { JsonObject } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import type { PlaceBinding, PlaceSourcesReader } from "../../src/places/sources";
-import { migrateStore, openStore, type TurnRow, type UserStore } from "../../src/store";
+import { openStore, type TurnRow, type UserStore } from "../../src/store";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { type EngineDeps, engineTools, shippedTexts, stateScan } from "../../src/iface/index";
 import { hashJson } from "../../src/shared/hash";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { CHAT, PORTS, registry, USER, world } from "../iface/rig";
 
 /** The lore a test holds: the entries bound to each place and each entry's title and revision now. */
@@ -31,6 +31,7 @@ export function inventedLore(): InventedLore {
 }
 
 export interface PlacesRig {
+  pg: TestPgDatabase;
   s: UserStore;
   writes: WriteQueue;
   turn: TurnRow;
@@ -39,13 +40,14 @@ export interface PlacesRig {
   tools: Map<string, HostTool>;
   call(name: string, args: JsonObject): Promise<ToolResult>;
   store: ReturnType<typeof openStore>;
+  close(): Promise<void>;
 }
 
 export async function placesRig(more: Partial<EngineDeps> = {}): Promise<PlacesRig> {
   const doc = world();
   const revision = hashJson(doc);
-  const db = new Database(":memory:");
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
   const store = openStore({ db, registry: registry(), worlds: (r: string) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
@@ -60,5 +62,19 @@ export async function placesRig(more: Partial<EngineDeps> = {}): Promise<PlacesR
     const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm", parent: "author-1" }, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
     return tool.run(args, ctx);
   };
-  return { s, writes, turn, lore, deps, tools, call, store };
+  return {
+    pg,
+    s,
+    writes,
+    turn,
+    lore,
+    deps,
+    tools,
+    call,
+    store,
+    async close() {
+      await writes.close();
+      await pg.close();
+    },
+  };
 }

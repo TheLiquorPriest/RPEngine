@@ -1,8 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { findQuest, QUEST_STORE_AREA, questSliceOf, questViews, recordQuests, trackAsQuest } from "../../src/quests";
 import type { TrackDef } from "../../src/shared/world";
 import type { TurnRow } from "../../src/store";
-import { CHAT, openTable, USER } from "../story/rig";
+import { CHAT, openTable, type Table, USER } from "../story/rig";
+
+const tables: Table[] = [];
+afterEach(async () => {
+  for (const t of tables.splice(0)) await t.close();
+});
+const open = async () => {
+  const t = await openTable({ areas: [QUEST_STORE_AREA] });
+  tables.push(t);
+  return t;
+};
 
 const writer = (turn: TurnRow) => ({ user: USER, chat: CHAT, turn: turn.id, by: "gm", agent: "gm-1", job: null });
 
@@ -21,7 +31,7 @@ const ERRAND: TrackDef = {
 
 describe("a quest's parts", () => {
   test("fold from its changes, survive a snapshot and rewind with a swipe", async () => {
-    const t = await openTable({ areas: [QUEST_STORE_AREA] });
+    const t = await open();
     const turn = await t.begin();
     const recorded = await t.writes.run(() =>
       recordQuests(t.store, writer(turn), [
@@ -38,8 +48,8 @@ describe("a quest's parts", () => {
     expect(id).toMatch(/^q-\d+$/);
     expect(new Set(recorded.map((r) => r.quest))).toEqual(new Set([id]));
     await t.tie(turn);
-    const head = () => questSliceOf(t.s.headState(CHAT).state);
-    expect(head().quests[id]).toMatchObject({
+    const head = async () => questSliceOf((await t.s.headState(CHAT)).state);
+    expect((await head()).quests[id]).toMatchObject({
       kind: "quest",
       name: "The missing ferryman",
       objective: "Find the ferryman.",
@@ -51,35 +61,35 @@ describe("a quest's parts", () => {
       where: ["landing"],
       stages: [{ id: "rumour" }, { id: "ask" }, { id: "search" }],
     });
-    const standing = head();
+    const standing = await head();
     // From the snapshot, not the folding: the same slice.
     t.store.dropCaches();
-    expect(head()).toEqual(standing);
-    expect(findQuest(head(), "  the MISSING  ferryman ")?.id).toBe(id);
+    expect(await head()).toEqual(standing);
+    expect(findQuest(await head(), "  the MISSING  ferryman ")?.id).toBe(id);
     // A swipe of the reply starts from before the turn: the quest is not there.
     const swipe = await t.swipe();
-    expect(questSliceOf(t.s.stateAt(swipe.id).state).quests).toEqual({});
+    expect(questSliceOf((await t.s.stateAt(swipe.id)).state).quests).toEqual({});
   });
 
   test("an undo puts back only what its write set; undoing the opening takes the quest away", async () => {
-    const t = await openTable({ areas: [QUEST_STORE_AREA] });
+    const t = await open();
     const turn = await t.begin();
-    const [open, what, stakes] = await t.writes.run(() =>
+    const [openWrite, what, stakes] = await t.writes.run(() =>
       recordQuests(t.store, writer(turn), [
         { op: "open", stand: "q", quest: "q", value: { kind: "secret", name: "Who sealed the letter" } },
         { op: "what", quest: "q", value: { objective: "Learn whose seal it is." } },
         { op: "stakes", quest: "q", value: { stakes: "Wren's licence." } },
       ]),
     );
-    const id = open?.quest ?? "";
+    const id = openWrite?.quest ?? "";
     await t.tie(turn);
-    const quest = () => questSliceOf(t.s.headState(CHAT).state).quests[id];
+    const quest = async () => questSliceOf((await t.s.headState(CHAT)).state).quests[id];
     await t.writes.run(() => t.s.undo(stakes?.change ?? 0));
-    expect(quest()).toMatchObject({ objective: "Learn whose seal it is.", stakes: null });
+    expect(await quest()).toMatchObject({ objective: "Learn whose seal it is.", stakes: null });
     await t.writes.run(() => t.s.undo(what?.change ?? 0));
-    expect(quest()).toMatchObject({ objective: null });
-    await t.writes.run(() => t.s.undo(open?.change ?? 0));
-    expect(quest()).toBeUndefined();
+    expect(await quest()).toMatchObject({ objective: null });
+    await t.writes.run(() => t.s.undo(openWrite?.change ?? 0));
+    expect(await quest()).toBeUndefined();
   });
 });
 
@@ -91,10 +101,10 @@ describe("the world's tracks as quests", () => {
       { id: "go", label: "Set out", condition: "Reach the keep; has(wren, letter)", world: true, call: null, objectives: [], way: null },
       { id: "done", label: "Handed over", condition: "", world: true, call: null, objectives: [], way: null },
     ]);
-    const t = await openTable({ areas: [QUEST_STORE_AREA] });
+    const t = await open();
     const turn = await t.begin();
     await t.writes.run(() => recordQuests(t.store, writer(turn), [{ op: "open", stand: "q", quest: "q", value: { kind: "agenda", name: "The reeve's plan" } }]));
-    const all = questViews({ errand: ERRAND }, questSliceOf(t.s.stateAt(turn.id).state));
+    const all = questViews({ errand: ERRAND }, questSliceOf((await t.s.stateAt(turn.id)).state));
     expect(all.map((q) => [q.name, q.world])).toEqual([
       ["The warden's errand", true],
       ["The reeve's plan", false],

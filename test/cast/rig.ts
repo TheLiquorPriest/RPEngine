@@ -3,7 +3,6 @@
 // shown, a turn begun after it, its reply tied and shown; a swipe; a delete). Lumiverse's sources are
 // an invented shelf whose revisions a test can change. Every name here is made up.
 
-import { Database } from "bun:sqlite";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,19 +11,19 @@ import type { AgentRef, HostTool, ToolResult } from "../../src/shared/host-contr
 import type { JsonObject } from "rp-harness/contracts";
 import { guidanceFiles } from "../tree/fixtures";
 import { WriteQueue } from "../../src/app/database";
+import type { PgDb } from "../../src/store/postgres";
 import { CAST_STORE_AREA, castTools, type CastDeps } from "../../src/cast/index";
 import { STORY_STORE_AREA } from "../../src/story";
 import { castAt } from "../../src/cast/path";
 import { attachFile, CastRecord, type CastRow, type CastWrite, type SourceKind, writeCast } from "../../src/cast/record";
 import { writeStory } from "../../src/story/record";
-import { CAST_MIGRATIONS } from "../../src/cast/schema";
-import { LORE_MIGRATIONS } from "../../src/lore/schema";
 import type { SourceNow, SourceReader } from "../../src/cast/sources";
 import { CAST_VIEWS, type CastViewName } from "../../src/cast/views";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
-import { migrateStore, openStore, type ShownMessage, type Store, type StoreOptions, type TurnRow, type UserStore } from "../../src/store";
+import { openStore, type ShownMessage, type Store, type StoreOptions, type TurnRow, type UserStore } from "../../src/store";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { asHarnessPasses } from "../story/rig";
 import { hashOf, inventedWorld, registry } from "../store/fixtures";
 
@@ -54,7 +53,8 @@ export class Shelf {
 }
 
 export interface Table {
-  db: Database;
+  db: PgDb;
+  pg: TestPgDatabase;
   store: Store;
   s: UserStore;
   writes: WriteQueue;
@@ -77,10 +77,11 @@ export interface Table {
   /** The Author records a beat of the story on a turn, with its words for when: its id. */
   beat(turn: TurnRow, text: string, time?: string): Promise<string>;
   /** The rows at a turn, or at the chat's head. */
-  record(turn?: TurnRow | null): CastRecord;
+  record(turn?: TurnRow | null): Promise<CastRecord>;
+  close(): Promise<void>;
 }
 
-/** How a table's store is opened, where a test needs it otherwise: a database file (`file`, in memory without one) and the store's own options. */
+/** How a table's store is opened, where a test needs it otherwise. */
 export interface TableOptions {
   file?: string;
   store?: Omit<Partial<StoreOptions>, "db" | "registry" | "worlds" | "now" | "areas">;
@@ -93,14 +94,8 @@ export interface TableOptions {
  */
 export async function openTable(world: WorldDoc | null = inventedWorld(), options: TableOptions = {}): Promise<Table> {
   const revision = world === null ? null : hashJson(world);
-  const db = new Database(options.file ?? ":memory:");
-  migrateStore(db);
-  for (const m of CAST_MIGRATIONS) {
-    if ("sql" in m) db.run(m.sql);
-    else m.up(db, USER);
-  }
-  // The lore keeps the bindings of lore entries, which the cast binds a character to.
-  for (const m of LORE_MIGRATIONS) if ("sql" in m) db.run(m.sql);
+  const pg = await openTestPgDb();
+  const { db } = pg;
   let clock = 0;
   const store = openStore({ db, registry: registry(), worlds: (r) => (world !== null && r === revision ? world : undefined), now: () => ++clock, areas: [CAST_STORE_AREA, STORY_STORE_AREA], ...options.store });
   const writes = new WriteQueue(db, 10);
@@ -112,6 +107,7 @@ export async function openTable(world: WorldDoc | null = inventedWorld(), option
   const sync = (): Promise<unknown> => writes.run(() => s.sync(CHAT, shown));
   const table: Table = {
     db,
+    pg,
     store,
     s,
     writes,
@@ -139,7 +135,7 @@ export async function openTable(world: WorldDoc | null = inventedWorld(), option
       return writes.run(() => s.beginTurn({ chat: CHAT, kind: "swipe", target: target.id }));
     },
     async showSwipe(turn) {
-      const row = s.turn(turn.id);
+      const row = await s.turn(turn.id);
       const at = shown.findIndex((m) => m.id === row?.message);
       if (!row || at < 0) throw new Error("that swipe's message is not shown");
       shown[at] = { id: row.message ?? "", user: false, hash: row.hash ?? "", date: row.date, hidden: false };
@@ -155,24 +151,32 @@ export async function openTable(world: WorldDoc | null = inventedWorld(), option
       return table.tie(turn);
     },
     write(turn, list, by = "author") {
-      return writes.run(() => {
+      return writes.run(async (tx) => {
         // A carried file's text is attached as the migration attaches it, and its write names the version.
-        const attached = list.map((w): CastWrite => {
+        const attached: CastWrite[] = [];
+        for (const w of list) {
           const { text, file } = w.value;
-          if (w.value.kind !== "imported" || typeof text !== "string" || typeof file !== "string") return w;
+          if (w.value.kind !== "imported" || typeof text !== "string" || typeof file !== "string") {
+            attached.push(w);
+            continue;
+          }
           const { text: _text, ...rest } = w.value;
-          const version = attachFile(db, { user: USER, turn: turn.id, by, agent: `${by}-1`, now: 5 }, w.character, file, text);
-          return { ...w, value: { ...rest, version } };
-        });
-        return writeCast(store, { user: USER, turn: turn.id, by, agent: `${by}-1`, job: null, at: null, now: 5 }, attached);
+          const version = await attachFile(tx, { user: USER, turn: turn.id, by, agent: `${by}-1`, now: 5 }, w.character, file, text);
+          attached.push({ ...w, value: { ...rest, version } });
+        }
+        return await writeCast(store, { user: USER, turn: turn.id, by, agent: `${by}-1`, job: null, at: null, now: 5 }, attached);
       });
     },
     async beat(turn, text, time) {
       const [one] = await writes.run(() => writeStory(store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, [{ part: "beat", item: null, value: { text, ...(time !== undefined ? { time } : {}) } }]));
       return one?.item ?? "";
     },
-    record(turn = null) {
-      return CastRecord.read(store, USER, castAt(s, CHAT, turn?.id ?? null));
+    async record(turn = null) {
+      return await CastRecord.read(store, USER, await castAt(s, CHAT, turn?.id ?? null));
+    },
+    async close() {
+      await writes.close();
+      await pg.close();
     },
   };
   return table;

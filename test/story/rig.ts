@@ -3,18 +3,17 @@
 // message shown, a turn begun after it, its reply tied and shown; a swipe; a delete). Every name here
 // is made up.
 
-import { Database } from "bun:sqlite";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { HostTool } from "../../src/shared/host-contracts";
 import type { JsonObject } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
+import type { PgDb } from "../../src/store/postgres";
 import { hashJson } from "../../src/shared/hash";
-import { CAST_MIGRATIONS } from "../../src/cast/schema";
-import { LORE_MIGRATIONS } from "../../src/lore/schema";
-import { migrateStore, openStore, type ShownMessage, type Store, type StoreArea, type TurnRow, type UserStore } from "../../src/store";
+import { openStore, type ShownMessage, type Store, type StoreArea, type TurnRow, type UserStore } from "../../src/store";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { storyAt } from "../../src/story/path";
 import { StoryRecord, type StoryWrite, type StoryWritten, writeStory } from "../../src/story/record";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { hashOf, inventedWorld, registry } from "../store/fixtures";
 
 /**
@@ -30,7 +29,8 @@ export const USER = "user-a";
 export const CHAT = "chat-a";
 
 export interface Table {
-  db: Database;
+  db: PgDb;
+  pg: TestPgDatabase;
   store: Store;
   s: UserStore;
   writes: WriteQueue;
@@ -52,7 +52,8 @@ export interface Table {
   play(writes?: readonly StoryWrite[]): Promise<TurnRow>;
   write(turn: TurnRow, writes: readonly StoryWrite[], by?: string): Promise<StoryWritten[]>;
   /** The record at a turn, or at the chat's head. */
-  record(turn?: TurnRow | null): StoryRecord;
+  record(turn?: TurnRow | null): Promise<StoryRecord>;
+  close(): Promise<void>;
 }
 
 export interface TableOptions {
@@ -65,13 +66,8 @@ export interface TableOptions {
 export async function openTable(options: TableOptions = {}): Promise<Table> {
   const world = inventedWorld();
   const revision = hashJson(world);
-  const db = new Database(":memory:");
-  migrateStore(db);
-  for (const m of LORE_MIGRATIONS) if ("sql" in m) db.run(m.sql);
-  for (const m of CAST_MIGRATIONS) {
-    if ("sql" in m) db.run(m.sql);
-    else m.up(db, USER);
-  }
+  const pg = await openTestPgDb();
+  const { db } = pg;
   // A clock that moves at every reading, so what one write stamps is before what the next one does.
   let tick = 1_000_000;
   const store = openStore({ db, registry: registry(), worlds: (r) => (r === revision ? world : undefined), areas: [STORY_STORE_AREA, ...(options.areas ?? [])], now: () => tick++ });
@@ -84,6 +80,7 @@ export async function openTable(options: TableOptions = {}): Promise<Table> {
   const sync = (): Promise<unknown> => writes.run(() => s.sync(CHAT, shown));
   const table: Table = {
     db,
+    pg,
     store,
     s,
     writes,
@@ -110,7 +107,7 @@ export async function openTable(options: TableOptions = {}): Promise<Table> {
       return writes.run(() => s.beginTurn({ chat: CHAT, kind: "swipe", target: target.id }));
     },
     async showSwipe(turn) {
-      const row = s.turn(turn.id);
+      const row = await s.turn(turn.id);
       const at = shown.findIndex((m) => m.id === row?.message);
       if (!row || at < 0) throw new Error("that swipe's message is not shown");
       shown[at] = { id: row.message ?? "", user: false, hash: row.hash ?? "", date: row.date, hidden: false };
@@ -135,8 +132,12 @@ export async function openTable(options: TableOptions = {}): Promise<Table> {
     write(turn, list, by = "author") {
       return writes.run(() => writeStory(store, { user: USER, chat: CHAT, turn: turn.id, by, agent: `${by}-1`, job: null }, list));
     },
-    record(turn = null) {
-      return StoryRecord.read(store, USER, storyAt(s, CHAT, turn?.id ?? null));
+    async record(turn = null) {
+      return await StoryRecord.read(store, USER, await storyAt(s, CHAT, turn?.id ?? null));
+    },
+    async close() {
+      await writes.close();
+      await pg.close();
     },
   };
   return table;
