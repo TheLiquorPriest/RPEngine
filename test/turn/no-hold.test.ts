@@ -59,7 +59,7 @@ describe("a turn played through", () => {
     const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(out.error).toBeNull();
     const turn = await settledTurn(b, out.generationId!);
-    const [run] = b.turns.runs.ofTurn(USER, turn.id);
+    const [run] = await b.turns.runs.ofTurn(USER, turn.id);
     const released = heard.find((e) => e.kind === "released");
     expect(output.map((part) => part.text)).toEqual(["The lamp turns."]);
     expect(released?.data.at).toBeLessThan(output[0]!.at);

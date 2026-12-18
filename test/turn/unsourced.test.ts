@@ -23,7 +23,7 @@ describe("turn.recorded and removal of unsourced marks (4.66)", () => {
     // The Author casts Bram, the GM casts Odile, neither naming a source.
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id, AUTHOR);
     await b.call("cast_update", { operations: [{ op: "cast", who: "Odile", as: "supporting" }] }, turn.id, GM);
-    const changes = b.t.store.user(USER).changes(turn.id);
+    const changes = await b.t.store.user(USER).changes(turn.id);
 
     const facts = turnFacts(b.t.store, { runs: () => [], stopped: () => 0, story: async () => ({ from: "lumiverse", newest: "directive" }), told: () => new Set(), unanswered: () => [] });
     expect(facts.defs.some((d) => d.name === "unsourced.writes")).toBe(false);
@@ -46,7 +46,7 @@ describe("turn.recorded and removal of unsourced marks (4.66)", () => {
     const tied = await b.t.tie(turn);
     await b.t.writes.run(() => u.record(u.writeTarget({ chat: CHAT, turn: null, job: null }), [{ lane: KNOWLEDGE_LANE, op: MINDS_EVENTS.knowledge, value, by: "player" }]));
 
-    const listed = u.unsettledOf(CHAT, tied.id);
+    const listed = await u.unsettledOf(CHAT, tied.id);
     expect(listed).toEqual([]);
   });
 });

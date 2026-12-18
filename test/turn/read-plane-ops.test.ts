@@ -74,11 +74,11 @@ describe("turnServices passive read plane (0 SessionWorker spawns)", () => {
       });
 
       // Seed turn ledger rows for compaction turn-span mapping.
-      await app.writes.run((db) => {
-        db.query("INSERT INTO chat (user, id, created, head) VALUES (?, ?, ?, ?)").run(OWNER, chat, 1000, null);
-        db.query("INSERT INTO turn_ledger (user, chat, turn, session, message, created) VALUES (?, ?, ?, ?, ?, ?)").run(OWNER, chat, "t1", storyId, "m1", 1100);
-        db.query("INSERT INTO turn_ledger (user, chat, turn, session, message, created) VALUES (?, ?, ?, ?, ?, ?)").run(OWNER, chat, "t2", storyId, "m2", 1200);
-        db.query("INSERT INTO turn_ledger (user, chat, turn, session, message, created) VALUES (?, ?, ?, ?, ?, ?)").run(OWNER, chat, "t3", storyId, "m3", 1900);
+      await app.writes.run(async (db) => {
+        await db.run('INSERT INTO chat ("user", id, created, head) VALUES ($1, $2, $3, $4)', [OWNER, chat, 1000, null]);
+        await db.run('INSERT INTO turn_ledger ("user", chat, turn, session, message, created) VALUES ($1, $2, $3, $4, $5, $6)', [OWNER, chat, "t1", storyId, "m1", 1100]);
+        await db.run('INSERT INTO turn_ledger ("user", chat, turn, session, message, created) VALUES ($1, $2, $3, $4, $5, $6)', [OWNER, chat, "t2", storyId, "m2", 1200]);
+        await db.run('INSERT INTO turn_ledger ("user", chat, turn, session, message, created) VALUES ($1, $2, $3, $4, $5, $6)', [OWNER, chat, "t3", storyId, "m3", 1900]);
       }, "seed ledger");
 
       // Spy on openSessionClient — MUST stay at 0 calls across all passive reads!
@@ -255,16 +255,16 @@ describe("turnServices passive read plane (0 SessionWorker spawns)", () => {
         dbPath: "",
         meta: {},
       });
-      await app.writes.run((db) => {
+      await app.writes.run(async (db) => {
         for (const [id, at] of [["m1", 100], ["m2", 200], ["m3", 200], ["m4", 300]] as const) {
-          db.query("INSERT INTO measurement (user, id, at, report) VALUES (?, ?, ?, ?)").run(
+          await db.run('INSERT INTO measurement ("user", id, at, report) VALUES ($1, $2, $3, $4)', [
             OWNER,
             id,
             at,
             JSON.stringify({ ran: at, connection: "c", model: "m", judge: { connection: "j", model: "jm" }, script: "s", modes: [], recommendation: "ok" }),
-          );
+          ]);
         }
-        db.query("INSERT INTO chat (user, id, created, head) VALUES (?, ?, ?, ?)").run(OWNER, chat, 1000, null);
+        await db.run('INSERT INTO chat ("user", id, created, head) VALUES ($1, $2, $3, $4)', [OWNER, chat, 1000, null]);
         for (const [rid, turn, recv] of [
           ["r1", "t1", 10],
           ["r2", "t2", 20],
@@ -272,15 +272,15 @@ describe("turnServices passive read plane (0 SessionWorker spawns)", () => {
           ["r4", "t2", 25],
           ["r5", "t4", 30],
         ] as const) {
-          db.query("INSERT INTO turn_run (user, id, chat, session, turn, kind, status, received) VALUES (?, ?, ?, ?, ?, 'new', 'done', ?)").run(OWNER, rid, chat, sessionId, turn, recv);
+          await db.run('INSERT INTO turn_run ("user", id, chat, session, turn, kind, status, received) VALUES ($1, $2, $3, $4, $5, \'new\', \'done\', $6)', [OWNER, rid, chat, sessionId, turn, recv]);
         }
       }, "seed paging");
 
       const ops = sessionOps({ turns, writes: app.writes, files: app.paths.files, log: app.log });
-      const mPage1 = ops.measurements(OWNER, { limit: 2 });
+      const mPage1 = await ops.measurements(OWNER, { limit: 2 });
       expect(mPage1.items.map((i) => i.id)).toEqual(["m4", "m3"]);
       expect(mPage1.next).toBe("m3");
-      const mPage2 = ops.measurements(OWNER, { after: mPage1.next!, limit: 2 });
+      const mPage2 = await ops.measurements(OWNER, { after: mPage1.next!, limit: 2 });
       expect(mPage2.items.map((i) => i.id)).toEqual(["m2", "m1"]);
       expect(mPage2.next).toBeNull();
 

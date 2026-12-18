@@ -281,7 +281,7 @@ test("the rows of calls that began before the days kept are removed, with what t
   const jobs = await bed();
   for (const record of turnRecords().filter((r) => r.run === JOB)) jobs.calls.record(record);
   await jobs.calls.settled();
-  expect([jobs.calls.ofTurns(USER, [TURN]).length, jobs.calls.keptOfTurn(USER, TURN)]).toEqual([1, 0]);
+  expect([(await jobs.calls.ofTurns(USER, [TURN])).length, await jobs.calls.keptOfTurn(USER, TURN)]).toEqual([1, 0]);
 });
 
 test("duplicate (run, agent, call) across kill/recovery is counted at most once, while nested save calls still keep their own row", async () => {
@@ -371,9 +371,14 @@ test("pre-build call and turn_run rows with cost_known = 0 stay unrecorded on Po
       [USER, RUN, AUTHOR.id, CHAT, TURN],
     );
     await db.run(
-      `INSERT INTO turn_run ("user", id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record, usage_cost_known)
-       VALUES ($1, 'r-old', $2, $3, $4, $5, NULL, NULL, NULL, 'new', 'released', 5, 10, 100, 200, 250, 300, NULL, NULL, 0, NULL, NULL, NULL, 'Hi', '[]', NULL, NULL, 0, '[]', '', NULL, 300, NULL, NULL, NULL, 0)`,
+      `INSERT INTO turn_run ("user", id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record)
+       VALUES ($1, 'r-old', $2, $3, $4, $5, NULL, NULL, NULL, 'new', 'released', 5, 10, 100, 200, 250, 300, NULL, NULL, 0, NULL, NULL, NULL, 'Hi', '[]', NULL, NULL, 0, '[]', '', NULL, 300, NULL, NULL, NULL)`,
       [USER, RUN, TURN, CHAT, SESSION],
+    );
+    await db.run(
+      `INSERT INTO usage ("user", run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, cost_known)
+       VALUES ($1, 'r-old', $2, $3, 300, 1, 100, 0, 0, 20, NULL, 0, 0, 0)`,
+      [USER, TURN, CHAT],
     );
   });
   const rows = await b.calls.ofTurns(USER, [TURN]);
@@ -417,7 +422,7 @@ test("the HUD's meter counts a turn's tokens as sent plus written: what was read
       [USER, "run-kept", TURN, CHAT, T0 + 9_202, 2, 18_800, 8_200, 9_100, 750, 120, 1, 2],
     );
   });
-  expect(meterOf(b.db as never, USER, CHAT, 20)?.turn).toEqual({ calls: 2, tokens: 19_550, ms: 0, lookups: 3 });
+  expect((await meterOf(b.db, USER, CHAT, 20))?.turn).toEqual({ calls: 2, tokens: 19_550, ms: 0, lookups: 3 });
 });
 
 test("single-CTE SQL sums and totalsOfTurns aggregate 1,500+ calls without parsing JSON-blob rows", async () => {

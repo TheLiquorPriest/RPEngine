@@ -43,13 +43,13 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
       lane: "engine" as const, op: "post", by: "gm",
       value: { type: "post", memo: "toll", lines: [{ account: "acct_wren", amount: -amount }, { account: "economy.external:bram", amount }] },
     });
-    const { turn, early, late } = await b.app.writes.run(() => {
-      const turn = u.beginTurn({ chat: CHAT, kind: "new" });
+    const { turn, early, late } = await b.app.writes.run(async () => {
+      const turn = await u.beginTurn({ chat: CHAT, kind: "new" });
       const target = { kind: "turn" as const, turn: turn.id };
-      const early = u.record(target, [post(300)]).changes[0]!;
-      b.turns.ledger.captureReleaseWatermark(USER, turn.id, early.created);
-      const late = u.record(target, [post(200)]).changes[0]!;
-      u.tieTurn(turn.id, { message: "m-toll", hash: "toll", date: 1000, status: "done" });
+      const early = (await u.record(target, [post(300)])).changes[0]!;
+      await b.turns.ledger.captureReleaseWatermark(USER, turn.id, early.created);
+      const late = (await u.record(target, [post(200)])).changes[0]!;
+      await u.tieTurn(turn.id, { message: "m-toll", hash: "toll", date: 1000, status: "done" });
       return { turn, early, late };
     });
     const [staged] = await b.turns.given(
@@ -72,13 +72,13 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
     });
     await playsWorld(b, world());
     const u = b.turns.store.user(USER);
-    const turn = await b.app.writes.run(() => {
-      const t = u.beginTurn({ chat: CHAT, kind: "new" });
-      u.record({ kind: "turn", turn: t.id }, [
+    const turn = await b.app.writes.run(async () => {
+      const t = await u.beginTurn({ chat: CHAT, kind: "new" });
+      await u.record({ kind: "turn", turn: t.id }, [
         { lane: "engine", op: "clock", value: { type: "clock", minutes: 30 }, by: "gm" },
         { lane: "engine", op: "clock", value: { type: "clock", minutes: 45 }, by: "gm" },
       ]);
-      u.tieTurn(t.id, { message: "m-staged-delta", hash: "h-sd", date: 1000, status: "done" });
+      await u.tieTurn(t.id, { message: "m-staged-delta", hash: "h-sd", date: 1000, status: "done" });
       return t;
     });
     const [stagedView] = await b.turns.given(

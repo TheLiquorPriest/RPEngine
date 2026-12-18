@@ -34,7 +34,7 @@ const fields = (shape: object): string[] => Object.keys(shape).sort();
 // Pi keeps native conversations in the catalog. Exercise older on-disk
 // turn folders with an actual earlier-format transcript beside a real run.
 async function earlierFolder(b:TurnBed,turn:string,actor="author") {
-  const {session,id:run,received:at} = b.turns.runs.record(USER,turn)!;
+  const {session,id:run,received:at} = (await b.turns.runs.record(USER,turn))!;
   const scope = {user:USER,chat:CHAT,turn,session};
   const disk = (await b.turns.files.turnDisk(scope))!;
   const rows = ["run_started","agent_started","agent_ended"].map((kind,i) => JSON.stringify({
@@ -120,11 +120,11 @@ describe("the Turn page's routes", () => {
     const doc = world();
     const revision = hashJson(doc);
     for (const [id, name] of [["chat-quay", "The quay"], ["chat-attic", "An attic"]] as const) b.host.addChat({ id, user: USER, name, character: CHARACTER, messages: [] });
-    await b.app.writes.run(() => {
+    await b.app.writes.run(async () => {
       const store = b.turns.store.user(USER);
-      store.putWorld(revision, doc);
-      store.createChat({ id: "chat-quay", world: doc.id, revision });
-      store.createChat({ id: "chat-attic" });
+      await store.putWorld(revision, doc);
+      await store.createChat({ id: "chat-quay", world: doc.id, revision });
+      await store.createChat({ id: "chat-attic" });
     });
 
     // Each as [id, name, whether a turn of it was played (a time of its newest), running, played, world].
@@ -170,7 +170,7 @@ describe("a turn's runs, its folder, and the world", () => {
     expect(byName.get("transcripts")).toEqual({ name: "transcripts", folder: true, bytes: inTranscripts.reduce((n, f) => n + f.bytes, 0) });
 
     // A file's text is what the turn's folder holds on disk, whole.
-    const run = b.turns.runs.record(USER, turn)!;
+    const run = (await b.turns.runs.record(USER, turn))!;
     const disk = (await b.turns.files.turnDisk({ user: USER, chat: CHAT, session: run.session, turn }))!;
     for (const name of ["turn.json", inTranscripts[0]!.name]) {
       const file = await b.page<{ name: string; text: string }>("GET", filePath(turn, name));
@@ -192,7 +192,7 @@ describe("a turn's runs, its folder, and the world", () => {
     beds.push(b);
     const turn = await played(b, "I climb the stairs.");
     await earlierFolder(b,turn);
-    const run = b.turns.runs.record(USER, turn)!;
+    const run = (await b.turns.runs.record(USER, turn))!;
     const disk = (await b.turns.files.turnDisk({ user: USER, chat: CHAT, session: run.session, turn }))!;
     // A tool call's kept result is being written: the file that stays, and the temporary file beside it that the write renames to its name.
     const queries = join(disk, "queries");
@@ -233,13 +233,13 @@ describe("a turn's runs, its folder, and the world", () => {
     beds.push(b);
     const turn = await played(b, "I climb the stairs.");
     await earlierFolder(b,turn);
-    await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+    await b.until("no run of the chat to go on", async () => (await b.turns.runs.ofChat(USER, CHAT)).length === 0);
     await b.restart();
     const whole = (await b.page<Detail>("GET", `/api/v1/chats/${CHAT}/turns/${turn}`)).body.trace;
     expect(whole.length).toBeGreaterThan(0);
 
     // A record cut off where the process ended, then a later record whole, as an append after a restart leaves them.
-    const run = b.turns.runs.record(USER, turn)!;
+    const run = (await b.turns.runs.record(USER, turn))!;
     const disk = (await b.turns.files.turnDisk({ user: USER, chat: CHAT, session: run.session, turn }))!;
     const file = join(disk, "trace.jsonl");
     const kept = await Bun.file(file).text();

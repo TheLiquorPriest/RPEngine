@@ -651,7 +651,7 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
         );
 
         await turns.store.projections.ensureReady(owner, "chat-confirm");
-        const clockBefore = store.headFor("chat-confirm", null).state.world.clock;
+        const clockBefore = (await store.headFor("chat-confirm", null)).state.world.clock;
         fauxSvc = await createRphService({
           app,
           dataDir: join(dir, "rph-confirm"),
@@ -695,7 +695,7 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
             expect(parked.length).toBe(1);
             expect(parked[0]?.tool).toBe("world_apply");
             expect(parked[0]?.preview).toMatchObject({ lane: "engine", tool: "world_apply" });
-            expect(store.headFor("chat-confirm", null).state.world.clock).toBe(clockBefore);
+            expect((await store.headFor("chat-confirm", null)).state.world.clock).toBe(clockBefore);
 
             const delivered = await session.answerApproval({
               taskId: parked[0]!.taskId,
@@ -717,7 +717,7 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
               .filter(m => m.role === "toolResult");
             expect(toolResults.length).toBeGreaterThan(0);
             expect(JSON.stringify(toolResults)).not.toContain("approval_required");
-            expect(store.headFor("chat-confirm", null).state.world.clock).toBe(clockBefore + 30);
+            expect((await store.headFor("chat-confirm", null)).state.world.clock).toBe(clockBefore + 30);
           } finally {
             await session.close();
           }

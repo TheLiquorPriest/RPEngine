@@ -44,10 +44,10 @@ async function ended(b: TurnBed, id: string): Promise<RevisionShown> {
   let first = true;
   return await b.until(`the revision ${id} to end`, async () => {
     // Read the route at once, then only when the chat can be settled. Check again after the request.
-    if (!first && b.turns.runs.ofChat(USER, CHAT).length > 0) return null;
+    if (!first && (await b.turns.runs.ofChat(USER, CHAT)).length > 0) return null;
     first = false;
     const read = await b.page<RevisionShown>("GET", `/api/v1/chats/${CHAT}/revisions/${id}`);
-    return read.status === 200 && read.body.status !== "running" && b.turns.runs.ofChat(USER, CHAT).length === 0 ? read.body : null;
+    return read.status === 200 && read.body.status !== "running" && (await b.turns.runs.ofChat(USER, CHAT)).length === 0 ? read.body : null;
   });
 }
 
@@ -58,9 +58,9 @@ function swipesOf(b: TurnBed, message: string): { swipes: string[]; shown: numbe
 }
 
 /** What the store holds of a turn: its row and its changes, as they are compared before and after. */
-function held(b: TurnBed, turn: string) {
+async function held(b: TurnBed, turn: string) {
   const store = b.turns.store.user(USER);
-  return { row: store.turn(turn), changes: store.changes(turn) };
+  return { row: await store.turn(turn), changes: await store.changes(turn) };
 }
 
 test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, and is added when tried again; a revision that released nothing fails, its attempt open until it is discarded; nothing of the revised attempt or the message's swipes is changed", async () => {
@@ -74,7 +74,7 @@ test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, 
     ],
   });
   const turn = await settledTurn(b, await play(b, "I climb the stairs."));
-  const before = held(b, turn.id);
+  const before = await held(b, turn.id);
   b.server.refuseSwipes = "a content processor would not take it";
 
   const begun = await b.turns.lane.revise(USER, CHAT, { turn: turn.id, asked: "Let the lamp gutter." });
@@ -84,17 +84,17 @@ test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, 
   // Lumiverse's message is as it was; the attempt is tied by its text alone, off the path, and the revised turn stays on it.
   expect(swipesOf(b, turn.message!)).toEqual({ swipes: ["The lamp turns."], shown: 0 });
   const store = b.turns.store.user(USER);
-  expect(store.line(CHAT).map((l) => l.turn)).toContain(turn.id);
-  expect(store.turn(refused.turn)).toMatchObject({ message: turn.message, date: null });
-  expect(held(b, turn.id)).toEqual(before);
+  expect((await store.line(CHAT)).map((l) => l.turn)).toContain(turn.id);
+  expect(await store.turn(refused.turn)).toMatchObject({ message: turn.message, date: null });
+  expect(await held(b, turn.id)).toEqual(before);
 
   // Tried again once Lumiverse takes it: added as a new swipe, shown, the earlier one kept.
   b.server.refuseSwipes = null;
   const applied = await b.turns.lane.reviseApply(USER, CHAT, begun.revision);
   expect(applied).toMatchObject({ status: "applied", report: { swipe: { message: turn.message }, error: null } });
   expect(swipesOf(b, turn.message!)).toEqual({ swipes: ["The lamp turns.", "The lamp gutters."], shown: 1 });
-  expect(store.line(CHAT).map((l) => l.turn)).toContain(refused.turn);
-  expect(held(b, turn.id)).toEqual(before);
+  expect((await store.line(CHAT)).map((l) => l.turn)).toContain(refused.turn);
+  expect(await held(b, turn.id)).toEqual(before);
   expect(await b.turns.lane.reviseApply(USER, CHAT, begun.revision)).toEqual({ refused: expect.stringContaining("already stands as a swipe") });
 
   // A revision whose run released nothing fails with why, its attempt left open; the reviser's tool answers in no other run.
@@ -102,7 +102,7 @@ test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, 
   if ("refused" in second) throw new Error(second.refused);
   const failed = await ended(b, second.revision);
   expect(failed).toMatchObject({ status: "failed", text: null, swipe: null, error: expect.any(String) });
-  expect(store.turn(failed.turn)?.status).toBe("open");
+  expect((await store.turn(failed.turn))?.status).toBe("open");
   const [drop] = await dropTool(b);
   expect((await drop.run({ changes: [1], why: "not a revision" }, dropCtx(turn.id, { id: "a1", definition: "author" }))).error).toBe(true);
   expect(await b.turns.lane.reviseApply(USER, CHAT, second.revision)).toEqual({ refused: expect.stringContaining("ended with no reply") });
@@ -110,10 +110,10 @@ test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, 
   // Discarded: its attempt is dropped, its row kept; the message's swipes and the attempts it revised stand as they were.
   const discarded = await b.turns.lane.reviseDiscard(USER, CHAT, second.revision);
   expect(discarded).toMatchObject({ status: "discarded" });
-  expect(store.turn(failed.turn)?.status).toBe("dropped");
+  expect((await store.turn(failed.turn))?.status).toBe("dropped");
   expect(swipesOf(b, turn.message!)).toEqual({ swipes: ["The lamp turns.", "The lamp gutters."], shown: 1 });
-  expect(held(b, turn.id)).toEqual(before);
-  expect(store.turn(refused.turn)?.status).toBe("done");
+  expect(await held(b, turn.id)).toEqual(before);
+  expect((await store.turn(refused.turn))?.status).toBe("done");
 }, 60_000);
 
 test("a revision is refused in the turn-errors part's words for a turn the chat does not hold, and a revision the chat has none of is refused and not found", async () => {
@@ -138,8 +138,8 @@ test("one revision adds one swipe at most: a tie that fails after Lumiverse adde
   const proto = Object.getPrototypeOf(store) as { tieTurn: (this: typeof store, id: string, input: Parameters<typeof store.tieTurn>[1]) => ReturnType<typeof store.tieTurn> };
   const tie = proto.tieTurn;
   let thrown = false;
-  proto.tieTurn = function (id, input) {
-    if (!thrown && this.turn(id)?.kind === "revise") {
+  proto.tieTurn = async function (id, input) {
+    if (!thrown && (await this.turn(id))?.kind === "revise") {
       thrown = true;
       throw new Error("the disk is full");
     }
@@ -152,7 +152,7 @@ test("one revision adds one swipe at most: a tie that fails after Lumiverse adde
     expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters."]);
     expect(await b.turns.lane.reviseApply(USER, CHAT, id)).toMatchObject({ status: "applied", report: { swipe: { index: 1 } } });
     expect(swipesOf(b, turn.message!)).toEqual({ swipes: ["The lamp turns.", "The lamp gutters."], shown: 1 });
-    expect(store.turn(failed.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters.") });
+    expect(await store.turn(failed.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters.") });
   } finally {
     proto.tieTurn = tie;
   }
@@ -177,10 +177,10 @@ test("a discard that lands while the run's end is being worked adds no swipe, an
   // Discard at the actual durable run boundary, before landing is queued.
   const put = b.turns.runs.put.bind(b.turns.runs);
   let discarding: Promise<unknown> | undefined;
-  b.turns.runs.put = (db, run) => {
-    put(db,run);
+  b.turns.runs.put = async (db, run) => {
+    await put(db,run);
     if (!discarding && run.kind === "revise" && run.ended !== null) {
-      const row = revisionFor(db,USER,run.turn)!;
+      const row = (await revisionFor(db,USER,run.turn))!;
       discarding = b.turns.lane.reviseDiscard(USER,CHAT,row.id);
     }
   };
@@ -190,7 +190,7 @@ test("a discard that lands while the run's end is being worked adds no swipe, an
   expect(discarded).toMatchObject({ status: "discarded" });
   expect(done).toMatchObject({ status: "discarded", swipe: null });
   expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns."]);
-  expect(b.turns.store.user(USER).turn(done.turn)?.status).toBe("dropped");
+  expect((await b.turns.store.user(USER).turn(done.turn))?.status).toBe("dropped");
 }, 60_000);
 
 test("a start that finds a revision holding the swipe Lumiverse added and its attempt open ties and compares it, and asks no second swipe", async () => {
@@ -204,17 +204,17 @@ test("a start that finds a revision holding the swipe Lumiverse added and its at
   const date = (JSON.parse(String(b.db.rows("SELECT swipe_dates FROM messages WHERE id = ?", turn.message!)[0]?.swipe_dates)) as number[])[1] ?? null;
   const swipe = { message: turn.message!, index: 1, date, hash: textHash("The lamp gutters.") };
   await b.app.writes.run((db) => endRevision(db, USER, id, { status: "running", text: "The lamp gutters.", report: { notApplied: [], rebased: null, told: [], swipe, error: null } }, 0));
-  expect(b.turns.store.user(USER).turn(failed.turn)?.status).toBe("open");
+  expect((await b.turns.store.user(USER).turn(failed.turn))?.status).toBe("open");
   await b.restart();
-  const finished = await b.until("the revision to be finished", () => {
-    const row = revisionOf(b.app.db, USER, id);
+  const finished = await b.until("the revision to be finished", async () => {
+    const row = await revisionOf(b.app.db, USER, id);
     return row?.status === "applied" ? row : null;
   });
   expect(finished.report?.swipe).toEqual(swipe);
   expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters."]);
   const store = b.turns.store.user(USER);
-  expect(store.turn(failed.turn)).toMatchObject({ status: "done", hash: swipe.hash, date });
-  expect(store.line(CHAT).map((l) => l.turn)).toContain(failed.turn);
+  expect(await store.turn(failed.turn)).toMatchObject({ status: "done", hash: swipe.hash, date });
+  expect((await store.line(CHAT)).map((l) => l.turn)).toContain(failed.turn);
 }, 60_000);
 
 /** `revision_drop` as the chat's tools give it, and a call's context for an agent of a turn. */
@@ -277,7 +277,7 @@ test("a swipe whose answer never came back, its text changed by Lumiverse, is fo
   const applied = await b.turns.lane.reviseApply(USER, CHAT, id);
   expect(applied).toMatchObject({ status: "applied", text: "The lamp gutters. *", report: { swipe: { message: turn.message, index: 1, hash: textHash("The lamp gutters. *") }, tried: null } });
   expect(swipesOf(b, turn.message!)).toEqual({ swipes: ["The lamp turns.", "The lamp gutters. *"], shown: 1 });
-  expect(b.turns.store.user(USER).turn(lost.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters. *") });
+  expect(await b.turns.store.user(USER).turn(lost.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters. *") });
 }, 60_000);
 
 test("a start that finds a revision whose try's answer was lost, its swipe standing, takes that swipe by its place and time, ties and compares it", async () => {
@@ -286,15 +286,15 @@ test("a start that finds a revision whose try's answer was lost, its swipe stand
   await triedRow(b, id, turn.message!, "failed");
   b.host.addSwipe(CHAT, turn.message!, "The lamp gutters, low.");
   await b.restart();
-  const finished = await b.until("the revision to be finished", () => {
-    const row = revisionOf(b.app.db, USER, id);
+  const finished = await b.until("the revision to be finished", async () => {
+    const row = await revisionOf(b.app.db, USER, id);
     return row?.status === "applied" ? row : null;
   });
   expect(finished.report?.swipe).toMatchObject({ message: turn.message, index: 1, hash: textHash("The lamp gutters, low.") });
   expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters, low."]);
   const store = b.turns.store.user(USER);
-  expect(store.turn(failed.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters, low.") });
-  expect(store.line(CHAT).map((l) => l.turn)).toContain(failed.turn);
+  expect(await store.turn(failed.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters, low.") });
+  expect((await store.line(CHAT)).map((l) => l.turn)).toContain(failed.turn);
 }, 60_000);
 
 test("a discard of a revision whose try's swipe stands is refused as one that holds a swipe, with the words for flipping it back", async () => {
@@ -303,8 +303,8 @@ test("a discard of a revision whose try's swipe stands is refused as one that ho
   await triedRow(b, id, turn.message!, "paste");
   b.host.addSwipe(CHAT, turn.message!, "The lamp gutters, low.");
   expect(await b.turns.lane.reviseDiscard(USER, CHAT, id)).toEqual({ refused: expect.stringContaining("flip that message back to its earlier swipe") });
-  expect(revisionOf(b.app.db, USER, id)).toMatchObject({ status: "paste", report: { swipe: { index: 1 }, tried: null } });
-  expect(b.turns.store.user(USER).turn(failed.turn)?.status).not.toBe("dropped");
+  expect(await revisionOf(b.app.db, USER, id)).toMatchObject({ status: "paste", report: { swipe: { index: 1 }, tried: null } });
+  expect((await b.turns.store.user(USER).turn(failed.turn))?.status).not.toBe("dropped");
 }, 60_000);
 
 test("where more than one swipe may be a lost try's, none is taken by guess: the apply adds nothing and leaves the text to paste, saying why", async () => {

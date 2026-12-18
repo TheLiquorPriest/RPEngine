@@ -19,7 +19,7 @@ async function played(options: Pick<TurnBedOptions, "global">): Promise<{ b: Tur
   beds.push(b);
   b.host.send(CHAT, "I watch the lamp.");
   await settledTurn(b, (await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).generationId!);
-  const folders = b.turns.chats.folders(USER, CHAT)!;
+  const folders = (await b.turns.chats.folders(USER, CHAT))!;
   const old = join(b.app.paths.files, "chats", folders.character, folders.chat, "workspace", "shared", "old-chart.md");
   await mkdir(join(old, ".."), { recursive: true });
   await writeFile(old, "an old chart");

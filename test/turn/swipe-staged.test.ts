@@ -74,6 +74,6 @@ test("a failed swipe taken away leaves RPE holding the reply as it shows again, 
 
   const row = b.db.rows("SELECT swipes FROM messages WHERE id = ?", first.message!)[0]!;
   expect(JSON.parse(String(row.swipes))).toHaveLength(1);
-  expect(b.turns.store.user(USER).line(CHAT).at(-1)?.turn).toBe(first.id);
+  expect((await b.turns.store.user(USER).line(CHAT)).at(-1)?.turn).toBe(first.id);
   expect(await lineOf(b, first.message!)).toMatchObject([{ played: true, empty: false, turn: first.id }]);
 });

@@ -13,7 +13,7 @@ async function measuredActivity(b: TurnBed) {
   const route = b.app.routes.fix().get("/api/v1/chats/:chat/activity")!.get("GET")!.route;
   if ("raw" in route) throw Error("missing route");
   const token = await b.app.auth.mintSession("web shell");
-  const auth = b.app.auth.answer("page",token.token,"tcp")!;
+  const auth = (await b.app.auth.answer("page",token.token,"tcp"))!;
   const read = async (account = auth) => route.handle({auth:account,user:USER,params:{chat:CHAT},
     signal:new AbortController().signal,body:undefined,query:{}});
   await expect(read({...auth,listener:"command"})).rejects.toMatchObject({status:403});
@@ -30,9 +30,9 @@ test("activity includes carried runs without a session, and only a page owner ca
   try {
     const turns = b.turns, u = turns.store.user(USER);
     await turns.place(USER,CHAT);
-    const turn = await b.app.writes.run(db => {
-      const turn = u.beginTurn({chat:CHAT,kind:"new"}).id;
-      keepCarriedRun(db,{user:USER,chat:CHAT,turn,released:"A lantern.",saved:null,at:10});
+    const turn = await b.app.writes.run(async db => {
+      const turn = (await u.beginTurn({chat:CHAT,kind:"new"})).id;
+      await keepCarriedRun(db,{user:USER,chat:CHAT,turn,released:"A lantern.",saved:null,at:10});
       return turn;
     });
     const result = await measuredActivity(b);
@@ -51,16 +51,16 @@ test("a durable job parks before the write and accepts the exact approval only o
     await b.turns.env.files.write(scope,"RPE.yml",{op:"write",text:"permissions:\n  engine: confirm\njobs:\n  atOnce: 1\n  perDay: 3\n"},"owner");
     const {jobs,live} = b.turns.harness;
     await b.turns.store.projections.ensureReady(USER, CHAT);
-    const clock = () => b.turns.store.user(USER).headFor(CHAT,null).state.world.clock;
-    const before = clock();
+    const clock = async () => (await b.turns.store.user(USER).headFor(CHAT,null)).state.world.clock;
+    const before = await clock();
     const start = async () => {
       const job = await jobs.start(scope,{agent:"author",brief:"Advance the clock.",for:"scheduled"});
       if ("refused" in job) throw new Error(JSON.stringify(job));
       return job;
     };
-    const carried = await b.app.writes.run(db => {
-      const turn = b.turns.store.user(USER).beginTurn({chat:CHAT,kind:"new"}).id;
-      keepCarriedRun(db,{user:USER,chat:CHAT,turn,released:"A bell rings.",saved:null,at:10});
+    const carried = await b.app.writes.run(async db => {
+      const turn = (await b.turns.store.user(USER).beginTurn({chat:CHAT,kind:"new"})).id;
+      await keepCarriedRun(db,{user:USER,chat:CHAT,turn,released:"A bell rings.",saved:null,at:10});
       return turn;
     });
     const first = await start();
@@ -70,7 +70,7 @@ test("a durable job parks before the write and accepts the exact approval only o
       if (job?.state === "failed") throw Error(job.report);
       return (await live.waiting(USER,CHAT)).find(w => w.run === first.id && w.wait.on === "approval");
     });
-    expect(clock()).toBe(before);
+    expect(await clock()).toBe(before);
     const second = await start();
     expect(await jobs.dayCount(scope)).toMatchObject({max:3,count:2,window:86400000});
     expect((await jobs.get(USER,second.id))?.state).toBe("queued");
@@ -93,7 +93,7 @@ test("a durable job parks before the write and accepts the exact approval only o
     expect(finished).toMatchObject({state:"done",report:"Clock advanced.",usage:{calls:2}});
     expect((await b.turns.harness.usage.run(USER,first.id)).total.calls).toBe(2);
     expect((await jobs.get(USER,second.id))?.state).toBe("cancelled");
-    expect(clock()).toBe(before+30);
+    expect(await clock()).toBe(before+30);
     const third = await start();
     const denied = await b.until("approval target",async () => (await jobs.get(USER,third.id))?.asks?.target);
     const job = (await b.page<ChatActivity>("GET",path)).body.active.find(r => r.run === third.id)!;
@@ -103,7 +103,7 @@ test("a durable job parks before the write and accepts the exact approval only o
     await b.until("denied job settled",async () => (await jobs.get(USER,third.id))?.ended);
     // Each worker plays the same script. Only the persisted effect
     // distinguishes the approved call from the denied one.
-    expect(clock()).toBe(before+30);
+    expect(await clock()).toBe(before+30);
     const refusals = await b.turns.harness.visit(third.scope,async c => {
       const actor = c.getSnapshot().actors.find(a => a.id === "author")!;
       const page = await c.entries({ conversationId:actor.conversationId,limit:10 });

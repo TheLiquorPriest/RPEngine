@@ -259,7 +259,7 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
     const text = res.content.map((c) => ("text" in c ? c.text : "")).join("\n");
     expect(text).toContain("The player has what is improvised of this kind raised: say it to the Co-writer in a line.");
     expect(text).not.toContain("The player is asked whether it stands; it stands meanwhile.");
-    expect(r.improvised.unanswered(USER, CHAT)).toEqual([]);
+    expect(await r.improvised.unanswered(USER, CHAT)).toEqual([]);
   });
 
   test("with improvise.things at asked, improvised spawn answers immediately, puts non-blocking §5.1 chip, and lets play go on", async () => {
@@ -272,7 +272,7 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
     expect(text).toContain("The player is asked whether it stands; it stands meanwhile.");
     expect(r.liveNotifications).toContain(CHAT);
 
-    const open = r.improvised.unanswered(USER, CHAT);
+    const open = await r.improvised.unanswered(USER, CHAT);
     expect(open).toHaveLength(1);
     expect(open[0]?.box).toBe("asked");
     expect(open[0]?.who).toBe("The GM");
@@ -280,7 +280,7 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
     expect(open[0]?.near).toContain("Tam");
 
     // Chat chip projection via `chipsOf` matches §5.1 verbatim.
-    const chips = chipsOf(r.db, r.s, USER, CHAT);
+    const chips = await chipsOf(r.db, r.s, USER, CHAT);
     const impChip = chips.find((c) => c.kind === "improvised_ask");
     expect(impChip).toBeDefined();
     expect(impChip?.id).toBe(`${IMPROVISED_CHIP}${r.turnId}:${open[0]!.id}`);
@@ -336,9 +336,9 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
       { id: "keeper-1", definition: "keeper" },
     );
 
-    const items = r.improvised.ofTurns(USER, [r.turnId]);
+    const items = await r.improvised.ofTurns(USER, [r.turnId]);
     expect(items).toHaveLength(8);
-    expect(r.improvised.unanswered(USER, CHAT)).toHaveLength(8);
+    expect(await r.improvised.unanswered(USER, CHAT)).toHaveLength(8);
 
     // Save the turn so headState folds it cleanly (as after a reply).
     await r.writes.run(() => r.s.tieTurn(r.turnId, { message: "msg-1", hash: "h-1", date: 1000 }));
@@ -347,12 +347,12 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
     const watchman = items.find((i) => i.what === "Harbor Watchman")!;
     expect(watchman.target.kind).toBe("entity");
     const watchmanId = watchman.target.kind === "entity" ? watchman.target.entity : "";
-    const beforeAccept = r.s.headState(CHAT).state;
+    const beforeAccept = (await r.s.headState(CHAT)).state;
     expect(Object.values(beforeAccept.marks[`entity:${watchmanId}`] ?? {}).some((m) => m.source === "improvised")).toBe(true);
 
     const acceptRes = await r.improvised.act(USER, CHAT, r.turnId, watchman.id, { action: "accept" });
     expect(acceptRes).toMatchObject({ id: watchman.id, action: "accept", status: "accepted" });
-    const afterAccept = r.s.headState(CHAT).state;
+    const afterAccept = (await r.s.headState(CHAT)).state;
     expect(isGone(afterAccept.world, watchmanId)).toBe(false);
     expect(Object.values(afterAccept.marks[`entity:${watchmanId}`] ?? {}).some((m) => m.source === "improvised")).toBe(false);
 
@@ -365,56 +365,56 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
       description: "Scratched lens, solid brass housing.",
     });
     expect(mendRes).toMatchObject({ id: spyglass.id, action: "mend", status: "mended", what: "Brass Spyglass" });
-    const afterMend = r.s.headState(CHAT).state;
+    const afterMend = (await r.s.headState(CHAT)).state;
     expect(afterMend.world.entities[spyglassId]?.name).toBe("Brass Spyglass");
     expect(afterMend.world.entities[spyglassId]?.fields.description).toBe("Scratched lens, solid brass housing.");
 
     // --- STRIKE: Phantom Peddler ---
     const peddler = items.find((i) => i.what === "Phantom Peddler")!;
     const peddlerId = peddler.target.kind === "entity" ? peddler.target.entity : "";
-    expect(isGone(r.s.headState(CHAT).state.world, peddlerId)).toBe(false);
+    expect(isGone((await r.s.headState(CHAT)).state.world, peddlerId)).toBe(false);
     const strikePeddler = await r.improvised.act(USER, CHAT, r.turnId, peddler.id, { action: "strike" });
     expect(strikePeddler).toMatchObject({ id: peddler.id, action: "strike", status: "struck" });
-    expect(isGone(r.s.headState(CHAT).state.world, peddlerId)).toBe(true);
+    expect(isGone((await r.s.headState(CHAT)).state.world, peddlerId)).toBe(true);
 
     // --- STRIKE: Smuggler Alcove (place) ---
     const alcove = items.find((i) => i.what === "Smuggler Alcove")!;
     const alcoveId = alcove.target.kind === "place" ? alcove.target.place : "";
-    const headBeforePlace = r.s.headState(CHAT).state.world;
+    const headBeforePlace = (await r.s.headState(CHAT)).state.world;
     expect(playedWorld(r.store.env.worlds(headBeforePlace.revision)!, headBeforePlace).places[alcoveId]).toBeDefined();
     await r.improvised.act(USER, CHAT, r.turnId, alcove.id, { action: "strike" });
-    const headAfterPlace = r.s.headState(CHAT).state.world;
+    const headAfterPlace = (await r.s.headState(CHAT)).state.world;
     expect(playedWorld(r.store.env.worlds(headAfterPlace.revision)!, headAfterPlace).places[alcoveId]).toBeUndefined();
 
     // --- STRIKE: harbor_toll (fact) ---
     const factItem = items.find((i) => i.op === "fact")!;
-    expect(standing(r.s.headState(CHAT).state, "world").some((f) => f.key === "harbor_toll")).toBe(true);
+    expect(standing((await r.s.headState(CHAT)).state, "world").some((f) => f.key === "harbor_toll")).toBe(true);
     await r.improvised.act(USER, CHAT, r.turnId, factItem.id, { action: "strike" });
-    expect(standing(r.s.headState(CHAT).state, "world").some((f) => f.key === "harbor_toll")).toBe(false);
+    expect(standing((await r.s.headState(CHAT)).state, "world").some((f) => f.key === "harbor_toll")).toBe(false);
 
     // --- MEND & STRIKE: story canon & thread ---
     const canonItem = items.find((i) => i.op === "canon")!;
     await r.improvised.act(USER, CHAT, r.turnId, canonItem.id, { action: "mend", text: "The lighthouse burned in autumn." });
-    const storyAfterMend = StoryRecord.read(r.store, USER, storyAt(r.s, CHAT, null));
+    const storyAfterMend = await StoryRecord.read(r.store, USER, await storyAt(r.s, CHAT, null));
     const canonId = canonItem.target.kind === "story" ? canonItem.target.item : "";
     expect(storyAfterMend.items.get(canonId)?.fields.text).toBe("The lighthouse burned in autumn.");
 
     const threadItem = items.find((i) => i.op === "thread")!;
     await r.improvised.act(USER, CHAT, r.turnId, threadItem.id, { action: "strike" });
-    const storyAfterStrike = StoryRecord.read(r.store, USER, storyAt(r.s, CHAT, null));
+    const storyAfterStrike = await StoryRecord.read(r.store, USER, await storyAt(r.s, CHAT, null));
     const threadId = threadItem.target.kind === "story" ? threadItem.target.item : "";
     expect(storyAfterStrike.items.get(threadId)?.dropped).toBe(true);
 
     // --- STRIKE: cast history ---
     const historyItem = items.find((i) => i.op === "history")!;
     await r.improvised.act(USER, CHAT, r.turnId, historyItem.id, { action: "strike" });
-    const castAfterStrike = CastRecord.read(r.store, USER, castAt(r.s, CHAT, null));
+    const castAfterStrike = await CastRecord.read(r.store, USER, await castAt(r.s, CHAT, null));
     const histId = historyItem.target.kind === "cast" ? historyItem.target.item : "";
     expect(castAfterStrike.items.get(histId)?.dropped).toBe(true);
 
     // All 8 answered -> 0 unanswered chips remain!
-    expect(r.improvised.unanswered(USER, CHAT)).toEqual([]);
-    expect(chipsOf(r.db, r.s, USER, CHAT).filter((c) => c.kind === "improvised_ask")).toEqual([]);
+    expect(await r.improvised.unanswered(USER, CHAT)).toEqual([]);
+    expect((await chipsOf(r.db, r.s, USER, CHAT)).filter((c) => c.kind === "improvised_ask")).toEqual([]);
   });
 });
 
@@ -581,7 +581,7 @@ describe("4. Turn page Improvised section UI (§5.2) and HTTP route end-to-end",
     expect(struckRes.status).toBe(200);
     expect(struckRes.body).toMatchObject({ id: changeId, action: "strike", status: "struck" });
 
-    const story = StoryRecord.read(bed.turns.store, BED_USER, storyAt(store, BED_CHAT, null));
+    const story = await StoryRecord.read(bed.turns.store, BED_USER, await storyAt(store, BED_CHAT, null));
     expect(story.items.get("ca-test-1")?.dropped).toBe(true);
 
     const afterRes = await bed.page<{ improvised: { id: number; status?: string }[] }>(

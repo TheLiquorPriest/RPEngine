@@ -9,7 +9,7 @@ describe("who is on stage at a turn (R-56)", () => {
   test("with no scene recorded, those the state places where the owner's character is are on stage, with the things there; the owner's character is not added", async () => {
     const t = await openTable();
     const turn = await t.begin();
-    const stage = stageAt(t.store, USER, CHAT, turn.id);
+    const stage = await stageAt(t.store, USER, CHAT, turn.id);
     expect(stage).toMatchObject({ who: ["Bram"], place: "The Common Room", how: "owner" });
     expect(stage?.things).toEqual(expect.arrayContaining(["Satchel", "Knife", "Grey cloak"]));
   });
@@ -18,7 +18,7 @@ describe("who is on stage at a turn (R-56)", () => {
     const t = await openTable();
     const turn = await t.begin();
     await t.writes.run(() => writeStory(t.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, [{ part: "scene", item: null, value: { who: ["Bram"], place: "The Cellar" } }]));
-    const stage = stageAt(t.store, USER, CHAT, turn.id);
+    const stage = await stageAt(t.store, USER, CHAT, turn.id);
     expect(stage).toMatchObject({ who: ["Bram", "Odile"], place: "The Cellar", how: "scene" });
     expect(stage?.things).toEqual(["Cask of cider"]);
   });
@@ -28,8 +28,8 @@ describe("who is on stage at a turn (R-56)", () => {
     const turn = await t.begin();
     // The chat's head before any state placed Bram elsewhere: move him to the cellar with the engine's own event.
     await t.writes.run(() => t.s.addChanges(turn.id, [{ lane: "engine", op: "set", value: { type: "set", entity: "bram", field: "place", value: "cellar" } }]));
-    expect(stageAt(t.store, USER, CHAT, turn.id)).toMatchObject({ who: [], how: "none" });
-    expect(countedOn(stageAt(t.store, USER, CHAT, turn.id)!)).toMatchObject({ who: [], participants: ["Bram"] });
+    expect(await stageAt(t.store, USER, CHAT, turn.id)).toMatchObject({ who: [], how: "none" });
+    expect(countedOn((await stageAt(t.store, USER, CHAT, turn.id))!)).toMatchObject({ who: [], participants: ["Bram"] });
   });
 });
 
@@ -37,12 +37,12 @@ describe("participation during the turn", () => {
   test("the owner moves between places, a visitor enters twice, and the final room stays separate", async () => {
     const t = await openTable();
     const turn = await t.begin();
-    const read = () => countedOn(stageAt(t.store, USER, CHAT, turn.id)!);
-    expect(read().participants).toEqual(["Bram"]);
+    const read = async () => countedOn((await stageAt(t.store, USER, CHAT, turn.id))!);
+    expect((await read()).participants).toEqual(["Bram"]);
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("tam", "common_room"), goTo("tam", "market_square"), goTo(POV, "cellar"), goTo("tam", "cellar"), goTo("tam", "market_square"))));
-    expect(read()).toMatchObject({ participants: ["Bram", "Tam", "Odile"], who: ["Odile"], place: "The Cellar" });
+    expect(await read()).toMatchObject({ participants: ["Bram", "Tam", "Odile"], who: ["Odile"], place: "The Cellar" });
     await t.tie(turn);
-    const head = stageAt(t.store, USER, CHAT, null)!;
+    const head = (await stageAt(t.store, USER, CHAT, null))!;
     expect(head.who).toEqual(["Odile"]);
     expect(countedOn(head).participants).toBeUndefined();
   });
@@ -53,15 +53,15 @@ describe("participation during the turn", () => {
     const writer = { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null };
     const [opened] = await t.writes.run(() => writeStory(t.store, writer, [{ part: "scene", item: null, value: { place: "The Cellar", who: ["Odile", "  ODILE ", "Hale", "Wren"] } }]));
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("tam", "lamp_ladle"), goTo("odile", "common_room"), goTo("bram", "cellar"), goTo("bram", "market_square"))));
-    const stage = stageAt(t.store, USER, CHAT, turn.id)!;
+    const stage = (await stageAt(t.store, USER, CHAT, turn.id))!;
     expect(stage.who).toEqual(["Hale", "Wren"]);
     expect(countedOn(stage)).toMatchObject({ participants: ["Odile", "Hale", "Wren", "Bram"], who: ["Hale", "Wren"] });
     await t.writes.run(() => writeStory(t.store, writer, [{ part: "scene", item: opened!.item, value: { who: ["Hale"], close: true } }]));
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("tam", "cellar"))));
-    expect(countedOn(stageAt(t.store, USER, CHAT, turn.id)!)).toMatchObject({ who: ["Odile"], how: "owner", participants: ["Odile", "Hale", "Wren", "Bram"] });
+    expect(countedOn((await stageAt(t.store, USER, CHAT, turn.id))!)).toMatchObject({ who: ["Odile"], how: "owner", participants: ["Odile", "Hale", "Wren", "Bram"] });
     await t.tie(turn);
     const next = await t.begin();
-    expect(countedOn(stageAt(t.store, USER, CHAT, next.id)!).participants).toEqual(["Odile"]);
+    expect(countedOn((await stageAt(t.store, USER, CHAT, next.id))!).participants).toEqual(["Odile"]);
   });
 
   test("roster revisions preserve earlier participants without counting stationary bystanders", async () => {
@@ -70,7 +70,7 @@ describe("participation during the turn", () => {
     const writer = { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null };
     const [opened] = await t.writes.run(() => writeStory(t.store, writer, [{ part: "scene", item: null, value: { place: "The Cellar", who: ["Hale"] } }]));
     await t.writes.run(() => writeStory(t.store, writer, [{ part: "scene", item: opened!.item, value: { who: ["Bram"] } }, { part: "scene", item: opened!.item, value: { who: ["Hale"] } }]));
-    const stage = stageAt(t.store, USER, CHAT, turn.id)!;
+    const stage = (await stageAt(t.store, USER, CHAT, turn.id))!;
     expect(stage.who).toEqual(["Hale", "Odile"]);
     expect(countedOn(stage)).toMatchObject({ who: ["Hale"], participants: ["Hale", "Bram"] });
   });
@@ -83,7 +83,7 @@ describe("participation during the turn", () => {
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("odile", "common_room")), new Map([[0, { code: "missing_entity" }]])));
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("odile", "common_room")).map((c) => ({ ...c, job: "j-1" }))));
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("tam", "common_room"), goTo("tam", "cellar"), goTo("tam", "common_room"))));
-    expect(countedOn(stageAt(t.store, USER, CHAT, turn.id)!)).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
+    expect(countedOn((await stageAt(t.store, USER, CHAT, turn.id))!)).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
   });
 
   test("a visit before the scene is recorded belongs to that place, and a second scene has its own roster", async () => {
@@ -95,7 +95,7 @@ describe("participation during the turn", () => {
       { part: "scene", item: null, value: { place: "The Cellar", who: ["Odile"], close: true } },
       { part: "scene", item: null, value: { place: "The Common Room", who: ["Hale"] } },
     ]));
-    expect(countedOn(stageAt(t.store, USER, CHAT, turn.id)!)).toMatchObject({ who: ["Hale"], participants: ["Tam", "Odile", "Hale"] });
+    expect(countedOn((await stageAt(t.store, USER, CHAT, turn.id))!)).toMatchObject({ who: ["Hale"], participants: ["Tam", "Odile", "Hale"] });
   });
 
   test("a scene anchored to a future message never changes the stage at an earlier turn", async () => {
@@ -123,14 +123,14 @@ describe("participation during the turn", () => {
     expect(await read()).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
     await t.showSwipe(first);
     expect(await read()).toMatchObject({ who: ["Odile"], participants: ["Odile", "Tam"] });
-    const served = t.s.path(CHAT).find((entry) => entry.turn === later.id)!.node!;
-    expect(t.s.startOf(later.id, served).state.world.entities[POV]!.fields.place).toBe("cellar");
-    expect(t.s.startOf(later.id).state.world.entities[POV]!.fields.place).toBe("common_room");
-    expect(t.s.stateAt(later.id, served).node).toBe(served);
-    expect(t.s.stateAt(later.id).node).toBe(later.node);
-    expect(() => t.s.startOf(first.id, served)).toThrow(StoreInputError);
-    expect(() => t.s.stateAt(first.id, served)).toThrow(StoreInputError);
-    expect(countedOn(stageAt(t.store, USER, CHAT, first.id)!)).toMatchObject({ who: ["Odile"], participants: ["Bram", "Odile"] });
+    const served = (await t.s.path(CHAT)).find((entry) => entry.turn === later.id)!.node!;
+    expect((await t.s.startOf(later.id, served)).state.world.entities[POV]!.fields.place).toBe("cellar");
+    expect((await t.s.startOf(later.id)).state.world.entities[POV]!.fields.place).toBe("common_room");
+    expect((await t.s.stateAt(later.id, served)).node).toBe(served);
+    expect((await t.s.stateAt(later.id)).node).toBe(later.node);
+    await expect(t.s.startOf(first.id, served)).rejects.toThrow(StoreInputError);
+    await expect(t.s.stateAt(first.id, served)).rejects.toThrow(StoreInputError);
+    expect(countedOn((await stageAt(t.store, USER, CHAT, first.id))!)).toMatchObject({ who: ["Odile"], participants: ["Bram", "Odile"] });
     await t.showSwipe(sibling);
     expect(await read()).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
   });
@@ -154,21 +154,21 @@ describe("the part of the open scene an agent is handed", () => {
 
   test("starts at the first message the prompt holds where he hid the messages the scene opened with, whether the window cut nothing or cut inside them", async () => {
     const t = await sceneAtTwo();
-    expect(namedStretches(t.store, USER, CHAT, null)).toEqual({ scene: { from: 2, to: 6 }, [SCENE_WINDOW]: { from: 2, to: 6 } });
+    expect(await namedStretches(t.store, USER, CHAT, null)).toEqual({ scene: { from: 2, to: 6 }, [SCENE_WINDOW]: { from: 2, to: 6 } });
     await hide(t, 2, 3);
-    expect(namedStretches(t.store, USER, CHAT, null)).toEqual({ scene: { from: 2, to: 6 }, [SCENE_WINDOW]: { from: 4, to: 6 } });
+    expect(await namedStretches(t.store, USER, CHAT, null)).toEqual({ scene: { from: 2, to: 6 }, [SCENE_WINDOW]: { from: 4, to: 6 } });
     // The window's cut lay on the first of them: the prompt began after the hidden ones all the same.
-    expect(namedStretches(t.store, USER, CHAT, null, "m2")[SCENE_WINDOW]).toEqual({ from: 4, to: 6 });
+    expect((await namedStretches(t.store, USER, CHAT, null, "m2"))[SCENE_WINDOW]).toEqual({ from: 4, to: 6 });
     // Hidden messages before the scene change nothing of it.
     await hide(t, 0);
-    expect(namedStretches(t.store, USER, CHAT, null)[SCENE_WINDOW]).toEqual({ from: 4, to: 6 });
+    expect((await namedStretches(t.store, USER, CHAT, null))[SCENE_WINDOW]).toEqual({ from: 4, to: 6 });
   });
 
   test("keeps a message he hid further in, and is empty where every message of the scene is hidden", async () => {
     const t = await sceneAtTwo();
     await hide(t, 3);
-    expect(namedStretches(t.store, USER, CHAT, null)[SCENE_WINDOW]).toEqual({ from: 2, to: 6 });
+    expect((await namedStretches(t.store, USER, CHAT, null))[SCENE_WINDOW]).toEqual({ from: 2, to: 6 });
     await hide(t, 2, 4, 5);
-    expect(namedStretches(t.store, USER, CHAT, null)[SCENE_WINDOW]).toEqual({ from: 6, to: 6 });
+    expect((await namedStretches(t.store, USER, CHAT, null))[SCENE_WINDOW]).toEqual({ from: 6, to: 6 });
   });
 });

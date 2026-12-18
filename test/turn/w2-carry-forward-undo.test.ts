@@ -28,7 +28,7 @@ async function boot(root: string) {
     method, headers, body: JSON.stringify(body),
   });
   const turns = made.turns()!, service = made.rph()!, store = turns.store.user(user);
-  if (!store.chat(chat)) {
+  if (!(await store.chat(chat))) {
     await app.writes.run(() => store.createChat({ id: chat }));
     await turns.chats.place(user, chat, { character: null, chat: { name: "Sea" } });
   }
@@ -94,38 +94,40 @@ test("scoped model documents, mounted definitions and host tool receipts", async
       const defs = await tools.definitions({ sessionId: id }, ctx);
       expect(defs.length).toBeGreaterThanOrEqual(70);
       await turns.store.projections.ensureReady(user, chat);
-      const before = store.headFor(chat, null).state.world.clock;
+      const before = (await store.headFor(chat, null)).state.world.clock;
       const result = await tools.invoke({ sessionId: id, conversationId: 1, actorId: "lead", callId: "first", tool: "world_apply", args }, ctx);
       console.log("registered host tools", defs.length);
       expect(result.receipt).toBeTruthy();
       const [change] = result.receipt!.changes as number[];
-      expect(store.headFor(chat, null).state.world.clock).toBe(before + 30);
+      expect((await store.headFor(chat, null)).state.world.clock).toBe(before + 30);
       expect((await http("rph/changes/" + change)).status).toBe(200);
       for (const alreadyUndone of [false, true]) {
         const response = await http("rph/changes/" + change + "/undo", "POST");
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({ alreadyUndone, undone: alreadyUndone ? [] : [change] });
       }
-      expect(store.headFor(chat, null).state.world.clock).toBe(before);
+      expect((await store.headFor(chat, null)).state.world.clock).toBe(before);
       expect((await http("rph/changes/999999")).status).toBe(404);
       const job = { id: "older", scope: { user, session: "old-job", chat }, state: "done" };
-      const ids = await app.writes.run(db => {
-        db.run("INSERT INTO job(user,id,chat,started,state,value) VALUES(?,?,?,?,?,?)", [user, job.id, chat, 1, job.state, JSON.stringify(job)]);
-        db.run("INSERT INTO own_job(user,session,job,gate,started) VALUES(?,?,?,?,?)", [user, job.scope.session, job.id, 1, 1]);
-        return [1, 2].map(n => {
-          const { changes } = store.record(store.writeTarget({ chat }), [
+      const ids = await app.writes.run(async db => {
+        await db.run('INSERT INTO job("user",id,chat,started,state,value) VALUES($1,$2,$3,$4,$5,$6)', [user, job.id, chat, 1, job.state, JSON.stringify(job)]);
+        await db.run('INSERT INTO own_job("user",session,job,gate,started) VALUES($1,$2,$3,$4,$5)', [user, job.scope.session, job.id, 1, 1]);
+        const out: number[] = [];
+        for (const n of [1, 2]) {
+          const { changes } = await store.record(store.writeTarget({ chat }), [
             { lane: "engine", op: "clock", value: { type: "clock", minutes: 15, cause: "advance" } },
           ]);
           const change = changes[0]!.id;
-          db.run("INSERT INTO talk_change(user,talk,change,tool,call,at,invocation,target) VALUES(?,?,?,?,?,?,?,?)",
+          await db.run('INSERT INTO talk_change("user",talk,change,tool,call,at,invocation,target) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
             [user, job.scope.session, change, "world_apply", String(n), 1, "legacy-" + n, chat]);
-          return change;
-        });
+          out.push(change);
+        }
+        return out;
       });
       expect((await http("jobs/older/changes/" + ids[1] + "/undo", "POST")).status).toBe(200);
-      expect(store.headFor(chat, null).state.world.clock).toBe(before + 15);
+      expect((await store.headFor(chat, null)).state.world.clock).toBe(before + 15);
       expect((await http("jobs/older/undo", "POST")).status).toBe(200);
-      expect(store.headFor(chat, null).state.world.clock).toBe(before);
+      expect((await store.headFor(chat, null)).state.world.clock).toBe(before);
     } finally { tools.release(); }
   } finally { await close(); cleanup(root); }
 }, 30_000);
@@ -171,7 +173,7 @@ test("a Pi worker commits direct and code mode receipts over Chord and recovers 
       const entries = await results();
       expect(entries.find(m => m.toolName === "world_apply")?.details).toMatchObject({ receipt: { changes: [1] } });
       expect(entries.find(m => m.toolName === "codemode")?.details).toMatchObject({ receipts: [{ changes: [2] }] });
-      expect(app.db.query("select change from talk_change where user=? and talk=? order by change").all(user, id)).toEqual([{ change: 1 }, { change: 2 }]);
+      expect(await app.db.all('select change from talk_change where "user"=$1 and talk=$2 order by change', [user, id])).toEqual([{ change: 1 }, { change: 2 }]);
       const times: number[] = [];
       async function storm() {
         for (let n = 0; n < 250; n++) {
@@ -232,20 +234,20 @@ test("startup carries each historical identity once, preserves backups and rever
   const root = temp();
   try {
     const initial = await boot(root);
-    const folders = initial.turns.chats.folders(user, chat)!;
+    const folders = (await initial.turns.chats.folders(user, chat))!;
     const base = join(initial.app.paths.files, "chats", folders.character, folders.chat);
     const paths = [join(base, "rph.sqlite"), join(initial.app.paths.files, "jobs/sessions/task/rph.sqlite"),
       join(base, "sessions/st-keeper/rph.sqlite")];
     await initial.turns.store.projections.ensureReady(user, chat);
-    const old = initial.store.headFor(chat, null).state.world.clock;
-    const id = await initial.app.writes.run(db => {
-      db.run("INSERT INTO talk (user,id,chat,opened) VALUES(?,?,?,?)", [user, "thread", chat, 1]);
+    const old = (await initial.store.headFor(chat, null)).state.world.clock;
+    const id = await initial.app.writes.run(async db => {
+      await db.run('INSERT INTO talk ("user",id,chat,opened) VALUES($1,$2,$3,$4)', [user, "thread", chat, 1]);
       const summary = { id: "task", scope: { user, session: "task" }, state: "done" };
-      db.run("INSERT INTO job(user,id,chat,started,state,value) VALUES(?,?,?,?,?,?)", [user, "task", "", 2, "done", JSON.stringify(summary)]);
-      const recorded = initial.store.record(initial.store.writeTarget({ chat, turn: null, job: null }),
+      await db.run('INSERT INTO job("user",id,chat,started,state,value) VALUES($1,$2,$3,$4,$5,$6)', [user, "task", "", 2, "done", JSON.stringify(summary)]);
+      const recorded = await initial.store.record(initial.store.writeTarget({ chat, turn: null, job: null }),
         [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 15, cause: "advance" }, by: "assistant" }]);
       const change = recorded.changes[0]!.id;
-      db.run("INSERT INTO talk_change(user,talk,change,tool,call,at) VALUES(?,?,?,?,?,?)", [user, "thread", change, "world_apply", "before", 1]);
+      await db.run('INSERT INTO talk_change("user",talk,change,tool,call,at) VALUES($1,$2,$3,$4,$5,$6)', [user, "thread", change, "world_apply", "before", 1]);
       return change;
     });
     await initial.close();
@@ -268,10 +270,10 @@ test("startup carries each historical identity once, preserves backups and rever
           if (first) snapshots.set(path, digest);
           else expect(digest).toBe(snapshots.get(path)!);
         }
-        expect(app.db.query("SELECT call FROM talk_change WHERE change=?").get(id)).toEqual({ call: "before" });
+        expect(await app.db.get("SELECT call FROM talk_change WHERE change=$1", [id])).toEqual({ call: "before" });
         expect(await (await http("rph/changes/" + id + "/undo", "POST")).json()).toMatchObject({ alreadyUndone: !first });
         await turns.store.projections.ensureReady(user, chat);
-        expect(store.headFor(chat, null).state.world.clock).toBe(old);
+        expect((await store.headFor(chat, null)).state.world.clock).toBe(old);
       } finally { await close(); }
     }
   } finally { cleanup(root); }
@@ -280,7 +282,7 @@ test("startup carries each historical identity once, preserves backups and rever
 test("read tools work directly and in codemode, tools scope by session kind, and file walls isolate chats while allowing chat writes", async () => {
   const root = temp();
   const { app, service, server, turns, token, close } = await boot(root);
-  const folders = turns.chats.folders(user, chat)!;
+  const folders = (await turns.chats.folders(user, chat))!;
   const charDir = join(app.paths.files, "chats", folders.character);
   const chatDir = join(charDir, folders.chat);
   const siblingChatDir = join(charDir, "sibling-other-chat");
