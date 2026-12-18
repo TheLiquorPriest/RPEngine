@@ -4017,7 +4017,11 @@ export class UserStore {
 
   async sessions(chat: string): Promise<SessionRow[]> {
     const rows = await this.db.all<{ id: string; chat: string; scene: string; opened_by: string; closed_by: string | null }>(
-      'SELECT id, chat, scene, opened_by, closed_by FROM session WHERE "user" = ? AND chat = ? ORDER BY id',
+      `SELECT s.id, s.chat, s.scene, s.opened_by, s.closed_by
+       FROM session s
+       LEFT JOIN turn t ON t."user" = s."user" AND t.id = s.opened_by
+       WHERE s."user" = ? AND s.chat = ?
+       ORDER BY COALESCE(t.created, 0) ASC, s.id ASC`,
       [this.id, chat],
     );
     return rows.map((r) => ({ id: r.id, chat: r.chat, scene: r.scene, openedBy: r.opened_by, closedBy: r.closed_by }));

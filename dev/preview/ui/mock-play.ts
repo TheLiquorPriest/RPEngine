@@ -20,13 +20,22 @@ export async function playAnswer(request: Request, chat: string): Promise<Respon
   if (request.method !== "GET") return answer(405, { error: "The state takes GET." });
   return answer(200, chat === NO_WORLD ? recordedNoWorld(chat) : await recordedView({ chat }));
 }
-const gm = makeBed();
-const starter = gm.plays("fantasy_town");
-const parts = gmRoutes({ store: gm.store, settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }),
-  texts: () => shippedTexts(), writeChatSetting: async () => { throw Error("Read-only preview."); } })
-  .find(route => route.path === "/api/v1/chats/:chat/gm/parts/:part")!;
+let gmReady: Promise<{ parts: ReturnType<typeof gmRoutes>[number] }> | null = null;
+function loadGm() {
+  return (gmReady ??= (async () => {
+    const gm = await makeBed();
+    await gm.plays("fantasy_town");
+    const parts = gmRoutes({
+      store: gm.store,
+      settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }),
+      texts: () => shippedTexts(),
+      writeChatSetting: async () => { throw Error("Read-only preview."); },
+    }).find((route) => route.path === "/api/v1/chats/:chat/gm/parts/:part")!;
+    return { parts };
+  })());
+}
 
 export async function gmAnswer(url: URL, part: string) {
-  await starter;
+  const { parts } = await loadGm();
   return answer(200, await callRoute(parts, { user: USER, params: { chat: CHAT, part }, query: Object.fromEntries(url.searchParams) }));
 }

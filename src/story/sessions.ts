@@ -30,7 +30,9 @@ export async function sceneSession(store: Store, user: string, chat: string, tur
   const record = await StoryRecord.read(store, user, await storyAt(u, chat, turn));
   const current = record.current("scene");
   const open = current !== null && current.closedBy === null ? current : null;
-  const onPath = (await u.sessions(chat)).filter((s) => record.at.order.has(s.openedBy));
+  const onPath = (await u.sessions(chat))
+    .filter((s) => record.at.order.has(s.openedBy))
+    .sort((a, b) => (record.at.order.get(a.openedBy) ?? 0) - (record.at.order.get(b.openedBy) ?? 0));
   const newest = open === null ? onPath.at(-1) : onPath.findLast((s) => s.scene === open.id);
   const session = newest !== undefined && newest.scene === (open?.id ?? "") ? { ...newest, closedBy: null } : null;
   const before = open === null ? current : sceneBefore(record, open);
