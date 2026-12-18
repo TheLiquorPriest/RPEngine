@@ -67,6 +67,8 @@ import { CARRIED_SESSION, Runs } from "./runs";
 
 import { createNearLook } from "./near";
 import { webSearcher } from "./web";
+import { stateSearcher, storySearcher } from "./searchers";
+import { CONTEXT_TOOL_NAMES, contextReadTools } from "./rph/context-tools";
 import { STORE_AREAS } from "./store-areas";
 import { unasked } from "../store/away";
 import { afterTurns } from "../store/turn-reads";
@@ -1060,6 +1062,18 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     loreMapSnapshot: (user, turn) => starts.get(user, turn)?.loreMap ?? null,
     log: app.log,
   };
+  const searchersDeps = {
+    store,
+    personPlayed: () => null,
+    snippet: async () => 240,
+    meaning,
+  };
+  const worldGapSearcher = stateSearcher(searchersDeps);
+  const storyGapSearcher = storySearcher(searchersDeps);
+  const readContextTools = (scope: Scope) => contextReadTools(
+    { chat: env.chat, lore: env.lore, prompts, store, files, worldSearcher: worldGapSearcher, storySearcher: storyGapSearcher },
+    scope,
+  );
   const env: Environment = {
     id: "rpe",
     version: app.version,
@@ -1105,7 +1119,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
               }
             };
             const inspected: HostTool[] = [];
-            if (scope.chat !== undefined) push(inspected, await hostTools(joined(scope)));
+            if (scope.chat !== undefined) {
+              push(inspected, await hostTools(joined(scope)));
+              push(inspected, await readContextTools(joined(scope)));
+            }
             push(inspected, await turnReadTools(assistant, scope, files));
             push(inspected, await assistantTools(assistant, scope, files));
             push(inspected, checkedTools(await options.jobTools?.give({ user: scope.user, session: scope.session }) ?? []));
@@ -1132,11 +1149,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
                       return tool.run(args, at);
                     },
                   })),
+                  ...(await readContextTools(joined(scope))),
                   ...families,
                 ];
           return tools;
         },
-        known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...assistantToolNames(), ...(options.jobTools?.names ?? [])])],
+        known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...CONTEXT_TOOL_NAMES, ...assistantToolNames(), ...(options.jobTools?.names ?? [])])],
       };
     })(),
     facts: { defs: () => facts.defs(), read: async (scope, names, agent) => (scope.chat === undefined ? {} : await facts.read(joined(scope), names, agent)) },

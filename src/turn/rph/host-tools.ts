@@ -27,7 +27,7 @@ interface Tool {
 }
 
 const ASSISTANT_EXCLUDED_FAMILIES = new Set(["reply", "workflow", "revise"]);
-const CORE_DIRECT_TOOLS = new Set(["world_query", "world_search", "world_apply", "perceive"]);
+const CORE_DIRECT_TOOLS = new Set(["world_query", "world_search", "world_apply", "perceive", "chat_read", "lore_read", "gap_check"]);
 
 export function bindHostTools(service: RphService, turns: Turns, app: App) {
   lanes.set(service, turns);

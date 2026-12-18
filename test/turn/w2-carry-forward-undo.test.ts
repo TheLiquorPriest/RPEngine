@@ -344,6 +344,13 @@ test("read tools work directly and in codemode, tools scope by session kind, and
       expect(storyDefs.some(t => t.name === "service_status" || t.name === "settings_read")).toBe(false);
       expect(storyDefs.some(t => t.deferred === true && typeof t.namespace === "string")).toBe(true);
       expect(storyDefs.some(t => t.name === "reply_release" && !t.deferred)).toBe(true);
+      // Restored context read tools are registered; chat_read, lore_read, gap_check are direct on Call #1.
+      for (const directName of ["chat_read", "lore_read", "gap_check"]) {
+        expect(storyDefs.some(t => t.name === directName && !t.deferred)).toBe(true);
+      }
+      for (const reachName of ["chat_search", "lore_search", "prompt"]) {
+        expect(storyDefs.some(t => t.name === reachName)).toBe(true);
+      }
       // Assistant excludes story reply/workflow tools and defers desk tools.
       expect(assistantDefs.some(t => t.name === "reply_release" || t.name === "workflow")).toBe(false);
       expect(assistantDefs.some(t => t.deferred === true && typeof t.namespace === "string")).toBe(true);

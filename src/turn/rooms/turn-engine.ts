@@ -290,6 +290,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
       .filter(Boolean);
     const turnScope = { ...scope, turn: run.turn };
     const messageText = lastUser ? textOf(lastUser) : null;
+    const lastAssistant = messages.findLast(m => m.role === "assistant");
     if (!resume) {
       turns.starts.set(user, run.turn, {
         kind,
@@ -303,7 +304,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
         asked: askedLines,
         ...(base ? { prefill: base } : {}),
         message: messageText,
-        lastReply: null,
+        lastReply: lastAssistant ? textOf(lastAssistant) : null,
         since: [],
         ended: [],
         situations: [],
@@ -333,7 +334,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
     ).catch(() => null);
     const pending = await store.afar(() => ledger.owedOnPath(user, chat, run.turn));
     const baseInput = startView ?? (messageText && messageText.trim() !== "" ? messageText : prompt);
-    const input = pending.length ? JSON.stringify({ prompt: baseInput, owed: pending }) : baseInput;
+    const input = startView ?? (pending.length ? JSON.stringify({ prompt: baseInput, owed: pending }) : baseInput);
     const story = new Story(turns, host, company, run, running, resume?.say ?? input, release);
     story.reasoning = text => { if (run.finished === null) out.reasoning(text); };
     const answer = await story.start(lead, workflowAsked, !!resume && !resume.say);
