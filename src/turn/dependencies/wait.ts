@@ -39,11 +39,11 @@ export class DependencyWaits {
     let through = BigInt(join.watermark);
     const interrupt = (interrupted: Interruption | "detached") => finish.resolve({ interrupted });
     const abort = () => interrupt("cancel");
-    const scan = () => {
+    const scan = async () => {
       try {
         const reason = port.current(join, target);
         if (reason) return interrupt(reason);
-        const fresh = service.gate(target, stage);
+        const fresh = await service.gate(target, stage);
         if (fresh.ready || fresh.blocked.some(row => row.state !== "pending")
           || (selected && dependencyDigest(fresh.blocked.map(row => row.decisionRev))
             !== dependencyDigest(selected.blocked.map(row => row.decisionRev)))) finish.resolve({ gate: fresh });
@@ -54,14 +54,14 @@ export class DependencyWaits {
     try {
       if (signal.aborted) return { interrupted: "cancel" };
       signal.addEventListener("abort", abort, { once: true });
-      scan();
+      await scan();
       if (!selected || selected.ready || selected.blocked.some(row => row.state !== "pending")
         || !selected.blocked.some(row => row.assignment === join.assignment)) return await finish.promise;
       stop = port.listen(update => {
         if (update.kind === "interrupt") return interrupt(update.reason);
         if (update.kind === "choice") {
           const t = update.target;
-          if (target.scene === t.scene && target.beat === t.beat && target.consumingInput === t.consumingInput) scan();
+          if (target.scene === t.scene && target.beat === t.beat && target.consumingInput === t.consumingInput) void scan();
           return;
         }
         const { event } = update;
@@ -72,9 +72,9 @@ export class DependencyWaits {
           && row.piece === event.work.piece && row.attempt === event.work.attempt)) return;
         if (event.kind === "question") return interrupt("question");
         if (event.kind === "paused") return interrupt("pause");
-        scan();
+        void scan();
       });
-      scan();
+      await scan();
       return await finish.promise;
     } finally {
       this.active.delete(key);

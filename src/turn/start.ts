@@ -50,7 +50,7 @@ function after(path: readonly SeenMessage[]): { path: SeenMessage[]; point: Turn
  * writes again; a continue after the message its tag names, or after the newest message where the tag names none; an impersonation, and a swipe that names no reply, after the newest
  * message. Intake begins its turn here, and the answer to the extension's question is worked out here.
  */
-export function generationStart(store: UserStore, chat: string, path: readonly SeenMessage[], generation: GenerationAt): GenerationStart {
+export async function generationStart(store: UserStore, chat: string, path: readonly SeenMessage[], generation: GenerationAt): Promise<GenerationStart> {
   const { kind, target } = generation;
   const goesOn = kind !== "continue" ? null : target.message;
   let at: { path: SeenMessage[]; point: TurnPoint };
@@ -58,5 +58,5 @@ export function generationStart(store: UserStore, chat: string, path: readonly S
   else if ((kind === "swipe" || kind === "regenerate") && target.message !== null) at = { path: upTo(path, target.message), point: { replaces: target.message } };
   else if (kind === "continue") at = after(upTo(path, goesOn));
   else at = after(path);
-  return { ...store.turnStart(chat, at.path, at.point), point: at.point, goesOn };
+  return { ...(await store.turnStart(chat, at.path, at.point)), point: at.point, goesOn };
 }

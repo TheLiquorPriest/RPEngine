@@ -41,8 +41,10 @@ async function* seats(app: App, owner: string): AsyncGenerator<Seat> {
   for (const character of await directories(chats)) {
     for (const folder of await directories(join(chats, character))) {
       const root = join(chats, character, folder);
-      const placed = app.db.query<{ chat: string; user: string }, [string, string]>(
-        "SELECT user, chat FROM tree_chat WHERE character=? AND folder=?").get(character, folder);
+      const placed = await app.db.get<{ chat: string; user: string }>(
+        'SELECT "user", chat FROM tree_chat WHERE character=$1 AND folder=$2',
+        [character, folder],
+      );
       const at = { character, chat: placed?.chat ?? folder, user: placed?.user ?? owner };
       yield { ...at, path: join(root, "rph.sqlite") };
       for (const session of await directories(join(root, "sessions"))) {
@@ -56,18 +58,17 @@ async function* seats(app: App, owner: string): AsyncGenerator<Seat> {
   }
 }
 
-// Page through primary keys without retaining a SQLite statement across event loop turns.
+// Page through primary keys without retaining a cursor across event loop turns.
 async function* identities(app: App) {
   for (const table of ["talk", "job"] as const) {
-    if (!app.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue;
     const columns = table === "talk" ? "id AS session, opened, 'assistant' AS kind"
-      : `coalesce(CASE WHEN json_valid(value) THEN json_extract(value,'$.scope.session') END, id) AS session,
-        coalesce(started,0) AS opened,'job' AS kind`;
-    const query = app.db.query<Identity, [string, string]>(`SELECT user,id,nullif(chat,'') AS chat,${columns}
-      FROM ${table} WHERE (user,id)>(?,?) ORDER BY user,id LIMIT 128`);
+      : `coalesce(CASE WHEN public.rpe_try_jsonb(value) IS NOT NULL THEN public.rpe_try_jsonb(value)#>>'{scope,session}' END, id) AS session,
+        coalesce(started, 0) AS opened, 'job' AS kind`;
+    const sql = `SELECT "user", id, nullif(chat, '') AS chat, ${columns}
+      FROM ${table} WHERE ("user", id) > ($1, $2) ORDER BY "user", id LIMIT 128`;
     let user = "", id = "";
     for (;;) {
-      const rows = query.all(user, id);
+      const rows = await app.db.all<Identity>(sql, [user, id]);
       for (const row of rows) yield row;
       if (rows.length < 128) break;
       ({ user, id } = rows.at(-1)!);

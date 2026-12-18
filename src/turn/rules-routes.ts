@@ -73,11 +73,12 @@ export function rulesReads(turns: Turns) {
       const limit = Math.min(ask.limit ?? turnsPage.size, turnsPage.most);
       const before = ask.cursor === undefined ? Number.MAX_SAFE_INTEGER : Number(ask.cursor);
       if (!Number.isFinite(before)) throw new RouteError(400, `${ask.cursor} is no firing's id.`);
-      const rows = turns.store.db
-        .query<{ seq: number; body: string; turn: string | null; job: string | null; at: number }, (string | number)[]>(
-          `SELECT seq, body, turn, job, at FROM rule_firing WHERE user = ? AND chat = ? AND seq < ?${ask.rule !== undefined ? " AND rule = ?" : ""} ORDER BY seq DESC LIMIT ?`,
-        )
-        .all(user, chat, before, ...(ask.rule !== undefined ? [ask.rule] : []), limit + 1);
+      const rows = await turns.store.db.all<{ seq: number; body: string; turn: string | null; job: string | null; at: number }>(
+        ask.rule !== undefined
+          ? 'SELECT seq, body, turn, job, at FROM rule_firing WHERE "user" = $1 AND chat = $2 AND seq < $3 AND rule = $4 ORDER BY seq DESC LIMIT $5'
+          : 'SELECT seq, body, turn, job, at FROM rule_firing WHERE "user" = $1 AND chat = $2 AND seq < $3 ORDER BY seq DESC LIMIT $4',
+        ask.rule !== undefined ? [user, chat, before, ask.rule, limit + 1] : [user, chat, before, limit + 1],
+      );
       const page = rows.slice(0, limit);
       return {
         items: page.map((r) => ({ firing: JSON.parse(r.body), id: String(r.seq), at: r.at, turn: r.turn, run: null, job: r.job, talk: null })),
@@ -86,11 +87,11 @@ export function rulesReads(turns: Turns) {
     },
     /** Runs a rule, as it reads now, against a past turn of the chat, with that turn's facts; writes nothing. A turn joined to another is a `JoinedTurnError`. */
     async test(user: string, chat: string, name: string, turn: string): Promise<RuleTest> {
-      const row = turns.store.user(user).turn(turn);
+      const row = await turns.store.user(user).turn(turn);
       if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
       // The turn is read in the session it played in: its session file and its folder are there. A turn a migration carried played in none.
-      const run = turns.runs.record(user, turn);
+      const run = await turns.runs.record(user, turn);
       if (run === null) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       if (run.session === CARRIED_SESSION) throw new RouteError(404, `Turn ${turn} was carried by the migration and played in no session of RPE's, so no rule can be tested against it.`);
       try {

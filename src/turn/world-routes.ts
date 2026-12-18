@@ -320,27 +320,27 @@ function partsOf(env: Store["env"], c: ChangeRow, ref: string): string[] {
  */
 export function worldOps(turns: Turns) {
   /** The chat's store: a turn asked for is one of the chat's; a joined one is answered as a fact. */
-  const held = (user: string, chat: string, ...asked: (string | undefined)[]): UserStore => {
+  const held = async (user: string, chat: string, ...asked: (string | undefined)[]): Promise<UserStore> => {
     const s = turns.store.user(user);
     for (const turn of asked) {
       if (turn === undefined) continue;
-      const row = s.turn(turn);
+      const row = await s.turn(turn);
       if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
     }
     return s;
   };
-  const numberOf = (s: UserStore, turn: string): number => (s.turn(turn)?.depth ?? -1) + 1;
+  const numberOf = async (s: UserStore, turn: string): Promise<number> => ((await s.turn(turn))?.depth ?? -1) + 1;
 
   return {
     held,
     numberOf,
     /** What changed along the chat's path between two turns (with no `to`, through the chat's head), grouped by the level of the world each is about. */
-    between(user: string, chat: string, ask: { from: string; to?: string | undefined }): Infer<typeof betweenReply> {
-      const s = held(user, chat, ask.from, ask.to);
-      const head = ask.to === undefined ? s.projectedAfterHead(chat) : null;
-      const displayed = head && s.projections.isCurrent(chat) ? s.projections.displayedFrom(chat, ask.from) : undefined;
-      const path = displayed?.map(row => row.turn) ?? s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+    async between(user: string, chat: string, ask: { from: string; to?: string | undefined }): Promise<Infer<typeof betweenReply>> {
+      const s = await held(user, chat, ask.from, ask.to);
+      const head = ask.to === undefined ? await s.projectedAfterHead(chat) : null;
+      const displayed = head && (await s.projections.isCurrent(chat)) ? await s.projections.displayedFrom(chat, ask.from) : undefined;
+      const path = displayed?.map((row) => row.turn) ?? (await s.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn]));
       const at = (turn: string): number => {
         const i = path.indexOf(turn);
         if (i < 0) throw new RouteError(404, `Turn ${turn} is not on the path chat ${chat} shows now.`);
@@ -351,15 +351,15 @@ export function worldOps(turns: Turns) {
       const [lo, hi] = a <= b ? [a, b] : [b, a];
       const along = path.slice(lo + 1, hi + 1);
       const end = path[hi] as string;
-      const folded = head?.state ?? s.stateAt(end);
-      const view: TreeView = head?.view ?? s.viewAt(end);
+      const folded = head?.state ?? (await s.stateAt(end));
+      const view: TreeView = head?.view ?? (await s.viewAt(end));
       const missed = new Set(folded.notApplied.map((x) => x.change));
-      const own = s.ownChanges(along);
-      const placed = s.placedAlong(along);
+      const own = await s.ownChanges(along);
+      const placed = await s.placedAlong(along);
       // Turn by turn: what was placed before it, then its own; then, at the head, what stands after the newest.
       const listed: { change: ChangeRow; turn: string; n: number; placed: boolean }[] = [];
       for (const turn of along) {
-        const n = numberOf(s, turn);
+        const n = await numberOf(s, turn);
         for (const change of placed.get(turn) ?? []) listed.push({ change, turn, n, placed: true });
         for (const change of own.get(turn) ?? []) listed.push({ change, turn, n, placed: false });
       }
@@ -378,8 +378,8 @@ export function worldOps(turns: Turns) {
       }
       const endTurn = head === null ? end : (path[path.length - 1] ?? null);
       return {
-        from: { turn: path[lo] as string, n: numberOf(s, path[lo] as string) },
-        to: { turn: endTurn, n: endTurn === null ? 0 : numberOf(s, endTurn), head: head !== null },
+        from: { turn: path[lo] as string, n: await numberOf(s, path[lo] as string) },
+        to: { turn: endTurn, n: endTurn === null ? 0 : await numberOf(s, endTurn), head: head !== null },
         rows: [...rows.values()],
       };
     },
@@ -389,9 +389,9 @@ export function worldOps(turns: Turns) {
      */
     async checkBooks(user: string, chat: string, ask: Infer<typeof checkBooksAsk> = {}): Promise<Infer<typeof checkBooksReply>> {
       const s = turns.store.user(user);
-      if (s.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
+      if ((await s.chat(chat)) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
       const scope: Scope = { user, chat, session: NO_SESSION };
-      const folded = await turns.store.afar(() => s.projectedHead(chat));
+      const folded = await s.projectedHead(chat);
       const doc = turns.store.env.worlds(folded.state.world.revision);
       const ctx = doc ? turns.store.env.registry.context(doc, folded.state.world) : null;
 
@@ -487,16 +487,14 @@ export function worldOps(turns: Turns) {
       };
     },
     /** Lists the chat's outstanding Promises, oldest first, for the World page's "Promised, and not yet built" (4.70). */
-    listPromises(user: string, chat: string): Infer<typeof worldPromisesReply> {
-      return { promises: turns.buildFurther.listPromises(user, chat) };
+    async listPromises(user: string, chat: string): Promise<Infer<typeof worldPromisesReply>> {
+      return { promises: await turns.buildFurther.listPromises(user, chat) };
     },
     /** Starts Clerk `for: "deliver"` job(s) for one named Promise or all outstanding Promises oldest first (4.70). */
     async deliverPromises(user: string, chat: string, ask: Infer<typeof deliverPromisesAsk>): Promise<Infer<typeof deliverPromisesReply>> {
       const scope: Scope = { user, chat, session: NO_SESSION };
-      await turns.store.afar(() => {
-        const u = turns.store.user(user);
-        if (u.chat(chat) !== null) u.headState(chat);
-      });
+      const u = turns.store.user(user);
+      if ((await u.chat(chat)) !== null) await u.headState(chat);
       const started = await turns.buildFurther.deliverPromises(user, chat, {
         ...(ask.name !== undefined ? { name: ask.name } : {}),
         ...(ask.all !== undefined ? { all: ask.all } : {}),
@@ -515,10 +513,8 @@ export function worldOps(turns: Turns) {
     /** Starts a Clerk `for: "build-further"` job for `place`, or holds it while an active turn plays in that place (4.70). */
     async startBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof startBuildFurtherReply>> {
       const scope: Scope = { user, chat, session: NO_SESSION };
-      await turns.store.afar(() => {
-        const u = turns.store.user(user);
-        if (u.chat(chat) !== null) u.headState(chat);
-      });
+      const u = turns.store.user(user);
+      if ((await u.chat(chat)) !== null) await u.headState(chat);
       const res = await turns.buildFurther.startBuildFurther(user, chat, { place: ask.place, pressed: true });
       const shared = res.job === null ? null : readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
       return {
@@ -530,10 +526,8 @@ export function worldOps(turns: Turns) {
     },
     /** Marks a place as dismissed ("Leave it") so it leaves "Could be built further" (4.70). */
     async leaveBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof leaveBuildFurtherReply>> {
-      await turns.store.afar(() => {
-        const u = turns.store.user(user);
-        if (u.chat(chat) !== null) u.headState(chat);
-      });
+      const u = turns.store.user(user);
+      if ((await u.chat(chat)) !== null) await u.headState(chat);
       return await turns.buildFurther.leavePlace(user, chat, ask.place);
     },
   };
@@ -562,17 +556,17 @@ export function worldRoutes(turns: Turns) {
       reply: overviewReply,
       joined: true,
       handle: async ({ user, params, query }) => {
-        const s = held(user, params.chat, query.turn);
+        const s = await held(user, params.chat, query.turn);
         const scope: Scope = { user, chat: params.chat, session: NO_SESSION, ...(query.turn !== undefined ? { turn: query.turn } : {}) };
         const tokens = query.tokens ?? (OVERVIEW_TOKENS === undefined ? PAGE_SETTING_DEFS.worldOverviewTokens.default : (readConfig(await portTexts(turns.files, scope), turns.env.log, [OVERVIEW_TOKENS]).value(OVERVIEW_TOKENS) as number));
         const world = await compiledWorld(compile, scope, loadGuidance(turns.files, scope), true, { asBriefing: true, head: true, tokens });
         const head = query.turn === undefined;
         if (world === null) {
-          const turn = query.turn ?? s.path(params.chat).findLast((e) => e.turn !== null)?.turn ?? null;
-          return { turn, n: turn === null ? 0 : numberOf(s, turn), head, sinceEdits: 0, sections: {}, tokens: 0, budget: tokens, missing: turn === null ? ("no_turn" as const) : ("no_layout" as const) };
+          const turn = query.turn ?? (await s.path(params.chat)).findLast((e) => e.turn !== null)?.turn ?? null;
+          return { turn, n: turn === null ? 0 : await numberOf(s, turn), head, sinceEdits: 0, sections: {}, tokens: 0, budget: tokens, missing: turn === null ? ("no_turn" as const) : ("no_layout" as const) };
         }
         const sinceEdits = world.head?.placed.filter((p) => his(p.change)).length ?? 0;
-        return { turn: world.turn, n: numberOf(s, world.turn), head, sinceEdits, sections: world.state.sections, tokens: world.state.tokens, budget: world.budget, missing: null };
+        return { turn: world.turn, n: await numberOf(s, world.turn), head, sinceEdits, sections: world.state.sections, tokens: world.state.tokens, budget: world.budget, missing: null };
       },
     }),
     route({
@@ -587,7 +581,7 @@ export function worldRoutes(turns: Turns) {
       },
       reply: betweenReply,
       joined: true,
-      handle: ({ user, params, query }) => turns.store.afar(() => ops.between(user, params.chat, query)),
+      handle: ({ user, params, query }) => ops.between(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -604,7 +598,7 @@ export function worldRoutes(turns: Turns) {
       reply: searchReply,
       joined: true,
       handle: async ({ user, params, query }) => {
-        const s = held(user, params.chat, query.turn);
+        const s = await held(user, params.chat, query.turn);
         const words = query.words.trim();
         const scope: Scope = { user, chat: params.chat, session: NO_SESSION, ...(query.turn !== undefined ? { turn: query.turn } : {}) };
         const settings = (await turnSettings(turns.files, scope, turns.env.log)).engine;
@@ -613,10 +607,10 @@ export function worldRoutes(turns: Turns) {
           scope,
           agent: PAGE_READER,
           lines: Lines.none(),
-          deps: { store: s, env, search: indexedSearch(turns.stateIndex, { user, chat: params.chat }), offThread: <T>(read: () => T) => turns.store.afar(read) },
+          deps: { store: s, env, search: indexedSearch(turns.stateIndex, { user, chat: params.chat }) },
           settings,
         };
-        const reading = await turns.store.afar(() => Reading.of(call));
+        const reading = await Reading.of(call);
         // A chat the store does not hold has nothing to find, as an untouched chat has.
         if (!(reading instanceof Reading)) return { words, hits: [], more: 0 };
         const most = query.limit ?? settings.searchHits;
@@ -659,18 +653,16 @@ export function worldRoutes(turns: Turns) {
       joined: true,
       handle: async ({ user, params, query }) => {
         // The turn asked for is answered first (a joined one as the fact), then the sort.
-        const s = held(user, params.chat, query.turn);
+        const s = await held(user, params.chat, query.turn);
         const tab = params.kind;
         if (!Object.hasOwn(KINDS, tab)) throw new RouteError(404, `Browse lists ${Object.keys(KINDS).join(", ")}; there is no ${tab}.`);
         const sort = KINDS[tab as KindTab];
-        const { looked, view, world, realities } = await turns.store.afar(() => {
-          const folded = query.turn === undefined ? s.projectedHead(params.chat) : s.stateAt(query.turn);
-          const inReal = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
-          const v = s.viewIn(inReal);
-          // Where one away went, by the name of the reality, as the pages offer them.
-          const rels = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
-          return { looked: inReal, view: v, world: inReal.world, realities: rels };
-        });
+        const folded = query.turn === undefined ? await s.projectedHead(params.chat) : await s.stateAt(query.turn);
+        const looked = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
+        const view = s.viewIn(looked);
+        const world = looked.world;
+        // Where one away went, by the name of the reality, as the pages offer them.
+        const realities = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
         const level = (at: string): string => {
           const ref = view.resolve(at);
           if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
@@ -692,17 +684,15 @@ export function worldRoutes(turns: Turns) {
           // The quests as a reading of the turn (or the head) lists them, the world's then the story's.
           const scope: Scope = { user, chat: params.chat, session: NO_SESSION, ...(query.turn !== undefined ? { turn: query.turn } : {}) };
           const engineSettings = (await turnSettings(turns.files, scope, turns.env.log)).engine;
-          const listed = await turns.store.afar(() => {
-            const reading = Reading.of({ scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env: turns.store.envOf(user) }, settings: engineSettings });
-            return reading instanceof Reading ? reading.quests() : [];
-          });
+          const reading = await Reading.of({ scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env: turns.store.envOf(user) }, settings: engineSettings });
+          const listed = reading instanceof Reading ? reading.quests() : [];
           const names = (q: QuestListed, ref: string): boolean => q.names.some((n) => n === ref || n === ref.replace(/^(place|entity):/, ""));
           rows = listed
             .filter((q) => (at === null || names(q, at)) && holder === null && (query.here !== true || (here !== null && names(q, here))) && query.tier === undefined && gone !== "only")
             .map((q) => ({ ref: q.ref, id: q.id, name: q.name, what: q.kind, where: null, whereName: null, place: null, placeName: null, tier: null, gone: false, open: q.open, stage: q.stage }));
         } else {
-          const browse = query.turn === undefined && s.projections.isCurrent(params.chat)
-            ? s.projections.levels(params.chat, sort, {
+          const browse = query.turn === undefined && (await s.projections.isCurrent(params.chat))
+            ? await s.projections.levels(params.chat, sort, {
                 reality: query.reality ?? null, at, holder, here: query.here ? here : undefined,
                 gone, tier: query.tier, limit: query.limit, after: query.after,
               }) : undefined;
@@ -766,7 +756,7 @@ export function worldRoutes(turns: Turns) {
       reply: worldPromisesReply,
       async handle({ user, params }) {
         await turns.store.projections.ensureReady(user, params.chat);
-        return await turns.store.afar(() => ops.listPromises(user, params.chat));
+        return await ops.listPromises(user, params.chat);
       },
     }),
     route({

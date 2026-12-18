@@ -59,8 +59,8 @@ export function dependencyToolCall(bindings: Pick<DependencyBindings, "tool">): 
       requireChoice(host && same(host.evidence.scope, a.scope), "forbidden");
       requireChoice(valid(args), "invalid");
       const service = new SceneDependencies(host);
-      if (args.action === "list") return service.list(args, ctx.signal);
-      const intent = host.admission(host.evidence.db, args.action);
+      if (args.action === "list") return await service.list(args, ctx.signal);
+      const intent = await host.admission(host.evidence.db, args.action);
       requireChoice(intent && a.intents.some((i: unknown) => same(i, intent)) && same(intent.origin, a.work)
         && same(intent.basis, a.basis), "forbidden");
       return { saved: await service.decide(args, a.op, ctx.signal) };

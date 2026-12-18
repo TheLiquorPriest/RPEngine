@@ -120,13 +120,14 @@ export function effectiveLastTidyAt(held: Pick<StandingWindowView, "lastTidyAt" 
 }
 
 /** Reads the most recent update timestamp if an update carry, shipped-file update, or update marker was recorded for this user/chat. */
-export function updateTimestampOf(turns: Turns, user: string, chat: string): number | null {
+export async function updateTimestampOf(turns: Turns, user: string, chat: string): Promise<number | null> {
   const { db } = turns.store;
   let latest: number | null = null;
   try {
-    const kvRow = db
-      .query<{ value: string }, [string, string, string]>("SELECT value FROM kv WHERE user = ? AND key IN (?, ?) ORDER BY key DESC LIMIT 1")
-      .get(user, `housekeeping.updateAt:${chat}`, "housekeeping.updateAt");
+    const kvRow = await db.get<{ value: string }>(
+      'SELECT value FROM kv WHERE "user" = $1 AND key IN ($2, $3) ORDER BY key DESC LIMIT 1',
+      [user, `housekeeping.updateAt:${chat}`, "housekeeping.updateAt"],
+    );
     if (kvRow !== null) {
       const parsed = Number(kvRow.value);
       if (Number.isFinite(parsed) && parsed > 0) latest = parsed;
@@ -136,12 +137,9 @@ export function updateTimestampOf(turns: Turns, user: string, chat: string): num
   }
   for (const table of ["tree_carried", "tree_default"] as const) {
     try {
-      const hasTable = db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.n === 1;
-      if (hasTable) {
-        const row = db.query<{ at: number | null }, [string]>(`SELECT MAX(at) AS at FROM ${table} WHERE user = ?`).get(user);
-        if (row !== null && typeof row.at === "number" && row.at > 0 && (latest === null || row.at > latest)) {
-          latest = row.at;
-        }
+      const row = await db.get<{ at: number | null }>(`SELECT MAX(at) AS at FROM ${table} WHERE "user" = $1`, [user]);
+      if (row !== null && typeof row.at === "number" && row.at > 0 && (latest === null || row.at > latest)) {
+        latest = row.at;
       }
     } catch {
       // Ignore when table is absent.
@@ -151,17 +149,18 @@ export function updateTimestampOf(turns: Turns, user: string, chat: string): num
 }
 
 /** Reads the open scene id, active path turns, open-scene turns, and pre-update turns (for person housekeeping by hand). */
-function currentSceneContext(turns: Turns, user: string, chat: string): { sceneId: string | null; openSceneOpened: string | null; openSceneIsPreUpdate: boolean; pathTurns: Set<string>; openSceneTurns: Set<string>; recentOpenSceneTurns: Set<string>; preUpdateTurns: Set<string>; updateAt: number | null } {
+async function currentSceneContext(turns: Turns, user: string, chat: string): Promise<{ sceneId: string | null; openSceneOpened: string | null; openSceneIsPreUpdate: boolean; pathTurns: Set<string>; openSceneTurns: Set<string>; recentOpenSceneTurns: Set<string>; preUpdateTurns: Set<string>; updateAt: number | null }> {
   const u = turns.store.user(user);
-  const updateAt = updateTimestampOf(turns, user, chat);
+  const updateAt = await updateTimestampOf(turns, user, chat);
   const preUpdateTurns = new Set<string>();
-  const pathTurnList = u.chat(chat) !== null ? u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn])) : [];
+  const hasChat = (await u.chat(chat)) !== null;
+  const pathTurnList = hasChat ? (await u.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn])) : [];
   const pathTurns = new Set<string>(pathTurnList);
   const openSceneTurnList: string[] = [];
   let sceneId: string | null = null;
   let openSceneOpened: string | null = null;
 
-  if (u.chat(chat) !== null) {
+  if (hasChat) {
     try {
       const story = StoryRecord.read(turns.store, user, storyAt(u, chat, null));
       const current = story.current("scene");
@@ -186,9 +185,10 @@ function currentSceneContext(turns: Turns, user: string, chat: string): { sceneI
 
   if (updateAt !== null) {
     try {
-      const rows = turns.store.db
-        .query<{ turn: string; received: number }, [string, string]>("SELECT turn, MIN(received) AS received FROM turn_run WHERE user = ? AND chat = ? GROUP BY turn")
-        .all(user, chat);
+      const rows = await turns.store.db.all<{ turn: string; received: number }>(
+        'SELECT turn, MIN(received) AS received FROM turn_run WHERE "user" = $1 AND chat = $2 GROUP BY turn',
+        [user, chat],
+      );
       for (const r of rows) {
         if (r.received < updateAt) preUpdateTurns.add(r.turn);
       }
@@ -271,7 +271,7 @@ function standingTokens(held: StandingWindowView | undefined, view: StandingView
 }
 
 /** Collects earlier turn ids for a standing session from `turn_ledger_piece` (or `standing.last`), skipping turns settled at or before `lastHandAt`. */
-function earlierPiecesOf(
+async function earlierPiecesOf(
   turns: Turns,
   user: string,
   chat: string,
@@ -281,7 +281,7 @@ function earlierPiecesOf(
   protectedOpenSceneTurns: ReadonlySet<string>,
   preUpdateTurns: ReadonlySet<string>,
   lastHandAt?: number,
-): string[] {
+): Promise<string[]> {
   const seen = new Set<string>();
   const out: string[] = [];
   const addTurn = (turnId: string): void => {
@@ -294,11 +294,10 @@ function earlierPiecesOf(
     out.push(`piece:${turnId}`);
   };
   try {
-    const rows = turns.store.db
-      .query<{ turn: string; started: number }, [string, string, string]>(
-        "SELECT p.turn, MAX(p.started) AS started FROM turn_ledger_piece p JOIN turn_ledger l ON l.user = p.user AND l.turn = p.turn WHERE p.user = ? AND l.chat = ? AND p.key = ? GROUP BY p.turn ORDER BY started",
-      )
-      .all(user, chat, standing.key);
+    const rows = await turns.store.db.all<{ turn: string; started: number }>(
+      'SELECT p.turn, MAX(p.started) AS started FROM turn_ledger_piece p JOIN turn_ledger l ON l."user" = p."user" AND l.turn = p.turn WHERE p."user" = $1 AND l.chat = $2 AND p.key = $3 GROUP BY p.turn ORDER BY started',
+      [user, chat, standing.key],
+    );
     for (const r of rows) {
       if (lastHandAt !== undefined && r.started <= lastHandAt) continue;
       addTurn(r.turn);
@@ -421,22 +420,22 @@ async function housekeepingBrief(turns: Turns, user: string, chat: string, role:
 }
 
 /** Computes the by-hand housekeeping plan for one standing session. */
-function planHandForSession(
+async function planHandForSession(
   turns: Turns,
   user: string,
   chat: string,
   view: StandingView,
   role: StandingRole,
   held: StandingWindowView | undefined,
-  ctx: ReturnType<typeof currentSceneContext>,
-): {
+  ctx: Awaited<ReturnType<typeof currentSceneContext>>,
+): Promise<{
   handItems: { name: string; tokens: number }[];
   keepItems: string[];
   handPieces: string[];
   handTokens: number;
   handMode: "let_go" | "handoff" | "none";
   hasPreUpdate: boolean;
-} {
+}> {
   const items = held?.items ?? [];
   const sessionTokens = standingTokens(held, view);
   const protectedOpenSceneTurns =
@@ -452,7 +451,7 @@ function planHandForSession(
       toLetGo.push({ name: item.name, tokens: item.tokens });
     }
   }
-  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
+  const earlierPieces = await earlierPiecesOf(turns, user, chat, view, role, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
   const hasPreUpdate =
     toLetGo.some((i) => {
       if (i.name.startsWith("piece:")) return ctx.preUpdateTurns.has(i.name.slice("piece:".length).split("#")[0] ?? "");
@@ -497,7 +496,7 @@ async function executeHandOnSession(
   chat: string,
   view: StandingView,
   role: StandingRole,
-  plan: ReturnType<typeof planHandForSession>,
+  plan: Awaited<ReturnType<typeof planHandForSession>>,
   afterUpdate: boolean,
 ): Promise<{ action: "let_go" | "handoff" | "none"; names: string[]; tokens: number }> {
   const why = afterUpdate
@@ -550,7 +549,7 @@ async function executeHandOnSession(
 export async function previewHousekeeping(turns: Turns, user: string, chat: string): Promise<HousekeepingPreview> {
   const standing = await turns.harness.sessions.standing(user, chat);
   const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
-  const ctx = currentSceneContext(turns, user, chat);
+  const ctx = await currentSceneContext(turns, user, chat);
   let afterUpdate = false;
 
   const entries = await Promise.all(
@@ -558,7 +557,7 @@ export async function previewHousekeeping(turns: Turns, user: string, chat: stri
       const name = namer.resolve(view);
       const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => undefined);
       const tokens = standingTokens(held, view);
-      const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx);
+      const plan = await planHandForSession(turns, user, chat, view, name.role, held, ctx);
       if (plan.hasPreUpdate) afterUpdate = true;
       const largest = (held?.items ?? [])
         .filter((it) => it.state === "carried")
@@ -608,7 +607,7 @@ export async function previewHousekeeping(turns: Turns, user: string, chat: stri
 export async function runHousekeeping(turns: Turns, user: string, chat: string, how: "hand" | "ask"): Promise<HousekeepingResult> {
   const standing = await turns.harness.sessions.standing(user, chat);
   const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
-  const ctx = currentSceneContext(turns, user, chat);
+  const ctx = await currentSceneContext(turns, user, chat);
 
   // Gather holding + ordering: people first (largest first), then heads, Author last.
   const ordered = await Promise.all(
@@ -631,7 +630,7 @@ export async function runHousekeeping(turns: Turns, user: string, chat: string, 
   let afterUpdate = false;
 
   for (const { view, name, held } of ordered) {
-    const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx);
+    const plan = await planHandForSession(turns, user, chat, view, name.role, held, ctx);
     if (plan.hasPreUpdate) afterUpdate = true;
     if (how === "hand") {
       const done = await executeHandOnSession(turns, user, chat, view, name.role, plan, plan.hasPreUpdate);
@@ -677,13 +676,13 @@ export async function tidyOneSession(
 ) {
   const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
   const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => undefined);
-  const ctx = currentSceneContext(turns, user, chat);
+  const ctx = await currentSceneContext(turns, user, chat);
   const tokens = standingTokens(held, view);
   const largest = (held?.items ?? [])
     .filter((it) => it.state === "carried")
     .slice(0, 5)
     .map((it) => ({ name: it.name, what: it.what, tokens: it.tokens }));
-  const plan = planHandForSession(turns, user, chat, view, resolved.role, held, ctx);
+  const plan = await planHandForSession(turns, user, chat, view, resolved.role, held, ctx);
 
   if (options.preview) {
     return {

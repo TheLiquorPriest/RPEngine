@@ -99,17 +99,17 @@ export type FactsRun = Pick<RunRecord, "mark" | "kind" | "received" | "released"
 /** What the turn lane's facts read beside the store: a turn's runs, the runs a turn stopped as it began, and the chat's story choice. */
 export interface TurnFactsDeps {
   /** A turn's runs, oldest first, the one going on as it stands, whose marks say where a continue's own writes begin. */
-  runs(user: string, turn: string): readonly FactsRun[];
+  runs(user: string, turn: string): Promise<readonly FactsRun[]> | readonly FactsRun[];
   /** How many runs of the turn before `turn` stopped at the wait's limit as `turn` began. */
   stopped(user: string, turn: string): number;
   /** The chat's story and outline preferences, as its levels set them. */
   story(scope: Scope): Promise<{ from: StoryFrom; newest: StoryNewest; askAtOutline?: boolean }>;
   /** The facts named by the rules said to the turn's lead since `since`: those the trace told of the run going on, and those kept. */
-  told(user: string, turn: string, since: number): ReadonlySet<string>;
+  told(user: string, turn: string, since: number): Promise<ReadonlySet<string>> | ReadonlySet<string>;
   /** The panel's presses of an action kept with `turn` that no `act` of the turn answered, as the requests keep them and as the run going on has acted. */
-  unanswered(user: string, turn: string): readonly { what: string; on: string | null; action: string }[];
+  unanswered(user: string, turn: string): Promise<readonly { what: string; on: string | null; action: string }[]> | readonly { what: string; on: string | null; action: string }[];
   /** Head lanes holding an open owed item of `turn`'s reply for which no owed piece was begun since its release (`turn.owed.untold`, 4.58 (c)). */
-  untoldOwed?(user: string, chat: string, turn: string): string[];
+  untoldOwed?(user: string, chat: string, turn: string): Promise<string[]> | string[];
   /** The chat's six `improvise.<kind>` boxes in force (`improvise.set`, task 4.67 (d)). */
   improvise?(scope: Scope): Promise<ImproviseBoxes>;
   /** Lines raised to `co-writer` not yet weighed and lines `co-writer` put to `author` awaiting word (`raised.waiting`, task 4.75 (e)). */
@@ -185,27 +185,28 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       const user = store.user(scope.user);
       // A chat RPE has not met yet has no turns on its path: every count is 0. A turn still open is not yet one of the turns counted,
       // so a swipe counts the line it follows, not the attempt it replaces.
-      const known = user.chat(scope.chat) !== null;
+      const known = (await user.chat(scope.chat)) !== null;
       const at = known ? storyAt(user, scope.chat, scope.turn ?? null) : null;
       const line = at?.turns ?? [];
-      const turns = scope.turn !== undefined && user.turn(scope.turn)?.status === "open" ? line.filter((t) => t !== scope.turn) : line;
-      const turn = known && scope.turn !== undefined && user.turn(scope.turn)?.chat === scope.chat ? scope.turn : null;
+      const turnRow = scope.turn === undefined ? null : await user.turn(scope.turn);
+      const turns = turnRow?.status === "open" ? line.filter((t) => t !== scope.turn) : line;
+      const turn = known && scope.turn !== undefined && turnRow?.chat === scope.chat ? scope.turn : null;
       // A turn's runs are those RPE played: the record a migration keeps of a carried turn's run is none of them (plan §15.2).
-      const ownRuns = (t: string): FactsRun[] => runs(scope.user, t).filter((r) => r.session !== CARRIED_SESSION);
-      const runNow = turn === null ? null : (ownRuns(turn).at(-1) ?? null);
+      const ownRuns = async (t: string): Promise<FactsRun[]> => (await runs(scope.user, t)).filter((r) => r.session !== CARRIED_SESSION);
+      const runNow = turn === null ? null : ((await ownRuns(turn)).at(-1) ?? null);
       // Every run owes the player a reply but one that writes nothing into the chat.
       const owes = runNow !== null && runNow.kind !== "settle";
       // Only an agent's own call writes a change with its handle (`byAgent`): RPE's own records, a migration's, a person's, and the rows
       // a write brings with it carry none. What a migration wrote on a carried turn is the previous build's, nothing this turn recorded.
-      const mine = (): ChangeRow[] => (turn === null ? [] : user.changes(turn).filter((c) => c.ord > (runNow?.mark ?? -1) && c.job === null && byAgent(c) && c.source !== "import"));
-      const recorded = (): number => mine().length;
+      const mine = turn === null ? [] : (await user.changes(turn)).filter((c) => c.ord > (runNow?.mark ?? -1) && c.job === null && byAgent(c) && c.source !== "import");
+      const recorded = (): number => mine.length;
       // An intent record is taken when its end reaches RPE.
       const intended = (r: FactsRun): boolean => r.intent?.to != null;
       const out: Record<string, FactValue> = {};
       if (names.includes("turns.since.engine.change")) {
         // One read along the line, however long: the newest turn on it that recorded an engine-lane change; then the turns after it RPE played.
-        const newest = turns.length === 0 ? null : user.newestWith(turns, "engine");
-        out["turns.since.engine.change"] = { count: user.playedOf(newest === null ? turns : turns.slice(turns.lastIndexOf(newest) + 1)).size };
+        const newest = turns.length === 0 ? null : await user.newestWith(turns, "engine");
+        out["turns.since.engine.change"] = { count: (await user.playedOf(newest === null ? turns : turns.slice(turns.lastIndexOf(newest) + 1))).size };
       }
       if (names.includes("turn.recorded")) out["turn.recorded"] = { count: recorded() };
       if (names.includes("previous.run.stopped")) out["previous.run.stopped"] = { count: turn === null ? 0 : deps.stopped(scope.user, turn) };
@@ -220,12 +221,12 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       if (names.includes("turn.last.without.intent")) {
         // The last of the turn's runs whose reply went out stands for the turn.
         const before = turns.at(-1);
-        const last = before === undefined ? undefined : ownRuns(before).findLast((r) => r.released !== null);
+        const last = before === undefined ? undefined : (await ownRuns(before)).findLast((r) => r.released !== null);
         out["turn.last.without.intent"] = { count: last?.withoutIntent === true ? 1 : 0 };
       }
       if (names.includes("turn.without.intent")) {
         // Said once in a run, by whichever rule names it first: a rule at another moment is not said the same thing again.
-        const without = owes && turn !== null && !intended(runNow) && !deps.told(scope.user, turn, runNow.received).has("turn.without.intent") ? 1 : 0;
+        const without = owes && turn !== null && !intended(runNow) && !(await deps.told(scope.user, turn, runNow.received)).has("turn.without.intent") ? 1 : 0;
         const released = runNow?.released != null;
         out["turn.without.intent"] = { count: without, by: { unreleased: released ? 0 : without, released: released ? without : 0 } };
       }
@@ -233,7 +234,7 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         let count = 0;
         for (const t of turns.toReversed()) {
           if (t === turn) continue;
-          const played = ownRuns(t);
+          const played = await ownRuns(t);
           if (played.length === 0) continue;
           if (played.some(intended)) break;
           count++;
@@ -241,7 +242,7 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         out["turns.without.intent"] = { count };
       }
       if (names.includes("asked.unanswered")) {
-        const asked = turn === null ? [] : deps.unanswered(scope.user, turn);
+        const asked = turn === null ? [] : await deps.unanswered(scope.user, turn);
         out["asked.unanswered"] = { count: asked.length, names: asked.map((a) => (a.on === null ? a.what : `${a.what}, on ${a.on}`)), fields: { asked: asked.map((a) => ({ what: a.what, on: a.on, action: a.action, ...(a.action === TIMELAPSE_ACTION ? { skip: true } : {}) })) } };
       }
       if (names.includes("threads.quests.split")) {
@@ -257,7 +258,7 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         if (names.includes("scene.aboard")) out["scene.aboard"] = { count: world === null ? 0 : sceneAboard(world) };
       }
       if (names.includes("turn.owed.untold")) {
-        const lanes = turn === null ? [] : (deps.untoldOwed?.(scope.user, scope.chat, turn) ?? []);
+        const lanes = turn === null ? [] : ((await deps.untoldOwed?.(scope.user, scope.chat, turn)) ?? []);
         out["turn.owed.untold"] = { count: lanes.length, names: lanes };
       }
       if (names.includes("improvise.set")) {

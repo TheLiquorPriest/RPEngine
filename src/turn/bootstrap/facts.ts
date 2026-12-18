@@ -164,7 +164,7 @@ async function historyFact(deps: DoneEnoughDeps, scope: Scope): Promise<HistoryF
   // counts no hidden message, and where agents may read hidden messages, the hidden ones after its cut. A chat whose messages the store
   // has not compared yet (one it does not hold, or one taken on before its first turn) is covered nowhere: its messages and their hidden
   // marks are Lumiverse's.
-  const messages = store.path(scope.chat);
+  const messages = await store.path(scope.chat);
   if (messages.length === 0) {
     const { length } = await deps.chat.info(scope);
     // The chat port gives a message RPE hid as ordinary history, with no hidden mark: RPE's record tells the window it is out of the prompt.
@@ -199,9 +199,9 @@ function castFact(now: CastNow): CastFact {
   return { listed: now.cast.length, cast: now.cast.length - uncast.length, uncast };
 }
 
-function storyFact(deps: DoneEnoughDeps, user: string, chat: string, principals: readonly Character[]): StoryModelFact {
+async function storyFact(deps: DoneEnoughDeps, user: string, chat: string, principals: readonly Character[]): Promise<StoryModelFact> {
   const store = deps.store.user(user);
-  const record = store.chat(chat) === null ? null : storyHead(deps.store, user, chat);
+  const record = (await store.chat(chat)) === null ? null : storyHead(deps.store, user, chat);
   const of = (part: Parameters<StoryRecord["of"]>[0]) => record?.of(part) ?? [];
   const threads = of("thread");
   const arcs = of("arc");
@@ -239,10 +239,10 @@ function partOf(view: TreeView, refs: readonly string[], recorded: boolean, only
   return out;
 }
 
-function horizonFact(deps: DoneEnoughDeps, user: string, chat: string): HorizonFact {
+async function horizonFact(deps: DoneEnoughDeps, user: string, chat: string): Promise<HorizonFact> {
   const store = deps.store.user(user);
-  if (store.chat(chat) === null) return { entries: 0, named: 0, clock: false, time: NO_PART, place: NO_PART, onStage: NO_PART, holdings: NO_PART };
-  const view = store.view(chat);
+  if ((await store.chat(chat)) === null) return { entries: 0, named: 0, clock: false, time: NO_PART, place: NO_PART, onStage: NO_PART, holdings: NO_PART };
+  const view = await store.view(chat);
   const entries = view.horizon();
   const clock = clockRecorded(view.state);
   // The place of the scene, the people in it, and the things each of them has, as the tree holds them now.

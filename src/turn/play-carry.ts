@@ -49,12 +49,12 @@ export interface PlayCarryDeps {
 }
 
 /** Human-readable label for a standing session key in `play_carried`'s `people` list. */
-function standingLabel(store: Store, user: string, chat: string, key: string): string {
+async function standingLabel(store: Store, user: string, chat: string, key: string): Promise<string> {
   if (key.startsWith("character:")) {
     const id = key.slice("character:".length);
     try {
       const u = store.user(user);
-      if (u.chat(chat) !== null) {
+      if ((await u.chat(chat)) !== null) {
         const found = charactersOf(store.db, user, chatLine(u, chat)).find((c) => c.id === id);
         if (found !== undefined) return found.name;
       }
@@ -178,15 +178,15 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
 
       if (chat === undefined || toTurn === undefined) return noAttempt();
       const u = deps.store.user(user);
-      const toRow = u.turn(toTurn);
+      const toRow = await u.turn(toTurn);
       if (toRow === null || toRow.chat !== chat) return noAttempt();
 
       // Resolve the message this swipe/regenerate replaces.
-      const runTarget = deps.runs.ofTurn(user, toTurn).findLast((r) => r.target !== null)?.target ?? null;
+      const runTarget = (await deps.runs.ofTurn(user, toTurn)).findLast((r) => r.target !== null)?.target ?? null;
       const ledgerTarget = runTarget === null ? await deps.ledger.turnMessageTarget(user, toTurn) : null;
       const fallbackTarget = toRow.kind === "swipe" || toRow.kind === "regenerate" ? toRow.message : null;
       const replacedMessage = runTarget ?? ledgerTarget ?? fallbackTarget;
-      const earlierAttempts = replacedMessage === null ? [] : u.swipes(chat, replacedMessage).filter((t) => t.id !== toTurn);
+      const earlierAttempts = replacedMessage === null ? [] : (await u.swipes(chat, replacedMessage)).filter((t) => t.id !== toTurn);
       if (earlierAttempts.length === 0) return noAttempt();
 
       const fromRow = rawFrom !== undefined ? earlierAttempts.find((t) => t.id === rawFrom) : earlierAttempts.at(-1);
@@ -203,7 +203,7 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
       }
 
       // Guard: this attempt has already staged writes of its own.
-      const ownStaged = u.changes(toTurn).filter((c) => c.job === null && bySomeone(c) && c.source !== "import");
+      const ownStaged = (await u.changes(toTurn)).filter((c) => c.job === null && bySomeone(c) && c.source !== "import");
       if (ownStaged.length > 0) {
         return errResult(
           answerText(
@@ -215,7 +215,7 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
         );
       }
 
-      const fromSession = deps.runs.ofTurn(user, fromTurn).at(-1)?.session ?? session;
+      const fromSession = (await deps.runs.ofTurn(user, fromTurn)).at(-1)?.session ?? session;
       const watermark = await deps.ledger.releaseWatermark(user, fromTurn);
       if (!watermark || fromSession !== session) {
         return errResult(
@@ -228,12 +228,14 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
         );
       }
 
-      const fromChanges = u.changes(fromTurn), maxPreReplyOrd = watermark.ord;
+      const fromChanges = await u.changes(fromTurn), maxPreReplyOrd = watermark.ord;
       const preReplyChanges = fromChanges.filter((c) => c.job === null && c.ord <= maxPreReplyOrd);
       const postReplyChanges = fromChanges.filter((c) => c.job !== null || c.ord > maxPreReplyOrd);
 
-      const source = deps.store.db.query<{key:string; value:string},string[]>(
-        "SELECT key,value FROM turn_ledger_meta WHERE user=? AND turn=? AND kind='release_point'").all(user,fromTurn);
+      const source = await deps.store.db.all<{ key: string; value: string }>(
+        'SELECT key, value FROM turn_ledger_meta WHERE "user"=$1 AND turn=$2 AND kind=\'release_point\'',
+        [user, fromTurn],
+      );
       const carrySessionKeys = source.map(p => p.key);
       const carriedWindows = await deps.visit({user,chat,session}, async client => {
         for (const {key, value} of source) {
@@ -278,7 +280,7 @@ export async function playCarryTools(deps: PlayCarryDeps): Promise<HostTool[]> {
 
       const owedAgainNames = promisesOwedAgain(preReplyChanges, postReplyChanges);
       const tables = countTables(carriedWindows);
-      const peopleLabels = carriedSessions.map((k) => standingLabel(deps.store, user, chat, k));
+      const peopleLabels = await Promise.all(carriedSessions.map((k) => standingLabel(deps.store, user, chat, k)));
       const peopleText = peopleLabels.length > 0 ? textOf(peopleLabels) : "nobody";
 
       const text = answerText(

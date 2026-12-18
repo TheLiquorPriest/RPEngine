@@ -99,16 +99,16 @@ function rankLocalBearings(bears: readonly NearBearing[], ask: NearAsk, cap: num
   return scored.slice(0, cap).map((s) => s.bear);
 }
 
-function foldedStateOf(store: Store, ask: NearAsk): StoreState | null {
+async function foldedStateOf(store: Store, ask: NearAsk): Promise<StoreState | null> {
   if (ask.state !== undefined) return ask.state;
   const u = store.user(ask.scope.user);
-  if (u.chat(ask.scope.chat) === null) return null;
+  if ((await u.chat(ask.scope.chat)) === null) return null;
   const turn = ask.scope.turn;
   const job = (ask.agent as import("../shared/api").AgentRef).job ?? null;
-  if (turn !== undefined && u.turn(turn)?.chat === ask.scope.chat) {
-    return u.stateFor(turn, job).state;
+  if (turn !== undefined && (await u.turn(turn))?.chat === ask.scope.chat) {
+    return (await u.stateFor(turn, job)).state;
   }
-  return u.headFor(ask.scope.chat, job).state;
+  return (await u.headFor(ask.scope.chat, job)).state;
 }
 
 function worldAtOf(store: Store, user: string, state: StoreState | null): WorldAt | null {
@@ -126,7 +126,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
   return async (ask: NearAsk): Promise<NearResult> => {
     const limit = Math.min(ask.limit ?? DEFAULT_NEAR_BEAR_LIMIT, MAX_NEAR_BEAR_CAP);
     const { scope, agent } = ask;
-    const state = ask.state !== undefined ? ask.state : await deps.store.afar(() => foldedStateOf(deps.store, ask));
+    const state = ask.state !== undefined ? ask.state : await foldedStateOf(deps.store, ask);
     const env = deps.store.envOf(scope.user);
     const viewer = agent.plays === undefined ? null : ((await deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) }, agent.plays)) ?? null);
 
@@ -153,7 +153,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
     // 1b. Cast records (characters + existing history/knowledge for cast_update or person spawns; omniscient callers only)
     const castPersonByRef = new Map<string, string>();
     const u = deps.store.user(scope.user);
-    if (u.chat(scope.chat) !== null) {
+    if ((await u.chat(scope.chat)) !== null) {
       const chats = chatLine(u, scope.chat);
       const chars = charactersOf(deps.store.db, scope.user, chats);
       for (const c of chars) {
@@ -172,7 +172,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
           }
         }
         if (NEAR_CAST_OPS.has(ask.kind)) {
-          const castRec = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), (agent as import("../shared/api").AgentRef).job ?? null));
+          const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), (agent as import("../shared/api").AgentRef).job ?? null);
           const queryTokens = nearTokens([ask.name, ask.words ?? ""].join(" "));
           for (const c of chars) {
             if (!namesNear(ask.name, c.name, nearDistance)) continue;

@@ -1,15 +1,13 @@
 // §4.56. Ledger settings, migrations, swipe precedence and the size of a ledger page.
 
-import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { migrate, Migrations } from "../../src/app/migrations";
 import { landedItem } from "../../src/cast/perceive";
 import { addCharacter } from "../../src/cast/record";
-import { STORE_MIGRATIONS } from "../../src/store";
 import { groupOf } from "../../src/app/setting-list";
 import type { ApiRoutes } from "../../src/shared/api";
-import { extractPeopleKeys, HARNESS_MIGRATIONS, parseBeatFirstLine, pieceIdOf, TURN_DEFAULTS, TURN_SETTINGS } from "../../src/turn";
+import { extractPeopleKeys, parseBeatFirstLine, pieceIdOf, TURN_DEFAULTS, TURN_SETTINGS } from "../../src/turn";
 import { replyProblems } from "../app/call";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -52,22 +50,14 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
     }
   });
 
-  test("HARNESS_MIGRATIONS creates the v31 ledger and scopes its populated history in v39", () => {
-    const db = new Database(":memory:");
+  test("PostgreSQL schema creates all turn_ledger* tables and trace_projection with trace_scope", async () => {
+    const { db, close } = await openTestPgDb();
     try {
-      const m30 = new Migrations();
-      m30.add("store", STORE_MIGRATIONS);
-      m30.add("harness", HARNESS_MIGRATIONS.filter((m) => m.version <= 30));
-      migrate(db, m30, { user: USER, version: "test", backups: null, now: () => 1000 });
-      const m38 = new Migrations();
-      m38.add("store", STORE_MIGRATIONS);
-      m38.add("harness", HARNESS_MIGRATIONS.filter(m => m.version <= 38));
-      const historyUpgrade = migrate(db, m38, { user: USER, version: "test", backups: null, now: () => 2000 });
-      expect(historyUpgrade.applied.map(m => m.version)).toEqual([31, 32, 33, 34, 35, 36, 37, 38]);
-      const tables = db
-        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'turn_ledger%' ORDER BY name")
-        .all()
-        .map((r) => r.name);
+      const tables = (
+        await db.all<{ table_name: string }>(
+          "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'turn_ledger%' ORDER BY table_name",
+        )
+      ).map((r) => r.table_name);
       expect(tables).toEqual([
         "turn_ledger",
         "turn_ledger_call",
@@ -78,34 +68,18 @@ describe("turn ledger parsers, settings, and migration (4.56 (a), (f))", () => {
         "turn_ledger_piece",
         "turn_ledger_speech",
       ]);
-      db.exec(`
-        INSERT INTO call (rowid,user,run,agent,n,started,ended,definition,model,connection,input,cache_read,cache_write,output,stop,is_save,cost_known)
-          VALUES (42,'u','r','a',1,2,3,'d','m','c',7,0,0,4,'end',1,1);
-        INSERT INTO agent_sent (user,run,agent,started,ord,definition,name,tokens,chosen)
-          VALUES ('u','r','a',1,0,'d','notes',8,'pin');
-        INSERT INTO turn_ledger_piece (user,turn,id,run,agent,definition,state,started,ended)
-          VALUES ('u','t','r::a','r','a','d','done',1,3);
-        INSERT INTO turn_ledger_call (user,turn,run,agent,call,input,at)
-          VALUES ('u','t','r','a',1,7,3);
-        INSERT INTO turn_ledger_speech (seq,user,turn,run,"from","to",text,at)
-          VALUES (13,'u','t','r','a','b','wave',3);
-      `);
-      const history = ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"];
-      const before = history.map(table => db.query<Record<string, unknown>, []>(`SELECT rowid AS original, * FROM ${table}`).get());
-      const latest = new Migrations();
-      latest.add("store", STORE_MIGRATIONS);
-      latest.add("harness", HARNESS_MIGRATIONS);
-      const upgraded = migrate(db, latest, { user: USER, version: "test", backups: null, now: () => 3000 });
-      expect(upgraded.applied.map(m => m.version)).toEqual([39, 40, 41, 42, 43, 44]);
-      for (const [index, table] of history.entries()) {
-        expect(db.query(`SELECT rowid AS original, * FROM ${table}`).all()).toEqual([
-          { ...before[index], trace_scope: "", ...(table === "turn_ledger_speech" && { source_seq: null }) },
-        ]);
+      for (const table of ["call", "agent_sent", "turn_ledger_piece", "turn_ledger_call", "turn_ledger_speech"]) {
+        const cols = (
+          await db.all<{ column_name: string }>(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1",
+            [table],
+          )
+        ).map((r) => r.column_name);
+        expect(cols).toContain("trace_scope");
       }
-      expect(db.query("SELECT * FROM trace_projection").all()).toEqual([]);
-      expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(await db.all("SELECT * FROM trace_projection")).toEqual([]);
     } finally {
-      db.close();
+      await close();
     }
   });
 });

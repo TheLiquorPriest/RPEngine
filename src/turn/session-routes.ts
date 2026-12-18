@@ -387,10 +387,10 @@ export interface SessionRoutesDeps {
 }
 
 /** The turn the chat's path ends at, the one his close hangs after; null where the chat has played none. */
-function newestTurn(s: UserStore, chat: string): string | null {
-  const row = s.chat(chat);
+async function newestTurn(s: UserStore, chat: string): Promise<string | null> {
+  const row = await s.chat(chat);
   if (row === null || row.head === null) return null;
-  return s.path(chat).findLast((e) => e.node === row.head)?.turn ?? null;
+  return (await s.path(chat)).findLast((e) => e.node === row.head)?.turn ?? null;
 }
 
 /**
@@ -415,8 +415,8 @@ export function sessionOps(deps: SessionRoutesDeps) {
     }
   };
   /** A session as the page shows it: RPH's view (for a closed one, what closed it and when, as RPH says), for a scene's session the id of the scene it was opened for, and for a standing session its human display name and sheet link. */
-  const shown = (user: string, view: SessionView, namer?: ChatSessionNamer): Infer<typeof sessionShown> => {
-    const scene = view.kind === "scene" ? turns.store.user(user).session(view.id)?.scene : undefined;
+  const shown = async (user: string, view: SessionView, namer?: ChatSessionNamer): Promise<Infer<typeof sessionShown>> => {
+    const scene = view.kind === "scene" ? (await turns.store.user(user).session(view.id))?.scene : undefined;
     const standingName = view.kind === "standing" ? (namer ?? new ChatSessionNamer(turns.store, user, view.chat)).resolve({ key: view.key ?? null, definition: view.agent ?? null }) : undefined;
     return {
       ...view,
@@ -441,7 +441,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
     async list(user: string, chat: string, ask: { after?: string | undefined; limit?: number | undefined }) {
       const page = await sessions.list(user, chat, { ...(ask.after === undefined ? {} : { after: ask.after }), ...(ask.limit === undefined ? {} : { limit: ask.limit }) });
       const namer = page.sessions.some((s) => s.kind === "standing") ? await ChatSessionNamer.createOffThread(turns.store, user, chat) : undefined;
-      return { items: page.sessions.map((s) => shown(user, s, namer)), next: page.next ?? null };
+      return { items: await Promise.all(page.sessions.map((s) => shown(user, s, namer))), next: page.next ?? null };
     },
     /** Standing sessions of a chat with display names, sheet links, window sizes, largest items, and last tidy times (ordered people -> heads -> Author). */
     async standing(user: string, chat: string) {
@@ -532,7 +532,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
       const scope = { user, chat, session: view.id };
       const carry: Carry = mode ?? "continuing";
       const [carried, compactions] = await Promise.all([sessions.carried(scope, carry), sessions.compactions(scope)]);
-      return { session: shown(user, view), carry, carried, compactions };
+      return { session: await shown(user, view), carry, carried, compactions };
     },
     /** Closes the Author's open scene as the user's own change, placed after the chat's newest turn: the close is written in the story record, and the scene's session closes with it. */
     async close(user: string, chat: string, id: string) {
@@ -541,9 +541,9 @@ export function sessionOps(deps: SessionRoutesDeps) {
       if (view.kind !== "scene") throw new RouteError(409, `Session ${view.id} is not a scene's: only a scene is closed by hand.`);
       if (view.state !== "open") throw new RouteError(409, `Session ${view.id} is closed already.`);
       if (turns.runs.chatsGoing().includes(chat)) throw new RouteError(409, `A turn of chat ${chat} is running: close the scene when it has ended.`);
-      const turn = newestTurn(s, chat);
+      const turn = await newestTurn(s, chat);
       if (turn === null) throw new RouteError(409, `Chat ${chat} has played no turn, so a close has no turn to hang after.`);
-      if (s.turn(turn)?.chat !== chat) throw new RouteError(409, `The newest turn on chat ${chat}'s path is another chat's, which a close would change as well: play a turn here first.`);
+      if ((await s.turn(turn))?.chat !== chat) throw new RouteError(409, `The newest turn on chat ${chat}'s path is another chat's, which a close would change as well: play a turn here first.`);
       const closed = await writes.run(() => closeOpenScene(turns.store, user, chat), "your close of a scene");
       let after: SessionView;
       try {
@@ -553,7 +553,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
         if (closed !== null) await writes.run(() => turns.store.user(user).undo(closed.change, "player"), "taking back your close of a scene");
         throw error;
       }
-      return { session: shown(user, after), scene: closed?.scene ?? null, change: closed?.change ?? null };
+      return { session: await shown(user, after), scene: closed?.scene ?? null, change: closed?.change ?? null };
     },
     /** The user's Undo of a close: takes back the change the close answered with, so the scene stands open in the story record, and opens the session again. */
     async reopen(user: string, chat: string, id: string, change?: number) {
@@ -561,7 +561,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
       if (view.state !== "closed") throw new RouteError(409, `Session ${view.id} is open.`);
       if (turns.runs.chatsGoing().includes(chat)) throw new RouteError(409, `A turn of chat ${chat} is running: take the close back when it has ended.`);
       if (change !== undefined) await writes.run(() => turns.store.user(user).undo(change, "player"), "taking back your close of a scene");
-      return { session: shown(user, await asked(() => sessions.reopen({ user, chat, session: view.id }))) };
+      return { session: await shown(user, await asked(() => sessions.reopen({ user, chat, session: view.id }))) };
     },
     /** Asks for the open session to be compacted: it runs at the session's next turn. Says whether it was asked, and the page's words for it. */
     async compact(user: string, chat: string, id: string) {
@@ -574,12 +574,12 @@ export function sessionOps(deps: SessionRoutesDeps) {
       const name = harnessSettings().find((s) => s.key === KEEP_TURNS.key)?.name ?? KEEP_TURNS.key;
       if (after.compactAsked === true) {
         const words = view.compactAsked === true ? "Compaction was asked for already: it runs at the session's next turn." : "Compaction is asked for: it runs at the session's next turn, the Author first given its chance to save what it wants kept.";
-        return { session: shown(user, after), asked: true, already: view.compactAsked === true, turns: after.turns, kept, words };
+        return { session: await shown(user, after), asked: true, already: view.compactAsked === true, turns: after.turns, kept, words };
       }
       const summarized = (await sessions.compactions(scope)).reduce((sum, c) => (c.stands && c.of === "turns" ? sum + c.turns.length : sum), 0);
       const played = `This session has played ${after.turns} ${after.turns === 1 ? "turn" : "turns"}${summarized > 0 ? `, ${summarized} of them under a summary already` : ""}`;
       const words = `There is nothing to compact yet. ${played}, and the newest ${kept} are always kept as they were, so a compaction waits until more than ${kept} of its turns have no summary. You can change that number on the Settings page, under "${name}".`;
-      return { session: shown(user, after), asked: false, already: false, turns: after.turns, kept, words };
+      return { session: await shown(user, after), asked: false, already: false, turns: after.turns, kept, words };
     },
     /** Undoes one compaction of a session by its id: from its next turn the turns the summary stood for are carried whole again; answers the session's compactions. */
     async uncompact(user: string, chat: string, id: string, compaction: string) {
@@ -587,32 +587,31 @@ export function sessionOps(deps: SessionRoutesDeps) {
       return { compactions: await asked(() => sessions.uncompact({ user, chat, session: view.id }, compaction)) };
     },
     /** The kept reports of the session measurement, newest received first, a page at a time: `after` is the id of the last report of the page before. */
-    measurements(user: string, query: { after?: string | undefined; limit: number }) {
+    async measurements(user: string, query: { after?: string | undefined; limit: number }) {
       const anchor = query.after === undefined
         ? null
-        : turns.store.db.query<{ at: number; id: string }, [string, string]>(
-            "SELECT at, id FROM measurement WHERE user = ? AND id = ?"
-          ).get(user, query.after);
+        : await turns.store.db.get<{ at: number; id: string }>(
+            'SELECT at, id FROM measurement WHERE "user" = $1 AND id = $2',
+            [user, query.after],
+          );
       const fetchLimit = query.limit + 1;
       const rows = anchor !== null
-        ? turns.store.db
-            .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string, number, number, string, number]>(
-              "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? AND (at < ? OR (at = ? AND id < ?)) ORDER BY at DESC, id DESC LIMIT ?"
-            )
-            .all(user, anchor.at, anchor.at, anchor.id, fetchLimit)
-        : turns.store.db
-            .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string, number]>(
-              "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? ORDER BY at DESC, id DESC LIMIT ?"
-            )
-            .all(user, fetchLimit);
+        ? await turns.store.db.all<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }>(
+            `SELECT id, at, (public.rpe_try_jsonb(report)->>'ran')::double precision AS ran, public.rpe_try_jsonb(report)->>'connection' AS connection, public.rpe_try_jsonb(report)->>'model' AS model, public.rpe_try_jsonb(report)#>>'{judge,connection}' AS judge, public.rpe_try_jsonb(report)->>'recommendation' AS recommendation FROM measurement WHERE "user" = $1 AND (at < $2 OR (at = $3 AND id < $4)) ORDER BY at DESC, id DESC LIMIT $5`,
+            [user, anchor.at, anchor.at, anchor.id, fetchLimit],
+          )
+        : await turns.store.db.all<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }>(
+            `SELECT id, at, (public.rpe_try_jsonb(report)->>'ran')::double precision AS ran, public.rpe_try_jsonb(report)->>'connection' AS connection, public.rpe_try_jsonb(report)->>'model' AS model, public.rpe_try_jsonb(report)#>>'{judge,connection}' AS judge, public.rpe_try_jsonb(report)->>'recommendation' AS recommendation FROM measurement WHERE "user" = $1 ORDER BY at DESC, id DESC LIMIT $2`,
+            [user, fetchLimit],
+          );
       const hasMore = rows.length > query.limit;
       const page = hasMore ? rows.slice(0, query.limit) : rows;
-      const items = page.map((r) => ({ id: r.id, at: r.at, ran: r.ran, connection: r.connection, model: r.model, judge: r.judge, recommended: r.recommendation.trim() !== "" }));
+      const items = page.map((r) => ({ id: r.id, at: r.at, ran: Number(r.ran), connection: r.connection, model: r.model, judge: r.judge, recommended: (r.recommendation ?? "").trim() !== "" }));
       return { items, next: hasMore ? (items[items.length - 1]?.id ?? null) : null };
     },
     /** One kept report of the session measurement, whole as it was sent, with when RPE received it. */
-    measurement(user: string, id: string) {
-      const row = turns.store.db.query<{ id: string; at: number; report: string }, [string, string]>("SELECT id, at, report FROM measurement WHERE user = ? AND id = ?").get(user, id);
+    async measurement(user: string, id: string) {
+      const row = await turns.store.db.get<{ id: string; at: number; report: string }>('SELECT id, at, report FROM measurement WHERE "user" = $1 AND id = $2', [user, id]);
       if (row === null) throw new RouteError(404, `RPE holds no report ${id} of the session measurement.`);
       return { id: row.id, at: row.at, report: JSON.parse(row.report) as Infer<typeof measurementReport> };
     },
@@ -806,26 +805,29 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
         const view = await found(user, params.chat, params.session);
         const anchor = query.after === undefined
           ? null
-          : turns.store.db.query<{ at: number; turn: string }, [string, string, string, string]>(
-              "SELECT MIN(received) AS at, turn FROM turn_run WHERE user = ? AND chat = ? AND session = ? AND turn = ? GROUP BY turn"
-            ).get(user, params.chat, view.id, query.after);
+          : await turns.store.db.get<{ at: number; turn: string }>(
+              'SELECT MIN(received) AS at, turn FROM turn_run WHERE "user" = $1 AND chat = $2 AND session = $3 AND turn = $4 GROUP BY turn',
+              [user, params.chat, view.id, query.after],
+            );
         const fetchLimit = query.limit + 1;
         const pagedTurns = anchor !== null
-          ? turns.store.db.query<{ turn: string; at: number }, [string, string, string, number, number, string, number]>(
-              "SELECT turn, MIN(received) AS at FROM turn_run WHERE user = ? AND chat = ? AND session = ? GROUP BY turn HAVING at < ? OR (at = ? AND turn < ?) ORDER BY at DESC, turn DESC LIMIT ?"
-            ).all(user, params.chat, view.id, anchor.at, anchor.at, anchor.turn, fetchLimit)
-          : turns.store.db.query<{ turn: string; at: number }, [string, string, string, number]>(
-              "SELECT turn, MIN(received) AS at FROM turn_run WHERE user = ? AND chat = ? AND session = ? GROUP BY turn ORDER BY at DESC, turn DESC LIMIT ?"
-            ).all(user, params.chat, view.id, fetchLimit);
+          ? await turns.store.db.all<{ turn: string; at: number }>(
+              'SELECT turn, MIN(received) AS at FROM turn_run WHERE "user" = $1 AND chat = $2 AND session = $3 GROUP BY turn HAVING MIN(received) < $4 OR (MIN(received) = $4 AND turn < $5) ORDER BY at DESC, turn DESC LIMIT $6',
+              [user, params.chat, view.id, anchor.at, anchor.turn, fetchLimit],
+            )
+          : await turns.store.db.all<{ turn: string; at: number }>(
+              'SELECT turn, MIN(received) AS at FROM turn_run WHERE "user" = $1 AND chat = $2 AND session = $3 GROUP BY turn ORDER BY at DESC, turn DESC LIMIT $4',
+              [user, params.chat, view.id, fetchLimit],
+            );
         const hasMore = pagedTurns.length > query.limit;
         const page = hasMore ? pagedTurns.slice(0, query.limit) : pagedTurns;
         const runsByTurn = new Map<string, string[]>();
         if (page.length > 0) {
-          const placeholders = page.map(() => "?").join(", ");
           const turnIds = page.map((r) => r.turn);
-          for (const r of turns.store.db.query<{ id: string; turn: string }, string[]>(
-            `SELECT id, turn FROM turn_run WHERE user = ? AND chat = ? AND session = ? AND turn IN (${placeholders}) ORDER BY received, rowid`
-          ).all(user, params.chat, view.id, ...turnIds)) {
+          for (const r of await turns.store.db.all<{ id: string; turn: string }>(
+            'SELECT id, turn FROM turn_run WHERE "user" = $1 AND chat = $2 AND session = $3 AND turn = ANY($4::text[]) ORDER BY received, id',
+            [user, params.chat, view.id, JSON.stringify(turnIds)],
+          )) {
             let list = runsByTurn.get(r.turn);
             if (list === undefined) {
               list = [];
@@ -834,7 +836,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
             list.push(r.id);
           }
         }
-        const onPath = new Map(s.path(params.chat).flatMap((e) => (e.turn === null ? [] : [e.turn])).map((turn, i) => [turn, i + 1]));
+        const onPath = new Map((await s.path(params.chat)).flatMap((e) => (e.turn === null ? [] : [e.turn])).map((turn, i) => [turn, i + 1]));
         const items = page.map((w) => ({ turn: w.turn, n: onPath.get(w.turn) ?? null, at: w.at, runs: runsByTurn.get(w.turn) ?? [] }));
         return { items, next: hasMore ? (items[items.length - 1]?.turn ?? null) : null };
       },
@@ -850,7 +852,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       handle: async ({ user, body }) => {
         const id = crypto.randomUUID();
         const at = Date.now();
-        await writes.run(() => turns.store.db.query("INSERT INTO measurement (user, id, at, report) VALUES (?, ?, ?, ?)").run(user, id, at, JSON.stringify(body)), "a session measurement's report");
+        await writes.run((tx) => tx.run('INSERT INTO measurement ("user", id, at, report) VALUES ($1, $2, $3, $4)', [user, id, at, JSON.stringify(body)]), "a session measurement's report");
         return { id, at };
       },
     }),

@@ -6,8 +6,9 @@
 // in the harness database (`turn_mark`), every row carrying the user; given with the turn in the chat's list
 // and in its detail.
 
-import type { Database } from "bun:sqlite";
-import type { WriteQueue } from "../app";
+import type { PgDb, PgTx } from "../app";
+import type { Writes } from "./kv";
+import { pgTextArray } from "../store/pg-sql";
 
 /** What a mark says of its turn. */
 export type MarkKind = "interrupted" | "saved-otherwise" | "edited-reply" | "edited-message" | "inserted-message";
@@ -28,35 +29,44 @@ interface MarkRow {
 
 export class TurnMarks {
   constructor(
-    private readonly db: Database,
-    private readonly writes: WriteQueue,
+    private readonly db: PgDb,
+    private readonly writes: Writes,
   ) {}
 
   /** Sets a mark on each of `turns`, inside a write; one already set (the same kind, and message) keeps the time it was first set. */
-  set(db: Database, user: string, turns: readonly string[], kind: MarkKind, at: number, message: string | null = null): void {
-    const put = db.query("INSERT INTO turn_mark (user, turn, kind, message, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (user, turn, kind, message) DO NOTHING");
-    for (const turn of turns) put.run(user, turn, kind, message ?? "", at);
+  async set(db: PgTx, user: string, turns: readonly string[], kind: MarkKind, at: number, message: string | null = null): Promise<void> {
+    const msg = message ?? "";
+    for (const turn of turns) {
+      await db.run(
+        'INSERT INTO turn_mark ("user", turn, kind, message, at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("user", turn, kind, message) DO NOTHING',
+        [user, turn, kind, msg, at],
+      );
+    }
   }
 
   /** Sets marks in a write of its own. */
   async mark(user: string, turns: readonly string[], kind: MarkKind, at: number, message: string | null = null): Promise<void> {
     if (turns.length === 0) return;
-    await this.writes.run((db) => this.set(db, user, turns, kind, at, message), `marking turns ${kind}`);
+    await this.writes.run(async (db) => await this.set(db, user, turns, kind, at, message), `marking turns ${kind}`);
   }
 
   /** A continue's held turn joining the turn it extended, inside the write: its marks become that turn's. */
-  join(db: Database, user: string, held: string, into: string): void {
-    db.run("INSERT OR IGNORE INTO turn_mark (user, turn, kind, message, at) SELECT user, ?, kind, message, at FROM turn_mark WHERE user = ? AND turn = ?", [into, user, held]);
-    db.run("DELETE FROM turn_mark WHERE user = ? AND turn = ?", [user, held]);
+  async join(db: PgTx, user: string, held: string, into: string): Promise<void> {
+    await db.run(
+      'INSERT INTO turn_mark ("user", turn, kind, message, at) SELECT "user", $1, kind, message, at FROM turn_mark WHERE "user" = $2 AND turn = $3 ON CONFLICT ("user", turn, kind, message) DO NOTHING',
+      [into, user, held],
+    );
+    await db.run('DELETE FROM turn_mark WHERE "user" = $1 AND turn = $2', [user, held]);
   }
 
   /** The marks of each of `turns`, in the order they were set; a turn with none is left out. */
-  of(user: string, turns: readonly string[]): Map<string, TurnMark[]> {
+  async of(user: string, turns: readonly string[]): Promise<Map<string, TurnMark[]>> {
     const out = new Map<string, TurnMark[]>();
     if (turns.length === 0) return out;
-    const rows = this.db
-      .query<MarkRow, string[]>(`SELECT turn, kind, message, at FROM turn_mark WHERE user = ? AND turn IN (${turns.map(() => "?").join(", ")}) ORDER BY at, rowid`)
-      .all(user, ...turns);
+    const rows = await this.db.all<MarkRow>(
+      `SELECT turn, kind, message, at FROM turn_mark WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")}) ORDER BY at, kind, message`,
+      [user, JSON.stringify(turns)],
+    );
     for (const r of rows) {
       const mark: TurnMark = { kind: r.kind, message: r.message === "" ? null : r.message, at: r.at };
       const list = out.get(r.turn);
@@ -67,7 +77,7 @@ export class TurnMarks {
   }
 
   /** The marks of one turn. */
-  ofTurn(user: string, turn: string): TurnMark[] {
-    return this.of(user, [turn]).get(turn) ?? [];
+  async ofTurn(user: string, turn: string): Promise<TurnMark[]> {
+    return (await this.of(user, [turn])).get(turn) ?? [];
   }
 }

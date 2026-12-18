@@ -73,11 +73,11 @@ const givenReply = shape.named(
 export async function givenIn(turns: Turns, user: string, chat: string): Promise<Infer<typeof givenReply>> {
   const store = turns.store.user(user);
   // The newest turn on the path that RPE ran, read in the session it played in; a turn a migration carried played in none.
-  const path = store.path(chat);
+  const path = await store.path(chat);
   let run: RunRecord | null = null;
   for (let at = path.length - 1; at >= 0 && run === null; at--) {
     const turn = path[at]?.turn ?? null;
-    const record = turn === null ? null : turns.runs.record(user, turn);
+    const record = turn === null ? null : await turns.runs.record(user, turn);
     run = record === null || record.session === CARRIED_SESSION ? null : record;
   }
   const turn = run?.turn ?? null;

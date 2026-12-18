@@ -17,7 +17,7 @@
 
 import type { AgentRef, Scope, TraceRecord, Usage, UsageCost } from "../app/host-contracts";
 import type { StopTurnOptions } from "./waits";
-import { type Infer, jobRow, lineLog, WriteQueue, rawRoute, route, RouteError, shape } from "../app";
+import { type Infer, jobRow, lineLog, type PgDb, rawRoute, route, RouteError, shape } from "../app";
 import { ConfigRead } from "../app/config-read";
 import { PAGE_SETTINGS } from "../app/page-settings";
 import { TurnMarks } from "./marks";
@@ -29,6 +29,7 @@ import { safePictureMime } from "../shared/picture-failures";
 import { addUsage } from "../shared/usage-sum";
 import { cleanPicturePath, collectTurnPictures } from "./pictures";
 import { type ChangeRow, JoinedTurnError, type NodeView, type ValuesShown } from "../store";
+import { pgTextArray } from "../store/pg-sql";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import { toldOf, toldRows } from "./events";
@@ -204,10 +205,10 @@ function turnRows(turns: Pick<Turns, "store" | "marks" | "calls">, settings: () 
    * nothing to the chat, so how it ended is its own, said among the turn's runs, and never what became of the turn's reply. With it, the
    * jobs its runs started (`jobs`, by the turn each was started under) and what the kept rows of its calls weigh (`weighed`, the same).
    */
-  const summary = (user: string, chat: string, r: ListedRun, all: ListedRun[], jobs: ReadonlyMap<string, Infer<typeof jobRow>[]>, weighed: Weighed, pieceCalls: ReadonlyMap<string, readonly PieceCallUsage[]>, page?: { messages: Map<string, string | null>; path: Set<string>; marks: ReturnType<TurnMarks["of"]> }) => {
+  const summary = async (user: string, chat: string, r: ListedRun, all: ListedRun[], jobs: ReadonlyMap<string, Infer<typeof jobRow>[]>, weighed: Weighed, pieceCalls: ReadonlyMap<string, readonly PieceCallUsage[]>, page?: { messages: Map<string, string | null>; path: Set<string>; marks: Awaited<ReturnType<TurnMarks["of"]>> }) => {
     const store = turns.store.user(user);
-    const message = page ? page.messages.get(r.turn) : store.turn(r.turn)?.message;
-    const onPath = r.status === "running" || (page ? page.path.has(r.turn) : store.path(chat).some((e) => e.turn === r.turn));
+    const message = page ? page.messages.get(r.turn) : (await store.turn(r.turn))?.message;
+    const onPath = r.status === "running" || (page ? page.path.has(r.turn) : (await store.path(chat)).some((e) => e.turn === r.turn));
     const said = all.findLast(run => run.kind !== "settle") ?? r;
     const under = playedUnder(r.turn, all);
     const kept = under.flatMap((each) => weighed.get(each) ?? []);
@@ -224,7 +225,7 @@ function turnRows(turns: Pick<Turns, "store" | "marks" | "calls">, settings: () 
       onPath,
       message: message ?? null,
       status: r.status === "running" ? r.status : said.status,
-      marks: page ? page.marks.get(r.turn) ?? [] : turns.marks.ofTurn(user, r.turn),
+      marks: page ? page.marks.get(r.turn) ?? [] : await turns.marks.ofTurn(user, r.turn),
       timings: momentsOf(said),
       usage: spent(all, pieces),
       ...(preBuildUsage ? { preBuildUsage: true as const } : {}),
@@ -234,9 +235,9 @@ function turnRows(turns: Pick<Turns, "store" | "marks" | "calls">, settings: () 
   };
 
   /** Calls recorded under these turns by non-job runs (the turn's own runs and standing pieces tagged with the turn), grouped by turn. */
-  const callsByTurn = (user: string, under: readonly string[]) => {
+  const callsByTurn = async (user: string, under: readonly string[]) => {
     const by = new Map<string, PieceCallUsage[]>();
-    for (const c of turns.calls.ofTurns(user, under)) {
+    for (const c of await turns.calls.ofTurns(user, under)) {
       if (c.job !== null || c.turn === null) continue;
       const of = by.get(c.turn);
       if (of === undefined) by.set(c.turn, [c]);
@@ -250,10 +251,10 @@ function turnRows(turns: Pick<Turns, "store" | "marks" | "calls">, settings: () 
    * was started under, each by its row as a list of jobs shows it: a job is tied to its turn through its own record, read once for
    * all the turns a reply lists.
    */
-  const jobsUnder = (user: string, under: readonly string[]): Map<string, Infer<typeof jobRow>[]> => {
+  const jobsUnder = async (user: string, under: readonly string[]): Promise<Map<string, Infer<typeof jobRow>[]>> => {
     const shared = settings();
     const by = new Map<string, Infer<typeof jobRow>[]>();
-    for (const job of jobsOfTurns(turns.store.db, user, under)) {
+    for (const job of await jobsOfTurns(turns.store.db, user, under)) {
       const turn = job.scope.turn;
       if (turn === undefined) continue;
       const of = by.get(turn);
@@ -276,46 +277,52 @@ export interface TurnPage {
   briefChars: number;
 }
 
-function projected(store: Store, user: string, chat: string) {
-  return store.user(user).projectedHead(chat).state;
+async function projected(store: Store, user: string, chat: string) {
+  return (await store.user(user).projectedHead(chat)).state;
 }
 
 async function prepareHead(store: Store, user: string, chat: string) {
   await store.projections.ensureReady(user, chat);
 }
 
-export function projectTurnPage(store: Store, _head: () => StoreState, input: TurnPage): Infer<typeof turnsReply> {
+export async function projectTurnPage(store: Store, _head: () => Promise<StoreState> | StoreState, input: TurnPage): Promise<Infer<typeof turnsReply>> {
   const { user, chat, limit, before, live, weights, briefChars } = input;
-  const { db } = store;
-  const { ids, runs, more } = listedRuns(db, user, chat, limit, before, live);
-  const under = ids.flatMap(id => playedUnder(id, runs.get(id)!));
-  // These readers share the worker's query-only connection. No writes are enqueued.
-  const writes = new WriteQueue(db, 0);
-  const calls = new CallRows(db, writes, lineLog(() => {}));
-  const marks = new TurnMarks(db, writes);
+  const db = store.db as PgDb;
+  const { ids, runs, more } = await listedRuns(db, user, chat, limit, before, live);
+  const under = ids.flatMap((id) => playedUnder(id, runs.get(id)!));
+  // Query-only page projection: no writes are enqueued.
+  const noWrites = { run: <T>() => Promise.reject(new Error("read_only")) as Promise<T> };
+  const calls = new CallRows(db, noWrites, lineLog(() => {}));
+  const marks = new TurnMarks(db, noWrites);
   const { summary, callsByTurn, jobsUnder } = turnRows({ store, calls, marks }, () =>
     new ConfigRead([{ level: "global", file: "", config: { pages: { briefChars } }, problem: null }], null));
-  const jobs = jobsUnder(user, under);
-  const weighed = calls.weighedOfTurns(user, under, weights);
-  const pieces = callsByTurn(user, under);
+  const [jobs, weighed, pieces] = await Promise.all([
+    jobsUnder(user, under),
+    calls.weighedOfTurns(user, under, weights),
+    callsByTurn(user, under),
+  ]);
   const selected = JSON.stringify(ids);
-  const messages = db.query<{ id: string; message: string | null }, [string, string]>(
-    "SELECT id,message FROM turn WHERE user=? AND id IN (SELECT value FROM json_each(?))").all(user, selected);
-  // The path is one JSON column. Test membership once in SQLite and return only page hits.
-  const path = ids.length === 0 ? [] : db.query<{ id: string }, [string, string, string]>(`
-    SELECT json_extract(e.value,'$.turn') AS id FROM chat c CROSS JOIN json_each(c.path) e
-    WHERE c.user=? AND c.id=? AND json_extract(e.value,'$.turn') IN (SELECT value FROM json_each(?))`).all(user, chat, selected);
-  const page = { messages: new Map(messages.map(r => [r.id, r.message])), path: new Set(path.map(r => r.id)), marks: marks.of(user, ids) };
-  const world = db.query<{ world: string | null }, [string, string]>("SELECT world FROM chat WHERE user=? AND id=?").get(user, chat);
-  const held = world?.world == null ? undefined : realitiesHeld(projected(store, user, chat));
-  const turns = ids.map(id => {
+  const messages = ids.length === 0 ? [] : await db.all<{ id: string; message: string | null }>(
+    `SELECT id, message FROM turn WHERE "user" = $1 AND id = ANY(${pgTextArray("$2")})`,
+    [user, selected],
+  );
+  const path = ids.length === 0 ? [] : await db.all<{ id: string }>(
+    `SELECT e->>'turn' AS id FROM chat c CROSS JOIN LATERAL jsonb_array_elements(public.rpe_try_jsonb(c.path)) e
+     WHERE c."user" = $1 AND c.id = $2 AND (e->>'turn') = ANY(${pgTextArray("$3")})`,
+    [user, chat, selected],
+  );
+  const page = { messages: new Map(messages.map((r) => [r.id, r.message])), path: new Set(path.map((r) => r.id)), marks: await marks.of(user, ids) };
+  const world = await db.get<{ world: string | null }>('SELECT world FROM chat WHERE "user" = $1 AND id = $2', [user, chat]);
+  const held = world?.world == null ? undefined : realitiesHeld(await projected(store, user, chat));
+  const turns = [];
+  for (const id of ids) {
     const all = runs.get(id)!;
-    const latest = all.findLast(run => run.status === "running" && live.includes(run)) ?? all.at(-1)!;
-    return {
-      ...summary(user, chat, latest, all, jobs, weighed, pieces, page),
+    const latest = all.findLast((run) => run.status === "running" && live.includes(run)) ?? all.at(-1)!;
+    turns.push({
+      ...(await summary(user, chat, latest, all, jobs, weighed, pieces, page)),
       runs: all.map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE, ...(run.usageCostKnown === false ? { preBuildUsage: true as const } : {}) })),
-    };
-  });
+    });
+  }
   return { turns, more, ...(held === undefined ? {} : { realities: held }) };
 }
 
@@ -331,16 +338,16 @@ export function turnOps(deps: TurnRoutesDeps) {
    * it joined: thrown as the store throws it, for the server to answer in its one place. A turn the chat does not hold is for
    * the route's own 404.
    */
-  const notJoined = (user: string, chat: string, turn: string): void => {
-    const row = turns.store.user(user).turn(turn);
+  const notJoined = async (user: string, chat: string, turn: string): Promise<void> => {
+    const row = await turns.store.user(user).turn(turn);
     if (row !== null && row.chat === chat && row.joined !== null) throw new JoinedTurnError(turn, row.joined);
   };
 
   /** The turn of the chat as kept (its latest run); a 404 for a turn the chat does not have, a run whose turn the store no longer holds among them. */
-  const turnOf = (user: string, chat: string, turn: string): RunRecord => {
-    notJoined(user, chat, turn);
-    const r = turns.runs.record(user, turn);
-    if (r === null || r.chat !== chat || turns.store.user(user).turn(turn) === null) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
+  const turnOf = async (user: string, chat: string, turn: string): Promise<RunRecord> => {
+    await notJoined(user, chat, turn);
+    const r = await turns.runs.record(user, turn);
+    if (r === null || r.chat !== chat || (await turns.store.user(user).turn(turn)) === null) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     return r;
   };
 
@@ -359,9 +366,9 @@ export function turnOps(deps: TurnRoutesDeps) {
    * extended, the folder its run played in, which holds the run's files, as `RunView.held` names it.
    */
   const filesOf = async (user: string, chat: string, turn: string): Promise<{ scope: Scope & { turn: string }; folder: string | null }> => {
-    const row = turns.store.user(user).turn(turn);
-    const held = row !== null && row.chat === chat && row.joined !== null ? turns.runs.byHeld(user, turn) : null;
-    return held !== null ? runFolder(held) : folderOf(turnOf(user, chat, turn));
+    const row = await turns.store.user(user).turn(turn);
+    const held = row !== null && row.chat === chat && row.joined !== null ? await turns.runs.byHeld(user, turn) : null;
+    return held !== null ? runFolder(held) : folderOf(await turnOf(user, chat, turn));
   };
 
   /**
@@ -431,13 +438,18 @@ export function turnOps(deps: TurnRoutesDeps) {
    * What a turn, or a job he started (R-27), was told as it went: its gap checks, consents and rules fired from their tables; a
    * turn's attachments and drops from what else RPH told of it.
    */
-  const toldTo = (user: string, of: { turn: string } | { job: string }) => {
+  const toldTo = async (user: string, of: { turn: string } | { job: string }) => {
     const { db } = turns.store;
-    const other = "turn" in of ? toldOf(db, user, of.turn) : [];
+    const other = "turn" in of ? await toldOf(db, user, of.turn) : [];
+    const [gapChecks, consents, rules] = await Promise.all([
+      toldRows(db, user, "gap-check", of),
+      toldRows(db, user, "consent", of),
+      toldRows(db, user, "rule", of),
+    ]);
     return {
-      gapChecks: toldRows(db, user, "gap-check", of).map((r) => ({ check: r.body, at: r.at })),
-      consents: toldRows(db, user, "consent", of).map((r) => ({ grant: r.body, at: r.at })),
-      rules: toldRows(db, user, "rule", of).map((r) => ({ firing: r.body, at: r.at })),
+      gapChecks: gapChecks.map((r) => ({ check: r.body, at: r.at })),
+      consents: consents.map((r) => ({ grant: r.body, at: r.at })),
+      rules: rules.map((r) => ({ firing: r.body, at: r.at })),
       attachments: other.flatMap((t) => {
         if (t.kind !== "attachments" || !isRecord(t.body)) return [];
         // The purpose its start named is kept in the moment RPH told; a record from before purposes has none.
@@ -452,11 +464,11 @@ export function turnOps(deps: TurnRoutesDeps) {
    * A turn's changes by lane, each lane's in the order recorded, the lanes in the order first written to. A turn dropped with nothing
    * saved took its staged changes with it (plan §6.3): none of them reads as applied.
    */
-  const changesByLane = (user: string, turn: string): { lane: string; changes: ChangeView[] }[] => {
+  const changesByLane = async (user: string, turn: string): Promise<{ lane: string; changes: ChangeView[] }[]> => {
     const store = turns.store.user(user);
-    const dropped = store.turn(turn)?.status === "dropped";
+    const dropped = (await store.turn(turn))?.status === "dropped";
     const lanes = new Map<string, ChangeView[]>();
-    for (const c of store.changes(turn)) {
+    for (const c of await store.changes(turn)) {
       if (c.op === "cast.observe") continue;
       const shown = changeOf(shownChange(c));
       if (dropped) shown.applied = false;
@@ -468,19 +480,21 @@ export function turnOps(deps: TurnRoutesDeps) {
   };
 
   /** For a turn a migration carried: its message and swipe, and the old engine's record of it as the migration kept it; null for any other. */
-  const carriedOf = (user: string, turn: string): { message: string; swipe: number; record: JsonValue } | null => {
+  const carriedOf = async (user: string, turn: string): Promise<{ message: string; swipe: number; record: JsonValue } | null> => {
     const { db } = turns.store;
-    if (db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'imported_record'").get()?.n !== 1) return null;
-    const row = db.query<{ message: string; swipe: number; record: string }, [string, string]>("SELECT message, swipe, record FROM imported_record WHERE user = ? AND turn = ?").get(user, turn);
-    return row === null ? null : { message: row.message, swipe: row.swipe, record: JSON.parse(row.record) as JsonValue };
+    const row = await db.get<{ message: string; swipe: number; record: string }>(
+      'SELECT message, swipe, record FROM imported_record WHERE "user" = $1 AND turn = $2',
+      [user, turn],
+    );
+    return row === null ? null : { message: row.message, swipe: Number(row.swipe), record: JSON.parse(row.record) as JsonValue };
   };
 
   /**
    * The feedback a swipe or a regenerate was asked with (R-198), as the turn keeps it: the newest kept word, where it holds words, and where
    * it stands by the breakdown's word on it. None where no feedback with words stands.
    */
-  const feedbackAsked = (user: string, chat: string, turn: string): AskedLine[] => {
-    const told = toldOf(turns.store.db, user, turn);
+  const feedbackAsked = async (user: string, chat: string, turn: string): Promise<AskedLine[]> => {
+    const told = await toldOf(turns.store.db, user, turn);
     const kept = told.findLast((t) => t.kind === FEEDBACK_TOLD);
     const body = kept?.body;
     if (kept === undefined || !isRecord(body) || body.found !== "separated" || typeof body.text !== "string") return [];
@@ -492,8 +506,8 @@ export function turnOps(deps: TurnRoutesDeps) {
 
   /** One turn of the chat as its route gives it, read on from record `from` of the run `run` names. */
   const turnRead = async (user: string, chat: string, turn: string, run: string | undefined, from: number, traceMode: TurnTraceMode | "selected" = "all") => {
-    const r = turnOf(user, chat, turn);
-    const turnRuns = turns.runs.ofTurn(user, r.turn);
+    const r = await turnOf(user, chat, turn);
+    const turnRuns = await turns.runs.ofTurn(user, r.turn);
     // Its runs' records, each kept in the folder it played in: a continue that joined this turn played in its own held turn's.
     const folders = playedUnder(r.turn, turnRuns);
     let records: TraceRecord[] = [];
@@ -548,41 +562,46 @@ export function turnOps(deps: TurnRoutesDeps) {
     const said = turnRuns.findLast(run => run.kind !== "settle") ?? r;
     const weighed = await weighedUnder(user, folders);
     const { scope, folder } = await folderOf(r);
-    const toldRows = toldOf(turns.store.db, user, r.turn);
-    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: traceMode === "all" });
+    const toldRowsList = await toldOf(turns.store.db, user, r.turn);
+    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows: toldRowsList, files: turns.files, verifyFiles: traceMode === "all" });
     const ledgerSnap = await turns.ledger.read(user, r.chat, r.turn).catch(() => null);
     const enginePermission =
       ledgerSnap?.enginePermission ??
       (await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => undefined));
-    const { quests, threads, record, unsettled } = await turns.store.afar(() => {
-      const u = turns.store.user(user);
-      const story = StoryRecord.read(turns.store, user, storyAt(u, r.chat, r.turn));
-      return {
-        quests: questsTouchedOf(story, r.turn),
-        threads: threadsTouchedOf(story, r.turn),
-        record: turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn }),
-        unsettled: u.turn(r.turn) === null ? [] : u.unsettledOf(r.chat, r.turn).map((item) => ({ change: changeOf(item.change), lane: item.change.lane, turn: item.turn, about: item.about, why: item.why })),
-      };
-    });
+    const u = turns.store.user(user);
+    const story = await StoryRecord.read(turns.store, user, await storyAt(u, r.chat, r.turn));
+    const turnRow = await u.turn(r.turn);
+    const quests = questsTouchedOf(story, r.turn);
+    const threads = threadsTouchedOf(story, r.turn);
+    const record = await turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn });
+    const unsettled = turnRow === null ? [] : (await u.unsettledOf(r.chat, r.turn)).map((item) => ({ change: changeOf(item.change), lane: item.change.lane, turn: item.turn, about: item.about, why: item.why }));
+    const [turnSummary, turnChanges, turnTold, turnCarried, turnAsked, turnWhole] = await Promise.all([
+      summary(user, chat, r, turnRuns, await jobsUnder(user, folders), weighed, await callsByTurn(user, folders)),
+      changesByLane(user, r.turn),
+      toldTo(user, { turn: r.turn }),
+      carriedOf(user, r.turn),
+      (async () => [...(await turns.requests.ofTurn(user, r.turn, turnRow?.message ?? null)), ...(await feedbackAsked(user, r.chat, r.turn))])(),
+      turnWholeFiles(turns.store.db as PgDb, user, r.turn),
+    ]);
     return {
-      ...summary(user, chat, r, turnRuns, jobsUnder(user, folders), weighed, callsByTurn(user, folders)),
+      ...turnSummary,
       chat: r.chat,
-      intent: turns.store.user(user).turn(r.turn)?.intent ?? null,
+      intent: turnRow?.intent ?? null,
       reply: { text: said.reply, progress: [...said.progress] },
       emptyReply: await turns.lane.emptyReplyLeft(user, r.turn),
       error: said.error,
       trace: records.filter(within),
       lore: await keptLore(r),
       runs: await runsOf(turnRuns, runs, within),
-      prompt: turns.prompts.located(user, r.turn),
-      asked: [...turns.requests.ofTurn(user, r.turn, turns.store.user(user).turn(r.turn)?.message ?? null), ...feedbackAsked(user, r.chat, r.turn)],
+      prompt: await turns.prompts.located(user, r.turn),
+      asked: turnAsked,
       record,
       found: foundTools(records),
       todos: openTodos(records),
-      changes: changesByLane(user, r.turn),
+      changes: turnChanges,
       unsettled,
-      told: toldTo(user, { turn: r.turn }),
-      carried: carriedOf(user, r.turn),
+      told: turnTold,
+      carried: turnCarried,
       card: `/api/v1/chats/${encodeURIComponent(r.chat)}/turns/${encodeURIComponent(r.turn)}/card`,
       quests,
       threads,
@@ -604,7 +623,7 @@ export function turnOps(deps: TurnRoutesDeps) {
         })),
         lost: inventory.lost,
       },
-      wholeFiles: turnWholeFiles(turns.store.db, user, r.turn),
+      wholeFiles: turnWhole,
       ...(enginePermission !== undefined ? { enginePermission } : {}),
       promises: ledgerSnap?.promises ?? [],
     };
@@ -641,7 +660,7 @@ export function turnOps(deps: TurnRoutesDeps) {
     async list(user: string, chat: string, ask: { limit?: number | undefined; before?: string | undefined }, signal?: AbortSignal) {
       const { turnsPage } = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
       const limit = Math.min(ask.limit ?? turnsPage.size, turnsPage.most);
-      if (ask.before !== undefined) notJoined(user, chat, ask.before);
+      if (ask.before !== undefined) await notJoined(user, chat, ask.before);
       await turns.calls.settled();
       const weights = await deps.weights(user);
       signal?.throwIfAborted();
@@ -652,8 +671,7 @@ export function turnOps(deps: TurnRoutesDeps) {
       const briefChars = Number(deps.shared().value(PAGE_SETTINGS.find(s => s.key === "pages.briefChars")!));
       const input = { user, chat, limit, before: ask.before, weights, live, briefChars };
       await prepareHead(turns.store, user, chat);
-      if (!turns.app) return projectTurnPage(turns.store, () => projected(turns.store, user, chat), input);
-      return turns.app.workers.run("turnPage", { ...input, brief: turns.store.workerBrief() }, [], signal ? { signal } : {});
+      return await projectTurnPage(turns.store, () => projected(turns.store, user, chat), input);
     },
     /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
     async files(user: string, chat: string, turn: string) {
@@ -675,7 +693,7 @@ export function turnOps(deps: TurnRoutesDeps) {
     },
     /** Stops a turn going on now (or, with `{ only: "owed" }`, only its post-reply owed pieces); says whether anything was stopped. */
     async stop(user: string, chat: string, turn: string, options?: StopTurnOptions) {
-      turnOf(user, chat, turn);
+      await turnOf(user, chat, turn);
       return { stopped: await turns.lane.stop(user, turn, options) };
     },
     /** Settle now: a run on the chat's newest turn that writes nothing into the chat; the turn and the run begun, or a refusal in the turn-errors part's words (409). */
@@ -686,17 +704,17 @@ export function turnOps(deps: TurnRoutesDeps) {
     },
     /** The chat's turns that stopped before they finished and can be gone on with, the newest first; or one of them. */
     async halted(user: string, chat: string, turn?: string) {
-      if (turn !== undefined) notJoined(user, chat, turn);
+      if (turn !== undefined) await notJoined(user, chat, turn);
       return { halted: (await turns.lane.halted(user, chat, turn)).map((found) => haltedShownOf(found.row, found.resumable)) };
     },
     /** Goes on with a stopped turn (Resume): Lumiverse is asked for the reply again, which goes on with the turn's work; or why nothing began. */
     async goOn(user: string, chat: string, turn: string, ask: Infer<typeof goOnAsk>) {
-      notJoined(user, chat, turn);
+      await notJoined(user, chat, turn);
       return await turns.lane.goOn(user, chat, turn, ask);
     },
     /** Lets a stopped turn go (Discard this attempt): an attempt that saved nothing is dropped with what it staged. */
     async letGo(user: string, chat: string, turn: string) {
-      notJoined(user, chat, turn);
+      await notJoined(user, chat, turn);
       return { let: await turns.lane.letGo(user, chat, turn) };
     },
     /** One file of a turn's folder, by its path below the folder, as text; no path leaves the folder. */
@@ -717,22 +735,22 @@ export function turnOps(deps: TurnRoutesDeps) {
     },
     /** The structured ledger for one turn, with no trace embedded (4.56). */
     async ledger(user: string, chat: string, turn: string) {
-      turnOf(user, chat, turn);
+      await turnOf(user, chat, turn);
       return await turns.ledger.read(user, chat, turn);
     },
     /** Strikes one `friction` fault line from `turn`'s ledger on the user's word (§4.11, task 4.70 (c)). */
     async strikeFault(user: string, chat: string, turn: string, faultId: string) {
-      turnOf(user, chat, turn);
+      await turnOf(user, chat, turn);
       const struck = await turns.ledger.strikeFriction(user, turn, faultId);
       if (!struck) throw new RouteError(404, `Turn ${turn} has no engine fault ${faultId}.`);
       return { struck, fault: faultId };
     },
     /** One piece's trace records alone, read on demand by piece id (4.56 (e)); optional `tail` caps the response to the newest N records. */
     async pieceTrace(user: string, chat: string, turn: string, pieceId: string, tail?: number) {
-      const r = turnOf(user, chat, turn);
-      const piece = turns.ledger.pieceOf(user, turn, pieceId);
+      const r = await turnOf(user, chat, turn);
+      const piece = await turns.ledger.pieceOf(user, turn, pieceId);
       if (piece === null) throw new RouteError(404, `Turn ${turn} has no piece ${pieceId}.`);
-      const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
+      const folders = playedUnder(r.turn, await turns.runs.ofTurn(user, r.turn));
       let raw: TraceRecord[] = [];
       if (r.session !== CARRIED_SESSION) {
         for (const each of folders) {
@@ -754,13 +772,13 @@ export function turnOps(deps: TurnRoutesDeps) {
     async picture(user: string, chat: string, turn: string, path: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
       const sub = cleanPicturePath(path);
       if (sub === null) throw new RouteError(400, "A picture path stays inside the turn's output or session folder and cannot leave it.");
-      const r = turnOf(user, chat, turn);
+      const r = await turnOf(user, chat, turn);
       if (r.session === CARRIED_SESSION) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
-      const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
+      const folders = playedUnder(r.turn, await turns.runs.ofTurn(user, r.turn));
       const records = (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each })))).flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
       const { scope, folder } = await folderOf(r);
-      const toldRows = toldOf(turns.store.db, user, r.turn);
-      const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, verifyFiles: false });
+      const toldRowsList = await toldOf(turns.store.db, user, r.turn);
+      const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows: toldRowsList, verifyFiles: false });
       const matched = inventory.kept.find((k) => k.sub === sub || k.path === sub);
       if (matched === undefined) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
       const places = await turns.files.places(scope);
@@ -872,7 +890,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       handle: async ({ user, params, body }) => {
         const store = turns.store.user(user);
         const turnId = params.turn === "-" ? "" : params.turn;
-        if (turnId !== "" && store.turn(turnId)?.chat === params.chat) notJoined(user, params.chat, turnId);
+        if (turnId !== "" && (await store.turn(turnId))?.chat === params.chat) await notJoined(user, params.chat, turnId);
         const id = Number(params.id);
         if (!Number.isInteger(id) || id < 0) throw new RouteError(400, `Invalid improvised item id ${params.id}.`);
         const result = await turns.improvised.act(user, params.chat, turnId, id, {
@@ -898,7 +916,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       joined: true,
       handle: async ({ user, params, body }) => {
         const turnId = params.turn === "-" ? "" : params.turn;
-        if (turnId !== "" && turns.store.user(user).turn(turnId)?.chat === params.chat) notJoined(user, params.chat, turnId);
+        if (turnId !== "" && (await turns.store.user(user).turn(turnId))?.chat === params.chat) await notJoined(user, params.chat, turnId);
         const resolved = await turns.ledger.resolveObjection(user, params.chat, turnId, params.id, body.action);
         if (resolved === null) throw new RouteError(404, `No objection ${params.id} was found on chat ${params.chat}.`);
         return { id: resolved.id, who: resolved.who, words: resolved.words, status: resolved.status };
@@ -924,10 +942,20 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "The newest turn on the chat's path in one read, as the turn's own route gives it: a turn going on now, else the newest of the chat's own on its path, however far back it was swiped.",
       query: runQuery,
       reply: turnReply,
-      handle: ({ user, params, query }) => {
+      handle: async ({ user, params, query }) => {
         const store = turns.store.user(user);
         const going = turns.runs.ofChat(user, params.chat).sort((a, b) => b.received - a.received)[0];
-        const newest = going?.turn ?? store.line(params.chat).findLast((l) => store.turn(l.turn)?.chat === params.chat)?.turn;
+        let newest = going?.turn;
+        if (newest === undefined) {
+          const line = await store.line(params.chat);
+          for (let i = line.length - 1; i >= 0; i--) {
+            const candidate = line[i]!.turn;
+            if ((await store.turn(candidate))?.chat === params.chat) {
+              newest = candidate;
+              break;
+            }
+          }
+        }
         if (newest === undefined) throw new RouteError(404, `Chat ${params.chat} has no turn of its own on its path.`);
         return turnRead(user, params.chat, newest, query.run, query.from ?? 1, query.trace ?? "all");
       },
@@ -955,7 +983,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         }
         if (only !== undefined || atNextRequest !== undefined || !press.run?.trim() || !press.attempt?.trim() ||
             press.confirmTurn !== turn) throw new RouteError(400, "invalid");
-        turnOf(user, chat, turn);
+        await turnOf(user, chat, turn);
         const { receipt, done } = await steerOps(turns).page(call, { kind: "stopTurn", run: press.run }, press);
         return { stopped: receipt.state === "effective" && done === true, receipt };
       },
@@ -1100,36 +1128,34 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       async handle({ user, params, query }) {
         const turn = query.turn ?? null;
         if (turn === null) await prepareHead(turns.store, user, params.chat);
-        return turns.store.afar(() => {
-          const store = turns.store.user(user);
-          if (turn !== null && store.turn(turn)?.chat !== params.chat) throw new RouteError(404, `Chat ${params.chat} has no turn ${turn}.`);
-          if (turn !== null) notJoined(user, params.chat, turn);
-          const values: ValuesShown = query.values ?? WORLD_VIEW.values;
-          const depth = query.depth ?? WORLD_VIEW.depth;
-          const state = turn === null ? projected(turns.store, user, params.chat) : store.stateAt(turn).state;
-          const view = turns.store.viewOf(query.reality === undefined ? state : stateIn(state, params.chat, query.reality, turns.store.env.worlds));
-          const at = query.at ?? WORLD_VIEW.at;
-          const ref = view.resolve(at);
-          if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
-          // The level asked for, then each level below it to the depth asked for, each with the values asked for. One who travelled from the
-          // reality the tree is of is away there, named with the reality they went to, as Browse's row names it.
-          let names: ReadonlyMap<string, string> | null = null;
-          const awayOf = (node: NodeView): { away?: string } => {
-            const went = node.kind === "entity" ? awayTo(view.state.world.entities[node.ref.slice("entity:".length)]) : null;
-            if (went === null) return {};
-            names ??= new Map(realitiesShown(view.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
-            return { away: names.get(went) ?? went };
-          };
-          const nodes: (NodeView & { away?: string })[] = [];
-          const walk = (level: string, down: number): void => {
-            const node = view.node(level);
-            if (node === null) return;
-            nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all"), ...awayOf(node) });
-            if (down < depth) for (const child of node.children) walk(child, down + 1);
-          };
-          walk(ref, 0);
-          return { at: ref, nodes };
-        });
+        const store = turns.store.user(user);
+        if (turn !== null && (await store.turn(turn))?.chat !== params.chat) throw new RouteError(404, `Chat ${params.chat} has no turn ${turn}.`);
+        if (turn !== null) await notJoined(user, params.chat, turn);
+        const values: ValuesShown = query.values ?? WORLD_VIEW.values;
+        const depth = query.depth ?? WORLD_VIEW.depth;
+        const state = turn === null ? await projected(turns.store, user, params.chat) : (await store.stateAt(turn)).state;
+        const view = turns.store.viewOf(query.reality === undefined ? state : stateIn(state, params.chat, query.reality, turns.store.env.worlds));
+        const at = query.at ?? WORLD_VIEW.at;
+        const ref = view.resolve(at);
+        if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
+        // The level asked for, then each level below it to the depth asked for, each with the values asked for. One who travelled from the
+        // reality the tree is of is away there, named with the reality they went to, as Browse's row names it.
+        let names: ReadonlyMap<string, string> | null = null;
+        const awayOf = (node: NodeView): { away?: string } => {
+          const went = node.kind === "entity" ? awayTo(view.state.world.entities[node.ref.slice("entity:".length)]) : null;
+          if (went === null) return {};
+          names ??= new Map(realitiesShown(view.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+          return { away: names.get(went) ?? went };
+        };
+        const nodes: (NodeView & { away?: string })[] = [];
+        const walk = (level: string, down: number): void => {
+          const node = view.node(level);
+          if (node === null) return;
+          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all"), ...awayOf(node) });
+          if (down < depth) for (const child of node.children) walk(child, down + 1);
+        };
+        walk(ref, 0);
+        return { at: ref, nodes };
       },
     }),
     route({
@@ -1139,8 +1165,8 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       group: "turns",
       does: "Whether a chat's turn is currently waiting on the user's choice about whole-file definitions from an earlier build.",
       reply: wholeFilesWaitingReply,
-      handle: ({ user, params }) => {
-        const w = turns.wholeFiles.waiting(user, params.chat);
+      handle: async ({ user, params }) => {
+        const w = await turns.wholeFiles.waiting(user, params.chat);
         return w === null ? { waiting: false, names: [], items: [] } : { waiting: true, names: w.names, items: w.items };
       },
     }),

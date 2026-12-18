@@ -70,10 +70,10 @@ function said(v: unknown): string | null {
 }
 
 /** A turn asked for in a chat's store: the chat's store (a chat RPE does not hold reads as an untouched one); a turn asked for is one of the chat's, and a joined one is answered as a fact. */
-function heldBy(turns: Turns, user: string, chat: string, turn?: string): UserStore {
+async function heldBy(turns: Turns, user: string, chat: string, turn?: string): Promise<UserStore> {
   const s = turns.store.user(user);
   if (turn !== undefined) {
-    const row = s.turn(turn);
+    const row = await s.turn(turn);
     if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
   }
@@ -89,14 +89,12 @@ export function stateOps(turns: Turns) {
     /** The history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time. */
     async history(user: string, chat: string, ask: { at: string; part: string; turn?: string | undefined; limit?: number | undefined; cursor?: string | undefined }): Promise<Infer<typeof valueHistoryReply>> {
       const env = turns.store.env;
-      if (ask.turn === undefined && turns.store.user(user).chat(chat) !== null) {
+      if (ask.turn === undefined && (await turns.store.user(user).chat(chat)) !== null) {
         await turns.store.projections.ensureReady(user, chat);
       }
       const missed = new Map<string, Set<number>>();
-      const all = await turns.store.afar(() => {
-        const s = heldBy(turns, user, chat, ask.turn);
-        return (valueHistories(s, env, chat, [{ ref: ask.at, part: ask.part }], ask.turn, missed)[0] ?? []).reverse();
-      });
+      const s = await heldBy(turns, user, chat, ask.turn);
+      const all = ((await valueHistories(s, env, chat, [{ ref: ask.at, part: ask.part }], ask.turn, missed))[0] ?? []).reverse();
       const from = ask.cursor === undefined ? 0 : all.findIndex((w) => String(w.change.id) === ask.cursor) + 1;
       if (ask.cursor !== undefined && from === 0) throw new RouteError(400, "This change is not in the history. Read it again from the start.");
       const items = (ask.limit === undefined ? all.slice(from) : all.slice(from, from + ask.limit)).map((w) => {
@@ -127,21 +125,19 @@ export function stateOps(turns: Turns) {
     },
     /** What no longer applies at the chat's head on the swipes now showing: each change that stopped applying, and the earlier reply whose swipe the later turns were not made on. */
     async notApplied(user: string, chat: string): Promise<Infer<typeof notAppliedReply>> {
-      if (turns.store.user(user).chat(chat) !== null) {
+      if ((await turns.store.user(user).chat(chat)) !== null) {
         await turns.store.projections.ensureReady(user, chat);
       }
-      return await turns.store.afar(() => {
-        const s = heldBy(turns, user, chat);
-        const folded = s.projectedHead(chat);
-        if (!folded.rebased.length && !folded.notApplied.length) return { reply: null, items: [] };
-        const positions = s.projections.placements(chat, folded);
-        if (!positions) throw new RouteError(409, "The chat changed while reading its path.");
-        const items = folded.notApplied.map(x => ({
-          change: String(x.change), turn: x.turn, n: positions.number(x.turn), op: x.op,
-          words: x.op, reason: x.reports.map(r => r.code).join(", "),
-        }));
-        return { reply: positions.reply, items };
-      });
+      const s = await heldBy(turns, user, chat);
+      const folded = await s.projectedHead(chat);
+      if (!folded.rebased.length && !folded.notApplied.length) return { reply: null, items: [] };
+      const positions = await s.projections.placements(chat, folded);
+      if (!positions) throw new RouteError(409, "The chat changed while reading its path.");
+      const items = folded.notApplied.map(x => ({
+        change: String(x.change), turn: x.turn, n: positions.number(x.turn), op: x.op,
+        words: x.op, reason: x.reports.map(r => r.code).join(", "),
+      }));
+      return { reply: positions.reply, items };
     },
   };
 }
@@ -152,7 +148,7 @@ export type StateOps = ReturnType<typeof stateOps>;
 export function stateRoutes(turns: Turns) {
   const ops = stateOps(turns);
   /** The chat's store, as the export reads it. */
-  const held = (user: string, chat: string, turn?: string): UserStore => heldBy(turns, user, chat, turn);
+  const held = (user: string, chat: string, turn?: string): Promise<UserStore> => heldBy(turns, user, chat, turn);
 
   return [
     route({
@@ -188,17 +184,15 @@ export function stateRoutes(turns: Turns) {
       does: "A chat's head as one document, for the command line's sandbox to open a scratch copy of the chat from: the world as played, the engine's state as plain JSON, the revision in force, the engine that folded it, the run's seed and the clock. Read from the store alone, nothing is written. It holds everything the engine knows of the chat, secrets included, so it answers the owner's page alone.",
       reply: chatExportReply,
       handle: async ({ user, params }) => {
-        if (turns.store.user(user).chat(params.chat) !== null) {
+        if ((await turns.store.user(user).chat(params.chat)) !== null) {
           await turns.store.projections.ensureReady(user, params.chat);
         }
-        return await turns.store.afar(() => {
-          const s = held(user, params.chat);
-          const chat = s.chatOrUntouched(params.chat);
-          const { state } = s.projectedHead(params.chat);
-          const doc = turns.store.env.worlds(state.world.revision);
-          if (doc === undefined) throw new RouteError(404, `The world revision ${state.world.revision} of chat ${params.chat} is not held.`);
-          return { chat: chat.id, world: chat.world, revision: state.world.revision, engine: ENGINE_VERSION, seed: chat.seed, clock: state.world.clock, worldDoc: doc as unknown as JsonValue, state: state.world as unknown as JsonValue };
-        });
+        const s = await held(user, params.chat);
+        const chat = await s.chatOrUntouched(params.chat);
+        const { state } = await s.projectedHead(params.chat);
+        const doc = turns.store.env.worlds(state.world.revision);
+        if (doc === undefined) throw new RouteError(404, `The world revision ${state.world.revision} of chat ${params.chat} is not held.`);
+        return { chat: chat.id, world: chat.world, revision: state.world.revision, engine: ENGINE_VERSION, seed: chat.seed, clock: state.world.clock, worldDoc: doc as unknown as JsonValue, state: state.world as unknown as JsonValue };
       },
     }),
   ] as const;

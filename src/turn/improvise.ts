@@ -8,7 +8,7 @@
 //   fields as a player action and clears the improvised mark), and Strike (removes/drops the
 //   improvised entity, place, route, fact, quest, story item, overlay, or cast item from state).
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable } from "../app";
 import type { Clock, JsonObject, JsonValue } from "rp-harness/contracts";
 import { writeCast, type RowPart } from "../cast/record";
 import { resolveEdit } from "../engine/edits";
@@ -25,6 +25,7 @@ import type { LedgerEvent } from "../shared/ledger";
 import { normalizeSourceKind } from "../shared/moves";
 import { sessionDisplayName } from "../shared/session-name";
 import { type ChangeInput, type ChangeRow, factStore, type Lane, PERSON_BY, type Store, STORE_OPS } from "../store";
+import { pgTextArray } from "../store/pg-sql";
 import { sceneOf } from "../store/realities";
 import { STORY_OPS, type StoryPart } from "../story/fold";
 import { recordStory } from "../story/record";
@@ -69,7 +70,7 @@ export interface ImprovisedActionResult {
 }
 
 export interface ImprovisedStoreDeps {
-  db: Database;
+  db: PgDb;
   store: Store;
   writes: Writes;
   clock: Clock;
@@ -78,10 +79,6 @@ export interface ImprovisedStoreDeps {
 }
 
 const META_KIND = "improvised";
-
-function hasMetaTable(db: Database): boolean {
-  return db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger_meta'").get()?.n === 1;
-}
 
 function parseStored(raw: string): StoredImprovised | null {
   try {
@@ -200,14 +197,12 @@ export function inferImprovisedFromChange(c: ChangeRow, chat: string, turn: stri
   };
 }
 
-/** Reads open `asked` improvised items for `(user, chat)` directly from SQLite (for `chipsOf` and `raised.waiting`). */
-export function readOpenAskedImprovised(db: Database, user: string, chat: string, allowedTurns: ReadonlySet<string>): StoredImprovised[] {
-  if (!hasMetaTable(db)) return [];
-  const rows = db
-    .query<{ turn: string; value: string }, [string, string, string]>(
-      "SELECT turn, value FROM turn_ledger_meta WHERE user = ?1 AND kind = ?2 AND extra = ?3 ORDER BY rowid",
-    )
-    .all(user, META_KIND, chat);
+/** Reads open `asked` improvised items for `(user, chat)` directly from PostgreSQL (for `chipsOf` and `raised.waiting`). */
+export async function readOpenAskedImprovised(db: PgDb | PgQueryable, user: string, chat: string, allowedTurns: ReadonlySet<string>): Promise<StoredImprovised[]> {
+  const rows = await db.all<{ turn: string; value: string }>(
+    'SELECT turn, value FROM turn_ledger_meta WHERE "user" = $1 AND kind = $2 AND extra = $3 ORDER BY turn, key',
+    [user, META_KIND, chat],
+  );
   const out: StoredImprovised[] = [];
   for (const row of rows) {
     const parsed = parseStored(row.value);
@@ -242,10 +237,10 @@ export class ImprovisedStore {
       created: this.d.clock.now(),
       resolvedAt: null,
     };
-    await this.d.writes.run((db) => {
-      if (!hasMetaTable(db)) return;
-      db.run(
-        "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, ?, ?, ?, ?)",
+    await this.d.writes.run(async (db) => {
+      await db.run(
+        `INSERT INTO turn_ledger_meta ("user", turn, kind, key, value, extra) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value, extra = EXCLUDED.extra`,
         [input.user, input.turn, META_KIND, String(input.id), JSON.stringify(stored), input.chat],
       );
     }, "recording improvised item metadata");
@@ -255,13 +250,12 @@ export class ImprovisedStore {
   }
 
   /** Lists all recorded improvised metadata rows for `turns` of `user`. */
-  ofTurns(user: string, turns: readonly string[]): StoredImprovised[] {
-    if (turns.length === 0 || !hasMetaTable(this.d.db)) return [];
-    const rows = this.d.db
-      .query<{ value: string }, [string, string, string]>(
-        "SELECT value FROM turn_ledger_meta WHERE user = ?1 AND kind = ?2 AND turn IN (SELECT value FROM json_each(?3)) ORDER BY rowid",
-      )
-      .all(user, META_KIND, JSON.stringify(turns));
+  async ofTurns(user: string, turns: readonly string[]): Promise<StoredImprovised[]> {
+    if (turns.length === 0) return [];
+    const rows = await this.d.db.all<{ value: string }>(
+      `SELECT value FROM turn_ledger_meta WHERE "user" = $1 AND kind = $2 AND turn = ANY(${pgTextArray("$3")}) ORDER BY turn, key`,
+      [user, META_KIND, JSON.stringify(turns)],
+    );
     return rows.map((r) => parseStored(r.value)).filter((x): x is StoredImprovised => x !== null);
   }
 
@@ -269,43 +263,40 @@ export class ImprovisedStore {
    * Unanswered `asked` improvised items for `(user, chat)` whose turn is on the chat's path or still open
    * (read by the non-blocking chat chip and exposed for 4.75's `raised.waiting`).
    */
-  unanswered(user: string, chat: string): StoredImprovised[] {
+  async unanswered(user: string, chat: string): Promise<StoredImprovised[]> {
     const s = this.d.store.user(user);
-    if (s.chat(chat) === null) return [];
-    const allowed = new Set<string>(s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn])));
-    const openRows = this.d.db
-      .query<{ id: string }, [string, string]>("SELECT id FROM turn WHERE user = ?1 AND chat = ?2 AND status = 'open'")
-      .all(user, chat);
+    if ((await s.chat(chat)) === null) return [];
+    const allowed = new Set<string>((await s.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn])));
+    const openRows = await this.d.db.all<{ id: string }>(
+      'SELECT id FROM turn WHERE "user" = $1 AND chat = $2 AND status = \'open\'',
+      [user, chat],
+    );
     for (const r of openRows) allowed.add(r.id);
-    return readOpenAskedImprovised(this.d.db, user, chat, allowed);
+    return await readOpenAskedImprovised(this.d.db, user, chat, allowed);
   }
 
   /** Looks up one improvised item by `(user, chat, turn, id)`, falling back to raw store changes if no meta row exists. */
-  find(user: string, chat: string, turn: string, id: number): StoredImprovised | null {
-    if (hasMetaTable(this.d.db)) {
-      const row = this.d.db
-        .query<{ value: string }, [string, string, string, string]>(
-          "SELECT value FROM turn_ledger_meta WHERE user = ?1 AND turn = ?2 AND kind = ?3 AND key = ?4",
-        )
-        .get(user, turn, META_KIND, String(id));
-      if (row !== null) {
-        const parsed = parseStored(row.value);
-        if (parsed !== null && parsed.chat === chat) return parsed;
-      }
-      // Also check across chat in case a joined turn recorded under its held turn id.
-      const anyRow = this.d.db
-        .query<{ value: string }, [string, string, string, string]>(
-          "SELECT value FROM turn_ledger_meta WHERE user = ?1 AND kind = ?2 AND key = ?3 AND extra = ?4",
-        )
-        .get(user, META_KIND, String(id), chat);
-      if (anyRow !== null) {
-        const parsed = parseStored(anyRow.value);
-        if (parsed !== null) return parsed;
-      }
+  async find(user: string, chat: string, turn: string, id: number): Promise<StoredImprovised | null> {
+    const row = await this.d.db.get<{ value: string }>(
+      'SELECT value FROM turn_ledger_meta WHERE "user" = $1 AND turn = $2 AND kind = $3 AND key = $4',
+      [user, turn, META_KIND, String(id)],
+    );
+    if (row !== null) {
+      const parsed = parseStored(row.value);
+      if (parsed !== null && parsed.chat === chat) return parsed;
+    }
+    // Also check across chat in case a joined turn recorded under its held turn id.
+    const anyRow = await this.d.db.get<{ value: string }>(
+      'SELECT value FROM turn_ledger_meta WHERE "user" = $1 AND kind = $2 AND key = $3 AND extra = $4',
+      [user, META_KIND, String(id), chat],
+    );
+    if (anyRow !== null) {
+      const parsed = parseStored(anyRow.value);
+      if (parsed !== null) return parsed;
     }
     const u = this.d.store.user(user);
-    if (turn !== "" && u.turn(turn)?.chat === chat) {
-      const change = u.changes(turn).find((c) => c.id === id && c.applied && c.source !== null && normalizeSourceKind(c.source) === "improvised");
+    if (turn !== "" && (await u.turn(turn))?.chat === chat) {
+      const change = (await u.changes(turn)).find((c) => c.id === id && c.applied && c.source !== null && normalizeSourceKind(c.source) === "improvised");
       if (change !== undefined) return inferImprovisedFromChange(change, chat, turn);
     }
     return null;
@@ -319,7 +310,7 @@ export class ImprovisedStore {
    * Returns `null` when no matching improvised item exists.
    */
   async act(user: string, chat: string, turn: string, id: number, input: ImprovisedActionInput): Promise<ImprovisedActionResult | null> {
-    const item = this.find(user, chat, turn, id);
+    const item = await this.find(user, chat, turn, id);
     if (item === null) return null;
 
     const now = this.d.clock.now();
@@ -328,19 +319,19 @@ export class ImprovisedStore {
 
     let updatedWhat = item.what;
 
-    await this.d.writes.run((db) => {
+    await this.d.writes.run(async (db) => {
       const u = this.d.store.user(user);
       const { env } = this.d.store;
 
       if (input.action === "mend") {
-        updatedWhat = this.#applyMend(u, env, user, chat, item, input, now);
+        updatedWhat = await this.#applyMend(u, env, user, chat, item, input, now);
       } else if (input.action === "strike") {
-        this.#applyStrike(u, env, user, chat, item, now);
+        await this.#applyStrike(u, env, user, chat, item, now);
       }
 
       // Clear the `improvised` source mark on every change row of this improvised write (Accept, Mend, and Strike).
       if (item.changeIds.length > 0) {
-        u.setChangesSource(chat, item.changeIds, PERSON_BY);
+        await u.setChangesSource(chat, item.changeIds, PERSON_BY);
       }
 
       const updated: StoredImprovised = {
@@ -349,19 +340,18 @@ export class ImprovisedStore {
         status,
         resolvedAt: now,
       };
-      if (hasMetaTable(db)) {
-        db.run(
-          "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, ?, ?, ?, ?)",
-          [user, item.turn, META_KIND, String(item.id), JSON.stringify(updated), chat],
-        );
-      }
+      await db.run(
+        `INSERT INTO turn_ledger_meta ("user", turn, kind, key, value, extra) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value, extra = EXCLUDED.extra`,
+        [user, item.turn, META_KIND, String(item.id), JSON.stringify(updated), chat],
+      );
     }, `player ${input.action} on improvised item ${id}`);
 
     this.d.changed?.(chat);
     return { id: item.id, action: input.action, status, what: updatedWhat };
   }
 
-  #applyMend(
+  async #applyMend(
     u: ReturnType<Store["user"]>,
     env: Store["env"],
     user: string,
@@ -369,28 +359,28 @@ export class ImprovisedStore {
     item: StoredImprovised,
     input: ImprovisedActionInput,
     now: number,
-  ): string {
+  ): Promise<string> {
     const t = item.target;
     const rawName = input.name?.trim();
     const rawDesc = input.description?.trim();
     const rawText = input.text?.trim();
     const rawValue = input.value?.trim();
     const extraFields = input.fields ?? {};
-    const target = u.writeTarget({ chat });
+    const target = await u.writeTarget({ chat });
 
-    const recordEngine = (events: readonly LedgerEvent[], storeOps: readonly { op: string; value: JsonValue }[] = []): void => {
-      const head = u.headState(chat).state;
+    const recordEngine = async (events: readonly LedgerEvent[], storeOps: readonly { op: string; value: JsonValue }[] = []): Promise<void> => {
+      const head = (await u.headState(chat)).state;
       const reality = sceneOf(head);
       const cite: JsonValue = { improvised: item.id, action: "mend" };
       const changes: ChangeInput[] = [
         ...events.map((e): ChangeInput => ({ lane: "engine", op: e.type, value: e as unknown as JsonValue, by: PERSON_BY, source: PERSON_BY, cite, reality })),
         ...storeOps.map((s): ChangeInput => ({ lane: "engine", op: s.op, value: s.value, by: PERSON_BY, source: PERSON_BY, cite, reality })),
       ];
-      if (changes.length > 0) u.record(target, changes);
+      if (changes.length > 0) await u.record(target, changes);
     };
 
     if (t.kind === "entity") {
-      const head = u.headState(chat).state;
+      const head = (await u.headState(chat)).state;
       const doc = env.worlds(head.world.revision);
       const ent = own(head.world.entities, t.entity);
       if (doc !== undefined && ent !== undefined) {
@@ -411,14 +401,14 @@ export class ImprovisedStore {
             events.push({ type: "set", entity: t.entity, field, value });
           }
         }
-        recordEngine(events);
+        await recordEngine(events);
         return newName || (typeof extraFields.name === "string" && extraFields.name.trim() !== "" ? extraFields.name.trim() : item.what);
       }
       return rawName || rawText || item.what;
     }
 
     if (t.kind === "place") {
-      const head = u.headState(chat).state;
+      const head = (await u.headState(chat)).state;
       const doc = env.worlds(head.world.revision);
       if (doc !== undefined) {
         const world = playedWorld(doc, head.world);
@@ -437,12 +427,12 @@ export class ImprovisedStore {
               },
               { by: PERSON_BY, salt: hashParts("improvise.mend", chat, String(item.id)), advise: true },
             );
-            if (!("code" in out)) recordEngine(out.events);
+            if (!("code" in out)) await recordEngine(out.events);
           } else {
             const nextName = newName && newName !== "" ? newName : def.name;
             const fields: JsonObject = { ...def.fields, ...extraFields, ...(rawDesc !== undefined ? { description: rawDesc } : {}) };
             const ev = draftEvent(baseWorld(world), chatDraftOf(head.world), { collection: "places", id: t.place, value: { ...(def as unknown as JsonObject), name: nextName, fields } });
-            recordEngine([ev]);
+            await recordEngine([ev]);
           }
           return newName || item.what;
         }
@@ -455,7 +445,7 @@ export class ImprovisedStore {
       if (newVal !== undefined && newVal !== "") {
         const key = typeof extraFields.key === "string" && extraFields.key.trim() !== "" ? extraFields.key.trim() : t.key;
         const change = factStore.change({ about: t.about, key, value: newVal, replaces: t.factId });
-        recordEngine([], [change]);
+        await recordEngine([], [change]);
         return `${key}: ${compact(newVal, 120)}`;
       }
       return item.what;
@@ -467,7 +457,7 @@ export class ImprovisedStore {
       if (objective !== undefined && objective !== "") updates.objective = objective;
       if (typeof extraFields.why === "string") updates.why = extraFields.why;
       if (Object.keys(updates).length > 1) {
-        recordEngine([], [{ op: "quest.what", value: updates }]);
+        await recordEngine([], [{ op: "quest.what", value: updates }]);
       }
       return rawName || objective || item.what;
     }
@@ -487,9 +477,9 @@ export class ImprovisedStore {
     if (t.kind === "overlay") {
       const nextNote = rawText ?? rawValue ?? (typeof extraFields.text === "string" ? extraFields.text : undefined);
       if (nextNote !== undefined && nextNote !== "") {
-        const head = u.headState(chat).state;
+        const head = (await u.headState(chat)).state;
         const reality = sceneOf(head);
-        u.record(target, [
+        await u.record(target, [
           { lane: "story", op: STORY_OPS.unoverlay, value: { entry: t.entry, note: t.note }, by: PERSON_BY, source: PERSON_BY, cite: { improvised: item.id, action: "mend" }, reality },
           { lane: "story", op: STORY_OPS.overlay, value: { entry: t.entry, note: nextNote }, by: PERSON_BY, source: PERSON_BY, cite: { improvised: item.id, action: "mend" }, reality },
         ]);
@@ -513,30 +503,30 @@ export class ImprovisedStore {
     return rawName || rawText || rawValue || item.what;
   }
 
-  #applyStrike(
+  async #applyStrike(
     u: ReturnType<Store["user"]>,
     env: Store["env"],
     user: string,
     chat: string,
     item: StoredImprovised,
     now: number,
-  ): void {
+  ): Promise<void> {
     const t = item.target;
-    const target = u.writeTarget({ chat });
+    const target = await u.writeTarget({ chat });
 
-    const recordEngine = (events: readonly LedgerEvent[], storeOps: readonly { op: string; value: JsonValue }[] = []): void => {
-      const head = u.headState(chat).state;
+    const recordEngine = async (events: readonly LedgerEvent[], storeOps: readonly { op: string; value: JsonValue }[] = []): Promise<void> => {
+      const head = (await u.headState(chat)).state;
       const reality = sceneOf(head);
       const cite: JsonValue = { improvised: item.id, action: "strike" };
       const changes: ChangeInput[] = [
         ...events.map((e): ChangeInput => ({ lane: "engine", op: e.type, value: e as unknown as JsonValue, by: PERSON_BY, source: PERSON_BY, cite, reality })),
         ...storeOps.map((s): ChangeInput => ({ lane: "engine", op: s.op, value: s.value, by: PERSON_BY, source: PERSON_BY, cite, reality })),
       ];
-      if (changes.length > 0) u.record(target, changes);
+      if (changes.length > 0) await u.record(target, changes);
     };
 
     if (t.kind === "entity") {
-      const head = u.headState(chat).state;
+      const head = (await u.headState(chat)).state;
       const doc = env.worlds(head.world.revision);
       if (doc !== undefined && own(head.world.entities, t.entity) !== undefined) {
         const out = resolveEdit(env.registry, playedWorld(doc, head.world), head.world, [{ op: "despawn", entity: t.entity }], {
@@ -545,14 +535,14 @@ export class ImprovisedStore {
           by: PERSON_BY,
         });
         if ("events" in out) {
-          recordEngine(out.events);
+          await recordEngine(out.events);
         }
       }
       return;
     }
 
     if (t.kind === "place") {
-      const head = u.headState(chat).state;
+      const head = (await u.headState(chat)).state;
       const doc = env.worlds(head.world.revision);
       if (doc !== undefined) {
         const world = playedWorld(doc, head.world);
@@ -561,11 +551,11 @@ export class ImprovisedStore {
           const w = new Working(env.registry, doc, head.world);
           if (madeOf(def) !== null) {
             const out = placeOp(w.ctx, { do: "remove", place: t.place }, { by: PERSON_BY, salt: hashParts("improvise.strike", chat, String(item.id)) });
-            if (!("code" in out)) recordEngine(out.events);
-            else recordEngine([{ type: PLACE_EVENT, data: { place: t.place, gone: true } }]);
+            if (!("code" in out)) await recordEngine(out.events);
+            else await recordEngine([{ type: PLACE_EVENT, data: { place: t.place, gone: true } }]);
           } else {
             const ev = draftEvent(baseWorld(world), chatDraftOf(head.world), { collection: "places", id: t.place, gone: true });
-            recordEngine([ev]);
+            await recordEngine([ev]);
           }
         }
       }
@@ -573,13 +563,13 @@ export class ImprovisedStore {
     }
 
     if (t.kind === "route") {
-      const head = u.headState(chat).state;
+      const head = (await u.headState(chat)).state;
       const doc = env.worlds(head.world.revision);
       if (doc !== undefined) {
         const world = playedWorld(doc, head.world);
         if (own(world.routes, t.route) !== undefined) {
           const ev = draftEvent(baseWorld(world), chatDraftOf(head.world), { collection: "routes", id: t.route, gone: true });
-          recordEngine([ev]);
+          await recordEngine([ev]);
         }
       }
       return;
@@ -587,12 +577,12 @@ export class ImprovisedStore {
 
     if (t.kind === "fact") {
       const change = factStore.change({ about: t.about, key: t.key, value: "", replaces: t.factId });
-      recordEngine([], [change]);
+      await recordEngine([], [change]);
       return;
     }
 
     if (t.kind === "quest") {
-      recordEngine([], [{ op: "quest.restore", value: { quest: t.quest, fields: null } }]);
+      await recordEngine([], [{ op: "quest.restore", value: { quest: t.quest, fields: null } }]);
       return;
     }
 
@@ -604,9 +594,9 @@ export class ImprovisedStore {
     }
 
     if (t.kind === "overlay") {
-      const head = u.headState(chat).state;
+      const head = (await u.headState(chat)).state;
       const reality = sceneOf(head);
-      u.record(target, [
+      await u.record(target, [
         { lane: "story", op: STORY_OPS.unoverlay, value: { entry: t.entry, note: t.note }, by: PERSON_BY, source: PERSON_BY, cite: { improvised: item.id, action: "strike" }, reality },
       ]);
       return;

@@ -47,28 +47,28 @@ export function promptOps(turns: Turns) {
    * The scope RPH reads a turn's kept prompt in: the turn named, or where none is, the newest turn on the chat's path whose prompt RPH
    * found its slices in; each with the session it played in. A turn of another chat is not there; a joined one named is answered as a fact.
    */
-  const scopeOf = (user: string, chat: string, turn: string | undefined): Scope & { turn: string } => {
+  const scopeOf = async (user: string, chat: string, turn: string | undefined): Promise<Scope & { turn: string }> => {
     const store = turns.store.user(user);
     if (turn === undefined) {
-      const path = store.chat(chat) === null ? [] : store.path(chat);
+      const path = (await store.chat(chat)) === null ? [] : await store.path(chat);
       for (let at = path.length - 1; at >= 0; at--) {
         const newest = path[at]?.turn ?? null;
-        const run = newest === null || store.turn(newest)?.joined !== null || turns.prompts.located(user, newest) === null ? null : turns.runs.record(user, newest);
+        const run = newest === null || (await store.turn(newest))?.joined !== null || (await turns.prompts.located(user, newest)) === null ? null : await turns.runs.record(user, newest);
         if (newest !== null && run !== null) return { user, chat, session: run.session, turn: newest };
       }
       throw new RouteError(404, `RPE keeps no turn's prompt for chat ${chat}.`);
     }
-    const row = store.turn(turn);
+    const row = await store.turn(turn);
     if (row !== null && row.chat === chat && row.joined !== null) throw new JoinedTurnError(turn, row.joined);
-    const run = turns.runs.record(user, turn);
+    const run = await turns.runs.record(user, turn);
     if (row === null || row.chat !== chat || run === null) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     return { user, chat, session: run.session, turn };
   };
 
   const prompt = async (scope:Scope & {turn:string}) => {
-    const carried = turns.prompts.carried(scope.user,scope.turn);
+    const carried = await turns.prompts.carried(scope.user, scope.turn);
     if (!carried) return;
-    const located = turns.prompts.located(scope.user,scope.turn);
+    const located = await turns.prompts.located(scope.user, scope.turn);
     const map = await turns.prompts.map(scope);
     const part = ({message,start,end}:{message:number;start:number;end:number}) => {
       const content = carried.prompt?.[message]?.content;
@@ -88,7 +88,7 @@ export function promptOps(turns: Turns) {
   const shown = async (scope: Scope & { turn: string }) => {
     const map = await prompt(scope);
     if (map === undefined) throw new RouteError(404, `RPE no longer keeps the prompt of turn ${scope.turn}.`);
-    const carried = turns.prompts.carried(scope.user, map.turn);
+    const carried = await turns.prompts.carried(scope.user, map.turn);
     return {
       turn: map.turn,
       preset: map.preset,
@@ -109,10 +109,10 @@ export function promptOps(turns: Turns) {
 
   return {
     /** The map as found in a turn's prompt (the chat's newest whose prompt RPE still keeps when `turn` is left out), with what RPE kept of its request beside it. */
-    shown: (user: string, chat: string, turn?: string) => shown(scopeOf(user, chat, turn)),
+    shown: async (user: string, chat: string, turn?: string) => shown(await scopeOf(user, chat, turn)),
     /** One of the user's edits to the map as found in a turn's prompt, kept as theirs for every chat on the preset; the map as found again. A refusal is RPH's, in the words of `.prompts/prompt-map.md`. */
     async edit(user: string, chat: string, turn: string | undefined, body: PromptMapEdit) {
-      const scope = scopeOf(user, chat, turn);
+      const scope = await scopeOf(user, chat, turn);
       const map = await turns.prompts.map(scope);
       if (!map) throw new RouteError(409,"unmapped");
       const names = body.edit === "merge" ? body.markers : [body.marker];
@@ -139,9 +139,9 @@ export function promptOps(turns: Turns) {
       return { default: turnsPage.size, most: turnsPage.most };
     },
     /** Each turn's prompt notices and front, newest first, with its number on the chat's path and Lumiverse's clipping, for the turns whose prompt RPE still keeps; `after` is the `next` of the page before. */
-    history(user: string, chat: string, ask: { limit: number; after?: string | undefined }) {
-      const rows = turns.prompts.locatedPage(user, chat, ask.limit + 1, ask.after);
-      const numbers = new Map(turns.store.user(user).path(chat).map((e, i) => [e.turn, i + 1]));
+    async history(user: string, chat: string, ask: { limit: number; after?: string | undefined }) {
+      const rows = await turns.prompts.locatedPage(user, chat, ask.limit + 1, ask.after);
+      const numbers = new Map((await turns.store.user(user).path(chat)).map((e, i) => [e.turn, i + 1]));
       const page = rows.slice(0, ask.limit);
       const last = page.at(-1);
       return {

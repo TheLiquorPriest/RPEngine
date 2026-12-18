@@ -11,7 +11,7 @@ import type { Guidance } from "../app/guidance";
 import type { FilesPort, Log } from "rp-harness/contracts";
 import type { Scope } from "../app/host-contracts";
 import { foldInputsOnto, mapView, mapWording } from "../iface";
-import { type DueSource, type HeadRead, type Part, projected, readPart, scenePlaceOf, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock } from "../store";
+import { type DueSource, type HeadRead, type Part, projected, readPart, scenePlaceOf, type SpotTarget, type Store, type TreeView, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock } from "../store";
 import { own } from "../engine/pack-kit";
 import { kindIs } from "../engine/scope";
 import { deliverCallFor, livePromises, placeLinesAt, standsInOrOn } from "../places";
@@ -66,8 +66,8 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
   if (statePart === undefined) return null;
   if (scope.turn === undefined) {
     if (atHead) {
-      if ((store.chat(scope.chat)?.head ?? null) === null) return null;
-    } else if (store.path(scope.chat).findLast((e) => e.turn !== null) === undefined) {
+      if (((await store.chat(scope.chat))?.head ?? null) === null) return null;
+    } else if ((await store.path(scope.chat)).findLast((e) => e.turn !== null) === undefined) {
       return null;
     }
   }
@@ -79,42 +79,45 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
   const map = wording ? mapView(wording, settings.map) : undefined;
   const tokens = options.tokens ?? settings.worldState.budget;
   const worldSettings = options.tokens === undefined ? settings.worldState : { ...settings.worldState, budget: options.tokens };
-  // Pure reads run together inside `Store.afar` with read-local `times` / `missedCache` projections so head/turn and earlier placed
-  // changes stay consistent across retries without thrashing under small caches.
+  // Read-local `times` / `missedCache` projections keep head/turn and earlier placed
+  // changes consistent across retries without thrashing under small caches.
   const times = new Map<string, string | null>();
   const missedCache = new Map<string, Set<number>>();
   let timesMark: string | null = null;
-  const compiled = await deps.store.afar(() => {
-    const head = atHead ? store.projectedAfterHead(scope.chat) : null;
-    const turn = scope.turn ?? (head !== null ? head.turn : (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null));
-    if (turn === null) return null;
-    const mark = store.stateKey(scope.chat, atHead ? null : turn);
+  const head = atHead ? await store.projectedAfterHead(scope.chat) : null;
+  const turn = scope.turn ?? (head !== null ? head.turn : ((await store.path(scope.chat)).findLast((e) => e.turn !== null)?.turn ?? null));
+  let compiled: { state: WorldStateBlock; turn: string; head: HeadRead | null } | null = null;
+  if (turn !== null) {
+    const mark = await store.stateKey(scope.chat, atHead ? null : turn);
     if (mark !== timesMark) {
       times.clear();
       timesMark = mark;
     }
-    const given = head !== null ? head.state.state : options.asBriefing === true ? store.stateAt(turn).state : undefined;
+    const given = head !== null ? head.state.state : options.asBriefing === true ? (await store.stateAt(turn)).state : undefined;
     const key = head && options.asBriefing && options.tokens !== undefined && projected.has(head.state.state)
-      ? JSON.stringify([mark, deps.store.projections.mark(scope.user, scope.chat)?.updated_at, linesGiven(),
+      ? JSON.stringify([mark, (await deps.store.projections.mark(scope.user, scope.chat))?.updated_at, linesGiven(),
         layout.text, wording?.layout.source, [...(wording?.lines.source ?? [])], settings.map, settings.places,
         settings.taps.tidy, worldSettings, settings.charsPerToken]) : undefined;
     const prior = overview.get(deps.store);
-    if (key && prior?.key === key && prior.due === deps.due) return { state: prior.state, turn, head };
-    const briefing = options.asBriefing === true ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given, times, missedCache) : {};
-    const state = worldState(store, {
-      chat: scope.chat,
-      turn,
-      layout: part,
-      ...(map !== undefined ? { map } : {}),
-      ...briefing,
-      ...(head !== null ? { head } : {}),
-      due: deps.due,
-      settings: worldSettings,
-      charsPerToken: settings.charsPerToken,
-    });
-    if (key) overview.set(deps.store, { key, due: deps.due, state });
-    return { state, turn, head };
-  });
+    if (key && prior?.key === key && prior.due === deps.due) {
+      compiled = { state: prior.state, turn, head };
+    } else {
+      const briefing = options.asBriefing === true ? await worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given, times, missedCache) : {};
+      const state = await worldState(store, {
+        chat: scope.chat,
+        turn,
+        layout: part,
+        ...(map !== undefined ? { map } : {}),
+        ...briefing,
+        ...(head !== null ? { head } : {}),
+        due: deps.due,
+        settings: worldSettings,
+        charsPerToken: settings.charsPerToken,
+      });
+      if (key) overview.set(deps.store, { key, due: deps.due, state });
+      compiled = { state, turn, head };
+    }
+  }
   if (compiled === null) return null;
   return { part, ahead: settings.worldState.dueAhead, state: compiled.state, turn: compiled.turn, head: compiled.head, budget: tokens };
 }
@@ -128,7 +131,7 @@ export interface CompileSpotOptions extends Pick<CompileOptions, "head"> {
 }
 
 /** Resolves a direct place or vehicle name/id/ref against a `TreeView` when no ledger spot was recorded for `key`. */
-function resolveDirectSpot(view: ReturnType<ReturnType<Store["user"]>["viewFor"]>, key: string): string | null {
+function resolveDirectSpot(view: TreeView, key: string): string | null {
   const trimmed = key.trim();
   if (trimmed === "") return null;
   const direct = view.resolve(trimmed);
@@ -164,7 +167,7 @@ export async function compiledSpot(
   options: CompileSpotOptions = {},
 ): Promise<WorldSpotBlock | null> {
   const store = deps.store.user(scope.user);
-  const turn = scope.turn ?? (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
+  const turn = scope.turn ?? ((await store.path(scope.chat)).findLast((e) => e.turn !== null)?.turn ?? null);
   const statePart = await guidance.part(PARTS.worldState);
   if (statePart === undefined) return null;
   const layout = await deps.files.read(scope, statePart.source.path);
@@ -178,24 +181,21 @@ export async function compiledSpot(
     turn === null
       ? null
       : options.trial !== undefined
-        ? store.trials.openByName(turn, options.trial)
+        ? await store.trials.openByName(turn, options.trial)
         : rawTargets.length === 1
-          ? store.trials.openByName(turn, rawTargets[0] ?? "")
+          ? await store.trials.openByName(turn, rawTargets[0] ?? "")
           : null;
 
   const env = deps.store.envOf(scope.user);
   // The newest turn still supplies staged names and place history. A named trial owns its snapshot.
   const atHead = options.head && scope.turn === undefined && trialCandidate === null;
-  const { state, view } = await deps.store.afar(() => {
-    const st =
-      turn === null || atHead
-        ? store.projectedHead(scope.chat).state
-        : trialCandidate !== null
-          ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
-          : store.stateFor(turn, null).state;
-    const v = atHead || turn === null || trialCandidate !== null ? store.viewIn(st) : store.viewFor(turn, null);
-    return { state: st, view: v };
-  });
+  const state =
+    turn === null || atHead
+      ? (await store.projectedHead(scope.chat)).state
+      : trialCandidate !== null
+        ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
+        : (await store.stateFor(turn, null)).state;
+  const view = atHead || turn === null || trialCandidate !== null ? store.viewIn(state) : await store.viewFor(turn, null);
 
   const targets: SpotTarget[] =
     rawTargets.length === 0
@@ -216,22 +216,20 @@ export async function compiledSpot(
 
   const times = new Map<string, string | null>();
   let timesMark: string | null = null;
-  return await deps.store.afar(() => {
-    const mark = store.stateKey(scope.chat, atHead ? null : turn);
-    if (mark !== timesMark) {
-      times.clear();
-      timesMark = mark;
-    }
-    const placeLines = turn !== null ? placeLinesAt(store, deps.store.env, scope.chat, turn, settings.places, settings.map, state, times) : undefined;
-    return worldSpot(view, {
-      targets,
-      layout: part,
-      map,
-      due: deps.due,
-      settings: settings.worldState,
-      charsPerToken: settings.charsPerToken,
-      ...(placeLines !== undefined ? { placeLines } : {}),
-    });
+  const mark = await store.stateKey(scope.chat, atHead ? null : turn);
+  if (mark !== timesMark) {
+    times.clear();
+    timesMark = mark;
+  }
+  const placeLines = turn !== null ? await placeLinesAt(store, deps.store.env, scope.chat, turn, settings.places, settings.map, state, times) : undefined;
+  return worldSpot(view, {
+    targets,
+    layout: part,
+    map,
+    due: deps.due,
+    settings: settings.worldState,
+    charsPerToken: settings.charsPerToken,
+    ...(placeLines !== undefined ? { placeLines } : {}),
   });
 }
 
@@ -250,19 +248,20 @@ export async function compiledPromises(
   const layout = await guidance.part(PARTS.worldPromises);
   if (layout?.format !== "template") return null;
   const store = deps.store.user(scope.user);
-  const turn = scope.turn ?? (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
+  const turn = scope.turn ?? ((await store.path(scope.chat)).findLast((e) => e.turn !== null)?.turn ?? null);
   if (turn === null) return layout.render({ none: true }).text.trim();
   const env = deps.store.envOf(scope.user);
-  const read = await deps.store.afar(() => {
-    const atHead = options.head && scope.turn === undefined;
-    const state = atHead ? store.projectedHead(scope.chat).state : store.stateFor(turn, null).state;
-    const doc = env.worlds(state.world.revision);
-    if (doc === undefined) return null;
-    const ctx = env.registry.context(doc, state.world);
-    const view = atHead ? store.viewIn(state) : store.viewFor(turn, null);
-    const all = livePromises(state, ctx);
-    return { state, ctx, view, all };
-  });
+  const atHead = options.head && scope.turn === undefined;
+  const foldedState = atHead ? (await store.projectedHead(scope.chat)).state : (await store.stateFor(turn, null)).state;
+  const doc = env.worlds(foldedState.world.revision);
+  const read = doc === undefined
+    ? null
+    : {
+        state: foldedState,
+        ctx: env.registry.context(doc, foldedState.world),
+        view: atHead ? store.viewIn(foldedState) : await store.viewFor(turn, null),
+        all: livePromises(foldedState, env.registry.context(doc, foldedState.world)),
+      };
   if (read === null) return layout.render({ none: true }).text.trim();
   const { state, ctx, view, all } = read;
 

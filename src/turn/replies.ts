@@ -19,8 +19,8 @@ import type { Registry } from "../engine/registry-impl";
 import { historyTexts, linesOf as wordsOf, type HistoryTexts } from "../iface";
 import { hashParts } from "../shared/hash";
 import { isRecord } from "../shared/json";
-import { withLines } from "../shared/lines";
-import { inStretches, JoinedTurnError, ownerPlaceOf, type Store, timeOf, type UserStore } from "../store";
+import { withLines, type LineSource } from "../shared/lines";
+import { JoinedTurnError, ownerPlaceOf, type Store, timeOf, type UserStore } from "../store";
 import { eventOf } from "../store/fold";
 import { afterTurns, ENDED_MOST, endedRowless, type KeepTurnReads, storedTurnReads, type TurnReadMade, turnMark, turnReadKeeper } from "../store/turn-reads";
 import { STORY_OPS } from "../story/fold";
@@ -115,19 +115,19 @@ function wordingOf(store: Store): string {
  * Where a turn's line is kept: in memory under the turn's mark and what words it (`held`), in its node's row under what words it
  * (`worded`: the wording and the words). Throws the store's `JoinedTurnError` for a joined turn.
  */
-function lineKey(s: UserStore, turn: string, words: string, wording: string): { mark: string; held: string; worded: string } {
+async function lineKey(s: UserStore, turn: string, words: string, wording: string): Promise<{ mark: string; held: string; worded: string }> {
   const worded = `${wording}\u0000${words}`;
-  const mark = turnMark(s, turn);
+  const mark = await turnMark(s, turn);
   return { mark, held: `${mark}\u0000${worded}`, worded };
 }
 
 /** The turn whose state a line is worked out from (its own, or, for one joined, the turn it joined), with where the line is kept. */
-function lineAt(s: UserStore, turn: string, words: string, wording: string): { turn: string; mark: string; held: string; worded: string } {
+async function lineAt(s: UserStore, turn: string, words: string, wording: string): Promise<{ turn: string; mark: string; held: string; worded: string }> {
   try {
-    return { turn, ...lineKey(s, turn, words, wording) };
+    return { turn, ...(await lineKey(s, turn, words, wording)) };
   } catch (error) {
     if (!(error instanceof JoinedTurnError)) throw error;
-    return lineAt(s, error.joined, words, wording);
+    return await lineAt(s, error.joined, words, wording);
   }
 }
 
@@ -136,13 +136,13 @@ function lineAt(s: UserStore, turn: string, words: string, wording: string): { t
  * where worked out, or where `all` asks it (its node holds no row: a turn's end, `storeEndedLines`). Throws the store's `JoinedTurnError`
  * for a joined turn.
  */
-function keptLanes(store: Store, s: UserStore, turn: string, words: string, wording: string, made: Map<string, TurnReadMade>, all = false): Lanes {
-  const at = lineKey(s, turn, words, wording);
+async function keptLanes(store: Store, s: UserStore, turn: string, words: string, wording: string, made: Map<string, TurnReadMade>, lines: LineSource | null, all = false): Promise<Lanes> {
+  const at = await lineKey(s, turn, words, wording);
   const kept = keptOf(store);
   const hit = kept.get(at.held);
-  const lanes = hit ?? lanesAt(s, store.env.registry, turn);
+  const lanes = hit ?? (await lanesAt(s, store.env.registry, turn, lines));
   hold(kept, at.held, lanes);
-  const node = s.turn(turn)?.node;
+  const node = (await s.turn(turn))?.node;
   if ((hit === undefined || all) && node !== undefined) made.set(turn, { node, mark: at.mark, key: at.worded, value: JSON.stringify(lanes) });
   return lanes;
 }
@@ -153,20 +153,21 @@ function keptLanes(store: Store, s: UserStore, turn: string, words: string, word
  */
 export async function storeEndedLines(store: Store, user: string, chat: string, words: ReplyWords, keep: KeepTurnReads): Promise<void> {
   const s = store.user(user);
-  if (s.chat(chat) === null) return;
+  if ((await s.chat(chat)) === null) return;
   const wording = wordingOf(store);
-  const newest = s
-    .path(chat)
-    .filter((e) => !e.user && e.turn !== null)
-    .slice(-ENDED_MOST)
-    .map((e) => lineAt(s, e.turn ?? "", words.key, wording));
-  const rowless = [...new Set(endedRowless(store, user, "line", newest.map((at) => ({ turn: at.turn, key: at.worded }))))];
+  const newest = await Promise.all(
+    (await s.path(chat))
+      .filter((e) => !e.user && e.turn !== null)
+      .slice(-ENDED_MOST)
+      .map((e) => lineAt(s, e.turn ?? "", words.key, wording)),
+  );
+  const rowless = [...new Set(await endedRowless(store, user, "line", newest.map((at) => ({ turn: at.turn, key: at.worded }))))];
   const first = rowless[0];
   if (first === undefined) return;
-  await store.afar(() => s.stateAt(first));
+  await s.stateAt(first);
   const made = new Map<string, TurnReadMade>();
   const lines = wordsOf(words.texts);
-  await inStretches(rowless, (turn) => keptLanes(store, s, turn, words.key, wording, made, true), (stretch) => withLines(lines, stretch));
+  for (const turn of rowless) await keptLanes(store, s, turn, words.key, wording, made, lines, true);
   keep(store, user, "line", made);
 }
 
@@ -177,10 +178,10 @@ async function lineWords(turns: Pick<Turns, "files" | "env">, user: string, chat
 }
 
 /** A turn's line: the time and place at its end, and what each lane did. Throws the store's `JoinedTurnError` for a joined turn. */
-function lanesAt(store: UserStore, registry: Registry, turn: string): Lanes {
-  const view = store.viewAt(turn);
+async function lanesAt(store: UserStore, registry: Registry, turn: string, lines: LineSource | null): Promise<Lanes> {
+  const view = await store.viewAt(turn);
   const place = ownerPlaceOf(view);
-  const changes = store.changes(turn).filter((c) => c.applied);
+  const changes = (await store.changes(turn)).filter((c) => c.applied);
   const engine = changes.filter((c) => c.lane === "engine");
   const story = changes.filter((c) => c.lane === "story");
   const events = engine.flatMap((c) => eventOf(c.op, c.value) ?? []);
@@ -192,7 +193,7 @@ function lanesAt(store: UserStore, registry: Registry, turn: string): Lanes {
     place: place === null ? null : (view.nameOf(place) ?? place),
     lanes: [
       { lane: "story", count: story.length, lines: [...beats.values()] },
-      { lane: "engine", count: engine.length, lines: events.length === 0 ? [] : playerLines(registry, view.world, view.state.world, view.world.pov, events, events.length) },
+      { lane: "engine", count: engine.length, lines: events.length === 0 ? [] : withLines(lines, () => playerLines(registry, view.world, view.state.world, view.world.pov, events, events.length)) },
     ],
   };
 }
@@ -202,8 +203,8 @@ function lanesAt(store: UserStore, registry: Registry, turn: string): Lanes {
  * once its reply had begun to go out, or, a Settle now run, at all; why, in the reply-errors part's words (its `-after` lines), or the
  * error's own where the part has none. Null where the newest run is going on or ended well.
  */
-function unfinishedWhy(turns: Pick<Turns, "runs">, user: string, turn: string, errors: LinesPart | undefined): string | null {
-  const last = turns.runs.record(user, turn);
+async function unfinishedWhy(turns: Pick<Turns, "runs">, user: string, turn: string, errors: LinesPart | undefined): Promise<string | null> {
+  const last = await turns.runs.record(user, turn);
   if (last === null || last.status === "running" || last.status === "released" || last.status === "no-reply") return null;
   if (last.kind !== "settle" && last.released === null) return null;
   // A record kept before its end named the limit as its error has it only where the limit stopped it.
@@ -229,28 +230,37 @@ export interface ReplyWords {
  */
 export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs"> & { files?: Turns["files"] }, user: string, chat: string, ids: readonly string[], errors: LinesPart | undefined, words: ReplyWords, keep?: KeepTurnReads): Promise<Line[]> {
   const store = turns.store.user(user);
-  const row = store.chat(chat);
+  const row = await store.chat(chat);
   if (row === null) return [];
-  const steps = store.path(chat);
+  const steps = await store.path(chat);
   const path = new Map(steps.map((entry, at) => [entry.message, { entry, at }]));
   // Settle now settles the newest turn of the chat's own on its path, while no run of the chat goes on.
-  const settles = turns.runs.ofChat(user, chat).length > 0 ? null : (steps.findLast((e) => e.turn !== null && store.turn(e.turn)?.chat === chat)?.turn ?? null);
+  let settles: string | null = null;
+  if (turns.runs.ofChat(user, chat).length === 0) {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const e = steps[i]!;
+      if (e.turn !== null && (await store.turn(e.turn))?.chat === chat) {
+        settles = e.turn;
+        break;
+      }
+    }
+  }
   const wording = wordingOf(turns.store);
   // Preload release pictures only for turns whose `turn_told` actually carries released pictures (no extra I/O on earlier builds or text-only turns).
   const replyPicturesByTurn = new Map<string, Line["pictures"]>();
   for (const id of ids) {
     const rawTurn = path.get(id)?.entry.turn;
     if (rawTurn == null) continue;
-    const effectiveTurn = store.turn(rawTurn)?.joined ?? rawTurn;
+    const effectiveTurn = (await store.turn(rawTurn))?.joined ?? rawTurn;
     if (replyPicturesByTurn.has(effectiveTurn)) continue;
-    const told = picturesToldIn(toldOf(turns.store.db, user, effectiveTurn));
+    const told = picturesToldIn(await toldOf(turns.store.db, user, effectiveTurn));
     const picPaths = told.released?.pictures ?? [];
     if (picPaths.length === 0) {
       replyPicturesByTurn.set(effectiveTurn, []);
       continue;
     }
     const metaByPath = new Map(told.kept.map((k) => [k.picture.path, k.picture]));
-    const session = turns.runs.record(user, effectiveTurn)?.session ?? NO_SESSION;
+    const session = (await turns.runs.record(user, effectiveTurn))?.session ?? NO_SESSION;
     const places = turns.files === undefined ? null : await turns.files.places({ user, chat, session, turn: effectiveTurn }).catch(() => null);
     const folder = places?.turn ?? null;
     replyPicturesByTurn.set(
@@ -269,24 +279,25 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs"> 
     );
   }
   const made = new Map<string, TurnReadMade>();
-  const lineOf = (message: string): Line => {
+  const lines = wordsOf(words.texts);
+  const lineOf = async (message: string): Promise<Line> => {
     const entry = path.get(message)?.entry;
     if (entry === undefined || entry.turn === null) {
       return { message, played: false, empty: entry?.hash === textHash(""), engine: null, turn: null, joined: null, time: null, place: null, lanes: [], marks: [], pictures: [], unfinished: null, halted: null };
     }
     let turn = entry.turn;
     let joined: Line["joined"] = null;
-    let lines: Lanes;
+    let lanes: Lanes;
     try {
-      lines = keptLanes(turns.store, store, turn, words.key, wording, made);
+      lanes = await keptLanes(turns.store, store, turn, words.key, wording, made, lines);
     } catch (error) {
       if (!(error instanceof JoinedTurnError)) throw error;
       joined = { turn: error.turn, joined: error.joined };
       turn = error.joined;
-      lines = keptLanes(turns.store, store, turn, words.key, wording, made);
+      lanes = await keptLanes(turns.store, store, turn, words.key, wording, made, lines);
     }
-    const imported = store.turn(turn)?.imported === true;
-    const why = unfinishedWhy(turns, user, turn, errors);
+    const imported = (await store.turn(turn))?.imported === true;
+    const why = await unfinishedWhy(turns, user, turn, errors);
     return {
       message,
       played: true,
@@ -294,8 +305,8 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs"> 
       engine: imported ? row.engine : null,
       turn: joined?.turn ?? turn,
       joined,
-      ...lines,
-      marks: turns.marks.ofTurn(user, turn).map((m) => ({ kind: m.kind })),
+      ...lanes,
+      marks: (await turns.marks.ofTurn(user, turn)).map((m) => ({ kind: m.kind })),
       pictures: replyPicturesByTurn.get(turn) ?? [],
       unfinished: why === null ? null : { why, settle: settles === turn },
       halted: null,
@@ -310,12 +321,12 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs"> 
   for (const id of replies) {
     const turn = path.get(id)?.entry.turn;
     if (turn == null) continue;
-    const at = lineAt(store, turn, words.key, wording);
-    const node = store.turn(at.turn)?.node;
+    const at = await lineAt(store, turn, words.key, wording);
+    const node = (await store.turn(at.turn))?.node;
     if (node !== undefined && !kept.has(at.held)) missing.set(at.turn, { node, held: at.held, worded: at.worded });
   }
   if (missing.size > 0) {
-    const stored = storedTurnReads(turns.store, user, "line", [...missing.values()].map((m) => m.node));
+    const stored = await storedTurnReads(turns.store, user, "line", [...missing.values()].map((m) => m.node));
     for (const [turn, m] of missing) {
       const read = stored.get(m.node);
       if (read?.key !== m.worded) continue;
@@ -324,9 +335,10 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs"> 
     }
   }
   const cold = missing.keys().next().value ?? null;
-  if (cold !== null) await turns.store.afar(() => store.stateAt(cold));
-  const lines = wordsOf(words.texts);
-  const shown = new Map(await inStretches(replies, (message) => [message, lineOf(message)] as const, (stretch) => withLines(lines, stretch)));
+  if (cold !== null) await store.stateAt(cold);
+  const entries: (readonly [string, Line])[] = [];
+  for (const message of replies) entries.push([message, await lineOf(message)]);
+  const shown = new Map(entries);
   keep?.(turns.store, user, "line", made);
   return ids.flatMap((id) => shown.get(id) ?? []);
 }

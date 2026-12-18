@@ -96,16 +96,16 @@ function saidOf(changes: readonly ChangeRow[], answers: Part, registry: Registry
  */
 export async function ownerEditsBefore(store: Store, user: string, chat: string, turn: string, tell: OffstageSettings, world: WorldDoc | undefined, registry: Registry): Promise<OwnerEditTold[]> {
   const u = store.user(user);
-  const placed = await store.afar(() => u.changesBefore(turn).filter((p) => p.change.chat !== null && p.change.job === null));
+  const placed = (await u.changesBefore(turn)).filter((p) => p.change.chat !== null && p.change.job === null);
   if (placed.length === 0) return [];
-  const mine = u.ownerChanges(chat);
+  const mine = await u.ownerChanges(chat);
   const editOf = (c: ChangeRow): string | null => (isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null);
   const decimals = world?.currency.decimals ?? 0;
   // Each edit by its key: his edit's own id; an Undo by what it undid, his edit's id or the change of a turn it took back.
   const edits = new Map<string, { undid: ChangeRow | null; of: string | null; request: JsonValue | undefined; choice: boolean | null; applied: ChangeRow[]; notApplied: ChangeRow[] }>();
   for (const { change, applied } of placed) {
     const cite = isRecord(change.cite) ? change.cite : {};
-    const undid = typeof cite.undoes === "number" ? u.change(cite.undoes) : null;
+    const undid = typeof cite.undoes === "number" ? await u.change(cite.undoes) : null;
     const of = undid === null ? null : editOf(undid);
     const key = editOf(change) ?? (of !== null ? `undo:${of}` : undid !== null ? `undoes:${undid.id}` : `change:${change.id}`);
     const entry = edits.get(key) ?? { undid, of, request: undefined, choice: null, applied: [], notApplied: [] };
@@ -124,7 +124,7 @@ export async function ownerEditsBefore(store: Store, user: string, chat: string,
   const told = [...edits].filter(([, e]) => (e.of !== null ? toldOf(e.of) : e.undid !== null || (e.choice ?? toldByGroup(e.request, tell, decimals))));
   if (told.length === 0) return [];
   const answers = await playAnswers(RPE_GUIDANCE);
-  const state = await store.afar(() => u.startOf(turn).state.world);
+  const state = (await u.startOf(turn)).state.world;
   const said = (changes: readonly ChangeRow[]) => saidOf(changes, answers, registry, world, state);
   return told.map(([edit, e]) => {
     const undo = e.undid !== null;

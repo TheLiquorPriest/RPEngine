@@ -81,17 +81,21 @@ export function tokenCount(charsPerToken: number): (text: string) => number {
   return (text) => Math.ceil(text.length / charsPerToken);
 }
 export const DRAWN_MAP = "map:drawn";
-export function drawnLayer(store: Store, scope: Scope, map: MapText): { grid: string; drawn: string; text: string } | null {
+export async function drawnLayer(store: Store, scope: Scope, map: MapText): Promise<{ grid: string; drawn: string; text: string } | null> {
   const user = store.user(scope.user);
-  if (user.chat(scope.chat) === null) return null;
-  const turn = scope.turn === undefined ? null : user.turn(scope.turn);
-  const { state } = turn === null || turn.chat !== scope.chat ? user.headState(scope.chat) : user.stateAt(turn.id);
+  if ((await user.chat(scope.chat)) === null) return null;
+  const turn = scope.turn === undefined ? null : await user.turn(scope.turn);
+  const { state } = turn === null || turn.chat !== scope.chat ? await user.headState(scope.chat) : await user.stateAt(turn.id);
   const doc = store.env.worlds(state.world.revision);
   const place = doc === undefined ? null : placeOfEntity(state.world, doc.pov);
   return place === null ? null : map.text({ state, env: store.env, place, layer: "drawn" });
 }
-export function worldStateBeside(store: Store, user: string, chat: string, turn: string, settings: Pick<TurnSettings, "places" | "map" | "taps">, given?: StoreState, times?: Map<string, string | null>, missedCache?: Map<string, Set<number>>): Required<Pick<WorldStateInput, "placeLines" | "holds">> {
-  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given, times), holds: tidyHolds(store, user, turn, settings.taps.tidy, given, missedCache) };
+export async function worldStateBeside(store: Store, user: string, chat: string, turn: string, settings: Pick<TurnSettings, "places" | "map" | "taps">, given?: StoreState, times?: Map<string, string | null>, missedCache?: Map<string, Set<number>>): Promise<Required<Pick<WorldStateInput, "placeLines" | "holds">>> {
+  const [placeLines, holds] = await Promise.all([
+    placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given, times),
+    tidyHolds(store, user, turn, settings.taps.tidy, given, missedCache),
+  ]);
+  return { placeLines, holds };
 }
 export async function castLayouts(guidance: Pick<Guidance, "part">, names: readonly string[]): Promise<Partial<Record<CastViewName, TemplatePart>>> {
   const layouts: Partial<Record<CastViewName, TemplatePart>> = {};
@@ -219,7 +223,7 @@ type Landing = { from: "apply" | "finish" } | { from: "end"; told: string[]; tex
 
 export class TurnLane extends Intake {
   async settle(user:string, chat:string):Promise<Settling> {
-    const turn = this.d.store.user(user).line(chat).at(-1)?.turn;
+    const turn = (await this.d.store.user(user).line(chat)).at(-1)?.turn;
     if (!turn) return {refused:await turnErrorWords(this.d.files,{user,chat},"settle_nothing")};
     const begun = await this.#beginWork(user,chat,turn);
     return "refused" in begun ? begun : {turn,run:begun.run};
@@ -234,34 +238,36 @@ export class TurnLane extends Intake {
       await q.turn;
       const u = this.d.store.user(user);
       if (this.isStopping || this.d.runs.ofChat(user,chat).length) return refused(REVISE_LINES.running);
-      if (u.turn(source)?.chat !== chat) return refused(REVISE_LINES.noTurn);
-      if (!u.line(chat).some(row => row.turn === source)) return refused(REVISE_LINES.offPath);
-      const old = this.d.runs.record(user,source);
+      if ((await u.turn(source))?.chat !== chat) return refused(REVISE_LINES.noTurn);
+      if (!(await u.line(chat)).some(row => row.turn === source)) return refused(REVISE_LINES.offPath);
+      const old = await this.d.runs.record(user,source);
       if (!old) return refused(REVISE_LINES.noTurn);
       const session = companyId({user,chat}), settings = await turnSettings(this.d.files,{user,chat,session},this.d.log);
       const lead = COMPANY.find(id=>id===settings.lead);
       if (!lead) return refused("no_definition");
       const revision = crypto.randomUUID(), id = crypto.randomUUID(), now = this.d.clock.now();
       const over = Promise.withResolvers<void>(), stop = new AbortController();
-      const owed = turns.ledger.owedOnPath(user,chat);
-      const kept = this.d.prompts.carried(user,source);
+      const owed = await turns.ledger.owedOnPath(user,chat);
+      const kept = await this.d.prompts.carried(user,source);
       if (asked !== undefined && !kept?.prompt) return refused(REVISE_LINES.noPrompt);
-      const run = await this.d.writes.run(db => {
+      const run = await this.d.writes.run(async (db) => {
         if (this.isStopping || this.d.runs.ofChat(user,chat).length) throw new Error("turn_busy");
-        const turn = asked === undefined ? source : u.reviseTurn(source).id;
+        const turn = asked === undefined ? source : (await u.reviseTurn(source)).id;
         if (asked !== undefined) {
-          db.run("INSERT INTO turn_prompt (user,turn,chat,preset,layout,lore,cut,received,summarized,speaker,persona,prompt) " +
-            "SELECT user,?,chat,preset,layout,lore,cut,?,summarized,speaker,persona,prompt FROM turn_prompt WHERE user=? AND turn=?",
-            [turn,now,user,source]);
-          keepRevision(db,user,{id:revision,chat,turn,revises:source,asked,created:now});
-          turns.ledger.beginTurn(db,{user,chat,turn,session,message:{kind:"revise",id:null,text:asked,received:now,
+          await db.run(
+            'INSERT INTO turn_prompt ("user",turn,chat,preset,layout,lore,cut,received,summarized,speaker,persona,prompt) ' +
+            'SELECT "user",$1,chat,preset,layout,lore,cut,$2,summarized,speaker,persona,prompt FROM turn_prompt WHERE "user"=$3 AND turn=$4',
+            [turn,now,user,source],
+          );
+          await keepRevision(db,user,{id:revision,chat,turn,revises:source,asked,created:now});
+          await turns.ledger.beginTurn(db,{user,chat,turn,session,message:{kind:"revise",id:null,text:asked,received:now,
             speaker:null,whole:false,target:old.target,swipe:null,workflow:null,feedback:null}});
         }
         const run: Run = {...old,user,id,turn,session,lead,traceRun:id,kind:asked===undefined?"settle":"revise",
           received:now,started:now,status:"running",generation:null,firstWord:null,ended:null,released:null,
           finished:null,reply:"",base:"",saved:null,held:null,settled:null,mark:null,usage:null,thinking:[],
           progress:[],error:null,stoppedBy:null,stop,over:over.promise,firstCall:null,leadCall:{failed:null,open:null}};
-        this.d.runs.put(db,run);
+        await this.d.runs.put(db,run);
         this.d.runs.hold(run);
         return run;
       },"beginning a turn from the page");
@@ -302,7 +308,7 @@ export class TurnLane extends Intake {
   }
   async reviseApply(user: string, chat: string, revision: string): Promise<RevisionRow | Refused> {
     if (this.isStopping) return { refused: await turnErrorWords(this.d.files, { user, chat }, "rpe_stopping") };
-    const row = revisionOf(this.d.store.db, user, revision);
+    const row = await revisionOf(this.d.store.db, user, revision);
     if (row === null || row.chat !== chat) return { refused: await turnErrorWords(this.d.files, { user, chat }, REVISE_LINES.none, { revision }) };
     if (this.d.runs.ofChat(user, chat).length > 0) return { refused: await turnErrorWords(this.d.files, { user, chat }, REVISE_LINES.running) };
     return await this.#landRevision(user, chat, revision, { from: "apply" });
@@ -314,7 +320,7 @@ export class TurnLane extends Intake {
     try {
       await intake.turn;
       if (this.isStopping) return await words("rpe_stopping");
-      const row = revisionOf(this.d.store.db, user, revision);
+      const row = await revisionOf(this.d.store.db, user, revision);
       if (row === null || row.chat !== chat) return await words(REVISE_LINES.none);
       let swipe = row.report?.swipe ?? null;
       const tried = swipe === null && row.status !== "discarded" ? (row.report?.tried ?? null) : null;
@@ -365,7 +371,7 @@ export class TurnLane extends Intake {
   async finishRevisions(ready: (user: string, chat: string) => Promise<void>): Promise<void> {
     const user = this.d.owner();
     if (user === null) return;
-    for (const row of revisionsToFinish(this.d.store.db, user)) {
+    for (const row of await revisionsToFinish(this.d.store.db, user)) {
       if (this.isStopping) return;
       try {
         await ready(user, row.chat);
@@ -379,18 +385,22 @@ export class TurnLane extends Intake {
     return {
       store: this.d.store,
       parts: (scope) => loadGuidance(this.d.files, scope),
-      reply: (user, turn) => {
-        const run = this.d.runs.reply(user, turn);
+      reply: async (user, turn) => {
+        const run = await this.d.runs.reply(user, turn);
         return run === null ? null : (run.saved ?? run.base + run.reply);
       },
-      stretches: (user, chat, turn) => this.d.store.afar(() => this.d.store.db.query<{ key: string }, [string, string, string]>("SELECT key FROM turn_ledger_piece JOIN turn_ledger USING(user, turn) WHERE user=? AND chat=? AND turn=?").all(user,chat,turn)),
+      stretches: (user, chat, turn) =>
+        this.d.store.db.all<{ key: string }>(
+          'SELECT key FROM turn_ledger_piece JOIN turn_ledger USING ("user", turn) WHERE "user" = $1 AND chat = $2 AND turn = $3',
+          [user, chat, turn],
+        ),
     };
   }
   #keepRevision(user: string, id: string, status: RevisionRow["status"], patch: Partial<RevisionReport>, text?: string): Promise<RevisionRow | null> {
-    return this.d.writes.run((db) => {
-      const held = revisionOf(db, user, id)?.report ?? null;
+    return this.d.writes.run(async (db) => {
+      const held = (await revisionOf(db, user, id))?.report ?? null;
       const report: RevisionReport = { notApplied: [], rebased: null, told: [], swipe: null, error: null, ...held, ...patch };
-      return endRevision(db, user, id, { status, ...(text !== undefined ? { text } : {}), report }, this.d.clock.now());
+      return await endRevision(db, user, id, { status, ...(text !== undefined ? { text } : {}), report }, this.d.clock.now());
     }, "keeping where a revision stands");
   }
   async #landRevision(user: string, chat: string, id: string, landing: Landing): Promise<RevisionRow | Refused> {
@@ -402,7 +412,7 @@ export class TurnLane extends Intake {
       await intake.turn;
       if (this.isStopping) return await refused("rpe_stopping");
       if (landing.from === "finish" && this.d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
-      const row = revisionOf(this.d.store.db, user, id);
+      const row = await revisionOf(this.d.store.db, user, id);
       if (row === null) return await refused(REVISE_LINES.none);
       if (row.status === "discarded") {
         await this.#dropAttempt(user, chat, row.turn);
@@ -433,7 +443,7 @@ export class TurnLane extends Intake {
       }
       const text = "text" in landing ? landing.text : row.text;
       if (swipe === null && text === null) return await refused(REVISE_LINES.noText);
-      const message = store.turn(row.revises)?.message ?? null;
+      const message = (await store.turn(row.revises))?.message ?? null;
       if (swipe === null && mayAdd && text !== null && message !== null && ("how" in landing ? landing.how : "swipe") === "swipe") {
         const reads = this.d.reads();
         if (reads === null) return await refused("no_lumiverse");
@@ -472,16 +482,16 @@ export class TurnLane extends Intake {
     const steps = reads === null ? null : await reads.path(chat);
     if (steps === null) return null;
     const store = this.d.store.user(user);
-    const report = await this.compare(user, chat, steps, null, null, store.heardCount(chat));
+    const report = await this.compare(user, chat, steps, null, null, await store.heardCount(chat));
     const flipped = report.swiped?.from === row.revises || report.flipped.some((f) => f.from === row.revises);
-    const onPath = new Set(store.line(chat).map((l) => l.turn));
+    const onPath = new Set((await store.line(chat)).map((l) => l.turn));
     if (!flipped && onPath.has(row.turn) && !onPath.has(row.revises)) await this.cancel(user, chat, row.revises);
     return report;
   }
   async #dropAttempt(user: string, chat: string, turn: string): Promise<void> {
     const store = this.d.store.user(user);
-    if (store.turn(turn)?.status !== "open") return;
+    if ((await store.turn(turn))?.status !== "open") return;
     await this.d.writes.run(() => store.dropTurn(turn), "dropping a revision's attempt");
-    this.d.ledger?.turnLeft(user, chat, turn);
+    await this.d.ledger?.turnLeft(user, chat, turn);
   }
 }

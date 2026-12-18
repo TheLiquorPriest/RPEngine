@@ -73,11 +73,9 @@ export class Story {
     const definitions = await this.definitions.list(scope);
     const seats = new Map<Actor, Seat>();
     const store = this.turns.store, { user, chat, turn } = scope;
-    const actors = await store.afar(() => {
-      const u = store.user(user), people = charactersOf(store.db, user, chatLine(u, chat));
-      const groups = groupsOn(CastRecord.read(store,user,castAt(u,chat,turn)), people);
-      return [...COMPANY, ...people.map(c => "character:" + c.id as Actor), ...[...groups.keys()].map(k => "ensemble:" + k as Actor)];
-    });
+    const u = store.user(user), people = charactersOf(store.db, user, chatLine(u, chat));
+    const groups = groupsOn(CastRecord.read(store,user,castAt(u,chat,turn)), people);
+    const actors = [...COMPANY, ...people.map(c => "character:" + c.id as Actor), ...[...groups.keys()].map(k => "ensemble:" + k as Actor)];
     const stacks = new Map<string,Promise<string>>();
     await Promise.all(actors.map(async id => {
       const role = id === "referee" ? "director" : id.split(":")[0];
@@ -105,9 +103,13 @@ export class Story {
     const child = await company.session.openChild(conversationId);
     try {
       const after = child.getSnapshot().view.entries.at(-1)?.id ?? 0;
-      await this.turns.writes.run(db => db.run(
-        "INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'lead','start',?)",
-        [user,turn,JSON.stringify({conversationId,after})]), "keeping the lead conversation boundary");
+      await this.turns.writes.run(async db => {
+        await db.run(
+          `INSERT INTO turn_ledger_meta("user", turn, kind, key, value) VALUES ($1, $2, 'lead', 'start', $3)
+           ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value`,
+          [user, turn, JSON.stringify({ conversationId, after })],
+        );
+      }, "keeping the lead conversation boundary");
     } finally { await child.close(); }
     await company.stage("stage", COMPANY.filter(id => seats.has(id)));
     await company.draft("outline", [lead]);
@@ -303,33 +305,45 @@ async function observePieces(story: Story) {
         state = active ? "working" : signal.aborted || last?.stopReason === "aborted" ? "stopped" : error ? "failed" : "done";
         isOwed = owed;
       }
-      writes = writes.then(() => turns.writes.run(db => {
+      writes = writes.then(() => turns.writes.run(async db => {
         if (recordedCalls.length) {
           const scopeCol = traceKey(db);
           for (const rec of recordedCalls) {
-            keepCall(db,{user,chat,turn,run:id,actor},rec.msg,rec.call,now);
-            db.run(
-              `INSERT OR REPLACE INTO turn_ledger_call(user,turn,run,agent,call,calls,input,cache_read,cache_write,output,reasoning,image_output,cost,estimated,cut_short,ms,at${scopeCol.column})
-                VALUES(?,?,?,?,?,1,?,?,?,?,NULL,NULL,?,NULL,?,0,?${scopeCol.slot})`,
+            await keepCall(db, { user, chat, turn, run: id, actor }, rec.msg, rec.call, now);
+            await db.run(
+              `INSERT INTO turn_ledger_call("user", turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at${scopeCol.column})
+                VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, NULL, NULL, $10, NULL, $11, 0, $12${scopeCol.slot})
+                ON CONFLICT ("user", turn, run, agent, call, trace_scope) DO UPDATE SET
+                  calls = EXCLUDED.calls, input = EXCLUDED.input, cache_read = EXCLUDED.cache_read, cache_write = EXCLUDED.cache_write,
+                  output = EXCLUDED.output, cost = EXCLUDED.cost, cut_short = EXCLUDED.cut_short, at = EXCLUDED.at`,
               [user, turn, id, actor, rec.call, rec.input, rec.cacheRead, rec.cacheWrite, rec.output,
                 rec.cost ? JSON.stringify(rec.cost) : null, rec.cutShort, rec.at, ...scopeCol.args],
             );
           }
-          turns.runs.put(db, run);
+          await turns.runs.put(db, run);
         }
         if (!state) return;
-        db.run(`INSERT INTO turn_ledger_piece(user,turn,id,run,agent,definition,key,operation,owed,state,started,ended,error)
-          VALUES(?,?,?,?,?,?,?,'stretch',?,?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state,
-          ended=excluded.ended,error=excluded.error,owed=excluded.owed`,
-          [user, turn, piece, id, actor, actor.split(":")[0], actor, Number(isOwed), state, now, active ? null : now, error ?? null]);
+        await db.run(
+          `INSERT INTO turn_ledger_piece("user", turn, id, run, agent, definition, key, operation, owed, state, started, ended, error)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'stretch', $8, $9, $10, $11, $12)
+           ON CONFLICT ("user", turn, id) DO UPDATE SET state = EXCLUDED.state, ended = EXCLUDED.ended, error = EXCLUDED.error, owed = EXCLUDED.owed`,
+          [user, turn, piece, id, actor, actor.split(":")[0], actor, Number(isOwed), state, now, active ? null : now, error ?? null],
+        );
         if (!isOwed) return;
-        db.run("INSERT OR IGNORE INTO turn_ledger_owed(user,turn,chat,item,lane,created) VALUES(?,?,?,?,?,?)",
-          [user, turn, chat, actor, actor, now]);
-        if (state === "done") db.run(`INSERT OR IGNORE INTO turn_ledger_owed_close
-          (user,turn,item,closing_turn,closing_piece,closing_run,closing_agent,at) VALUES(?,?,?,?,?,?,?,?)`,
-          [user, turn, actor, turn, piece, id, actor, now]);
-        if (state === "failed") db.run("INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'owed_failed',?,?)",
-          [user, turn, actor, error ?? state]);
+        await db.run(
+          'INSERT INTO turn_ledger_owed("user", turn, chat, item, lane, created) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT ("user", turn, item) DO NOTHING',
+          [user, turn, chat, actor, actor, now],
+        );
+        if (state === "done") await db.run(
+          `INSERT INTO turn_ledger_owed_close("user", turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT ("user", turn, item) DO NOTHING`,
+          [user, turn, actor, turn, piece, id, actor, now],
+        );
+        if (state === "failed") await db.run(
+          `INSERT INTO turn_ledger_meta("user", turn, kind, key, value) VALUES ($1, $2, 'owed_failed', $3, $4)
+           ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value`,
+          [user, turn, actor, error ?? state],
+        );
       }, "recording the state of a company stretch")).catch(error => { failure = error; });
       wake();
     }));

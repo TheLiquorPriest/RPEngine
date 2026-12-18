@@ -74,9 +74,9 @@ function windowTokens(view: SharedWindowView, charsPerToken: number): number {
 }
 
 /** Formats a world clock value in minutes using the chat's world calendar, falling back to `t=<minutes>`. */
-function formatStoryTime(store: Store, user: string, chat: string, minutes: number | null): string | undefined {
+async function formatStoryTime(store: Store, user: string, chat: string, minutes: number | null): Promise<string | undefined> {
   if (minutes === null) return undefined;
-  const rev = store.user(user).chat(chat)?.revision ?? null;
+  const rev = (await store.user(user).chat(chat))?.revision ?? null;
   const doc = rev === null ? undefined : store.env.worlds(rev);
   if (doc === undefined) return `${minutes} min`;
   try {
@@ -121,7 +121,7 @@ export async function renderTurnStaged(
   if (turnId === undefined) return part.render({ none: true }).text.trim();
 
   const u = deps.store.user(scope.user);
-  const turnRow = u.turn(turnId);
+  const turnRow = await u.turn(turnId);
   if (turnRow === null || turnRow.chat !== scope.chat) return part.render({ none: true }).text.trim();
 
   const ledger = ledgerInput ?? (await deps.ledger.read(scope.user, scope.chat, turnId));
@@ -129,7 +129,7 @@ export async function renderTurnStaged(
   const watermark = await deps.ledger.releaseWatermark(scope.user, turnId);
 
   // Pre-reply staged changes: changes belonging to the turn itself (not post-reply owed jobs).
-  const staged: ChangeRow[] = u.changes(turnId).filter((c) => {
+  const staged: ChangeRow[] = (await u.changes(turnId)).filter((c) => {
     if (!c.applied || c.job !== null || c.lane !== "engine") return false;
     // A later write can share the release millisecond. Older turns have only the time.
     return watermark !== null ? c.ord <= watermark.ord : releasedAt === null || c.created <= releasedAt;
@@ -154,15 +154,13 @@ export async function renderTurnStaged(
   let startEntities: Record<string, { place?: unknown; name?: string }> = {};
   let endEntities: Record<string, { place?: unknown; name?: string }> = {};
   try {
-    const folded = await deps.store.afar(() => ({
-      startState: u.startOf(turnId).state,
-      endState: u.stateAt(turnId).state,
-    }));
-    endState = folded.endState;
-    startClock = folded.startState.world.clock;
-    endClock = folded.endState.world.clock;
-    startEntities = folded.startState.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
-    endEntities = folded.endState.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
+    const startState = (await u.startOf(turnId)).state;
+    const endFolded = (await u.stateAt(turnId)).state;
+    endState = endFolded;
+    startClock = startState.world.clock;
+    endClock = endFolded.world.clock;
+    startEntities = startState.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
+    endEntities = endFolded.world.entities as unknown as Record<string, { place?: unknown; name?: string }>;
   } catch (error) {
     if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
     // State may not fold if revision is missing; continue from raw changes.
@@ -198,8 +196,8 @@ export async function renderTurnStaged(
         else if (typeof val.at === "number" && Number.isFinite(val.at)) nextClock = val.at;
       }
       if (nextClock === null && i === lastClockIdx) nextClock = endClock;
-      const fromText = formatStoryTime(deps.store, scope.user, scope.chat, prevClock) ?? "before";
-      const toText = formatStoryTime(deps.store, scope.user, scope.chat, nextClock) ?? (val !== null && typeof val.time === "string" ? val.time : "after");
+      const fromText = (await formatStoryTime(deps.store, scope.user, scope.chat, prevClock)) ?? "before";
+      const toText = (await formatStoryTime(deps.store, scope.user, scope.chat, nextClock)) ?? (val !== null && typeof val.time === "string" ? val.time : "after");
       if (nextClock !== null) curClock = nextClock;
       clockMoves.push({ from: fromText, to: toText, ...(by !== undefined ? { by } : {}) });
       continue;
@@ -276,8 +274,8 @@ export async function renderTurnStaged(
   // If the clock moved without an explicit `clock` op (e.g. via an `act` or `effect` op), still show the clock move.
   if (clockMoves.length === 0 && startClock !== null && endClock !== null && startClock !== endClock) {
     clockMoves.push({
-      from: formatStoryTime(deps.store, scope.user, scope.chat, startClock) ?? String(startClock),
-      to: formatStoryTime(deps.store, scope.user, scope.chat, endClock) ?? String(endClock),
+      from: (await formatStoryTime(deps.store, scope.user, scope.chat, startClock)) ?? String(startClock),
+      to: (await formatStoryTime(deps.store, scope.user, scope.chat, endClock)) ?? String(endClock),
     });
   }
 
@@ -303,7 +301,7 @@ export async function renderTurnStaged(
     }
   }
 
-  const clockNow = formatStoryTime(deps.store, scope.user, scope.chat, endClock);
+  const clockNow = await formatStoryTime(deps.store, scope.user, scope.chat, endClock);
   const clockField = clockMoves.length > 0 ? { moves: clockMoves, now: clockNow ?? "" } : undefined;
   const hasAnything =
     clockField !== undefined ||
@@ -347,7 +345,7 @@ export async function renderTurnOwed(
 
   await deps.ledger.settled();
   const settings = await turnSettings(deps.files, scope, deps.log);
-  const owedTurns = deps.ledger.owedTurnsForLane(scope.user, scope.chat, lane, scope.turn);
+  const owedTurns = await deps.ledger.owedTurnsForLane(scope.user, scope.chat, lane, scope.turn);
 
   // Register the exact list of turns handed to this owed piece so its clean end closes them all (4.56 (c), 4.58 (a)).
   if (moment.preview !== true && owedTurns.length > 0) {
@@ -361,7 +359,7 @@ export async function renderTurnOwed(
   if (owedTurns.length === 0) return part.render({ none: true }).text.trim();
 
   const u = deps.store.user(scope.user);
-  const path = u.chat(scope.chat) === null ? [] : u.path(scope.chat);
+  const path = (await u.chat(scope.chat)) === null ? [] : await u.path(scope.chat);
   const indexByTurn = new Map<string, number>();
   for (let i = 0; i < path.length; i++) {
     const t = path[i]?.turn;
@@ -372,15 +370,15 @@ export async function renderTurnOwed(
   const turnsData: JsonObject[] = [];
   for (const { turn } of owedTurns) {
     const ledger = await deps.ledger.read(scope.user, scope.chat, turn);
-    const turnRow = u.turn(turn);
-    const turnRuns = deps.runs.ofTurn(scope.user, turn);
+    const turnRow = await u.turn(turn);
+    const turnRuns = await deps.runs.ofTurn(scope.user, turn);
     const replyRun = turnRuns.findLast((r) => r.kind !== "settle");
     const releasedText = replyRun === undefined ? "" : replyRun.base + replyRun.reply;
     const replyText = replyRun === undefined ? "" : (replyRun.saved ?? releasedText);
     const edited = replyRun !== undefined && replyRun.saved !== null && replyRun.saved !== releasedText;
     const msgIndex = indexByTurn.get(turn);
     const messageLabel = msgIndex !== undefined ? String(msgIndex) : (turnRow?.message ?? ledger.message.id ?? turn);
-    const storyTime = formatStoryTime(deps.store, scope.user, scope.chat, turnRow?.storyTime ?? null);
+    const storyTime = await formatStoryTime(deps.store, scope.user, scope.chat, turnRow?.storyTime ?? null);
 
     const turnSession = turnRuns.at(-1)?.session ?? scope.session;
     const turnScope: Scope & { turn: string } = { user: scope.user, chat: scope.chat, session: turnSession, turn };
@@ -510,12 +508,11 @@ export async function renderTurnOwed(
       }
       if (toldBeats.length > 0) toldField = { window: toldWin, beats: toldBeats };
 
-      // Present and silent + commitments (`threads` with `by`), guarded via `Store.afar` (4.58 (b)).
+      // Present and silent + commitments (`threads` with `by`).
       try {
-        const keeperState = await deps.store.afar(() => ({
-          onStage: stageAt(deps.store, scope.user, scope.chat, turn)?.who ?? [],
-          record: u.chat(scope.chat) !== null ? StoryRecord.read(deps.store, scope.user, storyAt(u, scope.chat, turn)) : null,
-        }));
+        const onStage = (await stageAt(deps.store, scope.user, scope.chat, turn))?.who ?? [];
+        const record = (await u.chat(scope.chat)) !== null ? StoryRecord.read(deps.store, scope.user, storyAt(u, scope.chat, turn)) : null;
+        const keeperState = { onStage, record };
         const silent: string[] = [];
         for (const id of keeperState.onStage) {
           const pk = normalizePersonKey(id, "character");
@@ -597,7 +594,7 @@ export async function renderTurnOwed(
     }
 
     // Unfinished earlier work by this lane on this turn (`begun`).
-    const begun = deps.ledger.begunSummaryFor(scope.user, turn, lane);
+    const begun = await deps.ledger.begunSummaryFor(scope.user, turn, lane);
 
     turnsData.push({
       turn,

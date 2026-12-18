@@ -269,8 +269,8 @@ export async function contextReadTools(deps: ContextToolsDeps, scope: Scope): Pr
     async run(args, ctx) {
       const at = ctx.scope as Scope;
       if (!at.chat) return errorResult("missing_chat");
-      const turn = at.turn ?? (await deps.store.afar(() => deps.store.user(at.user).path(at.chat).at(-1)?.turn));
-      const carried = turn ? deps.prompts.carried(at.user, turn) : null;
+      const turn = at.turn ?? (await deps.store.user(at.user).path(at.chat)).at(-1)?.turn;
+      const carried = turn ? await deps.prompts.carried(at.user, turn) : null;
       const list = carried?.prompt ?? [];
       const entries = list.map((m, index) => {
         const text = promptPartText(m.content);

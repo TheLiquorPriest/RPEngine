@@ -6,14 +6,14 @@
 // add up. Its typed part, RPH's job records, is RPE's one record of each job (the `job` table, the store area's, which also holds
 // the turn that started the job and when the store recorded its end): RPH's record is its `value`, kept nowhere else.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgTx } from "../app";
 import { expiryFilter } from "../app/retained";
 import type { JsonValue, UserScope } from "rp-harness/contracts";
 import type { JobPage, JobQuery, JobRecords, JobView, StorePort } from "../app/host-contracts";
 
 /** How RPE's database takes a write: the application's write queue. */
 export interface Writes {
-  run<T>(write: (db: Database) => T, label?: string): Promise<T>;
+  run<T>(write: (tx: PgTx) => Promise<T> | T, label?: string): Promise<T>;
 }
 
 const SEGMENT = /^[A-Za-z0-9._-]+$/;
@@ -38,10 +38,8 @@ function userOf(scope: UserScope): string {
 }
 
 /** The users RPH's state holds values or job records of, each once: whose jobs a restart may have cut off. */
-export function storeUsers(db: Database): string[] {
-  return db
-    .query<{ user: string }, []>("SELECT user FROM kv UNION SELECT user FROM job ORDER BY user")
-    .all()
+export async function storeUsers(db: PgDb): Promise<string[]> {
+  return (await db.all<{ user: string }>('SELECT "user" FROM kv UNION SELECT "user" FROM job ORDER BY "user"'))
     .map((r) => r.user);
 }
 
@@ -63,11 +61,11 @@ export function placeIn(cursor: string): { started: number; id: string } {
  * start, chat, turn and state beside it so a page is chosen and ordered in the database and only that page is read. A row the store
  * made for a job's end alone (an old job RPE held no record of) is no record.
  */
-type Commit = (db: Database, job: JobView, fresh: boolean) => void;
-function jobRecords(db: Database, writes: Writes, commit?: Commit): JobRecords {
+type Commit = (tx: PgTx, job: JobView, fresh: boolean) => Promise<void> | void;
+function jobRecords(db: PgDb, writes: Writes, commit?: Commit): JobRecords {
   return {
     async get(scope, id) {
-      const row = db.query<{ value: string }, [string, string]>("SELECT value FROM job WHERE user = ? AND id = ? AND value IS NOT NULL").get(userOf(scope), id);
+      const row = await db.get<{ value: string }>('SELECT value FROM job WHERE "user" = $1 AND id = $2 AND value IS NOT NULL', [userOf(scope), id]);
       return row === null ? undefined : (JSON.parse(row.value) as JobView);
     },
     async set(scope, job) {
@@ -76,13 +74,13 @@ function jobRecords(db: Database, writes: Writes, commit?: Commit): JobRecords {
       // The store's record of the job's end (`ended`) is the store's alone, never written here.
       const row = [user, job.id, job.started, job.scope.chat ?? "", job.scope.turn ?? null, job.state, JSON.stringify(job)];
       await writes.run(
-        (into) => {
-          const fresh = !!commit && !into.query("SELECT 1 FROM job WHERE user=? AND id=?").get(user, job.id);
-          into.run(
-            "INSERT INTO job (user, id, started, chat, turn, state, value) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user, id) DO UPDATE SET started = excluded.started, chat = excluded.chat, turn = excluded.turn, state = excluded.state, value = excluded.value",
+        async (into) => {
+          const fresh = !!commit && !(await into.get('SELECT 1 FROM job WHERE "user" = $1 AND id = $2', [user, job.id]));
+          await into.run(
+            'INSERT INTO job ("user", id, started, chat, turn, state, value) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT ("user", id) DO UPDATE SET started = EXCLUDED.started, chat = EXCLUDED.chat, turn = EXCLUDED.turn, state = EXCLUDED.state, value = EXCLUDED.value',
             row,
           );
-          commit?.(into, job, fresh);
+          await commit?.(into, job, fresh);
         },
         "keeping a job's record",
       );
@@ -90,29 +88,37 @@ function jobRecords(db: Database, writes: Writes, commit?: Commit): JobRecords {
     async list(scope, query: JobQuery): Promise<JobPage> {
       // A scope that names no user holds nothing: there is nothing to list.
       if (scope.user === "" || query.states?.length === 0) return { jobs: [] };
-      const where = ["user = ?", "value IS NOT NULL"];
+      const where = ['"user" = $1', "value IS NOT NULL"];
       const args: (string | number)[] = [scope.user];
       if (query.chat !== undefined) {
-        where.push("chat = ?");
         args.push(query.chat);
+        where.push(`chat = $${args.length}`);
       }
       if (query.states !== undefined) {
-        where.push(`state IN (${query.states.map(() => "?").join(", ")})`);
-        args.push(...query.states);
+        const placeholders = query.states.map((s) => {
+          args.push(s);
+          return `$${args.length}`;
+        });
+        where.push(`state IN (${placeholders.join(", ")})`);
       }
       if (query.cursor !== undefined) {
         const from = placeIn(query.cursor);
-        where.push("(started < ? OR (started = ? AND id < ?))");
-        args.push(from.started, from.started, from.id);
+        args.push(from.started, from.id);
+        const sIdx = args.length - 1;
+        const iIdx = args.length;
+        where.push(`(started < $${sIdx} OR (started = $${sIdx} AND id < $${iIdx}))`);
       }
-      // One past the page is read, to know whether another page follows.
-      args.push(query.limit === undefined ? -1 : query.limit + 1);
+      let limitClause = "";
+      if (query.limit !== undefined) {
+        args.push(query.limit + 1);
+        limitClause = ` LIMIT $${args.length}`;
+      }
       // A carried job's record keeps the earlier build's whole transcript beside its report (`carryJob`), outside RPH's view of a job and
       // read by no list: it is left in the database, so a page of jobs never parses it.
-      const jobs = db
-        .query<{ value: string }, (string | number)[]>(`SELECT json_remove(value, '$.transcript') AS value FROM job WHERE ${where.join(" AND ")} ORDER BY started DESC, id DESC LIMIT ?`)
-        .all(...args)
-        .map((r) => JSON.parse(r.value) as JobView);
+      const jobs = (await db.all<{ value: string }>(
+        `SELECT ((value::jsonb) - 'transcript')::text AS value FROM job WHERE ${where.join(" AND ")} ORDER BY started DESC, id DESC${limitClause}`,
+        args,
+      )).map((r) => JSON.parse(r.value) as JobView);
       if (query.limit === undefined || jobs.length <= query.limit) return { jobs };
       const page = jobs.slice(0, query.limit);
       return { jobs: page, next: placeOf(page[page.length - 1] as JobView) };
@@ -122,64 +128,68 @@ function jobRecords(db: Database, writes: Writes, commit?: Commit): JobRecords {
     async prune(scope, before) {
       const user = userOf(scope);
       return await writes.run(
-        (into) => into.run("DELETE FROM job WHERE user = ? AND started < ? AND NOT EXISTS (SELECT 1 FROM change c WHERE c.user = job.user AND c.job = job.id)"
-          + expiryFilter(into, user, "job"), [user, before]).changes,
+        async (into) => (await into.run(
+          'DELETE FROM job WHERE "user" = $1 AND started < $2 AND NOT EXISTS (SELECT 1 FROM change c WHERE c."user" = job."user" AND c.job = job.id)'
+            + await expiryFilter(into, user, "job"),
+          [user, before],
+        )).changes,
         "removing old job records",
       );
     },
     async delete(scope, id) {
       const user = userOf(scope);
-      await writes.run((into) => {
-        const removed = into.run("DELETE FROM job WHERE user = ? AND id = ?" + expiryFilter(into, user, "job"), [user, id]);
-        if (!removed.changes && into.query("SELECT 1 FROM job WHERE user=? AND id=?").get(user, id)) throw new Error("unresolved");
+      await writes.run(async (into) => {
+        const removed = await into.run('DELETE FROM job WHERE "user" = $1 AND id = $2' + await expiryFilter(into, user, "job"), [user, id]);
+        if (!removed.changes && await into.get('SELECT 1 FROM job WHERE "user" = $1 AND id = $2', [user, id])) throw new Error("unresolved");
       }, "removing a forgotten job's record");
     },
   };
 }
 
 /** The store port: each call kept under the user its scope names, never under the one this RPE serves by itself. */
-export function kvStore(db: Database, writes: Writes, commit?: Commit): StorePort {
-  const read = (from: Database, user: string, key: string): JsonValue | undefined => {
-    const row = from.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ? AND key = ?").get(user, key);
+export function kvStore(db: PgDb, writes: Writes, commit?: Commit): StorePort {
+  const read = async (from: PgDb | PgTx, user: string, key: string): Promise<JsonValue | undefined> => {
+    const row = await from.get<{ value: string }>('SELECT value FROM kv WHERE "user" = $1 AND key = $2', [user, key]);
     return row === null ? undefined : (JSON.parse(row.value) as JsonValue);
   };
-  const put = (into: Database, user: string, key: string, value: JsonValue | undefined): void => {
-    if (value === undefined) into.run("DELETE FROM kv WHERE user = ? AND key = ?", [user, key]);
-    else into.run("INSERT INTO kv (user, key, value) VALUES (?, ?, ?) ON CONFLICT (user, key) DO UPDATE SET value = excluded.value", [user, key, JSON.stringify(value)]);
+  const put = async (into: PgTx, user: string, key: string, value: JsonValue | undefined): Promise<void> => {
+    if (value === undefined) await into.run('DELETE FROM kv WHERE "user" = $1 AND key = $2', [user, key]);
+    else await into.run('INSERT INTO kv ("user", key, value) VALUES ($1, $2, $3) ON CONFLICT ("user", key) DO UPDATE SET value = EXCLUDED.value', [user, key, JSON.stringify(value)]);
   };
   return {
     async get(scope, key) {
-      return read(db, userOf(scope), checked(key));
+      return await read(db, userOf(scope), checked(key));
     },
     async set(scope, key, value) {
       const user = userOf(scope);
       checked(key);
-      await writes.run((into) => put(into, user, key, value), "keeping the harness's state");
+      await writes.run(async (into) => await put(into, user, key, value), "keeping the harness's state");
     },
     async update(scope, key, change) {
       const user = userOf(scope);
       checked(key);
-      return await writes.run((into) => {
-        const next = change(read(into, user, key));
-        put(into, user, key, next);
+      return await writes.run(async (into) => {
+        const next = change(await read(into, user, key));
+        await put(into, user, key, next);
         return next;
       }, "changing the harness's state");
     },
     async delete(scope, key) {
       const user = userOf(scope);
       checked(key);
-      await writes.run((into) => put(into, user, key, undefined), "removing the harness's state");
+      await writes.run(async (into) => await put(into, user, key, undefined), "removing the harness's state");
     },
     async list(scope, prefix, page) {
       // A scope that names no user holds nothing: there is nothing to list.
       if (scope.user === "") return [];
-      if (page) return db.query<{ key: string }, [string, string, string, string, number]>(
-        "SELECT key FROM kv WHERE user=? AND key>=? AND key<? AND key>? ORDER BY key LIMIT ?")
-        .all(scope.user, prefix, prefix + "\uffff", page.after ?? "", page.limit).map(row => row.key);
-      return db
-        .query<{ key: string }, [string, number, string]>("SELECT key FROM kv WHERE user = ? AND substr(key, 1, ?) = ?")
-        .all(scope.user, prefix.length, prefix)
-        .map((r) => r.key);
+      if (page) return (await db.all<{ key: string }>(
+        'SELECT key FROM kv WHERE "user" = $1 AND key >= $2 AND key < $3 AND key > $4 ORDER BY key LIMIT $5',
+        [scope.user, prefix, prefix + "\uffff", page.after ?? "", page.limit],
+      )).map(row => row.key);
+      return (await db.all<{ key: string }>(
+        'SELECT key FROM kv WHERE "user" = $1 AND starts_with(key, $2)',
+        [scope.user, prefix],
+      )).map((r) => r.key);
     },
     jobs: jobRecords(db, writes, commit),
   };

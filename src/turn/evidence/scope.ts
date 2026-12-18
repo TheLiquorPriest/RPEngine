@@ -1,6 +1,6 @@
 // §5.revisions and §5.contracts. These capabilities are constructed by the authenticated
 // adapter. The scope, peer checks and knowledge predicates never come from tool arguments.
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable, PgTx } from "../../app";
 import { createHash } from "node:crypto";
 import type { Basis, Delivery, EffectIntent, EvidenceEdge, Fence, Receipt, ReleaseCut, Ref, Sequence, TrustedScope, WorkEvent } from "../../app/host-contracts";
 import type { Dependency, RevisionRecord } from "../evidence";
@@ -70,7 +70,7 @@ type Origin =
 export type ReadWitness = { refs?: readonly Ref[] };
 
 export interface EvidenceHost {
-  db: Database;
+  db: PgDb;
   writes: Pick<WriteQueue, "run">;
   scope: TrustedScope;
   recipient: string;
@@ -79,22 +79,26 @@ export interface EvidenceHost {
   bytes: number;
   now(): number;
   store: string;
-  authorize(db: Database, scope: TrustedScope, action: "read" | "write" | "recover", witness?: ReadWitness): boolean;
-  visible(db: Database, scope: TrustedScope, recipient: string, ref: Ref): boolean;
+  authorize(db: PgQueryable, scope: TrustedScope, action: "read" | "write" | "recover", witness?: ReadWitness): boolean | Promise<boolean>;
+  visible(db: PgQueryable, scope: TrustedScope, recipient: string, ref: Ref): boolean | Promise<boolean>;
   // Resolve all original locations, including fork parents and external
   // sources, from authenticated producer state in the original transaction.
-  provenance(db: Database, scope: TrustedScope, origin: Origin): {
+  provenance(db: PgTx, scope: TrustedScope, origin: Origin): {
     complete: true;
     sources: readonly SourceLocation[];
     peers: readonly { store: string; generation: string; chat: string | undefined; session: string }[];
-  } | undefined;
+  } | undefined | Promise<{
+    complete: true;
+    sources: readonly SourceLocation[];
+    peers: readonly { store: string; generation: string; chat: string | undefined; session: string }[];
+  } | undefined>;
   // Check the producer's store, seat, submission, attempt, audience and projected payload.
-  attest(db: Database, record: RevisionRecord | Dependency | Omit<EvidenceEdge, "recordedSeq">): boolean;
-  observed(db: Database, evidence: Delivery | ReleaseCut): boolean;
-  producer(db: Database, event: WorkEvent): boolean;
-  intake(db: Database, event: WorkEvent): undefined;
+  attest(db: PgTx, record: RevisionRecord | Dependency | Omit<EvidenceEdge, "recordedSeq">): boolean | Promise<boolean>;
+  observed(db: PgQueryable, evidence: Delivery | ReleaseCut): boolean | Promise<boolean>;
+  producer(db: PgTx, event: WorkEvent): boolean | Promise<boolean>;
+  intake(db: PgTx, event: WorkEvent): undefined | Promise<undefined>;
   // Verify non-local stamps, including immutable contract snapshots and external reads.
-  external(db: Database, ref: Ref): "current" | "changed" | "unknown" | { played: Basis["scope"] };
+  external(db: PgQueryable, ref: Ref): "current" | "changed" | "unknown" | { played: Basis["scope"] } | Promise<"current" | "changed" | "unknown" | { played: Basis["scope"] }>;
 }
 
 // Charge a whole operation, including nested reads. Select body columns with
@@ -130,7 +134,7 @@ export class EvidenceScope {
   readonly owner: string;
   readonly path: string;
   readonly space: string;
-  readonly db: Database;
+  readonly db: PgDb;
 
   constructor(readonly host: EvidenceHost) {
     const { host: installation, user, chat, principal, path, generation } = host.scope;
@@ -148,38 +152,40 @@ export class EvidenceScope {
     this.path = digest([this.owner, path.branch, path.reality ?? null, path.epoch]);
   }
 
-  check(action: "read" | "write" | "recover", scope = this.scope, signal?: AbortSignal, witness?: ReadWitness): void {
+  async check(action: "read" | "write" | "recover", scope = this.scope, signal?: AbortSignal, witness?: ReadWitness, db: PgQueryable = this.db): Promise<void> {
     signal?.throwIfAborted();
-    requireEvidence(same(scope, this.scope) && this.host.authorize(this.db, this.scope, action, witness) === true, "forbidden");
-    requireEvidence(!unplaced(this.db, this.user), "unavailable");
+    requireEvidence(same(scope, this.scope) && (await this.host.authorize(db, this.scope, action, witness)) === true, "forbidden");
+    requireEvidence(!(await unplaced(db, this.user)), "unavailable");
   }
 
-  retain(db: Database, origin: Origin, row: number | bigint): void {
-    requireEvidence(db === this.db && db.inTransaction);
-    requireEvidence(!removing(db, this.user), "unresolved");
-    const proof = this.host.provenance(db, this.host.scope, origin);
+  async retain(db: PgTx, origin: Origin, row: number | bigint): Promise<void> {
+    requireEvidence(db.inTransaction);
+    requireEvidence(!removing(this.db, this.user) && !removing(db, this.user), "unresolved");
+    const proof = await this.host.provenance(db, this.host.scope, origin);
     requireEvidence(proof?.complete === true && Array.isArray(proof.sources) && Array.isArray(proof.peers), "unavailable");
     this.bounded(proof, proof.sources.length + proof.peers.length);
     const valid = (value: unknown): value is string =>
       typeof value === "string" && !!value.trim() && value.isWellFormed() && !value.includes("\0");
-    const pin = db.query("INSERT OR IGNORE INTO evidence_retention(user,destination,origin,kind,item) VALUES(?,?,?,?,?)");
-    const place = (chat: string | undefined, kind: string, item = "") => {
+    const place = async (chat: string | undefined, kind: string, item = "") => {
       requireEvidence(chat === undefined || valid(chat), "unavailable");
-      pin.run(this.user, this.path, chat ?? "", kind, item);
+      await db.run(
+        'INSERT INTO evidence_retention ("user", destination, origin, kind, item) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
+        [this.user, this.path, chat ?? "", kind, item],
+      );
     };
-    place(this.scope.chat, "placement");
+    await place(this.scope.chat, "placement");
     if (this.scope.path.turn !== undefined) {
       requireEvidence(valid(this.scope.path.turn), "unavailable");
-      place(this.scope.chat, "turn", this.scope.path.turn);
+      await place(this.scope.chat, "turn", this.scope.path.turn);
     }
     for (const source of proof.sources) {
       requireEvidence(source && Object.hasOwn(source, "chat"), "unavailable");
       if ("item" in source) {
         requireEvidence(["turn", "session", "job", "run"].includes(source.kind) && valid(source.item), "unavailable");
-        place(source.chat, source.kind, source.item);
+        await place(source.chat, source.kind, source.item);
       } else {
         requireEvidence(["scope", "notes", "suggestions", "files"].includes(source.kind), "unavailable");
-        place(source.chat, source.kind);
+        await place(source.chat, source.kind);
       }
     }
     if (origin.table === "event_inbox") {
@@ -191,24 +197,26 @@ export class EvidenceScope {
     }
     for (const peer of proof.peers) {
       requireEvidence(valid(peer.store) && valid(peer.generation) && valid(peer.session) && Object.hasOwn(peer, "chat"), "unavailable");
-      place(peer.chat, "session", peer.session);
-      db.run("INSERT OR IGNORE INTO evidence_peer VALUES(?,?,?)", [this.user, peer.store, peer.generation]);
+      await place(peer.chat, "session", peer.session);
+      await db.run('INSERT INTO evidence_peer ("user", store, generation) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [this.user, peer.store, peer.generation]);
     }
-    requireEvidence(db.run("DELETE FROM evidence_unplaced WHERE user=? AND source=? AND record=?",
-      [this.user, origin.table, row]).changes === 1, "unavailable");
+    requireEvidence(
+      (await db.run('DELETE FROM evidence_unplaced WHERE "user" = $1 AND source = $2 AND record = $3', [this.user, origin.table, Number(row)])).changes === 1,
+      "unavailable",
+    );
   }
 
-  write(db: Database, signal?: AbortSignal): void {
-    requireEvidence(db === this.db && db.inTransaction);
-    this.check("write", this.scope, signal);
+  async write(db: PgTx, signal?: AbortSignal): Promise<void> {
+    requireEvidence(db.inTransaction);
+    await this.check("write", this.scope, signal, undefined, db);
   }
 
   protected addressed(ref: Ref) {
     return ref.space === this.scope.path.space && !!ref.id && !!ref.kind && !!ref.rev && !!ref.digest;
   }
 
-  visible(ref: Ref, recipient = this.host.recipient): boolean {
-    return this.addressed(ref) && this.host.visible(this.db, this.scope, recipient, ref) === true;
+  async visible(ref: Ref, recipient = this.host.recipient, db: PgQueryable = this.db): Promise<boolean> {
+    return this.addressed(ref) && (await this.host.visible(db, this.scope, recipient, ref)) === true;
   }
 
   bounded(value: unknown, rows = 1): void {
@@ -217,18 +225,18 @@ export class EvidenceScope {
 
   // Call before every corresponding owner, grant, definition, source or lineage mutation.
   // Pin lookup is shared across principals, even though their projections are separate.
-  guard(db: Database, resources: readonly string[], own?: number, readOnly = false): void {
-    this.write(db);
-    const query = "SELECT 1 FROM effect_pin WHERE user=? AND space=? AND resource=? AND intent<>?";
-    const pin = db.query(readOnly ? query + " AND exclusive=1 LIMIT 1" : query + " LIMIT 1");
+  async guard(db: PgTx, resources: readonly string[], own?: number, readOnly = false): Promise<void> {
+    await this.write(db);
+    const sql = 'SELECT 1 FROM effect_pin WHERE "user" = $1 AND space = $2 AND resource = $3 AND intent <> $4'
+      + (readOnly ? " AND exclusive = 1 LIMIT 1" : " LIMIT 1");
     for (const resource of resources) {
-      requireEvidence(!pin.get(this.user, this.space, resource, own ?? -1), "unresolved");
+      requireEvidence(!(await db.get(sql, [this.user, this.space, resource, own ?? -1])), "unresolved");
     }
   }
 
-  guardBranch(db: Database): void {
-    this.write(db);
-    requireEvidence(!db.query("SELECT 1 FROM effect_pin WHERE user=? AND space=? LIMIT 1").get(this.user, this.space), "unresolved");
+  async guardBranch(db: PgTx): Promise<void> {
+    await this.write(db);
+    requireEvidence(!(await db.get('SELECT 1 FROM effect_pin WHERE "user" = $1 AND space = $2 LIMIT 1', [this.user, this.space])), "unresolved");
   }
 
   intentKey(intent: Pick<EffectIntent, "op" | "index">): [string, string, string, number] {

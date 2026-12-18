@@ -1,7 +1,7 @@
 // §5.continuity. Keep NextMessageGate's session boundary, settings and chip.
 // A settlement hold belongs to one prior turn. User holds and independent
 // jobs and standing stretches are never touched here.
-import type { Database } from "bun:sqlite";
+import type { PgTx } from "../../app";
 import type { LinesPart } from "../../app/guidance";
 import {
   type ActiveOwed, type NextMessageChoice,
@@ -32,9 +32,9 @@ export interface SettlementPort {
   checkpoint(target: SettlementTarget, signal: AbortSignal): Promise<SettlementHold>;
   // Run under the existing writer. Compare the checkpoint, advance the
   // receiving input's owed ledger, then enqueue release of this reason alone.
-  held(db: Database, hold: SettlementHold): boolean;
-  freshOwed(db: Database, hold: SettlementHold): undefined;
-  release(db: Database, hold: SettlementHold): undefined;
+  held(db: PgTx, hold: SettlementHold): boolean | Promise<boolean>;
+  freshOwed(db: PgTx, hold: SettlementHold): undefined | Promise<undefined>;
+  release(db: PgTx, hold: SettlementHold): undefined | Promise<undefined>;
 }
 
 type Pending = {
@@ -152,12 +152,12 @@ export class ContinuityGate  {
             && hold.input === next.input && hold.turn === next.turn && hold.session === next.session
             && hold.epoch === next.epoch && hold.revision === next.revision, "stale");
           await this.deps.ledger?.settled();
-          await this.deps.writes.run(db => {
+          await this.deps.writes.run(async (db) => {
             requireChoice(db.inTransaction && !waiting.cancelled && !this.closed && !signal.aborted
               && same(next, this.port.current(user, chat, options.lead)) && same(hold, this.recover(next))
-              && this.port.held(db, hold) === true, "stale");
-            requireChoice(this.port.freshOwed(db, hold) === undefined, "unavailable");
-            requireChoice(this.port.release(db, hold) === undefined, "unavailable");
+              && (await this.port.held(db, hold)) === true, "stale");
+            requireChoice((await this.port.freshOwed(db, hold)) === undefined, "unavailable");
+            requireChoice((await this.port.release(db, hold)) === undefined, "unavailable");
           }, "placing new owed work before releasing settlement");
           if (waiting.cancelled || signal.aborted) return null;
           return { choice: "went_on", notice: notices?.line("went_on") };

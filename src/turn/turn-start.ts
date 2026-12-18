@@ -184,12 +184,12 @@ function holdsBackOf(def: DefinitionView): string | undefined {
   return parts.length > 0 ? parts.join("; ") : undefined;
 }
 const REPLY_CHANGED_SINCE: ReadonlySet<string> = new Set(["edit", "saved-differs", "unplayed", "swipe", "restacked", "cut-short"]);
-function estimateWorldTokens(store: Store, user: string, chat: string, turn: string | null, charsPerToken: number): number | undefined {
+async function estimateWorldTokens(store: Store, user: string, chat: string, turn: string | null, charsPerToken: number): Promise<number | undefined> {
   const u = store.user(user);
-  const c = u.chat(chat);
+  const c = await u.chat(chat);
   if (c === null || c.revision === null) return undefined;
   try {
-    const folded = turn === null ? u.projectedHead(chat) : u.stateAt(turn);
+    const folded = turn === null ? await u.projectedHead(chat) : await u.stateAt(turn);
     const chars = JSON.stringify(folded.state.world).length;
     return Math.max(1, Math.ceil(chars / charsPerToken));
   } catch (error) {
@@ -197,9 +197,9 @@ function estimateWorldTokens(store: Store, user: string, chat: string, turn: str
     throw error;
   }
 }
-function estimateStoryTokens(store: Store, user: string, chat: string, turn: string | null, charsPerToken: number): number | undefined {
+async function estimateStoryTokens(store: Store, user: string, chat: string, turn: string | null, charsPerToken: number): Promise<number | undefined> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return undefined;
+  if ((await u.chat(chat)) === null) return undefined;
   try {
     const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
     if (record.items.size === 0) return undefined;
@@ -219,11 +219,11 @@ async function collectWindowLoreNotes(
   const out = new Map<string, { turn: number; note: string }[]>();
   if (ids.size === 0) return out;
   const u = deps.store.user(scope.user);
-  if (u.chat(scope.chat) === null) return out;
-  const path = u.path(scope.chat);
+  if ((await u.chat(scope.chat)) === null) return out;
+  const path = await u.path(scope.chat);
   const turns = path.flatMap((step, i) => (step.turn !== null && step.turn !== scope.turn ? [{ turn: step.turn, number: i + 1 }] : []));
   for (const { turn, number } of turns) {
-    const turnRuns = deps.runs.ofTurn(scope.user, turn);
+    const turnRuns = await deps.runs.ofTurn(scope.user, turn);
     const session = turnRuns.at(-1)?.session ?? scope.session;
     const settles = new Set(turnRuns.flatMap((r) => (r.kind === "settle" && r.traceRun !== null ? [r.traceRun] : [])));
     let records: TraceRecord[];
@@ -258,7 +258,7 @@ export async function renderTurnStart(
       if (snap.delivered === true) return null;
       if (snap.settle !== true && scope.turn !== undefined) {
         const releasedAt = deps.ledger !== undefined ? await deps.ledger.turnReleasedAt(scope.user, scope.turn) : null;
-        const turnRow = deps.store.user(scope.user).turn(scope.turn);
+        const turnRow = await deps.store.user(scope.user).turn(scope.turn);
         if (releasedAt !== null || (turnRow !== null && turnRow.message !== null)) return null;
       }
     } else if (moment.stretch !== undefined) {
@@ -341,7 +341,7 @@ export async function renderTurnStart(
     const laneName = def?.lane !== undefined && def.lane !== "none" ? `${def.lane} (${s.definition})` : s.definition;
     laneLines.push({ lane: laneName, line });
   }
-  const owedRows = deps.ledger !== undefined ? deps.ledger.owedOnPath(scope.user, scope.chat, scope.turn) : [];
+  const owedRows = deps.ledger !== undefined ? await deps.ledger.owedOnPath(scope.user, scope.chat, scope.turn) : [];
   const owedLines: JsonObject[] = owedRows.map((o) => ({
     turn: o.turn,
     lane: o.lane,
@@ -409,7 +409,7 @@ export async function renderTurnStart(
   if (deps.ledger !== undefined && scope.turn !== undefined) {
     isFirstUnderstudy =
       moment.preview === true
-        ? deps.ledger.isFirstUnderstudyTurn(scope.user, scope.chat, scope.turn)
+        ? await deps.ledger.isFirstUnderstudyTurn(scope.user, scope.chat, scope.turn)
         : await deps.ledger.ensureFirstUnderstudyTurn(scope.user, scope.chat, scope.turn, understudyMode);
   } else {
     isFirstUnderstudy = isFirstStanding;
@@ -441,33 +441,30 @@ export async function renderTurnStart(
     ...(isFirstUnderstudy ? { first: true } : {}),
   };
   const u = deps.store.user(scope.user);
-  const chatRow = u.chat(scope.chat);
+  const chatRow = await u.chat(scope.chat);
   const lineAllowedNames: string[] = [];
   if (settings.cast.line && chatRow !== null) {
     try {
-      const allowed = await deps.store.afar(() => {
-        const names: string[] = [];
-        const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
-        if (stage !== null && stage.who.length > 0) {
-          const chats = chatLine(u, scope.chat);
-          const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
-          const seenLine = new Set<string>();
-          for (const who of stage.who) {
-            const character = findCharacter(deps.store.db, scope.user, chats, who);
-            if (character === null || seenLine.has(character.id)) continue;
-            const casting = castingInForce(castRec, character);
-            if (casting === null || casting.as === "extra" || casting.parked) continue;
-            const session = sessionOf(character, casting);
-            if (session === null) continue;
-            const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
-            if (!sheet.line) continue;
-            seenLine.add(character.id);
-            names.push(character.name);
-          }
+      const names: string[] = [];
+      const stage = await stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+      if (stage !== null && stage.who.length > 0) {
+        const chats = chatLine(u, scope.chat);
+        const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+        const seenLine = new Set<string>();
+        for (const who of stage.who) {
+          const character = findCharacter(deps.store.db, scope.user, chats, who);
+          if (character === null || seenLine.has(character.id)) continue;
+          const casting = castingInForce(castRec, character);
+          if (casting === null || casting.as === "extra" || casting.parked) continue;
+          const session = sessionOf(character, casting);
+          if (session === null) continue;
+          const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
+          if (!sheet.line) continue;
+          seenLine.add(character.id);
+          names.push(character.name);
         }
-        return names;
-      });
-      lineAllowedNames.push(...allowed);
+      }
+      lineAllowedNames.push(...names);
     } catch (error) {
       if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
     }
@@ -614,12 +611,10 @@ export async function renderTurnStart(
   }
   const promptTokens = snap?.promptTokens ?? 0;
   const hasWorld = chatRow !== null && chatRow.revision !== null;
-  const { worldTokens, storyTokens } = await deps.store.afar(() => ({
-    worldTokens: hasWorld ? estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined,
-    storyTokens: estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken),
-  }));
+  const worldTokens = hasWorld ? await estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined;
+  const storyTokens = await estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken);
   const chatBeforeMessages = snap?.chatBeforeMessages ?? 0;
-  const chatTotalMessages = snap?.chatMessages ?? (chatRow !== null ? u.path(scope.chat).length : 0);
+  const chatTotalMessages = snap?.chatMessages ?? (chatRow !== null ? (await u.path(scope.chat)).length : 0);
   const chatMessages = chatBeforeMessages > 0 ? chatBeforeMessages : chatTotalMessages;
   let castPeople = 0;
   if (chatRow !== null) {
