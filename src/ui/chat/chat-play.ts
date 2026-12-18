@@ -9,7 +9,7 @@
 
 import type { App, Overlays } from "../../frontend/app";
 import type { OverlaySet } from "../../frontend/overlays";
-import { keptApp } from "../kept/app";
+import { keptApp, type Kept } from "../kept/app";
 import { createStore, type Store } from "../store";
 import { errorWords } from "../words";
 import type { FrameEnv } from "./surface";
@@ -17,6 +17,7 @@ import type { FrameEnv } from "./surface";
 export interface ChatPlay {
   chat: string;
   app: App;
+  said: Kept["said"];
   /** How many status lines are mounted above a composer: on a phone the status line does the pill's job. */
   statusLines: Store<number>;
   stop(): void;
@@ -71,10 +72,11 @@ export function chatPlay(env: FrameEnv): ChatPlay | null {
     openWorld: () => opened((set) => set.open("world")),
     closeWorld: () => sheets?.close("world"),
   };
-  const kept = keptApp({ client: env.client, chat: createStore<string | null>(chat), mode: "play", host: env.host, timers: env.timers, settings: () => env.settings.values.get(), open: env.open, overlays });
+  const kept = keptApp({ client: env.client, chat: createStore<string | null>(chat), mode: "play", host: env.host, timers: env.timers, settings: () => env.settings.values.get(), open: env.open, openBuild: () => env.open({ page: "build", chat }), overlays });
   const play: ChatPlay = {
     chat,
     app: kept.app,
+    said: kept.said,
     statusLines: createStore(0),
     stop() {
       stopped = true;

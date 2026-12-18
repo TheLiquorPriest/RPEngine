@@ -1,11 +1,11 @@
 // 4.1.1 W4. The session owns conversation and gates, the job owns controls and spend.
+import { useRpeDaemon } from "../../rph/use-rpe-daemon";
 import { RphChatDesk } from "../../rph/desk";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type Effort, type JobView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
-export { jobHeard } from "./record";
-import { jobEnded, jobTarget, type JobWatched, subscribeJob } from "./record";
+import { jobEnded, jobTarget, type JobWatched, observeRecord } from "./record";
 import { issueJob, jobControls, type JobControls, observedJob, jobOutcome, jobReceipt, type JobPress, jobPress, sameJob } from "./actions";
 import { useJobRead, useJobRequest } from "./requests";
 import { Written } from "../../markdown";
@@ -52,19 +52,19 @@ export interface JobOpenProps {
 
 export function JobOpen(props: JobOpenProps) {
   const { client } = useApp();
+  const { catalog } = useRpeDaemon(client);
   const [shown, setShown] = useState<JobWatched>();
   const unresolved = useRef<JobPress | undefined>(undefined);
   const owner = props.controls?.signal;
-  const watch = useRef<ReturnType<typeof subscribeJob> | undefined>(undefined);
+  const watch = useRef<ReturnType<typeof observeRecord> | undefined>(undefined);
   const stamp = useRef(props.stamp);
   useEffect(() => {
     function clear() {
       unresolved.current = undefined;
     }
-    clear();
     setShown(undefined);
-    if (owner?.aborted) return;
-    const stop = subscribeJob(client, { id: props.id }, next => {
+    if (owner?.aborted || !catalog) return;
+    const stop = observeRecord(catalog, client, { id: props.id }, next => {
       if (next.lifetime.aborted || next.job && !next.observation && !jobEnded(next.job.state) && next.current()) clear();
       setShown(next);
     });
@@ -80,7 +80,7 @@ export function JobOpen(props: JobOpenProps) {
       stop();
       watch.current = undefined;
     };
-  }, [client, props.id, props.chat, owner]);
+  }, [client, props.id, props.chat, owner, catalog]);
   useEffect(() => {
     if (stamp.current !== props.stamp) void watch.current?.refresh();
     stamp.current = props.stamp;
@@ -205,7 +205,8 @@ function JobShown(props: Shown) {
   return (
     <div class="lre-stack" data-job-open={job.id}>
       <RphChatDesk chat={job.scope.chat ?? null} scopeFilter={job.scope.chat ? "chat" : "none"}
-        kindFilter={bootstrap ? "bootstrap" : "job"} initialSessionId={job.scope.session || job.id} badges={state.words}
+        kindFilter={bootstrap ? "bootstrap" : "job"} initialSessionId={props.record.session?.id || job.scope.session || job.id}
+        initialRow={props.record.session} badges={state.words}
         sideSlot={<div class="lre-stack">
           <Section id="changes" title="What it changed">
             <JobChanges key={JSON.stringify([jobTarget(job)?.generation, job.state])} job={job.id} stamp={props.stamp} />

@@ -11,9 +11,9 @@ import { ThingsSection } from "../../frontend/gm/things";
 import { type KeptEditorMount, type Limits, mountKept, useKeptEditor } from "./editor";
 
 /** The browser over the kept App: the GM view's things parts, the editor every control sends through, and the notice with its Undo. */
-function Browser(props: { chat: string; limits: Limits }) {
+function Browser(props: { chat: string; limits: Limits | null }) {
   const { editor, notice } = useKeptEditor(props.chat, props.limits, partsOf("things"));
-  if (editor === null) return <Empty icon="hourglass">Reading this chat's things…</Empty>;
+  if (!props.limits || editor === null) return <Empty icon="hourglass">Reading this chat's things…</Empty>;
   return (
     <div class="lre-stack lre-gm" data-lre-kept-things={props.chat}>
       {notice}

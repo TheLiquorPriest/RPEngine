@@ -1,12 +1,12 @@
-// The board authorizes the HUD's current line. A historic turn is useful only for its outcome.
+// ChatActivity authorizes the HUD's current line. A historic turn is useful only for its outcome.
 import { describe, expect, test } from "bun:test";
 import type { LimitHit, LiveEvent, RunOutcome, TurnReply } from "../../../../src/shared/api";
 import { chatState } from "../../../../src/ui/kept/play/source";
 import { whyEnded } from "../../../../src/ui/live/turn-words";
 import { elapsedText, runningWords } from "../../../../src/frontend/play/activity";
 import { CALLS } from "../../../../src/ui/kept/calls";
-import { foldRun, NO_RUN, runOfTurn } from "../../../../src/ui/kept/play/activity";
-import { BOARD, board, recordedRpe, stopReply, trace } from "./bed";
+import { activityLine, foldRun, NO_RUN, runOfTurn } from "../../../../src/ui/kept/play/activity";
+import { ACTIVITY, activityPage, recordedRpe, stopReply, trace } from "./bed";
 import { CHAT, recordedView } from "./recorded";
 
 async function settle(): Promise<void> {
@@ -30,59 +30,57 @@ const usage = { calls: 1, input: 1, cacheRead: 0, cacheWrite: 0, output: 1 };
 const end = { kind: "run_ended", outcome: { status: "released", released: true, usage } } satisfies import("../../../../src/shared/api").TraceEvent;
 const agent = { id: "g", definition: "gm", agentLane: "gm" };
 const helper = { kind: "agent_started", definition: "gm", session: "s", connection: "c", model: "m", given: [] } satisfies import("../../../../src/shared/api").TraceEvent;
-const active = () => board(CHAT, "turn-1");
+const active = () => activityPage(CHAT, "turn-1");
 
 describe("the HUD's run line", () => {
-  test("one page describes quiet and active chats over historical gaps without walking history", async () => {
+  test("916 historical runs without sessions do not invalidate a live observation or require another page", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
-    const old = { ...active().runs[0]!, run: "past", source: "history" as const, state: "ended" as const,
-      turn: "old", scope: { ...active().runs[0]!.scope, turn: "old" } };
-    for (const current of [false, true]) {
-      const cut = current ? active() : board(CHAT);
-      const page = { ...cut, more: true, next: "older" };
-      for (const reply of [
-        { ...page, activeComplete: true, gaps: [{ reason: "unknown" }] },
-        { ...page, activeComplete: true },
-        { ...page, gaps: [{ reason: "absent", run: "past", scope: old.scope }] },
-        { ...page, gaps: [{ reason: "unknown", run: old.run, scope: old.scope, generation: old.generation }] },
-        { ...page, runs: [...page.runs, old] },
-      ]) {
-        rpe.answer = () => reply;
-        const before = rpe.asked.length;
-        const state = chatState(rpe.client, CHAT);
-        await settle();
-        expect(state.get().failed).toBeNull();
-        if (current) expect(state.get().activity?.target?.run).toBe("run-1");
-        else expect(state.get().activity).toBeNull();
-        expect(rpe.asked.slice(before).filter(c => c.key === BOARD)).toHaveLength(1);
-        state.stop();
-      }
-    }
-  });
-
-  test("no Stop with uncertain discovery, missing access or conflicting identity", async () => {
-    const cut = active();
-    const head = cut.runs[0]!;
-    for (const change of [
-      { activeComplete: false }, { gaps: [{ reason: "unknown" }] }, { access: undefined },
-      { activeComplete: true, gaps: [{ reason: "unknown", run: head.run }] },
-      { activeComplete: true, gaps: [{ reason: "forbidden" }] },
-      { gaps: [{ reason: "oversize", scope: head.scope, run: "unseen", generation: "x" }] },
-      { activeComplete: true, gaps: [{ reason: "unknown", scope: { ...head.scope, chat: "elsewhere" } }] },
-      { watermarks: [{ ...cut.watermarks[0]!, scope: { ...head.scope, user: "elsewhere" } }] },
-      { runs: [head, { ...head, run: "duplicate", scope: { ...head.scope, user: "elsewhere" } }] },
-    ]) {
-      const rpe = recordedRpe(CHAT, VIEW);
-      rpe.answer = () => ({ ...cut, ...change });
+    for (const page of [activityPage(CHAT), active()]) {
+      page.runs = Array.from({ length: 916 }, (_, i) => ({ run: "old-" + i, turn: "then-" + i,
+        source: "history", session: null, lead: null, started: 1, ended: 2, state: "ended", usage: null }));
+      page.more = true;
+      page.next = "older";
+      expect(activityLine(CHAT, page).line.activity?.target?.run).toBe(page.active[0]?.run);
+      rpe.answer = () => page;
+      const before = rpe.asked.length;
       const state = chatState(rpe.client, CHAT);
       await settle();
-      expect(state.get().activity?.target).toBeUndefined();
-      expect(state.get().failed).not.toBeNull();
+      expect(state.get().failed).toBeNull();
+      expect(state.get().activity?.target?.run).toBe(page.active[0]?.run);
+      expect(rpe.asked.slice(before).filter(c => c.key === ACTIVITY)).toHaveLength(1);
       state.stop();
     }
   });
 
-  test("a contiguous trace received during discovery folds once above the scan", async () => {
+  test("one gate in waits, asking, approvals and questions counts once", () => {
+    const page = active();
+    const head = page.active[0]!;
+    const gate = { run: head.run, id: "gate", rev: "r", agent };
+    head.waits = [{ ...gate, scope: head.scope, what: "turn", since: 1, reason: { on: "approval", id: gate.id, call: "1" } }];
+    head.asking = [{ ...gate, at: 1, state: "open", text: "Choose", call: "1" }];
+    head.pendingApprovals = [{ taskId: 1, key: gate.id, digest: "d", tool: "write" }];
+    head.pendingQuestions = [{ taskId: 1, key: gate.id, question: "Choose" }];
+    expect(activityLine(CHAT, page).line.activity?.waiting?.count).toBe(1);
+  });
+
+  test("no Stop with a conflicting scope, run or generation", async () => {
+    const head = active().active[0]!;
+    for (const rows of [
+      [head, { ...head, run: "duplicate" }], [{ ...head, generation: "replaced" }],
+      [{ ...head, sessionId: "other" }], [{ ...head, scope: { ...head.scope, chat: "other" } }],
+      [{ ...head, press: { ...head.press, run: "elsewhere" } }],
+    ]) {
+      const rpe = recordedRpe(CHAT, VIEW);
+      rpe.answer = () => ({ ...active(), active: rows });
+      const state = chatState(rpe.client, CHAT);
+      await settle();
+      expect(state.get().activity?.target).toBeUndefined();
+      expect(state.get().failed).toBe("stale");
+      state.stop();
+    }
+  });
+
+  test("a contiguous trace received during discovery folds once after the activity read", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
     const read = Promise.withResolvers<unknown>();
     rpe.answer = () => read.promise;
@@ -92,7 +90,7 @@ describe("the HUD's run line", () => {
     read.resolve(active());
     await settle();
     expect(state.get().activity?.lanes).toEqual([{ lane: "gm", count: 1 }]);
-    expect(rpe.asked.filter(c => c.key === BOARD)).toHaveLength(1);
+    expect(rpe.asked.filter(c => c.key === ACTIVITY)).toHaveLength(1);
     state.stop();
   });
 
@@ -108,13 +106,11 @@ describe("the HUD's run line", () => {
   test("a kept failure uses the exact halted read and never revives its queued start", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
     const page = active();
-    const head = page.runs[0]!;
-    head.source = "history";
-    head.state = "ended";
-    head.ended = 2;
-    page.rows.push({ ...page.rows[0]!, at: 2, seq: 2, kind: "run_ended", lifecycle: { kind: "run_ended", status: "failed", released: false } });
+    const head = page.active.pop()!;
+    page.runs.push({ run: head.run, turn: head.turn!, session: null, lead: null, started: 1, ended: null,
+      state: "unknown", usage: null, source: "history" });
     const pending = Promise.withResolvers<unknown>();
-    rpe.answer = key => key === BOARD ? pending.promise : { halted: [{ turn: "turn-1", message: "m", cause: "failed", at: 3 }] };
+    rpe.answer = key => key === ACTIVITY ? pending.promise : { halted: [{ turn: "turn-1", message: "m", cause: "failed", at: 3 }] };
     const state = chatState(rpe.client, CHAT);
     await settle();
     rpe.publish([trace(CHAT, 1, start)]);
@@ -122,7 +118,7 @@ describe("the HUD's run line", () => {
     await settle();
     expect(state.get().activity).toMatchObject({ state: "failed", turn: "turn-1", halted: { turn: "turn-1" } });
     expect(rpe.asked.some(c => c.key.endsWith("/:turn/halted"))).toBe(true);
-    page.rows[1]!.lifecycle = { kind: "run_ended", status: "released", released: true };
+    page.runs[0]!.state = "ended";
     rpe.reset();
     await settle();
     rpe.publish([trace(CHAT, 1, start)]);
@@ -134,16 +130,15 @@ describe("the HUD's run line", () => {
     const rpe = recordedRpe(CHAT, VIEW);
     const page = active();
     const halt = { turn: "turn-1", message: "empty", cause: "stopped" } satisfies Extract<LiveEvent, { kind: "turn_halted" }>["data"];
-    rpe.answer = key => key === BOARD ? page : { halted: [{ ...halt, at: 3 }] };
+    rpe.answer = key => key === ACTIVITY ? page : { halted: [{ ...halt, at: 3 }] };
     const state = chatState(rpe.client, CHAT);
     await settle();
     const current = state.get().activity!.target!;
     rpe.publish([{ kind: "turn_halted", data: { ...halt, turn: "other" } }]);
     expect(state.get().activity?.target).toBe(current);
-    const head = page.runs[0]!;
-    head.source = "history";
-    head.state = "ended";
-    page.rows.push({ ...page.rows[0]!, at: 2, seq: 2, kind: "run_ended", lifecycle: { kind: "run_ended", status: "stopped", released: false } });
+    const head = page.active.pop()!;
+    page.runs.push({ run: head.run, turn: head.turn!, session: null, lead: null, started: 1, ended: null,
+      state: "unknown", usage: null, source: "history" });
     rpe.publish([{ kind: "turn_halted", data: halt }]);
     expect(state.get().activity?.target).toBeUndefined();
     await settle();
@@ -155,12 +150,12 @@ describe("the HUD's run line", () => {
     state.stop();
   });
 
-  test("the scanned watermark skips replay while the live generation supplies lanes, phase, streams and end", async () => {
+  test("the live sequence skips replay while the live generation supplies lanes, phase, streams and end", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
-    const page = board(CHAT, "turn-1", "run-1", "gen", 5);
-    const head = page.runs[0]!;
+    const page = activityPage(CHAT, "turn-1", "run-1", "gen");
+    const head = page.active[0]!;
     const beside = { ...head, what: "job", run: "beside" } satisfies typeof head;
-    page.runs.push(beside);
+    page.active.push(beside);
     rpe.answer = () => page;
     const state = chatState(rpe.client, CHAT);
     await settle();
@@ -172,8 +167,8 @@ describe("the HUD's run line", () => {
     rpe.publish([{ kind: "delta", data: { ...delta, text: "b" } }]);
     expect(state.get().activity?.label).toBe("The Author is writing");
     rpe.publish([
-      trace(CHAT, 4, end),
       trace(CHAT, 6, helper, agent),
+      { kind: "trace", data: trace(CHAT, 4, end).data },
       trace(CHAT, 7, helper, { ...agent, id: "other" }),
       trace(CHAT, 8, { kind: "workflow", workflow: "one", by: "chosen", phase: "draft" }),
       trace(CHAT, 9, { kind: "workflow", workflow: "two", by: "chosen", phase: "fill" }),
@@ -193,16 +188,16 @@ describe("the HUD's run line", () => {
 
   test("only authorized live waits count, with the earliest unresolved question first and no payloads kept", async () => {
     const page = active();
-    const head = page.runs[0]!;
+    const head = page.active[0]!;
     head.sessions = [{ key: "crew", agent: "deck", agentLane: "cast", state: "waiting", since: 1, stretch: "s" }];
     head.waits = [
-      { id: "w", agent, since: 12, rev: "1", reason: { on: "approval", id: "a", call: "c" } },
-      { id: "old", agent, since: 1, ended: 3, rev: "2", reason: { on: "approval", id: "b", call: "c" } },
+      { scope: head.scope, run: head.run, what: "turn", id: "w", agent, since: 12, rev: "1", reason: { on: "approval", id: "a", call: "c" } },
+      { scope: head.scope, run: head.run, what: "turn", id: "old", agent, since: 1, ended: 3, rev: "2", reason: { on: "approval", id: "b", call: "c" } },
     ];
     const other = { id: "helper", definition: "narrator" };
-    page.runs.push({ ...head, what: "job", run: "job",
-      waits: [{ id: "w", agent: other, since: 9, rev: "1", reason: { on: "player", question: "q", call: "c" } }],
-      asking: [{ id: "q", call: "c", agent: other, at: 10, rev: "1", size: 8, preview: "withheld", attach: ["omitted"] }],
+    page.active.push({ ...head, what: "job", run: "job",
+      waits: [{ scope: head.scope, run: "job", what: "job", id: "q", agent: other, since: 9, rev: "1", reason: { on: "player", question: "q", call: "c" } }],
+      asking: [{ id: "q", call: "c", agent: other, at: 10, rev: "1", state: "open", run: "job", text: "withheld", attach: ["omitted"] }],
     });
     const rpe = recordedRpe(CHAT, VIEW);
     rpe.answer = () => page;
@@ -211,7 +206,7 @@ describe("the HUD's run line", () => {
     expect(state.get().activity).toMatchObject({ waiting: { count: 2, first: "The narrator" }, lanes: [{ lane: "cast", count: 1 }], beside: 1 });
     expect(runningWords(state.get().activity!).warn).toBe(true);
     expect(JSON.stringify(state.get().activity)).not.toContain("withheld");
-    page.runs.pop();
+    page.active.pop();
     head.waits = [];
     head.sessions = [];
     rpe.publish([], { from: 2, to: 8 });
@@ -226,7 +221,7 @@ describe("the HUD's run line", () => {
     const rpe = recordedRpe(CHAT, VIEW);
     const late = Promise.withResolvers<unknown>();
     let reads = 0;
-    rpe.answer = () => ++reads === 1 ? late.promise : board(CHAT, "turn-2", "next");
+    rpe.answer = () => ++reads === 1 ? late.promise : activityPage(CHAT, "turn-2", "next");
     const state = chatState(rpe.client, CHAT);
     await settle();
     const given = ["f".repeat(512 * 1024)];
@@ -235,7 +230,7 @@ describe("the HUD's run line", () => {
         trace(CHAT, n * 3 + 1, start),
         trace(CHAT, n * 3 + 2, { ...helper, given }, agent),
         trace(CHAT, n * 3 + 3, { kind: "approval_asked", lane: "cast", tool: "edit", callId: String(n), question: String(n) }, agent),
-        { kind: "job", data: { job: { id: "job", agent: "gm", scope: active().runs[0]!.scope, state: "asking", brief: given[0]!, started: 5, startedBy: "user", usage } } },
+        { kind: "job", data: { job: { id: "job", agent: "gm", scope: active().active[0]!.scope, state: "asking", brief: given[0]!, started: 5, startedBy: "user", usage } } },
       ]);
     }
     expect(reads).toBe(1);
@@ -248,35 +243,35 @@ describe("the HUD's run line", () => {
     state.stop();
   });
 
-  test("trace holes, stale scans and changed generations must recover before accepting a target", async () => {
+  test("trace holes, ambiguous identities and changed generations must recover before accepting a target", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
     let page = active();
     rpe.answer = () => page;
     const state = chatState(rpe.client, CHAT);
     await settle();
-    rpe.publish([trace(CHAT, 3, helper, agent), trace(CHAT, 2, start)]);
+    rpe.publish([trace(CHAT, 1, start), trace(CHAT, 3, helper, agent)]);
     expect(state.get().activity).toBeNull();
     await settle();
-    expect(state.get().activity).toBeNull();
-    page = board(CHAT, "turn-1", "run-1", "new", 4);
+    expect(state.get().activity?.target?.generation).toBe("gen");
+    page = activityPage(CHAT, "turn-1", "run-1", "new");
     rpe.publish([trace(CHAT, 4, start, undefined, "run-1", "turn-1", "new")]);
     await settle();
     expect(state.get().activity?.target?.generation).toBe("new");
-    page.runs.push({ ...page.runs[0]!, generation: "other" });
+    page.active.push({ ...page.active[0]!, generation: "other" });
     rpe.reset();
     await settle();
     expect(state.get().activity).toBeNull();
     page = active();
-    page.gaps = [{ reason: "expired" }];
+    rpe.answer = () => { throw Error("expired"); };
     rpe.reset();
     await settle();
     expect(state.get()).toMatchObject({ activity: null, failed: "expired" });
     state.stop();
   });
 
-  test("an admitted run before its first record needs both a verified board and the same chat state", async () => {
+  test("an admitted run before its first record needs both verified activity and the same chat state", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
-    const page = board(CHAT, "turn-1", "run-1", "gen", 0);
+    const page = activityPage(CHAT, "turn-1", "run-1", "gen");
     rpe.answer = () => page;
     const state = chatState(rpe.client, CHAT);
     await settle();
@@ -292,7 +287,7 @@ describe("the HUD's run line", () => {
     const rpe = recordedRpe(CHAT, VIEW);
     const late = Promise.withResolvers<unknown>();
     const page = active();
-    page.runs[0]!.asking = [{ id: "q", call: "c", agent, at: 10, rev: "1", size: 4 }];
+    page.active[0]!.asking = [{ id: "q", call: "c", agent, at: 10, rev: "1", text: "held", run: "run-1", state: "open" }];
     rpe.answer = () => page;
     const state = chatState(rpe.client, CHAT);
     await settle();
@@ -304,7 +299,7 @@ describe("the HUD's run line", () => {
     rpe.answer = () => late.promise;
     rpe.reset();
     await settle();
-    rpe.answer = () => board(CHAT, "turn-2", "next");
+    rpe.answer = () => activityPage(CHAT, "turn-2", "next");
     rpe.reset();
     await settle();
     expect(state.get().activity?.turn).toBe("turn-2");
@@ -317,33 +312,28 @@ describe("the HUD's run line", () => {
     expect(rpe.followers()).toBe(0);
   });
 
-  test("missing waits, partial or wrong-epoch pages and an optional tie refusal invalidate the previous observation", async () => {
+  test("optional asks and paged history leave Stop available, mismatched scope or tie refusal withdraw it", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
     let page = active();
     rpe.answer = key => {
-      if (key === BOARD) return page;
+      if (key === ACTIVITY) return page;
       throw new Error("forbidden");
     };
     const state = chatState(rpe.client, CHAT);
     await settle();
     expect(state.get().activity?.cancellable).toBe(true);
-    delete page.runs[0]!.asking;
-    rpe.reset();
-    await settle();
-    expect(state.get().activity).toBeNull();
-    page = active();
+    delete page.active[0]!.asking;
     page.more = true;
     page.next = "cursor";
     rpe.reset();
     await settle();
-    expect(state.get().activity).toBeNull();
-    page = active();
-    page.watermarks[0]!.epoch = "other";
+    expect(state.get().activity?.target?.run).toBe("run-1");
+    page.active[0]!.press.epoch = "other";
     rpe.reset();
     await settle();
     expect(state.get().activity).toBeNull();
     page = active();
-    page.runs[0]!.asking = [{ id: "q", call: "c", agent, at: 10, rev: "1", size: 4 }];
+    page.active[0]!.asking = [{ id: "q", call: "c", agent, at: 10, rev: "1", text: "held", run: "run-1", state: "open" }];
     rpe.reset();
     await settle();
     expect(state.get().activity?.waiting?.count).toBe(1);
@@ -358,11 +348,11 @@ describe("the HUD's run line", () => {
     const late = Promise.withResolvers<unknown>();
     let page = active();
     const reply = { message: "m", id: "turn-1", onPath: true, status: "running", timings: { released: 7 }, runs: [{ kind: "new", status: "running", timings: { released: 7, ended: null } }] };
-    rpe.answer = key => key === BOARD ? page : late.promise;
+    rpe.answer = key => key === ACTIVITY ? page : late.promise;
     const state = chatState(rpe.client, CHAT);
     await settle();
     rpe.publish([{ kind: "released", data: { run: "run-1", at: 7 } }]);
-    page = board(CHAT, "turn-1", "run-1", "again");
+    page = activityPage(CHAT, "turn-1", "run-1", "again");
     rpe.reset();
     await settle();
     late.resolve({ turns: [reply] });
@@ -402,26 +392,27 @@ describe("the HUD's run line", () => {
     state.stop();
   });
 
-  test("a standing lead repeats the confirmed turn revision and incarnation, never a parallel stretch", async () => {
+  test("a standing lead repeats the confirmed turn revision, never a parallel stretch", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
     const page = active();
-    page.runs[0]!.what = "stretch";
-    page.rows[0]!.lifecycle = { kind: "run_started", run: "stretch" };
+    page.active[0]!.what = "stretch";
+    delete page.active[0]!.stop;
     const lead = { run: "run-1", turn: "turn-1" };
-    const press = { ...lead, chat: CHAT, generation: "gen", epoch: "path", attempt: "attempt", rev: "turn-stop", sessionIncarnation: "one" };
-    rpe.answer = (key, _, query) => key === BOARD ? page : stopReply(query);
+    const press = { ...lead, chat: CHAT, generation: "gen", epoch: "path", attempt: "attempt", rev: "turn-stop" };
+    rpe.answer = (key, _, query) => key === ACTIVITY ? page : stopReply(query);
     const state = chatState(rpe.client, CHAT);
     await settle();
     expect(state.get().activity).toBeNull();
-    page.choices = [{ kind: "turn", press, stop: { lead, affected: ["lead"], survivors: [] } }];
+    page.active[0]!.press = press;
+    page.active[0]!.stop = { kind: "turn", confirmTurn: lead.turn };
     rpe.reset();
     await settle();
     const target = state.get().activity!.target!;
     expect(target).toMatchObject(press);
     await calls.serve({ type: "lre.cancel", chatId: CHAT, turn: lead.turn, target, confirmTurn: lead.turn },
       { client: rpe.client, chat: () => CHAT, world: () => null, reality: () => null, looking: () => false });
-    expect(rpe.asked.at(-1)?.query).toMatchObject({ rev: "turn-stop", sessionIncarnation: "one" });
-    press.attempt = "earlier";
+    expect(rpe.asked.at(-1)?.query).toMatchObject({ rev: "turn-stop", attempt: "attempt" });
+    press.turn = "earlier";
     rpe.reset();
     await settle();
     expect(state.get().activity?.target).toBeUndefined();
@@ -431,18 +422,18 @@ describe("the HUD's run line", () => {
   test("Stop needs the selected visible turn, path attempt and live revision, even for a unique head", async () => {
     const rpe = recordedRpe(CHAT, VIEW);
     let page = active();
-    delete page.scope.turn;
+    delete page.active[0]!.press.turn;
     rpe.answer = () => page;
     const state = chatState(rpe.client, CHAT);
     await settle();
     expect(state.get().activity?.cancellable).toBe(false);
     for (const change of [
-      () => { delete page.runs[0]!.path.attempt; },
-      () => { page.scope.attempt = "other"; },
-      () => { page.scope.turn = "other"; },
-      () => { delete page.runs[0]!.liveRev; },
-      () => { delete page.runs[0]!.path.turn; },
-      () => { page = board(CHAT); },
+      () => { delete page.active[0]!.press.attempt; },
+      () => { page.active[0]!.stop = { kind: "turn", confirmTurn: "other" }; },
+      () => { page.active[0]!.scope.turn = "other"; },
+      () => { page.active[0]!.press.rev = ""; },
+      () => { delete page.active[0]!.turn; },
+      () => { page = activityPage(CHAT); },
     ]) {
       page = active();
       change();
@@ -460,7 +451,7 @@ describe("the HUD's run line", () => {
       ["legacy", "op", "generation", "target", "observed", "pending", "uncertain", "refused"];
     for (const kind of kinds) {
       rpe.answer = (key, _, query) => {
-        if (key === BOARD) return active();
+        if (key === ACTIVITY) return active();
         if (kind === "legacy") return { stopped: true };
         if (kind === "pending" || kind === "uncertain" || kind === "refused") return stopReply(query, kind);
         const reply = stopReply(query);

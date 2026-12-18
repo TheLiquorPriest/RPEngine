@@ -77,6 +77,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
   const settings = timing?.socket ?? SOCKET_DEFAULTS;
   const { socket, monitor } = connection;
   let epoch = "";
+  let verifying = "";
   let route: RecoveryRoute | null = null;
   let protocol: RecoveryProtocol | null = null;
   let retry: Timer | undefined;
@@ -113,13 +114,20 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
     protocol = null;
     route = null;
     epoch = "";
+    verifying = "";
   }
-  function register() {
+  function register(fast = true) {
     drop();
     if (!socket.open) return;
     epoch = recoveryId();
-    retry = setTimeout(register, settings.retryMaxMs);
-    send({ kind: "hello", binding: { base, scope, publicKey }, epoch });
+    // A reload can deliver the first hello before the new worker listens.
+    // Retry once promptly, keeping the epoch during signature verification.
+    const hello = () => send({ kind: "hello", binding: { base, scope, publicKey }, epoch });
+    retry = setTimeout(() => {
+      retry = setTimeout(() => register(false), settings.retryMaxMs);
+      if (!route && !verifying) hello();
+    }, fast ? Math.min(180, settings.retryMaxMs) : settings.retryMaxMs);
+    hello();
   }
 
   async function receive(event: string, payload: unknown) {
@@ -133,6 +141,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
     if (msg.kind === "wake" && !protocol) return register();
     if (r.epoch !== epoch) return;
     if (msg.kind === "challenge" && !route) {
+      verifying = epoch;
       const current = () => socket.open && r.epoch === epoch && !route;
       const hash = msg.stated;
       const instance = msg.instance;
@@ -173,7 +182,7 @@ export function startRecoveryTransport({ binding, signIn, privateKey, service, l
   }
 
   const offState = socket.onState((state) => { if (state.state !== "open") drop(); });
-  const offOpen = socket.onOpen(register);
+  const offOpen = socket.onOpen(() => register());
   const offEvent = socket.onEvent((event, payload) => {
     const heard = epoch;
     void receive(event, payload).catch(() => {

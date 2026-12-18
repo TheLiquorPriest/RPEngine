@@ -9,9 +9,10 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons";
-import { useSelect } from "./store";
+import { createStore, useSelect } from "./store";
 import { LIVE_USER, type ExtensionStatusReply, type FileUpdatesReply, type MissingPermissionShown } from "../shared/api";
-import { type Route, useApp } from "./app";
+import { RpeDaemonProvider } from "./rph/use-rpe-daemon";
+import { AppContext, drawerClient, type Route, useApp } from "./app";
 import { Badge, Banner, Button, Disclosure, Empty } from "../frontend/components";
 import { type ClientState, NoSuchRoute, type RpeClient } from "./client";
 import type { PageEntry } from "./page-entry";
@@ -356,7 +357,41 @@ export function UpdatesNotice(props: { waiting: number; moved?: number; settings
  * permission is granted, the moment RPE or the extension says so. What an update left waiting is read once, when the page first
  * reaches RPE, and again when a page acts on it (`updates.ts`): never on a timer.
  */
-export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
+type PageProps = { route: Route; pages?: readonly PageEntry[] };
+
+function DrawerTab({ route, pages, active }: PageProps & { active: boolean }) {
+  const app = useApp();
+  const [tab] = useState(() => {
+    const visible = createStore(active);
+    const place = createStore(route);
+    const client = drawerClient(app.client, visible, place);
+    return { visible, place, app: { ...app, client, route: place } };
+  });
+  useLayoutEffect(() => {
+    if (JSON.stringify(tab.place.get()) !== JSON.stringify(route)) tab.place.set(route);
+    tab.visible.set(active);
+  }, [active, route]);
+  useLayoutEffect(() => () => tab.app.client.close(), []);
+  return <div style={{ display: active ? "contents" : "none" }}>
+    <AppContext.Provider value={tab.app}>
+      <Caught at={JSON.stringify(route)} retry={active} shown={(error, again) => active ? <PageFailed error={error} route={route} onAgain={again} /> : null}>
+        <PageFor route={route} pages={pages} />
+      </Caught>
+    </AppContext.Provider>
+  </div>;
+}
+
+const visiblePage = createStore(true);
+export function DrawerPages({ route, pages }: PageProps) {
+  const app = useApp();
+  const visible = useSelect(app.client.visible ?? visiblePage, value => value);
+  const visited = useRef(new Map<string, Route>());
+  visited.current.set(route.page, route);
+  return <>{[...visited.current].map(([page, place]) =>
+    <DrawerTab key={page} route={place} pages={pages} active={visible && page === route.page} />)}</>;
+}
+
+export function Frame(props: PageProps & { activeChat?: string | null }) {
   const app = useApp();
   const state = useSelect(app.client.state, (s) => s);
   const own = useSelect(app.client.missing, (m) => m);
@@ -391,9 +426,12 @@ export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
       </div>
       <div class="rpe-frame" data-blocked={blocked ? "yes" : "no"}>
         <div class="rpe-frame-page" aria-hidden={blocked ? "true" : undefined} {...(blocked ? { inert: true } : {})}>
-          <Caught at={at} shown={(error, again) => <PageFailed error={error} route={props.route} onAgain={again} />}>
-            <PageFor route={props.route} {...(props.pages === undefined ? {} : { pages: props.pages })} />
-          </Caught>
+          <RpeDaemonProvider client={app.client}>
+            {app.shell === "drawer" ? <DrawerPages key={JSON.stringify(props.activeChat)} {...props} /> :
+              <Caught at={at} shown={(error, again) => <PageFailed error={error} route={props.route} onAgain={again} />}>
+                <PageFor {...props} />
+              </Caught>}
+          </RpeDaemonProvider>
         </div>
         {blocked ? (
           <div class="rpe-frame-block" role="alert">
@@ -420,7 +458,7 @@ function UpdatesWaiting(props: { updates: FileUpdatesReply; onList: (() => void)
  * every later draw of the frame threw again. A page newer than RPE on the server (the drawer, between Lumiverse's update of the extension and
  * RPE's restart onto the build it brought) is the case it was made for; a fault of the page itself is caught the same way.
  */
-export class Caught extends Component<{ at: string; shown(error: unknown, again: () => void): ComponentChildren; children?: ComponentChildren }, { error: unknown; at: string | null }> {
+export class Caught extends Component<{ at: string; retry?: boolean; shown(error: unknown, again: () => void): ComponentChildren; children?: ComponentChildren }, { error: unknown; at: string | null }> {
   override state: { error: unknown; at: string | null } = { error: null, at: null };
 
   override componentDidCatch(error: unknown): void {
@@ -428,8 +466,8 @@ export class Caught extends Component<{ at: string; shown(error: unknown, again:
   }
 
   // A place left lets go of what was caught there, so coming back to it (after RPE was updated, say) tries the children afresh.
-  override componentDidUpdate(previous: { at: string }): void {
-    if (previous.at !== this.props.at && this.state.at !== null) this.setState({ error: null, at: null });
+  override componentDidUpdate(previous: { at: string; retry?: boolean }): void {
+    if ((previous.at !== this.props.at || this.props.retry && !previous.retry) && this.state.at !== null) this.setState({ error: null, at: null });
   }
 
   override render(): ComponentChildren {

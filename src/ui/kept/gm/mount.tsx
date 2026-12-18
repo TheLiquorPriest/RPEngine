@@ -37,7 +37,7 @@ export function sectionAt(sections: readonly GmPageSection[], id: string | null)
   return sections.find((s) => s.id === id) ?? sections[0];
 }
 
-function GmBody(props: { mount: GmMount; limits: Limits; section: GmPageSection; place: GmPlace }) {
+function GmBody(props: { mount: GmMount; limits: Limits | null; section: GmPageSection; place: GmPlace }) {
   const { mount, section, place } = props;
   const { editor, gm, notice } = useKeptEditor(mount.chat, props.limits, section.parts, mount.looking === true);
   const panel = useId();
@@ -59,7 +59,7 @@ function GmBody(props: { mount: GmMount; limits: Limits; section: GmPageSection;
   );
 }
 
-function GmView(props: { mount: GmMount; limits: Limits }) {
+function GmView(props: { mount: GmMount; limits: Limits | null }) {
   const place = useSelect(props.mount.place, (p) => p);
   const names = useSelect(props.mount.names ?? NO_NAMES, (n) => n);
   // What the chat's state says of its realities, told to the page as it changes: the page asks their list only where there are more than one.
@@ -77,10 +77,8 @@ function GmView(props: { mount: GmMount; limits: Limits }) {
   );
 }
 
-/**
- * The GM view for `mount.chat` in `root`: a kept App of its own while it shows, taken away with all it started. It reads the bounds
- * first; if they cannot be read it says so where the view would be.
- */
+/** The active reality shares the chat's state. Its sections can be read
+ * while the request for edit settings is still in flight. */
 export function mountGm(root: HTMLElement, mount: GmMount): () => void {
   return mountKept(root, mount, "The GM view could not be read", (limits) => <GmView mount={mount} limits={limits} />);
 }

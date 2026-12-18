@@ -48,11 +48,20 @@ const sessionSummaryShape = shape.object({
 
 interface RelayLinkState {
   readonly linkId: string;
+  readonly outgoing: string[];
+  readonly incoming: string[];
+  total: number;
+  ack: number;
+  sent: number;
   readonly user: string;
   readonly messageListeners: Set<(bytes: Uint8Array) => void>;
   readonly closeListeners: Set<() => void>;
   closed: boolean;
 }
+
+// Keep at most three unacknowledged pieces in the live budget. A multipart
+// frame stays on one ordered link, even across separate relay flushes.
+const PART = 180 * 1024;
 
 function encodeBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
@@ -158,6 +167,13 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
     state.messageListeners.clear();
   };
 
+  function flush(state: RelayLinkState) {
+    while (!state.closed && state.outgoing.length && state.sent - state.ack < 3) {
+      const frame = `:${++state.sent}${state.outgoing.shift()!}`;
+      RPH_CHORD_KIND.publish(live, CHORD_LIVE_PREFIX + state.linkId, { linkId: state.linkId, frame });
+    }
+  }
+
   const healthRoute = route({
     method: "GET",
     path: RPH_HEALTH_PATH,
@@ -260,11 +276,14 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
     handle({ body, user }) {
       const svc = requireService();
       const { op, linkId, frame } = body;
+      const existing = relayLinks.get(linkId);
+      if (existing && existing.user !== user) throw new RouteError(404, "Unknown Chord link.");
       if (op === "open") {
         if (relayLinks.has(linkId)) closeRelayLink(linkId, false);
         const state: RelayLinkState = {
           linkId,
           user,
+          outgoing: [], incoming: [], total: 0, ack: 0, sent: 0,
           messageListeners: new Set(),
           closeListeners: new Set(),
           closed: false,
@@ -273,10 +292,12 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
         const link: Link = {
           send(bytes) {
             if (state.closed) return;
-            RPH_CHORD_KIND.publish(live, `${CHORD_LIVE_PREFIX}${linkId}`, {
-              linkId,
-              frame: encodeBase64(bytes),
-            });
+            const data = encodeBase64(bytes);
+            const total = Math.max(1, Math.ceil(data.length / PART));
+            for (let i = 0; i < total; i++) {
+              state.outgoing.push(`:${i}:${total}:${data.slice(i * PART, (i + 1) * PART)}`);
+            }
+            flush(state);
           },
           onMessage(listener) {
             state.messageListeners.add(listener);
@@ -305,7 +326,25 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
         if (typeof frame !== "string") {
           throw new RouteError(400, "Relay Chord send requires a base64 frame.");
         }
-        const bytes = decodeBase64(frame);
+        if (frame.startsWith(":ack:")) {
+          const ack = Number(frame.slice(5));
+          if (ack !== state.ack + 1 || ack > state.sent) throw new RouteError(400, "Unexpected Chord acknowledgement.");
+          state.ack = ack;
+          flush(state);
+          return { ok: true, linkId };
+        }
+        const part = /^:(\d+):(\d+):([A-Za-z0-9+/=]*)$/.exec(frame);
+        const index = Number(part?.[1]), total = Number(part?.[2]), data = part?.[3];
+        if (data === undefined || index !== state.incoming.length || !Number.isSafeInteger(total) || total <= index ||
+            (index && total !== state.total) || data.length > PART || (index + 1 < total && data.length !== PART)) {
+          closeRelayLink(linkId, true);
+          throw new RouteError(400, "Unexpected Chord segment.");
+        }
+        state.total = total;
+        state.incoming.push(data);
+        if (index + 1 < total) return { ok: true, linkId };
+        const bytes = decodeBase64(state.incoming.join(""));
+        state.incoming.length = 0;
         for (const fn of [...state.messageListeners]) fn(bytes);
         return { ok: true, linkId };
       }

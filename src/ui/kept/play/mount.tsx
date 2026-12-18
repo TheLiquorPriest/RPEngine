@@ -29,6 +29,7 @@ import { Said } from "../said";
 import { PLAY_CSS } from "./styles";
 
 export interface PlayMount {
+  shared?: Pick<import("../app").Kept, "app" | "said">;
   client: Pick<RpeClient, "call" | "follow">;
   chat: string;
   host: KeptHost;
@@ -99,11 +100,13 @@ export function mountPlay(root: HTMLElement, mount: PlayMount): () => void {
     openWorld: () => sheets().openWorld(),
     closeWorld: () => sheets().closeWorld(),
   };
-  const kept = keptApp({ ...mount, chat: createStore<string | null>(mount.chat), mode: "play", catalog: CATALOG, overlays });
+  const owned = mount.shared ? undefined : keptApp({ ...mount, chat: createStore<string | null>(mount.chat), mode: "play", catalog: CATALOG, overlays });
+  const kept = mount.shared ?? owned!;
+  const app = { ...kept.app, catalog: CATALOG, overlays };
   // Amounts read in the chat's world's currency: set before the panels render a state, as today's setup does.
   const offCurrency = kept.app.sync.subscribe((held) => setCurrency(held.view?.currency ?? null));
   render(
-    <TodayContext.Provider value={kept.app}>
+    <TodayContext.Provider value={app}>
       <PlayBody said={kept.said} />
       <Toasts surface="drawer" />
     </TodayContext.Provider>,
@@ -112,7 +115,7 @@ export function mountPlay(root: HTMLElement, mount: PlayMount): () => void {
   return () => {
     render(null, root);
     own?.destroy();
-    kept.stop();
+    owned?.stop();
     offCurrency();
     setCurrency(null);
     mount.host.dispose();

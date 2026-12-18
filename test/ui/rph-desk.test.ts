@@ -2,13 +2,19 @@
 import { expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { CatalogClient, EntryRecord, PendingApproval, SessionSnapshot, SessionSummary } from "rp-harness/client";
-import { drawerClient } from "../../src/ui/extension";
-import type { RpeClient } from "../../src/ui/client";
+import { connectRphDaemon, type EntryRecord, type PendingApproval, type SessionSnapshot, type SessionSummary } from "rp-harness/client";
+import { previewLink } from "../../dev/preview/ui/mock-rph";
+import { handTimers } from "./kept/bed";
+import type { RelayChannel } from "../../src/ui/roads";
+import { AppContext, type UiApp, useApp } from "../../src/ui/app";
+import { DrawerPages } from "../../src/ui/frame";
+import type { PageEntry } from "../../src/ui/page-entry";
+import { useEffect } from "preact/hooks";
+import { createClient, extensionConnector, type RpeClient } from "../../src/ui/client";
 import { createStore } from "../../src/ui/store";
-import { inScope, sessionPath } from "../../src/ui/rph/desk";
+import { inScope, sessionQuery } from "../../src/ui/rph/desk";
 import { rpeSlots } from "../../src/ui/rph/slots";
-import { useRpeDaemon } from "../../src/ui/rph/use-rpe-daemon";
+import { RpeDaemonProvider, useRpeDaemon } from "../../src/ui/rph/use-rpe-daemon";
 import { openPage } from "./kept/dom";
 
 test("a worded receipt undoes once and the preview identifies the affected record", async () => {
@@ -59,44 +65,69 @@ test("the assistant scopes both the request and the selected session", () => {
   expect(inScope(free, "bay", "none", "assistant")).toBeTrue();
   expect(inScope(free, "bay", "chat", "assistant")).toBeFalse();
   expect(inScope(free, null, "none", "job")).toBeFalse();
-  expect(sessionPath("assistant", "bay", "none", 12)).toContain("chat=none");
+  expect(sessionQuery("assistant", "bay", "none", 12).scope).toEqual({ chatNone: true });
 });
 
-test("a hidden drawer releases the daemon and reopens once on the current road", async () => {
+test("twenty drawer switches retain one catalog and six mounted pages, then close once", async () => {
   const dom = openPage();
-  const visible = createStore(false);
-  const state = createStore({ phase: "relay" });
+  const visible = createStore(true);
+  const timers = handTimers();
+  let starts = 0, links = 0;
+  const channel = {
+    async start() {
+      starts++;
+      return { missing: [], facts: { token: "test", expiresInMs: 60000, addresses: [], build: "b", pageSettings: {} } };
+    },
+    onUpdates: () => () => {}, onPermissions: () => () => {},
+  } as unknown as RelayChannel;
   const signals: AbortSignal[] = [];
-  const client = drawerClient({ state, rphTransport: async () => ({ road: { kind: state.get().phase } }) } as unknown as RpeClient,
-    visible, createStore({ page: "assistant" }));
+  let closed = 0, mounted = 0;
+  const client = { ...createClient(extensionConnector(channel, {
+    timers, fetch: async () => { throw Error("Unexpected fetch"); }, openSocket: () => { throw Error("Unexpected socket"); },
+  })), visible };
   async function connect({ signal }: { signal?: AbortSignal }) {
     signals.push(signal!);
-    return {} as CatalogClient;
+    const catalog = await connectRphDaemon({ signal, openLink: () => { links++; return previewLink(); } });
+    return { ...catalog, async close() { closed++; await catalog.close(); } };
   }
-  function Desk() {
-    const { catalog, direct } = useRpeDaemon(client, connect);
-    return h("div", null, catalog ? direct ? "Direct" : "Relay" : "Paused");
+  function Desk({ id }: { id: string }) {
+    const { catalog } = useRpeDaemon(useApp().client);
+    useEffect(() => { mounted++; }, []);
+    return h("div", null, catalog ? "Ready " + id : "Paused");
   }
-  const show = async (value: boolean) => {
-    await act(() => visible.set(value));
-    await act(async () => { await Promise.resolve(); });
+  const pages: PageEntry[] = ["assistant", "live", "jobs", "sessions", "play", "gm"].map(id => ({
+    id, title: id, icon: "layers", shells: ["drawer"], often: true, order: 1, needsChat: true,
+    render: () => h(Desk, { id }),
+  }));
+  const app: UiApp = {
+    client, shell: "drawer", timers, route: createStore({ page: "assistant" }),
+    keptHost() { throw Error("Unexpected widget"); }, async kept() { throw Error("Unexpected widget"); }, go() {},
   };
   try {
-    await act(() => render(h(Desk, {}), document.body));
-    expect(signals).toHaveLength(0);
-    await show(true);
-    expect(document.body.textContent).toBe("Relay");
-    await show(false);
-    expect(signals[0]?.aborted).toBeTrue();
-    await act(() => state.set({ phase: "direct" }));
+    for (let i = 0; i <= 20; i++) {
+      const page = pages[i % pages.length]!.id;
+      await act(() => render(h(AppContext.Provider, { value: app },
+        h(RpeDaemonProvider, { client, connect }, h(DrawerPages, { route: { page, chat: "bay" }, pages }))), document.body));
+      if (!i) {
+        for (let n = 0; n < 10 && !document.body.textContent?.includes("Ready"); n++)
+          await act(async () => { await Bun.sleep(1); });
+      }
+      expect(document.body.textContent).toContain("Ready " + page);
+    }
+    await act(() => visible.set(false));
+    expect(mounted).toBe(6);
     expect(signals).toHaveLength(1);
-    await show(true);
-    expect(document.body.textContent).toBe("Direct");
-    expect(signals).toHaveLength(2);
+    expect(links).toBe(1);
+    expect(starts).toBe(1);
+    expect(timers.waiting()).toBe(1);
+    expect(signals[0]?.aborted).toBeFalse();
+    expect(closed).toBe(0);
   } finally {
     await act(() => render(null, document.body));
     client.close();
     dom.close();
   }
-  expect(signals[1]?.aborted).toBeTrue();
+  expect(timers.waiting()).toBe(0);
+  expect(closed).toBe(1);
+  expect(signals[0]?.aborted).toBeTrue();
 });

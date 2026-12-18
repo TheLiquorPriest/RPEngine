@@ -11,6 +11,7 @@ import { gmRoutes } from "../../../src/play/gm-read";
 import { TAP_DEFAULTS } from "../../../src/play/settings";
 import { MAP_DEFAULTS } from "../../../src/shared/map-config";
 import { type RpeClient, RpeError } from "../../../src/ui/client";
+import { keptApp } from "../../../src/ui/kept/app";
 import { mountGm } from "../../../src/ui/kept/gm/mount";
 import { mountMoney } from "../../../src/ui/kept/money";
 import type { GmPlace } from "../../../src/ui/kept/gm/section";
@@ -64,6 +65,38 @@ async function gmRpe(world: (doc: WorldDoc) => WorldDoc = (doc) => doc): Promise
 const row = (root: PageElement, id: string): PageElement | null => root.querySelector(`[data-lre-row="${id}"] button`);
 
 describe("the GM view's Money and Orgs", () => {
+  test("GM borrows the chat follower and starts Money while settings are pending", async () => {
+    const rpe = await gmRpe();
+    const root = page.document.createElement("div");
+    page.document.body.append(root);
+    const limits = Promise.withResolvers<void>();
+    const timers = handTimers();
+    const host = webHost({ revokeMs: () => 1000 });
+    const settings = () => ({ toastsShown: 3, errorToastMs: 1000, toastMs: 1000 });
+    const shared = keptApp({ client: rpe.client, chat: createStore<string | null>(CHAT), mode: "play", host, timers, settings });
+    const place = createStore<GmPlace>({ section: "money", id: null });
+    const client: GmRpe["client"] = {
+      follow() { throw Error("Second chat follower"); },
+      call: (async (...args: Parameters<RpeClient["call"]>) => {
+        if (args[0] === "GET /api/v1/settings") await limits.promise;
+        return rpe.client.call(...args);
+      }) as RpeClient["call"],
+    };
+    let stop!: () => void;
+    try {
+      await act(() => {
+        stop = mountGm(root as unknown as HTMLElement, { client, shared, chat: CHAT, host: webHost({ revokeMs: () => 1000 }),
+          timers, settings, openBuild() {}, open() {}, place });
+      });
+      await until("Money before settings", () => row(root, COMPANY) !== null);
+      expect(words(root)).toContain("Money");
+      expect(rpe.asked.filter(a => a.key.endsWith("/state"))).toHaveLength(1);
+      expect(rpe.asked.filter(a => a.key.endsWith("/activity"))).toHaveLength(1);
+      limits.resolve();
+      await until("Money with settings", () => row(root, COMPANY) !== null);
+    } finally { limits.resolve(); stop?.(); shared.stop(); host.dispose(); root.remove(); }
+  });
+
   test("Whose money opens a party's money with the GM's controls; Orgs opens a company's page with its GM tabs and who may do what", async () => {
     const rpe = await gmRpe();
     const root = page.document.createElement("div");

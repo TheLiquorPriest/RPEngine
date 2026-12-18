@@ -51,15 +51,15 @@ export function sessionLastTidyWords(lastTidyAt: number | null): string {
   return `Last put itself in order: ${lastTidyAt === null ? "Never" : when(lastTidyAt)}`;
 }
 
-export interface StandingSessionCardProps {
+export interface StandingActionsProps {
   chat: string;
   session: StandingSessionSummary;
   onOpenCharacter?(characterId: string): void;
   onChanged(): void;
 }
 
-/** One standing session card on the Sessions page with all §5.3 fields and presses. */
-export function StandingSessionCard(props: StandingSessionCardProps) {
+/** RPE-only standing controls, opened explicitly for the selected actor. */
+export function StandingActions(props: StandingActionsProps) {
   const app = useApp();
   const { chat, session } = props;
   const name = sessionDisplayName(session);
@@ -230,7 +230,6 @@ export function StandingSessionCard(props: StandingSessionCardProps) {
       <p class="rpe-meta" data-session-last-tidy>{sessionLastTidyWords(session.lastTidyAt)}</p>
 
       <div class="lre-inline rpe-wrap" data-standing-presses>
-        <Button size="sm" onClick={() => app.go({ page: "sessions", chat, at: ["actor", session.key, session.definition] })}>Open in Studio</Button>
         <Button
           size="sm"
           variant="ghost"

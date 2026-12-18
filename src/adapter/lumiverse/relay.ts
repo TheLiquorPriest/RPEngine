@@ -221,21 +221,21 @@ export class Relay {
   }
 
   /** A renewal extends only the exact page and chat. */
-  ask(ask: LiveAsk): void {
+  ask(ask: LiveAsk): boolean {
     const now = this.deps.clock.now();
     this.sweep(now);
     if ("gone" in ask) {
       this.drop(ask.page);
-      return;
+      return true;
     }
     let page = this.pages.get(ask.page);
     const { chat } = ask;
     if (!ask.follow) {
       if (page) this.remove(ask.page, page, chat);
-      return;
+      return true;
     }
     if (!this.registered || this.deps.registration()?.key !== this.registered || !this.allowed || !this.deps.socket.open ||
-        (chat.startsWith("~") && chat !== LIVE_JOBS && chat !== LIVE_USER)) return;
+        (chat.startsWith("~") && chat !== LIVE_JOBS && chat !== LIVE_USER)) return false;
     if (!page) {
       const target: Page = {
         chats: new Map(), ready: new Set(), seq: this.high,
@@ -256,6 +256,7 @@ export class Relay {
       page.chats.set(chat, { follow, until });
     }
     this.expire();
+    return true;
   }
 
   following(): Map<string, string[]> {

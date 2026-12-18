@@ -63,8 +63,11 @@ export async function startExtension(spindle: ExtSpindle, options: ExtensionOpti
     },
     log,
   });
-  let granted: readonly string[] = await spindle.permissions.getGranted();
+  // The monitor may already have answered SPINDLE_EXTENSION_LOADED.
   const recovery = startRecoveryWorker(spindle);
+  let granted: readonly string[];
+  try { granted = await spindle.permissions.getGranted(); }
+  catch (error) { recovery.stop(); throw error; }
   const lacking = (): MissingPermission[] => missing(granted);
   /**
    * Users whose RPE the extension refused while it lacked a permission (it cannot confirm a

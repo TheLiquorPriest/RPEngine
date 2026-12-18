@@ -72,8 +72,8 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
     setIntent(op);
     // The document channel can still be opening. Keep the independent
     // status check available during an outage, but bound a lost first read.
-    const phase = client.state.get().phase;
-    const wait = op === "status" && (phase === "idle" || phase === "connecting") ? Math.min(timeout, poll) : timeout;
+    const wait = op === "status" && !shown && !link.pending()
+      ? Math.min(timeout, poll, 500) : timeout;
     void link.ask(op, wait, controller.signal).then((answer) => {
       if (controller.signal.aborted) return;
       active.current = null;
@@ -92,7 +92,7 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
       read.failed = op === "status" && (answer.kind === "error" || unknown) && !link.pending();
       const initializing = !read.delay && answer.kind === "error" && (answer.reason === "authentication" || answer.reason === "routing");
       read.delay = read.failed && (unknown || initializing || answer.kind === "error" && ["unpaired", "monitor", "busy", "unavailable", "stale"].includes(answer.reason))
-        ? Math.min(RECOVERY_LIFE_MS, Math.max(poll, tick, read.delay * 2)) : 0;
+        ? Math.min(RECOVERY_LIFE_MS, read.delay ? read.delay * 2 : Math.min(125, poll, tick)) : 0;
       if (read.failed && before !== read.reconnects) ask("status", true);
       if (rejoin && link.pending() && answer.kind === "status") ask("outcome");
       if (answer.kind !== "status" || answer.observed.work !== "busy" || answer.observed.maintenance !== "none") setWaiting(false);
@@ -215,12 +215,26 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   const road = client.state.get();
   const healthy = connected && fresh && !pending && result?.kind === "status" && state.service === "running"
     && state.heartbeat === "advancing" && state.readiness === "ready" && state.maintenance === "none";
-  const service = pending ? words.receipt : state && fresh ? words.state[state.service] : intent ? words.intent[intent] : words.unknown;
+  // Reachability can label the strip during a delayed re-enrolment.
+  // Only signed observations above can enable a recovery action.
+  const [reachable, mark] = useState<typeof road>();
+  useEffect(() => {
+    if (!connected || pending || fresh || shown || result?.kind === "outcome") return;
+    const request = new AbortController();
+    const timer = timers.setTimeout(() => {
+      void client.call("GET /api/v1/status", {}, { signal: request.signal, singleAttempt: true })
+        .then(value => { if (!request.signal.aborted && value.name === "rpe") mark(road); })
+        .catch(() => undefined);
+    }, Math.min(250, poll));
+    return () => { timers.clearTimeout(timer); request.abort(); };
+  }, [connected, pending, fresh, shown, road]);
+  const running = connected && reachable === road && !state && !pending && result?.kind !== "outcome";
+  const service = pending ? words.receipt : state && fresh ? words.state[state.service] : running ? words.state.running : intent ? words.intent[intent] : words.unknown;
   const compact = connected ? `${connection === "direct" ? words.direct : words.relay} · ${service}` : words.connection[connection];
   return (
     <>
       <div class="rpe-recovery-strip" data-recovery-strip>
-        <span>{words.link} · {words.connection[connection]} · {words.runtime} · {state && fresh ? words.state[state.service] + " · " + duration(age) + " " + words.ago : words.unknown}{pending ? " · " + words.receipt : result?.kind === "outcome" ? " · " + phase : ""}</span>
+        <span>{words.link} · {words.connection[connection]} · {words.runtime} · {state && fresh ? words.state[state.service] + " · " + duration(age) + " " + words.ago : running ? words.state.running : words.unknown}{pending ? " · " + words.receipt : result?.kind === "outcome" ? " · " + phase : ""}</span>
         <span class="rpe-recovery-compact" data-warning={healthy ? undefined : "yes"}>{compact}</span>
         <Button size="sm" onClick={(e) => open(e.currentTarget as HTMLElement)}>{words.open}</Button>
       </div>

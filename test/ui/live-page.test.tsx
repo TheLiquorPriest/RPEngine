@@ -6,10 +6,13 @@ import { act } from "preact/test-utils";
 import { connectRphDaemon, type RoomSummary, type SessionClient, type RphSessionClient } from "rp-harness/client";
 import type { PlaceRecord, StagePerson, TurnLedgerReply } from "../../src/shared/api";
 import { previewLink } from "../../dev/preview/ui/mock-rph";
-import { actorDesk, Draft } from "../../src/ui/live/outline";
+import { Outline, Draft } from "../../src/ui/live/outline";
 import { Ledger } from "../../src/ui/live/review";
 import { audience, direct, Stage } from "../../src/ui/live/stage";
-import { MapView } from "../../src/ui/live/tabletop";
+import { MapView, Tabletop } from "../../src/ui/live/tabletop";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import { useSceneRevision } from "../../src/ui/pages/live/page";
+import type { LiveListener, RpeClient } from "../../src/ui/client";
 import { trial, TrialCard } from "../../src/ui/live/trial";
 import { jobScope } from "../../src/ui/pages/jobs/words";
 import { withEvidence, type Pins } from "../../src/ui/rph/evidence-picker";
@@ -55,8 +58,9 @@ test("a mounted stage releases the whisper when the reader changes and never exp
     expect(root.textContent).not.toContain("Private whisper");
     expect(root.textContent).not.toContain("ferryman");
     const child = await session.openChild(author.conversationId);
-    const side = actorDesk(child, author);
-    expect(side.getSnapshot().rooms).toEqual([]);
+    const side = child;
+    expect(side.getSnapshot().rooms.map(r => r.id)).not.toContain("play/director/referee");
+    expect(side.getSnapshot().pendingQuestions).toEqual(session.getSnapshot().pendingQuestions);
     expect(Number(side.getSnapshot().view.conversation.id)).toBe(author.conversationId);
     await side.close();
     const { view, contextInventory } = session.getSnapshot();
@@ -70,6 +74,37 @@ test("a mounted stage releases the whisper when the reader changes and never exp
     await session.close();
     await client.close();
   }
+});
+
+test("Outline resolves the actual approval and question and sends the selected decision", async () => {
+  const client = await connectRphDaemon({ openLink: previewLink });
+  const page = openPage();
+  try {
+    for (const approved of [true, false]) {
+      const session = await client.openSession("story-" + approved);
+      const sent: boolean[] = [];
+      const current = { ...session, answerApproval: (ask: Parameters<SessionClient["answerApproval"]>[0]) => {
+        sent.push(ask.approved);
+        return session.answerApproval(ask);
+      } };
+      const draw = () => render(<Outline session={current} snapshot={session.getSnapshot()} />, document.body);
+      const off = session.subscribe(draw);
+      try {
+        await act(draw);
+        const press = async (word: string) => {
+          const button = page.document.querySelectorAll("button").find(b => b.textContent === word)!;
+          await act(() => button.click());
+          await act(async () => { await Bun.sleep(1); });
+        };
+        expect(document.body.textContent).toContain("Which account");
+        await press(approved ? "Approve" : "Deny");
+        expect(sent).toEqual([approved]);
+        expect(session.getSnapshot().pendingApprovals).toHaveLength(0);
+        await press("The keeper");
+        expect(session.getSnapshot().pendingQuestions).toHaveLength(0);
+      } finally { off(); await act(() => render(null, document.body)); await session.close(); }
+    }
+  } finally { page.close(); await client.close(); }
 });
 
 test("Director commands address only the current standing conversation", async () => {
@@ -94,6 +129,50 @@ test("structured GM receipts show the roll, signed margin and target", () => {
   const result = trial({ receipt: { trial: { roll: 12, target: 14, margin: -2, outcome: "Miss" } } });
   expect(textOf(expand(<TrialCard result={result!} />))).toContain("12GM trial · MissTarget 14 · Margin -2");
   expect(trial({ receipt: { summary: "12 against 14" } })).toBeUndefined();
+});
+
+test("Tabletop waits for a follow, coalesces scene changes and sleeps when hidden", async () => {
+  const page = openPage();
+  let follow: LiveListener | undefined;
+  const reads: string[] = [];
+  const client = {
+    follow(_chat: string, listener: LiveListener) { follow = listener; return () => { follow = undefined; }; },
+    async call(key: string) {
+      const part = key.split("/").pop()!;
+      reads.push(part);
+      if (part === "story") return { current: { scene: "bay" }, timeline: { scene: { items: [
+        { id: "bay", fields: { place: "dock" } },
+      ] } } };
+      if (part === "perceptions") return { turns: [] };
+      return { name: "Dock", here: [], features: {} };
+    },
+  } as unknown as RpeClient;
+  function Scene({ active }: { active: boolean }) {
+    const revision = useSceneRevision(client, CHAT, "Tabletop", active);
+    return revision === undefined ? null : <Tabletop chat={CHAT} revision={revision} stage={null} />;
+  }
+  const mount = (active: boolean) => act(() => render(
+    <AppContext.Provider value={{ client } as UiApp}><Scene active={active} /></AppContext.Provider>, document.body));
+  const state = { kind: "state", chat: CHAT, seq: 2, at: 1, key: "state", data: {} } as const;
+  try {
+    await mount(true);
+    expect(reads).toHaveLength(0);
+    await act(() => follow!.attached!());
+    await act(async () => { await Bun.sleep(0); });
+    expect(reads).toEqual(["story", "perceptions", ":place"]);
+    follow!.events([{ ...state, chat: "elsewhere" }, { chat: CHAT, at: 2, seq: 2, kind: "reply", data: { run: "r", from: 0, text: "A line" } }], null);
+    await act(async () => { await Bun.sleep(100); });
+    expect(reads).toHaveLength(3);
+    follow!.events([{ ...state, seq: 3 }, { ...state, seq: 4 }, { ...state, seq: 4 }], null);
+    await act(async () => { await Bun.sleep(100); });
+    await act(async () => { await Bun.sleep(0); });
+    expect(reads).toHaveLength(6);
+    follow!.events([{ ...state, seq: 5 }], null);
+    await mount(false);
+    expect(follow).toBeUndefined();
+    await act(async () => { await Bun.sleep(100); });
+    expect(reads).toHaveLength(6);
+  } finally { await act(() => render(null, document.body)); page.close(); }
 });
 
 test("the tabletop places cast alongside fixtures and reports the perception count", () => {

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { JobView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Section } from "../../../frontend/components";
-import { onChatChange } from "../../live/chat-refresh";
+import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
 import { useJobRead } from "./requests";
 import { type AnswerWord, type BootstrapReader, type BootstrapShown, BootstrapView, NO_BOOTSTRAP, QuestionView, readBootstrap } from "../bootstrap";
 
@@ -18,17 +18,23 @@ function ChatBootstrap(props: { chat: string }) {
   const { chat } = props;
   const [shown, setShown] = useState<BootstrapShown>(NO_BOOTSTRAP);
   const reader = useRef<BootstrapReader | null>(null);
+  const daemon = useRpeDaemon(app.client);
+  const revision = useCatalogRevision(daemon.catalog, "job", chat);
+  const previous = useRef(revision);
   useEffect(() => {
     setShown(NO_BOOTSTRAP);
     const reading = readBootstrap(app.client, chat, setShown);
     reader.current = reading;
-    const off = onChatChange(app.client, chat, reading.refresh);
+    previous.current = revision;
     return () => {
-      off();
       reading.stop();
       reader.current = null;
     };
   }, [chat]);
+  useEffect(() => {
+    if (revision && previous.current && previous.current !== revision) reader.current?.refresh();
+    previous.current = revision;
+  }, [revision]);
   return <BootstrapView shown={shown} onStart={(choice) => reader.current?.start(choice)} onAnswer={(job, word) => reader.current?.answer(job, word)} onOlder={() => reader.current?.older()} />;
 }
 

@@ -11,7 +11,8 @@ import { counted, tokenWords, usageCostWords, when } from "../../words";
 import { BootstrapPart } from "./bootstrap";
 import { BootstrapMark, briefLine, isBootstrapJob } from "./bootstrap-mark";
 import type { SessionSummary } from "rp-harness/client";
-import { RphChatDesk, sessionPath } from "../../rph/desk";
+import { RphChatDesk, sessionQuery } from "../../rph/desk";
+import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
 import { useJobRead } from "./requests";
 import { JobOpen } from "./open";
 import { StartSection } from "./start";
@@ -68,45 +69,29 @@ export function JobsPage(props: { controls?: JobControls; chat: string | null; a
   const reader = useRef<JobsReader | undefined>(undefined);
   const id = props.at?.[0] ?? null;
   const selected = everyChat ? null : chat;
+  const daemon = useRpeDaemon(app.client);
+  const source = id ? undefined : daemon.catalog;
+  const revision = useCatalogRevision(source, "job", selected);
+  const previous = useRef(revision);
   useEffect(() => {
     setJobs(NO_JOBS);
-    const open = () => readJobs(app.client, selected, setJobs, { limit: perPage, state: state ?? undefined, controls: props.controls });
-    if (id) return;
-    const off = app.client.follow("~jobs", {
-      attached() { reader.current?.stop(); reader.current = open(); },
-      suspended() { reader.current?.stop(); reader.current = undefined; },
-      events(events, missed) {
-        if (missed || events.some(e => e.kind === "job")) {
-          reader.current?.refresh();
-          setStamp(n => n + 1);
-        }
-      },
-      reset() {
-        reader.current?.stop();
-        setJobs(NO_JOBS);
-        reader.current = open();
-      },
-      refused(problem) {
-        reader.current?.stop();
-        reader.current = undefined;
-        setJobs({ ...NO_JOBS, problem, loading: false });
-      },
-    });
-    return () => {
-      off();
-      reader.current?.stop();
-      reader.current = undefined;
-    };
-  }, [app.client, id, selected, perPage, state, props.controls]);
+    if (!source) return;
+    reader.current = readJobs(app.client, selected, setJobs, { limit: perPage, state: state ?? undefined, controls: props.controls });
+    previous.current = revision;
+    return () => { reader.current?.stop(); reader.current = undefined; };
+  }, [app.client, source, selected, perPage, state, props.controls]);
+  useEffect(() => {
+    if (previous.current !== revision) reader.current?.refresh();
+    previous.current = revision;
+  }, [revision]);
   const listed = listedJobs(jobs.jobs ?? [], selected, state);
-  const catalog = useJobRead(state || id ? null : async signal => {
-    const path = sessionPath("job", selected, selected ? "chat" : "all", perPage);
-    return (await app.client.rawJson<{ sessions: SessionSummary[] }>("GET", path, undefined, signal)).sessions;
-  }, [selected, perPage, stamp]);
+  const catalog = useJobRead(state || !source ? null : () =>
+    source.listSessions(sessionQuery("job", selected, selected ? "chat" : "all", perPage)),
+    [source, selected, perPage, stamp, revision, state]);
   const openSession = (row: SessionSummary) => app.go({ page: "jobs", chat: row.scope.chat ?? null, at: [row.id, "session"] });
-  const sessions = new Map(catalog.value?.filter(row => !selected || row.scope.chat === selected).map(row => [row.id, row]));
+  const sessions = new Map(catalog.value?.filter(row => !selected || row.scope.chat === selected).map(row => [row.scope.job || row.scope.legacyId || row.id, row]));
   const known = new Set(listed.flatMap(row => [row.id, row.scope.session]));
-  const other = [...sessions.values()].filter(row => !known.has(row.id));
+  const other = [...sessions.values()].filter(row => !known.has(row.scope.job || row.scope.legacyId || row.id));
   const go = (to: string | null): void => app.go({ page: "jobs", chat, at: to === null ? [] : [to] });
   const pressed = () => {
     reader.current?.refresh();
@@ -114,6 +99,7 @@ export function JobsPage(props: { controls?: JobControls; chat: string | null; a
   };
   return (
     <div class="lre-stack rpe-page" data-page="jobs">
+      {daemon.problem && <p role="alert">{daemon.problem} <button onClick={daemon.retry}>Retry</button></p>}
       <PageHeader title="Jobs" subtitle="Every job, with its work and what it spent." {...(id === null ? {} : { onBack: () => go(null), backLabel: "all jobs" })} />
       {id && props.at?.[1] === "session" ? <RphChatDesk key={id} initialSessionId={id} kindFilter="job" chat={chat}
         scopeFilter={chat ? "chat" : "all"} /> : id ? (

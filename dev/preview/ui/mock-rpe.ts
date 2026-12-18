@@ -19,6 +19,7 @@
 // Files and Settings pages change (mock-tree.ts, mock-settings.ts). Build's routes and the Play page's
 // taps are not served: the stand-in answers them as RPE answers a route it does not have.
 
+import { proofOf, sha256Hex, PROOF_PATH } from "../../../src/shared/page-proof";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { TurnLedgerReply, ModelLimit, ProviderOffer, TraceDelta, TraceRecord } from "../../../src/shared/api";
 type ConnectionView = Omit<ConnectionShown, "key" | "limitsInForce"> & { key: { set: boolean; waiting: boolean } | null };
@@ -28,7 +29,7 @@ import { CHATS, CONTINUED, earlierTurn, EARLIER, RECORDED, RUN, summaryOf, T0, t
 import { READ_IN, turnUse, usageSpan, withUse } from "../../../test/ui/usage-recorded";
 import { migrationAnswer, migrationControl } from "./mock-migration";
 import { previewLink, rphAnswer } from "./mock-rph";
-import { playAnswer } from "./mock-play";
+import { playAnswer, gmAnswer } from "./mock-play";
 import { recordsAnswer, recordsControl } from "./mock-records";
 import { settingsAnswer } from "./mock-settings";
 import { treeAnswer } from "./mock-tree";
@@ -376,7 +377,8 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/api/v1/status") return answer(200, { name: "rpe", version: "preview" });
-  if (path === "/chord") {
+  if (path === PROOF_PATH) return sha256Hex("rpp_preview").then(hash => proofOf(hash, url.searchParams.get("nonce") ?? "")).then(proof => answer(200, { proof }));
+  if (path === "/api/v1/rph/chord-ws") {
     const link = previewLink();
     if (server.upgrade(request, { data: { follows: new Set<string>(), link }, headers: { "Sec-WebSocket-Protocol": "rpe.chord" } })) return;
     link.close();
@@ -391,6 +393,8 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
   if (path === "/api/v1/status/extension") return answer(200, standing);
   if (path.startsWith("/api/v1/connections")) return connectionsAnswer(request, path);
   if (path.startsWith("/api/v1/rph/")) return rphAnswer(request, url, sendOn);
+  const part = /^\/api\/v1\/chats\/[^/]+\/gm\/parts\/([^/]+)$/.exec(path);
+  if (part && request.method === "GET") return gmAnswer(url, decodeURIComponent(part[1]!));
   if (path.endsWith("/activity")) return answer(200, {
     asOf: new Date().toISOString(), active: [], runs: [], more: false,
   });

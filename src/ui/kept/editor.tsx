@@ -57,16 +57,18 @@ export interface KeptEditor {
  * The editor over the kept App for `chat`, reading `parts` of the GM view (`edits` always, which the notice reads). While the view is
  * `looking` into another reality than the scene's, it stands busy, so no control that changes anything is offered.
  */
-export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmReadPart[], looking = false): KeptEditor {
+export function useKeptEditor(chat: string, limits: Limits | null, parts: readonly GmReadPart[], looking = false): KeptEditor {
   const app = useToday();
   const view = useSelect(app.sync, (s) => s.view);
   const [notice, setNotice] = useState<EditNotice | null>(null);
   const [sending, run] = useBusy();
   // Busy while an edit is sent, and all the while the view looks into another reality: the GM's controls offer nothing while busy.
-  const busy = sending || looking;
+  const busy = sending || looking || !limits;
   const read = parts.includes("edits") ? parts : [...parts, "edits" as const];
   const page = useGmParts(app, chat, true, read, view === null ? "" : (view.gmKey ?? gmReloadKey(view)), view?.status ?? "idle");
+  if (page.gm === null) return { editor: null, gm: null, notice: null, page };
   const commit = (sendAll: (send: (ops: EditOp[]) => Promise<boolean>) => Promise<{ applied: number; of: number }>, done?: (count: number) => string) => {
+    bounds();
     const { promise, resolve } = Promise.withResolvers<{ applied: number; of: number }>();
     run(async () => {
       const sent = await sendEdits(sendAll, (ops) => app.request(editRequest(chat, ops)));
@@ -78,8 +80,12 @@ export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmRe
     });
     return promise;
   };
+  function bounds(): Limits {
+    if (!limits) throw Error("Waiting for the chat’s edit settings.");
+    return limits;
+  }
   const sendAll = (ops: readonly EditOp[]) => async (send: (ops: EditOp[]) => Promise<boolean>) => {
-    const all = chunks(ops, limits.editOps);
+    const all = chunks(ops, bounds().editOps);
     let applied = 0;
     for (const chunk of all) {
       if (!(await send(chunk))) break;
@@ -93,7 +99,6 @@ export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmRe
       setNotice(null);
       await page.load();
     });
-  if (page.gm === null) return { editor: null, gm: null, notice: null, page };
   const editor: BulkEditor = {
     gm: page.gm,
     currency: view?.currency ?? DEFAULT_CURRENCY,
@@ -101,7 +106,7 @@ export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmRe
     looking,
     reloadKey: page.reloadKey,
     need: page.need,
-    limits,
+    get limits() { return bounds(); },
     edit: (ops, done) => commit(sendAll(ops), done === undefined ? undefined : () => done).then((outcome) => outcome.applied > 0),
     editAll: (ops, done) => commit(sendAll(ops), done),
   };
@@ -130,44 +135,29 @@ export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmRe
 /** What a view over the editor is given to mount: what the Play view is, and the reality its App shows (`KeptDeps.reality`), where it names one. */
 export type KeptEditorMount = PlayMount & { reality?: string | null };
 
-/**
- * Mounts a view over the editor for `mount.chat` in `root`: a kept App of its own while it shows, taken away with all it started. It
- * reads the bounds first; if they cannot be read it says so where the view would be, `failed` saying what could not be read.
- */
-export function mountKept(root: HTMLElement, mount: KeptEditorMount, failed: string, view: (limits: Limits) => ComponentChildren): () => void {
+/** Start the selected section and its limits together. Only edits need limits. */
+export function mountKept(root: HTMLElement, mount: KeptEditorMount, failed: string, view: (limits: Limits | null) => ComponentChildren): () => void {
   let live = true;
-  let stop: (() => void) | null = null;
-  void limitsOf(mount.client, mount.chat).then(
-    (limits) => {
-      if (!live) return;
-      const removeStyle = mount.host.addStyle(PLAY_CSS);
-      const kept = keptApp({ ...mount, chat: createStore<string | null>(mount.chat), mode: "play", catalog: CATALOG });
-      const offCurrency = kept.app.sync.subscribe((held) => setCurrency(held.view?.currency ?? null));
-      render(
-        <TodayContext.Provider value={kept.app}>
-          <div class="lre">
-            {view(limits)}
-            <Toasts surface="drawer" />
-          </div>
-        </TodayContext.Provider>,
-        root,
-      );
-      stop = () => {
-        render(null, root);
-        kept.stop();
-        offCurrency();
-        mount.host.dispose();
-        removeStyle();
-      };
-    },
-    (error: unknown) => {
-      if (!live) return;
-      render(<p class="lre-muted rpe-line">{`${failed}: ${error instanceof Error ? error.message : String(error)}`}</p>, root);
-      stop = () => render(null, root);
-    },
-  );
+  const removeStyle = mount.host.addStyle(PLAY_CSS);
+  const owned = mount.shared ? undefined : keptApp({ ...mount, chat: createStore<string | null>(mount.chat), mode: "play", catalog: CATALOG });
+  const app = { ...(mount.shared ?? owned!).app, catalog: CATALOG };
+  const offCurrency = app.sync.subscribe(held => setCurrency(held.view?.currency ?? null));
+  const draw = (limits: Limits | null) => {
+    if (!live) return;
+    render(<TodayContext.Provider value={app}>
+      <div class="lre">{view(limits)}<Toasts surface="drawer" /></div>
+    </TodayContext.Provider>, root);
+  };
+  draw(null);
+  void limitsOf(mount.client, mount.chat).then(draw, (error: unknown) => {
+    if (live) render(<p class="lre-muted rpe-line">{`${failed}: ${error instanceof Error ? error.message : String(error)}`}</p>, root);
+  });
   return () => {
     live = false;
-    stop?.();
+    render(null, root);
+    owned?.stop();
+    offCurrency();
+    mount.host.dispose();
+    removeStyle();
   };
 }

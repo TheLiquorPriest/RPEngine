@@ -3,6 +3,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { PlaceRecord, StagePerson } from "../../shared/api";
+import { createStore, useSelect } from "../store";
 import { useApp } from "../app";
 import { replyOf } from "../client";
 import { counted, errorWords } from "../words";
@@ -53,13 +54,16 @@ export function MapView({ table }: { table: Table }) {
   </section>;
 }
 
+const visible = createStore(true);
 export function Tabletop({ chat, revision, stage }: {
   chat: string; revision: number; stage: ComponentChildren;
 }) {
   const { client } = useApp();
+  const active = useSelect(client.visible ?? visible, shown => shown);
   const [table, show] = useState<Table>({ name: "Tabletop" });
   const [problem, fail] = useState("");
   useEffect(() => {
+    if (!active) return;
     const owner = new AbortController();
     const { signal } = owner;
     fail("");
@@ -81,7 +85,7 @@ export function Tabletop({ chat, revision, stage }: {
     void client.call("GET /api/v1/chats/:chat/perceptions", { chat }, { signal, query: { count: 1 } }).then(replyOf)
       .then(result => { if (!signal.aborted) show(old => ({ ...old, people: result.turns.at(-1)?.people })); }).catch(report);
     return () => owner.abort();
-  }, [client, chat, revision]);
+  }, [client, chat, revision, active]);
   return <div class="g-columns"><div class="g-stack">
     {problem && <p role="alert">{problem}</p>}<MapView table={table} />
   </div><div class="g-stack">{stage}</div></div>;

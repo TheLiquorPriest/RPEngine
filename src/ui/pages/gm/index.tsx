@@ -65,7 +65,7 @@ export function GmPage(props: { chat: string; at?: readonly string[] }) {
           class="rpe-kept-gm-body"
           keys={[chat, other]}
           mount={(kept, root) =>
-            kept.mountGm(root, { client: app.client, chat, host: app.keptHost(), timers: app.timers, settings: () => settings.values.get(), openBuild: () => app.go({ page: "build", chat }), open: app.go, place, reality: other, looking: other !== null, names, onHeld: setHeld })
+            kept.mountGm(root, { client: app.client, shared: !other ? app.chatApp?.(chat) : undefined, chat, host: app.keptHost(), timers: app.timers, settings: () => settings.values.get(), openBuild: () => app.go({ page: "build", chat }), open: app.go, place, reality: other, looking: other !== null, names, onHeld: setHeld })
           }
         />
       </div>

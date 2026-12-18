@@ -1,12 +1,13 @@
 // 4.1.1 W4. The RPE record authenticates domain controls and spend.
 // Session watches and the transcript belong entirely to RPH.
-import { type CallFailureKind, type JobRow, type JobState, type JobView, LIVE_JOBS, type LiveEvent, type Usage } from "../../../shared/api";
+import { type CallFailureKind, type JobRow, type JobState, type JobView, type Usage } from "../../../shared/api";
 import { isRecord } from "../../../shared/json";
 import { PAGE_DEFAULTS } from "../../../shared/page-settings";
-import { jobRecord } from "../../board/command-client";
-import { deadline } from "../../board/read";
+import { deadline } from "./requests";
 import { browserDeps } from "../../roads";
 import { RpeError, type RpeClient } from "../../client";
+import type { CatalogClient, SessionClient } from "rp-harness/client";
+import { acquireSession, catalogRevision } from "../../rph/use-rpe-daemon";
 import { errorWords } from "../../words";
 
 /** The job a page started: its id, the chat it was started in (null: none), and the job as RPE answered the start where the page has it. */
@@ -24,6 +25,7 @@ export interface JobWatched {
   request: AbortSignal;
   connection: number;
   observation?: JobObservation;
+  session?: import("rp-harness/client").SessionSummary;
   /** The record or the start response. An inventory row only invalidates this view. */
   job: JobView | null;
   /** What its run has spent so far, and in all once it ended; null before anything says. */
@@ -83,7 +85,9 @@ function observationOf(job: JobView, raw: unknown): JobObservation | undefined {
 export async function readRecord(client: Pick<RpeClient, "call">, id: string, signal: AbortSignal,
   scope?: JobRow["scope"], generation?: string) {
   const { chat, turn, session } = scope ?? {};
-  const reply = await jobRecord(client, id, { chat, turn, session, generation }, signal);
+  const reply = await client.call("GET /api/v1/jobs/:job/record", { job: id }, {
+    signal, singleAttempt: true, query: { chat, turn, session, generation },
+  });
   signal.throwIfAborted();
   const job = reply.job;
   const target = jobTarget(job);
@@ -95,12 +99,9 @@ export async function readRecord(client: Pick<RpeClient, "call">, id: string, si
   return { job, observation, error };
 }
 
-/** Refresh only for this job's inventory changes or a subscription gap. */
-export function jobHeard(events: readonly LiveEvent[], missed: unknown, job: string): boolean {
-  return missed !== null || events.some(event => event.kind === "job" && event.data.job.id === job);
-}
-
-export function subscribeJob(client: RpeClient, ref: JobRef | { id: string; chat?: undefined; view?: undefined },
+/** A record refresh follows its own Pi task graph, gate or worker changes.
+ * Spend and authenticated operations are read from the domain record only. */
+export function observeRecord(catalog: CatalogClient, client: RpeClient, ref: JobRef | { id: string; chat?: undefined; view?: undefined },
   onChange: (watched: JobWatched) => void) {
   const { timers } = browserDeps();
   let job = ref.view?.id === ref.id && (ref.view.scope.chat ?? null) === ref.chat ? ref.view : null;
@@ -119,14 +120,63 @@ export function subscribeJob(client: RpeClient, ref: JobRef | { id: string; chat
   let again = false;
   let version = 0;
 
+  let held: ReturnType<typeof acquireSession> | undefined;
+  let sessionId: string | undefined;
+  let offSession: (() => void) | undefined;
+  function detach() {
+    offSession?.();
+    offSession = undefined;
+    held?.release();
+    held = undefined;
+    sessionId = undefined;
+  }
+  function invalidate() {
+    if (!alive || !attached || lifetime.signal.aborted) return;
+    version++;
+    observation = undefined;
+    error = null;
+    void read();
+    tell();
+  }
+  function sessionFor(record: JobView) {
+    return catalog.getSnapshot().sessions.find(s => s.kind === "job" &&
+      s.scope.user === record.scope.user && s.scope.chat === record.scope.chat &&
+      (s.id === record.scope.session || s.scope.job === ref.id || s.scope.legacyId === ref.id));
+  }
+  function watchSession(record: JobView) {
+    const id = sessionFor(record)?.id ?? record.scope.session;
+    if (jobEnded(record.state)) return detach();
+    if (!id || sessionId === id) return;
+    detach();
+    sessionId = id;
+    const handle = held = acquireSession(catalog, id);
+    void handle.opening.then(session => {
+      if (handle !== held) return;
+      let last = progress(session);
+      offSession = session.subscribe(() => {
+        const current = progress(session);
+        if (current === last) return;
+        last = current;
+        invalidate();
+      });
+      // Cover a change between the first record and attaching to the session.
+      invalidate();
+    }).catch(err => {
+      if (held !== handle) return;
+      problem = errorWords(err);
+      tell();
+    });
+  }
+
   function tell() {
     if (!alive) return;
     const at = version;
     const current = () => alive && attached && !reading && !again && !problem && version === at;
-    onChange({ job, spent: job?.usage ?? null, error: current() ? error : null, problem,
+    onChange({ job, session: job ? sessionFor(job) : undefined, spent: job?.usage ?? null, error: current() ? error : null, problem,
       current, lifetime: lifetime.signal, request: link.signal, connection, observation: current() ? observation : undefined });
   }
   function release(words: string | null, permanent = false) {
+    detach();
     attached = false;
     version++;
     link.abort();
@@ -172,6 +222,7 @@ export function subscribeJob(client: RpeClient, ref: JobRef | { id: string; chat
         scope = next.scope;
         job = next;
         problem = null;
+        watchSession(next);
       }
     } catch (err) {
       if (request !== reading || !alive) return;
@@ -199,27 +250,30 @@ export function subscribeJob(client: RpeClient, ref: JobRef | { id: string; chat
     attached = true;
     void read();
   };
-  const stops = [client.follow(LIVE_JOBS, {
-    attached: attach,
-    events(batch, missed) {
-      if (!attached || !jobHeard(batch, missed, ref.id)) return;
-      version++;
-      observation = undefined;
-      error = null;
-      void read();
-      tell();
-    },
-    suspended: () => release(null),
-    reset() { release(null); attach(); },
-    refused: words => release(words, true),
-  }), client.state.subscribe(state => {
+  const fingerprint = () => catalogRevision(catalog, "job", ref.chat, ref.id);
+  let previous = fingerprint();
+  const update = () => {
+    const now = fingerprint();
+    if (catalog.getSnapshot().status !== "live") {
+      if (attached) release(null);
+    } else if (!attached) attach();
+    else if (previous !== now) invalidate();
+    previous = now;
+  };
+  const stops = [catalog.subscribe(update), client.state.subscribe(state => {
     if (state.phase === "signed-out" || state.phase === "failed") release(state.error, state.phase === "signed-out");
     else if (state.phase === "connecting" && attached) release(null);
   })];
+  update();
   tell();
   return Object.assign(() => {
     alive = false;
     release(null, true);
     for (const stop of stops) stop();
   }, { refresh: read });
+}
+
+function progress(client: SessionClient) {
+  const { status, taskGraph, pendingApprovals, pendingQuestions } = client.getSnapshot();
+  return JSON.stringify([status, Object.keys(taskGraph.tasks), pendingApprovals.map(g => g.digest), pendingQuestions.map(q => q.key)]);
 }

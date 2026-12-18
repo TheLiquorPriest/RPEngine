@@ -10,7 +10,7 @@ import type { ExtensionStatusReply, LiveEvent } from "../../src/shared/api";
 import { type ClientState, createClient, extensionConnector, isJoined, KEY_LET_GO, type LiveListener, pathOf, replyOf, type RpeClient, RpeError, webConnector } from "../../src/ui/client";
 import { type ExtensionHeard, RoadLine, watchExtension } from "../../src/ui/frame";
 import { proofOf, sha256Hex } from "../../src/shared/page-proof";
-import { drawerClient } from "../../src/ui/extension";
+import { drawerClient, drawerVisibility } from "../../src/ui/app";
 import { createStore } from "../../src/ui/store";
 import { createUiSettings } from "../../src/ui/ui-settings";
 import type { FetchInit, RelayChannel, RoadDeps, SocketHandlers, StartAnswer, Timers } from "../../src/ui/roads";
@@ -22,6 +22,7 @@ const ADDRESS = "http://127.0.0.1:7871";
 /** A clock the test moves by hand: nothing waits on the wall clock. */
 class ManualTimers implements Timers {
   private readonly due = new Map<number, { at: number; run: () => void }>();
+  get pending() { return this.due.size; }
   private ids = 0;
   private time = Date.UTC(2026, 10, 12, 20, 0, 0);
   now = (): number => this.time;
@@ -425,6 +426,32 @@ describe("which road the drawer's client takes", () => {
     expect(channel.requests.map((r) => r.headers.authorization)).toEqual(["Bearer rpp_page1", "Bearer rpp_page2"]);
   });
 
+  test("one timed-out request leaves the live road, other reads and renewal intact", async () => {
+    const timers = new ManualTimers();
+    const delayed = Promise.withResolvers<{ status: number; text(): Promise<string> }>();
+    const net = browser(url => {
+      if (url.endsWith("/slow")) return json(0, {})();
+      if (url.endsWith("/sibling")) return delayed.promise;
+      return rpeStatus(url);
+    }, "open", timers);
+    const channel = new Channel(() => ({ status: 200, body: {} }));
+    const client = createClient(extensionConnector(channel, net.deps));
+    const leave = client.follow(CHAT, { events() {}, reset() {}, refused() {} });
+    try {
+      const original = await client.rphTransport();
+      const live = net.opened.at(-1)!;
+      const sibling = client.rawJson("GET", "/api/v1/sibling");
+      await expect(client.rawJson("GET", "/api/v1/slow")).rejects.toMatchObject({ status: 0 });
+      expect((await client.rphTransport()).road).toBe(original.road);
+      expect(net.opened.at(-1)).toBe(live);
+      expect(live.closedByPage).toBeFalse();
+      expect(channel.starts).toBe(1);
+      delayed.resolve(await json(200, { intact: true })());
+      expect(await sibling).toEqual({ intact: true });
+    } finally { leave(); client.close(); }
+    expect(timers.pending).toBe(0);
+  });
+
   test("a page token is renewed before it runs out", async () => {
     const timers = new ManualTimers();
     const channel = new Channel(() => ({ status: 200, body: turnListAt() }), (n) => ({ facts: { token: `rpp_page${n}`, expiresInMs: 30 * 60_000, addresses: [], build: "b-1", pageSettings: {} }, missing: [] }));
@@ -536,7 +563,17 @@ describe("a chat's live updates", () => {
     const turns = () => drawer.call("GET /api/v1/chats/:chat/turns", { chat: route.get().chat }).catch(e => e);
     const old = turns();
     await settle();
-    visible.set(false);
+    const clock = new ManualTimers();
+    const visibility = drawerVisibility(visible, clock);
+    visibility.update(false);
+    clock.advance(100);
+    visibility.update(true);
+    clock.advance(200);
+    expect(clock.pending).toBe(0);
+    expect(fetched[0]?.init.signal?.aborted).toBe(false);
+    visibility.update(false);
+    clock.advance(150);
+    visibility.stop();
     expect(fetched[0]?.init.signal?.aborted).toBe(true);
     await settle();
     route.set({ page: "turns", chat: "river" });
@@ -1039,7 +1076,7 @@ describe("the page's settings in the drawer's client", () => {
     const direct = track(createClient(extensionConnector(new Channel(() => ({ status: 200, body: {} })), browser(rpeStatus).deps)));
     const socket = await direct.rphTransport();
     expect(socket.road.kind).toBe("direct");
-    expect(socket.baseUrl).toBe(ADDRESS + "/chord");
+    expect(socket.baseUrl).toBe(ADDRESS + "/api/v1/rph/chord-ws");
     const channel = new Channel(sent => sent.method === "POST"
       ? { status: 401, body: { error: "refused" } } : { status: 200, body: { sessions: [] } });
     const client = track(createClient(extensionConnector(channel, browser(refused).deps)));

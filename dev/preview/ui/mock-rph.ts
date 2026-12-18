@@ -129,6 +129,8 @@ server.route(SessionKind, {
       });
       host.serve(SessionContract, ({ id }, _p, self): Implementation<typeof SessionContract> => {
         const story = id.startsWith("story-");
+        const questions = self.writable(id === "job-2" || story ? [{ taskId: 1, key: "source", question: "Which account should the record follow?", choices: ["The keeper", "The ferry crew"] }] : []);
+        const approvals = self.writable(id.startsWith("tide-") || story ? [{ taskId: 2, key: "save", digest: "preview", tool: "Write note", args: { path: "harbor/chapter", name: "Second bell" } }] : []);
         const roster = self.writable(story ? actors : []);
         const records: ArtifactReadView[] = story ? [
           { id: "outline", kind: "outline", revision: 4, locked: true, text: Object.values(rooms[2]!.parts).join("\n") },
@@ -176,8 +178,8 @@ server.route(SessionKind, {
             item.revision++;
             return { ok: true, item };
           },
-          pendingQuestions: constant(id === "job-2" ? [{ taskId: 1, key: "source", question: "Which account should the record follow?", choices: ["The keeper", "The ferry crew"] }] : []),
-          pendingApprovals: constant(id.startsWith("tide-") ? [{ taskId: 2, key: "save", digest: "preview", tool: "Write note", args: { path: "harbor/chapter", name: "Second bell" } }] : []),
+          pendingQuestions: self.derive([questions], ([rows]) => rows),
+          pendingApprovals: self.derive([approvals], ([rows]) => rows),
           ping: async () => ({ id, pid: 1, conversationId: 1 }),
           submit: accept, continueRun: accept, abort: async () => true, async entries({ maxEntryId = 2500, limit = 50 }) {
             const items = Array.from({ length: Math.min(maxEntryId, limit) }, (_, offset) => {
@@ -189,7 +191,17 @@ server.route(SessionKind, {
             return { items, ...(maxEntryId > limit && { next: { before: maxEntryId - limit } }) };
           },
           configure: unsupported, fork: unsupported, compact: unsupported, windowOp: unsupported,
-          answerApproval: unsupported, answerQuestion: unsupported, excise: unsupported,
+          async answerApproval({ taskId, key, digest }) {
+            const item = approvals.value.find(a => a.taskId === taskId && a.key === key && a.digest === digest);
+            if (item) approvals.set(approvals.value.filter(a => a !== item));
+            return !!item;
+          },
+          async answerQuestion({ taskId, key }) {
+            const item = questions.value.find(q => q.taskId === taskId && q.key === key);
+            if (item) questions.set(questions.value.filter(q => q !== item));
+            return !!item;
+          },
+          excise: unsupported,
         };
       });
     });
@@ -199,7 +211,10 @@ server.route(SessionKind, {
 }, context);
 const facet = defineFacet(host => host.serve(CatalogContract, () => ({
   sessions: constant([...catalog]), workers: constant({}), ready: constant(true),
-  listSessions: async query => catalog.filter(row => !query.kind || row.kind === query.kind),
+  listSessions: async query => catalog.filter(row => (!query.kind || row.kind === query.kind) &&
+    (!query.scope?.chat || row.scope.chat === query.scope.chat) && (!query.scope?.chatNone || !row.scope.chat) &&
+    (!query.before || row.updatedAt < query.before.updatedAt || (row.updatedAt === query.before.updatedAt && row.id < query.before.id))
+  ).slice(0, query.limit),
   getSession: async ({ id }) => catalog.find(row => row.id === id) ?? null,
   createSession: async ({ kind, title, scope }) => add("new-" + catalog.length, kind ?? "assistant", title ?? "", scope ?? {}),
   updateSession: unsupported, archiveSession: unsupported, deleteSession: unsupported, retryWorker: unsupported, migrateLegacy: unsupported,
@@ -212,7 +227,7 @@ export function previewLink() {
   return link;
 }
 
-const relay = new Map<string, Link>();
+const relay = new Map<string, { link: Link; pieces: string[] }>();
 const undone = new Set<number>();
 export async function rphAnswer(request: Request, url: URL, publish: (channel: string, event: unknown) => void) {
   const { pathname, searchParams } = url;
@@ -231,10 +246,25 @@ export async function rphAnswer(request: Request, url: URL, publish: (channel: s
   const { op, linkId, frame } = await request.json() as { op: string; linkId: string; frame: string };
   if (op === "open") {
     const link = previewLink();
-    relay.set(linkId, link);
-    link.onMessage(bytes => publish("rph-chord:" + linkId, { kind: "rph.chord", data: { linkId, frame: Buffer.from(bytes).toString("base64") } }));
+    relay.set(linkId, { link, pieces: [] });
+    let seq = 0;
+    link.onMessage(bytes => {
+      const data = Buffer.from(bytes).toString("base64");
+      const size = 180 * 1024, total = Math.ceil(data.length / size);
+      for (let i = 0; i < total; i++) {
+        const frame = `:${++seq}:${i}:${total}:${data.slice(i * size, (i + 1) * size)}`;
+        publish("rph-chord:" + linkId, { kind: "rph.chord", data: { linkId, frame } });
+      }
+    });
     link.onClose(() => relay.delete(linkId));
-  } else if (op === "send") relay.get(linkId)?.send(Buffer.from(frame, "base64"));
-  else relay.get(linkId)?.close();
+  } else if (op === "send") {
+    const state = relay.get(linkId);
+    if (!state) return Response.json({}, { status: 503 });
+    const [, index, total, piece] = frame.split(":");
+    if (index !== "ack") {
+      state.pieces.push(piece!);
+      if (state.pieces.length === Number(total)) state.link.send(Buffer.from(state.pieces.splice(0).join(""), "base64"));
+    }
+  } else relay.get(linkId)?.link.close();
   return Response.json({});
 }

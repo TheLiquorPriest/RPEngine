@@ -54,6 +54,12 @@ export function startRecoveryWorker(spindle: ExtSpindle, stated = process.env.RP
       const { base, scope, publicKey } = p.binding;
       const route = { base, scope, publicKey, user, installation, monitor: document, epoch: p.epoch, worker: recoveryId() };
       if (!recoveryRoute(route) || (!isKey(stated) && !(await pinned(spindle.manifest, route))) || !receiving.has(sender)) return;
+      // Duplicated hellos must not invalidate a challenge already in flight.
+      const prior = pending.get(origin);
+      if (prior?.epoch === route.epoch && same({ ...route, worker: prior.worker }, prior)) {
+        toMonitor({ kind: "challenge", route: prior, stated, instance });
+        return;
+      }
       pending.set(origin, route);
       toMonitor({ kind: "challenge", route, stated, instance });
       return;

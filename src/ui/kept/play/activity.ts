@@ -1,7 +1,7 @@
 // 4.1.1 §3. Native ChatActivity establishes active work and historical runs cleanly
-// without legacy BoardRead watermarks or crashing on empty-session historical rows.
+// without requiring a session for historical rows.
 
-import type { BoardKey, BoardPath } from "../../../shared/board";
+import type { RunScope } from "../../../shared/api";
 import type { Activity } from "../../../shared/turn-activity";
 import type { ChatActivity, HaltedTurn, LiveEvent, TurnReply } from "../../../shared/api";
 import { endedWords } from "../../live/turn-words";
@@ -203,21 +203,22 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
   return line === before ? before : decorated(line);
 }
 
-export interface Position extends BoardKey {
-  path: BoardPath;
-  through: number;
+type Identity = { run: string; scope: RunScope; generation: string };
+export interface Position extends Identity {
+  epoch: string;
+  attempt?: string;
+  through?: number;
   ended: boolean;
 }
 
-export function sameRun(a: BoardKey, b: BoardKey): boolean {
+export function sameRun(a: Identity, b: Identity): boolean {
   return a.run === b.run && a.generation === b.generation && a.scope.user === b.scope.user &&
     a.scope.chat === b.scope.chat && a.scope.session === b.scope.session && a.scope.turn === b.scope.turn;
 }
 
-export function samePath(a: BoardPath, b: BoardPath): boolean {
-  return a.space === b.space && a.branch === b.branch && a.epoch === b.epoch &&
-    a.reality === b.reality && a.scene === b.scene && a.input === b.input &&
-    a.turn === b.turn && a.attempt === b.attempt && a.take === b.take;
+export function samePath(position: Position, path: { epoch: string; turn?: string; attempt?: string }): boolean {
+  return position.epoch === path.epoch && (!path.turn || path.turn === position.scope.turn)
+    && (!path.attempt || path.attempt === position.attempt);
 }
 
 export interface RunSnapshot {
@@ -228,39 +229,21 @@ export interface RunSnapshot {
 
 /** Consume one ChatActivity response cleanly for both live sessions and historical empty-session turn_run rows. */
 export function activityLine(chat: string, page: ChatActivity): RunSnapshot {
-  const live = page.active ?? [];
+  const live = page.active;
   const turns = live.filter(r => r.what === "turn" || (r.what === "stretch" && r.stop?.kind === "turn"));
   if (!turns.length) {
-    const last = page.runs?.[0];
-    if (!last || !last.turn) return { line: NO_RUN };
-    const path: BoardPath = { space: chat, branch: chat, epoch: page.asOf };
-    const position: Position = {
-      run: last.run,
-      generation: last.run,
-      scope: { user: "", chat, session: last.session ?? "", turn: last.turn },
-      path,
-      through: 0,
-      ended: last.state === "ended",
-    };
-    return { line: NO_RUN, position, halted: last.state === "unknown" ? last.turn : undefined };
+    const last = page.runs[0];
+    return { line: NO_RUN, halted: last?.state === "unknown" ? last.turn : undefined };
   }
   const head = turns[0]!;
-  const turn = head.turn ?? head.scope.turn ?? "";
+  const turn = head.turn;
   const press = head.press;
-  const path: BoardPath = {
-    space: chat,
-    branch: chat,
-    epoch: press.epoch,
-    ...(turn ? { turn } : {}),
-    ...(press.attempt ? { attempt: press.attempt } : {}),
-  };
+  if (turns.length !== 1 || !press || head.scope.chat !== chat || press.chat !== chat || head.sessionId !== head.scope.session ||
+      !head.scope.user || !head.sessionId || head.run !== press.run || !press.generation || !press.epoch ||
+      (head.generation !== undefined && head.generation !== press.generation) ||
+      live.some(r => r.scope.chat !== chat || r.scope.user !== head.scope.user)) throw Error("stale");
   const position: Position = {
-    run: head.run,
-    generation: press.generation,
-    scope: head.scope,
-    path,
-    through: 0,
-    ended: false,
+    run: head.run, generation: press.generation, scope: head.scope, epoch: press.epoch, attempt: press.attempt, ended: false,
   };
   const waiting = new Map<string, Waiting>();
   const addWait = (runId: string, id: string, at: number, words: string) => {
@@ -271,7 +254,7 @@ export function activityLine(chat: string, page: ChatActivity): RunSnapshot {
   for (const run of live) {
     for (const wait of run.waits ?? []) {
       if (wait.ended !== undefined) continue;
-      if (wait.reason.on === "approval" || wait.reason.on === "player") {
+      if (wait.reason.on === "approval" || wait.reason.on === "player" || wait.reason.on === "answer") {
         const who = "agent" in wait && wait.agent ? agentWords(wait.agent.definition) : "An agent";
         addWait(run.run, wait.id, wait.since, who);
       }
@@ -288,8 +271,9 @@ export function activityLine(chat: string, page: ChatActivity): RunSnapshot {
   }
   const agents = Object.fromEntries((head.agents ?? []).map(a => [a.id, a.definition]));
   const atWork = Object.fromEntries((head.sessions ?? []).map(s => [s.agent, s.agentLane ?? null]));
-  const lead = head.sessions?.[0]?.agent ?? head.agents?.[0]?.id;
-  const target = head.stop?.kind === "turn" && turn && press.attempt
+  const lead = head.agents[0]?.id ?? head.sessions[0]?.agent;
+  const target = head.stop?.kind === "turn" && turn && head.stop.confirmTurn === turn && press.turn === turn &&
+    head.scope.turn === turn && press.attempt && press.rev
     ? Object.freeze({
         chat,
         turn,
