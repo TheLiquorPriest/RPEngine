@@ -61,7 +61,13 @@ export function castArea(takes: () => CastTakes): Area {
       // (`Store.afar`), the read made again going on from the turn it stopped at.
       const onStage: OnStage = async ({ user, chat }, turns) => {
         const read = new Map<string, Stage>();
-        await taken.store.afar(() => stagesAt(taken.store, user, chat, turns, read));
+        // The default perceptions page asks for one reply. stageAt checks the
+        // existing stage cache before reconstructing the whole story path.
+        if (turns.length === 1) {
+          const turn = turns[0]!;
+          const stage = await taken.store.afar(() => stageAt(taken.store, user, chat, turn));
+          if (stage) read.set(turn, stage);
+        } else await taken.store.afar(() => stagesAt(taken.store, user, chat, turns, read));
         return new Map([...read].map(([turn, stage]) => [turn, countedOn(stage)]));
       };
       const deps: CastRoutesDeps = { ...taken, onStage, writes: at.writes, changed: (chat) => stateChanged(at.live, chat) };

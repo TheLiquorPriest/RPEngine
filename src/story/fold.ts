@@ -9,6 +9,7 @@
 import type { JsonObject, JsonValue } from "../shared/json";
 import { hasOwn, isRecord } from "../shared/json";
 import { StoryRecord } from "./record";
+import { coverageOf } from "./cover";
 import { positions } from "./path";
 import type { PathEntry, AreaOp, AreaOutcome, AreaPart, Source, StoreArea, StoreState } from "../store";
 
@@ -367,7 +368,36 @@ const READS: NonNullable<StoreArea["reads"]> = {
       const top = record.current(kind);
       return top?.closedBy === null ? top.id : null;
     };
-    return { rows, scene: open("scene"), chapter: open("chapter") };
+    // Last enclosing chapter and scene, including overlapping or struck
+    // spans, in the same order used by the timeline page.
+    const kinds = ["chapter", "scene", "beat"];
+    const timeline = kinds.flatMap(kind => Object.values(asSlice(slice).items).filter(item => item.part === kind));
+    const spanOf = (id: string) => (rows[id] as JsonObject).span as { from: number | null; to: number | null };
+    timeline.sort((a, b) => (spanOf(a.id).from ?? Infinity) - (spanOf(b.id).from ?? Infinity));
+    const chapters: string[] = [], scenes: string[] = [];
+    function enclosing(ids: string[], start: number) {
+      while (ids.length && (spanOf(ids.at(-1)!).to ?? Infinity) < start) ids.pop();
+      return ids.at(-1) ?? null;
+    }
+    for (const item of timeline) {
+      const { from, to } = spanOf(item.id);
+      if (from === null) continue;
+      const row = rows[item.id] as JsonObject;
+      if (item.part === "chapter") chapters.push(item.id);
+      else {
+        row.chapter = enclosing(chapters, from);
+        if (item.part === "scene") scenes.push(item.id);
+        else {
+          row.scene = enclosing(scenes, from);
+          row.messages = messages.slice(from, (to ?? from) + 1)
+            .flatMap((m, i) => m.message ? [{ number: from + i, id: m.message }] : []);
+        }
+      }
+    }
+    const coverage = coverageOf(record);
+    return { rows, scene: open("scene"), chapter: open("chapter"),
+      coverage: { count: messages.length, hidden: messages.flatMap((m, i) => m.hidden ? [i] : []),
+        stretches: coverage.stretches.map(s => ({ ...s })) } };
   },
   /** The horizon: `[{ at, depth }]`. */
   horizon: (slice) => horizonOf(asSlice(slice)) as unknown as JsonValue,

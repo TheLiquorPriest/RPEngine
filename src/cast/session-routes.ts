@@ -86,7 +86,7 @@ function stateOf(view: StandingView | undefined, parked: boolean): SessionState 
 export function sessionOps(deps: SessionRoutesDeps) {
   const session = (user: string, chat: string, who: string): Promise<CastSessionShown> =>
     inWords(deps, user, chat, async (): Promise<CastSessionShown> => {
-      const r = readingAt(deps.store, user, chat, null);
+      const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
       const character = findCharacter(deps.store.db, user, r.chats, who);
       if (character === null) throw new Refused(404, "no_character", { who });
       const casting = castingInForce(r.record, character);
@@ -123,7 +123,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
      */
     setProfile: (user: string, chat: string, who: string, body: CastSessionProfileAsk) =>
       inWords(deps, user, chat, async (): Promise<CastSessionShown> => {
-        const r = readingAt(deps.store, user, chat, null);
+        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
         const character = editTarget(r, who);
         const key = sessionProfileKey(sessionKeyOf(character, castingInForce(r.record, character)).key);
         const configs = deps.configs();

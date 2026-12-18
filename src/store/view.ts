@@ -406,6 +406,7 @@ interface Updated {
 /** Each tree's number, by which a kept level knows the last tree that found it current. */
 let trees = 0;
 
+export const projectedScene = new WeakMap<StoreState, { scene: string | null; threads: ReturnType<TreeView["threads"]> }>();
 export const projectedLevels = new WeakMap<StoreState, (ref: string) => Node | undefined>();
 
 class Levels extends Map<string, Node> {
@@ -603,6 +604,8 @@ export class TreeView {
    */
   threads(): { id: string; refs: string[]; fields: JsonObject }[] {
     if (this.openThreads !== null) return this.openThreads;
+    const indexed = projectedScene.get(this.state);
+    if (indexed) return indexed.threads;
     const area = this.env.areas?.get(HORIZON.area);
     const read = area?.reads && Object.hasOwn(area.reads, THREADS_READ) ? area.reads[THREADS_READ] : undefined;
     const list = read?.(this.state.areas?.[HORIZON.area] ?? area?.initial?.() ?? {}, {});

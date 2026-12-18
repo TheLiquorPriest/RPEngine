@@ -431,7 +431,7 @@ export interface CastClock {
 export function castClock(store: Store, user: string, chat: string, turn: string | null): CastClock | null {
   const u = store.user(user);
   if (u.chat(chat) === null) return null;
-  const folded = (turn === null ? u.headState(chat) : u.stateAt(turn)).state;
+  const folded = (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state;
   const state = folded.world;
   const doc = store.env.worlds(state.revision);
   if (doc === undefined) return null;

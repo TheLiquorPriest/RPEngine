@@ -50,7 +50,7 @@ export async function queryAway(reads: ToolReads, args: JsonObject, call: Call, 
   const version = { ...(name && { trial: name }), ...(agent.job && { job: agent.job }) };
   const result = await admitted(reads, scope, call.signal, async (brief, signal) => {
     if (deps.store.id !== scope.user) throw new ReadRefused("stale");
-    if (scope.turn === undefined && !agent.job && !name) await deps.store.projections.backfillChat(scope.chat);
+    if (scope.turn === undefined && !agent.job && !name) await deps.store.projections.ensureReady(scope.chat);
     const person = () => agent.plays && args.reality ? deps.person?.(scope, agent.plays) ?? null : null;
     const bound = person();
     checkBytes(args, brief.limits);

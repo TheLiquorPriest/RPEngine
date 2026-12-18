@@ -67,6 +67,7 @@ const FATES: Readonly<Record<string, Readonly<Record<string, Fate>>>> = {
   store_proj_cast: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", character_id: "none", name: "none", person_id: "none", standing: "none", location: "none", doc_json: "none" },
   store_proj_story: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", item_id: "none", kind: "none", scene_id: "none", status: "none", ord: "none", desk_ord: "none", desk: "none", doc_json: "none" },
   store_proj_due: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", due_id: "none", kind: "none", at_time: "none", label: "none", entity_id: "none", phase: "none", doc_json: "none" },
+  store_proj_turn: { user: "none", chat: "none", ord: "none", turn: turnIs("never"), reply: "none", message: "none", n: "none" },
   store_search_word: { user: "none", chat: "none", reality: "none", word: "none", entity: "none", score: "none", name_rank: "none", matched: "none" },
   // Named trials opened on the held turn move with it onto the extended turn.
   trial: { id: "none", user: "none", turn: turnIs("moved"), chat: "none", name: "none", owner: "none", who: "none", status: "none", seed: "none", base_upto: "none", open_state: "none", base_state: "none", at_clock: "none", at_label: "none", beat: "none", purpose: "none", is_table: "none", calls: "none", changes: "none", draws: "none", kept_until: "none", created: "none", updated: "none" },

@@ -32,13 +32,14 @@ function inside(view: TreeView, ref: string, of: string): boolean {
 /** The game side of the world's person a character is, at a turn (null: the chat's head), as layout fields; null when the store holds no one it is, or several. */
 export function gameSide(store: Store, user: string, chat: string, turn: string | null, character: Pick<Character, "name" | "person">, projected?: import("../store").StoreState): Record<string, JsonValue> | null {
   const u = store.user(user);
-  const state = projected?.world ?? (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world;
+  const whole = projected ?? (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state;
+  const state = whole.world;
   const doc = store.env.worlds(state.revision);
   if (doc === undefined) return null;
   const ctx = store.env.registry.context(doc, state);
   const found = personOfCharacter(ctx, character);
   if (!("id" in found)) return null;
-  const view = projected ? u.viewIn(projected) : turn === null ? u.view(chat) : u.viewAt(turn);
+  const view = u.viewIn(whole);
   const node = view.node(`entity:${found.id}`);
   if (node === null) return null;
   // The places, and anyone or anything, they are in, nearest first.

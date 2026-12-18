@@ -101,6 +101,7 @@ function openPlayFixture(name: string, options: { workerFoldAt: number; snapshot
     log: (message) => logs.push(message),
   });
   const writes = new WriteQueue(db, 10);
+  store.projections.enqueue = (write, label) => writes.run(write, label);
   const live = new LiveHub({ queueEvents: 64, now: () => 0 });
   const requests = new Requests(db, writes, () => undefined);
   let settingsCalls = 0;
@@ -130,6 +131,7 @@ function openPlayFixture(name: string, options: { workerFoldAt: number; snapshot
   const service = new PlayService(deps);
 
   cleanups.push(async () => {
+    await store.projections.settled();
     await writes.close();
     store.close();
     db.close();
@@ -382,6 +384,10 @@ describe("PlayService.due and turnDue", () => {
     // 1. chatView mid-build write: inject a realistic queued clock + quest-stage owner write right when `trailsOf` folds turn 2 (`turns[1]`).
     const preHead = (await f.store.afar(() => f.store.user(USER).headState(CHAT))).state.world;
     const questTurnNode = turns[1]!.node;
+    // A separate writer has its own fold cache. The indexed reader no longer
+    // warms write validation before it asks for a historical trail.
+    const writer = (db: Database) => openStore({ db, registry: registry(), worlds: storedWorlds(db), areas: ALL_AREAS });
+    const once = writer(f.db);
     const writeOnce = async (extraMinutes: number): Promise<void> => {
       const batch: ChangeInput[] = [
         { lane: "engine", op: "clock", value: { type: "clock", minutes: extraMinutes, cause: "advance" }, by: "player", source: "player" },
@@ -389,7 +395,7 @@ describe("PlayService.due and turnDue", () => {
       if (stage2 !== stage1) {
         batch.push({ lane: "engine", op: "stage", value: { type: "stage", track: trackId, from: stage1, to: stage2, outcome: "met", why: "concurrent stage move" }, by: "player", source: "player" });
       }
-      await f.writes.run(() => f.store.user(USER).addOwnerChanges(CHAT, batch));
+      await f.writes.run(() => once.user(USER).addOwnerChanges(CHAT, batch));
     };
     f.store.dropCaches();
     f.resetCounts();
@@ -453,9 +459,10 @@ describe("PlayService.due and turnDue", () => {
         );
       }
     }
+    const other = writer(fc.db);
     const mutateCont = async (n: number): Promise<void> => {
       await fc.writes.run(() =>
-        fc.store.user(USER).addOwnerChanges(CHAT, [
+        other.user(USER).addOwnerChanges(CHAT, [
           { lane: "engine", op: "clock", value: { type: "clock", minutes: 1, cause: "advance" }, by: "player", source: "player" },
           { lane: "engine", op: "set", value: { type: "set", entity: "danny_okafor", field: "place", value: n % 2 === 0 ? "alder_automotive" : "bluebird_coffee" }, by: "player", source: "player" },
         ]),
@@ -491,6 +498,9 @@ describe("PlayService.due and turnDue", () => {
     contAway = null;
     expect(headPathWrites).toBe(4);
     expect(guardWarnings(fc.logs)).toEqual([]);
+
+    once.close();
+    other.close();
 
     // 4. pathEventsBefore projects ancestor missedCache entries onto actual placed change IDs only (not cumulative notApplied) and keys by foldKey.
     const s = f.store.user(USER);
@@ -555,7 +565,7 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     f.resetCounts();
     const view = await f.service.state(USER, CHAT, null);
     expect(view.status).toBe("idle");
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     // 2. PlayService.realities on cold cache.
@@ -563,7 +573,7 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     f.resetCounts();
     const realities = await f.service.realities(USER, CHAT, null);
     expect(realities).toHaveLength(1);
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     // 3. PlayService.orgPage and PlayService.thingUse on cold cache (with settings called once).
@@ -573,7 +583,7 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     const org = await f.service.orgPage(USER, CHAT, orgId);
     expect(org).not.toBeNull();
     expect(f.counts().settingsCalls).toBe(1);
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     // 4. PlayService.journal across 7 turns with statesPerChat: 2.
@@ -589,19 +599,19 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     f.store.dropCaches();
     f.resetCounts();
     expect(await gm.part(USER, CHAT, { part: "outline" }, null)).toBeDefined();
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     f.store.dropCaches();
     f.resetCounts();
     expect(await gm.day(USER, CHAT, "marcus_delgado", "gm")).toBeDefined();
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     f.store.dropCaches();
     f.resetCounts();
     expect(await gm.changed(USER, CHAT)).toBeDefined();
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     const gmThings = gmThingsOps(f.deps);
@@ -631,28 +641,28 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     f.store.dropCaches();
     f.resetCounts();
     expect(await things.list(USER, CHAT)).toBeDefined();
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     const [travelAll] = mapTravelRoutes(f.store);
     f.store.dropCaches();
     f.resetCounts();
     expect(await callRoute(travelAll!, { params: { chat: CHAT }, user: USER })).toBeDefined();
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     const [walkRoute] = mapWalkRoutes(f.store);
     f.store.dropCaches();
     f.resetCounts();
     expect(await callRoute(walkRoute!, { params: { chat: CHAT }, query: { x: 0, y: 0 }, user: USER })).toBeDefined();
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     const own = new OwnService({ store: f.store, writes: f.writes, live: f.live, guidance: GUIDANCE });
     f.store.dropCaches();
     f.resetCounts();
     expect((await own.values(USER, CHAT)).world).toBe(true);
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     const ownerChangeIds = f.store.user(USER).ownerChanges(CHAT).map((c) => c.id);

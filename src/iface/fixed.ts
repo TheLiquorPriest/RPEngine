@@ -54,9 +54,9 @@ const jobOf = (call: ReadingCall) => call.agent.job;
 
 /** Like `readingOr`, running any cold fold off RPE's main thread when `call.deps.offThread` is provided. */
 export async function readingOrOffThread(call: Call, reply: Reply): Promise<Reading | null> {
-  if ((call.tool === "world_search" || call.tool === "world_query") && call.scope.turn === undefined &&
+  if (call.scope.turn === undefined &&
       call.deps.store.id === call.scope.user && !jobOf(call) && !call.trial) {
-    await call.deps.store.projections.backfillChat(call.scope.chat);
+    await call.deps.store.projections.ensureReady(call.scope.chat);
   }
   const r = await runOffThread(call.deps, () => Reading.of(call));
   if (r instanceof Reading) return r;

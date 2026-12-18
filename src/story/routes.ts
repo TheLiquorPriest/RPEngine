@@ -127,6 +127,7 @@ interface Reading {
 /** The record at `turn` of the chat (null: its newest); a chat the user's store does not hold reads as an untouched one. */
 function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, record?: StoryRecord): Reading {
   const s = store.user(user);
+  if (turn === null && !state) state = s.projectedHead(chat).state;
   const known = new Map<string, boolean>();
   return {
     s,
@@ -268,7 +269,11 @@ export interface CoverageWindow {
 /** What the record covers of the whole chat, with the prompt's window and the count above its edge. */
 function coverageAnswer(r: Reading, chat: string, window: CoverageWindow): StoryCoverageAnswer {
   const messages = r.record.at.messages;
-  const coverage = coverageOf(r.record);
+  return windowCoverage(messages, coverageOf(r.record).stretches, chat, window);
+}
+
+function windowCoverage(messages: readonly import("../store").PathEntry[], ranges: readonly import("./cover").CoverStretch[],
+  chat: string, window: CoverageWindow): StoryCoverageAnswer {
   const found = window.edge === null ? -1 : messages.findIndex((m) => m.message === window.edge);
   const edge = found < 0 ? null : found;
   // Which messages are hidden: as the path the edge was found on has them, so the page tells of the same messages the edge was worked
@@ -279,8 +284,12 @@ function coverageAnswer(r: Reading, chat: string, window: CoverageWindow): Story
   const hidden = messages.flatMap((m, i) => (isHidden(m) ? [i] : []));
   const hiddenByRpe = messages.flatMap((m, i) => (byRpe.has(m.message) ? [i] : []));
   // Above the edge, a message the record does not cover is counted, one the player hid only where agents may read what he hid, one RPE hid always.
-  const above = edge === null ? 0 : messages.slice(0, edge).filter((m) => !coverage.covered.has(m.message) && (window.hiddenReadable || !isHidden(m))).length;
-  const stretches = coverage.stretches.flatMap((s) => {
+  let above = 0;
+  const stretches = ranges.flatMap((s) => {
+    if (edge !== null && !s.covered && s.from < edge) {
+      const end = Math.min(edge, s.to + 1);
+      above += window.hiddenReadable ? end - s.from : messages.slice(s.from, end).filter(m => !isHidden(m)).length;
+    }
     const mark = { covered: s.covered, beats: s.beats, summarized: s.summarized };
     if (edge === null || s.to < edge) return [{ from: s.from, to: s.to, ...mark, window: edge === null }];
     if (s.from >= edge) return [{ from: s.from, to: s.to, ...mark, window: true }];
@@ -354,7 +363,7 @@ function deskPage(store: Store, user: string, chat: string, state: StoreState, p
     return { total, items, after, before: total - after - items.length };
   };
   const premise = desk.page("premise", 1, 0)[0];
-  return { reading, list, premise: premise ? show(premise) : null, current: { scene: desk.scene, chapter: desk.chapter } };
+  return { reading, list, show, desk, premise: premise ? show(premise) : null, current: { scene: desk.scene, chapter: desk.chapter } };
 }
 
 /** The scene or chapter the chat is in now: the current one while it is open. */
@@ -381,7 +390,7 @@ export function storyOps(deps: StoryRoutesDeps) {
         const turn = asked(deps.store, user, chat, ask.turn);
         const part = ask.part ?? null;
         const skip = ask.skip ?? 0;
-        if (turn === null) await deps.store.projections.backfillChat(user, chat);
+        if (turn === null) await deps.store.projections.ensureReady(user, chat);
         const size = { ...STORY_DEFAULTS, ...(await deps.settings(user, chat)) }.queryItems;
         return deps.store.afar(() => {
           const state = turn === null ? deps.store.projections.state(user, chat) : undefined;
@@ -419,13 +428,35 @@ export function storyOps(deps: StoryRoutesDeps) {
     timeline: (user: string, chat: string, ask: { after?: string | undefined; limit?: number | undefined }) =>
       inWords(deps, user, chat, async (): Promise<StoryTimelinePage> => {
         const sizes = await pageSizes(deps, user, chat);
-        return deps.store.afar(() => timelinePage(readingAt(deps.store, user, chat, null), ask.after, Math.min(ask.limit ?? sizes.default, sizes.most)));
+        const limit = Math.min(ask.limit ?? sizes.default, sizes.most);
+        return deps.store.afar(() => {
+          const state = deps.store.projections.state(user, chat);
+          const page = state && deskPage(deps.store, user, chat, state, null, 0, limit);
+          if (!page) return timelinePage(readingAt(deps.store, user, chat, null, state), ask.after, limit);
+          const rows = page.desk.timeline(ask.after, limit);
+          if (!rows) throw new Refused(409, "timeline_gone", { id: JSON.stringify(ask.after) });
+          const items = rows.slice(0, limit).map(row => ({
+            kind: row.doc.part as StoryTimelineRow["kind"], item: page.show(row),
+            chapter: row.at.chapter ?? null, scene: row.at.scene ?? null, messages: row.at.messages ?? [],
+          }));
+          return { items, next: rows.length > limit ? items.at(-1)?.item.id ?? null : null };
+        });
       }),
     /** What the record covers of the whole chat, with the prompt's window and the count above its edge. */
     coverage: (user: string, chat: string) =>
       inWords(deps, user, chat, async (): Promise<StoryCoverageAnswer> => {
         const window = (await deps.window?.(user, chat)) ?? { edge: null, hiddenReadable: false };
-        return deps.store.afar(() => coverageAnswer(readingAt(deps.store, user, chat, null), chat, window));
+        return deps.store.afar(() => {
+          const state = deps.store.projections.state(user, chat);
+          const indexed = state && deps.store.projections.storyDesk(user, chat)?.coverage;
+          if (!indexed) return coverageAnswer(readingAt(deps.store, user, chat, null, state), chat, window);
+          if (!window.edge && !window.hidden && !window.hiddenByRpe?.length) {
+            return { chat, messages: indexed.count, hidden: indexed.hidden, hiddenByRpe: [], edge: null,
+              hiddenReadable: window.hiddenReadable, above: 0, stretches: indexed.stretches.map(s => ({ ...s, window: true })) };
+          }
+          const messages = deps.store.user(user).path(chat);
+          return windowCoverage(messages, indexed.stretches, chat, window);
+        });
       }),
     /** The story so far as the next briefing gives it to the Author, worked out at the chat's head. */
     soFar: (user: string, chat: string) =>

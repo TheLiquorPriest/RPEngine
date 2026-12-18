@@ -145,7 +145,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
 
   /** The chat's world as it plays at its head, or at `turn`, in the scene's reality or the one looked into: the revision it plays, the state, and the world as played. */
   const played = (s: UserStore, chat: string, turn?: string, reality?: string): { doc: WorldDoc; state: WorldState; world: WorldDoc } => {
-    const state = stateIn((turn === undefined ? s.headState(chat) : s.stateAt(turn)).state, chat, reality, deps.store.env.worlds).world;
+    const state = stateIn((turn === undefined ? s.projectedHead(chat) : s.stateAt(turn)).state, chat, reality, deps.store.env.worlds).world;
     const doc = deps.store.env.worlds(state.revision);
     if (doc === undefined) throw new RouteError(409, `The world revision ${state.revision} of chat ${chat} is not to hand.`);
     return { doc, state, world: playedWorld(doc, state) };

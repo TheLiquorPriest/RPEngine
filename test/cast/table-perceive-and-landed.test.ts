@@ -462,6 +462,10 @@ async function replayTable(second = false) {
       const cold = openStore({ ...common, fingerprint: "different-fold" });
       const u = cold.user(USER);
       expect(hashJson(u.headState(CHAT).state)).toBe(hashJson(warm));
+      // This reader deliberately uses a different fingerprint on the same
+      // database. Keep its projection private to the read until close.
+      db.run("BEGIN");
+      await cold.projections.ensureReady(USER, CHAT);
       const ledger = connect(db, new WriteQueue(db, 10), cold);
       expect(await debt(ledger)).toEqual(wanted);
       for (const record of [t.record(), CastRecord.read(cold, USER, castAt(u, CHAT, null))]) {

@@ -32,7 +32,8 @@ async function guarded(call: Call, run: (reply: Reply, deps: RulesDeps) => Promi
   const deps = depsOf(call, reply);
   if (deps === null) return reply;
   // The rules are the chat's own world's, its first reality's, wherever the scene stands: where it stands in another, said first.
-  if (deps.s.chat(deps.chat) !== null && sceneOf(deps.s.headState(deps.chat).state) !== FIRST_REALITY) reply.line("rules_chat_world", {});
+  const state = await deps.s.projections.readyState(deps.chat);
+  if (state && sceneOf(state) !== FIRST_REALITY) reply.line("rules_chat_world", {});
   try {
     return await run(reply, deps);
   } catch (error) {

@@ -71,7 +71,7 @@ export function sheetOps(deps: CastRoutesDeps) {
           writeCast(deps.store, e.writer, [{ character, part: "note", item: found.id, value }]);
           return { changed: true };
         });
-        const r = readingAt(deps.store, user, chat, null);
+        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, null));
         const entry = item === null ? undefined : r.record.items.get(item);
         return { changed: done.changed, id: item, entry: entry === undefined ? null : entryShown(r, entry), character: done.character, notes: done.notes };
       }),

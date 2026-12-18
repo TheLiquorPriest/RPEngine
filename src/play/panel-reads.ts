@@ -67,9 +67,13 @@ export interface NextMessageChipState {
  */
 export function chipsOf(db: Database, s: UserStore, user: string, chat: string, nextMessage: NextMessageChipState | null = null): Chip[] {
   if (s.chat(chat) === null) return [];
-  const path = s.path(chat);
-  const onPath = new Set(path.flatMap((e) => (e.turn === null ? [] : [e.turn])));
-  const last = path.at(-1)?.message ?? "";
+  let path: ReturnType<UserStore["path"]> | undefined;
+  const entries = () => path ??= s.path(chat);
+  const last = () => entries().at(-1)?.message ?? "";
+  const indexed = s.projections.isCurrent(chat);
+  const onPath = (turn: string) => indexed
+    ? !!db.query("SELECT 1 FROM store_proj_turn WHERE user=? AND chat=? AND turn=? AND message IS NOT NULL").get(user, chat, turn)
+    : entries().some(e => e.turn === turn);
   const out: Chip[] = [];
   // Active turn blockers render first so they are never buried behind passive notices or carried chips.
   // First-message whole-file definition question (`4.01-tasks.md` §5.1 line 597, `4.01-crossing.md` §2.6):
@@ -85,7 +89,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
           out.push({
             id: `${WHOLE_FILES_CHIP}${chat}`,
             kind: "confirm",
-            messageId: last,
+            messageId: last(),
             label: `Some agents still run on files from an earlier build: ${names.join(", ")}.`,
             detail: "Played as they are, this turn is not this build's. Those agents work as they did, and the lanes that are new do not stand in this chat.",
             actions: [
@@ -102,7 +106,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
   }
   const carried = db.query<{ id: string; turn: string; data: string }, [string, string]>("SELECT id, turn, data FROM chip WHERE user = ?1 AND chat = ?2 AND source = 'import' AND turn IS NOT NULL ORDER BY at, id").all(user, chat);
   for (const row of carried) {
-    if (!onPath.has(row.turn)) continue;
+    if (!onPath(row.turn)) continue;
     const chip = carriedChip(JSON.parse(row.data));
     // A carried review card and Keep report are shown where RPE keeps them (the turn's card, the Migration page), not under the reply.
     if (chip === null || chip.kind === "keep_report" || chip.kind === "review") continue;
@@ -112,7 +116,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
     .query<{ id: string; turn: string | null; tool: string; lane: string }, [string, string]>("SELECT id, turn, tool, lane FROM approval WHERE user = ?1 AND chat = ?2 AND state = 'waiting' ORDER BY asked, id")
     .all(user, chat);
   for (const q of waiting) {
-    const message = (q.turn === null ? null : s.turn(q.turn)?.message) ?? last;
+    const message = (q.turn === null ? null : s.turn(q.turn)?.message) ?? last();
     out.push({
       id: `approval:${q.id}`,
       kind: "confirm",
@@ -152,7 +156,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       out.push({
         id: `${CARRY_REPORT_CHIP}${chat}`,
         kind: "confirm",
-        messageId: last,
+        messageId: last(),
         label: `The update moved your settings for each agent into that agent's own files. ${diffLines.length} did not come out the same.`,
         detail: diffLines.join("\n"),
         actions: [{ id: "open_agents", label: "Open the Agents page", style: "primary" }],
@@ -167,7 +171,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       out.push({
         id: `${NEXT_MESSAGE_CHIP}${nextMessage.id}`,
         kind: "next_message",
-        messageId: last,
+        messageId: last(),
         label: "The last turn is still being recorded.",
         detail: `Still owed: ${what}. The record is ${nextMessage.behind} ${repliesWord} behind.`,
         actions: [
@@ -181,7 +185,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       out.push({
         id: `${NEXT_MESSAGE_CHIP}${nextMessage.id}`,
         kind: "next_message",
-        messageId: last,
+        messageId: last(),
         label: `Holding your message until the last turn is recorded. Still owed: ${what}.`,
         actions: [{ id: "go on", label: "Go on" }],
         expires: "next_send",
@@ -192,9 +196,9 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
   // Non-blocking chips for improvised writes whose box is `asked` (`4.01-tasks.md` §4.67 (c), §5.1).
   const hasMeta = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger_meta'").get()?.n === 1;
   if (hasMeta) {
-    const allowedTurns = new Set<string>(onPath);
+    const open = new Set<string>();
     for (const r of db.query<{ id: string }, [string, string]>("SELECT id FROM turn WHERE user = ?1 AND chat = ?2 AND status = 'open'").all(user, chat)) {
-      allowedTurns.add(r.id);
+      open.add(r.id);
     }
     const impRows = db
       .query<{ turn: string; value: string }, [string, string]>(
@@ -202,7 +206,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       )
       .all(user, chat);
     for (const row of impRows) {
-      if (row.turn !== "" && !allowedTurns.has(row.turn)) continue;
+      if (row.turn !== "" && !open.has(row.turn) && !onPath(row.turn)) continue;
       try {
         const parsed: unknown = JSON.parse(row.value);
         if (!isRecord(parsed)) continue;
@@ -213,7 +217,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
         if (id === null || who === "" || what === "") continue;
         const near = typeof parsed.near === "string" && parsed.near.trim() !== "" ? parsed.near.trim() : null;
         const turnId = typeof parsed.turn === "string" ? parsed.turn : row.turn;
-        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last;
+        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last();
         out.push({
           id: `${IMPROVISED_CHIP}${turnId}:${id}`,
           kind: "improvised_ask",
@@ -239,7 +243,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       )
       .all(user, chat);
     for (const row of objRows) {
-      if (row.turn !== "" && !allowedTurns.has(row.turn)) continue;
+      if (row.turn !== "" && !open.has(row.turn) && !onPath(row.turn)) continue;
       try {
         const parsed: unknown = JSON.parse(row.value);
         if (!isRecord(parsed)) continue;
@@ -249,7 +253,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
         const words = typeof parsed.words === "string" ? parsed.words : "";
         if (id === "" || who === "" || words === "") continue;
         const turnId = typeof parsed.turn === "string" ? parsed.turn : row.turn;
-        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last;
+        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last();
         out.push({
           id: `${OBJECTION_CHIP}${turnId}:${id}`,
           kind: "objection_ask",
@@ -276,8 +280,8 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
           .all(user, chat)
       : [];
     for (const row of playedForRows) {
-      if (!onPath.has(row.turn) || row.value.trim() === "") continue;
-      const message = s.turn(row.turn)?.message ?? last;
+      if (!onPath(row.turn) || row.value.trim() === "") continue;
+      const message = s.turn(row.turn)?.message ?? last();
       out.push({
         id: `${PLAYED_FOR_CHIP}${row.turn}:${row.key}`,
         kind: "played_for_user",
@@ -299,7 +303,7 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
           const val = parsed.value;
           if (val === "off" || val === "mind" || val === "spirit" || val === "free") {
             const turnId = typeof parsed.turn === "string" ? parsed.turn : "";
-            const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last;
+            const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last();
             out.push({
               id: `${UNDERSTUDY_CHIP}${chat}`,
               kind: "understudy_notice",
@@ -324,12 +328,11 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
 export function replyClocks(s: UserStore, chat: string, world: WorldDoc, place: string | null, most: number): Record<string, string> {
   const cal = calendarOf(world);
   const out: Record<string, string> = {};
-  for (const entry of s
-    .path(chat)
-    .filter((e) => !e.user && e.turn !== null)
-    .slice(-Math.max(1, most))) {
-    const minutes = entry.turn === null ? null : (s.turn(entry.turn)?.storyTime ?? null);
-    if (minutes !== null) out[entry.message] = formatClock(cal, minutes, placeOffset(world, minutes, place));
+  const count = Math.max(1, most);
+  const replies = s.projections.clocks(chat, count) ?? s.path(chat).filter(e => !e.user && e.turn !== null)
+    .slice(-count).map(e => ({ message: e.message, minutes: s.turn(e.turn!)?.storyTime ?? null }));
+  for (const { message, minutes } of replies) {
+    if (minutes !== null) out[message] = formatClock(cal, minutes, placeOffset(world, minutes, place));
   }
   return out;
 }

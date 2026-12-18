@@ -88,6 +88,7 @@ export function stagedOf(r: RequestRecord): StagedPress | null {
 export function headTurn(s: UserStore, chat: string): string | null {
   const row = s.chat(chat);
   if (row === null || row.head === null) return null;
+  if (s.projections.isCurrent(chat, row.head)) return s.projections.recent(chat, 1)[0]?.turn ?? null;
   return s.path(chat).findLast((e) => e.node === row.head)?.turn ?? null;
 }
 
@@ -255,7 +256,7 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
         const latest = s.chat(chat);
         if (latest === null || latest.world === null) return { none: true as const };
         const sk = s.stateKey(chat, input.turn);
-        const f = input.turn === null ? s.headState(chat) : s.stateAt(input.turn);
+        const f = input.turn === null ? s.projectedHead(chat) : s.stateAt(input.turn);
         const looked = stateIn(f.state, chat, reality, store.env.worlds);
         const wState = looked.world;
         const doc = store.env.worlds(wState.revision) ?? (latest.revision === null || wState !== f.state.world ? undefined : store.env.worlds(latest.revision));
@@ -270,7 +271,10 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
           ? { stale: false as const, value: 0 }
           : await store.afar(() => {
               if (s.stateKey(chat, input.turn) !== read.sk) return { stale: true as const };
-              return { stale: false as const, value: read.wState.clock - (inReality(s.startOf(read.at!).state, reality)?.world.clock ?? read.wState.clock) };
+              const since = input.turn === null ? s.projections.since(chat) : null;
+              const clock = since ? (reality === null ? since.clock : since.clocks[reality])
+                : inReality(s.startOf(read.at!).state, reality)?.world.clock;
+              return { stale: false as const, value: read.wState.clock - (clock ?? read.wState.clock) };
             });
       if (elapsed.stale) continue;
       // The world as the state plays it (ITEMS-SPEC §6.2): with the places play made.
@@ -361,7 +365,7 @@ export function chatViewItem(input: ViewKeyInput, panel: PanelId, id: string): J
     itemsKept.set(key, kept);
     if (kept.has(at)) return kept.get(at) ?? null;
   }
-  const state = (input.turn === null ? s.headState(chat) : s.stateAt(input.turn)).state.world;
+  const state = (input.turn === null ? s.projectedHead(chat) : s.stateAt(input.turn)).state.world;
   const view = built.get(key);
   let world = view?.world;
   if (world === undefined) {

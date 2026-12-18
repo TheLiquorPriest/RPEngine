@@ -123,12 +123,13 @@ export class WorldChats {
   constructor(private readonly deps: WorldChatsDeps) {}
 
   /** The chat's head as an Upgrade reads it, with the world it plays; a chat that plays no world is refused. */
-  private head(user: UserId, chat: string) {
+  private async head(user: UserId, chat: string) {
     const s = this.deps.store.user(user);
     const row = s.chat(chat);
     if (row === null || row.world === null) throw new WorldError("not_found", `chat ${chat} plays no world of yours`);
     // The chat's world is its first reality's, wherever the scene stands (plan §6.6).
-    const whole = s.headState(chat).state;
+    const whole = await s.projections.readyState(chat);
+    if (!whole) throw new WorldError("not_found", `chat ${chat} plays no world of yours`);
     return { s, world: row.world, state: (inReality(whole, FIRST_REALITY) ?? whole).world };
   }
 
@@ -156,14 +157,15 @@ export class WorldChats {
    */
   async chatsWithGaps(user: UserId, of: { world?: WorldId; chat?: string } = {}): Promise<{ chats: WorldChat[]; unread: string[] }> {
     const s = this.deps.store.user(user);
-    const rows = of.chat !== undefined ? [s.chat(of.chat)] : s.chats();
-    const out: WorldChat[] = [];
+    const rows = s.worldChats(of);
     const unread: string[] = [];
+    const indexes = new Map<string, ReturnType<typeof this.deps.worlds.index>>();
+    const ready: { row: typeof rows[number]; revision: RevisionId }[] = [];
     for (const row of rows) {
-      if (row === null || row.deleted !== null || row.world === null || (of.world !== undefined && row.world !== of.world)) continue;
       let revision: RevisionId;
       try {
-        revision = s.headState(row.id).state.world.revision;
+        // One cold build at a time, only for chats actually being returned.
+        revision = s.projections.currentRevision(row.id) ?? await s.projections.revision(row.id) ?? BLANK_REVISION;
       } catch {
         unread.push(row.id);
         continue;
@@ -172,18 +174,23 @@ export class WorldChats {
         unread.push(row.id);
         continue;
       }
-      const index = await this.deps.worlds.index(row.world, user);
-      out.push({
+      ready.push({ row, revision });
+    }
+    const out = await Promise.all(ready.map(async ({ row, revision }): Promise<WorldChat> => {
+      let lookup = indexes.get(row.world);
+      if (!lookup) indexes.set(row.world, lookup = this.deps.worlds.index(row.world, user));
+      const [index, name] = await Promise.all([lookup, this.deps.name(row.id)]);
+      return {
         chat: row.id,
-        name: (await this.deps.name(row.id)) ?? row.id,
+        name: name ?? row.id,
         world: row.world,
         worldName: index?.name ?? row.world,
         revision,
         head: index?.head ?? null,
         behind: index !== null && index.head !== revision,
         ...(index === null ? { reason: "The world is gone from your worlds, so there is nothing to move this chat to." } : {}),
-      });
-    }
+      };
+    }));
     return { chats: out.sort((a, b) => a.name.localeCompare(b.name)), unread };
   }
 
@@ -193,7 +200,7 @@ export class WorldChats {
    * the Upgrade after it bring before either is made.
    */
   async preview(user: UserId, chat: string, to: RevisionId, unmade?: WorldDoc): Promise<UpgradePreview> {
-    const { world, state } = this.head(user, chat);
+    const { world, state } = await this.head(user, chat);
     if (unmade === undefined && !(await this.deps.worlds.hasRevision(world, to, user))) throw new WorldError("not_found", `revision ${to} of the world is not one of its revisions`);
     return previewUpgradeOf({ registry: this.deps.store.env.registry, worlds: this.deps.store.env.worlds }, state, to, unmade);
   }
@@ -204,7 +211,7 @@ export class WorldChats {
    * keeps the revision it started with; the next plays the new one and tells the Author. Its Undo takes `edit`.
    */
   async upgrade(user: UserId, chat: string, to: RevisionId, picks: UpgradePicks = {}): Promise<Upgraded> {
-    const { world, state } = this.head(user, chat);
+    const { world, state } = await this.head(user, chat);
     if (!(await this.deps.worlds.hasRevision(world, to, user))) throw new WorldError("not_found", `revision ${to} of the world is not one of its revisions`);
     const marker = validMarkerBody({ kind: "migrate", to, merge: picks });
     if (marker === null) throw new WorldError("bad_request", "your picks are not picks of an Upgrade");
@@ -229,7 +236,7 @@ export class WorldChats {
    * cites the one it undoes, from the next turn like the Upgrade; an Upgrade undone already is not undone twice.
    */
   async undoUpgrade(user: UserId, chat: string, edit: string): Promise<UpgradeUndone> {
-    const { s, state } = this.head(user, chat);
+    const { s, state } = await this.head(user, chat);
     const own = s.ownerChanges(chat);
     const change = own.find((c) => isRecord(c.cite) && c.cite.tap === edit && movedBy(c) !== null);
     const moved = change === undefined ? null : movedBy(change);
@@ -284,13 +291,13 @@ export class WorldChats {
       return { attached: true, revision: index.head, waiting };
     }
     if (row.world !== null && gone === null) {
-      const revision = s.headState(chat).state.world.revision;
+      const revision = await s.projections.revision(chat) ?? BLANK_REVISION;
       const other = row.world === world ? index : await this.deps.worlds.index(row.world, user);
       return { attached: false, revision, plays: { world: row.world, name: other?.name ?? row.world, revision, behind: other !== null && other.head !== revision }, waiting };
     }
     if (this.deps.store.env.worlds(index.head) === undefined) throw new WorldError("not_found", `the head revision ${index.head} of ${world} is not kept`);
     // The revision the chat plays now is where the new world comes in from; one deleted along with its world, before a deletion kept what chats play, leaves nothing to come in from.
-    const was = s.headState(chat).state.world.revision;
+    const was = await s.projections.revision(chat) ?? BLANK_REVISION;
     if (was !== BLANK_REVISION && this.deps.store.env.worlds(was) === undefined) throw new WorldError("conflict", "The world this chat played was deleted before RPE kept the revisions chats play, so nothing is left to move the chat to another world from: start the story again in a new chat.");
     const marker = validMarkerBody({ kind: "migrate", to: index.head, merge: {} });
     if (marker === null) throw new WorldError("bad_request", "the world's head is no revision to attach");

@@ -94,7 +94,7 @@ export function headOf(store: Store, user: string, chat: string): Omit<Head, "se
   const s = store.user(user);
   const row = s.chat(chat);
   if (row === null || row.world === null) throw new Refused("not_world_chat", { line: "not_world" });
-  const state = s.headState(chat).state.world;
+  const state = s.projectedHead(chat).state.world;
   const doc = store.env.worlds(state.revision);
   if (doc === undefined) throw new Refused("unavailable", { line: "no_revision" });
   return { registry: store.env.registry, world: playedWorld(doc, state), state };

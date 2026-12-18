@@ -338,7 +338,9 @@ export function worldOps(turns: Turns) {
     /** What changed along the chat's path between two turns (with no `to`, through the chat's head), grouped by the level of the world each is about. */
     between(user: string, chat: string, ask: { from: string; to?: string | undefined }): Infer<typeof betweenReply> {
       const s = held(user, chat, ask.from, ask.to);
-      const path = s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+      const head = ask.to === undefined ? s.projectedAfterHead(chat) : null;
+      const displayed = head && s.projections.isCurrent(chat) ? s.projections.displayedFrom(chat, ask.from) : undefined;
+      const path = displayed?.map(row => row.turn) ?? s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
       const at = (turn: string): number => {
         const i = path.indexOf(turn);
         if (i < 0) throw new RouteError(404, `Turn ${turn} is not on the path chat ${chat} shows now.`);
@@ -348,7 +350,6 @@ export function worldOps(turns: Turns) {
       const b = ask.to === undefined ? path.length - 1 : at(ask.to);
       const [lo, hi] = a <= b ? [a, b] : [b, a];
       const along = path.slice(lo + 1, hi + 1);
-      const head = ask.to === undefined ? s.afterHead(chat) : null;
       const end = path[hi] as string;
       const folded = head?.state ?? s.stateAt(end);
       const view: TreeView = head?.view ?? s.viewAt(end);
@@ -362,7 +363,7 @@ export function worldOps(turns: Turns) {
         for (const change of placed.get(turn) ?? []) listed.push({ change, turn, n, placed: true });
         for (const change of own.get(turn) ?? []) listed.push({ change, turn, n, placed: false });
       }
-      for (const p of head?.placed ?? []) listed.push({ change: p.change, turn: "", n: path.length + 1, placed: true });
+      for (const p of head?.placed ?? []) listed.push({ change: p.change, turn: "", n: (displayed?.at(-1)?.n ?? path.length) + 1, placed: true });
       const env = turns.store.env;
       const rows = new Map<string, { ref: string; name: string; changes: Infer<typeof betweenChange>[] }>();
       for (const { change, turn, n, placed: before } of listed) {
@@ -390,7 +391,7 @@ export function worldOps(turns: Turns) {
       const s = turns.store.user(user);
       if (s.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
       const scope: Scope = { user, chat, session: NO_SESSION };
-      const folded = await turns.store.afar(() => s.headState(chat));
+      const folded = await turns.store.afar(() => s.projectedHead(chat));
       const doc = turns.store.env.worlds(folded.state.world.revision);
       const ctx = doc ? turns.store.env.registry.context(doc, folded.state.world) : null;
 
@@ -663,9 +664,9 @@ export function worldRoutes(turns: Turns) {
         if (!Object.hasOwn(KINDS, tab)) throw new RouteError(404, `Browse lists ${Object.keys(KINDS).join(", ")}; there is no ${tab}.`);
         const sort = KINDS[tab as KindTab];
         const { looked, view, world, realities } = await turns.store.afar(() => {
-          const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
+          const folded = query.turn === undefined ? s.projectedHead(params.chat) : s.stateAt(query.turn);
           const inReal = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
-          const v = inReal === folded.state ? (query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn)) : s.viewIn(inReal);
+          const v = s.viewIn(inReal);
           // Where one away went, by the name of the reality, as the pages offer them.
           const rels = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
           return { looked: inReal, view: v, world: inReal.world, realities: rels };
@@ -685,6 +686,7 @@ export function worldRoutes(turns: Turns) {
           for (let up = view.parentOf(ref); up !== null; up = view.parentOf(up)) out.push(up);
           return out;
         };
+        let indexed: { total: number; more: boolean } | undefined;
         let rows: Infer<typeof kindRow>[];
         if (sort === "quest") {
           // The quests as a reading of the turn (or the head) lists them, the world's then the story's.
@@ -699,20 +701,25 @@ export function worldRoutes(turns: Turns) {
             .filter((q) => (at === null || names(q, at)) && holder === null && (query.here !== true || (here !== null && names(q, here))) && query.tier === undefined && gone !== "only")
             .map((q) => ({ ref: q.ref, id: q.id, name: q.name, what: q.kind, where: null, whereName: null, place: null, placeName: null, tier: null, gone: false, open: q.open, stage: q.stage }));
         } else {
-          rows = view
-            .levelsOf(sort)
-            .filter((l) => {
+          const browse = query.turn === undefined && s.projections.isCurrent(params.chat)
+            ? s.projections.levels(params.chat, sort, {
+                reality: query.reality ?? null, at, holder, here: query.here ? here : undefined,
+                gone, tier: query.tier, limit: query.limit, after: query.after,
+              }) : undefined;
+          indexed = browse;
+          rows = (browse?.items ?? view.levelsOf(sort).filter((l) => {
               if (gone === "no" ? l.gone : gone === "only" ? !l.gone : false) return false;
               if (holder !== null && l.parent !== holder) return false;
               const chain = at !== null || query.here === true ? above(l.ref) : [];
               if (at !== null && !chain.includes(at)) return false;
               if (query.here === true && (here === null || !chain.includes(here))) return false;
               return query.tier === undefined || world.entities[l.id]?.tier === query.tier;
-            })
-            .map((l) => {
-              const place = above(l.ref).find((r) => r.startsWith("place:")) ?? null;
-              const entity = l.ref.startsWith("entity:") ? world.entities[l.id] : undefined;
-              const away = awayTo(entity);
+            }))
+            .map((l, i) => {
+              const details = browse?.items[i]?.browse;
+              const place = details ? details.place : above(l.ref).find((r) => r.startsWith("place:")) ?? null;
+              const entity = !details && l.ref.startsWith("entity:") ? world.entities[l.id] : undefined;
+              const away = details ? details.away : awayTo(entity);
               const mark = promiseOf(looked, l.ref);
               return {
                 ref: l.ref,
@@ -720,10 +727,10 @@ export function worldRoutes(turns: Turns) {
                 name: l.name ?? l.id,
                 what: l.what,
                 where: l.parent,
-                whereName: l.parent === null ? null : view.nameOf(l.parent),
+                whereName: details ? details.whereName : l.parent === null ? null : view.nameOf(l.parent),
                 place,
-                placeName: place === null ? null : view.nameOf(place),
-                tier: entity?.tier ?? null,
+                placeName: details ? details.placeName : place === null ? null : view.nameOf(place),
+                tier: details ? details.tier : entity?.tier ?? null,
                 gone: l.gone,
                 ...(away === null ? {} : { away: realities.get(away) ?? away }),
                 open: null,
@@ -732,6 +739,7 @@ export function worldRoutes(turns: Turns) {
               };
             });
         }
+        if (indexed) return { kind: tab as KindTab, items: rows, total: indexed.total, next: indexed.more ? rows.at(-1)?.ref ?? null : null };
         // A page starts after the row its cursor sealed (`after`, a ref), wherever that row stands now.
         const from = query.after === undefined ? 0 : rows.findIndex((r) => r.ref === query.after) + 1;
         const items = query.limit === undefined ? rows.slice(from) : rows.slice(from, from + query.limit);

@@ -106,7 +106,10 @@ export class Draft {
     readonly call: Call,
     readonly trialSeed?: { seed: string; callIndex: number },
   ) {
-    this.w = new Working(base.registry, base.doc, base.state.world);
+    // Working clones its input. Resolve the projected entity dictionary
+    // before it crosses that boundary, leaving the read-only head intact.
+    const world = base.state.world;
+    this.w = new Working(base.registry, base.doc, { ...world, entities: { ...world.entities } });
     this.storeState = { horizon: horizonOf(call.deps.env, base.state).map((h) => h.at) };
   }
 

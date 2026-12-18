@@ -59,8 +59,9 @@ interface Ground {
  * The chat's own state: its first reality's, which plays the chat's own world, wherever the scene stands (plan §6.6). A reality opened
  * from a copy of that world plays it too, but its rules are not what a call of the rules changes.
  */
-function ownState(d: RulesDeps): StoreState {
-  const state = d.s.headState(d.chat).state;
+async function ownState(d: RulesDeps): Promise<StoreState> {
+  const state = await d.s.projections.readyState(d.chat);
+  if (!state) throw new RulesRefused("no_world");
   return inReality(state, FIRST_REALITY) ?? state;
 }
 
@@ -68,7 +69,7 @@ function ownState(d: RulesDeps): StoreState {
 async function ground(d: RulesDeps): Promise<Ground> {
   const row = d.s.chat(d.chat);
   if (row === null || row.world === null) throw new RulesRefused("no_world");
-  const state = ownState(d);
+  const state = await ownState(d);
   const head = await d.worlds.read(d.user, row.world);
   if (state.world.revision !== head.revision) throw new RulesRefused("behind");
   const draft = await d.worlds.draft(d.user, row.world, { op: "get" });
@@ -181,7 +182,7 @@ export async function applyRules(d: RulesDeps, ask: RulesAsk): Promise<RulesAppl
     const done = await toNewRevision(d, g, { op: "profile", profile: profile.id, choices }, `Rules: ${profile.label}`);
     made.revision = done.revision;
     made.edit = done.edit;
-    state = ownState(d);
+    state = await ownState(d);
   }
   const on = await switchOn(d, g.state, made.edit);
   if (on !== null) {

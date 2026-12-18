@@ -8,6 +8,7 @@ import { STARTER_WORLDS } from "../../src/packs/index";
 import type { WorldReply } from "../../src/shared/api";
 import { hashJson } from "../../src/shared/hash";
 import { type ChangeInput, STORE_OPS } from "../../src/store/types";
+import { openStore } from "../../src/store";
 import { turnRoutes, type TurnRoutesDeps } from "../../src/turn";
 import { WORLD_START } from "../../src/ui/pages/world/read";
 import { NodeTree } from "../../src/ui/pages/world/parts";
@@ -43,7 +44,10 @@ describe("one who travelled between realities, on the World page's tree", () => 
     await record(gmChange(STORE_OPS.realityOpen, { name: "The Mirror", world: { id: mirror.id, revision } }));
 
     // The world route reads only the store.
-    const route = turnRoutes({ turns: { store: bed.store, files: {}, env: { log: {} } } } as unknown as TurnRoutesDeps).find((r) => r.path === "/api/v1/chats/:chat/world");
+    // Register route listeners on a reader so unrelated background turn-end
+    // lines are never scheduled against this test's partial turn service.
+    const store = openStore({ db: bed.store.db, registry: bed.store.env.registry, worlds: bed.store.env.worlds });
+    const route = turnRoutes({ turns: { store, files: {}, env: { log: {} } } } as unknown as TurnRoutesDeps).find((r) => r.path === "/api/v1/chats/:chat/world");
     if (route === undefined) throw new Error("RPE serves no world route");
     const place = `place:${at}`;
     const pov = `entity:${doc.pov}`;
@@ -72,6 +76,7 @@ describe("one who travelled between realities, on the World page's tree", () => 
     const home = await tree("r1");
     expect([home.away, home.here.includes(pov), home.apart]).toEqual([null, true, null]);
     const there = await tree("r2");
+    store.close();
     expect(there.away).toBe(doc.name);
     expect(there.here).not.toContain(pov);
     expect(there.apart).toContain(`away in ${doc.name}`);

@@ -31,7 +31,7 @@ import { routineChanges, routineGmView, routinePlayerView } from "../packs/castl
 import { GM_IDS_MAX, GM_IDS_PARTS, GM_KEYED_PARTS, GM_KIND_PARTS, GM_OUTLINE, GM_PARTS, GM_ROSTER, type GmOutline, type GmPartAnswer, type GmReadPart, keyedItem } from "../shared/gm-parts";
 import { isRecord, type JsonValue } from "../shared/json";
 import type { LedgerEvent, MarkerBody } from "../shared/ledger";
-import { withLines } from "../shared/lines";
+import { linesGiven, withLines } from "../shared/lines";
 import type { GmView } from "../shared/state-view";
 import type { WorldDoc } from "../shared/world";
 import type { Store, StoreState, UserStore } from "../store";
@@ -67,7 +67,7 @@ export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<s
   const headKey = `head:${s.stateKey(chat, null)}`;
   let missed = missedCache?.get(headKey);
   if (missed === undefined) {
-    missed = s.projections.missed(chat) ?? new Set(s.headState(chat).notApplied.map((n) => n.change));
+    missed = s.projections.missed(chat) ?? new Set(s.projectedHead(chat).notApplied.map((n) => n.change));
     missedCache?.set(headKey, missed);
   }
   const put = (origin: PathEvent["origin"], id: number, op: string, value: JsonValue, applied: boolean): void => {
@@ -288,11 +288,10 @@ export function projectThings(store: Store, head: () => StoreState, request: GmT
 
 function readThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
   const { user, chat, reality } = request;
-  return withLines(linesOf(request.texts), () => {
-    const projected = store.projections.state(user, chat);
-    const ctx = chatContext(store, user, chat, reality, projected ? () => projected : head);
+  return withLines(partLines(request.texts), () => {
+    const ctx = chatContext(store, user, chat, reality, head);
     if (request.kind === "list") return readPass(() => ({ list: thingsList(ctx), here: gmThingsList(ctx) }));
-    const away = elsewhere(projected ?? head(), reality);
+    const away = elsewhere(head(), reality);
     const path = away === null ? pathEventsAtHead(store.user(user), chat) : [];
     if (request.kind === "tidy") return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(request.left), request.most) }));
     return thingDetail(ctx, request.entity, away, path);
@@ -306,9 +305,20 @@ function thingDetail(ctx: ReadContext, entity: string, away: string | null, path
   });
 }
 
+// Worker-local. Reuse only parsed guidance, never a user's head across
+// transactions. A changed, removed or newly enabled part replaces the set.
+let wording: { texts: GmBatch["texts"]; lines: ReturnType<typeof linesOf> } | undefined;
+function partLines(texts: GmBatch["texts"]) {
+  const held = wording;
+  if (held && Object.keys(held.texts).length === Object.keys(texts).length &&
+      Object.entries(texts).every(([k, v]) => held.texts[k] === v)) return held.lines;
+  wording = { texts, lines: linesOf(texts) };
+  return wording.lines;
+}
+
 export function projectParts(store: Store, head: () => StoreState, batch: GmBatch) {
   const { user, chat, reality, requests } = batch;
-  const lines = linesOf(batch.texts);
+  const lines = partLines(batch.texts);
   const answers = new Map<string, ReturnType<typeof gmPart>>();
   return withLines(lines, () => readPass(() => requests.map(({ ask, since }) => {
     try {
@@ -331,6 +341,15 @@ export function projectParts(store: Store, head: () => StoreState, batch: GmBatc
 function partReader({ store, texts, workers }: GmReadDeps) {
   type Pending = GmRequest & PromiseWithResolvers<ReturnType<typeof gmPart>> & { signal?: AbortSignal };
   const batches = new Map<string, Pending[]>();
+  // One answer per world part for the last authenticated page. As for
+  // chatView, a saved history file advances linesGiven. The chat's own
+  // edit log always reads its current effective wording.
+  let last: { stamp: string; answers: Map<string, { ask: string; value: ReturnType<typeof gmPart> }> } | undefined;
+  function pageStamp(user: string, chat: string, reality: string | null) {
+    const m = store.projections.mark(user, chat);
+    return m && JSON.stringify([user, chat, reality, m.node, m.revision, m.source_mark, m.updated_at,
+      keyOf(store, user, chat, reality), linesGiven()]);
+  }
   async function send(key: string, group: Pending[], user: string, chat: string, reality: string | null) {
     const controller = new AbortController();
     const release = () => {
@@ -338,21 +357,30 @@ function partReader({ store, texts, workers }: GmReadDeps) {
       if (group.every(p => p.signal?.aborted)) controller.abort();
     };
     try {
-      const wording = await historyTexts(texts(user, chat));
+      const version = linesGiven();
+      const [wording] = await Promise.all([historyTexts(texts(user, chat)), store.projections.ensureReady(user, chat)]);
       batches.delete(key);
       for (const p of group) p.signal?.addEventListener("abort", release, { once: true });
       release();
       const active = group.filter(p => !p.signal?.aborted);
       if (!active.length) return;
+      const stamp = version === linesGiven() ? pageStamp(user, chat, reality) : null;
       const requests = active.map(({ ask, since }) => ({ ask, since }));
       const results = await workers!.run("gmParts", {
         brief: store.workerBrief(), user, chat, reality, requests, texts: wording,
       }, [], { signal: controller.signal });
+      const keep = stamp && pageStamp(user, chat, reality) === stamp;
+      if (keep && last?.stamp !== stamp) last = { stamp, answers: new Map() };
       for (const [i, p] of active.entries()) {
         const result = results[i]!;
         if (p.signal?.aborted) p.reject(p.signal.reason);
-        else if (result.answer) p.resolve(result.answer);
-        else p.reject(new RouteError(result.status, result.message));
+        else if (result.answer) {
+          if (keep && last && p.since === null && p.ask.part !== "edits" && !p.ask.id && !p.ask.ids &&
+              result.answer.key === keyOf(store, user, chat, reality)) {
+            last.answers.set(p.ask.part, { ask: JSON.stringify(p.ask), value: result.answer });
+          }
+          p.resolve(result.answer);
+        } else p.reject(new RouteError(result.status, result.message));
       }
     } catch (error) {
       if (batches.get(key) === group) batches.delete(key);
@@ -371,6 +399,8 @@ function partReader({ store, texts, workers }: GmReadDeps) {
       const lines = linesOf(await historyTexts(texts(user, chat)));
       return store.afar(() => withLines(lines, () => gmPart(store, user, chat, ask, since, reality)));
     }
+    const found = last?.answers.get(ask.part);
+    if (found && since === null && found.ask === JSON.stringify(ask) && last?.stamp === pageStamp(user, chat, reality)) return found.value;
     const key = JSON.stringify([user, chat, reality]);
     const pending = { ...Promise.withResolvers<ReturnType<typeof gmPart>>(), ask, since, signal };
     const group = batches.get(key);
@@ -553,7 +583,7 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
         return (await deps.store.afar(() => {
           const s = deps.store.user(user);
           if (s.chat(params.chat)?.world != null) {
-            const head = s.headState(params.chat).state;
+            const head = s.projectedHead(params.chat).state;
             const away = elsewhere(head, body.reality);
             if (away !== null) {
               const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
@@ -599,7 +629,7 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
 export function gmThingsOps(deps: GmReadDeps) {
   const { store } = deps;
   const awayRead = async (user: string, chat: string, reality: string | null, ask: ThingsAsk) => {
-    await store.projections.backfillChat(user, chat);
+    await store.projections.ensureReady(user, chat);
     const result = await deps.workers!.run("gmThings", { brief: store.workerBrief(), user, chat, reality, ...ask,
       texts: await historyTexts(deps.texts(user, chat)) });
     if (result.status !== undefined) throw new RouteError(result.status, result.message, result.fields);
@@ -607,9 +637,9 @@ export function gmThingsOps(deps: GmReadDeps) {
   };
   const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
     {
-      await store.projections.backfillChat(user, chat);
+      await store.projections.ensureReady(user, chat);
       return store.afar(() => readPass(() => run(chatContext(store, user, chat, reality,
-        () => store.projections.state(user, chat) ?? store.user(user).headState(chat).state))) as unknown as JsonValue);
+        () => store.user(user).projectedHead(chat).state))) as unknown as JsonValue);
     };
   /**
    * Reads the chat's head context and, when looking at the scene's reality, its path events across two guarded `Store.afar` steps
@@ -617,10 +647,10 @@ export function gmThingsOps(deps: GmReadDeps) {
    */
   const headWithPath = async (user: string, chat: string, reality: string | null): Promise<{ ctx: ReadContext; away: string | null; path: PathEvent[] }> => {
     const s = store.user(user);
-    await s.projections.backfillChat(chat);
+    await s.projections.ensureReady(chat);
     for (let attempt = 0; attempt < HEAD_PATH_RETRIES; attempt++) {
       const first = await store.afar(() => {
-        const state = s.projections.state(chat) ?? s.headState(chat).state;
+        const state = s.projectedHead(chat).state;
         const ctx = chatContext(store, user, chat, reality, () => state);
         const mark = s.stateKey(chat, null);
         const away = elsewhere(state, reality);

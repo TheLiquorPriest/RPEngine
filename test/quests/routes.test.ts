@@ -308,7 +308,7 @@ describe("off-thread quest trails and routes", () => {
       s.addChanges(t1.id, [{ lane: "engine", op: "stage", value: { type: "stage", track: "dispatch", from: "s0", to: "s1", why: "First leg." }, job: "j-1" }]);
       s.endJob("j-1");
       const t2 = play(s, CHAT, "m-2", "Leg 1.", 2, engine(tick(5), tick(5), tick(5)));
-      // Head turn t3 sits past t2: standingAt folds t3 first (warming headState in memory), then trailsOf folds t2.
+      // The projected head no longer warms the authoritative write cache.
       play(s, CHAT, "m-3", "Leg 2.", 3, engine(tick(5), tick(5), tick(5)));
       const t2Node = s.turn(t2.id)!.node!;
       const ops = questsOps({ store, files: () => shippedTexts(), settings: async () => ({}) });
@@ -317,6 +317,8 @@ describe("off-thread quest trails and routes", () => {
       // at head via an owner write. `stateKey` changes -> `standingAt` must invalidate `heldHead` and reflect `errand` at `done`!
       store.dropCaches();
       logs.length = 0;
+      // The concurrent writer prewarms its validation fold as in production.
+      await store.afar(() => s.headState(CHAT));
       let mutated = false;
       onJob = (job) => {
         if (!mutated && "node" in job && job.node === t2Node) {

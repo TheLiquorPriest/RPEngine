@@ -2,14 +2,14 @@
 // search, tree and clock readings are derived here. Areas stay shared across realities.
 import { chatSchedulesIn } from "../../engine/schedules";
 import { clockRecorded } from "../blank";
-import { placeOfEntity } from "../../engine/scope";
+import { awayTo, placeOfEntity } from "../../engine/scope";
 import { isRecord, type JsonObject } from "../../shared/json";
 import { otherDue, timeDue } from "../due";
 import { inReality, sceneOf } from "../realities";
 import { readingOf, refsOf, thingOf, wordsOf, type Thing } from "../search";
 import type { Store } from "../store";
 import type { Folded, StoreState } from "../types";
-import { WORLD_STATE_DEFAULTS } from "../world-state";
+import { openScenePlaceOf, WORLD_STATE_DEFAULTS } from "../world-state";
 import type { ProjectionData, TurnSpan, Word } from "./types";
 
 export interface Member { id: string; name: string; person: string | null }
@@ -44,6 +44,31 @@ export function extract(store: Store, folded: Folded, members: Member[]): Projec
     const r = readingOf(state, store.env);
     if (!r) throw new Error(`Missing world revision ${world.revision}`);
     const view = store.viewOf(state);
+    // Browse follows the sorted tree. Places follows declaration order with
+    // each parent's children immediately after it (places/read.ts).
+    const walk = new Map<string, { walk: number; end: number; place: string | null }>();
+    function visit(ref: string, place: string | null = null) {
+      const position = { walk: walk.size, end: 0, place };
+      walk.set(ref, position);
+      for (const child of view.projectionLevel(ref)?.children ?? []) visit(child, ref.startsWith("place:") ? ref : place);
+      position.end = walk.size;
+    }
+    visit("world");
+    const children = new Map<string | undefined, string[]>();
+    for (const [id, def] of Object.entries(r.world.places)) {
+      const parent = def.parent !== undefined && Object.hasOwn(r.world.places, def.parent) ? def.parent : undefined;
+      let list = children.get(parent);
+      if (!list) children.set(parent, list = []);
+      list.push(id);
+    }
+    const order = new Map<string, number>();
+    function places(parent?: string) {
+      for (const id of children.get(parent) ?? []) {
+        order.set(id, order.size);
+        places(id);
+      }
+    }
+    places();
     const fragments = { ...areas };
     for (const area of ["cast", "story"]) {
       const part = fragments[area];
@@ -53,7 +78,7 @@ export function extract(store: Store, folded: Folded, members: Member[]): Projec
     const data: ProjectionData = {
       reality, scene: state === head, revision: world.revision, clock: from,
       otherRefs: "", context: JSON.stringify({ ...rest, ...rootData, world: { ...world, entities: {} }, ...(areas && { areas: fragments }) }),
-      tree: JSON.stringify({ notable: store.viewOptions.notable, roots: ["world", "groups", "elsewhere"].map(ref => view.projectionLevel(ref)).filter(Boolean) }),
+      tree: JSON.stringify({ notable: store.viewOptions.notable, scene: openScenePlaceOf(view), threads: view.threads(), roots: ["world", "groups", "elsewhere"].map(ref => view.projectionLevel(ref)).filter(Boolean) }),
       missed: JSON.stringify(folded.notApplied.map(n => n.change)), span: null,
       entities: [], relations: [], story: [], cast: [], elapsed: [],
       due: otherDue(store, view.context, state, view, from, to, true),
@@ -69,10 +94,16 @@ export function extract(store: Store, folded: Folded, members: Member[]): Projec
       const standing = text(doc.fields.standing) ?? state.facts[ref]?.findLast(f => !f.replacedBy)?.standing ?? null;
       const provenance = JSON.stringify({ marks: marks[ref], facts: facts[ref], touched: touched[ref] });
       for (const bucket of Object.values(residual)) delete bucket[ref];
+      const level = view.projectionLevel(ref);
+      const above = walk.get(ref)?.place;
       data.entities.push({
         id, ref, provenance, kind: entity?.kind ?? "place", name: doc.name, holder, place, standing,
         summary: text(doc.fields.description) ?? "", doc, search: t, words: postings(t), ord: data.entities.length,
-        category: t.kind, level: JSON.stringify(view.projectionLevel(ref))
+        category: t.kind, level: level ? JSON.stringify({ ...level, ...walk.get(ref),
+          sort: level.kind === "place" ? "place" : level.category, placeOrder: entity ? undefined : order.get(id),
+          browse: { place: above ?? null, placeName: above ? view.nameOf(above) : null,
+            whereName: level.parent ? view.nameOf(level.parent) : null, away: awayTo(entity), tier: entity?.tier ?? null },
+          tier: entity?.tier }) : null
       });
       entity?.relations.forEach((rel, i) => data.relations.push({
         id: JSON.stringify([id, i]), kind: rel.type, from: id, to: rel.to, label: text(rel.fields?.label) ?? rel.type, doc: rel,

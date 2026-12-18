@@ -4,19 +4,24 @@
 // scope's turn, or at the chat's head where the scope names none. An off-turn view includes edits after the newest turn.
 // The page takes it as the briefing has it, with each place's own lines and the holds the tidy-up finds, and at the head
 // with his edits since that turn (`UserStore.afterHead`), so what he changed since shows before the next turn begins. Nothing is written:
-// the page's read keeps no rendered values and gives no drawn layer to any session.
+// the page retains one rendered block per store and gives no drawn layer to any session.
 
+import { linesGiven } from "../shared/lines";
 import type { Guidance } from "../app/guidance";
 import type { FilesPort, Log } from "rp-harness/contracts";
 import type { Scope } from "../app/host-contracts";
 import { foldInputsOnto, mapView, mapWording } from "../iface";
-import { type DueSource, type HeadRead, type Part, readPart, scenePlaceOf, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock } from "../store";
+import { type DueSource, type HeadRead, type Part, projected, readPart, scenePlaceOf, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock } from "../store";
 import { own } from "../engine/pack-kit";
 import { kindIs } from "../engine/scope";
 import { deliverCallFor, livePromises, placeLinesAt, standsInOrOn } from "../places";
 import { turnSettings } from "./settings";
 import { guidanceTexts } from "./texts";
 import { PARTS, worldStateBeside } from "./turns";
+
+// Keep only the last page result. Compare the effective text and settings on
+// every read so edits and layer changes take effect even between turns.
+const overview = new WeakMap<Store, { key: string; due: DueSource; state: WorldStateBlock }>();
 
 /** What the compile reads: the store, the agents' files (the layout and the chat's settings), what time brings due, and the log. */
 export interface WorldCompileDeps {
@@ -70,7 +75,8 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
   if (layout.status !== "read") return null;
   const part = readPart(layout.text, "world-state");
   const settings = await turnSettings(deps.files, scope, deps.log);
-  const map = maps ? mapView(await mapWording(guidanceTexts(deps.files, scope, deps.log)), settings.map) : undefined;
+  const wording = maps ? await mapWording(guidanceTexts(deps.files, scope, deps.log)) : undefined;
+  const map = wording ? mapView(wording, settings.map) : undefined;
   const tokens = options.tokens ?? settings.worldState.budget;
   const worldSettings = options.tokens === undefined ? settings.worldState : { ...settings.worldState, budget: options.tokens };
   // Pure reads run together inside `Store.afar` with read-local `times` / `missedCache` projections so head/turn and earlier placed
@@ -79,7 +85,7 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
   const missedCache = new Map<string, Set<number>>();
   let timesMark: string | null = null;
   const compiled = await deps.store.afar(() => {
-    const head = atHead ? store.afterHead(scope.chat) : null;
+    const head = atHead ? store.projectedAfterHead(scope.chat) : null;
     const turn = scope.turn ?? (head !== null ? head.turn : (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null));
     if (turn === null) return null;
     const mark = store.stateKey(scope.chat, atHead ? null : turn);
@@ -88,6 +94,12 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
       timesMark = mark;
     }
     const given = head !== null ? head.state.state : options.asBriefing === true ? store.stateAt(turn).state : undefined;
+    const key = head && options.asBriefing && options.tokens !== undefined && projected.has(head.state.state)
+      ? JSON.stringify([mark, deps.store.projections.mark(scope.user, scope.chat)?.updated_at, linesGiven(),
+        layout.text, wording?.layout.source, [...(wording?.lines.source ?? [])], settings.map, settings.places,
+        settings.taps.tidy, worldSettings, settings.charsPerToken]) : undefined;
+    const prior = overview.get(deps.store);
+    if (key && prior?.key === key && prior.due === deps.due) return { state: prior.state, turn, head };
     const briefing = options.asBriefing === true ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given, times, missedCache) : {};
     const state = worldState(store, {
       chat: scope.chat,
@@ -100,6 +112,7 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
       settings: worldSettings,
       charsPerToken: settings.charsPerToken,
     });
+    if (key) overview.set(deps.store, { key, due: deps.due, state });
     return { state, turn, head };
   });
   if (compiled === null) return null;
@@ -176,7 +189,7 @@ export async function compiledSpot(
   const { state, view } = await deps.store.afar(() => {
     const st =
       turn === null || atHead
-        ? store.headState(scope.chat).state
+        ? store.projectedHead(scope.chat).state
         : trialCandidate !== null
           ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
           : store.stateFor(turn, null).state;
@@ -242,7 +255,7 @@ export async function compiledPromises(
   const env = deps.store.envOf(scope.user);
   const read = await deps.store.afar(() => {
     const atHead = options.head && scope.turn === undefined;
-    const state = atHead ? store.headState(scope.chat).state : store.stateFor(turn, null).state;
+    const state = atHead ? store.projectedHead(scope.chat).state : store.stateFor(turn, null).state;
     const doc = env.worlds(state.world.revision);
     if (doc === undefined) return null;
     const ctx = env.registry.context(doc, state.world);

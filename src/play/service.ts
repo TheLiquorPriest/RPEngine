@@ -375,6 +375,16 @@ export class PlayService {
     const s = this.deps.store.user(user);
     const turning = this.deps.turning(user, chat);
     const { db } = this.deps;
+    // Supply only visible turns a panel press was actually told on. The
+    // Requests reader keeps its own answered/dropped and action checks.
+    const told = () => s.projections.isCurrent(chat)
+      ? db.query<{ turn: string }, [string, string, number]>(`SELECT DISTINCT t.turn FROM request r
+          JOIN request_told t ON t.user=r.user AND t.request=r.id
+          JOIN store_proj_turn p ON p.user=r.user AND p.chat=r.chat AND p.turn=t.turn
+          WHERE r.user=?1 AND r.chat=?2 AND r.kind='panel' AND r.dropped=0 AND p.message IS NOT NULL
+          AND (?3=0 OR p.ord<>(SELECT max(ord) FROM store_proj_turn WHERE user=?1 AND chat=?2 AND message IS NOT NULL))`)
+        .all(user, chat, +turning).map(r => r.turn)
+      : pathTurns(s, chat, turning);
     // From now on, a run of the chat that ends tells the page to read it again.
     this.runEnds.follow(chat);
     return chatView({
@@ -395,7 +405,7 @@ export class PlayService {
       staged: turn === null ? (this.deps.requests.waiting(user, chat).map(stagedOf).findLast((s) => s !== null) ?? null) : null,
       // What a turn of the path was told from a panel and did not carry out, until he sends it again or drops it; the newest turn is left
       // out while a run of the chat goes on, for it may still act. A turn of the past shows none.
-      notCarried: turn === null ? this.deps.requests.notCarried(user, chat, pathTurns(s, chat, turning)).flatMap((r) => pressOf(r) ?? []) : [],
+      notCarried: turn === null ? this.deps.requests.notCarried(user, chat, told()).flatMap((r) => pressOf(r) ?? []) : [],
     });
   }
 
@@ -408,7 +418,7 @@ export class PlayService {
       if (row.joined != null) throw new JoinedTurnError(turn, row.joined);
     }
     if (s.chat(chat)?.world == null) return [];
-    return await this.deps.store.afar(() => realitiesShown((turn === null ? s.headState(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds));
+    return await this.deps.store.afar(() => realitiesShown((turn === null ? s.projectedHead(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds));
   }
 
   /**

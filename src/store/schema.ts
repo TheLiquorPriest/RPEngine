@@ -572,10 +572,29 @@ CREATE TRIGGER store_search_forget AFTER DELETE ON store_proj_entity BEGIN
 END;
 `,
   },
+  {
+    version: 24,
+    name: "ordered browse, place and timeline pages",
+    sql: `
+CREATE TABLE store_proj_turn (
+  user TEXT NOT NULL, chat TEXT NOT NULL, ord INTEGER NOT NULL,
+  turn TEXT NOT NULL, reply INTEGER NOT NULL, message TEXT, n INTEGER,
+  PRIMARY KEY (user,chat,ord)
+);
+CREATE INDEX store_proj_turn_id ON store_proj_turn (user,chat,turn);
+CREATE INDEX store_proj_replies ON store_proj_turn (user,chat,n) WHERE n IS NOT NULL;
+CREATE INDEX store_proj_browse ON store_proj_entity
+  (user,chat,node,reality,json_extract(level,'$.sort'),json_extract(level,'$.walk'),json_extract(level,'$.gone'));
+CREATE INDEX store_proj_places ON store_proj_entity
+  (user,chat,node,reality,json_extract(level,'$.placeOrder')) WHERE json_extract(level,'$.placeOrder') IS NOT NULL;
+CREATE INDEX store_proj_timeline ON store_proj_story (user,chat,node,reality,desk_ord)
+  WHERE kind IN ('chapter','scene','beat');
+`,
+  },
 ];
 
 /** The tables the store reads and writes, all made by its migrations. */
-export const STORE_TABLES: readonly string[] = ["chat", "message_link", "session", "turn", "path_node", "change", "snapshot", "fold_mark", "world_part", "job", "snapshot_part", "reply_reason", "turn_read", "trial", "store_proj_mark", "store_proj_entity", "store_proj_relation", "store_proj_cast", "store_proj_story", "store_proj_due", "store_search_word"];
+export const STORE_TABLES: readonly string[] = ["chat", "message_link", "session", "turn", "path_node", "change", "snapshot", "fold_mark", "world_part", "job", "snapshot_part", "reply_reason", "turn_read", "trial", "store_proj_mark", "store_proj_entity", "store_proj_relation", "store_proj_cast", "store_proj_story", "store_proj_due", "store_proj_turn", "store_search_word"];
 
 /**
  * Tables that keep something worked out from the state at a path node, by their `user` and `node` columns (a turn's notes, a reply's
