@@ -1,21 +1,22 @@
 // What the data folder holds besides RPE's own data, so that one process writes it at a time (plan
-// §4.1 "One writer"): its lock and the socket the running server answers the command line on.
+// §4.1 "One writer"): its exclusive OS lockfile and the socket the running server answers the
+// command line on.
 //
-// The lock is held by whoever writes: the running server for as long as it runs, and a command that
-// changes something for as long as it writes, while RPE is stopped. It is a file of SQLite's own
-// (`BEGIN EXCLUSIVE` on a database nobody else uses), so the system lets it go when the process that
-// holds it ends however it ends, and no stale lock is left behind; a file beside it says who holds it,
-// for the words a waiter prints. Waiting is polled, never blocking the process.
+// The lock is acquired atomically via `O_CREAT | O_EXCL` on `lock.pid` (0600) with stale-PID
+// reclamation when a prior holder crashed, plus `lock.holder` beside it so waiters print who holds
+// the folder. Waiting is polled asynchronously, never blocking the event loop.
 
-import { Database } from "bun:sqlite";
-import { chmodSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, constants, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { isRecord } from "../shared/json";
 import { OWNER_ONLY_FILE, ownerOnlyFolder, readText, writeWhole } from "./disk";
 
-export const LOCK_FILE = "lock.db";
+export const LOCK_FILE = "lock.pid";
 export const LOCK_HOLDER_FILE = "lock.holder";
 export const COMMAND_SOCKET_FILE = "command.sock";
+
+/** In-process held lock paths so two callers in the same process never mistake each other for stale locks. */
+const inProcessLocks = new Set<string>();
 
 /** The Unix socket the running server answers the command line on: in the data folder, openable by its owner alone. */
 export function commandSocketPath(root: string): string {
@@ -60,6 +61,38 @@ export interface LockOptions {
   onWait?: (holder: LockHolder | null) => void;
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+}
+
+function readLockPid(lockPath: string): number | null {
+  try {
+    const raw = readFileSync(lockPath, "utf8").trim();
+    if (!raw) return null;
+    const pid = Number(raw.split(/\s+/)[0]);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `root`'s lockfile exists and belongs to a live holder. */
+export function isFolderLocked(root: string): boolean {
+  const lockPath = resolve(join(root, LOCK_FILE));
+  if (inProcessLocks.has(lockPath)) return true;
+  const pid = readLockPid(lockPath);
+  if (pid === null) return false;
+  if (pid === process.pid) return inProcessLocks.has(lockPath);
+  return isPidAlive(pid);
+}
+
 /** The holder as its file says; null where there is none or it cannot be read. */
 export async function lockHolder(root: string): Promise<LockHolder | null> {
   try {
@@ -72,7 +105,31 @@ export async function lockHolder(root: string): Promise<LockHolder | null> {
   }
 }
 
-const busy = (error: unknown): boolean => error instanceof Error && (("code" in error && error.code === "SQLITE_BUSY") || /database is locked/i.test(error.message));
+function tryCreateLock(lockPath: string): boolean {
+  if (inProcessLocks.has(lockPath)) return false;
+  try {
+    const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, OWNER_ONLY_FILE);
+    try {
+      writeFileSync(fd, `${process.pid}\n`);
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(lockPath, OWNER_ONLY_FILE);
+    inProcessLocks.add(lockPath);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      // Reclaim stale lock left behind by a crashed process.
+      const existingPid = readLockPid(lockPath);
+      if (existingPid !== null && existingPid !== process.pid && !isPidAlive(existingPid)) {
+        rmSync(lockPath, { force: true });
+        return tryCreateLock(lockPath);
+      }
+      return false;
+    }
+    throw error;
+  }
+}
 
 /**
  * Takes the data folder's lock for `what`, waiting up to `options.waitMs` for another holder; throws
@@ -81,28 +138,12 @@ const busy = (error: unknown): boolean => error instanceof Error && (("code" in 
  */
 export async function takeFolderLock(root: string, what: string, options: LockOptions): Promise<FolderLock> {
   await ownerOnlyFolder(root);
-  const db = new Database(join(root, LOCK_FILE), { create: true });
-  try {
-    chmodSync(join(root, LOCK_FILE), OWNER_ONLY_FILE);
-    // Waiting is this function's own, so that it can say why.
-    db.run("PRAGMA busy_timeout = 0");
-  } catch (error) {
-    db.close();
-    throw error;
-  }
+  const lockPath = resolve(join(root, LOCK_FILE));
   const poll = options.pollMs ?? 25;
   const began = performance.now();
   let said = false;
   for (;;) {
-    try {
-      db.run("BEGIN EXCLUSIVE");
-      break;
-    } catch (error) {
-      if (!busy(error)) {
-        db.close();
-        throw error;
-      }
-    }
+    if (tryCreateLock(lockPath)) break;
     const holder = await lockHolder(root);
     if (!said) {
       said = true;
@@ -110,7 +151,6 @@ export async function takeFolderLock(root: string, what: string, options: LockOp
     }
     const waited = performance.now() - began;
     if (waited >= options.waitMs) {
-      db.close();
       throw new DataFolderBusy(root, holder, options.waitMs);
     }
     await Bun.sleep(Math.min(poll, Math.max(1, options.waitMs - waited)));
@@ -119,8 +159,8 @@ export async function takeFolderLock(root: string, what: string, options: LockOp
   try {
     await writeWhole(holderFile, `${JSON.stringify({ pid: process.pid, what, since: (options.now ?? Date.now)() } satisfies LockHolder)}\n`);
   } catch (error) {
-    db.run("ROLLBACK");
-    db.close();
+    inProcessLocks.delete(lockPath);
+    rmSync(lockPath, { force: true });
     throw error;
   }
   let held = true;
@@ -131,8 +171,8 @@ export async function takeFolderLock(root: string, what: string, options: LockOp
       held = false;
       // The name goes while the lock is still ours: no waiter reads a holder that has let go.
       rmSync(holderFile, { force: true });
-      db.run("ROLLBACK");
-      db.close();
+      inProcessLocks.delete(lockPath);
+      rmSync(lockPath, { force: true });
     },
   };
 }

@@ -1,33 +1,23 @@
 // §4.6, 5.resiliency. One short-lived manager lock, separate from the lifetime writer lock.
-import { Database } from "bun:sqlite";
 import { closeSync, existsSync, fsyncSync, openSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { readText, writeWhole } from "../disk";
 import { isRecord } from "../../shared/json";
 import type { Pulse } from "./runtime";
 import { join } from "node:path";
-import { takeFolderLock, lockHolder, LOCK_FILE, type LockHolder, type FolderLock } from "../data-folder";
+import { isFolderLocked, takeFolderLock, lockHolder, type LockHolder, type FolderLock } from "../data-folder";
 
 export const operationRoot = (data: string) => join(data, ".service");
 
 /** The descriptive holder file alone can survive a crash. Confirm the
- * exclusive SQLite lock without acquiring it or changing the holder. */
+ * exclusive OS lockfile belongs to a live holder without acquiring it or changing the holder. */
 export async function activeOwner(data: string): Promise<LockHolder | null> {
   const root = operationRoot(data);
   const owner = await lockHolder(root);
   if (!owner) return null;
-  const db = new Database(join(root, LOCK_FILE), { readonly: true });
-  try {
-    db.run("PRAGMA busy_timeout = 0");
-    db.query("SELECT count(*) FROM sqlite_master").get();
-    return null;
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "SQLITE_BUSY")) return null;
-    const current = await lockHolder(root);
-    return sameOwner(owner, current) ? owner : null;
-  } finally {
-    db.close();
-  }
+  if (!isFolderLocked(root)) return null;
+  const current = await lockHolder(root);
+  return sameOwner(owner, current) ? owner : null;
 }
 
 export function sameOwner(owner: LockHolder, current: LockHolder | null): boolean {
