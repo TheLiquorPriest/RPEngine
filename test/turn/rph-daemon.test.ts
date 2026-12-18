@@ -733,4 +733,53 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
     },
     30_000,
   );
+
+  test("GET /api/v1/rph/sessions enforces scope.user + before cursor, and /read + /window run on Read Plane with 0 workers", async () => {
+    const dir = tempDataDir("rpe-rph-readplane-");
+    const { server, app, composed, baseUrl, token } = await openComposedApp(dir);
+    try {
+      const svc = composed.rph()!, h = { Authorization: `Bearer ${token}` }, jsonH = { ...h, "Content-Type": "application/json" };
+      const ids: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const res = await fetch(`${baseUrl}/api/v1/rph/sessions`, { method: "POST", headers: jsonH, body: JSON.stringify({ kind: "assistant", title: `Owner Thread ${i}`, scope: { chat: "chat-page" } }) });
+        expect(res.status).toBe(200);
+        ids.push(((await res.json()) as { id: string }).id);
+        await Bun.sleep(5);
+      }
+      const foreign = await svc.daemon.catalog.createSession({ kind: "assistant", title: "Foreign User Thread", scope: { user: "other-user", chat: "chat-page" } });
+      const allRes = await fetch(`${baseUrl}/api/v1/rph/sessions?chat=chat-page&limit=10`, { headers: h });
+      expect(allRes.status).toBe(200);
+      const allBody = (await allRes.json()) as { sessions: Array<{ id: string }>; next?: string };
+      expect(allBody.sessions.map(s => s.id)).not.toContain(foreign.id);
+      expect(allBody.sessions.length).toBe(3);
+      const page1 = (await (await fetch(`${baseUrl}/api/v1/rph/sessions?chat=chat-page&limit=2`, { headers: h })).json()) as { sessions: Array<{ id: string }>; next?: string };
+      expect(page1.sessions.length).toBe(2);
+      expect(page1.next).toBeTruthy();
+      const page2 = (await (await fetch(`${baseUrl}/api/v1/rph/sessions?chat=chat-page&limit=2&before=${encodeURIComponent(page1.next!)}`, { headers: h })).json()) as { sessions: Array<{ id: string }> };
+      expect(page2.sessions.length).toBe(1);
+      expect(new Set([...page1.sessions, ...page2.sessions].map(s => s.id))).toEqual(new Set(ids));
+      const byId = (await (await fetch(`${baseUrl}/api/v1/rph/sessions?chat=chat-page&before=${page1.sessions[1]!.id}`, { headers: h })).json()) as { sessions: Array<{ id: string }> };
+      expect(byId.sessions.map(s => s.id)).toEqual(page2.sessions.map(s => s.id));
+      const foreignCursor = (await (await fetch(`${baseUrl}/api/v1/rph/sessions?chat=chat-page&before=${foreign.id}`, { headers: h })).json()) as { sessions: Array<{ id: string }> };
+      expect(foreignCursor.sessions).toEqual([]);
+      const workersBefore = Object.keys(svc.daemon.workers.state()).length;
+      expect((await fetch(`${baseUrl}/api/v1/rph/sessions/${ids[0]}/read`)).status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/v1/rph/sessions/${ids[0]}/window`)).status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/v1/rph/sessions/${foreign.id}/read`, { headers: h })).status).toBe(404);
+      expect((await fetch(`${baseUrl}/api/v1/rph/sessions/${foreign.id}/window`, { headers: h })).status).toBe(404);
+      const readRes = await fetch(`${baseUrl}/api/v1/rph/sessions/${ids[0]}/read?limit=10`, { headers: h });
+      expect(readRes.status).toBe(200);
+      const readBody = (await readRes.json()) as { session: { id: string }; conversationId: number; entries: unknown[] };
+      expect(readBody.session.id).toBe(ids[0]!);
+      expect(Array.isArray(readBody.entries)).toBe(true);
+      const winRes = await fetch(`${baseUrl}/api/v1/rph/sessions/${ids[0]}/window`, { headers: h });
+      expect(winRes.status).toBe(200);
+      expect(Array.isArray(((await winRes.json()) as { items: unknown[] }).items)).toBe(true);
+      expect(Object.keys(svc.daemon.workers.state()).length).toBe(workersBefore);
+    } finally {
+      await server.stop();
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

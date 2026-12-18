@@ -403,6 +403,7 @@ export interface AgentsRoutesDeps {
     skills(scope: Scope): Promise<DefinitionSkill[]>;
     workflows(scope: Scope): Promise<WorkflowView[]>;
     handed(scope: Scope, agent: string, run?: RunAs): Promise<Handed>;
+    handedAll?(scope: Scope): Promise<Handed[]>;
     generalRuns?(scope: Scope | UserScope): Promise<GeneralRunView[]>;
   };
   scope(user: string, chat: string | null): Scope;
@@ -881,7 +882,18 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       handle: async ({ user, query }) => {
         const chat = query.chat ?? null;
         const at = deps.scope(user, chat);
-        const each = await Promise.all((await deps.definitions.list(at)).map((d) => deps.definitions.handed(at, d.name)));
+        let each: Handed[];
+        if (deps.definitions.handedAll) {
+          each = await deps.definitions.handedAll(at);
+        } else {
+          const memo = new Map<string, Promise<Handed>>();
+          const listed = await deps.definitions.list(at);
+          each = await Promise.all(listed.map((d) => {
+            let pending = memo.get(d.name);
+            if (!pending) memo.set(d.name, pending = deps.definitions.handed(at, d.name));
+            return pending;
+          }));
+        }
         return {
           chat,
           most: each[0]?.tools.most ?? null,
