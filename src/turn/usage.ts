@@ -587,25 +587,25 @@ function callOf(r: CallColumns): CallRow {
   };
 }
 
-const IS_PRICED_SQL = `c.cost_known = 1 AND c.cost IS NOT NULL`;
-const IS_BILLED_SQL = `(COALESCE(json_extract(c.cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(c.cost, '$.billed'), 0) > 0)`;
+const IS_PRICED_SQL = `cost_known = 1 AND cost IS NOT NULL`;
+const IS_BILLED_SQL = `(COALESCE(json_extract(cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(cost, '$.billed'), 0) > 0)`;
 
-/** What a set of call rows `c` adds up to, as SQL: tokens, cache lifetime, and money costs/provenance. */
-const SPENT = `count(*) AS calls, COALESCE(sum(c.input), 0) AS input, COALESCE(sum(c.cache_read), 0) AS cacheRead, COALESCE(sum(c.cache_write), 0) AS cacheWrite,
-  COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning,
-  COALESCE(sum(c.image_output), 0) AS imageOutput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS costTotal,
+/** What a set of call rows adds up to, as SQL: tokens, cache lifetime, and money costs/provenance. */
+const SPENT = `count(*) AS calls, COALESCE(sum(input), 0) AS input, COALESCE(sum(cache_read), 0) AS cacheRead, COALESCE(sum(cache_write), 0) AS cacheWrite,
+  COALESCE(sum(CASE WHEN cache IS NOT NULL AND json_extract(cache, '$.asked') = 'long' THEN cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(output), 0) AS output, COALESCE(sum(reasoning), 0) AS reasoning,
+  COALESCE(sum(image_output), 0) AS imageOutput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.total'), 0) ELSE 0 END), 0) AS costTotal,
   COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN 1 ELSE 0 END), 0) AS billedCalls,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS billedTotal,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND NOT ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS reckonedTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN COALESCE(json_extract(cost, '$.total'), 0) ELSE 0 END), 0) AS billedTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND NOT ${IS_BILLED_SQL} THEN COALESCE(json_extract(cost, '$.total'), 0) ELSE 0 END), 0) AS reckonedTotal,
   COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN 1 ELSE 0 END), 0) AS pricedCalls,
-  COALESCE(sum(CASE WHEN c.cost_known = 1 AND c.cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
-  COALESCE(sum(CASE WHEN c.cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
-  COALESCE(sum(c.cut_short), 0) AS cutShortCalls`;
+  COALESCE(sum(CASE WHEN cost_known = 1 AND cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
+  COALESCE(sum(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
+  COALESCE(sum(cut_short), 0) AS cutShortCalls`;
 
 /** Tokens and money as counted, before any weight is put on them. */
 interface Counted {
@@ -884,6 +884,39 @@ export class CallRows {
   }
 
   /**
+   * Per-turn and per-job token and cost totals computed purely in SQL (`SUM(...) ... GROUP BY`), without materializing JSON-blob rows
+   * (`parts`, `parts_spent`, `cache`, `estimated`).
+   */
+  totalsOfTurns(user: string, turns: readonly string[], weights: UsageWeights, partition?: string): Map<string, { runs: Spent; jobs: Map<string, Spent> }> {
+    const ids = JSON.stringify(turns);
+    const key = traceSelection(this.db, user, ids, partition);
+    const rows = this.db
+      .query<Counted & { turn: string; job: string | null; connection: string }, string[]>(
+        `SELECT turn, job, connection, ${SPENT} FROM call INDEXED BY call_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} GROUP BY 1, 2, 3`,
+      )
+      .all(user, ids, ...key.args);
+    const acc = new Map<string, { runs: Accumulator; jobs: Map<string, Accumulator> }>();
+    for (const r of rows) {
+      let entry = acc.get(r.turn);
+      if (entry === undefined) acc.set(r.turn, (entry = { runs: nothingSpent(), jobs: new Map() }));
+      const by = weightsOf(weights, r.connection);
+      if (r.job === null) add(entry.runs, r, by);
+      else {
+        let jobAcc = entry.jobs.get(r.job);
+        if (jobAcc === undefined) entry.jobs.set(r.job, (jobAcc = nothingSpent()));
+        add(jobAcc, r, by);
+      }
+    }
+    const out = new Map<string, { runs: Spent; jobs: Map<string, Spent> }>();
+    for (const [turn, entry] of acc) {
+      const jobs = new Map<string, Spent>();
+      for (const [job, sum] of entry.jobs) jobs.set(job, whole(sum));
+      out.set(turn, { runs: whole(entry.runs), jobs });
+    }
+    return out;
+  }
+
+  /**
    * What the user's calls of a span spent: in all, and by the definition that made them, by what they were for, by the parts of
    * their requests, by chat (none for a job of no chat) and by the day each began, counted `offset` minutes east of UTC. Each sum
    * is added up connection by connection, so that each connection's calls are weighed by its own weights.
@@ -893,6 +926,17 @@ export class CallRows {
   }
 
   static sums(db: Database, user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): SpanSums {
+    const empty = (): SpanSums => ({
+      total: whole(nothingSpent()),
+      withParts: 0,
+      answerCost: { total: null, calls: 0 },
+      byDefinition: [],
+      byOperation: [],
+      byPart: [],
+      byChat: [],
+      byDay: [],
+    });
+    if (of.turns !== undefined && of.turns.length === 0) return empty();
     const where = ["c.user = ?"];
     const args: (string | number)[] = [user];
     if (partition !== undefined) {
@@ -916,31 +960,97 @@ export class CallRows {
       args.push(JSON.stringify(of.turns));
     }
     const span = where.join(" AND ");
-    /** The span's calls summed by `key`, the one that weighs most first; then the one that sent and wrote most, then by the key. */
-    const by = (key: string, first: readonly (string | number)[] = []): { key: string | null; spent: Spent }[] => {
-      const sums = new Map<string | null, Accumulator>();
-      for (const r of db.query<Counted & { cut: string | null; connection: string }, (string | number)[]>(`SELECT ${key} AS cut, c.connection AS connection, ${SPENT} FROM call c WHERE ${span} GROUP BY 1, 2`).all(...first, ...args)) {
-        let sum = sums.get(r.cut);
-        if (sum === undefined) sums.set(r.cut, (sum = nothingSpent()));
-        add(sum, r, weightsOf(weights, r.connection));
-      }
-      return [...sums]
-        .map(([cut, sum]) => ({ key: cut, spent: whole(sum) }))
-        .sort((a, b) => b.spent.weighted - a.spent.weighted || b.spent.input + b.spent.output - (a.spent.input + a.spent.output) || (a.key === b.key ? 0 : a.key === null ? 1 : b.key === null ? -1 : a.key < b.key ? -1 : 1));
+    // Single indexed CTE scan computes total, byDefinition, byOperation, byChat, byDay, withParts, and answerCost in one pass
+    // instead of scanning `call` six separate times.
+    type GroupedRow = Counted & {
+      definition: string;
+      operation: string | null;
+      chat: string | null;
+      day: string;
+      connection: string;
+      withParts: number;
+      answerCostTotal: number | null;
+      answerCostCalls: number;
     };
+    const grouped = db
+      .query<GroupedRow, (string | number)[]>(
+        `WITH base AS (
+           SELECT c.definition, c.operation, c.chat, strftime('%Y-%m-%d', (c.started + ?) / 1000, 'unixepoch') AS day, c.connection,
+             c.input, c.cache_read, c.cache_write, c.output, c.reasoning, c.image_output, c.cost_known, c.cost, c.cut_short, c.parts, c.answer_cost,
+             CASE WHEN c.cache IS NOT NULL AND json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END AS cw_long,
+             CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL THEN 1 ELSE 0 END AS is_priced,
+             CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL AND (COALESCE(json_extract(c.cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(c.cost, '$.billed'), 0) > 0) THEN 1 ELSE 0 END AS is_billed,
+             CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END AS c_total
+           FROM call c WHERE ${span}
+         )
+         SELECT definition, operation, chat, day, connection,
+           count(*) AS calls,
+           COALESCE(sum(input), 0) AS input,
+           COALESCE(sum(cache_read), 0) AS cacheRead,
+           COALESCE(sum(cache_write), 0) AS cacheWrite,
+           COALESCE(sum(cw_long), 0) AS cacheWriteLong,
+           COALESCE(sum(output), 0) AS output,
+           COALESCE(sum(reasoning), 0) AS reasoning,
+           COALESCE(sum(image_output), 0) AS imageOutput,
+           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
+           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
+           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
+           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
+           COALESCE(sum(c_total), 0) AS costTotal,
+           COALESCE(sum(is_billed), 0) AS billedCalls,
+           COALESCE(sum(CASE WHEN is_billed = 1 THEN c_total ELSE 0 END), 0) AS billedTotal,
+           COALESCE(sum(CASE WHEN is_priced = 1 AND is_billed = 0 THEN c_total ELSE 0 END), 0) AS reckonedTotal,
+           COALESCE(sum(is_priced), 0) AS pricedCalls,
+           COALESCE(sum(CASE WHEN cost_known = 1 AND cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
+           COALESCE(sum(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
+           COALESCE(sum(cut_short), 0) AS cutShortCalls,
+           COALESCE(sum(parts IS NOT NULL), 0) AS withParts,
+           sum(answer_cost) AS answerCostTotal,
+           count(answer_cost) AS answerCostCalls
+         FROM base GROUP BY 1, 2, 3, 4, 5`,
+      )
+      .all(offset * 60_000, ...args);
+    if (grouped.length === 0) return empty();
     const total = nothingSpent();
     let withParts = 0;
-    for (const r of db.query<Counted & { connection: string; withParts: number | null }, (string | number)[]>(`SELECT c.connection AS connection, ${SPENT}, sum(c.parts IS NOT NULL) AS withParts FROM call c WHERE ${span} GROUP BY 1`).all(...args)) {
-      add(total, r, weightsOf(weights, r.connection));
-      withParts += r.withParts ?? 0;
+    let answerCostTotal = 0;
+    let answerCostCalls = 0;
+    const defMap = new Map<string, Accumulator>();
+    const opMap = new Map<string | null, Accumulator>();
+    const chatMap = new Map<string | null, Accumulator>();
+    const dayMap = new Map<string, Accumulator>();
+    const bump = <K>(map: Map<K, Accumulator>, k: K, row: Counted, by: Weights): void => {
+      let acc = map.get(k);
+      if (acc === undefined) map.set(k, (acc = nothingSpent()));
+      add(acc, row, by);
+    };
+    for (const r of grouped) {
+      const by = weightsOf(weights, r.connection);
+      add(total, r, by);
+      withParts += r.withParts;
+      if (r.answerCostCalls > 0) {
+        answerCostCalls += r.answerCostCalls;
+        answerCostTotal += r.answerCostTotal ?? 0;
+      }
+      bump(defMap, r.definition, r, by);
+      bump(opMap, r.operation, r, by);
+      bump(chatMap, r.chat, r, by);
+      bump(dayMap, r.day, r, by);
     }
-    const partsRaw = db
-      .query<{ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number }, (string | number)[]>(
-        `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
-           COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
-         FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`,
-      )
-      .all(...args);
+    const sortByWeight = <K extends string | null>(map: Map<K, Accumulator>): { key: K; spent: Spent }[] =>
+      [...map]
+        .map(([cut, sum]) => ({ key: cut, spent: whole(sum) }))
+        .sort((a, b) => b.spent.weighted - a.spent.weighted || b.spent.input + b.spent.output - (a.spent.input + a.spent.output) || (a.key === b.key ? 0 : a.key === null ? 1 : b.key === null ? -1 : a.key < b.key ? -1 : 1));
+    const partsRaw =
+      withParts === 0
+        ? []
+        : db
+            .query<{ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number }, (string | number)[]>(
+              `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
+                 COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
+               FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`,
+            )
+            .all(...args);
     const partsSpentRows = db
       .query<{ part: RequestPartKind; name: string | null; calls: number; tokens: number; cacheRead: number; cacheWrite: number; costSum: number | null; pricedCalls: number }, (string | number)[]>(
         `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
@@ -969,21 +1079,16 @@ export class CallRows {
       }
     }
     const parts = [...byPartMap.values()].sort((a, b) => b.tokens - a.tokens || (a.part < b.part ? -1 : a.part > b.part ? 1 : (a.name ?? "") < (b.name ?? "") ? -1 : (a.name ?? "") > (b.name ?? "") ? 1 : 0));
-    const answerRow = db
-      .query<{ total: number | null; calls: number }, (string | number)[]>(
-        `SELECT sum(c.answer_cost) AS total, count(c.answer_cost) AS calls FROM call c WHERE ${span} AND c.answer_cost IS NOT NULL`,
-      )
-      .get(...args);
     return {
       total: whole(total),
       withParts,
-      answerCost: { total: answerRow && answerRow.calls > 0 ? answerRow.total : null, calls: answerRow?.calls ?? 0 },
-      byDefinition: by("c.definition").map((r) => ({ definition: r.key ?? "", spent: r.spent })),
-      byOperation: by("c.operation").map((r) => ({ operation: r.key as AgentOperation | null, spent: r.spent })),
+      answerCost: { total: answerCostCalls > 0 ? answerCostTotal : null, calls: answerCostCalls },
+      byDefinition: sortByWeight(defMap).map((r) => ({ definition: r.key, spent: r.spent })),
+      byOperation: sortByWeight(opMap).map((r) => ({ operation: r.key as AgentOperation | null, spent: r.spent })),
       byPart: parts,
-      byChat: by("c.chat").map((r) => ({ chat: r.key, spent: r.spent })),
-      byDay: by("strftime('%Y-%m-%d', (c.started + ?) / 1000, 'unixepoch')", [offset * 60_000])
-        .map((r) => ({ day: r.key ?? "", spent: r.spent }))
+      byChat: sortByWeight(chatMap).map((r) => ({ chat: r.key, spent: r.spent })),
+      byDay: [...dayMap]
+        .map(([day, sum]) => ({ day, spent: whole(sum) }))
         .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)),
     };
   }

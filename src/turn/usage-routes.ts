@@ -373,6 +373,10 @@ export function usageOps(deps: UsageRoutesDeps) {
       }
       if (ask.turns !== undefined) {
         const played = runs.newestPlayed(user, ask.turns, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
+        if (played.length === 0) {
+          const empty = calls.sums(user, { turns: [] }, offset, weights);
+          return { from: null, to: to ?? null, turns: 0, ...empty, ...beside };
+        }
         const sums = calls.sums(user, { turns: played.flatMap((p) => p.under) }, offset, weights);
         return { from: played.at(-1)?.received ?? null, to: to ?? null, turns: played.length, ...sums, ...beside };
       }

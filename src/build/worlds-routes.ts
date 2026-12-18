@@ -415,8 +415,17 @@ export function worldsRoutes(service: WorldService, bodyBytes: number) {
       access: "page",
       group: "worlds",
       does: "Every thing of the draft as a chat would start from it, with its size, where it is and whose it is, and the same by owner. A draft whose calendar or start does not read is refused naming which.",
+      query: { includePicks: opt(T, "`false` to omit the `pick` map from the list payload.") },
       reply: shape.json(),
-      handle: ({ params, user }) => guarded(async () => (await service.things(user, params.world, { op: "list" })) as never),
+      handle: ({ params, query, user }) =>
+        guarded(async () => {
+          const res = await service.things(user, params.world, { op: "list" });
+          if (query.includePicks === "false" && res.list) {
+            const { pick: _pick, ...lean } = res.list;
+            return { ...res, list: lean } as never;
+          }
+          return res as never;
+        }),
     }),
     route({
       method: "GET",

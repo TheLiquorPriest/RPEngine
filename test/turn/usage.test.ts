@@ -473,3 +473,53 @@ test("the HUD's meter counts a turn's tokens as sent plus written: what was read
   });
   expect(meterOf(b.db, USER, CHAT, 20)?.turn).toEqual({ calls: 2, tokens: 19_550, ms: 0, lookups: 3 });
 });
+
+test("single-CTE SQL sums and totalsOfTurns aggregate 1,500+ calls under 50 ms without parsing JSON-blob rows", async () => {
+  const b = await bed();
+  const parts = JSON.stringify([
+    { part: "opening", chars: 6_000, tokens: 1_500 },
+    { part: "prompt", name: "lore", chars: 8_000, tokens: 2_000 },
+    { part: "briefing", name: "world-state", chars: 7_600, tokens: 1_900 },
+  ]);
+  const partsSpent = JSON.stringify([
+    { part: "opening", tokens: 1_500, cacheRead: 1_000, cacheWrite: 200, cost: 0.002 },
+    { part: "prompt", name: "lore", tokens: 2_000, cacheRead: 1_500, cacheWrite: 100, cost: 0.003 },
+  ]);
+  const cost = JSON.stringify({ input: 0.001, output: 0.002, cacheRead: 0.0001, cacheWrite: 0.0002, total: 0.0033 });
+  const cache = JSON.stringify({ asked: "long", marks: [{ at: "system", index: 0, lifetime: "long" }] });
+  const count = 1_500;
+  await b.writes.run((db) => {
+    const ins = db.prepare(
+      "INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    );
+    for (let i = 0; i < count; i++) {
+      const turn = `t-${i % 50}`;
+      const job = i % 10 === 0 ? `j-${i % 5}` : null;
+      ins.run(USER, `r-${i % 50}`, `a-${i % 5}`, i, T0 + i * 100, T0 + i * 100 + 50, CHAT, turn, job, i % 2 === 0 ? "author" : "gm", null, job ? "job" : "lead", null, "model-gull", "conn-harbor", "harbor", "high", null, 5_000, 1_000, 500, 300, 50, 0, cost, 1, partsSpent, 0.001, 0, null, 0, parts, cache, "stop", null);
+    }
+  });
+
+  const t0 = performance.now();
+  const sums = b.calls.sums(USER, {}, 0, SHIPPED);
+  const sumsMs = performance.now() - t0;
+  expect(sums.total.calls).toBe(count);
+  expect(sums.total.input).toBe(count * 5_000);
+  expect(sums.total.cost.total).toBeCloseTo(count * 0.0033, 6);
+  expect(sums.answerCost).toEqual({ calls: count, total: expect.closeTo(count * 0.001, 6) });
+  expect(sums.byDefinition.map((d) => d.definition)).toEqual(["author", "gm"]);
+  expect(sums.byPart.find((p) => p.part === "prompt")?.cost).toBeCloseTo(count * 0.003, 6);
+  expect(sumsMs).toBeLessThan(50);
+
+  const turns = Array.from({ length: 50 }, (_, i) => `t-${i}`);
+  const t1 = performance.now();
+  const totals = b.calls.totalsOfTurns(USER, turns, SHIPPED);
+  const totalsMs = performance.now() - t1;
+  expect(totals.size).toBe(50);
+  let totalCalls = 0;
+  for (const entry of totals.values()) {
+    totalCalls += entry.runs.calls;
+    for (const j of entry.jobs.values()) totalCalls += j.calls;
+  }
+  expect(totalCalls).toBe(count);
+  expect(totalsMs).toBeLessThan(50);
+});
