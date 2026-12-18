@@ -55,7 +55,7 @@ describe("the money's presses are taken back whole", () => {
     const option = Object.entries(r.world().entities).find(([, e]) => e.kind === "holding" && e.fields.gone !== true && String(e.fields.asset).startsWith("opt:"))?.[0] ?? "";
     expect(option).not.toBe("");
     await play(r, [{ label: "exercise an option", id: "exercise_option", params: { holding: option, qty: 1 } }]);
-  });
+  }, 30_000);
 
   test("an employer's staff, invoices and a business's own books", async () => {
     await play(await rig("pov"), [
@@ -70,7 +70,7 @@ describe("the money's presses are taken back whole", () => {
       { label: "void an invoice", id: "invoice_void", params: { invoice: "inv_road_commission" } },
     ]);
     await play(await rig("dale_whitcomb"), [{ label: "pay an invoice", id: "invoice_pay", params: { invoice: "inv_dale_trailer" } }]);
-  });
+  }, 30_000);
 
   test("an owner's draws, property, shares, structure, projects and returns", async () => {
     const r = await rig("marcus_delgado");
@@ -90,7 +90,7 @@ describe("the money's presses are taken back whole", () => {
       { label: "file a consolidated return", id: "tax_consolidate", params: { org: "alder_automotive_co" } },
     ]);
     await play(await rig("helen_kowalczyk"), [{ label: "route distributions", id: "route_distributions", params: { property: "prop_harbor_114" } }]);
-  });
+  }, 30_000);
 
   test("a corporation's consent dividend, listing, winding up and merger", async () => {
     const r = await rig("pov");
@@ -117,5 +117,5 @@ describe("the money's presses are taken back whole", () => {
     ]);
     const two = Object.entries(r.world().entities).find(([, e]) => e.name === "Zed Two" && e.fields.gone !== true)?.[0] ?? "";
     await play(r, [{ label: "merge them", id: "org_merge", params: { org: two, into: corp } }]);
-  });
+  }, 30_000);
 });

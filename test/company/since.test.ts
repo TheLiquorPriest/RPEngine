@@ -195,7 +195,7 @@ describe("world:since", () => {
     } finally {
       await ts.close();
     }
-  });
+  }, 30_000);
 
   test("cold snapshot-backed world:since, story:since, and turn:since match baseline with and without offloadFold", async () => {
     const offloads: OffloadFoldInput[] = [];

@@ -13,7 +13,29 @@ import { ALL_PACKS } from "../../src/packs/index";
 /** Every event type the engine and its packs register, as each pack registers it: the engine's own list of the kinds of change. */
 export function registeredTypes(reg: Registry): string[] {
   const types = coreEventTypes(() => reg).map((d) => d.type);
-  const recorder = new Proxy({} as CoreRegistry, { get: (_target, key) => (key === "event" ? (d: EventTypeDef) => void types.push(d.type) : () => undefined) });
+  const noop = () => undefined;
+  const recorder: CoreRegistry = {
+    kind: noop,
+    relation: noop,
+    event: (d: EventTypeDef) => void types.push(d.type),
+    guard: noop,
+    effect: noop,
+    service: noop,
+    query: noop,
+    formula: noop,
+    renderer: noop,
+    action: noop,
+    rule: noop,
+    schedule: noop,
+    table: noop,
+    materializer: noop,
+    process: noop,
+    proposal: noop,
+    lint: noop,
+    view: noop,
+    membership: noop,
+    orgSection: noop,
+  };
   for (const pack of ALL_PACKS) pack.register(recorder);
   return types;
 }

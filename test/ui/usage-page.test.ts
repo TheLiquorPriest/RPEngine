@@ -68,23 +68,36 @@ async function played(): Promise<UsagePages> {
 }
 
 /** A page's client whose calls are answered by the routes themselves, each call noted. */
-function clientOver(p: UsagePages): { client: Pick<RpeClient, "call">; asked: { key: string; query: unknown }[] } {
+function clientOver(p: UsagePages): { client: Pick<RpeClient, "call">; asked: { key: string; query: unknown }[]; settled(): Promise<void>; hasPending(): boolean } {
   const asked: { key: string; query: unknown }[] = [];
+  const pending = new Set<Promise<unknown>>();
   const call = async (key: string, params: Readonly<Record<string, string>>, options?: { query?: Record<string, string | number> }): Promise<unknown> => {
     asked.push({ key, query: options?.query });
-    if (key === "GET /api/v1/usage") return p.span(options?.query ?? {});
-    if (key === "POST /api/v1/usage/read-in") return p.readIn();
-    if (key === "GET /api/v1/chats/:chat/turns/:turn/use") return p.use(params.turn ?? "", params.chat);
-    if (key === "GET /api/v1/chats") return { chats: [{ id: CHAT, name: "The salt marsh", lastTurnAt: T0, running: false, played: true, world: null }] };
-    throw new Error(`not asked here: ${key}`);
+    const run = async (): Promise<unknown> => {
+      if (key === "GET /api/v1/usage") return p.span(options?.query ?? {});
+      if (key === "POST /api/v1/usage/read-in") return p.readIn();
+      if (key === "GET /api/v1/chats/:chat/turns/:turn/use") return p.use(params.turn ?? "", params.chat);
+      if (key === "GET /api/v1/chats") return { chats: [{ id: CHAT, name: "The salt marsh", lastTurnAt: T0, running: false, played: true, world: null }] };
+      throw new Error(`not asked here: ${key}`);
+    };
+    const work = run();
+    pending.add(work);
+    try {
+      return await work;
+    } finally {
+      pending.delete(work);
+    }
   };
-  return { client: { call: call as RpeClient["call"] }, asked };
+  const settled = async (): Promise<void> => {
+    while (pending.size > 0) await Promise.allSettled([...pending]);
+  };
+  return { client: { call: call as RpeClient["call"] }, asked, settled, hasPending: () => pending.size > 0 };
 }
 
 /** The Usage page drawn in a shell as the shell's frame draws it, from the routes; the page it stands on is closed after the test. */
 async function drawn(p: UsagePages, shell: Shell, chat: string | null = CHAT) {
   page ??= openPage();
-  const { client, asked } = clientOver(p);
+  const { client, asked, settled, hasPending } = clientOver(p);
   const gone: Route[] = [];
   const app = { shell, client, go: (route: Route) => gone.push(route) } as unknown as UiApp;
   const root = page.document.createElement("div") as PageElement;
@@ -93,7 +106,18 @@ async function drawn(p: UsagePages, shell: Shell, chat: string | null = CHAT) {
   });
   /** Lets the page's reads, and the reads they lead to, come back. */
   const read = async (): Promise<void> => {
-    for (let i = 0; i < 12; i++) await act(() => settle());
+    while (true) {
+      await act(async () => {
+        await settle();
+      });
+      if (!hasPending()) break;
+      await act(async () => {
+        await settled();
+      });
+    }
+    await act(async () => {
+      await settle();
+    });
   };
   await read();
   const text = (): string => root.textContent.replace(/\s+/g, " ");

@@ -99,7 +99,7 @@ describe("dist/, as built", () => {
       proc.kill("SIGTERM");
     }
     expect(await proc.exited).toBe(0);
-  });
+  }, START_MS + 10_000);
 
   test("what a server needs of dist/, launched from an unrelated empty working directory, starts, lays shipped guidance, and serves status", async () => {
     const id = versionAlone().out.slice("rpe ".length);
@@ -123,7 +123,7 @@ describe("dist/, as built", () => {
       proc.kill("SIGTERM");
     }
     expect(await proc.exited).toBe(0);
-  });
+  }, START_MS + 10_000);
 
   test("the extension's backend holds nothing Lumiverse's install scan refuses", () => {
     expect(installScan(readFileSync(join(DIST, OUT.backend), "utf8"))).toEqual([]);

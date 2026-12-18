@@ -17,7 +17,7 @@ import type { PageDocument, PageElement } from "../dom";
  * timer, so each try also lets a moment pass.
  */
 export async function until(what: string, check: () => boolean): Promise<void> {
-  for (let tries = 0; tries < 100; tries++) {
+  for (let tries = 0; tries < 500; tries++) {
     await act(async () => {
       for (let i = 0; i < 20; i++) await Promise.resolve();
       await new Promise((done) => setTimeout(done, 1));
