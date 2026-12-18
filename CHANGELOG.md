@@ -2,6 +2,31 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.2.00 "Balbo" (alpha), 18 Dec 2026
+
+Carries RPH 2.1.1.9.00 "Woodhall" on Pi 1.10.0.
+
+### Changed
+
+- Every hot desk and world view — Play, GM desks (People, Money, Organizations, Story, Routines), Cast, Places, Quests, World Search, and Turn summaries — now reads directly from indexed SQLite projections instead of replaying full chat histories on RPE's main thread, keeping page switches and live status responsive on large, multi-hundred-turn chats.
+- Background and scheduled jobs, standing actor stretches, interrupted turn resumption, live Director steer/follow-up/stop controls, and confirmation-gated tools now run natively on the harness rather than through legacy compatibility shims.
+- Live connections now use `/api/v1/rph/chord-ws` so reverse proxies that only forward `/api/v1/*` keep Direct streaming working, and automatically fall back within two seconds to a chunked, token-renewing Lumiverse relay when WebSockets are blocked.
+- Switching between Assistant, Live, Jobs, Actor Studio, and Bootstrap now shares a single persistent live connection and keeps visited tabs ready so moving across desks is instant.
+
+### Mended
+
+- Opening carried-forward Assistant threads, standing actors, or background jobs on Linux no longer fails with a startup environment-size error when the full toolset is attached, and multiple conversations sharing one large legacy database now coordinate safely inside one worker without colliding on database locks.
+- Opening Play on carried-forward chats whose earlier turns predate live session IDs no longer fails with a "stale" error or blocks the server folding old history.
+- Listing Assistant threads and chat sessions now filters inside SQLite so older Assistant threads are never crowded out by hundreds of background jobs.
+- Tools set to ask for confirmation now pause on a native approval card that resumes cleanly across restarts instead of returning an error.
+- Reloading the Lumiverse extension while the monitor is already running now settles the connection banner to Running within a second instead of stalling in Checking, and a single slow request no longer drops an otherwise healthy connection.
+- Improved standalone Assistant composer sizing below banners and mobile navigation, cleaned up Actor Studio row layout, and fixed status banner spacing.
+
+### To know before you update
+
+- Existing chat databases keep their current fold format; indexes build on demand off the main thread without replaying or altering saved history.
+- Update Lumiverse and press Update for RPE as usual; no manual steps are needed.
+
 ## 4.1.1.1.00 "Adalgrim" (alpha), 18 Dec 2026
 
 Carries RPH 2.1.1.8.00 "Budgeford" on Pi 1.10.0.
