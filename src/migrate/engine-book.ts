@@ -7,8 +7,7 @@
 // before, what it removed and anything it could not after. The regex scripts are never offered. The press, its route and
 // the list it rests on are in this one file, so that if the owner rules for the list alone (N-17) the press comes out here.
 
-import type { Database } from "bun:sqlite";
-import { type Area, route, RouteError, shape } from "../app";
+import { type Area, type PgQueryable, route, RouteError, shape } from "../app";
 import type { AppConfig } from "../app/config";
 import type { WriteQueue } from "../app/database";
 import { type ChatNow, goingBack, goingBackFacts, noGoingBack, PREVIOUS_BRANCH_SETTING, PREVIOUS_PERMISSIONS, previousBranch, sayNoGoingBack } from "./going-back";
@@ -24,7 +23,7 @@ export interface EngineBookDoor {
 }
 
 export interface GoingBackDeps {
-  db: Database;
+  db: PgQueryable;
   writes: WriteQueue;
   config: AppConfig;
   globalConfig: string;
@@ -95,7 +94,7 @@ export function goingBackActs(deps: GoingBackDeps) {
   return {
     /** Going back as it stands: its steps with the configured branch, the chats moved onto RPE's connections since the swap, the permissions by name, what the previous build put in Lumiverse and the books of it that can be removed. It changes nothing. */
     async read(user: string) {
-      const at = noGoingBack(deps.db, user);
+      const at = await noGoingBack(deps.db, user);
       const d = deps.door();
       let chats: readonly ChatNow[] | null = null;
       let books: { book: string; name: string; entries: number; chats: { chat: string; name: string }[] }[] | null = null;
@@ -114,14 +113,14 @@ export function goingBackActs(deps: GoingBackDeps) {
         booksWhy = `Lumiverse could not be read: ${error instanceof Error ? error.message : String(error)}`;
       }
       const branch = await previousBranch(deps.globalConfig);
-      const facts = goingBackFacts(deps.db, user, { identifier: deps.identifier, branch, rpe: deps.config.lumiverse.connections, own: null, chats });
+      const facts = await goingBackFacts(deps.db, user, { identifier: deps.identifier, branch, rpe: deps.config.lumiverse.connections, own: null, chats });
       const [, ...steps] = goingBack({ ...facts, downRun: false });
-      const left = lastReport(deps.db, user)?.lumiverse ?? null;
+      const left = (await lastReport(deps.db, user))?.lumiverse ?? null;
       return { branch, steps: steps.map((s) => s.trim()), permissions: [...PREVIOUS_PERMISSIONS], said: at, lumiverse: left === null ? null : { ...left }, books, booksWhy };
     },
     /** Removes one engine book of the previous build and takes it out of every chat it is attached to, through Lumiverse's own routes as him; only after he said he will not go back. */
     async removeBook(user: string, name: string) {
-      if (noGoingBack(deps.db, user) === null) throw new RouteError(409, "Nothing that the previous build put in Lumiverse is removed until you have said, on this page, that you will not go back.");
+      if ((await noGoingBack(deps.db, user)) === null) throw new RouteError(409, "Nothing that the previous build put in Lumiverse is removed until you have said, on this page, that you will not go back.");
       const d = deps.door();
       if (d === null) throw new RouteError(409, "RPE is not set up for a Lumiverse, so it reaches no book of yours.");
       const book = (await d.books()).find((b) => b.id === name);
@@ -164,7 +163,7 @@ export function goingBackRoutes(deps: GoingBackDeps) {
       handle: async ({ user, body }) => {
         if (!body.sure) throw new RouteError(400, "Confirm that you will not go back: nothing is kept otherwise.");
         const at = new Date(deps.now()).toISOString();
-        return { said: await deps.writes.run((db) => sayNoGoingBack(db, user, at), "your word that you will not go back") };
+        return { said: await deps.writes.run(async (tx) => await sayNoGoingBack(tx, user, at), "your word that you will not go back") };
       },
     }),
     route({

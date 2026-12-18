@@ -9,7 +9,7 @@
 // turn's area as `Areas.at` does (`H/core/areas.ts:106-109`): that record's generation's document,
 // else the index the record names. A turn no generation played holds the files of the turn before it.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { recHarnessOf } from "./today/harness-record";
 import { isRecord } from "../shared/json";
 import type { Rec } from "../shared/ledger";
@@ -110,18 +110,25 @@ export function areaSource(record: Rec): { generation: string; index: string | n
 }
 
 /** Today's record of an imported turn's swipe, as the import kept it beside the turn; null for a turn that holds none. */
-export function recordOf(db: Database, user: string, turn: string): Rec | null {
-  const row = db.query<{ record: string }, [string, string]>("SELECT record FROM imported_record WHERE user = ? AND turn = ?").get(user, turn);
+export async function recordOf(db: PgQueryable, user: string, turn: string): Promise<Rec | null> {
+  const row = await db.get<{ record: string }>(
+    'SELECT record FROM imported_record WHERE "user" = $1 AND turn = $2',
+    [user, turn],
+  );
   return row === null ? null : (JSON.parse(row.record) as Rec);
 }
 
 /** The turns the store holds of a chat's import, each with today's record of its swipe, ancestors first. */
-export function importedTurns(db: Database, s: UserStore, chat: string): ImportedTurn[] {
-  const rows = db.query<{ turn: string; message: string; swipe: number; record: string }, [string, string]>("SELECT turn, message, swipe, record FROM imported_record WHERE user = ? AND chat = ?").all(s.id, chat);
-  const out = rows.flatMap((r) => {
-    const turn = s.turn(r.turn);
-    return turn === null ? [] : [{ turn, message: r.message, swipe: r.swipe, record: JSON.parse(r.record) as Rec }];
-  });
+export async function importedTurns(db: PgQueryable, s: UserStore, chat: string): Promise<ImportedTurn[]> {
+  const rows = await db.all<{ turn: string; message: string; swipe: number; record: string }>(
+    'SELECT turn, message, swipe, record FROM imported_record WHERE "user" = $1 AND chat = $2',
+    [s.id, chat],
+  );
+  const out: ImportedTurn[] = [];
+  for (const r of rows) {
+    const turn = await s.turn(r.turn);
+    if (turn !== null) out.push({ turn, message: r.message, swipe: r.swipe, record: JSON.parse(r.record) as Rec });
+  }
   return out.sort((a, b) => a.turn.depth - b.turn.depth || a.turn.created - b.turn.created || a.swipe - b.swipe);
 }
 
@@ -135,17 +142,23 @@ export interface PathTurn extends ImportedTurn {
  * those it shares with the chat it was made from, which hold its history as today's branch held it
  * (`H/core/areas.ts:18-19`). Each with today's record of its swipe, in the path's order.
  */
-export function pathTurns(db: Database, s: UserStore, chat: string): PathTurn[] {
-  if (s.chat(chat) === null) return [];
-  const record = db.query<{ message: string; swipe: number; record: string }, [string, string]>("SELECT message, swipe, record FROM imported_record WHERE user = ? AND turn = ?");
-  return s.path(chat).flatMap((entry, at) =>
-    entry.user
-      ? []
-      : s.swipes(chat, entry.message).flatMap((turn) => {
-          const r = record.get(s.id, turn.id);
-          return r === null ? [] : [{ turn, message: r.message, swipe: r.swipe, record: JSON.parse(r.record) as Rec, at }];
-        }),
-  );
+export async function pathTurns(db: PgQueryable, s: UserStore, chat: string): Promise<PathTurn[]> {
+  if ((await s.chat(chat)) === null) return [];
+  const entries = await s.path(chat);
+  const out: PathTurn[] = [];
+  for (let at = 0; at < entries.length; at++) {
+    const entry = entries[at]!;
+    if (entry.user) continue;
+    const swipes = await s.swipes(chat, entry.message);
+    for (const turn of swipes) {
+      const r = await db.get<{ message: string; swipe: number; record: string }>(
+        'SELECT message, swipe, record FROM imported_record WHERE "user" = $1 AND turn = $2',
+        [s.id, turn.id],
+      );
+      if (r !== null) out.push({ turn, message: r.message, swipe: r.swipe, record: JSON.parse(r.record) as Rec, at });
+    }
+  }
+  return out;
 }
 
 /** A file a turn changed: its text as the turn left it, or null where the turn removed it, and as the turn before it left it (null: it was not there). */
@@ -174,7 +187,7 @@ export class TurnAreas {
 
   constructor(
     private readonly today: Today,
-    private readonly db: Database,
+    private readonly db: PgQueryable,
     private readonly s: UserStore,
     items: readonly Item[],
   ) {
@@ -202,7 +215,7 @@ export class TurnAreas {
   /** A turn's own area, by path: what it ended with; null where no generation played it, or its area isn't carried or doesn't read. */
   async ownArea(turn: TurnRow): Promise<Map<string, AreaFile> | null> {
     if (this.own.has(turn.id)) return this.own.get(turn.id) ?? null;
-    const record = recordOf(this.db, this.s.id, turn.id);
+    const record = await recordOf(this.db, this.s.id, turn.id);
     const source = record === null ? null : areaSource(record);
     let area: Area | null = null;
     if (source !== null) {
@@ -230,10 +243,10 @@ export class TurnAreas {
    * null where none has.
    */
   async latest(chat: string): Promise<Map<string, AreaFile> | null> {
-    const path = this.s.path(chat);
+    const path = await this.s.path(chat);
     for (let i = path.length - 1; i >= 0; i--) {
       const id = path[i]?.turn ?? null;
-      const turn = id === null ? null : this.s.turn(id);
+      const turn = id === null ? null : await this.s.turn(id);
       const files = turn === null ? null : await this.ownArea(turn);
       if (files !== null) return files;
     }
@@ -245,7 +258,7 @@ export class TurnAreas {
     const seen = new Set<string>();
     for (let at = turn.parent; at !== null && !seen.has(at); ) {
       seen.add(at);
-      const earlier = this.s.turn(at);
+      const earlier = await this.s.turn(at);
       if (earlier === null) break;
       const files = await this.ownArea(earlier);
       if (files !== null) return files;

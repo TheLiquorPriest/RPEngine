@@ -38,6 +38,6 @@ export function openCopy(path: string): QuietDb {
     bytes[18] = 1;
     bytes[19] = 1;
   }
-  const db = Database.deserialize(bytes, true);
+  const db = Database.deserialize(bytes, { readonly: true });
   return { db, close: () => db.close() };
 }

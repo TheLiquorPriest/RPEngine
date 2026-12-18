@@ -13,9 +13,9 @@
 import type { Setting } from "../app/setting-list";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import { openRpePostgres, type PgQueryable } from "../app";
 import { NO_OWNER } from "../app/auth";
 import { type DataPaths, dataPaths, type Env, loadConfig, prepareDataFolder } from "../app/config";
-import { openDatabase } from "../app/database";
 import { migrate as migrateTables, Migrations } from "../app/migrations";
 import { diskTexts, readConfig } from "../app/config-read";
 import { BUILD_MIGRATIONS } from "../build/schema";
@@ -85,13 +85,34 @@ export interface MigrateResult {
  * build left chats paused on. Read under SQLite's locks, or as an unchanging file where no log is
  * there (a read-only open of a database in write-ahead mode would otherwise make its index file beside it).
  */
+function sqliteHasTable(db: Database, name: string): boolean {
+  return (db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.n ?? 0) > 0;
+}
+
 export function earlierRuns(file: string, user: string): { previous: MigrationReport | null; users: string[]; answers: PauseAnswer[] } {
   if (!existsSync(file)) return { previous: null, users: [], answers: [] };
   const quiet = !existsSync(`${file}-wal`) && !existsSync(`${file}-shm`);
   const locked = quiet ? null : new Database(file, { readonly: true });
   const opened = locked === null ? openQuiet(file) : { db: locked, close: () => locked.close() };
   try {
-    return { previous: lastReport(opened.db, user), users: runUsers(opened.db), answers: answersOf(opened.db, user) };
+    const db = opened.db;
+    const hasRun = sqliteHasTable(db, "migration_run");
+    const previous = hasRun
+      ? (() => {
+          const row = db.query<{ report: string }, [string]>("SELECT report FROM migration_run WHERE user = ? ORDER BY at DESC, rowid DESC LIMIT 1").get(user);
+          return row === null ? null : (JSON.parse(row.report) as MigrationReport);
+        })()
+      : null;
+    const users = hasRun
+      ? db.query<{ user: string }, []>("SELECT DISTINCT user FROM migration_run ORDER BY user").all().map((r) => r.user)
+      : [];
+    const answers = sqliteHasTable(db, "migration_answer")
+      ? db
+          .query<{ chat: string; message: string; choice: string; at: number }, [string]>("SELECT chat, message, choice, at FROM migration_answer WHERE user = ? ORDER BY at, chat, message")
+          .all(user)
+          .map((r) => ({ ...r, choice: r.choice === "discard" ? ("discard" as const) : ("keep" as const) }))
+      : [];
+    return { previous, users, answers };
   } finally {
     opened.close();
   }
@@ -129,14 +150,14 @@ export class MigrationStopped extends Error {
  * Lumiverse user RPE's config names. It gives the chats' names as Lumiverse holds them besides, which the page shows and the
  * report never holds.
  */
-export async function rehearsal(sources: Sources, options: { data: string; db: Database; owner: string | null; now?: () => Date }): Promise<{ report: MigrationReport; names: Map<string, string> }> {
+export async function rehearsal(sources: Sources, options: { data: string; db: PgQueryable; owner: string | null; now?: () => Date }): Promise<{ report: MigrationReport; names: Map<string, string> }> {
   const paths = dataPaths(options.data);
-  const previous = lastReport(options.db, sources.userId);
+  const previous = await lastReport(options.db, sources.userId);
   const today = await openToday(sources);
   try {
-    today.reader.useAnswers(answersOf(options.db, sources.userId));
+    today.reader.useAnswers(await answersOf(options.db, sources.userId));
     const rows = await rowsGiven(paths);
-    const report = await reportOf(today, { mode: "rehearsal", target: options.data, ...(options.now ? { now: options.now } : {}), rpe: { owner: options.owner, earlier: runUsers(options.db) }, tree: true, jobs: true, given: rows.given, refused: rows.refused, ...(previous ? { previous } : {}) });
+    const report = await reportOf(today, { mode: "rehearsal", target: options.data, ...(options.now ? { now: options.now } : {}), rpe: { owner: options.owner, earlier: await runUsers(options.db) }, tree: true, jobs: true, given: rows.given, refused: rows.refused, ...(previous ? { previous } : {}) });
     return { report, names: new Map(today.chats.map((c) => [c.id, c.name])) };
   } finally {
     today.close();
@@ -176,7 +197,8 @@ export async function migrate(sources: Sources, options: MigrateOptions): Promis
     report.backup = { path: backup.path, bytes: backup.bytes, sha256: backup.sha256 };
 
     step = "opening RPE's database";
-    const db = openDatabase(paths.database, config.database.busyMs);
+    const runtime = await openRpePostgres({ dataDir: paths.root });
+    const db = runtime.db;
     try {
       const migrations = new Migrations();
       migrations.add("store", STORE_MIGRATIONS);
@@ -191,7 +213,7 @@ export async function migrate(sources: Sources, options: MigrateOptions): Promis
       if (options.tree) migrations.add(options.tree.tables.area, options.tree.tables.migrations);
       // Each carried turn's run record goes in the turn lane's table, which the server reads as well.
       if (options.runs) migrations.add(options.runs.tables.area, options.runs.tables.migrations);
-      migrateTables(db, migrations, { user: owner, version: options.version ?? "dev", backups: paths.backups, now: () => now().getTime() });
+      await migrateTables(db, migrations, { user: owner, version: options.version ?? "dev", backups: paths.backups, now: () => now().getTime() });
       step = "reading the chats as the previous build does";
       const registry = createRegistry(ALL_PACKS);
       const { chats, notOpened } = await chatsToImport(today);
@@ -209,7 +231,7 @@ export async function migrate(sources: Sources, options: MigrateOptions): Promis
       const s = store.user(sources.userId);
       const run = crypto.randomUUID();
       const failures = new Map<string, FoundFailure>();
-      report.imports = importChats({ store, s, db, registry, chats, notOpened, present: new Set(today.chats.map((c) => c.id)), earlier: importedChats(db, sources.userId), run, ...(options.runs ? { keepRun: options.runs.keep } : {}), failed: (f) => failures.set(f.chat, f), ...(asked === undefined ? {} : { only: withBranches(chats, asked) }) });
+      report.imports = await importChats({ store, s, db, registry, chats, notOpened, present: new Set(today.chats.map((c) => c.id)), earlier: await importedChats(db, sources.userId), run, ...(options.runs ? { keepRun: options.runs.keep } : {}), failed: (f) => failures.set(f.chat, f), ...(asked === undefined ? {} : { only: withBranches(chats, asked) }) });
       // Each chat it could not carry has its record of why in RPE's data folder, his alone; one it carried that an earlier run could not has that record closed.
       step = "keeping the record of each chat not carried";
       for (const c of report.imports) {
@@ -232,7 +254,7 @@ export async function migrate(sources: Sources, options: MigrateOptions): Promis
             prompts: layout.prompts,
             notes: layout.notes,
             chat: (chat: string, names: ChatNames) => layout.chatFolder(db, paths.files, sources.userId, chat, names),
-            played: (chat: string) => s.chat(chat) !== null && s.isPlayed(chat),
+            played: async (chat: string) => (await s.chat(chat)) !== null && (await s.isPlayed(chat)),
             recordVersion: (chat: string, turn: string, path: string, before: string | null, after: string | null, definition: string, at: number, stands: boolean) => layout.recordVersion(db, paths.files, sources.userId, chat, turn, path, before, after, { id: "carried", definition }, at, stands),
             forgetVersions: (chat: string) => layout.forgetVersions(db, paths.files, sources.userId, chat),
             ...(layout.toolNames === undefined ? {} : { toolNames: layout.toolNames.bind(layout, paths.files) }),
@@ -244,10 +266,14 @@ export async function migrate(sources: Sources, options: MigrateOptions): Promis
       // What it carried of each chat it imported, over the chat's whole path, for the chat's first briefing on RPE and the Migration page.
       step = "keeping what was carried of each chat";
       const notes = layout ? layout.notes : null;
-      for (const c of report.imports) if (c.outcome === "imported" || c.outcome === "replaced") keepCarried(db, sources.userId, c.chatId, chatCarried({ report, db, s, chat: c.chatId, notes }));
+      for (const c of report.imports) {
+        if (c.outcome === "imported" || c.outcome === "replaced") {
+          await keepCarried(db, sources.userId, c.chatId, await chatCarried({ report, db, s, chat: c.chatId, notes }));
+        }
+      }
       // The store keeps the worlds the run carried, which Build and play read: what today's side changed since a run put it is followed where RPE's copy is still the run's, and what he changed or removed in RPE stays (R-79).
       step = "keeping the worlds the chats play";
-      const kept = followWorlds(db, s.worlds, sources.userId);
+      const kept = await followWorlds(db, s.worlds, sources.userId);
       report.worldsInStore = { added: kept.added, held: kept.held, unreadable: kept.unreadable.length, copied: kept.copied, followed: kept.followed, kept: kept.kept, removed: kept.removed };
       for (const u of kept.unreadable) report.unreadable.push({ path: `RPE's database: world_file ${u.world}/rev/${u.revision}.json`, why: "a world revision the run carried that doesn't read as a world document, so RPE's store doesn't keep it" });
       // What the carrying read as JSON and could not read is named with the rest, in fixed words; the record of what could not be read keeps each with the error it met, his alone, and the notice says where.
@@ -258,14 +284,18 @@ export async function migrate(sources: Sources, options: MigrateOptions): Promis
       // Each row counted again from what the run did (R-320, R-321): what of a chat it did not carry is not carried, and is named; what then does not balance is said, and the swap reads it.
       step = "counting what the run did";
       const placeOf = await placesOf(today, report.items, layout !== undefined, options.runs?.keepJob !== undefined);
-      const end = chatEndOf(report, (chat) => s.chat(chat) !== null);
+      const present = new Set<string>();
+      for (const c of report.imports) {
+        if ((await s.chat(c.chatId)) !== null) present.add(c.chatId);
+      }
+      const end = chatEndOf(report, (chat) => present.has(chat));
       recountRows(report, (i) => (i.fate === "carried" || i.fate === "attached" ? placeOf(i) : undefined), end);
       insideEnds(report, end, layout !== undefined);
       report.refusals = refusalsOf(report, { user: sources.userId, known: true, owner: null, earlier: [] }, { missing: null, undecided: null });
       step = "recording the run";
-      keepRun(db, sources.userId, run, report, (row) => report.landed?.[row as keyof typeof report.landed] ?? (Object.hasOwn(NO_PLACE_YET, row) ? BACKUP_ONLY : ""));
+      await keepRun(db, sources.userId, run, report, (row) => report.landed?.[row as keyof typeof report.landed] ?? (Object.hasOwn(NO_PLACE_YET, row) ? BACKUP_ONLY : ""));
     } finally {
-      db.close();
+      await runtime.close();
     }
     return { report, ran: true };
   } catch (error) {

@@ -18,18 +18,18 @@
 // its files, in `before-any-turn` or `generation-<id>`. Its mind files are the characters' (`minds.ts`),
 // not the Author's.
 
-import type { Database } from "bun:sqlite";
 import { mkdir, rm, rmdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
+import type { PgQueryable } from "../app";
 import { writeWhole } from "../app/disk";
 import type { Migration, MigrationArea } from "../app/migrations";
-import { chatLine } from "../cast";
 import { WS_DELETE, WS_WRITE, workspaceOf, workspacePins } from "../engine/workspace";
 import { setYamlKeys, type YamlValue } from "../shared/definition-file";
 import { isRecord } from "../shared/json";
 import { GLOBAL_PREFIX, PINS_PATH } from "../shared/stores";
 import type { TurnRow, UserStore } from "../store";
+import { chatLinePg } from "./content-pg";
 import { readBytes, sha256 } from "./files";
 import { AREA_DOC, type AreaFile, areaDoc, areaOf, chatOfKey, docKey, pathTurns, type TurnAreas } from "./history";
 import { MIND_FILE } from "./inside";
@@ -74,11 +74,11 @@ export interface TreeLayout {
    * A chat's own folder, relative to the tree's folder `files`: chosen and kept in RPE's database `db`
    * the first time RPE meets the chat, as the tree chooses it, and made.
    */
-  chatFolder(db: Database, files: string, user: string, chat: string, names: ChatNames): Promise<string>;
+  chatFolder(db: PgQueryable, files: string, user: string, chat: string, names: ChatNames): Promise<string>;
   /** Records a note's text as the version an imported turn wrote (the old engine its writer): what the file held before and what it left; it stands where that turn stands on the chat's path (`TreeNotes.recordVersion`). */
-  recordVersion(db: Database, files: string, user: string, chat: string, turn: string, path: string, before: string | null, after: string | null, by: { id: string; definition: string }, at: number, stands: boolean): Promise<void>;
+  recordVersion(db: PgQueryable, files: string, user: string, chat: string, turn: string, path: string, before: string | null, after: string | null, by: { id: string; definition: string }, at: number, stands: boolean): Promise<void>;
   /** Forgets the versions an earlier run recorded for a chat, those whose writer is `{ id: "carried" }` (`TreeNotes.forgetCarried`). */
-  forgetVersions(db: Database, files: string, user: string, chat: string): Promise<void>;
+  forgetVersions(db: PgQueryable, files: string, user: string, chat: string): Promise<void>;
   /** Every tool name RPE's and RPH's shipped files and his own tool files give (`.tools/`); absent: the names of his agents' tools are not checked. */
   toolNames?(files: string): Promise<readonly string[]>;
 }
@@ -94,7 +94,7 @@ export interface TreePlaces {
   /** A chat's own folder, relative to `root`. */
   chat(chat: string, names: ChatNames): Promise<string>;
   /** Whether a chat was played on RPE: its notes are RPE's then, and a run leaves them as they are. */
-  played(chat: string): boolean;
+  played(chat: string): Promise<boolean> | boolean;
   /** Records a note's text as the version an imported turn wrote, for the old engine `definition` (`TreeLayout.recordVersion`, with the run's database, the tree's folder and the user given). */
   recordVersion(chat: string, turn: string, path: string, before: string | null, after: string | null, definition: string, at: number, stands: boolean): Promise<void>;
   /** Forgets the versions an earlier run recorded for a chat. */
@@ -162,7 +162,7 @@ export interface OwnFilesCarried {
 
 /** What a run's import holds of each chat, for its notes and their earlier versions: RPE's database, the user's store, each turn's area, and the chats this run's import carried. */
 export interface NoteHistory {
-  db: Database;
+  db: PgQueryable;
   s: UserStore;
   areas: TurnAreas;
   /** The chats this run imported, or replaced with what today's side holds now. */
@@ -191,10 +191,10 @@ interface NoteChange {
 async function agentsWorkspace(today: Today, history: NoteHistory, chat: string): Promise<{ files: { path: string; text: string; pinned: boolean; blob: string }[]; changes: Map<string, NoteChange[]> }> {
   const text = async (hash: string | undefined): Promise<string | null> => (hash === undefined ? null : today.userView.read(`agents/blobs/${hash}`));
   const changes = new Map<string, NoteChange[]>();
-  for (const { turn } of pathTurns(history.db, history.s, chat)) {
-    const wrote = history.s.changes(turn.id).filter((c) => c.applied && (c.op === WS_WRITE || c.op === WS_DELETE));
+  for (const { turn } of await pathTurns(history.db, history.s, chat)) {
+    const wrote = (await history.s.changes(turn.id)).filter((c) => c.applied && (c.op === WS_WRITE || c.op === WS_DELETE));
     if (wrote.length === 0) continue;
-    const start = workspaceOf(history.s.startOf(turn.id).state.world);
+    const start = workspaceOf((await history.s.startOf(turn.id)).state.world);
     const end: Record<string, string> = { ...start };
     for (const c of wrote) {
       const data = isRecord(c.value) && isRecord(c.value.data) ? c.value.data : {};
@@ -211,7 +211,7 @@ async function agentsWorkspace(today: Today, history: NoteHistory, chat: string)
     }
     if (list.length > 0) changes.set(turn.id, list);
   }
-  const head = history.s.headState(chat).state.world;
+  const head = (await history.s.headState(chat)).state.world;
   const pinned = workspacePins(head);
   const files: { path: string; text: string; pinned: boolean; blob: string }[] = [];
   for (const [path, hash] of Object.entries(workspaceOf(head)).sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -333,7 +333,8 @@ async function pruneEmpty(file: string, base: string): Promise<void> {
 export async function carryOwnFiles(today: Today, items: readonly Item[], places: TreePlaces, history: NoteHistory, models: Matcher): Promise<OwnFilesCarried> {
   const out: OwnFilesCarried = { agents: 0, skills: 0, texts: 0, textsLumiah: 0, textsSetApart: [], textsShipped: [], textsNotText: [], promptSets: 0, guidance: 0, home: 0, global: 0, notes: 0, versions: 0, removals: 0, learned: 0, workspace: 0, untied: 0, leftOut: 0, heldAsHis: 0, leftAlone: 0, kept: 0, removed: 0, oldLayout: 0, changed: 0, pins: [], agentIds: [], agentModels: [], deadTools: [], toolsChecked: false, byChat: [] };
   const wrote: WrittenFile[] = [];
-  const earlier = new Map(writtenFiles(history.db, history.s.id).map((f) => [`${f.base}\u0000${f.path}`, f.sha256]));
+  const existingWritten = await writtenFiles(history.db, history.s.id);
+  const earlier = new Map(existingWritten.map((f) => [`${f.base}\u0000${f.path}`, f.sha256]));
   /**
    * Writes one file, by its path below the folder `base` of the tree's: the user's level's, or a chat's notes' (`chat`, "" for none).
    * A name that would leave the folder it goes in is counted as left out, and stays in the backup. A file RPE holds there that is not
@@ -447,7 +448,7 @@ export async function carryOwnFiles(today: Today, items: readonly Item[], places
   }
   const latest = await latestAreas(today, items);
   // A chat RPE's store holds that this run did not import keeps what an earlier run wrote for it: it was played on RPE, or its earlier import stands.
-  const keeps = (chat: string): boolean => chat !== "" && !history.carried.has(chat) && history.s.chat(chat) !== null;
+  const keeps = async (chat: string): Promise<boolean> => chat !== "" && !history.carried.has(chat) && (await history.s.chat(chat)) !== null;
   // The agents engine's global workspace, into the global notes folder with his own `~/` files, which every chat's agents read and none writes; a file pinned in GM → Workspace is the Author's pin.
   const global = await today.userView.json("agents/global.json");
   for (const [path, f] of Object.entries(isRecord(global) && isRecord(global.files) ? global.files : {})) {
@@ -464,17 +465,17 @@ export async function carryOwnFiles(today: Today, items: readonly Item[], places
   const contextPins = Object.entries(roles).flatMap(([role, c]): [string, string[]][] => (isRecord(c) && Array.isArray(c.pins) ? [[role, c.pins.filter((p): p is string => typeof p === "string" && p.trim() !== "").map((p) => p.trim())]] : []));
   // Each chat's into its own notes folder, placed as RPE places the chat: by its name and its character's, as Lumiverse has them.
   for (const id of [...new Set([...history.carried, ...latest.keys(), ...learned.keys()])].sort()) {
-    if (keeps(id)) {
-      if (places.played(id)) out.leftAlone++;
+    if (await keeps(id)) {
+      if (await places.played(id)) out.leftAlone++;
       else out.kept++;
       continue;
     }
     // A branch reads as LumiAH gave it its files: its turns' areas, the ones it shares included; and the learned/ of the chat it was made from, until it has its own.
     const now = (await notesNow(id, latest.get(id) ?? null, history)).filter((f) => !MIND_FILE.test(f.path));
-    const doc = chatLine(history.s, id).map((c) => learned.get(c)).find((d) => d !== undefined);
+    const doc = (await chatLinePg(history.s, id)).map((c) => learned.get(c)).find((d) => d !== undefined);
     const knows = doc === undefined ? [] : ((await history.areas.doc(doc))?.files ?? []);
     const row = today.chats.find((c) => c.id === id);
-    const imported = history.s.chat(id) !== null && history.carried.has(id);
+    const imported = (await history.s.chat(id)) !== null && history.carried.has(id);
     const heads = imported ? await agentsWorkspace(today, history, id) : null;
     const keptLearned = Object.entries(agentMetaOf(row?.metadata ?? {}).learned);
     if (now.length === 0 && knows.length === 0 && (heads === null || heads.files.length === 0) && keptLearned.length === 0) continue;
@@ -510,13 +511,13 @@ export async function carryOwnFiles(today: Today, items: readonly Item[], places
     if (imported) {
       await places.forgetVersions(id);
       const definition = chatKnowledgePrefsOf(row?.metadata ?? {}).engine ?? "classic";
-      const standing = history.s.path(id);
+      const standing = await history.s.path(id);
       const record = async (turn: TurnRow, at: number, change: { path: string; before: string | null; after: string | null }): Promise<void> => {
         await places.recordVersion(id, turn.id, change.path, change.before, change.after, definition, turn.created, standing[at]?.turn === turn.id);
         mine.versions++;
         if (change.after === null) out.removals++;
       };
-      for (const { turn, at } of pathTurns(history.db, history.s, id)) {
+      for (const { turn, at } of await pathTurns(history.db, history.s, id)) {
         for (const c of (await history.areas.changesAt(turn, (path) => !MIND_FILE.test(path))) ?? []) await record(turn, at, { path: c.path, before: c.was?.text ?? null, after: c.now?.text ?? null });
         for (const c of heads?.changes.get(turn.id) ?? []) await record(turn, at, c);
       }
@@ -530,9 +531,9 @@ export async function carryOwnFiles(today: Today, items: readonly Item[], places
   // What an earlier run wrote that this one does not write again: today's side no longer has it. Removed where it is as that run wrote it; where it was changed in RPE since, it is left, and is no longer the migration's.
   const again = new Set(wrote.map((f) => `${f.base}\u0000${f.path}`));
   const stays: WrittenFile[] = [];
-  for (const f of writtenFiles(history.db, history.s.id)) {
+  for (const f of existingWritten) {
     if (again.has(`${f.base}\u0000${f.path}`)) continue;
-    if (keeps(f.chat)) {
+    if (await keeps(f.chat)) {
       stays.push(f);
       continue;
     }
@@ -548,7 +549,7 @@ export async function carryOwnFiles(today: Today, items: readonly Item[], places
     out.removed++;
     if (f.base === IMPORTED && f.path.startsWith("chats/")) out.oldLayout++;
   }
-  keepWritten(history.db, history.s.id, [...stays, ...wrote]);
+  await keepWritten(history.db, history.s.id, [...stays, ...wrote]);
   return out;
 }
 
@@ -560,10 +561,10 @@ export async function carryOwnFiles(today: Today, items: readonly Item[], places
  * document `newest` that was written last.
  */
 async function notesNow(chat: string, newest: string | null, history: NoteHistory): Promise<AreaFile[]> {
-  if (history.s.chat(chat) === null) return newest === null ? [] : ((await history.areas.doc(newest))?.files ?? []);
+  if ((await history.s.chat(chat)) === null) return newest === null ? [] : ((await history.areas.doc(newest))?.files ?? []);
   const shown = await history.areas.latest(chat);
   if (shown !== null) return [...shown.values()];
-  const root = chatLine(history.s, chat).map((c) => areaDoc(c, "root")).find((doc) => history.areas.carried.has(doc));
+  const root = (await chatLinePg(history.s, chat)).map((c) => areaDoc(c, "root")).find((doc) => history.areas.carried.has(doc));
   return root === undefined ? [] : ((await history.areas.doc(root))?.files ?? []);
 }
 

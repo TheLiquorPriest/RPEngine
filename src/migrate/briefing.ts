@@ -9,7 +9,7 @@
 // its `{{carried}}`, in the chat's first briefing: one while no turn RPE played is on the chat's path.
 // Facts only: what is done about them is the guidance's.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import type { Store, UserStore } from "../store";
 import type { ChatEngine } from "./chats";
 import { pathTurns } from "./history";
@@ -47,19 +47,19 @@ export interface ChatCarried {
  * build is in its agents' view (`persistent-workspace/imported`); null where the run was not given
  * the file tree.
  */
-export function chatCarried(input: { report: MigrationReport; db: Database; s: UserStore; chat: string; notes: string | null }): ChatCarried {
+export async function chatCarried(input: { report: MigrationReport; db: PgQueryable; s: UserStore; chat: string; notes: string | null }): Promise<ChatCarried> {
   const { report, db, s, chat, notes } = input;
   const imported = report.imports?.find((c) => c.chatId === chat);
   const own = notes === null ? undefined : report.carried?.ownFiles?.byChat.find((c) => c.chat === chat);
-  const turns = pathTurns(db, s, chat);
+  const turns = await pathTurns(db, s, chat);
   const shared = turns.filter((t) => t.turn.chat !== chat).length;
-  const from = s.chat(chat)?.sourceChat ?? null;
+  const from = (await s.chat(chat))?.sourceChat ?? null;
   return {
     engine: report.chats.find((c) => c.chatId === chat)?.engine ?? null,
     turns: turns.length,
     shared: shared > 0 && from !== null ? { chat: from, turns: shared } : null,
     marked: (imported?.differences.length ?? 0) > 0,
-    characters: attachedOn(db, s, chat, turns.map((t) => t.turn.id)),
+    characters: await attachedOn(db, s, chat, turns.map((t) => t.turn.id)),
     story: storyOn(turns),
     notes: own === undefined || notes === null || own.notes + own.versions + own.learned === 0 ? null : { folder: notes, latest: own.notes, versions: own.versions, learned: own.learned },
   };
@@ -80,10 +80,10 @@ export type MigratedFields = {
  * briefing on RPE: null where no run of this build imported the chat. Which turn is first on RPE is the
  * turn lane's to judge, along that turn's own line. Reads RPE's database only.
  */
-export function migratedChat(input: { db: Database; store: Store; user: string; chat: string }): MigratedFields | null {
+export async function migratedChat(input: { db: PgQueryable; store: Store; user: string; chat: string }): Promise<MigratedFields | null> {
   const s = input.store.user(input.user);
-  if (s.chat(input.chat) === null) return null;
-  const record = chatRecord(input.db, input.user, input.chat);
+  if ((await s.chat(input.chat)) === null) return null;
+  const record = await chatRecord(input.db, input.user, input.chat);
   if (record === null) return null;
   const c = record.carried;
   const { beats, struck, futures, castings } = c.story;

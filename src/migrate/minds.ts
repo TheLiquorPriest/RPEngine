@@ -13,9 +13,10 @@
 // How a character's agent is given them, and the filing that marks them filed, are the cast's view
 // (`cast:self(imported)`) and the filing job's: here they are only recorded.
 
-import type { Database } from "bun:sqlite";
-import { attachFile, type CastWrite, chatLine, filesAttachedOn, findCharacter, importedItemId, writeCast } from "../cast";
+import type { PgQueryable } from "../app";
+import { type CastWrite, importedItemId } from "../cast";
 import type { Store, TurnRow, UserStore } from "../store";
+import { attachFilePg, chatLinePg, filesAttachedOnPg, findCharacterPg, writeCastPg } from "./content-pg";
 import { AREA_DOC, type AreaChange, chatOfKey, docKey, importedTurns, pathTurns, type TurnAreas } from "./history";
 import { MIND_FILE } from "./inside";
 import type { People } from "./people";
@@ -65,14 +66,14 @@ function mindOf(path: string): { entity: string; file: string } | null {
  * version found in today's areas is accounted for: on a record, or why not; `fate` says what came of a
  * chat this run did not import.
  */
-export async function carryMinds(input: { db: Database; store: Store; s: UserStore; chats: readonly string[]; areas: TurnAreas; people: People; now: number; fate: (chat: string) => ChatFate }): Promise<MindsCarried> {
+export async function carryMinds(input: { db: PgQueryable; store: Store; s: UserStore; chats: readonly string[]; areas: TurnAreas; people: People; now: number; fate: (chat: string) => ChatFate | Promise<ChatFate> }): Promise<MindsCarried> {
   const { db, store, s, areas, people } = input;
   const isMind = (path: string): boolean => mindOf(path) !== null;
   const changed: { turn: TurnRow; changes: AreaChange[] }[] = [];
   /** Every version this run puts on a record, by chat, path and text: each is written on the first turn of its path that holds it. */
   const held = new Set<string>();
   for (const chat of input.chats) {
-    for (const { turn } of importedTurns(db, s, chat)) {
+    for (const { turn } of await importedTurns(db, s, chat)) {
       const changes = await areas.changesAt(turn, isMind);
       if (changes === null || changes.length === 0) continue;
       changed.push({ turn, changes });
@@ -97,7 +98,7 @@ export async function carryMinds(input: { db: Database; store: Store; s: UserSto
     if (!carried.has(chat)) continue;
     // What the areas of the turns on its path hold, the turns it shares included; and what its documents hold with the text still there.
     const onPath = new Set<string>();
-    for (const { turn } of pathTurns(db, s, chat)) for (const f of (await areas.ownArea(turn))?.values() ?? []) onPath.add(`${chat}\u0000${f.path}\u0000${f.hash}`);
+    for (const { turn } of await pathTurns(db, s, chat)) for (const f of (await areas.ownArea(turn))?.values() ?? []) onPath.add(`${chat}\u0000${f.path}\u0000${f.hash}`);
     const readable = new Set<string>();
     for (const doc of areas.found) if (AREA_DOC.exec(doc)?.[1] === docKey(chat)) for (const f of (await areas.doc(doc))?.files ?? []) readable.add(`${chat}\u0000${f.path}\u0000${f.hash}`);
     for (const v of versions) {
@@ -108,31 +109,39 @@ export async function carryMinds(input: { db: Database; store: Store; s: UserSto
     }
   }
   const unlisted = [...held].filter((v) => !found.get(v.slice(0, v.indexOf("\u0000")))?.has(v)).length;
-  const apart = apartBy([...found].flatMap(([chat, versions]) => (carried.has(chat) ? [] : [[chat, versions.size] as const])), input.fate);
+  const apartEntries: [string, number, ChatFate][] = [];
+  for (const [chat, versions] of found) {
+    if (!carried.has(chat)) apartEntries.push([chat, versions.size, await input.fate(chat)]);
+  }
+  const fateMap = new Map(apartEntries.map(([chat, , fate]) => [chat, fate]));
+  const apart = apartBy(
+    apartEntries.map(([chat, count]) => [chat, count] as const),
+    (chat) => fateMap.get(chat) ?? { why: "not carried", kept: false },
+  );
   const characters = new Map<string, MindsCarried["characters"][number]>();
   let rows = 0;
-  db.transaction(() => {
+  await store.withTx(async (tx) => {
     for (const { turn, changes } of changed) {
       const writes: CastWrite[] = [];
       for (const change of changes) {
         const mind = mindOf(change.path);
         if (mind === null) continue;
-        const person = people.of(turn, mind.entity);
+        const person = await people.of(turn, mind.entity);
         const item = importedItemId(person.id, mind.file);
         if (change.now === null) {
           writes.push({ character: person.id, part: "mind", item, value: { drop: true } });
           continue;
         }
-        const version = attachFile(db, { user: s.id, turn: turn.id, by: MIGRATION_WRITER, agent: null, now: input.now }, person.id, mind.file, change.now.text);
+        const version = await attachFilePg(tx, { user: s.id, turn: turn.id, by: MIGRATION_WRITER, agent: null, now: input.now }, person.id, mind.file, change.now.text);
         writes.push({ character: person.id, part: "mind", item, value: { kind: "imported", file: mind.file, version, entity: mind.entity, filed: false } });
         const key = `${turn.chat}\u0000${person.id}`;
         const entry = characters.get(key) ?? { chat: turn.chat, character: person.id, entity: mind.entity, files: [] };
         if (!entry.files.includes(mind.file)) entry.files.push(mind.file);
         characters.set(key, entry);
       }
-      rows += writeCast(store, { user: s.id, turn: turn.id, by: MIGRATION_WRITER, agent: null, job: null, at: turn.storyTime, now: input.now, source: "import" }, writes).length;
+      rows += (await writeCastPg(store, { user: s.id, turn: turn.id, by: MIGRATION_WRITER, agent: null, job: null, at: turn.storyTime, now: input.now, source: "import" }, writes)).length;
     }
-  })();
+  });
   return { versions: held.size, unlisted, rows, characters: [...characters.values()].map((c) => ({ ...c, files: c.files.sort() })), untied, shared, gone, apart };
 }
 
@@ -141,8 +150,13 @@ export async function carryMinds(input: { db: Database; store: Store; s: UserSto
  * chat's path: every swipe of every reply on it, the turns it shares with the chat it was branched
  * from included), by the name the cast knows it by, with the files.
  */
-export function attachedOn(db: Database, s: UserStore, chat: string, turns: readonly string[]): { name: string; files: string[] }[] {
-  const files = filesAttachedOn(s, turns, MIGRATION_WRITER);
-  const line = chatLine(s, chat);
-  return [...files].map(([character, names]) => ({ name: findCharacter(db, s.id, line, character)?.name ?? character, files: [...names].sort() }));
+export async function attachedOn(db: PgQueryable, s: UserStore, chat: string, turns: readonly string[]): Promise<{ name: string; files: string[] }[]> {
+  const files = await filesAttachedOnPg(s, turns, MIGRATION_WRITER);
+  const line = await chatLinePg(s, chat);
+  const out: { name: string; files: string[] }[] = [];
+  for (const [character, names] of files) {
+    const found = await findCharacterPg(db, s.id, line, character);
+    out.push({ name: found?.name ?? character, files: [...names].sort() });
+  }
+  return out;
 }

@@ -8,7 +8,7 @@
 // today's data. Today's data is never written: the answer lives in RPE's database alone, so going back finds today's chat
 // paused as it was.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable, PgTx } from "../app";
 import type { Registry } from "../engine/registry-impl";
 import type { ChatId, UserId } from "../shared/ids";
 import { JoinedTurnError, type ChangeInput, type ChangeRow, type EarlierLanded, type UserStore } from "../store";
@@ -49,8 +49,8 @@ export class AlreadyAnswered extends NotPaused {
 }
 
 /** Throws `AlreadyAnswered` where `chat` has an answer kept to the question on `message`. */
-function refuseSecond(db: Database, user: string, chat: string, message: string): void {
-  const first = answersOf(db, user).find((a) => a.chat === chat && a.message === message);
+async function refuseSecond(db: PgQueryable, user: string, chat: string, message: string): Promise<void> {
+  const first = (await answersOf(db, user)).find((a) => a.chat === chat && a.message === message);
   if (first !== undefined) throw new AlreadyAnswered(first);
 }
 
@@ -60,17 +60,17 @@ function refuseSecond(db: Database, user: string, chat: string, message: string)
  * because RPE joined it to another (a continue's held turn) is followed through the `joined` the store names, never refused. The turn
  * they landed on, and how many of them were not there before.
  */
-function landEarlier(s: UserStore, turn: string, changes: readonly ChangeInput[]): { turn: string; laid: number; landed: EarlierLanded[] } {
+async function landEarlier(s: UserStore, turn: string, changes: readonly ChangeInput[]): Promise<{ turn: string; laid: number; landed: EarlierLanded[] }> {
   let at = turn;
   for (;;) {
-    const held = s.changes(at).map(identity);
+    const held = (await s.changes(at)).map(identity);
     const fresh = changes.filter((c) => {
       const i = held.indexOf(identity(c));
       if (i >= 0) held.splice(i, 1);
       return i < 0;
     });
     try {
-      return { turn: at, laid: fresh.length, landed: fresh.length === 0 ? [] : s.addEarlier(at, fresh).landed };
+      return { turn: at, laid: fresh.length, landed: fresh.length === 0 ? [] : (await s.addEarlier(at, fresh)).landed };
     } catch (error) {
       if (!(error instanceof JoinedTurnError) || error.joined === at) throw error;
       at = error.joined;
@@ -90,7 +90,7 @@ function identity(c: ChangeInput | ChangeRow): string {
  * what is landed is only what the turn does not hold yet. Refused with `NotPaused` where today's chat is not paused on that message
  * (`message`; the first pause not answered yet where none is named).
  */
-export async function answerPaused(input: { db: Database; s: UserStore; registry: Registry; sources: Sources; chat: string; message?: string; choice: PauseChoice; now: number; write<T>(work: () => T): Promise<T> }): Promise<AnsweredPaused> {
+export async function answerPaused(input: { db: PgQueryable; s: UserStore; registry: Registry; sources: Sources; chat: string; message?: string; choice: PauseChoice; now: number; write<T>(work: (tx: PgTx) => Promise<T> | T): Promise<T> }): Promise<AnsweredPaused> {
   const { db, s, sources, chat } = input;
   const user = sources.userId as UserId;
   const id = chat as ChatId;
@@ -98,9 +98,9 @@ export async function answerPaused(input: { db: Database; s: UserStore; registry
   try {
     const reader = today.reader;
     const paused = await reader.pausedOn(id, user);
-    const given = answersOf(db, s.id).filter((a) => a.chat === chat);
+    const given = (await answersOf(db, s.id)).filter((a) => a.chat === chat);
     const message = input.message ?? paused.find((m) => !given.some((a) => a.message === m)) ?? paused[0];
-    if (message !== undefined) refuseSecond(db, s.id, chat, message);
+    if (message !== undefined) await refuseSecond(db, s.id, chat, message);
     if (message === undefined || !paused.includes(message)) throw new NotPaused(`Chat ${chat} is not paused on ${input.message === undefined ? "any question" : `message ${input.message}`} in the previous build's data.`);
     const answer: PauseAnswer = { chat, message, choice: input.choice, at: input.now };
     const before = await reader.today(id, user);
@@ -111,7 +111,7 @@ export async function answerPaused(input: { db: Database; s: UserStore; registry
     // What today's fold applies at each swipe now, against what it applied while the chat was paused: the held turns' changes.
     const was = new CapturingFold(input.registry);
     const now = new CapturingFold(input.registry);
-    const tied = new Map(importedTurns(db, s.id, chat).map((t) => [`${t.message}:${t.swipe}`, t.turn]));
+    const tied = new Map((await importedTurns(db, s.id, chat)).map((t) => [`${t.message}:${t.swipe}`, t.turn]));
     const chain = after.input.chain;
     const order = placements(chain, after.input.tombstones).sort((a, b) => a.at - b.at || a.swipe - b.swipe);
     const held: { turn: string; changes: ChangeInput[] }[] = [];
@@ -123,14 +123,14 @@ export async function answerPaused(input: { db: Database; s: UserStore; registry
       const freed = now.last({ ...after.input, chain: chainOf(chain, p) }).changes;
       if (then.length === 0 && freed.length > 0) held.push({ turn, changes: freed });
     }
-    return await input.write(() => {
+    return await input.write(async (tx) => {
       // Asked again while this was read: the first answer stands, here where nothing else writes.
-      refuseSecond(db, s.id, chat, message);
-      keepAnswer(db, s.id, answer);
+      await refuseSecond(tx, s.id, chat, message);
+      await keepAnswer(tx, s.id, answer);
       const turns: { turn: string; changes: number }[] = [];
       const landed: EarlierLanded[] = [];
       for (const h of held) {
-        const done = landEarlier(s, h.turn, h.changes);
+        const done = await landEarlier(s, h.turn, h.changes);
         if (done.laid > 0) turns.push({ turn: done.turn, changes: done.laid });
         landed.push(...done.landed);
       }

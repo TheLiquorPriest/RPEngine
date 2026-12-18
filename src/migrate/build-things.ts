@@ -7,7 +7,7 @@
 // (`lore-ids.json`: every id the index ever gave, by the book entry it names) go to the lore's table of them, so an id one of his notes or a
 // mind file names still reaches its entry; an id once given is never given again, so a later run only adds those today's side gave since.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable, PgTx } from "../app";
 import { writeCarriedJob } from "../build/jobs/carried";
 import { writeCarriedSecrecy } from "../build/lore/carried";
 import { type CarriedLoreId, putCarriedLoreIds } from "../lore";
@@ -118,14 +118,20 @@ function parsed(text: string): unknown {
 }
 
 /** Build's job `id` as its table holds it now, as one print; null where it holds none. */
-function jobPrint(db: Database, user: string, id: string): string | null {
-  const row = db.query<Record<string, unknown>, [string, string]>("SELECT status, progress, message, input, result, at FROM build_job WHERE user = ? AND id = ?").get(user, id);
+async function jobPrint(db: PgQueryable, user: string, id: string): Promise<string | null> {
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT status, progress, message, input, result, at FROM build_job WHERE "user" = $1 AND id = $2',
+    [user, id],
+  );
   return row === null ? null : hashJson(row);
 }
 
 /** The undo copy of `book` as Build's table holds it now, as one print; null where it holds none. */
-function secrecyPrint(db: Database, user: string, book: string): string | null {
-  const row = db.query<{ body: string }, [string, string]>("SELECT body FROM build_secrecy WHERE user = ? AND book = ?").get(user, book);
+async function secrecyPrint(db: PgQueryable, user: string, book: string): Promise<string | null> {
+  const row = await db.get<{ body: string }>(
+    'SELECT body FROM build_secrecy WHERE "user" = $1 AND book = $2',
+    [user, book],
+  );
   return row === null ? null : hashJson(row.body);
 }
 
@@ -133,21 +139,21 @@ function secrecyPrint(db: Database, user: string, book: string): string | null {
  * Carries Build's jobs and secrecy undo copies of `today` into Build's tables in `db`, each where RPE's copy is none a run did not put, or
  * still what a run put (`earlier`); a file that does not read is listed in `report.unreadable` and its item counted archived.
  */
-export async function carryBuildThings(input: { today: Today; report: MigrationReport; db: Database; user: string; earlier: PutPrints }): Promise<{ carried: BuildCarried; put: Map<string, string> }> {
+export async function carryBuildThings(input: { today: Today; report: MigrationReport; db: PgQueryable; user: string; earlier: PutPrints }): Promise<{ carried: BuildCarried; put: Map<string, string> }> {
   const { today, report, db, user, earlier } = input;
   const out: BuildCarried = { jobs: 0, interrupted: 0, secrecy: 0, loreIds: 0, loreIdsKnown: 0, loreIdsLeftOut: 0, keptInRpe: 0, unreadable: 0 };
   const put = new Map<string, string>();
   const items = report.items.filter((i) => i.where === "user storage" && i.row === "build-jobs" && i.fate === "carried");
   /** Puts one thing whose print is read by `print`, where RPE's is none a run did not put or still the run's. */
-  const putOne = (what: string, print: () => string | null, write: () => void): boolean => {
+  const putOne = async (what: string, print: (q: PgQueryable) => Promise<string | null>, write: (tx: PgTx) => Promise<void>): Promise<boolean> => {
     const was = earlier.get(what);
-    const now = print();
+    const now = await print(db);
     if (!(was === undefined ? now === null : now === was)) {
       out.keptInRpe++;
       return false;
     }
-    db.transaction(write)();
-    const after = print();
+    await db.tx(write);
+    const after = await print(db);
     if (after !== null) put.set(what, after);
     return true;
   };
@@ -167,7 +173,7 @@ export async function carryBuildThings(input: { today: Today; report: MigrationR
         continue;
       }
       for (const job of raw.jobs.flatMap((j) => jobOf(j) ?? [])) {
-        if (!putOne(`build job ${job.jobId}`, () => jobPrint(db, user, job.jobId), () => writeCarriedJob(db, user, job))) continue;
+        if (!(await putOne(`build job ${job.jobId}`, (q) => jobPrint(q, user, job.jobId), (tx) => writeCarriedJob(tx, user, job)))) continue;
         out.jobs++;
         if (job.status === "running") out.interrupted++;
       }
@@ -177,7 +183,7 @@ export async function carryBuildThings(input: { today: Today; report: MigrationR
         damaged(item, "the previous build's lore index ids file does not read as its id map; no id is carried from it, and it is kept whole in the backup");
         continue;
       }
-      const fresh = db.transaction(() => putCarriedLoreIds(db, user, read.ids))();
+      const fresh = await db.tx((tx) => putCarriedLoreIds(tx, user, read.ids));
       out.loreIds += fresh;
       out.loreIdsKnown += read.ids.length - fresh;
       out.loreIdsLeftOut += read.left;
@@ -188,7 +194,7 @@ export async function carryBuildThings(input: { today: Today; report: MigrationR
         damaged(item, "a secrecy undo copy that does not read or names no book, so nothing could be restored from it; kept whole in the backup");
         continue;
       }
-      if (putOne(`secrecy ${book}`, () => secrecyPrint(db, user, book), () => void writeCarriedSecrecy(db, user, text))) out.secrecy++;
+      if (await putOne(`secrecy ${book}`, (q) => secrecyPrint(q, user, book), async (tx) => { await writeCarriedSecrecy(tx, user, text); })) out.secrecy++;
     }
   }
   return { carried: out, put };

@@ -8,7 +8,7 @@
 // that has no place for something this build carries. A row this build has no place for yet
 // (`NO_PLACE_YET`) is kept in the backup only.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { attachTexts } from "./old-records";
 import { join } from "node:path";
 import { modelsPort } from "../app/connections";
@@ -40,7 +40,7 @@ export interface CarryInput {
   report: MigrationReport;
   paths: DataPaths;
   /** RPE's database, the migration's, the store's, the cast's and the story's tables up to date. */
-  db: Database;
+  db: PgQueryable;
   /** RPE's store, and the user's in it, holding the chats this run imported. */
   store: Store;
   s: UserStore;
@@ -127,17 +127,17 @@ export async function carry(input: CarryInput): Promise<{ landed: Partial<Record
   const worlds = await carryWorlds(db, user, today.user, report.items, run, input.plays);
 
   // The connections of the runtime the run took, the user's, through the models port the app gives RPH, into his own documents (he is the install's user: the run refuses another's); each, the default and each setting replaced only where RPE's copy is still what a run put there.
-  const earlier = putPrints(db, user);
+  const earlier = await putPrints(db, user);
   const runtime = today.runtime.runtimes[0]?.name ?? null;
   const serial = oneToolAtATime(await lumiahSettings(today));
   const port = modelsPort(paths, new SecretsFile(paths.secrets), () => user);
   const carriedConnections = runtime === null ? null : await carryConnections(port, user, runtime, today.runtime.files, serial, earlier);
   const connections = carriedConnections === null || "why" in carriedConnections ? carriedConnections : carriedConnections.carried;
-  if (carriedConnections !== null && !("why" in carriedConnections)) keepPutPrints(db, user, carriedConnections.put, carriedConnections.drop);
+  if (carriedConnections !== null && !("why" in carriedConnections)) await keepPutPrints(db, user, carriedConnections.put, carriedConnections.drop);
   // Each place today's settings and definitions name a connection, matched with the connections RPE now holds (the runtime's carried under their own ids) or, for one of Lumiverse's, with RPE's of the same provider and model; those with none are listed for him to pick.
   const matcher = matcherOf(today.db.connectionProfiles(), connectionsOf(await port.loadConnections({ user })));
   const carriedSettings = await carrySettings(today, report.items, paths.globalConfig, earlier, input.settings, (id) => matcher({ where: id, connection: id, model: null, to: null }).carried?.id ?? null);
-  keepPutPrints(db, user, carriedSettings.put, carriedSettings.drop);
+  await keepPutPrints(db, user, carriedSettings.put, carriedSettings.drop);
   const choices = findChoices(await today.userView.json("settings.json"), await today.userView.json("harness/settings.json")).map(matcher);
   const listed = choices.filter((c) => c.carried === null);
   const settings = { ...carriedSettings.carried, lumiverseConnections: listed.map((c) => ({ setting: c.where, connection: c.connection })) };
@@ -147,31 +147,31 @@ export async function carry(input: CarryInput): Promise<{ landed: Partial<Record
   const ownFiles = tree === null ? null : await carryOwnFiles(today, report.items, tree, { db, s, areas: turnAreas, carried: new Set(chats) }, matcher);
   // The files pinned in today's build as pins in each agent's `context.yml`, each for the agent that is handed it (R-174).
   const pinned = tree === null || ownFiles === null ? null : await carryPins({ wanted: ownFiles.pins, globalConfig: paths.globalConfig, shipped: join(paths.files, SHIPPED_FOLDER, tree.agents), own: new Set(ownFiles.agentIds), earlier, agentsFolder: tree.agents });
-  if (pinned !== null) keepPutPrints(db, user, pinned.put);
+  if (pinned !== null) await keepPutPrints(db, user, pinned.put);
   // A chat's config is a path in the file tree, which names the chat and its character: the report holds no such name, and the pins are written now (the report keeps each pin's file and role, `pins`).
   if (ownFiles !== null) ownFiles.pins = [];
   // Each chat's own choices into its `RPE.yml`, where its setting stands over the user's.
   const chatSettings = tree === null ? null : await carryChatSettings({ today, chats, places: tree, globalConfig: paths.globalConfig, earlier, ...(input.settings ? { registry: input.settings } : {}) });
-  if (chatSettings !== null) keepPutPrints(db, user, chatSettings.put, chatSettings.drop);
+  if (chatSettings !== null) await keepPutPrints(db, user, chatSettings.put, chatSettings.drop);
 
   // The earlier import's changes on the turns it replaced or removed (the cast's and the story's among them) went with those turns; what today's build recorded beside each turn is carried next.
   const people = new People(db, store, s, now);
   // What came of each chat this run did not import, for what of it the run did not carry: its outcome, and whether an earlier run's import of it stands.
-  const fate = (chat: string): ChatFate => {
+  const fate = async (chat: string): Promise<ChatFate> => {
     const c = report.imports?.find((i) => i.chatId === chat);
     const why = c !== undefined ? `${c.outcome}${c.why ? `: ${c.why}` : ""}` : today.chats.some((row) => row.id === chat) ? "not read: the previous build plays no world in it" : "gone from Lumiverse";
-    return { why, kept: s.chat(chat) !== null };
+    return { why, kept: (await s.chat(chat)) !== null };
   };
   const minds = await carryMinds({ db, store, s, chats, areas: turnAreas, people, now, fate });
-  const story = db.transaction(() => carryStory({ db, store, s, chats, people, now, inside: new Map(report.chats.map((c) => [c.chatId, c.story])), fate, earlier }))();
-  keepPutPrints(db, user, story.put);
+  const story = await store.withTx(async (tx) => carryStory({ db: tx, store, s, chats, people: new People(tx, store, s, now), now, inside: new Map(report.chats.map((c) => [c.chatId, c.story])), fate, earlier }));
+  await keepPutPrints(db, user, story.put);
   // What the old engines recorded on each carried reply, with every text it names, word for word beside its turn (read after the minds and the story took the records as they were).
   const old = await attachTexts(today, db, user, chats);
   const turnThings = await carryTurnThings({ today, db, s, chats, now });
   const jobs = await carryJobs({ today, items: report.items, db, s, user, chats: new Set(chats), keep: input.keepJob });
   // Build's jobs with their proposals to review, and the secrecy page's undo copies, where Build keeps them.
   const build = await carryBuildThings({ today, report, db, user, earlier });
-  keepPutPrints(db, user, build.put);
+  await keepPutPrints(db, user, build.put);
   const [mindsFound, storyFound] = (["mind-files", "story-record"] as const).map((row) => report.rows.find((r) => r.row === row)?.inside?.count ?? 0);
   const files = new Set(minds.characters.flatMap((c) => c.files.map((f) => `${c.character}\u0000${f}`))).size;
   const characters = new Set(minds.characters.map((c) => c.character)).size;

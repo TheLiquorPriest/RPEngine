@@ -28,7 +28,7 @@
 // removed, unless it was played on RPE; one Lumiverse still has that this run can't read keeps what
 // the earlier run imported of it.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { join } from "node:path";
 import type { Migration, MigrationArea } from "../app/migrations";
 import { chatKnowledgePrefsOf } from "./today/chat-knowledge-prefs";
@@ -267,7 +267,7 @@ interface Imported {
  * command line hands it in): the reply as released and what the old engine saved otherwise than released (its departures), so the
  * first turn RPE plays after it is told the reply as it tells any. Called inside the chat's write, once for every imported turn.
  */
-export type KeepCarriedRun = (db: Database, run: { user: string; chat: string; turn: string; at: number; released: string; saved: string | null }) => void;
+export type KeepCarriedRun = (db: PgQueryable, run: { user: string; chat: string; turn: string; at: number; released: string; saved: string | null }) => Promise<void> | void;
 
 /** The turn lane's writers of what a migration carries onto its tables, with the tables they write (its area's migrations, which the run brings up to date first): each carried turn's run record, and his jobs and approvals (`keepJob`). */
 export interface CarriedRuns {
@@ -294,11 +294,11 @@ interface Spot {
 }
 
 /** Imports one chat into the store, keeping where it stands in `spot`. */
-function importOne(s: UserStore, db: Database, registry: Registry, chat: ChatToImport, link: Link | null, turnOfShared: (link: Link, index: number, swipe: number) => string | null, keepRun: KeepCarriedRun | undefined, spot: Spot): Imported {
+async function importOne(s: UserStore, db: PgQueryable, registry: Registry, chat: ChatToImport, link: Link | null, turnOfShared: (link: Link, index: number, swipe: number) => Promise<string | null>, keepRun: KeepCarriedRun | undefined, spot: Spot): Promise<Imported> {
   const chain = chat.input.chain;
   const id = chat.chatId;
-  if (link) s.branchChat({ id, from: link.from, map: link.map, at: link.at, seed: chat.run.runSeed, started: chat.run.startedAt, wasOn: chat.wasOn, engine: chat.engine });
-  else s.createChat({ id, world: chat.run.worldId as WorldId, revision: chat.run.revision, seed: chat.run.runSeed, started: chat.run.startedAt, wasOn: chat.wasOn, engine: chat.engine });
+  if (link) await s.branchChat({ id, from: link.from, map: link.map, at: link.at, seed: chat.run.runSeed, started: chat.run.startedAt, wasOn: chat.wasOn, engine: chat.engine });
+  else await s.createChat({ id, world: chat.run.worldId as WorldId, revision: chat.run.revision, seed: chat.run.runSeed, started: chat.run.startedAt, wasOn: chat.wasOn, engine: chat.engine });
   const facts = (m: ChainMessage): SwipeFacts | undefined => chat.swipes.get(m.id);
   const hashOf = (m: ChainMessage, swipe: number): string => facts(m)?.hashes[swipe] ?? textHash(m.swipes[swipe] ?? "");
   const dateOf = (m: ChainMessage, swipe: number): number | null => facts(m)?.dates[swipe] ?? null;
@@ -319,20 +319,20 @@ function importOne(s: UserStore, db: Database, registry: Registry, chat: ChatToI
     return 0;
   };
   const own = new Map<string, string>();
-  const turnOf = (at: number, swipe: number): string | null => (link?.shared.has(at) ? turnOfShared(link, at, swipe) : (own.get(`${at}:${swipe}`) ?? null));
+  const turnOf = async (at: number, swipe: number): Promise<string | null> => (link?.shared.has(at) ? await turnOfShared(link, at, swipe) : (own.get(`${at}:${swipe}`) ?? null));
   // A chain's prefix is folded before the chain: replies in order, the swipe each shows last, since the next reply's own path most often runs through it.
   const order = placements(chain, chat.input.tombstones).sort((a, b) => a.at - b.at || Number(a.swipe === (chain[a.at] as ChainMessage).swipeId) - Number(b.swipe === (chain[b.at] as ChainMessage).swipeId) || a.swipe - b.swipe);
   const capture = new CapturingFold(registry);
   const out: Imported = { turns: 0, placed: { own: 0, shown: 0, lost: 0 }, shared: 0, matched: { head: true, swipes: 0, of: 0 }, differences: [], dropped: 0, violations: 0, edited: 0 };
-  const nodeOf = (picks: Pick | null): string | null => {
+  const nodeOf = async (picks: Pick | null): Promise<string | null> => {
     const list: Pick[] = [];
     for (let p = picks; p !== null; p = p.prev) list.push(p);
     let on: string | null = null;
     for (const p of list.reverse()) {
-      const turn = turnOf(p.at, p.swipe);
+      const turn = await turnOf(p.at, p.swipe);
       if (turn === null && unplayedReason((chain[p.at] as ChainMessage).ledger?.swipes[String(p.swipe)]) !== undefined) continue;
       if (turn === null) throw new StoreInputError(`no turn for swipe ${p.swipe} of message ${(chain[p.at] as ChainMessage).id}`);
-      on = s.extendPath(on, turn);
+      on = await s.extendPath(on, turn);
     }
     return on;
   };
@@ -347,10 +347,10 @@ function importOne(s: UserStore, db: Database, registry: Registry, chat: ChatToI
     // A reply that stood with no turn played has no turn here either: it stays on the chat's path as an unplayed stretch, with the reason the old engine gave.
     const standing = unplayedReason(m.ledger?.swipes[String(p.swipe)]);
     if (standing !== undefined) {
-      if (standing !== null) s.setReason(id, m.id, standing);
+      if (standing !== null) await s.setReason(id, m.id, standing);
       continue;
     }
-    const on = nodeOf(p.picks);
+    const on = await nodeOf(p.picks);
     spot.stage = "fold";
     let step: FoldedStep;
     try {
@@ -360,19 +360,19 @@ function importOne(s: UserStore, db: Database, registry: Registry, chat: ChatToI
       throw error;
     }
     spot.stage = "store";
-    const turn = s.beginTurn({ chat: id, kind: p.swipe === 0 ? "normal" : "swipe", imported: true, on });
+    const turn = await s.beginTurn({ chat: id, kind: p.swipe === 0 ? "normal" : "swipe", imported: true, on });
     // Changes before the tie: both orders give the same state, and this one writes no snapshot twice.
-    if (step.changes.length > 0) s.addChanges(turn.id, step.changes);
+    if (step.changes.length > 0) await s.addChanges(turn.id, step.changes);
     // The text the turn was played on is kept with it: a reply played on what it holds now says so, and a reply edited since is told, by that text, as one edited after its turn. Where the record read other text, it is not known whole.
     const edited = readOtherwise(chat, m, p.swipe) !== null;
-    s.tieTurn(turn.id, { message: m.id, hash: tieHash(chat, m, p.swipe), date: dateOf(m, p.swipe), text: edited ? null : (m.swipes[p.swipe] ?? "") });
+    await s.tieTurn(turn.id, { message: m.id, hash: tieHash(chat, m, p.swipe), date: dateOf(m, p.swipe), text: edited ? null : (m.swipes[p.swipe] ?? "") });
     if (edited) out.edited++;
-    if (step.clock !== null) s.updateTurn(turn.id, { storyTime: step.clock });
+    if (step.clock !== null) await s.updateTurn(turn.id, { storyTime: step.clock });
     own.set(`${p.at}:${p.swipe}`, turn.id);
     const rec = m.ledger?.swipes[String(p.swipe)];
-    if (rec) keepRecord(db, s.id, { chat: id, turn: turn.id, message: m.id, swipe: p.swipe, record: rec });
+    if (rec) await keepRecord(db, s.id, { chat: id, turn: turn.id, message: m.id, swipe: p.swipe, record: rec });
     // Every imported turn has its run record, one with nothing saved otherwise included: the telling reads the chat's newest kept run, so a turn without one would show an older turn's lines.
-    keepRun?.(db, { user: s.id, chat: id, turn: turn.id, at: wentOut(p.at, p.swipe), released: m.swipes[p.swipe] ?? "", saved: savedOf(rec) });
+    await keepRun?.(db, { user: s.id, chat: id, turn: turn.id, at: wentOut(p.at, p.swipe), released: m.swipes[p.swipe] ?? "", saved: savedOf(rec) });
     out.turns++;
     out.placed[p.how === "shown" && p.lost ? "lost" : p.how]++;
     out.dropped += step.dropped;
@@ -380,33 +380,33 @@ function importOne(s: UserStore, db: Database, registry: Registry, chat: ChatToI
     // The check at this swipe: RPE's fold of its changes against today's state where it was folded.
     spot.stage = "check";
     out.matched.of++;
-    const ours = s.stateAt(turn.id).state.world;
+    const ours = (await s.stateAt(turn.id)).state.world;
     if (hashJson(ours) === hashJson(step.state)) out.matched.swipes++;
     else {
       out.differences.push({ at: { message: m.id, swipe: p.swipe }, turn: turn.id, values: stateDifferences(step.state, ours), kept: true });
-      s.setBase(turn.id, step.state);
+      await s.setBase(turn.id, step.state);
     }
   }
   // The chat as it stands: its path as today's build last read it (a reply edited since, as its turn is tied), each message with the hidden mark Lumiverse holds for it (R-21), and the check at its head against today's fold of it.
   spot.stage = "store";
   spot.at = null;
   const shownOf = (messages: readonly ChainMessage[]): ShownMessage[] => messages.map((m) => (m.isUser ? { id: m.id, user: true, hash: hashOf(m, m.swipeId), hidden: facts(m)?.hidden === true } : { id: m.id, user: false, hash: tieHash(chat, m, m.swipeId), date: dateOf(m, m.swipeId), hidden: facts(m)?.hidden === true }));
-  s.sync(id, shownOf(chain));
+  await s.sync(id, shownOf(chain));
   // The import's own comparison is not the Author's: the edits it found are told by the first comparison on RPE, each once.
-  s.forgetEdits(id);
+  await s.forgetEdits(id);
   spot.stage = "check";
   const today = foldToday(registry, chat.input);
-  const head = s.headState(id).state.world;
+  const head = (await s.headState(id)).state.world;
   if (hashJson(head) !== hashJson(today.state)) {
     out.matched.head = false;
     // The newest turn the chat shows, at the node the shown path runs through it (a rebased chat's own path for that turn is another): today's state there is the start of every path through that node.
-    const last = s.path(id).findLast((e) => e.turn !== null);
+    const last = (await s.path(id)).findLast((e) => e.turn !== null);
     const turn = last?.turn ?? null;
     if (turn !== null) {
       // A turn of the chat this one was branched from is that chat's to hold a state at: its difference is listed and not kept.
-      const mine = s.turn(turn)?.chat === id;
+      const mine = (await s.turn(turn))?.chat === id;
       out.differences.push({ at: "head", turn, values: stateDifferences(today.state, head), kept: mine });
-      if (mine) s.setBase(turn, today.state, last?.node ?? undefined);
+      if (mine) await s.setBase(turn, today.state, last?.node ?? undefined);
     }
   }
   // What follows the import (his own changes written again) is the store's.
@@ -449,67 +449,69 @@ function failureOf(chat: ChatToImport, spot: Spot, error: unknown): FoundFailure
  * a run asked for one chat carries (`withBranches`): every other chat is left as it stands, "not asked
  * for", and each chat replacing one of them removes (a branch of it) is imported again with it.
  */
-export function importChats(input: { store: Store; s: UserStore; db: Database; registry: Registry; chats: readonly ChatToImport[]; notOpened: readonly NotOpenedChat[]; present: ReadonlySet<string>; earlier: readonly { chat: string; source: string | null }[]; run: string; keepRun?: KeepCarriedRun; failed?: (failure: FoundFailure) => void; only?: ReadonlySet<string> }): ChatImportReport[] {
+export async function importChats(input: { store: Store; s: UserStore; db: PgQueryable; registry: Registry; chats: readonly ChatToImport[]; notOpened: readonly NotOpenedChat[]; present: ReadonlySet<string>; earlier: readonly { chat: string; source: string | null }[]; run: string; keepRun?: KeepCarriedRun; failed?: (failure: FoundFailure) => void; only?: ReadonlySet<string> }): Promise<ChatImportReport[]> {
   const { store, s, db, registry, run } = input;
   const reports: ChatImportReport[] = [];
   const wasImported = new Set(input.earlier.map((e) => e.chat));
   const byId = new Map(input.chats.map((c) => [c.chatId, c]));
   const sharedTurns = new Map<string, string | null>();
-  const turnOfShared = (link: Link, index: number, swipe: number): string | null => {
+  const turnOfShared = async (link: Link, index: number, swipe: number): Promise<string | null> => {
     const sourceMessage = link.shared.get(index);
     const source = byId.get(link.from);
     const m = source?.input.chain[index];
     if (sourceMessage === undefined || source === undefined || m === undefined) return null;
     const key = `${link.from}\u0000${sourceMessage}\u0000${swipe}`;
     if (!sharedTurns.has(key)) {
-      const found = matchTurn(s.swipes(link.from, sourceMessage), { hash: tieHash(source, m, swipe), date: source.swipes.get(sourceMessage)?.dates[swipe] ?? null });
+      const found = matchTurn(await s.swipes(link.from, sourceMessage), { hash: tieHash(source, m, swipe), date: source.swipes.get(sourceMessage)?.dates[swipe] ?? null });
       sharedTurns.set(key, found.turn?.id ?? null);
     }
     return sharedTurns.get(key) ?? null;
   };
   const blank = { turns: 0, placed: { own: 0, shown: 0, lost: 0 }, shares: null, matched: { head: true, swipes: 0, of: 0 }, differences: [], dropped: 0, violations: 0 };
   /** Why a chat was not imported, saying so where what an earlier run imported of it stands. */
-  const stands = (chat: string, why: string): string => (s.chat(chat) !== null ? `${why}; what an earlier run imported of it stands` : why);
+  const stands = async (chat: string, why: string): Promise<string> => ((await s.chat(chat)) !== null ? `${why}; what an earlier run imported of it stands` : why);
   /** The chats this run carries: all of them, or those it was asked for, with each chat a replacing removes. */
   const asked = input.only === undefined ? null : new Set(input.only);
-  const notAsked = (chat: string): ChatImportReport => ({ chatId: chat, outcome: "not asked for", why: stands(chat, "this run carried only the chat it was asked for and the chats made from it"), ...blank });
+  const notAsked = async (chat: string): Promise<ChatImportReport> => ({ chatId: chat, outcome: "not asked for", why: await stands(chat, "this run carried only the chat it was asked for and the chats made from it"), ...blank });
   /** His own changes and his jobs' that a replaced chat and its branches held, each waiting for its chat to be imported again (R-79). */
   const keptOwn = new Map<string, KeptOwn[]>();
   for (const chat of sourcesFirst(input.chats)) {
     const id = chat.chatId;
     if (asked !== null && !asked.has(id)) {
-      reports.push(notAsked(id));
+      reports.push(await notAsked(id));
       continue;
     }
-    const earlier = s.chat(id) !== null;
+    const earlier = (await s.chat(id)) !== null;
     const freed: KeptOwn[] = [];
     // Where its import stands, for the record of its failure: replacing an earlier import and linking a branch are the store's work.
     const spot: Spot = { stage: "store", at: null, handling: null };
     /** Writes his changes of this chat again, tied to the same replies, once its turns are tied afresh. */
-    const restored = (): { placed: number; lost: number } => {
-      const r = s.restoreOwn([...(keptOwn.get(id) ?? []), ...freed.filter((k) => k.chat === id)]);
+    const restored = async (): Promise<{ placed: number; lost: number }> => {
+      const r = await s.restoreOwn([...(keptOwn.get(id) ?? []), ...freed.filter((k) => k.chat === id)]);
       return { placed: r.placed, lost: r.lost.length };
     };
     let outcome: { left: ChatImportReport["outcome"] } | { done: Imported; link: Link | null; replaced: boolean; own: { placed: number; lost: number } };
     try {
-      outcome = db.transaction(() => {
+      outcome = await store.withTx(async (tx) => {
         freed.length = 0;
         if (earlier) {
-          const forgot = s.forgetImport(id);
+          const forgot = await s.forgetImport(id);
           if (forgot.played.length > 0) return { left: forgot.played.includes(id) ? ("played on RPE: left alone" as const) : ("a chat made from it was played on RPE: left alone" as const) };
-          forgetChats(db, s.id, forgot.removed);
+          await forgetChats(tx, s.id, forgot.removed);
           freed.push(...forgot.kept);
           // A chat removed with it (a branch of it) is imported again after it, as every run does.
           if (asked !== null) for (const removed of forgot.removed) asked.add(removed);
         }
         const source = chat.branch ? byId.get(chat.branch.from) : undefined;
-        const link = source && s.chat(source.chatId) ? linkOf(chat, source) : null;
-        return { done: db.transaction(() => importOne(s, db, registry, chat, link, turnOfShared, input.keepRun, spot))(), link, replaced: earlier || wasImported.has(id), own: restored() };
-      })();
+        const link = source && (await s.chat(source.chatId)) ? linkOf(chat, source) : null;
+        const done = await store.withTx(async (inner) => importOne(s, inner, registry, chat, link, turnOfShared, input.keepRun, spot));
+        return { done, link, replaced: earlier || wasImported.has(id), own: await restored() };
+      });
     } catch (error) {
       store.dropCaches();
       const stage = spot.stage === "read" ? "store" : spot.stage;
-      reports.push({ chatId: id, outcome: "not imported", why: stands(id, WHY_NOT[stage]), ...blank, notCarried: { stage, stands: s.chat(id) !== null } });
+      const presentNow = (await s.chat(id)) !== null;
+      reports.push({ chatId: id, outcome: "not imported", why: await stands(id, WHY_NOT[stage]), ...blank, notCarried: { stage, stands: presentNow } });
       input.failed?.(failureOf(chat, spot, error));
       continue;
     }
@@ -523,34 +525,35 @@ export function importChats(input: { store: Store; s: UserStore; db: Database; r
     const { done, link, replaced, own } = outcome;
     const shares = link ? { chat: link.from, messages: Object.keys(link.map).length } : null;
     reports.push({ chatId: id, outcome: replaced ? "replaced" : "imported", turns: done.turns, placed: done.placed, shares, matched: done.matched, differences: done.differences, dropped: done.dropped, violations: done.violations, edited: done.edited, ...(own.placed + own.lost > 0 ? { own } : {}) });
-    keepChat(db, s.id, id, run, shares?.chat ?? null, replaced ? "replaced" : "imported", done.differences.length > 0);
+    await keepChat(db, s.id, id, run, shares?.chat ?? null, replaced ? "replaced" : "imported", done.differences.length > 0);
   }
   for (const n of input.notOpened) {
     if (asked !== null && !asked.has(n.chatId)) {
-      reports.push(notAsked(n.chatId));
+      reports.push(await notAsked(n.chatId));
       continue;
     }
-    reports.push({ chatId: n.chatId, outcome: "not imported", why: stands(n.chatId, n.why), ...blank, notCarried: { stage: "read", stands: s.chat(n.chatId) !== null } });
+    const presentNow = (await s.chat(n.chatId)) !== null;
+    reports.push({ chatId: n.chatId, outcome: "not imported", why: await stands(n.chatId, n.why), ...blank, notCarried: { stage: "read", stands: presentNow } });
     input.failed?.(n.failure);
   }
   const unread = new Set(input.notOpened.map((n) => n.chatId));
   // Chats an earlier run imported that this run didn't read: gone only when Lumiverse no longer has them. A run asked for one chat leaves them as they stand.
   for (const gone of asked === null ? input.earlier : []) {
-    if (byId.has(gone.chat) || unread.has(gone.chat) || !s.chat(gone.chat)) continue;
+    if (byId.has(gone.chat) || unread.has(gone.chat) || !(await s.chat(gone.chat))) continue;
     if (input.present.has(gone.chat)) {
-      reports.push({ chatId: gone.chat, outcome: "not imported", why: stands(gone.chat, "the previous build plays no world in it now"), ...blank });
+      reports.push({ chatId: gone.chat, outcome: "not imported", why: await stands(gone.chat, "the previous build plays no world in it now"), ...blank });
       continue;
     }
-    if (s.isPlayed(gone.chat)) {
+    if (await s.isPlayed(gone.chat)) {
       reports.push({ chatId: gone.chat, outcome: "gone from Lumiverse, played on RPE: left alone", ...blank });
       continue;
     }
-    const forgot = s.forgetImport(gone.chat);
+    const forgot = await s.forgetImport(gone.chat);
     if (forgot.played.length > 0) {
       reports.push({ chatId: gone.chat, outcome: "gone from Lumiverse, a chat made from it was played on RPE: left alone", ...blank });
       continue;
     }
-    forgetChats(db, s.id, forgot.removed);
+    await forgetChats(db, s.id, forgot.removed);
     reports.push({ chatId: gone.chat, outcome: "gone from Lumiverse: removed", ...blank });
   }
   return reports;

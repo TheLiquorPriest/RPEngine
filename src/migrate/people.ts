@@ -8,10 +8,11 @@
 // the character is named by the entity's id, which the cast matches to the world's person as it
 // matches a name.
 
-import type { Database } from "bun:sqlite";
-import { addCharacter, chatLine, findCharacter, personNamed, renameCharacter, setPerson, worldAt } from "../cast";
+import type { PgQueryable } from "../app";
+import { personNamed } from "../cast";
 import type { ReadContext } from "../engine/registry";
 import type { Store, TurnRow, UserStore } from "../store";
+import { addCharacterPg, chatLinePg, findCharacterPg, renameCharacterPg, setPersonPg, worldAtPg } from "./content-pg";
 import { isPerson, keepPerson, personOf } from "./tables";
 
 export interface Person {
@@ -27,16 +28,16 @@ export class People {
   private readonly heads = new Map<string, ReadContext | null>();
 
   constructor(
-    private readonly db: Database,
+    private readonly db: PgQueryable,
     private readonly store: Store,
     private readonly s: UserStore,
     private readonly now: number,
   ) {}
 
   /** The world as a chat's head plays it; null where its world is not known. A state the store cannot fold is RPE's own fault, which stops the run. */
-  private head(chat: string): ReadContext | null {
+  private async head(chat: string): Promise<ReadContext | null> {
     if (!this.heads.has(chat)) {
-      const state = this.s.headState(chat).state.world;
+      const state = (await this.s.headState(chat)).state.world;
       const doc = this.store.env.worlds(state.revision);
       this.heads.set(chat, doc === undefined ? null : this.store.env.registry.context(doc, state));
     }
@@ -52,40 +53,40 @@ export class People {
   }
 
   /** The name the world gives a person in `chat`: at the chat's head, else at the turn it is met at; null where it gives none, or gives it to another person as well. */
-  private said(chat: string, turn: TurnRow, entity: string): string | null {
-    return People.nameIn(this.head(chat), entity) ?? People.nameIn(worldAt(this.store, this.s.id, turn.id), entity);
+  private async said(chat: string, turn: TurnRow, entity: string): Promise<string | null> {
+    return People.nameIn(await this.head(chat), entity) ?? People.nameIn(await worldAtPg(this.store, this.s.id, turn.id), entity);
   }
 
   /** The character `entity` is in the chat of `turn`, made in that chat the first time any run meets it on the chat's line. Inside the caller's write. */
-  of(turn: TurnRow, entity: string): Person {
+  async of(turn: TurnRow, entity: string): Promise<Person> {
     const key = `${turn.chat}\u0000${entity}`;
     const known = this.met.get(key);
     if (known !== undefined) return known;
-    const line = chatLine(this.s, turn.chat);
+    const line = await chatLinePg(this.s, turn.chat);
     let person: Person | null = null;
     // The character a run made of this person on the chat's line, nearest first: named as the world names the person now.
     for (const chat of line) {
-      const id = personOf(this.db, this.s.id, chat, entity);
-      const found = id === null ? null : findCharacter(this.db, this.s.id, line, id);
+      const id = await personOf(this.db, this.s.id, chat, entity);
+      const found = id === null ? null : await findCharacterPg(this.db, this.s.id, line, id);
       if (found === null || found.id !== id) continue;
-      const said = this.said(chat, turn, entity);
-      const holder = said === null ? null : findCharacter(this.db, this.s.id, line, said);
+      const said = await this.said(chat, turn, entity);
+      const holder = said === null ? null : await findCharacterPg(this.db, this.s.id, line, said);
       // A character of a chat played on RPE is RPE's now, and keeps its name.
-      const name = this.s.isPlayed(chat) ? found.name : said !== null && (holder === null || holder.id === id) ? said : entity;
-      if (name !== found.name) renameCharacter(this.db, this.s.id, id, name);
-      if (found.person !== entity) setPerson(this.db, this.s.id, id, entity);
+      const name = (await this.s.isPlayed(chat)) ? found.name : said !== null && (holder === null || holder.id === id) ? said : entity;
+      if (name !== found.name) await renameCharacterPg(this.db, this.s.id, id, name);
+      if (found.person !== entity) await setPersonPg(this.db, this.s.id, id, entity);
       person = { id, name };
       break;
     }
     if (person === null) {
-      const said = this.said(turn.chat, turn, entity);
-      const holder = said === null ? null : findCharacter(this.db, this.s.id, line, said);
+      const said = await this.said(turn.chat, turn, entity);
+      const holder = said === null ? null : await findCharacterPg(this.db, this.s.id, line, said);
       // A character of that name no run made of a person (one a run of an earlier build made, or the player's): the same person, as the cast ties a character to the world's person by name.
-      const adopt = holder !== null && holder.id !== said && !isPerson(this.db, this.s.id, holder.id);
-      const made = adopt ? holder : addCharacter(this.db, this.s.id, turn.chat, said !== null && holder === null ? said : entity, this.now, entity);
+      const adopt = holder !== null && holder.id !== said && !(await isPerson(this.db, this.s.id, holder.id));
+      const made = adopt ? holder : await addCharacterPg(this.db, this.s.id, turn.chat, said !== null && holder === null ? said : entity, this.now, entity);
       // The reference to the world's person a run kept for the character: the game side and every holding find the person by it, whatever the names.
-      if (made.person !== entity) setPerson(this.db, this.s.id, made.id, entity);
-      keepPerson(this.db, this.s.id, made.chat, entity, made.id);
+      if (made.person !== entity) await setPersonPg(this.db, this.s.id, made.id, entity);
+      await keepPerson(this.db, this.s.id, made.chat, entity, made.id);
       person = { id: made.id, name: made.name };
     }
     this.met.set(key, person);
