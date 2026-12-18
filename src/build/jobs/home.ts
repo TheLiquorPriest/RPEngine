@@ -4,9 +4,8 @@
 // with, tells every open page of each change, and reads a job it finds stored as running, that this process does not run, as interrupted
 // (the extension stopped while it ran), with what it had proposed by then.
 
-import type { Database } from "bun:sqlite";
 import type { Log } from "rp-harness/contracts";
-import type { WriteQueue } from "../../app";
+import type { PgDb, WriteQueue } from "../../app";
 import type { UserId, WorldId } from "../../shared/ids";
 import type { JsonObject } from "../../shared/json";
 import type { JobKind, JobResult, JobSummary } from "../../shared/jobs";
@@ -52,7 +51,7 @@ export interface JobRunner {
 }
 
 export interface JobHomeDeps {
-  db: Database;
+  db: PgDb;
   writes: WriteQueue;
   log: Log;
   limits(): Promise<JobLimits>;
@@ -110,27 +109,28 @@ export class JobHome {
   }
 
   /** Reattaches running jobs whose kind supports `resumeOnRestart` and kept a harness job id before the restart. */
-  takeUp(): Promise<void> {
-    const stale = (this.deps.db.query(`SELECT user, ${COLUMNS} FROM build_job WHERE status = 'running'`).all() as (Row & { user: string })[]).filter((row) => !this.running.has(row.id));
+  async takeUp(): Promise<void> {
+    const stale = (await this.deps.db.all<Row & { user: string }>(`SELECT "user", ${COLUMNS} FROM build_job WHERE status = 'running'`)).filter((row) => !this.running.has(row.id));
     for (const row of stale) {
       const runner = this.deps.runners[row.kind as JobKind];
       if (runner?.resumeOnRestart !== true || row.rph_job === null) continue;
       this.#launch(row.user, row.id, row.kind as JobKind, row.world, JSON.parse(row.input) as JsonObject, row.result === null ? null : (JSON.parse(row.result) as JobResult), row.rph_job, runner);
     }
-    return Promise.resolve();
   }
 
   /** Reads every job stored as running, which this process does not run, as interrupted (the extension stopped while it ran). */
   interruptStale(): Promise<void> {
-    return this.deps.writes.run((db) => {
-      const stale = (db.query(`SELECT user, ${COLUMNS} FROM build_job WHERE status = 'running'`).all() as (Row & { user: string })[]).filter((row) => !this.running.has(row.id));
-      for (const row of stale) db.query("UPDATE build_job SET status = 'interrupted', message = ?, at = ? WHERE user = ? AND id = ?").run(interruptedMessage(summaryOf(row)), this.now(), row.user, row.id);
+    return this.deps.writes.run(async (db) => {
+      const stale = (await db.all<Row & { user: string }>(`SELECT "user", ${COLUMNS} FROM build_job WHERE status = 'running'`)).filter((row) => !this.running.has(row.id));
+      for (const row of stale) {
+        await db.run('UPDATE build_job SET status = \'interrupted\', message = $1, at = $2 WHERE "user" = $3 AND id = $4', [interruptedMessage(summaryOf(row)), this.now(), row.user, row.id]);
+      }
     }, "the jobs a stop cut off");
   }
 
   /** The user's kept jobs for a world, oldest first. */
-  list(user: UserId, world: WorldId): JobSummary[] {
-    return (this.deps.db.query(`SELECT ${COLUMNS} FROM build_job WHERE user = ? AND world = ? ORDER BY at, id`).all(user, world) as Row[]).map(summaryOf);
+  async list(user: UserId, world: WorldId): Promise<JobSummary[]> {
+    return (await this.deps.db.all<Row>(`SELECT ${COLUMNS} FROM build_job WHERE "user" = $1 AND world = $2 ORDER BY at, id`, [user, world])).map(summaryOf);
   }
 
   /** Starts a job of the user's: kept before it begins, run after. Returns its id. */
@@ -139,11 +139,11 @@ export class JobHome {
     if (!runner) throw new JobError("bad_request", "no such job");
     const limits = await this.deps.limits();
     if (world.length > limits.idChars) throw new JobError("bad_request", `an id is at most ${limits.idChars} characters`);
-    const live = (this.deps.db.query("SELECT COUNT(*) AS n FROM build_job WHERE user = ? AND status = 'running'").get(user) as { n: number }).n;
+    const live = (await this.deps.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM build_job WHERE "user" = $1 AND status = \'running\'', [user]))?.n ?? 0;
     if (live >= limits.running) throw new JobError("unavailable", `at most ${limits.running} jobs run at once (Settings: build.jobs.atOnce); wait for one to finish or cancel it`);
     const bounded = runner.bound(input, limits);
     const id = `job${this.now().toString(36)}${(++this.seq).toString(36)}`;
-    await this.deps.writes.run((db) => db.query("INSERT INTO build_job (user, id, kind, world, status, progress, input, at) VALUES (?, ?, ?, ?, 'running', 0, ?, ?)").run(user, id, kind, world, JSON.stringify(bounded), this.now()), "a job started");
+    await this.deps.writes.run((db) => db.run('INSERT INTO build_job ("user", id, kind, world, status, progress, input, at) VALUES ($1, $2, $3, $4, \'running\', 0, $5, $6)', [user, id, kind, world, JSON.stringify(bounded), this.now()]), "a job started");
     this.#launch(user, id, kind, world, bounded, null, null, runner);
     await this.told(user, id);
     return id;
@@ -161,7 +161,7 @@ export class JobHome {
       harnessJob,
       keepHarnessJob: async (rphJob) => {
         await this.deps.writes.run(
-          (db) => db.query("UPDATE build_job SET rph_job = ? WHERE user = ? AND id = ? AND status = 'running'").run(rphJob, user, id),
+          (db) => db.run('UPDATE build_job SET rph_job = $1 WHERE "user" = $2 AND id = $3 AND status = \'running\'', [rphJob, user, id]),
           "keeping a model job's harness job id",
         );
       },
@@ -195,7 +195,7 @@ export class JobHome {
 
   /** Cancels the user's own running job; another user's job id is unknown to them. */
   async cancel(user: UserId, id: string): Promise<void> {
-    const found = this.deps.db.query("SELECT status FROM build_job WHERE user = ? AND id = ?").get(user, id) as { status: string } | null;
+    const found = await this.deps.db.get<{ status: string }>('SELECT status FROM build_job WHERE "user" = $1 AND id = $2', [user, id]);
     if (!found) throw new JobError("not_found", "no such job");
     if (found.status !== "running") throw new JobError("bad_request", "the job has ended already");
     this.running.get(id)?.abort("cancel");
@@ -204,10 +204,10 @@ export class JobHome {
 
   /** Removes the user's own job that has ended, with its result. */
   async dismiss(user: UserId, id: string): Promise<void> {
-    const found = this.deps.db.query("SELECT status FROM build_job WHERE user = ? AND id = ?").get(user, id) as { status: string } | null;
+    const found = await this.deps.db.get<{ status: string }>('SELECT status FROM build_job WHERE "user" = $1 AND id = $2', [user, id]);
     if (!found) throw new JobError("not_found", "no such job");
     if (found.status === "running") throw new JobError("bad_request", "the job is still running; cancel it first");
-    await this.deps.writes.run((db) => db.query("DELETE FROM build_job WHERE user = ? AND id = ?").run(user, id), "a job dismissed");
+    await this.deps.writes.run((db) => db.run('DELETE FROM build_job WHERE "user" = $1 AND id = $2', [user, id]), "a job dismissed");
   }
 
   /** Resolves once no job's work is pending (a job's own steps may still be waiting on a thread). */
@@ -226,19 +226,21 @@ export class JobHome {
    */
   private async change(user: UserId, id: string, u: { status: JobSummary["status"]; progress: number; message?: string; result?: JobResult }): Promise<void> {
     const kept = (await this.deps.limits()).kept;
-    const changed = await this.deps.writes.run((db) => {
-      const row = db.query("SELECT status, result FROM build_job WHERE user = ? AND id = ?").get(user, id) as { status: string; result: string | null } | null;
+    const changed = await this.deps.writes.run(async (db) => {
+      const row = await db.get<{ status: string; result: string | null }>('SELECT status, result FROM build_job WHERE "user" = $1 AND id = $2', [user, id]);
       if (!row || row.status !== "running") return false;
       const result = u.result !== undefined ? JSON.stringify(u.result) : u.status === "running" ? row.result : null;
-      db.query("UPDATE build_job SET status = ?, progress = ?, message = ?, result = ?, at = ? WHERE user = ? AND id = ?").run(u.status, u.progress, u.message ?? null, result, this.now(), user, id);
-      if (u.status !== "running") db.query("DELETE FROM build_job WHERE user = ? AND status != 'running' AND id NOT IN (SELECT id FROM build_job WHERE user = ? AND status != 'running' ORDER BY at DESC, id DESC LIMIT ?)").run(user, user, kept);
+      await db.run('UPDATE build_job SET status = $1, progress = $2, message = $3, result = $4, at = $5 WHERE "user" = $6 AND id = $7', [u.status, u.progress, u.message ?? null, result, this.now(), user, id]);
+      if (u.status !== "running") {
+        await db.run('DELETE FROM build_job WHERE "user" = $1 AND status <> \'running\' AND id NOT IN (SELECT id FROM build_job WHERE "user" = $1 AND status <> \'running\' ORDER BY at DESC, id DESC LIMIT $2)', [user, kept]);
+      }
       return true;
     }, "a job changed");
     if (changed) await this.told(user, id);
   }
 
   private async told(user: UserId, id: string): Promise<void> {
-    const row = this.deps.db.query(`SELECT ${COLUMNS} FROM build_job WHERE user = ? AND id = ?`).get(user, id) as Row | null;
+    const row = await this.deps.db.get<Row>(`SELECT ${COLUMNS} FROM build_job WHERE "user" = $1 AND id = $2`, [user, id]);
     if (row) this.deps.told(user, summaryOf(row));
   }
 }

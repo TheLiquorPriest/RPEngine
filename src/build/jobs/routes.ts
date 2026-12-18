@@ -56,7 +56,7 @@ export function jobsRoutes(home: JobHome) {
       does: "The user's jobs for a world, oldest first, each with its status, progress and result.",
       query: { world: field(T, "The world whose jobs are listed.") },
       reply: shape.object({ jobs: shape.list(buildJob) }),
-      handle: ({ query, user }) => ({ jobs: home.list(user, query.world) as never }),
+      handle: async ({ query, user }) => ({ jobs: (await home.list(user, query.world)) as never }),
     }),
     route({
       method: "POST",

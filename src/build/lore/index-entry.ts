@@ -4,8 +4,7 @@
 // changed since and offers to write it again; a write again names the revision it left the entry at, and an entry he changed in Lumiverse
 // since is not written over. RPE never writes it by itself.
 
-import type { Database } from "bun:sqlite";
-import type { WriteQueue } from "../../app";
+import type { PgDb, WriteQueue } from "../../app";
 import { hashJson } from "../../shared/hash";
 import type { UserId, WorldId } from "../../shared/ids";
 import { builtIndexMark } from "../../shared/lore";
@@ -26,7 +25,7 @@ export interface WorldIndexView extends WorldIndex {
 }
 
 export interface IndexEntryDeps {
-  db: Database;
+  db: PgDb;
   queue: WriteQueue;
   worlds: WorldService;
   books: BuildBooks;
@@ -50,15 +49,15 @@ function commentOf(world: WorldDoc): string {
 export class IndexEntries {
   constructor(private readonly deps: IndexEntryDeps) {}
 
-  private row(user: UserId, world: WorldId): Row | null {
-    return this.deps.db.query("SELECT book, entry, revision, hash FROM build_lore_index WHERE user = ? AND world = ?").get(user, world) as Row | null;
+  private row(user: UserId, world: WorldId): Promise<Row | null> {
+    return this.deps.db.get<Row>('SELECT book, entry, revision, hash FROM build_lore_index WHERE "user" = $1 AND world = $2', [user, world]);
   }
 
   /** The index of the world's books as its draft reads them, and the entry written of it, where it is still there. */
   async view(user: UserId, world: WorldId): Promise<WorldIndexView> {
     const draft = await this.deps.worlds.worlds.working(world, user);
     const index = await this.deps.index(user, draft);
-    const row = this.row(user, world);
+    const row = await this.row(user, world);
     const entry = row === null ? null : await this.deps.books.entry(user, row.entry, row.book);
     if (row === null || entry === null) return { ...index, built: null };
     const book = (await this.deps.books.list?.(user, null))?.find((b) => b.id === row.book)?.name ?? row.book;
@@ -72,7 +71,7 @@ export class IndexEntries {
   async write(user: UserId, world: WorldId, book: string): Promise<WorldIndexView> {
     const draft = await this.deps.worlds.worlds.working(world, user);
     const { text } = await this.deps.index(user, draft);
-    const row = this.row(user, world);
+    const row = await this.row(user, world);
     const before = row === null ? null : await this.deps.books.entry(user, row.entry, row.book);
     let written: { id: string; book: string };
     if (row !== null && before !== null) {
@@ -87,7 +86,16 @@ export class IndexEntries {
     const now = await this.deps.books.entry(user, written.id, written.book);
     if (now === null) throw new LoreError("conflict", "The index entry could not be read back from Lumiverse after it was written.");
     await this.deps.queue.run(
-      (db) => db.query("INSERT OR REPLACE INTO build_lore_index (user, world, book, entry, revision, hash) VALUES (?, ?, ?, ?, ?, ?)").run(user, world, written.book, written.id, now.revision, hashJson(text)),
+      (db) => db.run(
+        `INSERT INTO build_lore_index ("user", world, book, entry, revision, hash)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT ("user", world) DO UPDATE SET
+           book = EXCLUDED.book,
+           entry = EXCLUDED.entry,
+           revision = EXCLUDED.revision,
+           hash = EXCLUDED.hash`,
+        [user, world, written.book, written.id, now.revision, hashJson(text)],
+      ),
       "the lore index entry written",
     );
     return await this.view(user, world);

@@ -25,9 +25,8 @@
 // Each step reads the book afresh and acts only on it as the page last read it (`version`), and a
 // user's steps run one at a time. A book's undo copy keeps every move of it, oldest first.
 
-import type { Database } from "bun:sqlite";
 import type { Log } from "rp-harness/contracts";
-import type { WriteQueue } from "../../app";
+import type { PgDb, WriteQueue } from "../../app";
 import { hashParts } from "../../shared/hash";
 import type { UserId } from "../../shared/ids";
 import { isRecord, type JsonObject } from "../../shared/json";
@@ -265,7 +264,7 @@ export class SecrecyMoves {
 
   constructor(
     private readonly deps: {
-      db: Database;
+      db: PgDb;
       queue: WriteQueue;
       log: Log;
       books: BuildBooks;
@@ -299,8 +298,8 @@ export class SecrecyMoves {
    * The book's undo copy: null when it has none. One that doesn't read is kept as it is, and `damaged` says so at every read, so the page
    * keeps saying why the book reads as never moved and no move writes over it.
    */
-  private read(bookId: string, userId: UserId): { file: SecrecyFile | null; damaged: string | null } {
-    const row = this.deps.db.query<{ body: string }, [string, string]>("SELECT body FROM build_secrecy WHERE user = ? AND book = ?").get(userId, bookId);
+  private async read(bookId: string, userId: UserId): Promise<{ file: SecrecyFile | null; damaged: string | null }> {
+    const row = await this.deps.db.get<{ body: string }>('SELECT body FROM build_secrecy WHERE "user" = $1 AND book = $2', [userId, bookId]);
     if (row === null) return { file: null, damaged: null };
     let raw: unknown;
     try {
@@ -312,14 +311,20 @@ export class SecrecyMoves {
   }
 
   private async write(file: SecrecyFile, userId: UserId): Promise<void> {
-    await this.deps.queue.run((db) => db.query("INSERT OR REPLACE INTO build_secrecy (user, book, body) VALUES (?, ?, ?)").run(userId, file.bookId, JSON.stringify(file)), "a book's secrecy move kept");
+    await this.deps.queue.run(
+      (db) => db.run(
+        'INSERT INTO build_secrecy ("user", book, body) VALUES ($1, $2, $3) ON CONFLICT ("user", book) DO UPDATE SET body = EXCLUDED.body',
+        [userId, file.bookId, JSON.stringify(file)],
+      ),
+      "a book's secrecy move kept",
+    );
   }
 
   private async look(bookId: string, userId: UserId): Promise<Look> {
     const book = (await listBooks(this.deps.books, userId, null)).find((b) => b.id === bookId);
     if (!book) throw new SecrecyError("not_found", "that World Info book is gone");
     const entries = await this.deps.books.entries(userId, bookId);
-    const { file, damaged } = this.read(bookId, userId);
+    const { file, damaged } = await this.read(bookId, userId);
     const { last, move, state } = standing(file);
     const byId = new Map(entries.map((e) => [e.id, e]));
     const planned = move ? [] : entries.flatMap((e) => planEntry(e) ?? []);
@@ -358,7 +363,7 @@ export class SecrecyMoves {
   async books(userId: UserId): Promise<SecrecyBookView[]> {
     const out: SecrecyBookView[] = [];
     for (const book of await listBooks(this.deps.books, userId, null)) {
-      const { last, state } = standing(this.read(book.id, userId).file);
+      const { last, state } = standing((await this.read(book.id, userId)).file);
       out.push({ ...book, state, applied: last?.applied ?? null, restored: last?.restored ?? null });
     }
     return out;
