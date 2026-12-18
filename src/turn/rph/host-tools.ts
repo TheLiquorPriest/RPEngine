@@ -78,7 +78,16 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
     const permissions: Record<string, { lane: string; setting: string; answer?: { go: boolean } }> = {};
     const write = tool.tier !== "read";
     if (write) {
-      for (const lane of new Set([tool.lane, "engine", "story", "external"])) {
+      let dynamicLanes: readonly string[] = [];
+      if (!tool.lane && tool.lanes) {
+        try {
+          dynamicLanes = await tool.lanes(call.args, { scope, agent, run, callId: call.callId, signal });
+        } catch {
+          dynamicLanes = [];
+        }
+      }
+      const touchedLanes = tool.lane ? [tool.lane] : dynamicLanes;
+      for (const lane of new Set([...touchedLanes, "engine", "story", "external"])) {
         if (!lane) continue;
         const setting = await turns.approvals.permission(scope, lane);
         permissions[lane] = {
@@ -87,8 +96,9 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
           ...(setting === "confirm" ? { answer: { go: call.approved === true } } : {}),
         };
       }
-      if (tool.lane) {
-        const laneSetting = permissions[tool.lane]?.setting;
+      for (const lane of touchedLanes) {
+        if (!lane) continue;
+        const laneSetting = permissions[lane]?.setting;
         if (laneSetting === "never") return { isError: true, text: "lane_disabled" };
         if (laneSetting === "confirm" && call.approved !== true) return { isError: true, text: "approval_denied" };
       }
