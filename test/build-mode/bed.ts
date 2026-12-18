@@ -1,24 +1,22 @@
-// What Build's tests share: a temporary database with the store's, the migration's and Build's
-// tables, the application's write queue over it, RPE's store, and a log the test can read. Every
-// world, chat and user here is invented.
+// What Build's tests share: an isolated PostgreSQL database with the store's, the migration's and
+// Build's tables, the application's write queue over it, RPE's store, and a log the test can read.
+// Every world, chat and user here is invented.
 
-import { Database } from "bun:sqlite";
 import { resolve } from "node:path";
 import type { JsonValue, Log } from "rp-harness/contracts";
 import { LiveHub, WriteQueue } from "../../src/app";
-import type { Migration } from "../../src/app/migrations";
-import { BUILD_MIGRATIONS } from "../../src/build/schema";
 import { JobHome } from "../../src/build/jobs/home";
 import { labRunners } from "../../src/build/jobs/lab";
 import { JOB_LIMIT_DEFAULTS } from "../../src/build/jobs/limits";
 import * as lane from "../../src/worker/background-lane";
 import { createRegistry, type Registry } from "../../src/engine/registry-impl";
-import { MIGRATE_TABLES } from "../../src/migrate/tables";
 import { ALL_PACKS, STARTER_WORLDS } from "../../src/packs/index";
 import type { JobSummary } from "../../src/shared/jobs";
 import type { WorldDoc } from "../../src/shared/world";
-import { migrateStore, openStore, type Store, storedWorlds } from "../../src/store";
+import { openStore, type Store, storedWorlds } from "../../src/store";
+import type { PgDb } from "../../src/store/postgres";
 import { WorldService } from "../../src/worlds/service";
+import { openTestPgDb } from "../helpers/pg-test";
 
 export const USER = "user-ash";
 export const OTHER = "user-birch";
@@ -38,25 +36,17 @@ export function starter(template: string, name: string): WorldDoc {
 }
 
 export interface Bed {
-  db: Database;
+  db: PgDb;
   writes: WriteQueue;
   store: Store;
   logs: { level: string; message: string; fields?: Record<string, JsonValue> }[];
   log: Log;
+  close(): Promise<void>;
 }
 
-function run(db: Database, migrations: readonly Migration[]): void {
-  for (const m of [...migrations].sort((a, b) => a.version - b.version)) {
-    if ("sql" in m) db.run(m.sql);
-    else m.up(db, USER);
-  }
-}
-
-export function makeBed(): Bed {
-  const db = new Database(":memory:");
-  migrateStore(db);
-  run(db, MIGRATE_TABLES);
-  run(db, BUILD_MIGRATIONS);
+export async function makeBed(): Promise<Bed> {
+  const pg = await openTestPgDb();
+  const db = pg.db;
   const store = openStore({ db, registry: registry(), worlds: storedWorlds(db) });
   // Made last: from here on the database takes writes only through the queue, as in the application.
   const writes = new WriteQueue(db, 10);
@@ -65,7 +55,18 @@ export function makeBed(): Bed {
     (level: string) =>
     (message: string, fields?: Record<string, JsonValue>): void =>
       void logs.push({ level, message, ...(fields === undefined ? {} : { fields }) });
-  return { db, writes, store, logs, log: { debug: line("debug"), info: line("info"), warn: line("warn"), error: line("error") } };
+  return {
+    db,
+    writes,
+    store,
+    logs,
+    log: { debug: line("debug"), info: line("info"), warn: line("warn"), error: line("error") },
+    async close(): Promise<void> {
+      store.close();
+      await writes.close();
+      await pg.close();
+    },
+  };
 }
 
 /** The repository's shipped guidance. */

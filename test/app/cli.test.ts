@@ -248,7 +248,7 @@ describe("rpe", () => {
     expect((await rpe(["connection", "remove", "Floor"])).code).toBe(0);
     expect((await rpe(["connection", "list"])).out).toContain("No connections yet");
     // The command line's own token is let go once its call is done.
-    expect(app.db.query("SELECT count(*) AS n FROM page_token WHERE kind = 'page' AND made_by = 'command line'").get()).toEqual({ n: 0 });
+    expect(await app.db.get("SELECT count(*) AS n FROM page_token WHERE kind = 'page' AND made_by = 'command line'")).toEqual({ n: 0 });
   });
 
   test("a word or flag it does not take is refused with its usage", async () => {

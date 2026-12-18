@@ -9,6 +9,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { openRpePostgres, type PgDb } from "../../src/app";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type CliIO, runCli } from "../../src/app/cli";
@@ -55,23 +56,23 @@ describe("a chat the run does not carry", () => {
   const out: string[] = [];
   const args = (): string[] => argsOf(fixture, data);
   const rpe = (more: readonly string[] = []): Promise<{ code: number; text: string }> => migrateBy(fixture, data, out, more);
-  const withDb = <T>(read: (db: Database) => T): T => {
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+  const withDb = async <T>(read: (db: PgDb) => T | Promise<T>): Promise<T> => {
+    const runtime = await openRpePostgres({ dataDir: data });
     try {
-      return read(db);
+      return await read(runtime.db);
     } finally {
-      db.close();
+      await runtime.close();
     }
   };
-  const page = (): MigrationPage => withDb((db) => migrationPage(pageInput(db, fixture, data)));
-  const turnsOfAgents = (): number => withDb((db) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM turn WHERE chat = ?").get(CHAT.agents)?.n ?? 0);
+  const page = async (): Promise<MigrationPage> => await withDb((db) => migrationPage(pageInput(db, fixture, data)));
+  const turnsOfAgents = async (): Promise<number> => await withDb(async (db) => (await db.get<{ n: number }>("SELECT count(*) AS n FROM turn WHERE chat = ?", [CHAT.agents]))?.n ?? 0);
   const label = (): string => say("migration_not_carried_label", { name: "Gate (agents)", character: null, chat: CHAT.agents });
   /** The chat's sentence, as its record of why makes it. */
   const sentence = (record: ChatFailure): string =>
     say("migration_not_carried_chat", { label: label(), why: say("migration_not_carried_fold"), number: String(record.message?.number), swipe: String(record.message?.swipe), error: record.error.message.split("\n")[0] ?? "", file: failureFile(data, CHAT.agents) });
   /** The line that says what the last real run could not read, as many files as its report names; none where it read everything. */
-  const unread = (): string[] => {
-    const count = withDb((db) => (JSON.parse(db.query<{ report: string }, [string]>("SELECT report FROM migration_run WHERE user = ? ORDER BY at DESC LIMIT 1").get(USER)?.report ?? "{}") as { unreadable: unknown[] }).unreadable.length);
+  const unread = async (): Promise<string[]> => {
+    const count = await withDb(async (db) => (JSON.parse((await db.get<{ report: string }>('SELECT report FROM migration_run WHERE "user" = ? ORDER BY at DESC LIMIT 1', [USER]))?.report ?? "{}") as { unreadable: unknown[] }).unreadable.length);
     return count === 0 ? [] : [say("migration_unread", { count, file: unreadFile(data) })];
   };
 
@@ -130,18 +131,18 @@ describe("a chat the run does not carry", () => {
       `    ${say("migration_not_carried_kept")}`,
       `    ${say("migration_not_carried_again", { line: ["rpe", "migrate", ...args()].join(" ") })}`,
       `    ${say("migration_not_carried_one", { line: ["rpe", "migrate", ...args(), "--chat", CHAT.agents].join(" ") })}`,
-      ...unread(),
+      ...(await unread()),
       "",
       expect.stringMatching(/^Migration real run/),
     ];
     expect(first.text.split("\n").slice(0, expected.length)).toEqual(expected);
     expect(out.at(-1)).toBe(say("migration_not_carried_end", { count: 1 }));
     // The report holds the stage, never the error's words.
-    expect(withDb((db) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM migration_run WHERE report LIKE ?").get("%no words loaded%")?.n ?? 0)).toBe(0);
-    expect(turnsOfAgents()).toBe(0);
+    expect(await withDb(async (db) => (await db.get<{ n: number }>("SELECT count(*) AS n FROM migration_run WHERE report LIKE ?", ["%no words loaded%"]))?.n ?? 0)).toBe(0);
+    expect(await turnsOfAgents()).toBe(0);
 
     // The page says the same while the record is kept, and opens it.
-    expect(page().notCarried).toEqual({ head: say("migration_not_carried_page", { count: 1, folder: failuresFolder(data) }), chats: [{ chat: CHAT.agents, line, lines: expect.arrayContaining([say("migration_not_carried_none"), say("migration_not_carried_kept")]), record: file }], carried: [] });
+    expect((await page()).notCarried).toEqual({ head: say("migration_not_carried_page", { count: 1, folder: failuresFolder(data) }), chats: [{ chat: CHAT.agents, line, lines: expect.arrayContaining([say("migration_not_carried_none"), say("migration_not_carried_kept")]), record: file }], carried: [] });
     const opened = await withDb(async (db) => {
       const routes = migrateRoutes({ db, identifier: IDENT, paths: dataPaths(data), config: configOf({ port: 0, lumiverse: { url: null, user: USER } }, {}, "the test's config"), rehearsals: pageInput(db, fixture, data).rehearsals, env: {}, home: "/nowhere" });
       const route = routes.find((r) => r.method === "GET" && r.path === "/api/v1/migration/chats/:chat/failure");
@@ -157,11 +158,11 @@ describe("a chat the run does not carry", () => {
     expect(mended.text).not.toContain(head);
     expect(mended.text.split("\n")[0]).toBe(say("migration_carried_now", { label: label(), failed: record.at }));
     expect(existsSync(file)).toBe(false);
-    const carried = turnsOfAgents();
+    const carried = await turnsOfAgents();
     expect(carried).toBeGreaterThan(0);
-    const shown = page().notCarried;
+    const shown = (await page()).notCarried;
     expect(shown?.chats).toEqual([]);
-    expect(shown?.carried).toEqual([{ chat: CHAT.agents, line: say("migration_carried_page", { label: label(), at: page().run?.at ?? "", failed: record.at }) }]);
+    expect(shown?.carried).toEqual([{ chat: CHAT.agents, line: say("migration_carried_page", { label: label(), at: (await page()).run?.at ?? "", failed: record.at }) }]);
 
     // It fails again: what the earlier run carried stands, and the words say what is and is not in RPE.
     const again = foldFailsOnAgents();
@@ -175,16 +176,16 @@ describe("a chat the run does not carry", () => {
     const reKept = readFailure(data, CHAT.agents);
     if (reKept === null) throw new Error("no record of the second failure was kept");
     expect(later.text.split("\n").slice(0, 3)).toEqual([head, `  ${sentence(reKept)}`, `    ${say("migration_not_carried_stands")}`]);
-    expect(turnsOfAgents()).toBe(carried);
-    expect(page().notCarried?.chats[0]?.lines[0]).toBe(say("migration_not_carried_stands"));
+    expect(await turnsOfAgents()).toBe(carried);
+    expect((await page()).notCarried?.chats[0]?.lines[0]).toBe(say("migration_not_carried_stands"));
   });
 
   test("`--chat` carries that chat alone once it is mended and closes its record, every other chat left as it stands; it is refused with a rehearsal, before any real run, and for a chat that plays no world", async () => {
     // As the test above left it: the agents chat's record is kept, and the earlier import of it stands.
     expect(readFailure(data, CHAT.agents)).not.toBeNull();
-    const turnsOf = (chat: string): string[] => withDb((db) => db.query<{ id: string }, [string]>("SELECT id FROM turn WHERE chat = ? ORDER BY id").all(chat).map((t) => t.id));
-    const harness = turnsOf(CHAT.harness);
-    const agents = turnsOf(CHAT.agents);
+    const turnsOf = async (chat: string): Promise<string[]> => await withDb(async (db) => (await db.all<{ id: string }>("SELECT id FROM turn WHERE chat = ? ORDER BY id", [chat])).map((t) => t.id));
+    const harness = await turnsOf(CHAT.harness);
+    const agents = await turnsOf(CHAT.agents);
     expect(harness.length).toBeGreaterThan(0);
 
     const rehearsed = await rpe(["--chat", CHAT.agents, "--rehearse"]);
@@ -205,12 +206,12 @@ describe("a chat the run does not carry", () => {
     expect(one.code).toBe(0);
     expect(one.text.split("\n")[0]).toBe(say("migration_carried_now", { label: label(), failed: was?.at ?? null }));
     expect(readFailure(data, CHAT.agents)).toBeNull();
-    expect(turnsOf(CHAT.agents).length).toBeGreaterThan(0);
-    expect(turnsOf(CHAT.agents)).not.toEqual(agents);
-    expect(turnsOf(CHAT.harness)).toEqual(harness);
-    const report = page().run;
+    expect((await turnsOf(CHAT.agents)).length).toBeGreaterThan(0);
+    expect(await turnsOf(CHAT.agents)).not.toEqual(agents);
+    expect(await turnsOf(CHAT.harness)).toEqual(harness);
+    const report = (await page()).run;
     expect(report).not.toBeNull();
-    const imports = withDb((db) => JSON.parse(db.query<{ report: string }, [string]>("SELECT report FROM migration_run WHERE user = ? ORDER BY at DESC LIMIT 1").get(USER)?.report ?? "{}") as { imports: { chatId: string; outcome: string; why?: string }[] }).imports;
+    const imports = (await withDb(async (db) => JSON.parse((await db.get<{ report: string }>('SELECT report FROM migration_run WHERE "user" = ? ORDER BY at DESC LIMIT 1', [USER]))?.report ?? "{}") as { imports: { chatId: string; outcome: string; why?: string }[] })).imports;
     expect(imports.find((c) => c.chatId === CHAT.agents)?.outcome).toBe("replaced");
     expect(imports.find((c) => c.chatId === CHAT.harness)).toMatchObject({ outcome: "not asked for", why: expect.stringContaining("what an earlier run imported of it stands") });
   });
@@ -271,11 +272,11 @@ describe("a file of the previous build the run reads as JSON and cannot read", (
       const count = kept.files.length;
       expect(ran.text.split("\n")).toContain(say("migration_unread", { count, file: unreadFile(data) }));
       // The report holds no word of the file.
-      const db = new Database(join(data, "rpe.db"), { readonly: true });
+      const runtime = await openRpePostgres({ dataDir: data });
       try {
-        expect(db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM migration_run WHERE report LIKE ?").get("%Ostrichfeather%")?.n ?? 0).toBe(0);
+        expect((await runtime.db.get<{ n: number }>("SELECT count(*) AS n FROM migration_run WHERE report LIKE ?", ["%Ostrichfeather%"]))?.n ?? 0).toBe(0);
       } finally {
-        db.close();
+        await runtime.close();
       }
       expect(ran.text).not.toContain("Ostrichfeather");
     } finally {

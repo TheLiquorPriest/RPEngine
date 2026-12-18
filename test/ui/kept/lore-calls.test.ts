@@ -19,7 +19,7 @@ const quiet = { follow: () => () => undefined };
 
 describe("Build's lore and secrecy requests", () => {
   test("they reach the typed routes; a stale write is refused and the page reads the book as it stands; the lore index entry says why it is not served", async () => {
-    const rpe = routeClient();
+    const rpe = await routeClient();
     const book = rpe.books.add("Port Alder");
     const key = rpe.books.put(book, { comment: "The key", content: "Helen keeps the spare key under the mat." });
     const kept = keptApp({ client: { ...rpe.client, ...quiet }, chat: createStore<string | null>(null), mode: "build", host: webHost({ revokeMs: () => 1000 }), timers: handTimers(), settings: () => SETTINGS });

@@ -135,5 +135,5 @@ test("a revision RPE refuses reaches the Assistant whole, in RPE's own words, an
   const none = await offer.call("turn_revision_read", { revision: "rev-none" });
   expect(linesOf(none)).toEqual(["RPE did not do it, and nothing was changed: This chat has no revision rev-none."]);
   expect(linesOf(await offer.call("turn_revision_read"))).toEqual([`The chat ${CHAT} has no revision of a past turn.`]);
-  expect(b.app.db.query("SELECT turn FROM turn_ledger WHERE user=?").all(USER)).toHaveLength(1);
+  expect(await b.app.db.all('SELECT turn FROM turn_ledger WHERE "user"=?', [USER])).toHaveLength(1);
 }, 60_000);

@@ -29,15 +29,15 @@ test("Older changes and Older firings append once, stop at the end and refuse cu
   try {
     await playsWorld(b, inventedWorld());
     const turns: string[] = [];
-    await b.app.writes.run(() => {
+    await b.app.writes.run(async () => {
       for (let n = 1; n <= 9; n++) {
-        const t = play(b.turns.store.user(USER), CHAT, `m-${n}`, `Tide ${n}`, n, [
+        const t = await play(b.turns.store.user(USER), CHAT, `m-${n}`, `Tide ${n}`, n, [
           { lane: "engine", op: STORE_OPS.value, value: { at: "world", key: "tide", value: `mark-${n}` }, by: "gm", source: "gm" },
         ]);
         turns.push(t.id);
         const rule = n % 2 ? "harbor" : "other";
         const body = JSON.stringify({ rule, path: `@shipped/.rules/${rule}.md`, level: "shipped", moment: "run-end", agent: { id: "a", definition: "author" }, action: "remind" });
-        b.turns.store.db.run("INSERT INTO rule_firing (user, chat, rule, body, at) VALUES (?, ?, ?, ?, ?)", [USER, CHAT, rule, body, n]);
+        await b.turns.store.db.run('INSERT INTO rule_firing ("user", chat, rule, body, at) VALUES (?, ?, ?, ?, ?)', [USER, CHAT, rule, body, n]);
       }
     });
     const path = `/api/v1/chats/${CHAT}`;

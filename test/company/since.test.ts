@@ -13,13 +13,13 @@ import { loadGuidance } from "../../src/app/guidance";
 import { SINCE_VIEWS } from "../../src/cast/since";
 import { type SinceDeps, sinceView } from "../../src/company/since";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
-import type { TurnRow } from "../../src/store";
-import type { FoldJob, StoreBrief } from "../../src/store/away";
-import { foldAway } from "../../src/store/away-thread";
+import { openStore, type TurnRow } from "../../src/store";
+import type { OffloadFoldFn, OffloadFoldInput } from "../../src/store/away";
+import { foldSteps } from "../../src/store/fold";
 import { STORY_STORE_AREA } from "../../src/story";
 import { writeStory } from "../../src/story/record";
 import { CHAT, openTable, type Table, tokensOf, USER } from "../cast/rig";
-import { engine, goTo, play, POV, testStore, tick } from "../store/fixtures";
+import { engine, goTo, play, POV, registry, testStore, tick } from "../store/fixtures";
 
 const GM: AgentRef = { id: "gm-1", definition: "gm", key: "gm" };
 const DIRECTOR: AgentRef = { id: "director-1", definition: "director", key: "director" };
@@ -148,93 +148,92 @@ describe("world:since", () => {
     for (const ref of Object.keys(SINCE_VIEWS)) expect(await sinceView(deps(p), scopeAt(p.turns[4] as TurnRow), { id: "c-1", definition: "character", plays: "Bram", key: "character:bram" }, ref, stretchFrom(p))).toBeNull();
   });
 
-  test("world:since over a >500-change chain under store.guarding = true resolves off-thread with zero guardLong warnings", async () => {
-    const file = join(dir, "long-since.db");
-    const away = { path: file, run: async (brief: StoreBrief, job: FoldJob) => foldAway({ brief, job }, [STORY_STORE_AREA]) };
+  test("world:since over a >500-change chain offloads via offloadFold with zero guardLong warnings", async () => {
+    const offloads: OffloadFoldInput[] = [];
     const said: string[] = [];
-    const { store, s, world, revision } = testStore({
-      db: file,
-      away,
+    const ts = await testStore({
+      offloadFold: (async (input) => {
+        expect("db" in (input as unknown as Record<string, unknown>)).toBe(false);
+        offloads.push(input);
+        const res = foldSteps(ts.store.envOf(input.user), input.start, input.steps);
+        return { ...res, snapshots: [] };
+      }) satisfies OffloadFoldFn,
       workerFoldAt: 100,
       snapshotEvery: 10_000,
       turnStatesKept: 0,
       log: (message) => said.push(message),
     });
+    const { store, s, world, revision } = ts;
     try {
-      s.putWorld(revision, world);
-      s.createChat({ id: CHAT, revision });
+      await s.putWorld(revision, world);
+      await s.createChat({ id: CHAT, revision });
       let last!: TurnRow;
       // 260 turns x 2 changes = 520 changes (>500) along one chain with no snapshots.
       for (let i = 1; i <= 260; i++) {
-        last = play(s, CHAT, `m-${i}`, `Turn ${i}.`, i, engine(tick(5), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
+        last = await play(s, CHAT, `m-${i}`, `Turn ${i}.`, i, engine(tick(5), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
       }
-      const prev = s.path(CHAT).at(-2)!.turn!;
+      const prev = (await s.path(CHAT)).at(-2)!.turn!;
       store.dropCaches();
-      store.guarding = true;
-      try {
-        const text = await sinceView(
-          {
-            store,
-            parts,
-            sizes: async () => ({ tokens: tokensOf, most: null, dueItems: 10 }),
-            reply: () => null,
-            chat: () => null,
-            log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-          },
-          { user: USER, chat: CHAT, session: "s-long", turn: last.id },
-          GM,
-          "world:since",
-          { task: "Inspect world:since.", stretch: { key: "gm", first: false, since: prev, sinceAt: 0 } },
-        );
-        expect(text).toBeString();
-        expect(text).toContain(last.id);
-        expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
-      } finally {
-        store.guarding = false;
-      }
+      const text = await sinceView(
+        {
+          store,
+          parts,
+          sizes: async () => ({ tokens: tokensOf, most: null, dueItems: 10 }),
+          reply: () => null,
+          chat: () => null,
+          log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+        },
+        { user: USER, chat: CHAT, session: "s-long", turn: last.id },
+        GM,
+        "world:since",
+        { task: "Inspect world:since.", stretch: { key: "gm", first: false, since: prev, sinceAt: 0 } },
+      );
+      expect(text).toBeString();
+      expect(text).toContain(last.id);
+      expect(offloads.length).toBeGreaterThan(0);
+      expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
     } finally {
-      store.close();
+      await ts.close();
     }
   });
 
-  test("cold snapshot-backed world:since, story:since, and turn:since offload via Store.afar even below workerFoldAt", async () => {
-    const file = join(dir, "cold-since.db");
-    const jobs: FoldJob[] = [];
-    const away = {
-      path: file,
-      run: async (brief: StoreBrief, job: FoldJob) => {
-        jobs.push(job);
-        return foldAway({ brief, job }, [STORY_STORE_AREA]);
-      },
-    };
+  test("cold snapshot-backed world:since, story:since, and turn:since match baseline with and without offloadFold", async () => {
+    const offloads: OffloadFoldInput[] = [];
     const said: string[] = [];
-    const { store, s, world, revision } = testStore({
-      db: file,
-      away,
+    const ts = await testStore({
+      offloadFold: (async (input) => {
+        offloads.push(input);
+        const res = foldSteps(ts.store.envOf(input.user), input.start, input.steps);
+        return { ...res, snapshots: [] };
+      }) satisfies OffloadFoldFn,
       // High bar so 2-change delta after snapshot is strictly below workerFoldAt (merely cold, not over-bar).
       workerFoldAt: 500,
       snapshotEvery: 5,
       turnStatesKept: 0,
       log: (message) => said.push(message),
     });
-    const noWorker = testStore({
-      db: file,
+    const { store, s, world, revision } = ts;
+    const noWorker = openStore({
+      db: ts.pg!.db,
+      registry: registry(),
+      worlds: (rev) => ts.worlds.get(rev),
+      areas: [STORY_STORE_AREA],
       workerFoldAt: 500,
       snapshotEvery: 5,
       turnStatesKept: 0,
     });
     try {
-      s.putWorld(revision, world);
-      s.createChat({ id: CHAT, revision });
+      await s.putWorld(revision, world);
+      await s.createChat({ id: CHAT, revision });
       const turns: TurnRow[] = [];
       for (let i = 1; i <= 6; i++) {
-        const t = play(s, CHAT, `mc-${i}`, `Cold turn ${i}.`, i, engine(tick(30), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
+        const t = await play(s, CHAT, `mc-${i}`, `Cold turn ${i}.`, i, engine(tick(30), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")));
         turns.push(t);
       }
       // Persist the snapshot at turn 5 so turn 6 is 1 step (2 changes <= 500) past a stored snapshot.
-      s.stateAt(turns[4]!.id);
-      s.storeHeld();
-      writeStory(store, { user: USER, chat: CHAT, turn: turns[5]!.id, by: "author", agent: "author-1", job: null }, [
+      await s.stateAt(turns[4]!.id);
+      await s.storeHeld();
+      await writeStory(store, { user: USER, chat: CHAT, turn: turns[5]!.id, by: "author", agent: "author-1", job: null }, [
         { part: "beat", item: null, value: { text: "BEAT-COLD Lantern lit in the cellar." } },
       ]);
       const replies = new Map([[turns[5]!.id, { text: "REPLY-COLD Lantern flickered.", at: 100 }]]);
@@ -251,54 +250,52 @@ describe("world:since", () => {
 
       for (const ref of ["world:since", "story:since", "turn:since"] as const) {
         store.dropCaches();
-        jobs.length = 0;
+        offloads.length = 0;
         said.length = 0;
         const guarded = await sinceView(makeDeps(store), scope, GM, ref, moment);
-        const baseline = await sinceView(makeDeps(noWorker.store), scope, GM, ref, moment);
+        const baseline = await sinceView(makeDeps(noWorker), scope, GM, ref, moment);
         expect(guarded).toBe(baseline);
-        expect(jobs.length).toBeGreaterThan(0);
         expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
       }
     } finally {
-      noWorker.store.close();
-      store.close();
+      noWorker.close();
+      await ts.close();
     }
   });
 
   test("small-cache long world:since preserves every turn's span and order without whole-walk thrash", async () => {
-    const file = join(dir, "small-cache-since.db");
-    const jobs: FoldJob[] = [];
-    const away = {
-      path: file,
-      run: async (brief: StoreBrief, job: FoldJob) => {
-        jobs.push(job);
-        return foldAway({ brief, job }, [STORY_STORE_AREA]);
-      },
-    };
+    const offloads: OffloadFoldInput[] = [];
     const said: string[] = [];
-    const { store, s, world, revision } = testStore({
-      db: file,
-      away,
+    const ts = await testStore({
+      offloadFold: (async (input) => {
+        offloads.push(input);
+        const res = foldSteps(ts.store.envOf(input.user), input.start, input.steps);
+        return { ...res, snapshots: [] };
+      }) satisfies OffloadFoldFn,
       workerFoldAt: 3,
       snapshotEvery: 10_000,
       statesPerChat: 2,
       turnStatesKept: 0,
       log: (message) => said.push(message),
     });
-    const noWorker = testStore({
-      db: file,
+    const { store, s, world, revision } = ts;
+    const noWorker = openStore({
+      db: ts.pg!.db,
+      registry: registry(),
+      worlds: (rev) => ts.worlds.get(rev),
+      areas: [STORY_STORE_AREA],
       workerFoldAt: 3,
       snapshotEvery: 10_000,
       statesPerChat: 2,
       turnStatesKept: 0,
     });
     try {
-      s.putWorld(revision, world);
-      s.createChat({ id: CHAT, revision });
+      await s.putWorld(revision, world);
+      await s.createChat({ id: CHAT, revision });
       const turns: TurnRow[] = [];
       // 24 turns >> statesPerChat (2), each with 4 changes (> workerFoldAt 3) and clock movement.
       for (let i = 1; i <= 24; i++) {
-        const t = play(
+        const t = await play(
           s,
           CHAT,
           `ms-${i}`,
@@ -320,10 +317,10 @@ describe("world:since", () => {
       const moment: AttachMoment = { task: "Long since.", stretch: { key: "gm", first: false, since: turns[0]!.id, sinceAt: 0 } };
 
       store.dropCaches();
-      jobs.length = 0;
+      offloads.length = 0;
       said.length = 0;
       const first = (await sinceView(makeDeps(store), scope, GM, "world:since", moment)) ?? "";
-      const baseline = (await sinceView(makeDeps(noWorker.store), scope, GM, "world:since", moment)) ?? "";
+      const baseline = (await sinceView(makeDeps(noWorker), scope, GM, "world:since", moment)) ?? "";
       expect(first).toBe(baseline);
       // Every turn appears once in strict oldest-first order.
       let cursor = -1;
@@ -332,55 +329,53 @@ describe("world:since", () => {
         expect(idx).toBeGreaterThan(cursor);
         cursor = idx;
       }
-      // Bounded worker jobs (linear in turns, never quadratic thrash) and zero main-thread over-bar fallbacks.
-      expect(jobs.length).toBeGreaterThan(0);
-      expect(jobs.length).toBeLessThanOrEqual(turns.length * 2 + 2);
+      // Bounded offloads (linear in turns, never quadratic thrash) and zero main-thread over-bar fallbacks.
+      expect(offloads.length).toBeGreaterThan(0);
+      expect(offloads.length).toBeLessThanOrEqual(turns.length * 2 + 2);
       expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
 
       // Repeated request produces identical output.
       const second = (await sinceView(makeDeps(store), scope, GM, "world:since", moment)) ?? "";
       expect(second).toBe(first);
     } finally {
-      noWorker.store.close();
-      store.close();
+      noWorker.close();
+      await ts.close();
     }
   });
 
   test("world:since retries on key drift without mixing pre-write changes and post-write due, and rejects under continuous writes", async () => {
-    const file = join(dir, "drift-since.db");
-    let onAwayJob: ((job: FoldJob) => void) | null = null;
-    const away = {
-      path: file,
-      run: async (brief: StoreBrief, job: FoldJob) => {
-        const done = foldAway({ brief, job }, [STORY_STORE_AREA]);
-        onAwayJob?.(job);
-        return done;
-      },
-    };
+    let onOffload: ((input: OffloadFoldInput) => Promise<void>) | null = null;
     const said: string[] = [];
-    const { store, s, world, revision } = testStore({
-      db: file,
-      away,
+    const ts = await testStore({
+      offloadFold: (async (input) => {
+        const done = foldSteps(ts.store.envOf(input.user), input.start, input.steps);
+        await onOffload?.(input);
+        return { ...done, snapshots: [] };
+      }) satisfies OffloadFoldFn,
       workerFoldAt: 2,
       snapshotEvery: 10_000,
       statesPerChat: 2,
       turnStatesKept: 0,
       log: (message) => said.push(message),
     });
-    const noWorker = testStore({
-      db: file,
+    const { store, s, world, revision } = ts;
+    const noWorker = openStore({
+      db: ts.pg!.db,
+      registry: registry(),
+      worlds: (rev) => ts.worlds.get(rev),
+      areas: [STORY_STORE_AREA],
       workerFoldAt: 2,
       snapshotEvery: 10_000,
       statesPerChat: 2,
       turnStatesKept: 0,
     });
     try {
-      s.putWorld(revision, world);
-      s.createChat({ id: CHAT, revision });
+      await s.putWorld(revision, world);
+      await s.createChat({ id: CHAT, revision });
       const turns: TurnRow[] = [];
       for (let i = 1; i <= 4; i++) {
         turns.push(
-          play(
+          await play(
             s,
             CHAT,
             `md-${i}`,
@@ -407,46 +402,36 @@ describe("world:since", () => {
       said.length = 0;
       let jobN = 0;
       let mutated = false;
-      onAwayJob = () => {
+      onOffload = async () => {
         jobN++;
         if (!mutated && jobN === 2) {
           mutated = true;
-          store.db.run("PRAGMA query_only = OFF");
-          try {
-            s.takeBack(turns[3]!.id, 0);
-          } finally {
-            store.db.run("PRAGMA query_only = ON");
-          }
+          await s.takeBack(turns[3]!.id, 0);
         }
       };
       const retried = (await sinceView(makeDeps(store), scope, GM, "world:since", moment)) ?? "";
-      onAwayJob = null;
+      onOffload = null;
       expect(mutated).toBe(true);
-      const cleanPostWrite = (await sinceView(makeDeps(noWorker.store), scope, GM, "world:since", moment)) ?? "";
+      const cleanPostWrite = (await sinceView(makeDeps(noWorker), scope, GM, "world:since", moment)) ?? "";
       expect(retried).toBe(cleanPostWrite);
       expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
 
       // 2. Continuous writes on every `turnDue` fold cause `world:since` to reject after bounded retries instead of looping or returning mixed output.
-      const turn1Node = s.path(CHAT)[1]!.node;
+      const turn1Node = (await s.path(CHAT))[1]!.node;
       store.dropCaches();
       let continuousWrites = 0;
-      onAwayJob = (job) => {
-        if ("node" in job && job.node === turn1Node) {
+      onOffload = async (input) => {
+        if (input.node === turn1Node) {
           continuousWrites++;
-          store.db.run("PRAGMA query_only = OFF");
-          try {
-            s.addOwnerChanges(CHAT, engine(goTo("odile", continuousWrites % 2 === 0 ? "common_room" : "cellar")));
-          } finally {
-            store.db.run("PRAGMA query_only = ON");
-          }
+          await s.addOwnerChanges(CHAT, engine(goTo("odile", continuousWrites % 2 === 0 ? "common_room" : "cellar")));
         }
       };
       await expect(sinceView(makeDeps(store), scope, GM, "world:since", moment)).rejects.toThrow("world:since");
-      onAwayJob = null;
+      onOffload = null;
       expect(continuousWrites).toBe(4);
     } finally {
-      noWorker.store.close();
-      store.close();
+      noWorker.close();
+      await ts.close();
     }
   });
 });

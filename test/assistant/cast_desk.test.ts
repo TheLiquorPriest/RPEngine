@@ -49,7 +49,7 @@ function receiptOf(answer: ToolResult | undefined): unknown {
 
 /** Two characters of the chat's cast, Bram and Wren, with what the Author kept of each: Wren holds two things she knows and one memory. */
 async function cast(b: TurnBed): Promise<{ bram: string; wren: string; seal: string; rent: string }> {
-  const made = await b.app.writes.run((db) => ({ bram: addCharacter(db, USER, CHAT, "Bram", 1).id, wren: addCharacter(db, USER, CHAT, "Wren", 1).id }));
+  const made = await b.app.writes.run(async (db) => ({ bram: (await addCharacter(db, USER, CHAT, "Bram", 1)).id, wren: (await addCharacter(db, USER, CHAT, "Wren", 1)).id }));
   const writer = { user: USER, turn: null, chat: CHAT, by: "author", agent: "author-1", job: null, at: null, now: 5 };
   const rows = await b.app.writes.run(() =>
     writeCast(b.turns.store, writer, [

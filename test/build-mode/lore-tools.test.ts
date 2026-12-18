@@ -2,16 +2,26 @@
 // LRE's fields and Make secret written on his press with the revision the page read (a stale write refused, before and after kept), and a chat's
 // reply saved as a draft lore entry of the world it plays. His books are in memory (books-bed.ts); the world service is the real one over a bed.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { LEDGER_NAMESPACE as NS } from "../../src/shared/ledger";
 import { parseSecretMarks } from "../../src/shared/secret-marks";
 import { LoreError } from "../../src/build/lore/service";
 import { FakeBooks, loreOn } from "./books-bed";
 import { makeBed, USER } from "./bed";
 
+const beds: Awaited<ReturnType<typeof makeBed>>[] = [];
+afterEach(async () => {
+  for (const bed of beds.splice(0)) await bed.close();
+});
+async function openBed() {
+  const bed = await makeBed();
+  beds.push(bed);
+  return bed;
+}
+
 describe("his books in Build", () => {
   test("a book of sixty entries lists with each entry's fields, marks and revision", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const book = books.add("Port Alder");
     for (let i = 0; i < 60; i++) books.put(book, { comment: `Entry ${i}`, content: i === 3 ? "{{// Secret (known to priya): She sleeps in the back room.}}" : `Text ${i}`, extensions: i === 5 ? { [NS]: { lore: { links: ["harbor"], aliases: ["the pier"] } } } : {} });
@@ -26,7 +36,7 @@ describe("his books in Build", () => {
   });
 
   test("a book entry and a whole book pinned to a place read back, with the title, source and status", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const book = books.add("Port Alder");
     const harbor = books.put(book, { comment: "The harbor", content: "Boats tie up at the north pier." });
@@ -46,7 +56,7 @@ describe("his books in Build", () => {
   });
 
   test("Make secret writes the mark; a second write after the entry changed in Lumiverse is refused as stale; before and after are kept", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const book = books.add("Port Alder");
     const id = books.put(book, { comment: "The key", content: "Helen keeps the spare key under the mat." });
@@ -67,7 +77,7 @@ describe("his books in Build", () => {
   });
 
   test("LRE's fields are written into the entry's extension data and nothing else; an entry the engine wrote, and a field of the old secrecy, are refused", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const book = books.add("Port Alder");
     const id = books.put(book, { comment: "The harbor", content: "Boats.", extensions: { other_extension: { kept: true }, [NS]: { lore: { secret: true } } } });
@@ -84,7 +94,7 @@ describe("his books in Build", () => {
 
 describe("Save to lore", () => {
   test("the latest reply, or an excerpt, becomes a draft lore entry of the chat's world, with the message it came from; nothing is committed", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const messages = [
       { id: "m1", role: "user" as const, text: "Tell me about the harbor." },

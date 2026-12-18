@@ -25,14 +25,14 @@ const SHIP: Draft = { id: "d1", what: "A ship comes in at dawn.", tier: 2, who: 
 /** A swipe's record with `beat` among its beats. */
 const withBeat = (beat: Beat) => (rec: Rec): Rec => ({ ...rec, story: { ...rec.story, beats: [...(rec.story?.beats ?? []), beat] } });
 
-async function migrated(change: (fixture: Fixture) => void, check: (data: string) => void): Promise<void> {
+async function migrated(change: (fixture: Fixture) => void, check: (data: string) => void | Promise<void>): Promise<void> {
   const fixture = await buildFixture("operator");
   try {
     await rm(join(fixture.userFolder, STRAY));
     change(fixture);
     const data = join(fixture.root, "rpe-data");
     expect((await migrate(fixture.sources, { data, env: fixture.named, tree, now: () => new Date("2026-11-14T09:00:00.000Z") })).ran).toBe(true);
-    check(data);
+    await check(data);
   } finally {
     await fixture.remove();
   }
@@ -42,8 +42,8 @@ describe("today's story record as RPE's", () => {
   test("a beat today's historian recorded from a stretch of the chat's past covers every message of the stretch", async () => {
     await migrated(
       (fixture) => editRecord(fixture, "m-h6", 1, withBeat({ id: "b-past", turn: "gen-3", at: 10, where: null, by: "world", kind: "happen", what: "The long night at the harbour.", surface: "", exposure: [], decidedBy: { agent: "historian" }, past: { from: "m-h1", to: "m-h5" } })),
-      (data) => {
-        const covered = look(data, (_db, _s, store) => storyCoverage({ store, user: USER, chat: CHAT.harness, turn: null }).covered);
+      async (data) => {
+        const covered = await look(data, async (_db, _s, store) => (await storyCoverage({ store, user: USER, chat: CHAT.harness, turn: null })).covered);
         expect([...covered].sort()).toEqual(["m-h1", "m-h2", "m-h3", "m-h4", "m-h5", "m-h6"]);
       },
     );
@@ -52,10 +52,10 @@ describe("today's story record as RPE's", () => {
   test("a beat keeps today's story time for it, as the chat's story clock shows a time", async () => {
     await migrated(
       () => undefined,
-      (data) =>
-        look(data, (db, s, store) => {
-          const beats = StoryRecord.read(store, USER, storyAt(s, CHAT.harness, null)).items;
-          const clock = storyClock(store, USER, CHAT.harness, null);
+      async (data) =>
+        await look(data, async (_db, s, store) => {
+          const beats = (await StoryRecord.read(store, USER, await storyAt(s, CHAT.harness, null))).items;
+          const clock = await storyClock(store, USER, CHAT.harness, null);
           // The fog came at the story's start, and the lamp stayed dark half an hour on: each beat its own time.
           expect(typeof beats.get("b:b1")?.fields.time).toBe("string");
           expect(beats.get("b:b1")?.fields.time).toBe(clock?.text(0) ?? "no clock");
@@ -71,13 +71,13 @@ describe("today's story record as RPE's", () => {
         editRecord(fixture, "m-h2", 0, (rec) => ({ ...rec, story: { ...rec.story, drafts: [{ ...SHIP, notes: "Watch the tide." }], cast: [{ entity: PEOPLE.ada.entity, standing: "supporting", why: "She only flies the ferry." }] } }));
         editRecord(fixture, "m-h6", 1, (rec) => ({ ...rec, story: { ...rec.story, drafts: [{ ...SHIP, who: [] }], cast: [{ entity: PEOPLE.ada.entity, standing: "principal" }] } }));
       },
-      (data) =>
-        look(data, (db, s, store) => {
-          const draft = StoryRecord.read(store, USER, storyAt(s, CHAT.harness, null)).items.get("fu:d1")?.fields;
+      async (data) =>
+        await look(data, async (db, s, store) => {
+          const draft = (await StoryRecord.read(store, USER, await storyAt(s, CHAT.harness, null))).items.get("fu:d1")?.fields;
           expect(draft).toMatchObject({ who: [], notes: null, place: "Home" });
-          const ada = findCharacter(db, USER, chatLine(s, CHAT.harness), PEOPLE.ada.name);
+          const ada = await findCharacter(db, USER, await chatLine(s, CHAT.harness), PEOPLE.ada.name);
           if (ada === null) throw new Error("Ada has no character");
-          expect(CastRecord.read(store, USER, castAt(s, CHAT.harness, null)).items.get(castingItemId(ada.id))?.fields).toEqual({ as: "principal", why: null });
+          expect((await CastRecord.read(store, USER, await castAt(s, CHAT.harness, null))).items.get(castingItemId(ada.id))?.fields).toEqual({ as: "principal", why: null });
         }),
     );
   });
@@ -86,7 +86,7 @@ describe("today's story record as RPE's", () => {
     const made: LedgerEvent = { type: "space.place", data: { place: "lamp-room", def: { id: "lamp-room", name: "The lamp room", parent: "home", fields: {}, made: { as: "room", by: "story", at: 0, why: "Where the lamp is kept." } } } } as LedgerEvent;
     await migrated(
       (fixture) => editRecord(fixture, "m-h6", 1, (rec) => withBeat({ id: "b-lamp", turn: "gen-3", at: 30, where: "lamp-room", by: PEOPLE.ada.entity, kind: "do", what: "Ada climbed to the lamp room.", surface: "", exposure: [], decidedBy: { agent: "author" } })({ ...rec, events: [...rec.events, made] })),
-      (data) => look(data, (_db, s, store) => expect(StoryRecord.read(store, USER, storyAt(s, CHAT.harness, null)).items.get("b:b-lamp")?.fields.place).toBe("The lamp room")),
+      async (data) => await look(data, async (_db, s, store) => expect((await StoryRecord.read(store, USER, await storyAt(s, CHAT.harness, null))).items.get("b:b-lamp")?.fields.place).toBe("The lamp room")),
     );
   });
 });

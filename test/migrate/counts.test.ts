@@ -5,9 +5,9 @@
 // from an earlier run for a chat left alone; and what is in the backup only is listed with the rest of it.
 
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { openRpePostgres } from "../../src/app";
 import { createRegistry } from "../../src/engine/registry-impl";
 import { migrate } from "../../src/migrate/migrate";
 import { type MigrationReport, reportText } from "../../src/migrate/report";
@@ -93,11 +93,14 @@ describe("the report's counts of the mind files and the story record", () => {
   test("of a chat left alone because it was played on RPE, they are counted as kept from an earlier run", async () => {
     await withFixture(async (fixture, data) => {
       accounted(await migrated(fixture, data, 9));
-      const db = new Database(join(data, "rpe.db"));
+      const runtime = await openRpePostgres({ dataDir: data });
       try {
-        openStore({ db, registry, worlds: () => undefined }).user(USER).beginTurn({ chat: CHAT.harness, kind: "normal" });
+        const db = runtime.db;
+        const store = openStore({ db, registry, worlds: () => undefined });
+        await store.user(USER).beginTurn({ chat: CHAT.harness, kind: "normal" });
+        store.close();
       } finally {
-        db.close();
+        await runtime.close();
       }
       const report = await migrated(fixture, data, 10);
       expect(report.imports?.find((c) => c.chatId === CHAT.harness)?.outcome).toBe("played on RPE: left alone");

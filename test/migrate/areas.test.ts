@@ -42,14 +42,14 @@ describe("a turn's area as LumiAH reads it", () => {
         editRecord(fixture, "m-h6", 1, (rec) => ({ ...rec, harness: { turns: ["gen-3", "gen-3c"], record: { v: 1, generationId: "gen-3c", kind: "continue", at: 5, path: "p", workspace: ended, usage: {} } } }));
       },
       async (data, report) => {
-        look(data, (db, s) => {
-          const shown = turnOf(db, CHAT.harness, "m-h6", 1);
+        await look(data, async (db, s) => {
+          const shown = await turnOf(db, CHAT.harness, "m-h6", 1);
           // On the continued reply's own turn: the core it wrote, and Bo's profile, which it removed, gone.
-          expect(mindAt(db, s, CHAT.harness, PEOPLE.ada.name, shown)["core.md"]?.text).toBe(AREAS["gen-3"]["minds/e-ada/core.md"]);
-          expect(mindAt(db, s, CHAT.harness, PEOPLE.bo.name, shown)).toEqual({});
+          expect((await mindAt(db, s, CHAT.harness, PEOPLE.ada.name, shown))["core.md"]?.text).toBe(AREAS["gen-3"]["minds/e-ada/core.md"]);
+          expect(await mindAt(db, s, CHAT.harness, PEOPLE.bo.name, shown)).toEqual({});
           // So at the chat's head the characters remember what they remembered at its last turn.
-          expect(mindAt(db, s, CHAT.harness, PEOPLE.ada.name, null)["core.md"]?.text).toBe(AREAS["gen-3"]["minds/e-ada/core.md"]);
-          expect(mindAt(db, s, CHAT.harness, PEOPLE.bo.name, null)).toEqual({});
+          expect((await mindAt(db, s, CHAT.harness, PEOPLE.ada.name, null))["core.md"]?.text).toBe(AREAS["gen-3"]["minds/e-ada/core.md"]);
+          expect(await mindAt(db, s, CHAT.harness, PEOPLE.bo.name, null)).toEqual({});
         });
         expect(report.carried?.minds.untied).toBe(0);
         expect(reportText(report)).not.toContain("in areas no imported turn ended with");
@@ -72,7 +72,7 @@ describe("a turn's area as LumiAH reads it", () => {
       async (data, report) => {
         const notes = await notesOf(data, CHAT.harness);
         expect(notes?.get("notebook.md")).toBe(AREAS["gen-2"]["notebook.md"]);
-        look(data, (db, s) => expect(mindAt(db, s, CHAT.harness, PEOPLE.ada.name, null)["core.md"]?.text).toBe(AREAS["gen-2"]["minds/e-ada/core.md"]));
+        await look(data, async (db, s) => expect((await mindAt(db, s, CHAT.harness, PEOPLE.ada.name, null))["core.md"]?.text).toBe(AREAS["gen-2"]["minds/e-ada/core.md"]));
         // The stopped generation's area, with the area before any turn, no imported turn ended with: in the backup only, counted.
         expect(report.carried?.ownFiles?.untied).toBe(2);
       },
@@ -89,15 +89,15 @@ describe("a turn's area as LumiAH reads it", () => {
         const notes = await notesOf(data, branch);
         expect(notes?.get("notebook.md")).toBe(AREAS["gen-1"]["notebook.md"]);
         expect(notes?.get("author/prepare.md")).toBe(AREAS["gen-1"]["author/prepare.md"]);
-        expect(versionsOf(data, branch).find((v) => v.path === "notebook.md")).toMatchObject({ before: null, after: AREAS["gen-1"]["notebook.md"], stands: true });
+        expect((await versionsOf(data, branch)).find((v) => v.path === "notebook.md")).toMatchObject({ before: null, after: AREAS["gen-1"]["notebook.md"], stands: true });
         expect(notes?.get("learned/notes.md")).toBe("The pier floods at high tide.");
         // Nothing of what the harness chat played after the branch was made.
-        expect(versionsOf(data, branch).length).toBeGreaterThan(0);
+        expect((await versionsOf(data, branch)).length).toBeGreaterThan(0);
         const shipped = await shippedParts([MIGRATED_PART]);
         try {
-          const fields = look(data, (db, s, store) => {
-            expect(mindAt(db, s, branch, PEOPLE.ada.name, null)["core.md"]?.text).toBe(AREAS["gen-1"]["minds/e-ada/core.md"]);
-            return migratedChat({ db, store, user: USER, chat: branch });
+          const fields = await look(data, async (db, s, store) => {
+            expect((await mindAt(db, s, branch, PEOPLE.ada.name, null))["core.md"]?.text).toBe(AREAS["gen-1"]["minds/e-ada/core.md"]);
+            return await migratedChat({ db, store, user: USER, chat: branch });
           });
           if (fields === null) throw new Error("the branch was migrated");
           expect(shipped.template(MIGRATED_PART).render(fields).text.trimEnd().split("\n")).toEqual([
@@ -113,7 +113,7 @@ describe("a turn's area as LumiAH reads it", () => {
           shipped.remove();
         }
         // The Migration page says the turns it shares, and with which chat.
-        const chat = look(data, (db) => chatOne({ db, user: USER }, report, new Map(), branch, "run"));
+        const chat = await look(data, (db) => chatOne({ db, user: USER }, report, new Map(), branch, "run"));
         expect(chat).toMatchObject({ imported: 0, shares: { chat: CHAT.harness, messages: 2 }, carried: { turns: 1, shared: { chat: CHAT.harness, turns: 1 } } });
       },
     );
@@ -129,7 +129,7 @@ describe("a turn's area as LumiAH reads it", () => {
       async (data, report) => {
         const notes = await notesOf(data, CHAT.harness);
         expect(notes?.has("author/prepare.md")).toBe(false);
-        const mine = versionsOf(data, CHAT.harness).filter((v) => v.path === "author/prepare.md");
+        const mine = (await versionsOf(data, CHAT.harness)).filter((v) => v.path === "author/prepare.md");
         // Written by the first reply's turn, removed by the last reply's shown swipe; nothing else touched it.
         expect(mine.map((v) => [v.before === null, v.after === null])).toEqual([[true, false], [false, true]]);
         expect(mine[0]?.after).toBe(AREAS["gen-1"]["author/prepare.md"]);

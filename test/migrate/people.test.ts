@@ -21,15 +21,15 @@ import { TREE as tree } from "./tree";
 const renamed = (entity: string, name: string, was: string) => (rec: Rec): Rec => ({ ...rec, events: [...rec.events, { type: "engine.rename", data: { entity, name, was } } as LedgerEvent] });
 
 /** The world as the harness chat's head plays it. */
-function head(s: UserStore, store: Store): ReadContext {
-  const state = s.headState(CHAT.harness).state.world;
-  const doc = store.env.worlds(state.revision);
+async function head(s: UserStore, store: Store): Promise<ReadContext> {
+  const state = (await s.headState(CHAT.harness)).state.world;
+  const doc = await store.env.worlds(state.revision);
   if (doc === undefined) throw new Error("the harness chat's world can't be read");
   return store.env.registry.context(doc, state);
 }
 
 /** The harness chat's characters: name, pin. */
-const cast = (data: string): { name: string; pinned: string | null }[] => look(data, (db, s) => charactersOf(db, USER, chatLine(s, CHAT.harness)).map((c) => ({ name: c.name, pinned: c.pinned })));
+const cast = async (data: string): Promise<{ name: string; pinned: string | null }[]> => await look(data, async (db, s) => (await charactersOf(db, USER, await chatLine(s, CHAT.harness))).map((c) => ({ name: c.name, pinned: c.pinned })));
 
 async function withFixture(run: (fixture: Fixture, data: string) => Promise<void>): Promise<void> {
   const fixture = await buildFixture("operator");
@@ -50,10 +50,10 @@ describe("today's people as the cast's characters", () => {
     await withFixture(async (fixture, data) => {
       editRecord(fixture, "m-h6", 1, renamed(PEOPLE.ada.entity, "Captain Ada", PEOPLE.ada.name));
       await migrated(fixture, data, 9);
-      expect(cast(data).map((c) => c.name)).toEqual(["Captain Ada", PEOPLE.bo.name]);
-      look(data, (db, s, store) => {
-        expect(personNamed(head(s, store), "Captain Ada")).toEqual({ id: PEOPLE.ada.entity });
-        expect(mindAt(db, s, CHAT.harness, "Captain Ada", null)["memory.md"]?.text).toBe("Fog over the pier.");
+      expect((await cast(data)).map((c) => c.name)).toEqual(["Captain Ada", PEOPLE.bo.name]);
+      await look(data, async (db, s, store) => {
+        expect(personNamed(await head(s, store), "Captain Ada")).toEqual({ id: PEOPLE.ada.entity });
+        expect((await mindAt(db, s, CHAT.harness, "Captain Ada", null))["memory.md"]?.text).toBe("Fog over the pier.");
       });
     });
   });
@@ -61,20 +61,20 @@ describe("today's people as the cast's characters", () => {
   test("a later run finds the same character again, renamed as the world renamed the person since, its pin and its rows kept, and makes no second one", async () => {
     await withFixture(async (fixture, data) => {
       await migrated(fixture, data, 9);
-      expect(cast(data)).toEqual([
+      expect(await cast(data)).toEqual([
         { name: PEOPLE.ada.name, pinned: "principal" },
         { name: PEOPLE.bo.name, pinned: null },
       ]);
       // On today's side since: the first reply renames Ada.
       editRecord(fixture, "m-h2", 0, renamed(PEOPLE.ada.entity, "Captain Ada", PEOPLE.ada.name));
       await migrated(fixture, data, 10);
-      expect(cast(data)).toEqual([
+      expect(await cast(data)).toEqual([
         { name: "Captain Ada", pinned: "principal" },
         { name: PEOPLE.bo.name, pinned: null },
       ]);
-      look(data, (db, s, store) => {
-        expect(personNamed(head(s, store), "Captain Ada")).toEqual({ id: PEOPLE.ada.entity });
-        expect(Object.keys(mindAt(db, s, CHAT.harness, "Captain Ada", null)).sort()).toEqual(["core.md", "memory.md"]);
+      await look(data, async (db, s, store) => {
+        expect(personNamed(await head(s, store), "Captain Ada")).toEqual({ id: PEOPLE.ada.entity });
+        expect(Object.keys(await mindAt(db, s, CHAT.harness, "Captain Ada", null)).sort()).toEqual(["core.md", "memory.md"]);
       });
     });
   });
@@ -84,9 +84,9 @@ describe("today's people as the cast's characters", () => {
       // The first reply renames Bo to Ada's name: at the chat's head the world gives "Ada Mirren" to both.
       editRecord(fixture, "m-h2", 0, renamed(PEOPLE.bo.entity, PEOPLE.ada.name, PEOPLE.bo.name));
       await migrated(fixture, data, 9);
-      expect(cast(data).map((c) => c.name)).toEqual([PEOPLE.ada.entity, PEOPLE.bo.entity]);
-      look(data, (_db, s, store) => {
-        const world = head(s, store);
+      expect((await cast(data)).map((c) => c.name)).toEqual([PEOPLE.ada.entity, PEOPLE.bo.entity]);
+      await look(data, async (_db, s, store) => {
+        const world = await head(s, store);
         expect(personNamed(world, PEOPLE.ada.entity)).toEqual({ id: PEOPLE.ada.entity });
         expect(personNamed(world, PEOPLE.bo.entity)).toEqual({ id: PEOPLE.bo.entity });
       });

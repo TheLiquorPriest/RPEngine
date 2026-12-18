@@ -4,7 +4,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { type Area, route, shape, WritesClosed } from "../../src/app";
-import { FoldAway } from "../../src/store/away";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { control, newId, pulseFile } from "../../src/app/recovery/runtime";
@@ -54,7 +53,7 @@ describe("app.close() bounded stopping hook timeout", () => {
     // Server stopped and database closed cleanly.
     expect(app.listening()).toBeNull();
     await expect(fetch(`${url}/api/v1/status`)).rejects.toThrow();
-    expect(() => app.db.query("SELECT 1").get()).toThrow();
+    await expect(app.db.get("SELECT 1")).rejects.toThrow();
   });
 
   test("a stop reaches startup before the started hook settles", async () => {
@@ -229,14 +228,16 @@ describe("app.close() bounded stopping hook timeout", () => {
     expect(bed.logs.some((line) => line.includes("deadline") && line.includes("requests"))).toBe(true);
   });
 
-  test("an expired stop refuses late writes and never closes under a fold held outside its transaction", async () => {
+  test("an expired stop refuses late writes and never closes under an in-flight write", async () => {
     const app = await bed.open();
     const held = Promise.withResolvers<void>();
     const began = Promise.withResolvers<void>();
     let attempt = 0;
-    const write = app.writes.run((db) => {
-      if (++attempt === 1) throw new FoldAway({ user: "crew", node: "dock" }, null, { awayFor: () => { began.resolve(); return held.promise; } });
-      return db.query("SELECT 1 AS value").get();
+    const write = app.writes.run(async (db) => {
+      attempt += 1;
+      began.resolve();
+      await held.promise;
+      return await db.get("SELECT 1 AS value");
     });
     const failed = write.catch((error: unknown) => error);
     await began.promise;
@@ -248,7 +249,7 @@ describe("app.close() bounded stopping hook timeout", () => {
     held.resolve();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(attempt).toBe(1);
-    expect(() => app.db.query("SELECT 1").get()).toThrow();
+    await expect(app.db.get("SELECT 1")).rejects.toThrow();
   });
 
   test("an index transaction blocked at the deadline rolls back even if the lock subsequently clears", async () => {

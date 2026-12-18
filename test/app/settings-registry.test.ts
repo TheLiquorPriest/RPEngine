@@ -43,8 +43,8 @@ async function playedBed(global: string): Promise<TurnBed> {
   return b;
 }
 
-function located(b: TurnBed): ChatLocation {
-  const folders = b.turns.chats.folders(USER, CHAT);
+async function located(b: TurnBed): Promise<ChatLocation> {
+  const folders = await b.turns.chats.folders(USER, CHAT);
   if (folders === null) throw new Error("the chat has no folder");
   return { files: b.app.paths.files, character: folders.character, chat: folders.chat };
 }
@@ -155,7 +155,7 @@ test("ConfigRead deduplicates retired-key warnings process-wide per Log sink acr
 test("the same files give every area the same values", async () => {
   const global = ["history:", "  window: 12", "files:", "  findHits: 7", "bootstrap:", "  askAtTokens: 1234", "lumiverse:", "  search:", "    hits: 7", "cast:", "  topOfMind: 4", ""].join("\n");
   const b = await playedBed(global);
-  const loc = located(b);
+  const loc = await located(b);
   await writeFile(join(loc.files, CHATS_FOLDER, loc.character!, loc.chat!, CHAT_CONFIG), ["history:", "  window: 9", "files:", "  grepMs: 300", ""].join("\n"));
   const scope = { user: USER, chat: CHAT, session: NO_SESSION };
   const defs = b.app.settings.filter((d) => !d.perConnection);

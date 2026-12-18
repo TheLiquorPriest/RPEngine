@@ -93,7 +93,7 @@ function client(): RpeClient {
         road: {
           kind: "direct", async follow() {}, async unfollow() {}, onLive: () => () => undefined, close() {},
           async request(method, path, _, given) {
-            const auth = app.auth.answer("page", given, "tcp");
+            const auth = await app.auth.answer("page", given, "tcp");
             const url = new URL(path, "https://fixture.invalid");
             const route = routes.get(url.pathname)?.get("GET")?.route;
             if (!auth || method !== "GET" || !route || "raw" in route) throw Error("unavailable");

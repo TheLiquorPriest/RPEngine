@@ -978,7 +978,7 @@ describe("the swap, and going back", () => {
       const paths = dataPaths(data);
       const before = await localState();
       const verify = cutovers.written;
-      const check = spyOn(cutovers, "written").mockImplementation((...args) => {
+      const check = spyOn(cutovers, "written").mockImplementation(async (...args) => {
         if (point === "publication") independentConfig();
         if (point === "identical" || point === "login") {
           const file = point === "login" ? paths.secrets : paths.config;
@@ -990,7 +990,7 @@ describe("the swap, and going back", () => {
           try { db.run("UPDATE provider_key SET last4=? WHERE user=? AND taken=1", [point === "rows" ? "edit" : "", USER]); }
           finally { db.close(); }
         }
-        verify(...args);
+        await verify(...args);
       });
       try {
         const result = await up(point === "disable" ? { lateConfig: "1", afterEffect: "1" } : {});

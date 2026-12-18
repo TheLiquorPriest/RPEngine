@@ -308,7 +308,7 @@ test("rpe check with migrations pending makes one copy of the database in its sc
   try {
     // A pending step of this build that notes the database files under the scratch folder as it runs: after any copy taken before it.
     const seen: string[] = [];
-    const noting: Area = { name: "noting", tables: [{ area: "build", migrations: [{ version: 1, name: "notes the copies", up: () => seen.push(...readdirSync(into, { recursive: true }).map(String).filter((path) => path.endsWith(".db") && !path.includes("-wal"))) }] }] };
+    const noting: Area = { name: "noting", tables: [{ area: "build", migrations: [{ version: 1, name: "notes the copies", up: () => { seen.push(...readdirSync(into, { recursive: true }).map(String).filter((path) => path.endsWith(".db") && !path.includes("-wal"))); } }] }] };
     const io = { ...cliIo(), env: { RPE_DATA: bed.paths.root } };
     expect(await runCli(["check", "--into", into], io, { version: NEW, areas: [noting] })).toBe(0);
     expect(seen).toHaveLength(1);

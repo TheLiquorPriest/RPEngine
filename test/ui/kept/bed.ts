@@ -18,11 +18,12 @@ export interface RouteClient {
   asked: { key: string; body: unknown }[];
   /** His books, which the lore routes read and write. */
   books: FakeBooks;
+  close(): Promise<void>;
 }
 
 /** A client whose roads are RPE's own Build routes; every body goes and comes back as JSON, as over a road. */
-export function routeClient(): RouteClient {
-  const bed = makeBed();
+export async function routeClient(): Promise<RouteClient> {
+  const bed = await makeBed();
   const books = new FakeBooks();
   const worlds = worldsOn(bed);
   const index = new IndexEntries({ db: bed.db, queue: bed.writes, worlds, books, writes: books, index: async () => ({ text: "", books: [] }) });
@@ -35,7 +36,7 @@ export function routeClient(): RouteClient {
     const reply = await callRoute(found, { params: params ?? {}, ...(options?.query === undefined ? {} : { query: options.query }), body: options?.body, user: USER });
     return reply === undefined ? undefined : JSON.parse(JSON.stringify(reply));
   };
-  return { client: { call: call as RpeClient["call"] }, asked, books };
+  return { client: { call: call as RpeClient["call"] }, asked, books, close: () => bed.close() };
 }
 
 /** A transport that counts who subscribed and has not let go, so a test can see none is left (closing it lets nobody go). */
