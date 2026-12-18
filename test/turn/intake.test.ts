@@ -1,42 +1,26 @@
 // §10. Preserve old runs when opening a database created before intake timings were recorded.
 
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { openDatabase, WriteQueue } from "../../src/app/database";
-import { migrate, Migrations } from "../../src/app/migrations";
-import { STORE_MIGRATIONS } from "../../src/store";
-import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS, Runs } from "../../src/turn";
-import { CHAT, USER } from "./bed";
+import { WriteQueue } from "../../src/app/database";
+import { Runs } from "../../src/turn/runs";
+import { openTestPgDb } from "../helpers/pg-test";
 
 describe("the run's timings", () => {
-
-  test("a database made before the run's timings were kept opens with them empty", async () => {
-    const place = await mkdtemp(join(tmpdir(), "rpe-timings-"));
+  test("turn_run includes intake, wait and folder columns and reads rows with them empty", async () => {
+    const { db, close } = await openTestPgDb();
+    const writes = new WriteQueue(db, 50);
     try {
-      const db = openDatabase(join(place, "rpe.db"), 2_000);
-      const before = new Migrations();
-      before.add("store", STORE_MIGRATIONS);
-      before.add("prompt", PROMPT_MIGRATIONS);
-      before.add("harness", HARNESS_MIGRATIONS.filter((step) => step.version < 8));
-      migrate(db, before, { user: USER, version: "before", backups: join(place, "backups"), now: () => 0 });
-      db.run("INSERT INTO turn_run (user, id, turn, chat, session, generation, kind, status, received, started, ended, settled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [USER, "run-old", "turn-old", CHAT, "session-old", "gen-old", "new", "released", 1_000, 1_010, 2_000, 2_000]);
-      const now = new Migrations();
-      now.add("store", STORE_MIGRATIONS);
-      now.add("prompt", PROMPT_MIGRATIONS);
-      now.add("harness", HARNESS_MIGRATIONS);
-      migrate(db, now, { user: USER, version: "after", backups: join(place, "backups"), now: () => 0 });
-
-      const columns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('turn_run')").all().map((c) => c.name);
+      await db.run(
+        'INSERT INTO turn_run ("user", id, turn, chat, session, generation, kind, status, received, started, ended, settled) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)',
+        ["user-test", "run-old", "turn-old", "chat-test", "session-old", "gen-old", "new", "released", 1_000, 1_010, 2_000, 2_000],
+      );
+      const columns = (await db.all<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'turn_run'")).map((c) => c.column_name);
       expect(columns).toEqual(expect.arrayContaining(["intake", "wait", "folder"]));
-      const writes = new WriteQueue(db, 50);
-      const run = new Runs(db, writes).record(USER, "turn-old")!;
+      const run = await new Runs(db, writes).record("user-test", "turn-old");
       expect(run).toMatchObject({ id: "run-old", received: 1_000, started: 1_010, ended: 2_000, intake: null, wait: null, folder: null });
-      await writes.close();
-      db.close();
     } finally {
-      await rm(place, { recursive: true, force: true });
+      await writes.close();
+      await close();
     }
   });
 });

@@ -13,8 +13,8 @@
 //   5. Turn page "Improvised" section (§5.2) and Accept / Mend / Strike HTTP routes + state mutations
 //      across world entities, places, facts, story items, and cast items (with Strike taking them away!).
 
-import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
+import { openTestPgDb } from "../helpers/pg-test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { h } from "preact";
@@ -194,13 +194,8 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
   async function makeRig(boxes: Partial<ImproviseBoxes> = {}) {
     const doc = world();
     const rev = hashJson(doc);
-    const db = new Database(":memory:");
-    migrateStore(db);
-    for (const step of HARNESS_MIGRATIONS) db.exec(step.sql);
-    for (const m of CAST_MIGRATIONS) {
-      if ("sql" in m) db.run(m.sql);
-      else m.up(db, USER);
-    }
+    const handle = await openTestPgDb();
+    const db = handle.db;
     const store = openStore({
       db,
       registry: registry(),
@@ -425,9 +420,9 @@ describe("2. Operation classification, answer flags (raised / asked), non-blocki
 
 describe("3. Fact improvise.set (with .boxes) and p4-texts template rendering", () => {
   test("returns count 0 at defaults, count 1 with one row when a chat sets one box away from default, and renders improvising-bounds.md cleanly", async () => {
-    const db = new Database(":memory:");
-    migrateStore(db);
+    const { db, close } = await openTestPgDb();
     const store = openStore({ db, registry: registry(), worlds: () => undefined });
+    try {
     let currentBoxes: ImproviseBoxes = { ...IMPROVISE_DEFAULTS };
 
     const facts = new FactsRegistry();
@@ -467,6 +462,9 @@ describe("3. Fact improvise.set (with .boxes) and p4-texts template rendering", 
       improvise: { set: { count: 1, boxes: improviseSetRows(currentBoxes) } },
     });
     expect(rendered).toContain("- People, places and ways, things and prices: raised.");
+    } finally {
+      await close();
+    }
   });
 });
 

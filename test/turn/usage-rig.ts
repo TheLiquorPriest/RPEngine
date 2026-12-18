@@ -3,25 +3,20 @@
 // the weighted figure as shipped and as a config file sets them, and a turn as RPH's trace tells it: the Author's two calls with
 // their parts, the GM it started, and a job's agent under the job's own run. Every name and every figure is invented.
 
-import type { Database } from "bun:sqlite";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import type { PgDb } from "../../src/app";
 import type { AgentRef, JobView, TraceEvent, TraceRecord, Usage } from "../../src/shared/host-contracts";
 import type { Log } from "rp-harness/contracts";
 import type { JsonValue, RunScope, Scope, UsageCost } from "../../src/shared/host-contracts";
 import { readConfig } from "../../src/app/config-read";
-import { openDatabase, WriteQueue } from "../../src/app/database";
-import { migrate, Migrations } from "../../src/app/migrations";
+import { WriteQueue } from "../../src/app/database";
 import { addUsage } from "../../src/shared/usage-sum";
 import type { ApiRoutes } from "../../src/shared/api";
-import { STORE_MIGRATIONS } from "../../src/store";
-import { HARNESS_MIGRATIONS } from "../../src/turn";
 import { type Run, type RunRecord, Runs } from "../../src/turn/runs";
 import { usageWeights } from "../../src/turn/settings";
 import { CallRows, type UsageWeights } from "../../src/turn/usage";
 import { usageRoutes } from "../../src/turn/usage-routes";
 import { callRoute } from "../app/call";
+import { openTestPgDb } from "../helpers/pg-test";
 
 /** The global level's config file with `text` in it, as the weights' reader reads it; no text: every setting at its shipped value. */
 export const globalRead = (text = "") => readConfig([{ level: "global", file: "RPE-global.yml", text }], null);
@@ -132,7 +127,7 @@ export function before(records: readonly TraceRecord[]): TraceRecord[] {
 }
 
 export interface UsageBed {
-  db: Database;
+  db: PgDb;
   writes: WriteQueue;
   calls: CallRows;
   /** RPE's log: every line, at any level. */
@@ -141,15 +136,9 @@ export interface UsageBed {
   close(): Promise<void>;
 }
 
-/** RPE's database brought up with the store's and the harness's tables, its write queue, and the rows of the model calls over them. */
+/** RPE's PostgreSQL database brought up with its schema, its write queue, and the rows of the model calls over them. */
 export async function usageBed(): Promise<UsageBed> {
-  const place = await mkdtemp(join(tmpdir(), "rpe-usage-"));
-  const db = openDatabase(join(place, "rpe.db"), 2_000);
-  // The harness's tables, which stand on the store's.
-  const migrations = new Migrations();
-  migrations.add("store", STORE_MIGRATIONS);
-  migrations.add("harness", HARNESS_MIGRATIONS);
-  migrate(db, migrations, { user: USER, version: "usage-test", backups: join(place, "backups"), now: () => 0 });
+  const { db, close } = await openTestPgDb();
   const writes = new WriteQueue(db, 50);
   const logged: UsageBed["logged"] = [];
   const line = (message: string, fields?: Record<string, JsonValue>) => void logged.push({ message, ...(fields !== undefined ? { fields } : {}) });
@@ -162,8 +151,7 @@ export async function usageBed(): Promise<UsageBed> {
     logged,
     async close() {
       await writes.close();
-      db.close();
-      await rm(place, { recursive: true, force: true });
+      await close();
     },
   };
 }

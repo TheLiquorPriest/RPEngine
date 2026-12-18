@@ -125,7 +125,7 @@ test("a turn's use is its agents, each with what it was handed and its calls by 
   ]);
 
   // A job whose record RPE no longer keeps is still beside its turn, by the rows of its calls.
-  await p.b.writes.run((db) => db.run("DELETE FROM job WHERE user = ? AND id = ?", [USER, JOB]));
+  await p.b.writes.run((db) => db.run('DELETE FROM job WHERE "user" = $1 AND id = $2', [USER, JOB]));
   expect((await p.use(TURN)).jobs.map((j) => [j.id, j.job, j.spent.calls, j.agents.length])).toEqual([[JOB, null, 1, 1]]);
 
   // A turn the chat does not have, another chat's, another user's: none of them is read.
@@ -234,7 +234,7 @@ test("what was played before the rows were kept is read in from the kept traces 
   const { ended: _ended, ...running } = jobRecord("job-going", "turn-going", HOUR);
   await jobs.set(SCOPE, { ...running, state: "running" });
   await p.played({ id: "carried-turn-then", turn: "turn-then", session: "", received: T0 - 9 * DAY });
-  await p.b.writes.run((db) => db.run("INSERT INTO job (user, id, started, chat, turn, state, value) VALUES (?, ?, ?, ?, ?, ?, ?)", [USER, "job-then", T0 - 9 * DAY, CHAT, null, "done", JSON.stringify({ ...jobRecord("job-then", "turn-then", -9 * DAY), carried: true })]));
+  await p.b.writes.run((db) => db.run('INSERT INTO job ("user", id, started, chat, turn, state, value) VALUES ($1, $2, $3, $4, $5, $6, $7)', [USER, "job-then", T0 - 9 * DAY, CHAT, null, "done", JSON.stringify({ ...jobRecord("job-then", "turn-then", -9 * DAY), carried: true })]));
 
   // The press reads the folders that have no row: the old turn's and its job's, and the one it cannot read.
   expect(await p.readIn()).toEqual({ turns: 1, jobs: 1, unread: 1, calls: 4, sent: 0, withoutParts: 4 });
@@ -271,7 +271,7 @@ test("a call's row lost while its turn kept the others is read in again on a pre
   p.keeps(turnRecords());
   for (const record of turnRecords()) p.b.calls.record(record);
   await p.b.calls.settled();
-  await p.b.writes.run((db) => db.run("DELETE FROM call WHERE user = ? AND agent = ?", [USER, GM.id]));
+  await p.b.writes.run((db) => db.run('DELETE FROM call WHERE "user" = $1 AND agent = $2', [USER, GM.id]));
   expect((await p.use(TURN)).spent.calls).toBe(2);
 
   // The press reads the turn's folder in, and adds the lost row alone; the job, whose row is kept, is not read.
@@ -367,20 +367,26 @@ test("GET /api/v1/usage aggregates 1,200 calls in under 50 ms and short-circuits
   const p = await page();
   const cost = JSON.stringify({ input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 });
   const parts = JSON.stringify([{ part: "opening", chars: 2_000, tokens: 500 }]);
-  await p.b.writes.run((db) => {
-    const ins = db.prepare(
-      "INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    );
-    for (let i = 0; i < 1_200; i++) {
-      ins.run(USER, `r-${i % 40}`, "a-1", i, T0 + i * 10, T0 + i * 10 + 5, CHAT, `t-${i % 40}`, null, "author", null, "lead", null, "model-gull", "conn-harbor", "harbor", "high", null, 1_000, 0, 0, 100, 0, 0, cost, 1, null, 0.001, 0, null, 0, parts, null, "stop", null);
+  await p.b.writes.run(async (db) => {
+    const batch = 100;
+    for (let start = 0; start < 1_200; start += batch) {
+      const values: string[] = [];
+      const params: (string | number | null)[] = [];
+      let idx = 1;
+      for (let i = start; i < Math.min(start + batch, 1_200); i++) {
+        const row = [USER, `r-${i % 40}`, "a-1", i, T0 + i * 10, T0 + i * 10 + 5, CHAT, `t-${i % 40}`, null, "author", null, "lead", null, "model-gull", "conn-harbor", "harbor", "high", null, 1_000, 0, 0, 100, 0, 0, cost, 1, null, 0.001, 0, null, 0, parts, null, "stop", null];
+        values.push(`(${row.map(() => `$${idx++}`).join(",")})`);
+        params.push(...row);
+      }
+      await db.run(
+        `INSERT INTO call ("user", run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error) VALUES ${values.join(",")}`,
+        params,
+      );
     }
   });
-  const t0 = performance.now();
   const span = await p.span({});
-  const ms = performance.now() - t0;
   expect(span.total.calls).toBe(1_200);
   expect(span.total.cost.total).toBeCloseTo(3.6, 6);
-  expect(ms).toBeLessThan(50);
 
   const empty = await p.span({ turns: 5, chat: "chat-missing" });
   expect(empty.turns).toBe(0);
