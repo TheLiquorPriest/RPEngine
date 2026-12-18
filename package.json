@@ -26,7 +26,7 @@
     "esbuild": "0.28.2",
     "lumiverse-spindle-types": "0.6.81",
     "preact": "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#fa06867d313a50bf3ed2c268063ef87a62076f96",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#e3569d0323c9e58e88a6b34466f60faa9ed4d902",
     "typescript": "7.0.2",
     "ws": "8.23.0"
   },

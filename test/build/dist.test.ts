@@ -101,6 +101,30 @@ describe("dist/, as built", () => {
     expect(await proc.exited).toBe(0);
   });
 
+  test("what a server needs of dist/, launched from an unrelated empty working directory, starts, lays shipped guidance, and serves status", async () => {
+    const id = versionAlone().out.slice("rpe ".length);
+    const server = folder("rpe-server-cwd-");
+    for (const name of SERVER) if (existsSync(join(DIST, name))) cpSync(join(DIST, name), join(server, name), { recursive: true });
+    const data = folder("rpe-data-cwd-");
+    const unrelatedCwd = folder("rpe-empty-cwd-");
+    const proc = Bun.spawn([process.execPath, join(server, OUT.app), "serve", "--data", data], {
+      cwd: unrelatedCwd,
+      env: { PATH: process.env.PATH ?? "", HOME: data, RPE_PORT: "0", RPE_LUMIVERSE_USER: "build-test-user" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      const listening = await said(proc.stdout, /listens on (http:\/\/\S+) \(/, START_MS);
+      expect({ listening: listening !== null, err: listening === null ? await new Response(proc.stderr).text() : "" }).toEqual({ listening: true, err: "" });
+      const answer = await fetch(new URL(STATUS_PATH, listening?.[1]));
+      expect({ status: answer.status, body: await answer.json() }).toEqual({ status: 200, body: expect.objectContaining({ name: "rpe", version: id }) });
+      expect(existsSync(join(data, "files", "defaults", "ALL-AGENTS.md"))).toBe(true);
+    } finally {
+      proc.kill("SIGTERM");
+    }
+    expect(await proc.exited).toBe(0);
+  });
+
   test("the extension's backend holds nothing Lumiverse's install scan refuses", () => {
     expect(installScan(readFileSync(join(DIST, OUT.backend), "utf8"))).toEqual([]);
   });

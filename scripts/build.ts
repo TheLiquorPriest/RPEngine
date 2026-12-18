@@ -105,7 +105,7 @@ export const SERVER: readonly string[] = [OUT.app, OUT.statement, "workers", ...
 /** The worker scripts and WebAssembly modules placed beside dist/rpe.js for Pi's picture processor, code mode, and RPH's prebuilt session worker. */
 const RUNTIME_ASSETS = {
   picturesWasm: { stamp: "process.env.RPH_IMAGES_WASM", out: "workers/pi-images.wasm", source: "node_modules/@earendil-works/pi-images/pi-images.wasm" },
-  picturesWorker: { stamp: "process.env.RPH_IMAGES_WORKER", out: "workers/pi-images-worker.js", entry: "node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js" },
+  picturesWorker: { stamp: "process.env.RPH_IMAGES_WORKER", out: "workers/pi-images-worker.js", entry: "node_modules/rp-harness/src/tools/images/worker.ts" },
   codemodeWasm: { stamp: "process.env.RPH_CODEMODE_WASM", out: "workers/quickjs.wasm", source: "node_modules/quickjs-wasi/quickjs.wasm" },
   codemodeWorker: { stamp: "process.env.RPH_CODEMODE_WORKER", out: "workers/codemode-worker.js", entry: "node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js" },
   sessionWorker: { stamp: "process.env.RPH_SESSION_WORKER", out: "workers/rph-worker.js", entry: "node_modules/rp-harness/src/daemon/workers/prebuilt-worker-entry.ts" },
