@@ -110,10 +110,28 @@ test("every store column that names a turn is one the join handles", async () =>
     expect([table, columns.sort()]).toEqual([table, Object.keys(FATES[table] ?? {}).sort()]);
   }
 
+  const pkCols = new Map<string, string[]>();
+  for (const t of tables) {
+    const pks = (await db.all<{ name: string }>(
+      `SELECT a.attname AS name
+       FROM pg_index i
+       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+       WHERE i.indrelid = $1::regclass AND i.indisprimary
+       ORDER BY array_position(i.indkey, a.attnum)`,
+      [t],
+    )).map((r) => r.name);
+    pkCols.set(t, pks);
+  }
   const read = async (): Promise<Record<string, Row[]>> => {
     const out: Record<string, Row[]> = {};
     for (const t of tables) {
-      out[t] = (await db.all<Record<string, unknown>>(`SELECT * FROM ${t} WHERE "user" = ?`, [USER])).map((r, i) => ({ ...r, _row: i }));
+      const pks = pkCols.get(t) ?? [];
+      const orderBy = pks.length > 0 ? ` ORDER BY ${pks.map((c) => `"${c}"`).join(", ")}` : "";
+      const rows = await db.all<Record<string, unknown>>(`SELECT * FROM ${t} WHERE "user" = ?${orderBy}`, [USER]);
+      out[t] = rows.map((r, i) => ({
+        ...r,
+        _row: typeof r.id === "number" ? r.id : i,
+      }));
     }
     return out;
   };
