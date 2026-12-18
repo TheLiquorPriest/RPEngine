@@ -5,7 +5,6 @@
 // data moves, and the runtime's two folders. RPE's command line (`src/app/cli.ts`) runs this and
 // gives it the file tree's layout: its folder names, its tables and where a chat's own folder is.
 
-import { openRpePostgres } from "../app";
 import type { Setting } from "../app/setting-list";
 import { type Line, parseArgs, UsageError } from "../app/commands/args";
 import { commandSpec, helpText } from "../app/commands/table";
@@ -14,7 +13,6 @@ import type { CarriedRuns } from "./import-chats";
 import { migrate } from "./migrate";
 import type { TreeLayout } from "./own-files";
 import { reportText } from "./report";
-import { dataPaths } from "../app/config";
 import { lastSwap, readRpe, shellWord } from "./going-back";
 import { say } from "../shared/lines";
 import { notCarriedEnd, notCarriedLines, notCarriedOf } from "./not-carried";
@@ -94,22 +92,7 @@ export async function migrateCli(argv: readonly string[], io: CliIo, tree: TreeL
     const missing = ran ? notCarriedOf(report) : [];
     const switched =
       missing.length > 0 &&
-      (await (async () => {
-        const rt = await openRpePostgres({ dataDir: data });
-        try {
-          if ((await lastSwap(rt.db, user)) !== null) return true;
-        } finally {
-          await rt.close();
-        }
-        return (
-          readRpe(dataPaths(data).database, (db) => {
-            const has =
-              (db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'migration_swap'").get()?.n ?? 0) > 0;
-            if (!has) return null;
-            return db.query<{ record: string }, [string]>("SELECT record FROM migration_swap WHERE user = ? ORDER BY at DESC, rowid DESC LIMIT 1").get(user);
-          }) !== null
-        );
-      })());
+      (await readRpe(data, (db) => lastSwap(db, user))) !== null;
     if (switches.has("json")) io.out(`${JSON.stringify(report, null, 2)}\n`);
     else {
       // The line that carries one chat alone is the one typed, asked for that chat; a line already asked for one is given as it is.

@@ -99,8 +99,8 @@ async function getSharedCluster(): Promise<SharedCluster> {
       };
       process.once("exit", cleanupSync);
       process.once("beforeExit", cleanupAsync);
-      process.once("SIGINT", () => { cleanupSync(); process.exit(130); });
-      process.once("SIGTERM", () => { cleanupSync(); process.exit(143); });
+      process.on("SIGINT", () => { if (process.listenerCount("SIGINT") === 1) { cleanupSync(); process.exit(130); } });
+      process.on("SIGTERM", () => { if (process.listenerCount("SIGTERM") === 1) { cleanupSync(); process.exit(143); } });
 
       return { rootDir, admin, templateDb };
     })();

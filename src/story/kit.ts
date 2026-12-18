@@ -152,7 +152,9 @@ export interface StoryClock {
 export async function storyClock(store: Store, user: string, chat: string, turn: string | null): Promise<StoryClock | null> {
   const u = store.user(user);
   if ((await u.chat(chat)) === null) return null;
-  return clockOfState(store.env, (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state);
+  const state = (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state;
+  await u.ensureWorlds([state.world.revision]);
+  return clockOfState(store.env, state);
 }
 
 /** The story time of a folded state, as `storyClock` reads it; null where the world the state is played on cannot be found. */

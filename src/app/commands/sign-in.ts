@@ -14,7 +14,7 @@ import { withWriter, type WriterContext } from "./writer";
  * a sign-in Lumiverse has taken, or of a kept one it says has ended; it writes nothing itself: what
  * the command keeps is written afterwards, by the one writer (`withWriter`).
  */
-function commandLineSession(url: string, signIn: StoredSignIn | null, config: AppConfig, io: CliIO, save: (next: StoredSignIn | null) => void): LumiverseSession {
+function commandLineSession(url: string, signIn: StoredSignIn | null, config: AppConfig, io: CliIO, save: (next: StoredSignIn | null) => void | Promise<void>): LumiverseSession {
   return new LumiverseSession({
     base: url,
     // Past this the address counts as one that does not answer.
@@ -22,7 +22,7 @@ function commandLineSession(url: string, signIn: StoredSignIn | null, config: Ap
     signIn,
     // Called only once Lumiverse has taken the password, or has said a kept sign-in ended.
     async save(next) {
-      save(next);
+      await save(next);
     },
     // The server's own command line says whose RPE this is, so any account may sign in here.
     owner: () => null,
@@ -39,9 +39,9 @@ function commandLineSession(url: string, signIn: StoredSignIn | null, config: Ap
  * the one whose data a migration carried into it, is refused. An RPE nobody has signed in to and
  * nothing was carried into takes whoever signs in first.
  */
-export function oneUser(paths: DataPaths, config: AppConfig): (user: string) => void {
-  return (user) => {
-    const refusals = whoseRefusals(paths.root, config.lumiverse.user, user);
+export function oneUser(paths: DataPaths, config: AppConfig): (user: string) => Promise<void> {
+  return async (user) => {
+    const refusals = await whoseRefusals(paths.root, config.lumiverse.user, user);
     if (refusals.length > 0) throw new Error(`${refusals.join(" ")} Nothing was stopped or changed.`);
   };
 }
@@ -53,7 +53,7 @@ export function oneUser(paths: DataPaths, config: AppConfig): (user: string) => 
  * nothing. The user written is the id Lumiverse answers for the username, which is what pages and
  * Lumiverse's rows name.
  */
-export async function signInTo(url: string, username: string, more: Record<string, string | string[]>, ctx: WriterContext, guard: (user: string) => void): Promise<LumiverseSession> {
+export async function signInTo(url: string, username: string, more: Record<string, string | string[]>, ctx: WriterContext, guard: (user: string) => void | Promise<void>): Promise<LumiverseSession> {
   const pending = await provisionalSignIn(url, username, more, ctx, guard);
   await pending.save();
   return pending.session;
@@ -61,22 +61,22 @@ export async function signInTo(url: string, username: string, more: Record<strin
 
 // Discovery needs a session, but no local credentials or location may be
 // published until the selected installations have passed their checks.
-export async function provisionalSignIn(url: string, username: string, more: Record<string, string | string[]>, ctx: WriterContext, guard: (user: string) => void) {
+export async function provisionalSignIn(url: string, username: string, more: Record<string, string | string[]>, ctx: WriterContext, guard: (user: string) => void | Promise<void>) {
   const { config, io } = ctx;
   const password = await io.secret(`The Lumiverse password of ${username} (it is not shown, and not kept): `);
   if (password === null) throw new Error("Signing in needs the password.");
   const taken: { signIn?: StoredSignIn | null } = {};
-  const session = commandLineSession(url, null, config, io, (next) => {
-    if (next !== null) guard(next.user);
+  const session = commandLineSession(url, null, config, io, async (next) => {
+    if (next !== null) await guard(next.user);
     taken.signIn = next;
   });
   const signedIn = await session.signIn(username, password);
-  return { session, user: signedIn.user, pending() {
-    guard(signedIn.user);
+  return { session, user: signedIn.user, async pending() {
+    await guard(signedIn.user);
     if (taken.signIn?.user !== signedIn.user) throw new Error("The sign-in ended before the switch.");
     return { ...taken.signIn };
   }, async save() {
-    guard(signedIn.user);
+    await guard(signedIn.user);
     await withWriter(ctx, (ops) => ops.saveLumiverse({ ...(taken.signIn === undefined ? {} : { signIn: taken.signIn }), set: { url, user: signedIn.user, ...more } }));
     io.out(`Signed in to Lumiverse at ${url} as ${signedIn.username}. This RPE belongs to that Lumiverse user (${signedIn.user}).`);
   } };

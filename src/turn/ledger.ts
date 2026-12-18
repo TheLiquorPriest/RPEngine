@@ -6,8 +6,6 @@ import type { SharedWindowView } from "../shared/host-contracts";
 import { pgTextArray } from "../store/pg-sql";
 
 import { type ObjectionMode, type UnderstudyMode } from "../cast/kit";
-import { fieldsOf, sliceOf } from "../cast/fold";
-import { landedItem } from "../cast/perceive";
 import { isGone } from "../engine/scope";
 import { own } from "../engine/pack-kit";
 import { PLACE_OPS, placeSliceOf } from "../places/fold";
@@ -520,29 +518,9 @@ export class TurnLedgerStore extends TurnFacts {
     const overwrittenLater: LedgerOverwrittenLater[] = [];
     const improvised: LedgerImprovised[] = [];
     const covered = new Set<number>();
-    const accounts = new Map<string, LedgerLandedOtherwise>();
-    const landed = metaRows.some((m) => m.kind === "landed_otherwise");
-    const projections = this.d.store.projections;
-    if (landed) await projections.ensureReady(user, chat);
-    const head = landed ? (await u.projectedHead(chat)).state : false;
-    const people = head && sliceOf(head.areas).items;
-    for (const { kind, key, value, extra } of metaRows) {
-      if (kind === "landed_otherwise") {
-        const record = parseJson<{ who: string; what: string; writer?: string; target: string; source: string } | null>(value, null);
-        if (!record) continue;
-        const { who, writer, target, source } = record;
-        const characterId = extra ?? name(who).characterId;
-        let what = record.what;
-        if (writer) {
-          if (!characterId || !people) continue;
-          const rows = people[characterId]?.[landedItem(target, source, characterId)]?.rows;
-          if (!rows?.some((r) => r.turn === writer && r.value.landed === true)) continue;
-          const { fields, dropped } = fieldsOf(rows);
-          if (dropped || typeof fields.content !== "string") continue;
-          what = fields.content;
-        }
-        accounts.set(writer ? JSON.stringify([target, source, who]) : key, { who: name(who).displayName, what, characterId });
-      } else if (kind === "objection") {
+    const landedOtherwise = await this.resolveLandedOtherwise(user, chat, metaRows, name);
+    for (const { kind, key, value } of metaRows) {
+      if (kind === "objection") {
         const o = parseJson<StoredObjection | null>(value, null);
         if (o) objections.push({ id: o.id, who: o.who, characterId: o.characterId, words: o.words, mode: o.mode, status: o.status });
       } else if (kind === "friction") {
@@ -569,7 +547,7 @@ export class TurnLedgerStore extends TurnFacts {
     return {
       turn, chat, state, active, releasedAt, wholeFiles: await turnWholeFiles(this.d.db, user, turn), engineOff: enginePermission === "never",
       message, outline, pieces, usage: turnUsage, said, saidToPeople, parts, hours, spots, owed, objections, promises, trials, improvised,
-      landedOtherwise: [...accounts.values()], overwrittenLater, faults, names, enginePermission,
+      landedOtherwise, overwrittenLater, faults, names, enginePermission,
     };
   }
 }

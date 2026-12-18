@@ -10,7 +10,7 @@ import { type LumiverseCall, markConnection, TODAYS_MODEL } from "../../adapter/
 import { EXTENSION_IDENTIFIER } from "../../adapter/lumiverse/pipe-wire";
 import { type ChatNow, goingBack, goingBackFacts, lastSwap, previousBranch } from "../../migrate/going-back";
 import { LumiverseDb } from "../../migrate/lumiverse-db";
-import { openRpePostgres } from "../postgres";
+import { openExistingRpePostgres } from "../postgres";
 import { type AppConfig, type DataPaths, dataPaths, defaultDataFolder, loadConfig } from "../config";
 import type { CliIO } from "../cli";
 import { accountSystemctl, removeRpeService, rpeServiceOf } from "../up";
@@ -93,7 +93,7 @@ export async function downCommand(argv: readonly string[], io: CliIO): Promise<n
   const branch = await previousBranch(paths.globalConfig);
   // RPE answers to today's model name once the swap took today's connection over; else the connection its config names is its own.
   const own = config.lumiverse.models.some((m) => TODAYS_MODEL.test(m)) ? null : (config.lumiverse.connections[0] ?? null);
-  const pg = user === null ? null : await openRpePostgres({ dataDir: paths.root }).catch(() => null);
+  const pg = user === null ? null : await openExistingRpePostgres({ dataDir: paths.root }).catch(() => null);
   try {
     const swap = user === null || pg === null ? null : await lastSwap(pg.db, user);
     // Each chat as Lumiverse holds it now, where the swap read it: those moved onto RPE's connections since are named.

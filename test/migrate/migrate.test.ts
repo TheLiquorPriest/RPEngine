@@ -19,7 +19,7 @@ import { buildFixture, CHAT, OTHER_USER, RUNTIME, STRAY, treeSums, USER, type Fi
 import { addPlayedChats, PLAYED } from "./played";
 import { readable, TREE } from "./tree";
 
-const lockIndex = (sums: Map<string, string>): Map<string, string> => new Map([...sums].filter(([path]) => !path.endsWith(".db-shm")));
+const lockIndex = (sums: Map<string, string>): Map<string, string> => new Map([...sums].filter(([path]) => !path.endsWith(".db-shm") && !path.startsWith("pg/")));
 /** Today's data, all three places of it: Lumiverse's data folder and the runtime's folders. */
 const todays = async (fixture: Fixture): Promise<Map<string, string>> => new Map([...lockIndex(await treeSums(join(fixture.root, "lumiverse"))), ...[...(await treeSums(join(fixture.root, "home")))].map(([p, s]): [string, string] => [`home/${p}`, s])]);
 

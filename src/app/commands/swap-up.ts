@@ -45,7 +45,7 @@ import { runningServer, takeLock } from "./writer";
 export interface SwapLine {
   before: AppConfig;
   publish(): Promise<void>;
-  login?: () => JsonValue;
+  login?: () => Promise<JsonValue>;
   flags: Flags;
   switches: ReadonlySet<string>;
   paths: DataPaths;
@@ -452,7 +452,7 @@ export async function swapUp(line: SwapLine, io: CliIO, version: string): Promis
                 if (models.length !== current.lumiverse.models.length) block.models = models;
                 raw.lumiverse = block;
                 if (loop) raw.port = loop.at.port;
-                await apply(JSON.stringify(raw, null, 2) + "\n", line.login?.(), async (tx) => {
+                await apply(JSON.stringify(raw, null, 2) + "\n", await line.login?.(), async (tx) => {
                   if (staged.key) await insertKey(tx, user, "provider", io.now(), staged.key);
                   if (loop?.keyHash) {
                     requireFact(!(await tx.get('SELECT 1 FROM provider_key WHERE hash = $1 AND "user" <> $2', [loop.keyHash, user])));

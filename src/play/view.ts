@@ -226,6 +226,7 @@ async function buildParts(
     const missed = new Map<string, Set<number>>();
     if ((await s.stateKey(input.chat, input.turn)) !== expectedStateKey) return { stale: true };
     const trails = await trailsOf(s, input.store.env, input.chat, input.turn, world.tracks, state.tracks, missed);
+    if ((await s.stateKey(input.chat, input.turn)) !== expectedStateKey) return { stale: true };
     panels["story.quests"] = withPast(log, withTrails(questViews(world.tracks, questSliceOf(folded.state)), world.tracks, trails));
   }
   if (shown === null || parts.hud === undefined || parts.palette === undefined || parts.controls === undefined) throw new Error("the state view's parts were not all built");

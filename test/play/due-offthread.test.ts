@@ -213,9 +213,9 @@ describe("PlayService.due and turnDue", () => {
     const f = await openPlayFixture("due-over-bar-and-cold", { workerFoldAt: 30, snapshotEvery: 5 });
     await f.makeWorld("modern_slice_of_life");
     const turns: TurnRow[] = [];
-    // Turns 1..4 accumulate > 30 changes with no prior snapshot -> over-bar.
+    // Turns 1..4 accumulate > 30 changes with no prior snapshot -> over-bar (startOf(turn 4) folds 31 > 30 changes).
     for (let i = 1; i <= 4; i++) {
-      const batch: ChangeInput[] = Array.from({ length: 10 }, () => engineChange({ type: "clock", minutes: 10, cause: "advance" }));
+      const batch: ChangeInput[] = Array.from({ length: i === 1 ? 11 : 10 }, () => engineChange({ type: "clock", minutes: 10, cause: "advance" }));
       if (i === 4) {
         batch.push(engineChange({ type: "set", entity: "marcus_delgado", field: "place", value: "alder_automotive" }));
       }
@@ -299,7 +299,8 @@ describe("PlayService.due and turnDue", () => {
         ]),
       );
     }
-    const target = turns[4]!;
+    // Pick a non-head turn so turnDue genuinely folds startOf(target) (9 > 2) and stateAt(target) (3 > 2) rather than reading the head projection.
+    const target = turns[3]!;
     const baseline = openNoWorkerService(f.connectionUrl);
     cleanups.push(() => baseline.close());
 
@@ -458,6 +459,9 @@ describe("PlayService.due and turnDue", () => {
         ]),
       );
     };
+    // Drain PlayService's 500 ms `afterTurns` journal-warming timer from setup turns before arming `contAway`.
+    await Bun.sleep(550);
+    await fc.writes.run(() => {});
     const fcQuestNode = fcTurns[1]!.node;
     fc.store.dropCaches();
     fc.resetCounts();

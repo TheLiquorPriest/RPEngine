@@ -234,8 +234,8 @@ async function registeredBuild(extension: NonNullable<RpeStart["extension"]>, rp
  * carried there. Asked once Lumiverse has taken the password and before anything is written, so
  * another user's sign-in, keys or connection never reach an RPE that is not theirs.
  */
-export function whoseRefusals(data: string, owner: string | null, user: string): string[] {
-  const { users } = earlierRuns(dataPaths(data).database, user);
+export async function whoseRefusals(data: string, owner: string | null, user: string): Promise<string[]> {
+  const { users } = await earlierRuns(data, user);
   return refusalsOf({ rows: [], notClassified: [], disk: { backup: 0, import: 0, total: 0, free: null } }, { user, known: true, owner, earlier: users }, { missing: null, undecided: null });
 }
 
@@ -312,7 +312,7 @@ export interface Standing {
 export async function swapStands(input: { sources: Sources; data: string; rpe: Place & { unit: string }; waitMs: number }, io: SwapIo): Promise<Standing | null> {
   const { sources, rpe } = input;
   if (sources.runtime === null) return null;
-  const { previous } = earlierRuns(dataPaths(input.data).database, sources.userId);
+  const { previous } = await earlierRuns(input.data, sources.userId);
   const taken = previous?.runtime?.taken ?? null;
   if (previous === null || taken === null || (sources.runtimeName !== undefined && sources.runtimeName !== taken.name)) return null;
   const config = await runtimeConfig(sources.runtime, sources.identifier, taken.name);
@@ -356,7 +356,7 @@ export async function swapCheck(input: { sources: Sources; options: MigrateOptio
     for (const line of stopAfterSwitch({ identifier: sources.identifier, branch }, why)) io.out(line);
     return null;
   };
-  const { previous } = earlierRuns(dataPaths(options.data).database, sources.userId);
+  const { previous } = await earlierRuns(options.data, sources.userId, options.env);
   if (previous === null) return stop(`No real run of your own data has been made in this data folder (${options.data}), and the switch goes ahead only once the migration has been proven on it: it stops before it stops anything. Run rpe migrate (rpe migrate --rehearse shows first what it would do), read its report, then run rpe up again.`);
   if (!passed(previous)) return stop(`The last real run in this data folder (read at ${previous.at}) did not pass its report: some row's things are not all carried, attached, archived or kept in the backup, or something found is not classified. The switch goes ahead only once the migration has been proven on your data: run rpe migrate again and read its report, then run rpe up again.`);
   // Read first: a run the gate would refuse stops nothing, and today's build goes on answering.

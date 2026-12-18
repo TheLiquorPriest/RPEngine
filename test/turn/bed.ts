@@ -24,6 +24,7 @@ import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
 import type { TurnRow } from "../../src/store";
 import { NO_SESSION, type Turns, type TurnsOptions } from "../../src/turn";
+import { openTestPgDb } from "../helpers/pg-test";
 import { REAL_CLOCK } from "../ext/rig";
 import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
@@ -238,6 +239,8 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       config.server.workerParseBytes = options.workers.workerParseBytes;
     }
     let providerKey: string | null = null;
+    const pg = await openTestPgDb();
+    cleanups.push(() => pg.close());
 
     // A wait on what is shown, bounded by the test's own limit: the one the suite's runner gives Bun and tells the file in
     // `RPE_TEST_LIMIT_MS`, else Bun's own 5 seconds, which bound a file run alone; so a busy machine does not fail it sooner.
@@ -257,10 +260,12 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       // Some fixtures can only name their actors once the mounted store has assigned ids.
       const scripted = { models: options.answers.every(step => !Array.isArray(step)) ? options.answers : options.answers.flat() };
       const composition = compose({ fetch: server.fetch, open: server.open, ...(options.clock !== undefined ? { clock: options.clock } : {}), ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }), ...(options.resumes !== undefined ? { resumes: options.resumes } : {}) });
-      const app = await openApp({ paths, config, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
-      cleanups.push(() => app.close());
+      const app = await openApp({ paths, config, databaseUrl: pg.connectionUrl, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
       const turns = composition.turns();
-      if (turns === null) throw new Error("the turn lane did not mount");
+      if (turns === null) {
+        await app.close();
+        throw new Error("the turn lane did not mount");
+      }
       providerKey ??= (await app.auth.makeKey("provider")).key;
       let pageToken = options.installed ? "" : (await app.auth.mintPageToken(USER, "extension")).token;
       // Listening starts the door: its sockets open, and its relay socket registers with the extension.
@@ -284,6 +289,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       return { app, listening, composition, turns, pageToken };
     };
     let rpe = await startRpe(options.earlierBuild !== true);
+    cleanups.push(() => rpe.app.close());
 
     // Lumiverse's side: a preset, and the chat as the character's greeting leaves it.
     host.presets.set(PRESET, { id: PRESET, name: "Lamp", blocks: [{ id: "b-main", name: "Main", role: "system", content: "You narrate a lighthouse on Gannet Rock, one scene at a time." }, { id: "b-history", name: "Chat History", role: "system", content: "", marker: "chat_history" }] });

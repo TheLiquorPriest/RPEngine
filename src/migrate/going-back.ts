@@ -8,12 +8,9 @@
 // kept here too (§15.6 l.1728; R-90): only after it does RPE offer to remove what today's build put in
 // Lumiverse (`engine-book.ts`).
 
-import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
-import type { PgQueryable } from "../app";
+import { openExistingRpePostgres, type PgQueryable } from "../app";
 import { diskTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
-import { openQuiet } from "./quiet-db";
 import { hasPgTable, lastReport } from "./tables";
 
 /**
@@ -239,15 +236,14 @@ export async function takenKeyReplaced(db: PgQueryable, user: string): Promise<b
   return row !== null && row.all > 0 && row.taken === 0;
 }
 
-/** Reads RPE's database at `file` without changing it (as `earlierRuns` does); null where there is none. */
-export function readRpe<T>(file: string, read: (db: Database) => T): T | null {
-  if (!existsSync(file)) return null;
-  const locked = !existsSync(`${file}-wal`) && !existsSync(`${file}-shm`) ? null : new Database(file, { readonly: true });
-  const opened = locked === null ? openQuiet(file) : { db: locked, close: () => locked.close() };
+/** Reads RPE's PostgreSQL database in `dataDir` without initializing or changing it; null where none exists yet. */
+export async function readRpe<T>(dataDir: string, read: (db: PgQueryable) => Promise<T> | T): Promise<T | null> {
+  const opened = await openExistingRpePostgres({ dataDir });
+  if (opened === null) return null;
   try {
-    return read(opened.db);
+    return await read(opened.db);
   } finally {
-    opened.close();
+    await opened.close();
   }
 }
 

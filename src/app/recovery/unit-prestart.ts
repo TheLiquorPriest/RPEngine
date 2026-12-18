@@ -180,7 +180,18 @@ if (t) {
 // Autonomous retries, including the counter increment, serialize with the
 // installer. During a CLI start the caller owns the lock and only delegates
 // validation and a single attempt. Restoring a tree always requires ownership.
-const lock = join(data, ".service", "lock.db");
+const lock = join(data, ".service", "lock.pid");
+const isAlive = pid => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; }
+};
+const readLockPid = file => {
+  if (!stat(file)) return null;
+  safe(file);
+  const raw = readFileSync(file, "utf8").trim();
+  const pid = Number(raw.split(/\s+/)[0]);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+};
 // A persisted intention is not a delegation after its writer has gone.
 function delegated(owner) {
   const holder = join(data, ".service", "lock.holder");
@@ -191,29 +202,26 @@ function delegated(owner) {
     const receipt = current && sha(JSON.stringify({ text, stamp: [s.dev, s.ino, s.ctimeNs].join("/"), mode: Number(s.mode & 0o777n) }));
     return current && receipt === t.cutover.launch.lease && current.pid === owner.pid && current.since === owner.since && current.what === owner.what;
   };
-  safe(lock);
   check(["migration", "repair"].includes(owner.what) && same());
-  const witness = new Database(lock, { readonly: true });
-  try {
-    witness.run("PRAGMA busy_timeout = 0");
-    witness.query("SELECT count(*) FROM sqlite_master").get();
-    return false;
-  } catch (error) {
-    return error.code === "SQLITE_BUSY" && same();
-  } finally { witness.close(); }
+  const pid = readLockPid(lock);
+  return pid === owner.pid && isAlive(pid) && same();
 }
-let db;
+let heldLock = false;
 function reserve() {
-  if (db) return;
-  if (!stat(lock)) {
+  if (heldLock) return;
+  if (!stat(join(data, ".service"))) {
     check(!stat(join(data, ".service", "return")));
     return;
   }
-  safe(lock);
-  db = new Database(lock, { readwrite: true });
-  db.run("PRAGMA busy_timeout = 0");
-  db.run("BEGIN EXCLUSIVE");
-  process.on("exit", () => db.close());
+  const existing = readLockPid(lock);
+  if (existing !== null && existing !== process.pid) {
+    check(!isAlive(existing));
+    rmSync(lock, { force: true });
+  }
+  const fd = openSync(lock, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR, 0o600);
+  try { writeFileSync(fd, process.pid + "\n"); } finally { closeSync(fd); }
+  heldLock = true;
+  process.on("exit", () => { try { if (readLockPid(lock) === process.pid) rmSync(lock, { force: true }); } catch {} });
   check(JSON.stringify(t) === read(journal) && JSON.stringify(m) === JSON.stringify(JSON.parse(read(marker))));
 }
 if (t?.kind === "update") reserve();
@@ -234,7 +242,7 @@ if (!t || t.phase === "testing" || t.phase === "confirmed") {
   if (!damaged && starts < +tries) {
     if (t?.cutover) check(delegated(t.cutover.launch.owner) &&
       JSON.stringify(t) === read(journal) && JSON.stringify(m) === read(marker));
-    if (t) assertNoSchemaDowngrade(current, t.candidate.build, t.candidate.schemaVersion);
+    if (t?.candidate) assertNoSchemaDowngrade(current, t.candidate.build, t.candidate.schemaVersion);
     write(marker, JSON.stringify({ ...m, starts: starts + 1 }));
     process.exit(0);
   }
@@ -250,7 +258,7 @@ if (!t) {
   check(t.original && t.previous && t.bun === process.execPath && uid > 0);
   reserve();
   check(["prepared", "testing", "restoring"].includes(t.phase));
-  assertNoSchemaDowngrade(stat(current) && stamp(current) === t.originalStamp ? current : good, t.original.build, t.original.schemaVersion);
+  if (t.original) assertNoSchemaDowngrade(stat(current) && stamp(current) === t.originalStamp ? current : good, t.original.build, t.original.schemaVersion);
   const { file, ctl, show } = manager(t);
   const loaded = show();
   check(loaded("NeedDaemonReload") === "no" || t.phase !== "testing");

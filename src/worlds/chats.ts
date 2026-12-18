@@ -202,6 +202,7 @@ export class WorldChats {
   async preview(user: UserId, chat: string, to: RevisionId, unmade?: WorldDoc): Promise<UpgradePreview> {
     const { world, state } = await this.head(user, chat);
     if (unmade === undefined && !(await this.deps.worlds.hasRevision(world, to, user))) throw new WorldError("not_found", `revision ${to} of the world is not one of its revisions`);
+    await this.deps.store.user(user).ensureWorlds([state.revision, ...(unmade === undefined ? [to] : [])]);
     return previewUpgradeOf({ registry: this.deps.store.env.registry, worlds: this.deps.store.env.worlds }, state, to, unmade);
   }
 

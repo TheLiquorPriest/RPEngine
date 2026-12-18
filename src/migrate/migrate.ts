@@ -11,9 +11,7 @@
 // running on that data folder.
 
 import type { Setting } from "../app/setting-list";
-import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
-import { openRpePostgres, type PgQueryable } from "../app";
+import { openExistingRpePostgres, openRpePostgres, type PgQueryable } from "../app";
 import { NO_OWNER } from "../app/auth";
 import { type DataPaths, dataPaths, type Env, loadConfig, prepareDataFolder } from "../app/config";
 import { migrate as migrateTables, Migrations } from "../app/migrations";
@@ -35,13 +33,12 @@ import { type ChatNames, type TreeLayout } from "./own-files";
 import { type CarriedRuns, chatsToImport, importChats, withBranches } from "./import-chats";
 import { readRun } from "./today/run";
 import { say } from "../shared/lines";
-import { openQuiet } from "./quiet-db";
 import { backupOf, reportOf } from "./rehearse";
 import { BACKUP_ONLY, chatEndOf, insideEnds, type MigrationReport, recountRows, refusalsOf } from "./report";
 import { MIGRATE_SETTINGS, MIGRATION_ROWS_KEY, type OwnerRow, ownerRowsRead, type RefusedRow } from "./setting-list";
 import { NO_PLACE_YET } from "./rows";
 import { followWorlds } from "./worlds";
-import { answersOf, importedChats, keepCarried, keepRun, lastReport, MIGRATE_TABLES, runUsers } from "./tables";
+import { answersOf, hasPgTable, importedChats, keepCarried, keepRun, lastReport, MIGRATE_TABLES, runUsers } from "./tables";
 import type { PauseAnswer } from "./answers";
 import { openToday, type Sources } from "./today";
 
@@ -80,41 +77,27 @@ export interface MigrateResult {
 }
 
 /**
- * What RPE's database at `file` says of earlier runs, read without changing it: the report of the
- * user's last real run, every user an earlier run carried, and his answers to the questions today's
- * build left chats paused on. Read under SQLite's locks, or as an unchanging file where no log is
- * there (a read-only open of a database in write-ahead mode would otherwise make its index file beside it).
+ * What RPE's database in `dataDir` says of earlier runs, read without changing it: the report of
+ * the user's last real run, every user an earlier run carried, and his answers to the questions
+ * today's build left chats paused on. Returns empty results without initializing PostgreSQL when
+ * the data folder does not yet have an initialized database.
  */
-function sqliteHasTable(db: Database, name: string): boolean {
-  return (db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.n ?? 0) > 0;
-}
-
-export function earlierRuns(file: string, user: string): { previous: MigrationReport | null; users: string[]; answers: PauseAnswer[] } {
-  if (!existsSync(file)) return { previous: null, users: [], answers: [] };
-  const quiet = !existsSync(`${file}-wal`) && !existsSync(`${file}-shm`);
-  const locked = quiet ? null : new Database(file, { readonly: true });
-  const opened = locked === null ? openQuiet(file) : { db: locked, close: () => locked.close() };
+export async function earlierRuns(
+  dataDir: string,
+  user: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ previous: MigrationReport | null; users: string[]; answers: PauseAnswer[] }> {
+  const opened = await openExistingRpePostgres({ dataDir, env });
+  if (opened === null) return { previous: null, users: [], answers: [] };
   try {
     const db = opened.db;
-    const hasRun = sqliteHasTable(db, "migration_run");
-    const previous = hasRun
-      ? (() => {
-          const row = db.query<{ report: string }, [string]>("SELECT report FROM migration_run WHERE user = ? ORDER BY at DESC, rowid DESC LIMIT 1").get(user);
-          return row === null ? null : (JSON.parse(row.report) as MigrationReport);
-        })()
-      : null;
-    const users = hasRun
-      ? db.query<{ user: string }, []>("SELECT DISTINCT user FROM migration_run ORDER BY user").all().map((r) => r.user)
-      : [];
-    const answers = sqliteHasTable(db, "migration_answer")
-      ? db
-          .query<{ chat: string; message: string; choice: string; at: number }, [string]>("SELECT chat, message, choice, at FROM migration_answer WHERE user = ? ORDER BY at, chat, message")
-          .all(user)
-          .map((r) => ({ ...r, choice: r.choice === "discard" ? ("discard" as const) : ("keep" as const) }))
-      : [];
+    const hasRun = await hasPgTable(db, "migration_run");
+    const previous = hasRun ? await lastReport(db, user) : null;
+    const users = hasRun ? await runUsers(db) : [];
+    const answers = (await hasPgTable(db, "migration_answer")) ? await answersOf(db, user) : [];
     return { previous, users, answers };
   } finally {
-    opened.close();
+    await opened.close();
   }
 }
 
@@ -169,7 +152,7 @@ export async function migrate(sources: Sources, options: MigrateOptions): Promis
   const paths = dataPaths(options.data);
   // Whose RPE this is, read before anything is written: the user its config names, and the users earlier runs carried.
   const config = await loadConfig(paths, options.env ?? {});
-  const { previous, users, answers } = earlierRuns(paths.database, sources.userId);
+  const { previous, users, answers } = await earlierRuns(paths.root, sources.userId, options.env);
   // Where a failed run stopped, once the gate has let it write: null before that, where a failure leaves nothing written.
   let step: string | null = null;
   const today = await openToday(sources);

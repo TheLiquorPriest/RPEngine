@@ -1,6 +1,8 @@
 // PLAN §3. Work owed by a released reply stays tied to the selected swipe.
 import type { TurnLedgerDeps } from "../ledger";
-import type { LedgerOwedItem } from "../../shared/api";
+import type { LedgerLandedOtherwise, LedgerNameEntry, LedgerOwedItem } from "../../shared/api";
+import { fieldsOf, sliceOf } from "../../cast/fold";
+import { landedItem } from "../../cast/perceive";
 import { traceKey } from "../usage";
 import { isRecord } from "../../shared/json";
 import { FINANCE_EVENTS } from "../../shared/finance";
@@ -84,7 +86,7 @@ export class OwedWork {
   turnLeft(user: string, _chat: string, turn: string): void {
     this.#leftTurns.add(`${user}\0${turn}`);
   }
-  async #closingTurnStands(user: string, _chat: string, ownerTurn: string, closingTurn: string, onPath: ReadonlySet<string>): Promise<boolean> {
+  protected async closingTurnStands(user: string, _chat: string, ownerTurn: string, closingTurn: string, onPath: ReadonlySet<string>): Promise<boolean> {
     if (this.#leftTurns.has(`${user}\0${closingTurn}`)) return false;
     const u = this.d.store.user(user);
     const row = await u.turn(closingTurn);
@@ -117,7 +119,7 @@ export class OwedWork {
       let valid: OwedCloseDbRow | undefined;
       if (!(item.startsWith("landed:") && !path.has(turn) && turnRow?.status !== "open")) {
         for (const c of byItem.get(item) ?? []) {
-          if (await this.#closingTurnStands(user, chat, turn, c.closing_turn, path)) {
+          if (await this.closingTurnStands(user, chat, turn, c.closing_turn, path)) {
             valid = c;
             break;
           }
@@ -230,7 +232,7 @@ export class OwedWork {
     for (const [writerTurn, jobs] of jobsByTurn) {
       if (writerTurn !== turn) {
         path ??= (await this.#activeTurnsOnPath(user, owner.chat, turn)).onPath;
-        if (!(await this.#closingTurnStands(user, owner.chat, turn, writerTurn, path))) continue;
+        if (!(await this.closingTurnStands(user, owner.chat, turn, writerTurn, path))) continue;
       }
       for (const c of await u.changes(writerTurn)) {
         if (c.op === "cast.observe") continue;
@@ -284,9 +286,79 @@ export class OwedWork {
     const key = (r: { turn: string; item: string }) => JSON.stringify([r.turn, r.item]);
     const closed = new Set<string>();
     for (const c of closes) {
-      if (await this.#closingTurnStands(user, chat, c.turn, c.closing_turn, onPath)) closed.add(key(c));
+      if (await this.closingTurnStands(user, chat, c.turn, c.closing_turn, onPath)) closed.add(key(c));
     }
     const order = new Map(turns.map((turn, i) => [turn, i]));
     return items.filter((o) => !closed.has(key(o))).sort((a, b) => order.get(a.turn)! - order.get(b.turn)!);
+  }
+
+  protected async resolveLandedOtherwise(
+    user: string,
+    chat: string,
+    metaRows: readonly { kind: string; key: string; value: string; extra: string | null }[],
+    name: (key: string) => LedgerNameEntry,
+  ): Promise<LedgerLandedOtherwise[]> {
+    const landedOtherwise: LedgerLandedOtherwise[] = [];
+    const accounts = new Map<string, { index: number; writer: string; order: number | undefined }>();
+    const landed = metaRows.some((m) => m.kind === "landed_otherwise");
+    if (!landed) return landedOtherwise;
+    const u = this.d.store.user(user);
+    const onPath = (await u.chat(chat)) !== null
+      ? new Set((await u.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn])))
+      : new Set<string>();
+    await this.d.store.projections.ensureReady(user, chat);
+    const head = await u.projectedHead(chat);
+    let rank: Map<string, number> | undefined;
+    let jobItems: Map<string, Set<string>> | undefined;
+    for (const { kind, value, extra } of metaRows) {
+      if (kind !== "landed_otherwise") continue;
+      const record = parseJson<{ who: string; what: string; writer?: string; target: string; source: string } | null>(value, null);
+      if (!record) continue;
+      const { who, writer, target, source } = record;
+      const characterId = extra ?? name(who).characterId;
+      const account: LedgerLandedOtherwise = { who: name(who).displayName, what: record.what, characterId };
+      if (typeof writer === "string" && typeof target === "string" && typeof source === "string") {
+        if (!onPath.has(target) && (await u.turn(target))?.status !== "open") continue;
+        if (!(await this.closingTurnStands(user, chat, target, writer, onPath))) continue;
+        if (!characterId) continue;
+        const item = landedItem(target, source, characterId);
+        const folded = onPath.has(writer) ? head : await u.stateAt(writer);
+        const rows = sliceOf(folded.state.areas).items[characterId]?.[item]?.rows;
+        const delivery = rows?.findLast((r) => r.turn === writer && r.value.landed === true);
+        if (!delivery) {
+          jobItems ??= new Map();
+          let items = jobItems.get(writer);
+          if (!items) {
+            items = new Set();
+            for (const c of await u.changes(writer)) {
+              if (c.job === null || !c.applied || c.op !== "cast.write" || !isRecord(c.value)) continue;
+              if (typeof c.value.item !== "string" || !isRecord(c.value.value) || c.value.value.landed !== true) continue;
+              if (!folded.notApplied.some((miss) => miss.change === c.id)) items.add(c.value.item);
+            }
+            jobItems.set(writer, items);
+          }
+          if (!items.has(item)) continue;
+        } else if (rows && rows.at(-1) !== delivery) {
+          const { fields, dropped } = fieldsOf(rows);
+          if (dropped || typeof fields.content !== "string") continue;
+          account.what = fields.content;
+        }
+        const acctKey = JSON.stringify([target, who, source]);
+        const prior = accounts.get(acctKey);
+        const order = delivery?.s;
+        if (prior) {
+          if (order === undefined || prior.order === undefined) {
+            rank ??= new Map([...onPath].map((id, i) => [id, i]));
+            if ((rank.get(prior.writer) ?? rank.size) >= (rank.get(writer) ?? rank.size)) continue;
+          } else if (prior.order >= order) continue;
+        }
+        const index = prior?.index ?? landedOtherwise.length;
+        accounts.set(acctKey, { index, writer, order });
+        landedOtherwise[index] = account;
+      } else {
+        landedOtherwise.push(account);
+      }
+    }
+    return landedOtherwise;
   }
 }

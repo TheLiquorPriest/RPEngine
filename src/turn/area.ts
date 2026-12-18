@@ -417,9 +417,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
         at.builds.pending(pending);
         {
           let closed = false;
-          let cachedActiveJobs = 0;
           disconnectActivity = () => { closed = true; };
-          const refreshActiveJobs = async () => {
+          const activeJobs = async (): Promise<number> => {
             if (closed || owner() !== original || turns?.env !== env || turns?.harness !== harness) return -1;
             const row = await at.db.get<{ n: number }>(`
               SELECT count(*)::bigint AS n FROM job
@@ -429,21 +428,14 @@ export function turnArea(takes: TurnTakes): TurnArea {
                     AND (public.rpe_json_type(value, 'off') = 'boolean' AND (public.rpe_try_jsonb(value)->>'off')::boolean = true
                       OR public.rpe_json_type(value, 'held') = 'boolean' AND (public.rpe_try_jsonb(value)->>'held')::boolean = true)
                 ))`, [original]);
-            cachedActiveJobs = row?.n ?? 0;
-            return cachedActiveJobs;
-          };
-          void refreshActiveJobs();
-          const activeJobs = () => {
-            if (closed || owner() !== original || turns?.env !== env || turns?.harness !== harness) return -1;
-            void refreshActiveJobs();
-            return cachedActiveJobs;
+            return row?.n ?? 0;
           };
           at.builds.counts(activeJobs);
-          at.builds.recoveryActivity(() => {
-            const jobs = activeJobs();
+          at.builds.recoveryActivity(async () => {
+            const jobs = await activeJobs();
             if (jobs < 0) return "unknown";
             return jobs > 0 || pending() > 0 ? "busy" : "idle";
-          }, "legacy");
+          });
         }
         const shared = () => globalConfig(at.paths.files, at.log);
         // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.

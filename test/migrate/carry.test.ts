@@ -104,7 +104,7 @@ describe("what the real run carries besides the chats", () => {
       const revision = (await store.user(USER).chat(CHAT.classic))?.revision ?? null;
       expect(revision).toBe(fixture.revisions[0] ?? "");
       if (revision === null) return;
-      const doc = await storedWorlds(db)(revision);
+      const doc = await storedWorlds(db).load(revision);
       expect(doc?.id).toBe(fixture.worldId);
       // Read as today's world store reads that revision: the same document.
       const today = await openToday(fixture.sources);

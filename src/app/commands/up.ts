@@ -142,7 +142,7 @@ export async function upCommand(argv: readonly string[], io: CliIO, options: Cli
   const guard = oneUser(paths, config);
   const ctx = { paths, config, io, version, what: "rpe up" };
   const kept = await keptSession(url, username, paths, config, io);
-  if (kept !== null && config.lumiverse.user !== null) guard(config.lumiverse.user);
+  if (kept !== null && config.lumiverse.user !== null) await guard(config.lumiverse.user);
   const login = kept ? null : await provisionalSignIn(url, username, {}, ctx, guard);
   const session = kept ?? login!.session;
   let current = login ? { ...config, lumiverse: { ...config.lumiverse, user: login.user, url } } : config;

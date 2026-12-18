@@ -670,17 +670,17 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
       if (!allPeopleById.has(person.id)) allPeopleById.set(person.id, person);
     }
   }
-  const observe = () => {
+  const observe = async () => {
     if (!unheard.length) return;
     const job = call.agent.job ?? null;
-    cast.user.record(cast.user.writeTarget({ chat: call.scope.chat, turn, job }), [
+    await cast.user.record(await cast.user.writeTarget({ chat: call.scope.chat, turn, job }), [
       { op: "cast.observe", value: unheard, lane: CAST_LANE, by: call.agent.definition, job },
     ]);
   };
   if (allPeopleById.size === 0) {
-    if (unheard.length && !await call.deps.writes.run(() => {
-      if (!current()) return false;
-      observe();
+    if (unheard.length && !await call.deps.writes.run(async () => {
+      if (!(await current())) return false;
+      await observe();
       return true;
     }, call.tool)) return reply.line("nothing_recorded", {}).fail();
     return reply.line("table_no_person", { table: rootWin.name }).data({ table: rootWin.name, perceptions: [] });
@@ -888,7 +888,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   const written = await call.deps.writes.run(async () => {
     if (!(await current())) return null;
     const out: { character: string; perception: string; knowledge: string[] }[] = [];
-    observe();
+    await observe();
     const by = player ? "player" : call.agent.id;
     const changes: ChangeInput[] = holdingChanges(world.facts, CAST_LANE, by, job).map((c) => ({ ...c, ...LORE_STAMP }));
     for (const p of plans) {
@@ -928,7 +928,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
         item: awayItemId(person.id),
         value: { played_to: playedToRaw, ...(playedToMinutes !== null ? { played_to_at: playedToMinutes } : {}) },
       }));
-      if (awayWrites.length > 0) writeCast(call.deps.store, writer, awayWrites);
+      if (awayWrites.length > 0) await writeCast(call.deps.store, writer, awayWrites);
     }
     return out;
   }, call.tool);
@@ -1123,9 +1123,9 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
     if (reached.size > 0 && call.deps.ledger?.closeLanded !== undefined) {
       const run = call.run ?? call.callId;
       const close = call.deps.ledger.closeLanded;
-      const closed = await call.deps.writes.run((db) => {
-        if (!current()) return false;
-        close(db, call.scope.user, call.scope.chat, [...reached], targetTurn, {
+      const closed = await call.deps.writes.run(async (db) => {
+        if (!(await current())) return false;
+        await close(db, call.scope.user, call.scope.chat, [...reached], targetTurn, {
           piece: `${run}::${call.agent.id}`, run, agent: call.agent.id, turn: closingTurn, at: (call.deps.now ?? Date.now)(),
         });
         return true;

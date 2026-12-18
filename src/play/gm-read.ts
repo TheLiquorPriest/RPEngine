@@ -98,7 +98,7 @@ async function heldWrites(store: Store, user: string, chat: string): Promise<GmH
 const HEAD_PATH_RETRIES = 4;
 
 /** The events on the chat's path to its head: every turn's applied changes and what was placed before each, then his changes since the head turn began. */
-export async function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<string, Set<number>>): Promise<PathEvent[]> {
+export async function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<string, Set<number>>, headMissed?: Set<number>): Promise<PathEvent[]> {
   const head = await headTurn(s, chat);
   if (head && (await s.projections.native(chat, head))) {
     const cached = await s.projections.missed(chat);
@@ -108,7 +108,7 @@ export async function pathEventsAtHead(s: UserStore, chat: string, missedCache?:
   const seen = new Set(out.map((e) => e.unit));
   const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
   const headKey = `head:${await s.stateKey(chat, null)}`;
-  let missed = missedCache?.get(headKey);
+  let missed = headMissed ?? missedCache?.get(headKey);
   if (missed === undefined) {
     missed = (await s.projections.missed(chat)) ?? new Set((await s.projectedHead(chat)).notApplied.map((n) => n.change));
     missedCache?.set(headKey, missed);
@@ -683,15 +683,17 @@ export function gmThingsOps(deps: GmReadDeps) {
    */
   const headWithPath = async (user: string, chat: string, reality: string | null): Promise<{ ctx: ReadContext; away: string | null; path: PathEvent[] }> => {
     const s = store.user(user);
-    await s.projections.ensureReady(chat);
     for (let attempt = 0; attempt < HEAD_PATH_RETRIES; attempt++) {
-      const state = (await s.projectedHead(chat)).state;
-      const ctx = await chatContext(store, user, chat, reality, () => state);
       const mark = await s.stateKey(chat, null);
+      const folded = await s.projectedHead(chat);
+      if ((await s.stateKey(chat, null)) !== mark) continue;
+      const state = folded.state;
+      const ctx = await chatContext(store, user, chat, reality, () => state);
       const away = elsewhere(state, reality);
       if (away !== null) return { ctx, away, path: [] };
       const missedCache = new Map<string, Set<number>>();
-      const path = await pathEventsAtHead(s, chat, missedCache);
+      const headMissed = new Set(folded.notApplied.map((n) => n.change));
+      const path = await pathEventsAtHead(s, chat, missedCache, headMissed);
       if ((await s.stateKey(chat, null)) === mark) return { ctx, away, path };
     }
     throw new RouteError(409, "The chat's state changed repeatedly while reading its history; read it again.");

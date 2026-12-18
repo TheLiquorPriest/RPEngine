@@ -307,27 +307,28 @@ async function observePieces(story: Story) {
       }
       writes = writes.then(() => turns.writes.run(async db => {
         if (recordedCalls.length) {
-          const scopeCol = traceKey(db);
+          const scope = traceKey(db).args[0] ?? "";
           for (const rec of recordedCalls) {
             await keepCall(db, { user, chat, turn, run: id, actor }, rec.msg, rec.call, now);
             await db.run(
-              `INSERT INTO turn_ledger_call("user", turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at${scopeCol.column})
-                VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, NULL, NULL, $10, NULL, $11, 0, $12${scopeCol.slot})
-                ON CONFLICT ("user", turn, run, agent, call, trace_scope) DO UPDATE SET
+              `INSERT INTO turn_ledger_call("user", turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at, trace_scope)
+                VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, NULL, NULL, $10, NULL, $11, 0, $12, $13)
+                ON CONFLICT ("user", run, agent, call, trace_scope) DO UPDATE SET
                   calls = EXCLUDED.calls, input = EXCLUDED.input, cache_read = EXCLUDED.cache_read, cache_write = EXCLUDED.cache_write,
                   output = EXCLUDED.output, cost = EXCLUDED.cost, cut_short = EXCLUDED.cut_short, at = EXCLUDED.at`,
               [user, turn, id, actor, rec.call, rec.input, rec.cacheRead, rec.cacheWrite, rec.output,
-                rec.cost ? JSON.stringify(rec.cost) : null, rec.cutShort, rec.at, ...scopeCol.args],
+                rec.cost ? JSON.stringify(rec.cost) : null, rec.cutShort, rec.at, scope],
             );
           }
           await turns.runs.put(db, run);
         }
         if (!state) return;
+        const pieceScope = traceKey(db).args[0] ?? "";
         await db.run(
-          `INSERT INTO turn_ledger_piece("user", turn, id, run, agent, definition, key, operation, owed, state, started, ended, error)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'stretch', $8, $9, $10, $11, $12)
-           ON CONFLICT ("user", turn, id) DO UPDATE SET state = EXCLUDED.state, ended = EXCLUDED.ended, error = EXCLUDED.error, owed = EXCLUDED.owed`,
-          [user, turn, piece, id, actor, actor.split(":")[0], actor, Number(isOwed), state, now, active ? null : now, error ?? null],
+          `INSERT INTO turn_ledger_piece("user", turn, id, run, agent, definition, key, operation, owed, state, started, ended, error, trace_scope)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'stretch', $8, $9, $10, $11, $12, $13)
+           ON CONFLICT ("user", run, agent, trace_scope) DO UPDATE SET state = EXCLUDED.state, ended = EXCLUDED.ended, error = EXCLUDED.error, owed = EXCLUDED.owed`,
+          [user, turn, piece, id, actor, actor.split(":")[0], actor, Number(isOwed), state, now, active ? null : now, error ?? null, pieceScope],
         );
         if (!isOwed) return;
         await db.run(
@@ -336,7 +337,7 @@ async function observePieces(story: Story) {
         );
         if (state === "done") await db.run(
           `INSERT INTO turn_ledger_owed_close("user", turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT ("user", turn, item) DO NOTHING`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT ("user", turn, item, closing_turn) DO NOTHING`,
           [user, turn, actor, turn, piece, id, actor, now],
         );
         if (state === "failed") await db.run(

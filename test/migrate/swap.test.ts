@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type App, lineLog, openApp, rawRoute } from "../../src/app";
+import { type App, lineLog, openApp, openExistingRpePostgres, openRpePostgres, rawRoute } from "../../src/app";
 import { type CliIO, runCli } from "../../src/app/cli";
 import { dataPaths, loadConfig } from "../../src/app/config";
 import { STATEMENT_FILE, statementOf, statementText } from "../../src/app/build-statement";
@@ -411,12 +411,13 @@ describe("the swap, and going back", () => {
   const asked = async (): Promise<string[]> => (existsSync(log) ? (await readFile(log, "utf8")).trimEnd().split("\n") : []);
   const rpeConfig = async (): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(data, "config.json"), "utf8"));
   /** The provider keys in force in RPE's database, by hash. */
-  const providerKeys = (): string[] => {
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+  const providerKeys = async (): Promise<string[]> => {
+    const pg = await openExistingRpePostgres({ dataDir: data });
+    if (!pg) return [];
     try {
-      return db.query<{ hash: string }, []>("SELECT hash FROM provider_key").all().map((r) => r.hash);
+      return (await pg.db.all<{ hash: string }>("SELECT hash FROM provider_key")).map((r) => r.hash);
     } finally {
-      db.close();
+      await pg.close();
     }
   };
 
@@ -599,7 +600,7 @@ describe("the swap, and going back", () => {
 
   test("cold discovery keeps login, database selection and provider changes provisional on wrong prior process", async () => {
     // SQLite takes shared read locks in its transient WAL index.
-    const persistent = async () => [...await treeSums(data)].filter(([file]) => !file.endsWith(".db-shm"));
+    const persistent = async () => [...await treeSums(data)].filter(([file]) => !file.endsWith(".db-shm") && !file.startsWith("pg/"));
     const before = await persistent();
     const { code, out } = await up({ wrongProcess: "1" }, ["--database", join(fixture.root, "selected.db")]);
     expect(code).toBe(1);
@@ -681,7 +682,7 @@ describe("the swap, and going back", () => {
     const before = await todays();
     const config = await rpeConfig();
     const units = await treeSums(unitFolder);
-    const database = async () => [...await treeSums(data)].filter(([path]) => ["rpe.db", "rpe.db-wal"].includes(path));
+    const database = async () => await held();
     const rows = await database();
     const next = join(data, "app", "next");
     expect(existsSync(next)).toBe(false);
@@ -835,17 +836,19 @@ describe("the swap, and going back", () => {
 
   const localState = async () => {
     const p = dataPaths(data);
-    const db = new Database(p.database, { readonly: true });
+    const pg = await openExistingRpePostgres({ dataDir: data });
     try {
+      const tables = pg ? await pg.db.all<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'cutover_%' ORDER BY table_name") : [];
+      const triggers = pg ? await pg.db.all<{ name: string }>("SELECT tgname AS name FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'cutover_%' ORDER BY tgname") : [];
       return {
         config: await readFile(p.config, "utf8"),
         secrets: await readFile(p.secrets, "utf8").then(text => sha256(text)).catch(() => null),
-        witnesses: db.query("SELECT name FROM sqlite_master WHERE name GLOB 'cutover_*'").all(),
-        keys: db.query("SELECT * FROM provider_key WHERE user=?").all(USER),
-        swaps: db.query("SELECT * FROM migration_swap WHERE user=?").all(USER),
+        witnesses: [...tables, ...triggers],
+        keys: pg ? await pg.db.all('SELECT * FROM provider_key WHERE "user" = $1 ORDER BY made ASC, hash ASC', [USER]) : [],
+        swaps: pg ? await pg.db.all('SELECT * FROM migration_swap WHERE "user" = $1 ORDER BY at ASC', [USER]) : [],
         approval: await readFile(consentFile(data), "utf8").catch(() => null),
       };
-    } finally { db.close(); }
+    } finally { await pg?.close(); }
   };
 
   for (const failure of ["equalCap", "beforeEffect", "afterEffect", "hangup", "settings", "durable", "replaced", "lostEnable"] as const) {
@@ -853,9 +856,9 @@ describe("the swap, and going back", () => {
       await rm(log, { force: true });
       const paths = dataPaths(data);
       if (failure === "durable") {
-        const db = new Database(paths.database);
-        try { db.run("INSERT INTO provider_key(user,hash,last4,made,taken) VALUES (?,?,?,?,0)", [USER, sha256("earlier provider"), "test", 123]); }
-        finally { db.close(); }
+        const pg = await openRpePostgres({ dataDir: data });
+        try { await pg.db.run('INSERT INTO provider_key("user", hash, last4, made, taken) VALUES ($1, $2, $3, $4, 0)', [USER, sha256("earlier provider"), "test", 123]); }
+        finally { await pg.close(); }
       }
       const previous = await localState();
       const settings = await readFile(paths.globalConfig);
@@ -986,9 +989,9 @@ describe("the swap, and going back", () => {
           renameSync(file + ".independent", file);
         }
         if (point === "rows" || point === "equalRows") {
-          const db = new Database(paths.database);
-          try { db.run("UPDATE provider_key SET last4=? WHERE user=? AND taken=1", [point === "rows" ? "edit" : "", USER]); }
-          finally { db.close(); }
+          const pg = await openRpePostgres({ dataDir: data });
+          try { await pg.db.run('UPDATE provider_key SET last4 = $1 WHERE "user" = $2 AND taken = 1', [point === "rows" ? "edit" : "", USER]); }
+          finally { await pg.close(); }
         }
         await verify(...args);
       });
@@ -997,17 +1000,17 @@ describe("the swap, and going back", () => {
         expect(result.out).toContain("Rollback is incomplete");
         expect(transition(data)?.cutover?.snapshot).toBeDefined();
         if (point === "rows" || point === "equalRows") {
-          const db = new Database(paths.database);
+          const pg = await openRpePostgres({ dataDir: data });
           try {
-            expect(db.query("SELECT last4 FROM provider_key WHERE user=? AND taken=1").get(USER)).toEqual({ last4: point === "rows" ? "edit" : "" });
+            expect(await pg.db.get('SELECT last4 FROM provider_key WHERE "user" = $1 AND taken = 1', [USER])).toEqual({ last4: point === "rows" ? "edit" : "" });
             // Resolve the conflict by restoring the original rows explicitly.
             const saved = transition(data)!.cutover!.snapshot!;
             const before = JSON.parse(readFileSync(join(data, ".service", "cutover-" + saved.id), "utf8"));
-            db.run("DELETE FROM provider_key WHERE user=?", [USER]);
-            for (const k of before.rows.keys) db.run("INSERT INTO provider_key(rowid,user,hash,last4,made,taken,models) VALUES (?,?,?,?,?,?,?)",
-              [k.rowid, USER, k.hash, k.last4, k.made, k.taken, k.models]);
-            db.run("DELETE FROM migration_swap WHERE user=? AND at=?", [USER, saved.at]);
-          } finally { db.close(); }
+            await pg.db.run('DELETE FROM provider_key WHERE "user" = $1', [USER]);
+            for (const k of before.rows.keys) await pg.db.run('INSERT INTO provider_key("user", hash, last4, made, taken, models) VALUES ($1, $2, $3, $4, $5, $6)',
+              [USER, k.hash, k.last4, k.made, k.taken, k.models]);
+            await pg.db.run('DELETE FROM migration_swap WHERE "user" = $1 AND at = $2', [USER, saved.at]);
+          } finally { await pg.close(); }
         } else if (point === "login") {
           const store = new SecretsFile(paths.secrets);
           expect(await store.read("lumiverse") !== null).toBe(true);
@@ -1092,7 +1095,7 @@ describe("the swap, and going back", () => {
     expect(live!.app.config.address).toBe("127.0.0.1");
     expect(await rpeConfig()).not.toHaveProperty("address");
     expect(await rpeConfig()).toMatchObject({ port: place.port, lumiverse: { connections: [TODAYS_CONNECTION], models: ["rpe", TODAYS_MODEL] } });
-    expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
+    expect(await providerKeys()).toContain(sha256(LOOPBACK_KEY));
     // Today's storage and today's runtime's folders as they were; in Lumiverse only the one key of the connection's metadata, RPE's mark, was written, and nothing else of it.
     expect(await todays()).toEqual(before);
     expect(lumiverse.changes).toEqual([MARKED]);
@@ -1134,7 +1137,7 @@ describe("the swap, and going back", () => {
 
   test("another Lumiverse user's swap into this RPE is refused once Lumiverse has taken the password, before anything is written", async () => {
     await rm(log, { force: true });
-    const keep = async (root: string): Promise<Map<string, string>> => new Map([...(await treeSums(root))].filter(([path]) => !path.endsWith(".db-shm")));
+    const keep = async (root: string): Promise<Map<string, string>> => new Map([...(await treeSums(root))].filter(([path]) => !path.endsWith(".db-shm") && !path.startsWith("pg/")));
     const [dataBefore, before] = [await keep(data), await todays()];
     const other = (folder: string) => rpe(["up", "--url", lumiverse.url, "--user", OTHER_NAME, "--lumiverse", fixture.sources.lumiverse, "--data", folder]);
     const { code, out } = await other(data);
@@ -1165,7 +1168,7 @@ describe("the swap, and going back", () => {
     expect(code).toBe(0);
     expect(out).toContain(`RPE's connection in Lumiverse, "LumiRPEngine" (${TODAYS_CONNECTION}), is already as it should be.`);
     expect(lumiverse.changes).toEqual([]);
-    expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
+    expect(await providerKeys()).toContain(sha256(LOOPBACK_KEY));
     expect(await asked()).toEqual([]);
     expect(observed).toContain("process " + UNIT);
     expect(observed.filter(x => x === "ready").length).toBeGreaterThanOrEqual(3);
@@ -1187,12 +1190,12 @@ describe("the swap, and going back", () => {
 
   /** RPE's chats and the migration's runs for the user, and the backups taken, as RPE's data folder holds them. */
   const held = async (): Promise<{ chats: number; runs: number; backups: number }> => {
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+    const pg = await openExistingRpePostgres({ dataDir: data });
     try {
-      const count = (table: string): number => db.query<{ n: number }, [string]>(`SELECT count(*) AS n FROM ${table} WHERE user = ?`).get(USER)?.n ?? -1;
-      return { chats: count("chat"), runs: count("migration_run"), backups: (await treeSums(join(data, "backups"))).size };
+      const count = async (table: string): Promise<number> => pg ? ((await pg.db.get<{ n: number }>(`SELECT count(*)::bigint AS n FROM ${table} WHERE "user" = $1`, [USER]))?.n ?? -1) : 0;
+      return { chats: await count("chat"), runs: await count("migration_run"), backups: (await treeSums(join(data, "backups"))).size };
     } finally {
-      db.close();
+      await pg?.close();
     }
   };
 
@@ -1306,15 +1309,16 @@ describe("the swap, and going back", () => {
     // The old unit is enabled again. The fold fails on the harness chat.
     await writeFile(flags.todayOn, "");
     await rm(flags.rpe);
-    const turns = (): number => {
-      const db = new Database(join(data, "rpe.db"), { readonly: true });
+    const turns = async (): Promise<number> => {
+      const pg = await openExistingRpePostgres({ dataDir: data });
+      if (!pg) return 0;
       try {
-        return db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM turn WHERE chat = ?").get(CHAT.harness)?.n ?? 0;
+        return (await pg.db.get<{ n: number }>("SELECT count(*)::bigint AS n FROM turn WHERE chat = $1", [CHAT.harness]))?.n ?? 0;
       } finally {
-        db.close();
+        await pg.close();
       }
     };
-    const before = turns();
+    const before = await turns();
     expect(before).toBeGreaterThan(0);
     const real = CapturingFold.prototype.last;
     const spy = spyOn(CapturingFold.prototype, "last").mockImplementation(function (this: CapturingFold, input) {
@@ -1337,9 +1341,10 @@ describe("the swap, and going back", () => {
     const at = lines.indexOf(head);
     expect(at).toBeGreaterThanOrEqual(0);
     // Then what the run could not read, as many files as its report names, and the record that keeps them.
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
-    const unreadable = (JSON.parse(db.query<{ report: string }, [string]>("SELECT report FROM migration_run WHERE user = ? ORDER BY at DESC LIMIT 1").get(USER)?.report ?? "{}") as { unreadable: unknown[] }).unreadable.length;
-    db.close();
+    const pg = await openExistingRpePostgres({ dataDir: data });
+    const latestRun = pg ? await pg.db.get<{ report: string }>('SELECT report FROM migration_run WHERE "user" = $1 ORDER BY at DESC LIMIT 1', [USER]) : null;
+    await pg?.close();
+    const unreadable = (JSON.parse(latestRun?.report ?? "{}") as { unreadable: unknown[] }).unreadable.length;
     const expected = [
       head,
       // Named as Lumiverse's database names it: the chat's name, its character's, and its id after them.
@@ -1359,24 +1364,21 @@ describe("the swap, and going back", () => {
     // The switch went through as the plan orders it: RPE's service runs in the previous runtime's place; what the earlier run carried of the chat stands.
     expect(ran.out).toContain(`Started ${UNIT}, RPE's service`);
     expect(existsSync(flags.rpe)).toBe(true);
-    expect(turns()).toBe(before);
+    expect(await turns()).toBe(before);
     expect(lines.at(-1)).toBe(say("migration_not_carried_end_switch", { count: 1 }));
     expect(ran.code).toBe(1);
   });
 
   test("`rpe down` stops and removes RPE's service, leaves its data where it is, and gives the four steps of going back with the permissions by name", async () => {
     await rm(log, { force: true });
-    const keep = async (): Promise<Map<string, string>> => new Map([...(await treeSums(data))].filter(([path]) => !path.endsWith(".db-shm")));
-    // Put the actual app's outstanding WAL writes in the same physical
-    // layout that closing the last writer will leave for the comparison.
-    const db = new Database(dataPaths(data).database, { readwrite: true });
-    try { db.run("PRAGMA wal_checkpoint(TRUNCATE)"); } finally { db.close(); }
-    const [dataBefore, before] = [await keep(), await todays()];
+    const keep = async (): Promise<Map<string, string>> => new Map([...(await treeSums(data))].filter(([path]) => !path.startsWith("pg/") && !path.endsWith(".db-shm") && path !== ".service/pulse"));
+    const [dataBefore, heldBefore, before] = [await keep(), await held(), await todays()];
     const { code, out } = await rpe(["down", "--data", data]);
     expect(code).toBe(0);
     expect(await asked()).toEqual([`systemctl --user disable --now ${UNIT}`, "systemctl --user daemon-reload"]);
     expect(existsSync(join(unitFolder, UNIT))).toBe(false);
     expect(await keep()).toEqual(dataBefore);
+    expect(await held()).toEqual(heldBefore);
     expect(await todays()).toEqual(before);
     expect(out).toContain(`Stopped and removed ${UNIT}. RPE's data stays where it is, in ${data}.`);
     expect(out).toContain("To go back to the previous build: its data was never changed, and neither was its connection in Lumiverse.");
@@ -1426,7 +1428,7 @@ describe("the swap, and going back", () => {
     try {
       const changes = lumiverse.changes.length;
       const config = await rpeConfig();
-      const keys = providerKeys().sort();
+      const keys = (await providerKeys()).sort();
       const original = await todays();
       const had = await held();
       const { code, out } = await up({ wrongUnit: "1" });
@@ -1440,7 +1442,7 @@ describe("the swap, and going back", () => {
         calls: lumiverse.changes.slice(changes),
         connections: lumiverse.connections.size,
         sameConfig: JSON.stringify(await rpeConfig()) === JSON.stringify(config),
-        sameKeys: JSON.stringify(providerKeys().sort()) === JSON.stringify(keys),
+        sameKeys: JSON.stringify((await providerKeys()).sort()) === JSON.stringify(keys),
       }).toEqual({ calls: [], connections: 0, sameConfig: true, sameKeys: true });
     } finally {
       lumiverse.connections.clear();
@@ -1506,7 +1508,7 @@ describe("the swap, and going back", () => {
         expect(await live!.returned).toBe(true);
         expect(live!.builds.barred).toBe(false);
         expect(await live!.builds.recoveryWork()).toBe("idle");
-        expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
+        expect(await providerKeys()).toContain(sha256(LOOPBACK_KEY));
         expect(transition(data)).toBeNull();
         expect((await up()).out).toContain("The switch stands");
         expect(observed).not.toContain("stop " + UNIT);
@@ -1634,7 +1636,7 @@ describe("the swap, and going back", () => {
           expect(await live!.returned).toBe(true);
           expect(live!.builds.returning).toBe(false);
           expect(live!.runtime.identity().boot === entry.cutover!.candidate!.boot).toBe(point !== "exit");
-          expect(providerKeys()).toContain(sha256(LOOPBACK_KEY));
+          expect(await providerKeys()).toContain(sha256(LOOPBACK_KEY));
         } else expect(actions.includes("stop " + UNIT)).toBe(point === "proved");
       } else if (point === "relaunchLost") {
         expect(actions).toEqual(["start " + UNIT]);

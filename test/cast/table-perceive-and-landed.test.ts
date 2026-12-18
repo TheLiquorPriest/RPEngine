@@ -686,7 +686,7 @@ describe("Keeper corrections on the actual take", () => {
       expect((await deliver(last.id, [{ line: "a", text }, addition], jobs ? "last" : undefined)).error).toBeUndefined();
       if (jobs) {
         await check([text, addition.text], true, false);
-        await t.writes.run(() => { t.s.endJob("last"); t.s.endJob("first"); });
+        await t.writes.run(async () => { await t.s.endJob("last"); await t.s.endJob("first"); });
       }
       for (const middle of [first, alt, first]) {
         await t.showSwipe(middle);
