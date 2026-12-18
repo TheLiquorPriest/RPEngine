@@ -86,8 +86,8 @@ export async function verifyRead(brief: ReadBrief, signal: AbortSignal): Promise
   }
 }
 
-export function checkRead(brief: ReadBrief, store: Store, scope: Scope): void {
-  if (guards.get(brief)?.some((current) => !current()) || readMark(store, scope, brief) !== brief.mark) throw new ReadRefused("stale");
+export async function checkRead(brief: ReadBrief, store: Store, scope: Scope): Promise<void> {
+  if (guards.get(brief)?.some((current) => !current()) || (await readMark(store, scope, brief)) !== brief.mark) throw new ReadRefused("stale");
 }
 
 export class ReadRefused extends Error {
@@ -163,17 +163,19 @@ export function checked<T>(brief: ReadBrief, result: ReadResult<T>, active?: Abo
 
 /** A same-tail rebase can change the head without changing the fold mark.
  * Project just the small columns, never the chat's whole serialized path. */
-export function readMark(store: Store, scope: Scope, version: Pick<ReadBrief, "trial" | "job">): string {
+export async function readMark(store: Store, scope: Scope, version: Pick<ReadBrief, "trial" | "job">): Promise<string> {
   const { user, chat, turn } = scope;
-  const row = store.db.query("SELECT head, revision, deleted FROM chat WHERE user = ? AND id = ?").get(user, chat);
-  const at = turn === undefined ? null : store.db.query("SELECT node, status, message, hash, generation, joined FROM turn WHERE user = ? AND chat = ? AND id = ?").get(user, chat, turn);
+  const row = await store.db.get('SELECT head, revision, deleted FROM chat WHERE "user" = $1 AND id = $2', [user, chat]);
+  const at = turn === undefined ? null : await store.db.get('SELECT node, status, message, hash, generation, joined FROM turn WHERE "user" = $1 AND chat = $2 AND id = $3', [user, chat, turn]);
   if (turn !== undefined && !at) throw new ReadRefused("stale");
-  const trial = version.trial && turn ? store.db.query(
-    "SELECT id, updated, base_upto, is_table FROM trial WHERE user = ? AND turn = ? AND name = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
-  ).get(user, turn, version.trial) : null;
-  const job = version.job ? store.db.query<{ chat: string | null }, [string, string]>(
-    "SELECT chat, turn, state, ended FROM job WHERE user = ? AND id = ?",
-  ).get(user, version.job) : null;
+  const trial = version.trial && turn ? await store.db.get(
+    'SELECT id, updated, base_upto, is_table FROM trial WHERE "user" = $1 AND turn = $2 AND name = $3 AND status = \'open\' ORDER BY id DESC LIMIT 1',
+    [user, turn, version.trial],
+  ) : null;
+  const job = version.job ? await store.db.get<{ chat: string | null }>(
+    'SELECT chat, turn, state, ended FROM job WHERE "user" = $1 AND id = $2',
+    [user, version.job],
+  ) : null;
   if (job?.chat && job.chat !== chat) throw new ReadRefused("stale");
   return JSON.stringify([store.markOf(user, chat), row, at, trial, job]);
 }
@@ -217,7 +219,7 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
       release = await workers.waitRead(scope.user, active);
       active.throwIfAborted();
       authorized();
-      const mark = readMark(store, scope, version);
+      const mark = await readMark(store, scope, version);
       const levels = files && await portTexts({
         layers: (at) => files.layers(at),
         read: (at, file) => { active.throwIfAborted(); return files.read(at, file); },
@@ -227,7 +229,7 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
       const limits = config ? readLimits((s) => config.value(s)) : readLimits();
       limits.readBytes = reads.readBytes ?? limits.readBytes;
       limits.readSources = reads.readSources ?? limits.readSources;
-      const brief = { path: store.db.filename, settings: reads.settings ?? {}, mark, limits, remaining: limits.readBytes, ...version };
+      const brief = { path: store.db.connectionUrl ?? "", settings: reads.settings ?? {}, mark, limits, remaining: limits.readBytes, ...version };
       // Preparation and worker admission are independent. Nested lore
       // lookups must be able to prepare even on a single-thread host.
       release();
@@ -235,12 +237,12 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
       const result = await work(brief, active);
       active.throwIfAborted();
       authorized();
-      checkRead(brief, store, scope);
+      await checkRead(brief, store, scope);
       if (verification.has(brief)) {
         await verifyRead(brief, active);
         active.throwIfAborted();
         authorized();
-        checkRead(brief, store, scope);
+        await checkRead(brief, store, scope);
       }
       return result;
     } catch (error) {

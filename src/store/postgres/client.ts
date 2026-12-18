@@ -19,6 +19,8 @@ export interface PgTxOptions {
 export interface PgQueryable {
   /** Underlying `porsager/postgres` handle for tagged template queries. */
   readonly sql: Sql;
+  /** PostgreSQL connection URL for this pool when opened via `openRpePgPool`. */
+  readonly connectionUrl?: string;
   /** True when executing inside an open PostgreSQL transaction or savepoint. */
   readonly inTransaction: boolean;
   /** Run a query and return all matching rows. */
@@ -42,6 +44,8 @@ export function isPgClosedError(error: unknown): boolean {
   if (PG_CLOSED_CODES.has(code)) return true;
   return /CONNECTION_ENDED|CONNECTION_CLOSED|connection closed|terminating connection|database system is shutting down/i.test(error.message);
 }
+
+const poolConnectionUrls = new WeakMap<object, string>();
 
 /**
  * Opens an RPE PostgreSQL connection pool with OID 20 (`int8` / `BIGINT`) parsed as JS `number`
@@ -69,17 +73,18 @@ export function openRpePgPool(connectionUrl: string, options: { max?: number; id
       },
     },
   };
-  if (isUnixSocket) {
-    return postgres({
-      host: hostParam!,
-      port,
-      database,
-      username,
-      ...(password ? { password } : {}),
-      ...shared,
-    });
-  }
-  return postgres(connectionUrl, shared);
+  const pool = isUnixSocket
+    ? postgres({
+        host: hostParam!,
+        port,
+        database,
+        username,
+        ...(password ? { password } : {}),
+        ...shared,
+      })
+    : postgres(connectionUrl, shared);
+  poolConnectionUrls.set(pool, connectionUrl);
+  return pool;
 }
 
 interface CompiledNamed {
@@ -306,6 +311,10 @@ export class PgDb implements PgQueryable {
     readonly sql: Sql,
     private readonly ownsPool = false,
   ) {}
+
+  get connectionUrl(): string | undefined {
+    return poolConnectionUrls.get(this.sql);
+  }
 
   get closed(): boolean {
     return this.#closed;

@@ -71,11 +71,11 @@ export function lorePort(
 ): CancellableLore {
   async function prepare(req: Request, brief: ReadBrief, active: AbortSignal, search: boolean): Promise<LoreReadInput> {
     const { scope, who, group, view, ids } = req;
-    if (reads) checkRead(brief, reads.store, scope);
+    if (reads) await checkRead(brief, reads.store, scope);
     if (reads && scope.chat && scope.turn === undefined && !reads.store.projections.isCurrent(scope.user, scope.chat)) {
       await reads.store.projections.ensureReady(scope.user, scope.chat);
       active.throwIfAborted();
-      checkRead(brief, reads.store, scope);
+      await checkRead(brief, reads.store, scope);
     }
     const restricted = group !== null || who.plays !== undefined || (view !== null && leavesOutSecrets(view));
     const sources = await lore.readSources(scope, search ? null : ids, restricted, brief.limits, active, !!booksFor);
@@ -183,7 +183,7 @@ export function lorePort(
           const now = await request(scope, [], who, limits, active);
           if (!isDeepStrictEqual(now, req)) throw new ReadRefused("stale");
           await lore.validateSources(scope, input.sources, active);
-          checkRead(brief, reads.store, scope);
+          await checkRead(brief, reads.store, scope);
         };
         const ranked = await project("words");
         if (!("words" in ranked)) throw new ReadRefused("unavailable");
@@ -192,7 +192,7 @@ export function lorePort(
         let n = 0;
         const hits = ranked.words.map((rows) => (rows ?? []).map(({ source, title, snippet }): LoreHit =>
           ({ id: ids[n++]!, source, title, snippet, how: "words" })));
-        checkRead(brief, reads.store, scope);
+        await checkRead(brief, reads.store, scope);
         if (ranked.words.some((rows) => rows && rows.length < limit)) {
           const near = await lore.nearest(scope, query.text, limit, async () => {
             await validate();
@@ -201,7 +201,7 @@ export function lorePort(
             if (!("documents" in docs)) throw new ReadRefused("unavailable");
             // Validate the remote catalogue before the configured meaning index sees it.
             await verifyRead(brief, active);
-            checkRead(brief, reads.store, scope);
+            await checkRead(brief, reads.store, scope);
             return docs.documents;
           }, active);
           active.throwIfAborted();
