@@ -356,12 +356,20 @@ export async function runAll(options: { root?: string; jobs: number; files?: rea
   const queue = files.sort((a, b) => (timings.get(b) ?? middle) - (timings.get(a) ?? middle) || a.localeCompare(b));
   const of = queue.length;
   const scratch = mkdtempSync(join(tmpdir(), "rpe-suite-"));
+  let sharedPg: { connectionUrl: string; close(): Promise<void> } | null = null;
   let n = 0;
   const testLimitMs = options.testLimitMs ?? TIMEOUT_MS;
   const host = options.host ?? findHost(root);
   const bun = options.bun ?? [];
-  const run = (file: string): Promise<FileRun> => runFile(root, file, { bun, limitMs: options.limitMs ?? FILE_LIMIT_MS, testLimitMs, env: fileEnv(testLimitMs, host), scratch, n: ++n });
   try {
+    if (root === ROOT && !process.env.RPE_TEST_DATABASE_URL && of > 0) {
+      const { ensurePostgresConnection } = await import("rp-harness");
+      const pgRoot = join(scratch, "pg-shared");
+      mkdirSync(pgRoot, { recursive: true });
+      sharedPg = await ensurePostgresConnection({ dataDir: pgRoot, databaseName: "postgres", maxConnections: 250 });
+    }
+    const baseEnv = { ...fileEnv(testLimitMs, host), ...(sharedPg ? { RPE_TEST_DATABASE_URL: sharedPg.connectionUrl } : {}) };
+    const run = (file: string): Promise<FileRun> => runFile(root, file, { bun, limitMs: options.limitMs ?? FILE_LIMIT_MS, testLimitMs, env: baseEnv, scratch, n: ++n });
     const started = performance.now();
     const first: FileRun[] = [];
     const worker = async (): Promise<void> => {
@@ -376,6 +384,7 @@ export async function runAll(options: { root?: string; jobs: number; files?: rea
     for (const done of first) if (!done.ok) alone.push(await run(done.file));
     return { root, jobs: options.jobs, cores: availableParallelism(), host, filtered: filtering(bun), untimed, load: { before: loadBefore, after: loadavg()[0] ?? 0 }, ms: performance.now() - started, first, alone };
   } finally {
+    if (sharedPg) await sharedPg.close().catch(() => {});
     rmSync(scratch, { recursive: true, force: true });
   }
 }

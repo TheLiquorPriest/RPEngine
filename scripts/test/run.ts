@@ -21,8 +21,8 @@
 // test/timings-all.json (`bun run test:timings`), of each file's whole process.
 
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { changedSince, isTest, readRepo, readTimings, selectTests, type Pick } from "./select";
 import { TIMEOUT_MS, judge, readKnown, runAll, summarize, testFiles } from "../test-all";
@@ -96,9 +96,25 @@ function changedWorkers(cores: number): number {
 }
 
 /** The tests in one `bun test` process; each file is told the per-test limit Bun is given, as the gate tells it (`RPE_TEST_LIMIT_MS`), using the shared-host worker budget uniformly across all changed-test runs. */
-function bunTest(label: string, files: readonly string[], extra: readonly string[], env: Record<string, string> = {}): Promise<Done> {
+async function bunTest(label: string, files: readonly string[], extra: readonly string[], env: Record<string, string> = {}): Promise<Done> {
   const workers = changedWorkers(availableParallelism());
-  return exec(label, [bun, "test", `--parallel=${workers}`, `--timeout=${TIMEOUT_MS}`, `--timings=${TIMINGS}`, ...extra, ...files.map((f) => `./${f}`)], { env: { RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), ...env } });
+  let pgScratch: string | null = null;
+  let sharedPg: { connectionUrl: string; close(): Promise<void> } | null = null;
+  try {
+    if (!process.env.RPE_TEST_DATABASE_URL && !env.RPE_TEST_DATABASE_URL && files.length > 0) {
+      const { ensurePostgresConnection } = await import("rp-harness");
+      pgScratch = mkdtempSync(join(tmpdir(), "rpe-check-pg-"));
+      sharedPg = await ensurePostgresConnection({ dataDir: pgScratch, databaseName: "postgres", maxConnections: 150 });
+    }
+    return await exec(
+      label,
+      [bun, "test", `--parallel=${workers}`, `--timeout=${TIMEOUT_MS}`, `--timings=${TIMINGS}`, ...extra, ...files.map((f) => `./${f}`)],
+      { env: { RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), ...(sharedPg ? { RPE_TEST_DATABASE_URL: sharedPg.connectionUrl } : {}), ...env } },
+    );
+  } finally {
+    if (sharedPg) await sharedPg.close().catch(() => {});
+    if (pgScratch) rmSync(pgScratch, { recursive: true, force: true });
+  }
 }
 
 /** Both typechecks and the generated files: the static half of `--check` and of the release gate. */

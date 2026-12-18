@@ -66,10 +66,10 @@ function withDatabase(connectionUrl: string, database: string): string {
 async function getSharedCluster(): Promise<SharedCluster> {
   if (!sharedPromise) {
     sharedPromise = (async () => {
-      const rootDir = mkdtempSync(join(tmpdir(), "rpe-pg-suite-"));
       const databaseUrl = process.env.RPE_TEST_DATABASE_URL;
+      const rootDir = databaseUrl ? "" : mkdtempSync(join(tmpdir(), "rpe-pg-suite-"));
       const admin = await ensurePostgresConnection({
-        dataDir: rootDir,
+        dataDir: rootDir || tmpdir(),
         ...(databaseUrl ? { databaseUrl } : {}),
         databaseName: "postgres",
         maxConnections: 6,
@@ -89,14 +89,7 @@ async function getSharedCluster(): Promise<SharedCluster> {
       const cleanupSync = () => {
         if (cleaned) return;
         cleaned = true;
-        if (!databaseUrl) stopClusterSync(rootDir);
-        else {
-          try {
-            rmSync(rootDir, { recursive: true, force: true });
-          } catch {
-            // Ignore cleanup failure.
-          }
-        }
+        if (!databaseUrl && rootDir) stopClusterSync(rootDir);
       };
       const cleanupAsync = () => {
         if (cleaned) return;
@@ -128,8 +121,7 @@ export async function closeTestPgCluster(): Promise<void> {
     const cluster = await current;
     await cluster.admin.sql.unsafe(`DROP DATABASE IF EXISTS "${cluster.templateDb}" WITH (FORCE)`).catch(() => {});
     await cluster.admin.close().catch(() => {});
-    if (!process.env.RPE_TEST_DATABASE_URL) stopClusterSync(cluster.rootDir);
-    else rmSync(cluster.rootDir, { recursive: true, force: true });
+    if (!process.env.RPE_TEST_DATABASE_URL && cluster.rootDir) stopClusterSync(cluster.rootDir);
   } catch {
     // Ignore already-failed cluster startup.
   }
