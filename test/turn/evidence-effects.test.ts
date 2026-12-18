@@ -76,7 +76,7 @@ test("a populated .13 file advances through 34 and 35 once, preserving the origi
     db.run("INSERT INTO kv VALUES(?, 'original', ?)", [USER, '{ "amount":25 }']);
     const outcome = migrate(db, registry(35), options);
     expect(outcome.applied.map(s => [s.area, s.version])).toEqual([
-      ["store", 20], ["store", 21], ["store", 22], ["harness", 34], ["harness", 35],
+      ["store", 20], ["store", 21], ["store", 22], ["store", 23], ["harness", 34], ["harness", 35],
     ]);
     if (!outcome.backup) throw Error("unavailable");
     expect((await stat(outcome.backup)).mode & 0o777).toBe(0o600);

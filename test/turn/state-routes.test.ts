@@ -11,7 +11,7 @@ import { STORE_OPS } from "../../src/store/types";
 import { stateOps } from "../../src/turn/state-routes";
 import { dataOf, TALK_OF_CHAT, talkOffer } from "../assistant/talk";
 import { replyProblems } from "../app/call";
-import { engine, goTo, inventedWorld, play, POV, shown, tick } from "../store/fixtures";
+import { engine, goTo, hashOf, inventedWorld, play, POV, shown, tick } from "../store/fixtures";
 import { CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -117,6 +117,10 @@ describe("the state routes", () => {
         const t = play(s, CHAT, `m-${i}`, `Pier turn ${i}.`, i + 1, [
           ...engine(tick(5), tick(5), tick(5), tick(5), tick(5), goTo(POV, i % 2 === 0 ? "common_room" : "cellar")),
           ...extra,
+          // Record the link on the original swipe, then remove it on turn two.
+          // Replacing the swipe below leaves the unlink without its predecessor.
+          ...(i < 2 ? [{lane:"engine" as const,op:i ? "unlink" : "link",
+            value:{type:i ? "unlink" : "link",from:"cloak",rel:"worn_by",to:"bram"}}] : []),
         ]);
         turns.push(t.id);
         if (i < 10) {
@@ -263,17 +267,16 @@ describe("the state routes", () => {
     expect(guardWarnings(b)).toEqual([]);
 
     // 4. Verify `/state/not-applied` surfaces rebased non-applied changes accurately after a swipe flip!
+    const alt0 = await b.app.writes.run(() => s.beginTurn({chat:CHAT,kind:"swipe",target:"m-0",on:null}));
+    await b.app.writes.run(() => s.addChanges(alt0.id,engine(tick(5),tick(5),tick(5),tick(5),tick(5),tick(5))));
+    await b.app.writes.run(() => s.tieTurn(alt0.id,{message:"m-0",hash:hashOf("Swiped pier turn 0."),date:100}));
+    expect(alt0.id).not.toBe(turns[0]);
     await b.app.writes.run(() => {
-      // Link cloak worn_by bram on turn 1, then unlink on turn 2, then flip turn 1 to a swipe without the link so turn 2's unlink stops applying!
-      s.addChanges(turns[0]!, [{ lane: "engine", op: "link", value: { type: "link", from: "cloak", rel: "worn_by", to: "bram" } }]);
-      s.addChanges(turns[1]!, [{ lane: "engine", op: "unlink", value: { type: "unlink", from: "cloak", rel: "worn_by", to: "bram" } }]);
-      const alt0 = play(s, CHAT, "m-0", "Swiped pier turn 0.", 100, engine(tick(5), tick(5), tick(5), tick(5), tick(5), tick(5)), { target: "m-0", on: null });
       const msgs = shown(
         ["m-0", "Swiped pier turn 0.", 100],
         ...Array.from({ length: 11 }, (_, idx): [string, string, number] => [`m-${idx + 1}`, `Pier turn ${idx + 1}.`, idx + 2]),
       );
       s.sync(CHAT, msgs);
-      expect(alt0.id).not.toBe(turns[0]);
     });
     b.turns.store.dropCaches();
     b.logged.length = 0;

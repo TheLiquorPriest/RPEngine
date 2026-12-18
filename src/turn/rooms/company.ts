@@ -11,7 +11,7 @@ export type Actor = typeof COMPANY[number] | `character:${string}` | `ensemble:$
 export type Seat = Pick<Parameters<SessionClient["ensureActor"]>[0], "model" | "systemPrompt" | "name">;
 type Host = Pick<RphService, "dataDir" | "daemon">;
 type Place = { user: string; chat?: string };
-type Job = { id: string; actor: Actor; title: string };
+type Job = { id: string; actor: Actor; title: string; for?: string };
 export type Point = { conversationId: number; entryId: number };
 export type Cut = { actor: Actor; entryIds: number[]; replacement?: string };
 
@@ -25,18 +25,18 @@ export function companyId({ user, chat }: Place, job?: string) {
   return (job ? "job-" : "story-") + createHash("sha256").update(JSON.stringify([user, chat, job])).digest("hex");
 }
 
-export async function openCompany(host: Host, place: Place, job?: Job) {
+export async function registerCompany(host: Host, place: Place, job?: Job) {
   const { user, chat } = place;
   if (job && !job.id) throw new Error("missing_job_id");
   const id = companyId(place, job?.id);
   const kind = job ? "job" : "story";
-  const { catalog, hostInstance } = host.daemon;
+  const { catalog } = host.daemon;
   let existing = await catalog.getSession(id);
   if (!existing) {
     const now = Date.now();
     await catalog.upsertSession({
       id, kind, title: job?.title ?? chat!, createdAt: now, updatedAt: now, archived: false,
-      scope: job ? { user, ...(chat && {chat}), job: job.id, definition: job.actor, for: "offscreen" } : { user, chat:chat! },
+      scope: job ? { user, ...(chat && {chat}), job: job.id, definition: job.actor, ...(job.for && {for: job.for}) } : { user, chat:chat! },
       dbPath: join(host.dataDir, "sessions", id, "session.sqlite"), meta: {},
     }, true);
     existing = await catalog.getSession(id);
@@ -44,10 +44,22 @@ export async function openCompany(host: Host, place: Place, job?: Job) {
   if (!existing || existing.archived || existing.kind !== kind || existing.scope.user !== user ||
     existing.scope.chat !== chat || existing.scope.job !== job?.id || existing.scope.definition !== job?.actor)
     throw new Error("story_scope_changed");
-  return new Company(await openSessionClient(hostInstance, id));
+  return id;
+}
+
+export async function openCompany(host: Host, place: Place, job?: Job) {
+  const id = await registerCompany(host, place, job);
+  return new Company(await openSessionClient(host.daemon.hostInstance, id));
 }
 
 export class Company {
+  // Only live observers. The session owns the inputs, tasks and checkpoints.
+  readonly lanes = new Map<string, string>();
+  readonly held = new Set<string>();
+  readonly stretches = new Map<string, {
+    readonly paused: boolean;
+    control(action: "pause" | "resume" | "stop"): Promise<boolean>;
+  }>();
   constructor(readonly session: SessionClient) {}
 
   async seat(id: Actor, options?: Seat) {
@@ -146,50 +158,6 @@ export class Company {
   }
 
   close() { return this.session.close(); }
-}
-
-// The limit applies across concurrent callers, including separate open views
-// of the same chat. The owner of each slot drains its worker before releasing it.
-export class Offscreen {
-  readonly #queues = new Map<string, { active: number; waiting: (() => void)[] }>();
-
-  async run<T>(host: Host, place: Place, job: Job, atOnce: number, signal: AbortSignal,
-    play: (company: Company) => Promise<T>) {
-    signal.throwIfAborted();
-    if (!Number.isSafeInteger(atOnce) || atOnce < 1) throw new Error("invalid_offscreen_limit");
-    const key = JSON.stringify([place.user,place.chat]);
-    const queue = this.#queues.get(key) ?? { active: 0, waiting: [] };
-    this.#queues.set(key, queue);
-    const admitted = Promise.withResolvers<void>();
-    const start = () => {
-      queue.active++;
-      admitted.resolve();
-    };
-    const remove = () => {
-      const at = queue.waiting.indexOf(start);
-      if (at >= 0) {
-        queue.waiting.splice(at, 1);
-        admitted.reject(signal.reason);
-      }
-    };
-    if (queue.active < atOnce) start();
-    else queue.waiting.push(start);
-    signal.addEventListener("abort", remove, { once: true });
-    try { await admitted.promise; }
-    finally { signal.removeEventListener("abort", remove); }
-    try {
-      signal.throwIfAborted();
-      const company = await openCompany(host, place, job);
-      try {
-        signal.throwIfAborted();
-        return await play(company);
-      } finally { await company.close(); }
-    } finally {
-      queue.active--;
-      queue.waiting.shift()?.();
-      if (!queue.active) this.#queues.delete(key);
-    }
-  }
 }
 
 export async function branchCompany(host: Host, app: import("../../app").App, child: Required<Place>, from: string) {

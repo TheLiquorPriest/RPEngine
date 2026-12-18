@@ -5649,18 +5649,18 @@ Read an existing operation state without repeating the change.
 | Reply | [`PaneReceipt`](#panereceipt) |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
-### `GET /api/v1/chats/:chat/board`
+### `GET /api/v1/chats/:chat/activity`
 
-Read active work, the selected or latest turn and the newest job in this chat. The first page reports whether active discovery is complete independently of historical gaps.
+Shows active work, pending approvals and questions, and recent runs of this chat.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | `turn` (may be left out): [`TurnId`](#turnid)<br>`cursor` (may be left out): `string` |
+| Query | `turn` (may be left out): [`TurnId`](#turnid)<br>`limit` (may be left out): `number`<br>`cursor` (may be left out): `string` |
 | Body | none |
-| Reply | [`BoardRead`](#boardread) |
+| Reply | [`ChatActivity`](#chatactivity) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
@@ -5731,7 +5731,7 @@ Sends words to the selected session or window.
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `chat` |
 | Query | none |
-| Body | `{ press: SteerPress; to: string; text: string; urgent?: boolean; wake?: boolean }` |
+| Body | `{ press: SteerPress; to: string; text: string; urgent?: boolean; wake?: boolean; whenBusy?: "steer" | "followUp" }` |
 | Reply | [`SteerReply`](#steerreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
@@ -5837,19 +5837,6 @@ Read part of a visible window field or conversation line.
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
-### `GET /api/v1/jobs/board`
-
-Read active jobs and the newest job outside chats.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | none |
-| Query | `cursor` (may be left out): `string` |
-| Body | none |
-| Reply | [`BoardRead`](#boardread) |
-
 ### `GET /api/v1/live`
 
 The live socket: a page follows chats on it (and ~jobs, ~user, or an address RPE gave it), and is sent each one's events in order (the live kinds), held to the token it opened with.
@@ -5860,19 +5847,6 @@ The live socket: a page follows chats on it (and ~jobs, ~user, or an address RPE
 | Body limit | takes no body |
 | Params | none |
 | Answers | a WebSocket on the protocol rpe.live; 426 when the request is not a socket's, 400 when it offers protocols and not rpe.live |
-
-### `GET /api/v1/live/board-reader`
-
-Whose the page's credential is, where the board can be read and when access ends.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | none |
-| Query | `chat` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`session` (may be left out): `string`<br>`run` (may be left out): `string`<br>`generation` (may be left out): `string` |
-| Body | none |
-| Reply | `{ user: string; chat: string | null; access: string; expires?: number; scope: { space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; turn?: string; attempt?: string; take?: string }; target?: { session: string; run: string; generation: string } }` |
 
 ### `GET /api/v1/live/receipts/:op`
 
@@ -5921,7 +5895,7 @@ Answers one open player question.
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `run`, `agent` |
 | Query | none |
-| Body | `{ press: SteerPress; question: string; call: string; text: string }` |
+| Body | `{ press: SteerPress; question: string; call: string; text: string; approved?: boolean }` |
 | Reply | [`SteerReply`](#steerreply) |
 
 ### `POST /api/v1/runs/:run/agents/:agent/retry`
@@ -5950,20 +5924,6 @@ Changes the next requests of this agent in this run.
 | Body | `{ press: SteerPress; connection?: string; model?: string; effort?: Effort }` |
 | Reply | [`SteerReply`](#steerreply) |
 
-### `GET /api/v1/runs/:run/board`
-
-Read one run from a sequence number, optionally restricted to one generation and agent.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `run` |
-| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation` (may be left out): `string`<br>`from` (may be left out): `number`<br>`agent` (may be left out): `string`<br>`cursor` (may be left out): `string` |
-| Body | none |
-| Reply | [`BoardRead`](#boardread) |
-| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
-
 ### `POST /api/v1/runs/:run/pause`
 
 Changes only the hold on this run.
@@ -5976,20 +5936,6 @@ Changes only the hold on this run.
 | Query | none |
 | Body | `{ press: SteerPress }` |
 | Reply | [`SteerReply`](#steerreply) |
-
-### `GET /api/v1/runs/:run/range`
-
-Read part of a stored field at its exact revision. Resume at next with the returned cursor.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `run` |
-| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation`: `string`<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string`<br>`seq`: `number`<br>`rev`: `string`<br>`field`: `"event" | "text" | "thinking" | "arguments" | "result"` |
-| Body | none |
-| Reply | [`BoardRange`](#boardrange) |
-| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
 ### `POST /api/v1/runs/:run/resume`
 
@@ -6016,34 +5962,6 @@ Stops the selected execution through its owner.
 | Query | none |
 | Body | `{ press: SteerPress; kind: "turn" } | { press: SteerPress; kind: "job"; job: string } | { press: SteerPress; kind: "talk"; session: string } | { press: SteerPress; kind: "stretch"; key: string }` |
 | Reply | [`SteerReply`](#steerreply) |
-
-### `GET /api/v1/runs/:run/stream`
-
-Recover a missing text or thinking span of one call attempt.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `run` |
-| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation`: `string`<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string`<br>`agent`: `string`<br>`call`: `number`<br>`attempt`: `number`<br>`field`: `"text" | "thinking"` |
-| Body | none |
-| Reply | [`BoardRange`](#boardrange) |
-| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
-
-### `GET /api/v1/runs/:run/whole`
-
-Resolve comma-separated sequence numbers to immutable event and field references.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `run` |
-| Query | `chat` (may be left out): `string`<br>`session`: `string`<br>`turn` (may be left out): [`TurnId`](#turnid)<br>`generation`: `string`<br>`seqs`: `string`<br>`cursor` (may be left out): `string` |
-| Body | none |
-| Reply | [`BoardRead`](#boardread) |
-| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
 ### `GET /api/v1/work/:assignment/contracts`
 
@@ -7523,6 +7441,20 @@ export interface CharacterReply {
   files: MindFileItems;
   /** The notes kept on it, by the owner or an agent: each note's `text` and what it is `about`. */
   notes: EntryItems;
+}
+```
+
+### `ChatActivity`
+
+Live work and a page of the chat's recorded runs, newest first.
+
+```ts
+export interface ChatActivity {
+  asOf: string;
+  active: ({ run: string; scope: RunScope; what: "turn" | "job" | "talk" | "stretch"; agents: AgentRef[]; started: number; held: boolean; sessions: SessionAtWork[]; waiting?: RunWait; generation?: string; rev?: string; asking?: PlayerAsk[]; holds?: HoldReason[]; waits?: WaitRecord[]; state: "working" | "waiting" | "paused"; sessionId: string; turn?: string; press: { generation: string; rev: string; epoch: string; chat: string | null; run: string; turn?: string; attempt?: string }; pendingApprovals: { key: string; taskId: number; conversationId?: number; digest: string; tool: string; preview?: JsonValue }[]; pendingQuestions: { key: string; taskId: number; conversationId?: number; question: string; choices?: string[] }[]; stop?: { kind: "turn"; confirmTurn: string } | { kind: "job"; job: string } | { kind: "talk"; session: string } })[];
+  runs: ({ run: string; turn: string; session: string | null; lead: string | null; source: "history"; state: "ended" | "unknown"; started: number; ended: number | null; usage: Usage | null })[];
+  more: boolean;
+  next?: string;
 }
 ```
 
@@ -16511,18 +16443,6 @@ export interface WorldStateSections {
   unsettled?: WorldStateLine[];
 }
 ```
-
-### `BoardRange`
-
-One authorized field with UTF-16 positions, omissions and continuation.
-
-Carried as the previous build wrote it: the type `BoardRange` of `src/shared/board.ts`.
-
-### `BoardRead`
-
-The visible runs and their scanned positions at one inventory revision.
-
-Carried as the previous build wrote it: the type `BoardRead` of `src/shared/board.ts`.
 
 ### `JournalNote`
 

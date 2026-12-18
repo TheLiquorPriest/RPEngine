@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRphDaemon } from "rp-harness";
-import { COMPANY, openCompany, Offscreen, type Company } from "../../src/turn/rooms/company";
+import { COMPANY, openCompany, type Company } from "../../src/turn/rooms/company";
 
 const place = { user: "test-owner", chat: "test-chat" };
 type Faux = NonNullable<Parameters<typeof createRphDaemon>[0]>["faux"];
@@ -116,31 +116,4 @@ test("a first-reply swipe can branch before any authored text", () => play(["A l
   const fresh = await company.conversation("author");
   try { expect(JSON.stringify(fresh.getSnapshot().view.entries)).not.toContain("A lost draft."); }
   finally { await fresh.close(); }
-}), 60000);
-
-test("the offscreen bound queues whole jobs and drops a cancelled waiter", () => play(true, async (_,host) => {
-  const jobs = new Offscreen();
-  const order:string[] = [];
-  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-  const run = (id:string, signal:AbortSignal) => jobs.run(host,place,{id,actor:"gm",title:id},1,signal,async company=>{
-    order.push(id);
-    expect((await host.daemon.catalog.getSession(company.session.getSnapshot().id))?.kind).toBe("job");
-    if (id === "a") {
-      entered.resolve();
-      await release.promise;
-    }
-    order.push(id + "-done");
-  });
-  const signal = AbortSignal.timeout(30000);
-  const first = run("a",signal);
-  await Promise.race([first,entered.promise]);
-  const stop = new AbortController();
-  const waiting = run("b",stop.signal);
-  const third = run("c",signal);
-  try {
-    stop.abort(new Error("cancelled"));
-    await expect(waiting).rejects.toThrow("cancelled");
-    expect(order).toEqual(["a"]);
-  } finally { release.resolve(); await Promise.all([first,third]); }
-  expect(order).toEqual(["a","a-done","c","c-done"]);
 }), 60000);

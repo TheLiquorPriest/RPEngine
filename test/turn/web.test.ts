@@ -277,7 +277,7 @@ describe("simulated web provider", () => {
   const address = "https://search.example/find?format=json&lang=en";
   const text = "invented query";
   const privateReason = "invented private instruction";
-  const bytes = new TextEncoder().encode(JSON.stringify([{ url: "a", content: "🌊" }, { url: "b" }]));
+  const bytes = new TextEncoder().encode(JSON.stringify([{ url: "a", content: "🌊" }, { url: "b".repeat(1024) }]));
   const query = (signal: AbortSignal, maxBytes = bytes.length): WebQuery =>
     Object.defineProperties({ text, limit: 1 }, { signal: { value: signal }, maxBytes: { value: maxBytes } });
   const config = (cap: number) => () => readConfig([{ level: "global", file: "RPE-global.yml",
@@ -416,12 +416,14 @@ describe("simulated web provider", () => {
     const press = (cap: number) => callRoute(webRoutes({ secrets: app.secrets, config: config(cap),
       words: async (line) => { calls.push(line); return undefined; } })[2], { user: OWNER });
     expect(await port(2048).search(SCOPE, { text })).toMatchObject([{ snippet: RESULTS[0].content }, { snippet: RESULTS[1].description }]);
+    // The global byte setting accepts 1024 and above.
+    respond = async () => Response.json({ results: RESULTS, extra: "x".repeat(1024) });
     expect(await press(2048)).toMatchObject({ ok: true });
-    expect(await press(2)).toMatchObject({ ok: false });
+    expect(await press(1024)).toMatchObject({ ok: false });
     expect(requests[1].url).toBe(address + "&q=test&limit=2");
     expect(requests).toHaveLength(3);
     await app.secrets.write(WEB_PART, null);
-    expect(await press(2)).toMatchObject({ ok: false });
+    expect(await press(1024)).toMatchObject({ ok: false });
     expect(requests).toHaveLength(3);
     expect(calls).toEqual(["web_works", "web_fails", "web_none"]);
     await app.secrets.write(WEB_PART, { address, key: null });

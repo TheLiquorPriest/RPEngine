@@ -46,7 +46,7 @@ import { windowRoutes } from "./window-routes";
 
 import { sceneRoutes } from "./scene-routes";
 import { paneCatalog, readOwnerScene } from "./scene-routes";
-import { boardRoutes } from "./board-routes";
+import { activityRoutes } from "./activity-routes";
 import { steerOps } from "./rooms/controls";
 import { queryPress, receiptShape, turnPressQuery } from "./rooms/controls";
 import { liveRoutes } from "./live-routes";
@@ -276,7 +276,21 @@ export interface TurnPage {
   briefChars: number;
 }
 
-export function projectTurnPage(store: Store, head: () => StoreState, input: TurnPage): Infer<typeof turnsReply> {
+import { initialStoreState } from "../store/fold";
+import { BLANK_REVISION } from "../store";
+
+function projected(store: Store, user: string, chat: string) {
+  const state = store.projections.state(user, chat);
+  if (!state && !store.user(user).chat(chat)) return initialStoreState(store.env, BLANK_REVISION)!;
+  if (!state) throw new RouteError(409, "projection_unavailable");
+  return state;
+}
+
+async function prepareHead(store: Store, user: string, chat: string) {
+  if (!store.projections.isCurrent(user, chat)) await store.projections.backfillChat(user, chat);
+}
+
+export function projectTurnPage(store: Store, _head: () => StoreState, input: TurnPage): Infer<typeof turnsReply> {
   const { user, chat, limit, before, live, weights, briefChars } = input;
   const { db } = store;
   const { ids, runs, more } = listedRuns(db, user, chat, limit, before, live);
@@ -299,7 +313,7 @@ export function projectTurnPage(store: Store, head: () => StoreState, input: Tur
     WHERE c.user=? AND c.id=? AND json_extract(e.value,'$.turn') IN (SELECT value FROM json_each(?))`).all(user, chat, selected);
   const page = { messages: new Map(messages.map(r => [r.id, r.message])), path: new Set(path.map(r => r.id)), marks: marks.of(user, ids) };
   const world = db.query<{ world: string | null }, [string, string]>("SELECT world FROM chat WHERE user=? AND id=?").get(user, chat);
-  const held = world?.world == null ? undefined : realitiesHeld(head());
+  const held = world?.world == null ? undefined : realitiesHeld(projected(store, user, chat));
   const turns = ids.map(id => {
     const all = runs.get(id)!;
     const latest = all.findLast(run => run.status === "running" && live.includes(run)) ?? all.at(-1)!;
@@ -643,7 +657,8 @@ export function turnOps(deps: TurnRoutesDeps) {
       }));
       const briefChars = Number(deps.shared().value(PAGE_SETTINGS.find(s => s.key === "pages.briefChars")!));
       const input = { user, chat, limit, before: ask.before, weights, live, briefChars };
-      if (!turns.app) return turns.store.afar(() => projectTurnPage(turns.store, () => turns.store.user(user).headState(chat).state, input));
+      await prepareHead(turns.store, user, chat);
+      if (!turns.app) return projectTurnPage(turns.store, () => projected(turns.store, user, chat), input);
       return turns.app.workers.run("turnPage", { ...input, brief: turns.store.workerBrief() }, [], signal ? { signal } : {});
     },
     /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
@@ -1088,15 +1103,17 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       },
       reply: worldReply,
       joined: true,
-      handle: ({ user, params, query }) =>
-        turns.store.afar(() => {
+      async handle({ user, params, query }) {
+        const turn = query.turn ?? null;
+        if (turn === null) await prepareHead(turns.store, user, params.chat);
+        return turns.store.afar(() => {
           const store = turns.store.user(user);
-          const turn = query.turn ?? null;
           if (turn !== null && store.turn(turn)?.chat !== params.chat) throw new RouteError(404, `Chat ${params.chat} has no turn ${turn}.`);
           if (turn !== null) notJoined(user, params.chat, turn);
           const values: ValuesShown = query.values ?? WORLD_VIEW.values;
           const depth = query.depth ?? WORLD_VIEW.depth;
-          const view = query.reality === undefined ? (turn === null ? store.view(params.chat) : store.viewAt(turn)) : store.viewIn(stateIn((turn === null ? store.headState(params.chat) : store.stateAt(turn)).state, params.chat, query.reality, turns.store.env.worlds));
+          const state = turn === null ? projected(turns.store, user, params.chat) : store.stateAt(turn).state;
+          const view = turns.store.viewOf(query.reality === undefined ? state : stateIn(state, params.chat, query.reality, turns.store.env.worlds));
           const at = query.at ?? WORLD_VIEW.at;
           const ref = view.resolve(at);
           if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
@@ -1118,7 +1135,8 @@ export function turnRoutes(deps: TurnRoutesDeps) {
           };
           walk(ref, 0);
           return { at: ref, nodes };
-        }),
+        });
+      },
     }),
     route({
       method: "GET",
@@ -1147,7 +1165,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...stateRoutes(turns),
     ...worldRoutes(turns),
     ...givenRoutes(turns),
-    ...boardRoutes(turns),
+    ...activityRoutes(turns),
     ...windowRoutes(turns),
     ...artifactRoutes(turns),
     paneCatalog(turns),

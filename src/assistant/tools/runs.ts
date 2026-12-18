@@ -2,7 +2,7 @@
 // user's selected work and, for a question, its exact agent, call and revision.
 import { RouteError } from "../../app";
 import type { SteerPress } from "../../shared/steer";
-import { livePress } from "../../turn/rooms/board-compat";
+import { livePress, ownerScope } from "../../turn/auth-scope";
 import { steerOps } from "../../turn/rooms/controls";
 import type { SteerAction } from "../../turn/rooms/controls";
 import type { Effort, JsonObject, JsonValue } from "rp-harness/contracts";
@@ -62,8 +62,15 @@ const TARGETS = { turn: TEXT, run: TEXT, session: TEXT, lane: TEXT };
 const targets = ["turn", "run", "session", "lane"] as const;
 
 function privateCall(call: AssistantCall) {
-  return !call.company && isTalk(call.scope) && !call.scope.turn && call.scope.user === call.deps.app.auth.owner
+  return !call.company && (isTalk(call.scope) || !!call.deps.turns().receipts.scopeOf(call.scope.user,call.scope.session)) && !call.scope.turn && call.scope.user === call.deps.app.auth.owner
     && call.agent.definition === "assistant" && !call.signal.aborted;
+}
+
+function direct(call: AssistantCall, action: SteerAction, press?: SteerPress) {
+  const service = steerOps(call.deps.turns());
+  if (!press) return service.tool(call.scope.user, call.signal, action);
+  const mandate = { ...ownerScope(call.scope).grant, part:call.scope.session };
+  return service.assistant(call.scope.user, mandate, action, press, call.signal);
 }
 
 function observe(call: AssistantCall, view: RunView): SteerPress {
@@ -123,7 +130,7 @@ async function control(args: JsonObject, call: AssistantCall, stop: boolean) {
     action = { kind: stop ? "stopLane" : resume ? "letGoLane" : "pauseLane", chat, lane: id };
   }
   if (!action) return call.reply().line("run_missing").fail();
-  const result = await steerOps(turns).tool(user, call.signal, action, press);
+  const result = await direct(call,action,press);
   const done = result.done === true;
   const reply = call.reply();
   if (key === "turn") {
@@ -158,7 +165,7 @@ export const family: AssistantFamily = {
           .filter((q) => chat === "" || q.chat === chat);
         const sessions = runs.flatMap(r => r.sessions.map(s => ({ ...s, chat: r.scope.chat, run: r.run })));
         const asks = runs.flatMap(r => (r.asking ?? []).filter(q => q.run === r.run && q.state === "open")
-          .map(q => ({ ...q, kind: "player", chat: r.scope.chat, agent: q.agent.id })));
+          .map(q => ({ ...q, kind: r.waits?.some(w => w.reason.on === "approval" && w.reason.id === q.id) ? "approval" : "player", chat: r.scope.chat, agent: q.agent.id })));
         const items = [...asks, ...questions.map(q => ({ ...q, kind: "approval" }))];
         const reply = call.reply();
         if (runs.length === 0 && !items.length) return reply.line("runs_none").data({ runs: [], sessions: [], asks: [], questions: [], items: [] });
@@ -215,7 +222,7 @@ export const family: AssistantFamily = {
           const action: SteerAction | undefined = to ? { kind: "tell", chat, to, text: words,
             urgent: args.urgent === true, wake: args.wake === true } : turn ? { kind: "sayTurn", chat, turn, text: words } : undefined;
           if (!action) return call.reply().line("run_target").fail();
-          const result = await steerOps(call.deps.turns()).tool(call.scope.user, call.signal, action, press);
+          const result = await direct(call,action,press);
           const reply = call.reply().line(!result.done ? "run_missing" : to ? "run_sent" : "run_said", { turn, to })
             .data(plain({ chat, turn, to, ...result }));
           return result.done ? receipt(reply, { changed: [turn ? "turn:" + turn : "recipient:" + to], changes: [] }) : reply.fail();
@@ -234,8 +241,8 @@ export const family: AssistantFamily = {
           const asks = views.length === 1 ? views[0].asking?.filter(q => q.run === run && q.agent.id === agent && q.call === id && q.state === "open") : [];
           if (asks?.length !== 1 || typeof args.text !== "string") return call.reply().line("ask_missing").fail();
           const [ask] = asks;
-          const result = await steerOps(call.deps.turns()).tool(call.scope.user, call.signal,
-            { kind: "answer", run, agent, call: id, question: ask.id, text: args.text }, { ...observe(call, views[0]), rev: ask.rev });
+          const result = await direct(call,
+            { kind: "answer", run, agent, call: id, question: ask.id, text: args.text }, observe(call, views[0]));
           const reply = call.reply().line(result.done ? "ask_sent" : "ask_missing", { agent })
             .data(plain({ run, agent, call: id, answered: result.done, ...result }));
           return result.done ? receipt(reply, { changed: ["ask:" + ask.id], changes: [] }) : reply.fail();
@@ -257,7 +264,13 @@ export const family: AssistantFamily = {
           const turns = call.deps.turns();
           const target = turns.store.db.query<{ chat: string; job: string | null; state: string }, [string, string]>(
             "SELECT chat,job,state FROM approval WHERE user=? AND id=?").get(call.scope.user, approval);
-          const done = target?.state === "waiting" ? await steerOps(turns).tool(call.scope.user, call.signal, {
+          const gates = runsIn(call).flatMap(view => (view.waits ?? []).flatMap(w =>
+            "agent" in w && w.reason.on === "approval" && w.reason.id === approval && !w.ended ?
+              [{view,agent:w.agent.id,task:w.reason.call}] : []));
+          const gate = gates.length === 1 ? gates[0] : undefined;
+          const done = !target && gate ? await direct(call,{ kind:"answer",run:gate.view.run,agent:gate.agent,call:gate.task,
+            question:approval,text:reason,approved:go },observe(call,gate.view)) :
+            target?.state === "waiting" ? await steerOps(turns).tool(call.scope.user, call.signal, {
             kind: "approval", id: approval, ...(target.job ? { job: target.job } : { chat: target.chat }),
             answer: { go, ...(go || !reason ? {} : { reason }) },
           }) : { answered: false, settled: !!target };

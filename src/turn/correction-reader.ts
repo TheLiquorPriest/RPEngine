@@ -2,7 +2,7 @@
 // reader additionally owns the specific evidence grant and receiving index.
 import { createHash } from "node:crypto";
 import type { CorrectionImpact } from "./evidence-routes";
-import { authenticated } from "./rooms/board-compat";
+import { authenticated } from "./auth-scope";
 import type { App } from "../app";
 import { CorrectionPreview, correctionVersion, type CorrectionCaller, type CorrectionQuery, type CorrectionReader } from "./correction-preview";
 import { nonblank } from "./evidence/journal";

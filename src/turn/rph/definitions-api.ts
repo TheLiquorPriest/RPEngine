@@ -4,7 +4,9 @@ import type * as Api from "../../shared/api";
 import { earlierSettings, compareSettings } from "./carried-settings";
 import type { RunAs, UnreadKey } from "../../shared/host-contracts";
 import { YAML } from "bun";
-import { parseDefinition, readList } from "rp-harness/helpers";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { SHIPPED_GUIDANCE, parseDefinition, readList } from "rp-harness/helpers";
 import { McpClientManager, OwnerGate, tokens, type McpHost } from "rp-harness";
 import type { RunScope, LayerLevel } from "rp-harness/contracts";
 import { OneAtATime } from "../../app/disk";
@@ -13,6 +15,12 @@ import { loadGuidance } from "../../app/guidance";
 import { isRecord } from "../../shared/json";
 import { NO_CHAT } from "../../tree";
 import { connectionDocuments } from "./models-api";
+
+let toolNames: Promise<string[]> | undefined;
+export function harnessTools() {
+  return toolNames ??= readdir(join(SHIPPED_GUIDANCE,".tools")).then(files =>
+    files.flatMap(name => /^[\w-]+\.md$/.test(name) ? [name.slice(0,-3)] : []));
+}
 
 type Fields = Record<string, unknown>;
 type Source = { level: LayerLevel; path: string };
@@ -60,16 +68,16 @@ async function tree(files: Port, scope: RunScope, kind: string) {
     const root = mount + folders[kind];
     const found = await files.find(scope, { by: "list", path: root, depth: 2, limit: Number.POSITIVE_INFINITY });
     if (found.status !== "found") continue;
-    const hits = (found.hits ?? []).filter(f => f.type === "file" && /\.(md|ya?ml)$/.test(f.path));
+    const hits = (found.hits ?? []).filter(f => f.type === "file" && (/\.(md|ya?ml)$/.test(f.path) || kind === "tools" && f.path.endsWith(".json") && !f.path.endsWith("/mcp.json")));
     for (let i = 0; i < hits.length; i += 16) await Promise.all(hits.slice(i, i + 16).map(async ({ path }) => {
       const relative = path.slice(root.length + 1);
       if (kind === "skills" && !relative.endsWith("/SKILL.md")) return;
-      const name = relative.replace(/(?:\/SKILL)?\.(?:md|ya?ml)$/, "");
+      const name = relative.replace(/(?:\/SKILL)?\.(?:md|ya?ml|json)$/, "");
       const raw = await files.read(scope, path);
       if (raw.text === undefined) { unread.push({ level, path, reason: raw.status }); return; }
       try {
         const previous = items.get(name);
-        const part = parse(raw.text, /\.ya?ml$/.test(path));
+        const part = parse(raw.text, /\.(ya?ml|json)$/.test(path));
         const header = kind === "agents" ? merged(previous?.header ?? {}, part.header) : part.header;
         const replaces = previous ? [{ level: previous.level, path: previous.path }, ...previous.replaces] : [];
         items.set(name, { name, level, path, hash: new Bun.CryptoHasher("sha256").update(raw.text).digest("hex"), header, text: part.text, replaces });
@@ -113,7 +121,7 @@ export function definitionReads(env: { files: import("rp-harness/contracts").Fil
     const [{ items, off }, d] = await Promise.all([read(scope, "agents"), connections(scope.user)]);
     const names = [...new Set([...items.keys()].filter(k => !k.startsWith("_") && (!k.includes("/") || k.endsWith("/agent"))).map(k => k.split("/")[0]!))].sort();
     return names.map((name): Api.AgentShown => {
-      const { agent, config, context, tools } = agentParts(items, name)!;
+      const { agent, config, context, tools, permissions } = agentParts(items, name)!;
       const { path, level, header, replaces } = agent;
       const parsed = parseDefinition({ path, text: "---\n" + YAML.stringify(header) + "\n---\n" + agent.text }, name).definition;
       const connection = text(config.connection);
@@ -128,14 +136,26 @@ export function definitionReads(env: { files: import("rp-harness/contracts").Fil
       const toolsOf = map(tools.tools);
       return {
         name, path, level, replaces, description: parsed?.description ?? text(header.description) ?? "",
-        purposes: Object.fromEntries(Object.entries(map(context.purposes)).map(([k,v]) => [k,strings(v)])), speaks: strings(header.speaks), starts: strings(header.starts),
+        purposes: Object.fromEntries([
+          ...Object.entries(map(header.purposes ?? context.purposes)).map(([k,v]) => [k,strings(v)]),
+          ...Object.entries(map(context.for)).flatMap(([key, value]) => {
+            const fields = map(map(value).given);
+            if (!Object.keys(fields).length) return [];
+            const names = fields["*"] === "off" ? fields : merged(given,fields);
+            return [[key,[...on(names),...on(names,"first")]]];
+          }),
+        ]), speaks: header.speaks === undefined ? undefined : strings(header.speaks), starts: header.starts === undefined ? undefined : strings(header.starts),
         ...(agent.name.endsWith("/agent") ? { parts: [...items.values()].filter(p => p.name.startsWith(name + "/"))
           .map(({ path, level, hash }) => ({ part: path.split("/").at(-1)!, path, level, hash })),
-          sources: Object.entries(config).map(([key,value]) => ({ level, path: items.get(name + "/config")?.path ?? path, key, value: value as Api.JsonValue })) } : {}),
+          sources: Object.entries({ config, permissions }).flatMap(([section, fields]) =>
+            Object.entries(fields).map(([key,value]) => {
+              const source = [name, "_lane." + header.lane, "_tier." + header.tier, "_all"].map(who => items.get(who + "/" + section)).find(p => p && key in p.header);
+              return { level: source?.level ?? level, path: source?.path ?? path, key, value: value as Api.JsonValue };
+            })) } : {}),
         tier: text(header.tier), lane: text(header.lane), writer: text(header.writer),
         ...(header.standing === true ? { standing: true } : {}),
         off: off.has("agents/" + name) || header.enabled === false,
-        tools: on(header.tools ?? toolsOf, "held"), reads: on(header.reads ?? context.reads),
+        tools: on(header.tools ?? toolsOf, "held").filter(id => id !== "picture_draw" || permissions.draw === "yes" || permissions.draw === "reply"), reads: on(header.reads ?? context.reads),
         given: Array.isArray(header.given) ? strings(header.given) : [...on(given), ...on(given, "first")],
         outOfReach: [...new Set([...on(tools.families, "out"), ...on(toolsOf, "out")])], model: text(config.model) ?? connection, effort: specified, toolsAs,
         runsOn: { connection: c ? { id: c.id, name: c.name } : null, model, effort, sent: effort, profile: text(config.profile) ?? null,
@@ -227,7 +247,18 @@ export function definitionReads(env: { files: import("rp-harness/contracts").Fil
     async unread(scope: RunScope): Promise<UnreadKey[]> {
       return (await earlierSettings(files, at(scope), (await read(scope, "agents")).items)).unread;
     },
-    tools: async (scope: RunScope) => (await registered(scope)).map(({ name, family }) => ({ name, family, from: "host" as const })),
+    async tools(scope: RunScope) {
+      const [host, owner] = await Promise.all([registered(scope),read(scope,"tools")]);
+      const tools: Api.RegisteredTool[] = host.map(({ name, family }) => ({ name, family, from: "host" as const }));
+      for (const name of await harnessTools()) {
+        if (!tools.some(t => t.name === name)) tools.push({ name, family:name, from:"rph" });
+      }
+      for (const { name, path, header } of owner.items.values()) {
+        if (path.endsWith(".json") && (header.command || header.url) && !tools.some(t => t.name === name))
+          tools.push({ name, family:text(header.family) ?? name, from:"owner" });
+      }
+      return tools;
+    },
     async skills(scope: RunScope) {
       const [agents, defs, skills, listed, flows] = await Promise.all([list(scope), read(scope, "agents"), read(scope, "skills"), rules(scope), workflows(scope)]);
       return agents.flatMap(({ name: definition }) => {

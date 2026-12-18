@@ -41,6 +41,9 @@ export type Stretch = {
   text?: string;
   signal: AbortSignal;
   workflow?: Workflow;
+  recover?: boolean;
+  leaveRunning?: () => boolean;
+  onCall?: (message: import("./session-state").PiReply, entry: number) => void;
   reasoning?: (text: string) => void;
   admitted?: (receipt: { id: number; conversationId: number }) => Promise<void>;
 };
@@ -50,13 +53,14 @@ export async function stretch(company: Company, ask: Stretch) {
   const client = await company.conversation(ask.actor);
   try {
     if (ask.workflow) await client.setWorkflow(ask.workflow);
-    return await follow(client, ask);
+    return await follow(company, client, ask);
   } finally { await client.close(); }
 }
 
-async function follow(client: SessionClient, ask: Stretch) {
+async function follow(company: Company, client: SessionClient, ask: Stretch) {
   const { signal, requestId } = ask;
-  let cursor = Number(client.getSnapshot().view.entries.at(-1)?.id ?? 0);
+  let cursor = ask.recover ? 0 : Number(client.getSnapshot().view.entries.at(-1)?.id ?? 0);
+  let paused = false;
   let receipt: number | undefined;
   let task: number | undefined;
   let thinking = "";
@@ -65,7 +69,7 @@ async function follow(client: SessionClient, ask: Stretch) {
   let stopped: Promise<boolean> | undefined;
   const result = Promise.withResolvers<{ text: string; entryId: number }>();
   function abort() {
-    if (receipt !== undefined) stopped ??= client.abort({ submissionId: receipt });
+    if (receipt !== undefined && !ask.leaveRunning?.()) stopped ??= client.abort({ submissionId: receipt });
     result.reject(signal.reason);
   }
   function reason(text: string) {
@@ -73,7 +77,7 @@ async function follow(client: SessionClient, ask: Stretch) {
     thinking = text;
   }
   function inspect(snapshot: SessionSnapshot) {
-    if (receipt === undefined || signal.aborted) return;
+    if (paused || receipt === undefined || signal.aborted) return;
     if (snapshot.status === "failed") return result.reject(new Error("story_worker_disconnected"));
     const live = (snapshot.view.docs["pi.live"] ?? {}) as Live;
     if (live.runFailure?.inputs.includes(receipt))
@@ -85,6 +89,7 @@ async function follow(client: SessionClient, ask: Stretch) {
       if (entry.kind !== "pi.assistant" || (task !== undefined && entry.byTaskId !== task)) continue;
       const message = entry.model?.find(m => m.role === "assistant");
       if (!message) continue;
+      ask.onCall?.(message,entry.id);
       reason(message.content.map(b => b.type === "thinking" ? b.thinking : "").join(""));
       thinking = "";
       if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -111,15 +116,44 @@ async function follow(client: SessionClient, ask: Stretch) {
     const submission = await (ask.text === undefined ? client.continueRun({ requestId }) :
       client.submit({ requestId, text: ask.text, whenBusy: "reject", onAbort: "withdraw" }));
     receipt = submission.id;
+    company.stretches.set(ask.actor, {
+      get paused() { return paused; },
+      async control(action) {
+        if (action === "resume") {
+          if (!paused || signal.aborted) return false;
+          cursor = client.getSnapshot().view.entries.at(-1)?.id ?? cursor;
+          const next = await client.continueRun({});
+          receipt = next.id;
+          task = failed = answer = undefined;
+          paused = false;
+          if (signal.aborted) abort();
+          else observe();
+          return true;
+        }
+        if (action === "stop") {
+          // A lane stop covers the whole conversation, including a steer
+          // admitted after this stretch's original submission.
+          if (!paused && !await client.abort({})) return false;
+          result.reject(new Error("stopped"));
+          return true;
+        }
+        if (paused) return false;
+        paused = true;
+        try { return paused = await client.abort({}); }
+        catch (error) { paused = false; throw error; }
+        finally { if (!paused) observe(); }
+      },
+    });
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     else observe();
-    const [answer] = await Promise.all([result.promise, ask.admitted?.(submission)]);
-    return { ...answer, ...submission };
+    const [completed] = await Promise.all([result.promise, ask.admitted?.(submission)]);
+    return { ...completed, ...submission };
   } catch (error) {
-    if (receipt !== undefined && !stopped) stopped = client.abort({ submissionId: receipt });
+    if (receipt !== undefined && !stopped && !ask.leaveRunning?.()) stopped = client.abort({ submissionId: receipt });
     throw error;
   } finally {
+    company.stretches.delete(ask.actor);
     detach();
     signal.removeEventListener("abort", abort);
     await stopped;
@@ -130,6 +164,8 @@ import type { TaggedTurn } from "../../adapter/lumiverse/provider";
 import type { ReplyStream } from "../../adapter/lumiverse/stream";
 import type { Turns } from "../lane";
 import type { RphService } from "../rph/service";
+import { scanMark } from "../../lore";
+import { maskWorldInfoScanExclusions, scannedSteps, scanSettingsOf, SCAN_SETTING } from "../scan";
 import { generationStart, seenOf } from "../start";
 import { type Run } from "../runs";
 import { prefillOf, promptOf, summarizedOf, textOf } from "../request";
@@ -139,21 +175,21 @@ import { renderTurnStart } from "../turn-start";
 import { COMPANY, companyId, openCompany } from "./company";
 import { Story } from "./story";
 
-type Input = { turns: Turns; host: RphService; tagged: TaggedTurn; out: ReplyStream; signal: AbortSignal;
+type Input = { now():number; turns: Turns; host: RphService; tagged: TaggedTurn; out: ReplyStream; signal: AbortSignal;
   stopping: AbortSignal; reads: import("../../adapter/lumiverse/reads").LumiverseReads;
-  admitted(): void; resume?: { turn: string; base: string; say?: string } };
+  admitted(): void; resume?: { turn: string; base: string; lead:string; options:import("../../app/host-contracts").ResumeOptions; say?: string } };
 
-export async function playStory({ turns, host, tagged, reads, out, signal, stopping, admitted, resume }: Input) {
+export async function playStory({ turns, host, now, tagged, reads, out, signal, stopping, admitted, resume }: Input) {
   const { tag } = tagged, { user, chat, generation, kind } = tag;
   const { app, store, writes, runs, ledger } = turns;
-  const received = app.now();
+  const received = now();
   const session = companyId(tag);
   const scope = { user, chat, session };
   const preparing = AbortSignal.any([signal, stopping]);
   preparing.throwIfAborted();
   await turns.place(user, chat);
   const settings = await turnSettings(turns.files, scope, app.log);
-  const lead = COMPANY.find(id => id === settings.lead);
+  const lead = COMPANY.find(id => id === (resume?.lead ?? settings.lead));
   if (!lead) throw new Error("missing_turn_lead");
   if (!resume) await turns.nextMessage.gate(user, chat, settings.onNextMessage, preparing);
   await Promise.all(runs.ofChat(user, chat).map(r => r.over));
@@ -187,10 +223,10 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
     const run: Run = {
       ...scope, id, turn, generation, target, lead, kind: resume ? "resume" : kind, traceRun: id,
       swipe: target === null && kind !== "continue" ? null : tag.target.swipe,
-      status: "running", received, started: app.now(), firstWord: null, released: null, finished: null,
+      status: "running", received, started: now(), firstWord: null, released: null, finished: null,
       ended: null, intent: null, thinking: [], withoutIntent: false, intake: null, wait: null, folder: null,
       usage: null, lookups: { searches: 0, reads: 0 }, reply: "", progress: [], error: null, stoppedBy: null,
-      lastText: false, notGiven: left, base, saved: null, settled: null, held: null, mark: null, intentRecord: null,
+      lastText: false, notGiven: left, base, saved: null, settled: null, held: !resume && kind === "continue" ? turn : null, mark: null, intentRecord: null,
       lvConnection: tag.connection, stop, over: over.promise, firstCall: null, leadCall: { failed: null, open: null },
     };
     if (!resume) {
@@ -201,20 +237,26 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
         id: null, kind, whole: tagged.whole === true, speaker: tag.speaker.name ?? tag.speaker.id, target, swipe: run.swipe,
         workflow: null, feedback: tagged.feedback?.found === "separated" ? tagged.feedback.text : null, received } });
     }
+    db.run("INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'lead','actor',?)",[user,turn,lead]);
     runs.put(db, run);
     runs.hold(run);
     return run;
   }, "admitting a company turn", preparing);
+  app.live.publish(chat, { kind:"trace", data:{ run:run.id, scope:{ ...scope,turn:run.turn },
+    seq:1, at:run.started ?? received, event:{kind:"run_started",run:"turn",lead} } });
   if (claimed.length) turns.requests.changed(user, chat);
   signal.addEventListener("abort", abort, { once: true });
   let company: Company | undefined;
   const release = async (text: string, end: boolean) => {
     running.throwIfAborted();
-    run.firstWord ??= app.now();
-    run.released ??= run.firstWord;
+    run.firstWord ??= now();
+    if (run.released === null) {
+      run.released = run.firstWord;
+      app.live.publish(chat, { kind: "released", data: { run: run.id, at: run.released } });
+    }
     run.reply += text;
     if (end) {
-      run.finished = app.now();
+      run.finished = now();
       ledger.captureReleaseWatermark(user,run.turn,run.finished);
       const points = await Promise.all((company?.session.getSnapshot().actors ?? [])
         .filter(a => !["author","narrator","referee","lead"].includes(a.id)).map(async a => {
@@ -233,6 +275,8 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
       db.run("UPDATE turn_ledger SET released_at=? WHERE user=? AND turn=?", [run.released, user, run.turn]);
     }, "recording the released draft", running);
     running.throwIfAborted();
+    app.live.publish(chat,{kind:"delta",data:{run:run.id,agent:lead,call:run.usage?.calls ?? 0,text,at:now()}});
+    app.live.publish(chat,{kind:"reply",data:{run:run.id,from:run.reply.length-text.length,text}});
     out.content(text);
     if (end) {
       signal.removeEventListener("abort", abort);
@@ -292,6 +336,12 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
     const messageText = lastUser ? textOf(lastUser) : null;
     const lastAssistant = messages.findLast(m => m.role === "assistant");
     if (!resume) {
+      const scan = scanSettingsOf((await reads.setting(SCAN_SETTING))?.value);
+      const messages = scannedSteps(steps, new Set(target ? [target] : []), scan.depth);
+      const loreMap = await turns.loreIndex.loreMap({
+        ...turnScope, matching:scan.matching, messages:messages.map(m => ({ id:m.id,mark:scanMark(m) })),
+        texts:async ids => new Map((await reads.messagesById(chat,ids)).map(m => [m.id,maskWorldInfoScanExclusions(m.text)])),
+      });
       turns.starts.set(user, run.turn, {
         kind,
         speaker: tag.speaker.name ?? tag.speaker.id,
@@ -310,7 +360,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
         situations: [],
         promptTokens: 0,
         chatBeforeMessages: steps.length,
-        loreMap: null,
+        loreMap,
         scene: null,
         heldLoreTexts: [],
       });
@@ -325,7 +375,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
         starts: turns.starts,
         harness: () => turns.harness,
         kept: () => Promise.resolve([]),
-        now: () => app.now(),
+        now,
         log: app.log,
       },
       turnScope,
@@ -337,7 +387,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
     const input = startView ?? (pending.length ? JSON.stringify({ prompt: baseInput, owed: pending }) : baseInput);
     const story = new Story(turns, host, company, run, running, resume?.say ?? input, release);
     story.reasoning = text => { if (run.finished === null) out.reasoning(text); };
-    const answer = await story.start(lead, workflowAsked, !!resume && !resume.say);
+    const answer = await story.start(lead, workflowAsked, resume);
     if (run.finished === null && settings.lastText && answer.text) {
       run.lastText = true;
       await release(answer.text, true);
@@ -361,12 +411,12 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
   } finally {
     turns.starts.delete(user, run.turn);
     signal.removeEventListener("abort", abort);
-    run.ended = app.now();
+    run.ended = now();
     try {
       await writes.run(db => {
         runs.put(db, run);
-        if (stopping.aborted && run.finished === null)
-          turns.halted.put(db, { ...scope, turn: run.turn, run: run.id, message: run.target, cause: "restart", at: app.now() });
+        if (run.finished === null && (stopping.aborted || run.status === "failed" || run.status === "stopped"))
+          turns.halted.put(db, { ...scope, turn: run.turn, run: run.id, message: run.target, cause: stopping.aborted ? "restart" : run.status === "failed" ? "failed" : "stopped", at: now() });
       }, "finishing a company turn");
     } finally {
       try { await company?.close(); }
@@ -395,11 +445,11 @@ export async function checkTags(turns:Turns,user:string,connection:string) {
   return {
     name:row.name,off:false,runsOn:{model,connection:row},
     systemPrompt:contract.render({form:{tags:true}}).text,
-    async play(company:Company,job:string,signal:AbortSignal) {
+    async play(company:Company,job:string,signal:AbortSignal,onCall:Stretch["onCall"]) {
       let kept = 0;
       for (let i=0;i<tried;i++) {
         const text = [script.line("ask"),prompts[i%prompts.length]].filter(Boolean).join("\n");
-        const reply = await stretch(company,{actor:"author",requestId:job+"/"+i,text,signal});
+        const reply = await stretch(company,{actor:"author",requestId:job+"/"+i,text,signal,onCall});
         if (names.every(tag=>reply.text.split("<"+tag+">")[1]?.split("</"+tag+">").length === 2 &&
           reply.text.split("<"+tag+">")[1].split("</"+tag+">")[0].trim())) kept++;
       }

@@ -174,21 +174,19 @@ test("two applies of one revision at once add one swipe: the second finds it app
 test("a discard that lands while the run's end is being worked adds no swipe, and the revision stays discarded", async () => {
   const b = await bed({ answers: [replying("The lamp turns."), replying("The lamp gutters.", "The lamp gutters.")] });
   const turn = await settledTurn(b, await play(b, "I climb the stairs."));
-  // The run's end reads the run's records first: the discard lands there, after the run is over and before the reply lands.
-  const kept = b.turns.trace.kept.bind(b.turns.trace);
-  let discarded: unknown = null;
-  let discarding: Promise<unknown> | null = null;
-  b.turns.trace.kept = async (scope) => {
-    const row = scope.turn === undefined ? null : b.turns.store.user(USER).turn(scope.turn);
-    if (discarding === null && row?.kind === "revise" && b.turns.runs.record(USER, row.id)?.ended !== null) {
-      discarding = b.turns.lane.reviseDiscard(USER, CHAT, revisionFor(b.app.db, USER, row.id)?.id ?? "");
-      discarded = await discarding;
+  // Discard at the actual durable run boundary, before landing is queued.
+  const put = b.turns.runs.put.bind(b.turns.runs);
+  let discarding: Promise<unknown> | undefined;
+  b.turns.runs.put = (db, run) => {
+    put(db,run);
+    if (!discarding && run.kind === "revise" && run.ended !== null) {
+      const row = revisionFor(db,USER,run.turn)!;
+      discarding = b.turns.lane.reviseDiscard(USER,CHAT,row.id);
     }
-    return await kept(scope);
   };
   const id = await revising(b, turn.id, "Let the lamp gutter.");
   const done = await ended(b, id);
-  await discarding;
+  const discarded = await discarding;
   expect(discarded).toMatchObject({ status: "discarded" });
   expect(done).toMatchObject({ status: "discarded", swipe: null });
   expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns."]);

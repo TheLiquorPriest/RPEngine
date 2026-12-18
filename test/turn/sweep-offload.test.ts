@@ -582,14 +582,14 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
 
         await b.reset();
         const turnList = await tOps.list(USER, CHAT, {});
-        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(b.jobs).toHaveLength(0);
         expect(guardWarnings(b.logs)).toEqual([]);
         expect(turnList.turns.length).toBe(1);
         expect(turnList.realities).toEqual((await baseTOps.list(USER, CHAT, {})).realities);
 
         await b.reset();
         const worldTree = await findRoute(tRoutes, "GET", "/api/v1/chats/:chat/world")({ user: USER, params: { chat: CHAT }, query: {} });
-        expect(b.jobs.length).toBeGreaterThan(0);
+        expect(b.jobs).toHaveLength(0);
         expect(guardWarnings(b.logs)).toEqual([]);
         expect((worldTree as { at: string }).at).toBe("world");
 

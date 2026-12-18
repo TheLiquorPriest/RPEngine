@@ -1313,7 +1313,16 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
   );
   const secretMarks = (at: LoreScope): Promise<LinesPart | undefined> => secretMarkLines(loadGuidance(files, chatLevels(at)));
-  const given = (scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment) => givenViews(eventsDeps, joined(scope), agent, refs, moment);
+  const given = async (scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment) => {
+    const views = await givenViews(eventsDeps, joined(scope), agent, refs, moment);
+    if (!refs.includes("talk:gate")) return views;
+    const part = await loadGuidance(files,scope).part("talk-gate");
+    if (part?.format === "lines") {
+      const gate = { ref:"talk:gate", text:part.line(isTalk(scope) || receipts.scopeOf(scope.user,scope.session) ? "thread" : "job") ?? null };
+      return [...views.filter(v => v.ref !== gate.ref), gate];
+    }
+    return views;
+  };
   const loreTurns: LoreTurns = {
     ...prompts.lore,
     held: async (user, chat, turn) => {
