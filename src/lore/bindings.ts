@@ -13,7 +13,7 @@
 // in the world document) are read as bindings from the world as it stands at the point of the path, and are
 // never copied into this table.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { isGone } from "../engine/scope";
 import { hasOwn } from "../shared/json";
 import { lorePinKey, lorePinsOf } from "../shared/lore";
@@ -122,9 +122,12 @@ interface Stored {
 }
 
 /** Every binding the user has stored, by entry. */
-export function storedBindings(db: Database, user: string): Map<string, BindingRow[]> {
+export async function storedBindings(db: PgQueryable, user: string): Promise<Map<string, BindingRow[]>> {
   const out = new Map<string, BindingRow[]>();
-  const rows = db.query<Stored, [string]>("SELECT entry, record, linked, aspect, by, revision, created FROM lore_binding WHERE user = ? ORDER BY created, rowid").all(user);
+  const rows = await db.all<Stored>(
+    'SELECT entry, record, linked, aspect, by, revision, created FROM lore_binding WHERE "user" = $1 ORDER BY created ASC, entry ASC, record ASC',
+    [user],
+  );
   for (const r of rows) {
     const list = out.get(r.entry) ?? [];
     list.push({ entry: r.entry, record: r.record, linked: r.linked === 1, aspect: r.aspect, by: r.by as BindingBy, revision: r.revision, created: r.created });
@@ -144,12 +147,14 @@ export function inForce(rows: readonly BindingRow[] | undefined): BindingRow[] {
 }
 
 /** Replaces one writer's bindings of an entry with `bound`, inside the caller's write; with none, takes that writer's off. */
-export function putBindings(db: Database, user: string, entry: string, by: BindingBy, bound: readonly { record: string; linked: boolean; aspect: string }[], revision: string | null, now: number): void {
-  db.query<unknown, [string, string, string]>("DELETE FROM lore_binding WHERE user = ? AND entry = ? AND by = ?").run(user, entry, by);
-  const put = db.query<unknown, [string, string, string, number, string, string, string | null, number]>(
-    "INSERT INTO lore_binding (user, entry, record, linked, aspect, by, revision, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user, entry, record, by) DO UPDATE SET aspect = excluded.aspect, linked = excluded.linked, revision = excluded.revision",
-  );
-  for (const b of bound) put.run(user, entry, b.record, b.linked ? 1 : 0, b.aspect, by, revision, now);
+export async function putBindings(db: PgQueryable, user: string, entry: string, by: BindingBy, bound: readonly { record: string; linked: boolean; aspect: string }[], revision: string | null, now: number): Promise<void> {
+  await db.run('DELETE FROM lore_binding WHERE "user" = $1 AND entry = $2 AND by = $3', [user, entry, by]);
+  for (const b of bound) {
+    await db.run(
+      'INSERT INTO lore_binding ("user", entry, record, linked, aspect, by, revision, created) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT ("user", entry, record, by) DO UPDATE SET aspect = EXCLUDED.aspect, linked = EXCLUDED.linked, revision = EXCLUDED.revision',
+      [user, entry, b.record, b.linked ? 1 : 0, b.aspect, by, revision, now],
+    );
+  }
 }
 
 /**

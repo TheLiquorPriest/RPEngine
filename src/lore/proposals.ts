@@ -11,7 +11,7 @@
 // The writes themselves are the adapter's (`LoreBookWrites`) and Build's (`LoreWorldWrites`); this keeps the
 // proposals and the writes' record (`lore_proposal`, `lore_write_log`), and gives the Lore page its lists, a page at a time.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type { AgentRef, Suggestion } from "../shared/host-contracts";
 import type { JsonObject, Scope } from "rp-harness/contracts";
 import { bookEntryId, type EntryNumbers, loreRefOf, type LoreWrites } from "./ids";
@@ -198,7 +198,7 @@ function replaced(text: string, passage: string, by: string): string | null {
 }
 
 export interface LoreProposalsDeps {
-  db: Database;
+  db: PgDb;
   writes: LoreWrites;
   books: LoreBooks;
   numbers: EntryNumbers;
@@ -233,18 +233,16 @@ export class LoreProposals {
     // An id of today's lore index names its book entry; it is kept as the id RPE shows for that entry.
     const named = asked !== null && ref?.kind === "book" && loreRefOf(asked) === null ? bookEntryId(ref.n) : asked;
     // A book entry RPE has numbered is one of the user's books; a world entry by its number is one of his world's own. Anything else is kept as asked, under the id the agent used, and refused at approval.
-    const entry = ref?.kind === "book" ? this.deps.numbers.entry(scope.user, ref.n) : null;
+    const entry = ref?.kind === "book" ? await this.deps.numbers.entry(scope.user, ref.n) : null;
     const current = entry === null ? null : await this.deps.books.entry(scope.user, entry);
-    const placed = ref?.kind === "world" ? this.deps.numbers.worldEntry(scope.user, ref.n) : null;
+    const placed = ref?.kind === "world" ? await this.deps.numbers.worldEntry(scope.user, ref.n) : null;
     const now = placed === null ? null : ((await this.deps.worlds?.entry(scope.user, placed.world, placed.key)) ?? null);
     const draft = suggestion.draft;
     const id = await this.deps.writes.run(
-      (db) =>
-        db
-          .query<{ id: number }, [string, string, string | null, string, string | null, string | null, number | null, string, string, number, string | null, string | null, string | null, string | null, string | null, string | null]>(
-            "INSERT INTO lore_proposal (user, chat, turn, agent, target, entry, revision, text, reason, status, created, book, title, keys, was, world, stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-          )
-          .get(
+      async (db) =>
+        (await db.get<{ id: number }>(
+          'INSERT INTO lore_proposal ("user", chat, turn, agent, target, entry, revision, text, reason, status, created, book, title, keys, was, world, stamp) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \'open\', $10, $11, $12, $13, $14, $15, $16) RETURNING id',
+          [
             scope.user,
             scope.chat,
             scope.turn ?? null,
@@ -261,26 +259,31 @@ export class LoreProposals {
             suggestion.was ?? null,
             placed?.world ?? null,
             now?.stamp ?? null,
-          )?.id ?? 0,
+          ],
+        ))?.id ?? 0,
       "keeping a lore proposal",
     );
-    return this.one(scope.user, id);
+    return await this.one(scope.user, id);
   }
 
   /** The user's proposals, newest first, a page at a time: those of one chat or all, and only those in `status` when it is given. */
-  proposals(user: string, page: { chat?: string; status?: ProposalStatus; after?: number; limit?: number } = {}): LorePage<LoreProposalView> {
+  async proposals(user: string, page: { chat?: string; status?: ProposalStatus; after?: number; limit?: number } = {}): Promise<LorePage<LoreProposalView>> {
     const limit = page.limit ?? this.settings.page;
-    const rows = this.deps.db
-      .query<ProposalRow, [string, string | null, string | null, string | null, string | null, number | null, number | null, number]>("SELECT * FROM lore_proposal WHERE user = ? AND (? IS NULL OR chat = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?")
-      .all(user, page.chat ?? null, page.chat ?? null, page.status ?? null, page.status ?? null, page.after ?? null, page.after ?? null, limit + 1);
+    const rows = await this.deps.db.all<ProposalRow>(
+      'SELECT * FROM lore_proposal WHERE "user" = $1 AND ($2::text IS NULL OR chat = $2) AND ($3::text IS NULL OR status = $3) AND ($4::bigint IS NULL OR id < $4) ORDER BY id DESC LIMIT $5',
+      [user, page.chat ?? null, page.status ?? null, page.after ?? null, limit + 1],
+    );
     const items = rows.slice(0, limit).map(proposalView);
     return { items, next: rows.length > limit ? String(items[items.length - 1]?.id) : null };
   }
 
   /** Every write RPE made to his lore, newest first, a page at a time. */
-  writesMade(user: string, page: { after?: number; limit?: number } = {}): LorePage<LoreWriteView> {
+  async writesMade(user: string, page: { after?: number; limit?: number } = {}): Promise<LorePage<LoreWriteView>> {
     const limit = page.limit ?? this.settings.page;
-    const rows = this.deps.db.query<WriteRow, [string, number | null, number | null, number]>("SELECT * FROM lore_write_log WHERE user = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?").all(user, page.after ?? null, page.after ?? null, limit + 1);
+    const rows = await this.deps.db.all<WriteRow>(
+      'SELECT * FROM lore_write_log WHERE "user" = $1 AND ($2::bigint IS NULL OR id < $2) ORDER BY id DESC LIMIT $3',
+      [user, page.after ?? null, limit + 1],
+    );
     const items = rows.slice(0, limit).map(writeView);
     return { items, next: rows.length > limit ? String(items[items.length - 1]?.id) : null };
   }
@@ -288,17 +291,12 @@ export class LoreProposals {
   /** The user rejects an open proposal: nothing is written. */
   async reject(user: string, id: number): Promise<LoreProposalView | null> {
     const at = this.now();
-    await this.deps.writes.run((db) => db.run("UPDATE lore_proposal SET status = 'rejected', decided = ? WHERE user = ? AND id = ? AND status = 'open'", [at, user, id]), "rejecting a lore proposal");
-    return this.one(user, id);
+    await this.deps.writes.run((db) => db.run('UPDATE lore_proposal SET status = \'rejected\', decided = $1 WHERE "user" = $2 AND id = $3 AND status = \'open\'', [at, user, id]), "rejecting a lore proposal");
+    return await this.one(user, id);
   }
 
-  /**
-   * The user approves an open proposal, with any changes of theirs: one write. An edit changes the passage it names and nothing else of
-   * the entry, and is refused when its entry is gone, is no longer at the revision the draft was made against, or no longer holds the
-   * passage; a new entry takes the book, title and keys drafted, or his own, and needs a book.
-   */
   async approve(user: string, id: number, edit: ApprovalEdit = {}): Promise<ApprovalOutcome> {
-    const row = this.row(user, id);
+    const row = await this.row(user, id);
     if (row === null || row.status !== "open") return { problem: "not_open" };
     const text = edit.text ?? row.text;
     if (row.target === null) {
@@ -339,7 +337,7 @@ export class LoreProposals {
    * goes back as a new revision of the world. Refused when the entry has changed since that write.
    */
   async putBack(user: string, writeId: number): Promise<PutBackOutcome> {
-    const w = this.deps.db.query<WriteRow, [string, number]>("SELECT * FROM lore_write_log WHERE user = ? AND id = ?").get(user, writeId);
+    const w = await this.deps.db.get<WriteRow>('SELECT * FROM lore_write_log WHERE "user" = $1 AND id = $2', [user, writeId]);
     if (w === null) return { problem: "no_write" };
     if (w.put_back !== null) return { problem: "put_back_already" };
     if (w.kind === "put_back") return { problem: "not_undoable" };
@@ -393,43 +391,42 @@ export class LoreProposals {
     return { written: await this.record(user, { proposal: w.proposal, kind: "put_back", entry: w.entry, book: "", world: w.world, before: now.fields, after: done.written.fields, revision: null, stamp: done.written.stamp, of: w.id }) };
   }
 
-  private row(user: string, id: number): ProposalRow | null {
-    return this.deps.db.query<ProposalRow, [string, number]>("SELECT * FROM lore_proposal WHERE user = ? AND id = ?").get(user, id);
+  private row(user: string, id: number): Promise<ProposalRow | null> {
+    return this.deps.db.get<ProposalRow>('SELECT * FROM lore_proposal WHERE "user" = $1 AND id = $2', [user, id]);
   }
 
   /** One of his proposals as it stands; null where he has none by that number. */
-  one(user: string, id: number): LoreProposalView | null {
-    const row = this.row(user, id);
+  async one(user: string, id: number): Promise<LoreProposalView | null> {
+    const row = await this.row(user, id);
     return row === null ? null : proposalView(row);
   }
 
   /** One of the writes RPE made to his lore as it stands; null where he has none by that number. */
-  writeOne(user: string, id: number): LoreWriteView | null {
-    const row = this.deps.db.query<WriteRow, [string, number]>("SELECT * FROM lore_write_log WHERE user = ? AND id = ?").get(user, id);
+  async writeOne(user: string, id: number): Promise<LoreWriteView | null> {
+    const row = await this.deps.db.get<WriteRow>('SELECT * FROM lore_write_log WHERE "user" = $1 AND id = $2', [user, id]);
     return row === null ? null : writeView(row);
   }
 
   private async refuse(user: string, id: number, why: Refusal): Promise<ApprovalOutcome> {
     const at = this.now();
-    await this.deps.writes.run((db) => db.run("UPDATE lore_proposal SET status = 'refused', said = ?, decided = ? WHERE user = ? AND id = ?", [why, at, user, id]), "refusing a lore proposal");
+    await this.deps.writes.run((db) => db.run('UPDATE lore_proposal SET status = \'refused\', said = $1, decided = $2 WHERE "user" = $3 AND id = $4', [why, at, user, id]), "refusing a lore proposal");
     return { refused: why };
   }
 
   /** Keeps a write made, and for a proposal's write or a put-back, what it settles, in one write. */
   private async record(user: string, w: Omit<WriteRow, "id" | "put_back" | "at" | "before" | "after"> & { before: LoreEntryFields | null; after: LoreEntryFields | null }): Promise<LoreWriteView> {
     const at = this.now();
-    const id = await this.deps.writes.run((db) => {
+    const id = await this.deps.writes.run(async (db) => {
       const made =
-        db
-          .query<{ id: number }, [string, number | null, string, string, string, string | null, string | null, number | null, number | null, number, string | null, string | null]>(
-            "INSERT INTO lore_write_log (user, proposal, kind, entry, book, before, after, revision, of, at, world, stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-          )
-          .get(user, w.proposal, w.kind, w.entry, w.book, w.before === null ? null : JSON.stringify(w.before), w.after === null ? null : JSON.stringify(w.after), w.revision, w.of, at, w.world, w.stamp)?.id ?? 0;
-      if (w.kind === "put_back") db.run("UPDATE lore_write_log SET put_back = ? WHERE user = ? AND id = ?", [made, user, w.of]);
-      else if (w.proposal !== null) db.run("UPDATE lore_proposal SET status = 'approved', decided = ?, write = ? WHERE user = ? AND id = ?", [at, made, user, w.proposal]);
+        (await db.get<{ id: number }>(
+          'INSERT INTO lore_write_log ("user", proposal, kind, entry, book, before, after, revision, of, at, world, stamp) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id',
+          [user, w.proposal, w.kind, w.entry, w.book, w.before === null ? null : JSON.stringify(w.before), w.after === null ? null : JSON.stringify(w.after), w.revision, w.of, at, w.world, w.stamp],
+        ))?.id ?? 0;
+      if (w.kind === "put_back") await db.run('UPDATE lore_write_log SET put_back = $1 WHERE "user" = $2 AND id = $3', [made, user, w.of]);
+      else if (w.proposal !== null) await db.run('UPDATE lore_proposal SET status = \'approved\', decided = $1, write = $2 WHERE "user" = $3 AND id = $4', [at, made, user, w.proposal]);
       return made;
     }, "keeping a write to your lore");
-    const row = this.deps.db.query<WriteRow, [string, number]>("SELECT * FROM lore_write_log WHERE user = ? AND id = ?").get(user, id);
+    const row = await this.deps.db.get<WriteRow>('SELECT * FROM lore_write_log WHERE "user" = $1 AND id = $2', [user, id]);
     if (row === null) throw new Error(`The write ${id} to your lore was kept and cannot be read back.`);
     return writeView(row);
   }

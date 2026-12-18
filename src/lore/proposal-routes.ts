@@ -90,7 +90,7 @@ export function proposalRoutes(owner: LoreProposalOwner) {
       query: { chat: shape.optional(shape.text({ blank: false }), "Only the proposals drafted in this chat."), status: shape.optional(status, "Only the proposals in this state.") },
       reply: shape.page(proposalRow),
       paged: { sizes },
-      handle: ({ user, query }): { items: LoreProposalView[]; next: string | null } => owner.list(user, query),
+      handle: ({ user, query }): Promise<{ items: LoreProposalView[]; next: string | null }> => owner.list(user, query),
     }),
     route({
       method: "POST",
@@ -119,7 +119,7 @@ export function proposalRoutes(owner: LoreProposalOwner) {
       does: "Every write RPE made to his lore, newest first, a page at a time: each with the entry before and after, so he can put it back.",
       reply: shape.page(writeRow),
       paged: { sizes },
-      handle: ({ user, query }): { items: LoreWriteView[]; next: string | null } => owner.writes(user, query),
+      handle: ({ user, query }): Promise<{ items: LoreWriteView[]; next: string | null }> => owner.writes(user, query),
     }),
     route({
       method: "POST",

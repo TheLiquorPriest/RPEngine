@@ -49,11 +49,11 @@ export function secretIds(deps: SecretIdsDeps): SecretIds {
       const mark = m[3] === undefined ? null : Number(m[3]);
       if (m[1] === "w") {
         if (mark !== null) return null;
-        const world = deps.numbers.worldEntry(user, n);
+        const world = await deps.numbers.worldEntry(user, n);
         return world === null ? null : factId({ kind: "lore", lore: world.key });
       }
       if (mark !== null && mark < 1) return null;
-      const entry = deps.numbers.entry(user, n);
+      const entry = await deps.numbers.entry(user, n);
       const row = entry === null ? null : await deps.books.entry(user, entry);
       return row === null ? null : factId({ kind: "wi", book: row.book, entry: row.id, mark: mark === null ? null : mark - 1 });
     },
@@ -61,7 +61,7 @@ export function secretIds(deps: SecretIdsDeps): SecretIds {
     async shownSecretId(user, fact, world) {
       const ref = parseFactId(fact);
       if (ref?.kind === "lore") {
-        const n = deps.numbers.worldNumberOf(user, ref.lore, world);
+        const n = await deps.numbers.worldNumberOf(user, ref.lore, world);
         return n === null ? null : `w-${n}`;
       }
       if (ref?.kind === "wi") {

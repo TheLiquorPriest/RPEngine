@@ -8,7 +8,7 @@
 //
 // With the setting off nothing of it runs, and a book made while it was on is taken away.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type { Fields, LinesPart } from "../app/guidance";
 import { hashJson } from "../shared/hash";
 import type { LoreWrites } from "./ids";
@@ -37,7 +37,7 @@ export interface MadeThing {
 }
 
 export interface LoreProjectionDeps {
-  db: Database;
+  db: PgDb;
   writes: LoreWrites;
   lore: Lore;
   /** The chat's path, whose overlays the book holds. */
@@ -72,8 +72,8 @@ export class LoreProjection {
   }
 
   /** The chat's book, where one has been made. */
-  book(user: string, chat: string): string | null {
-    return this.#held(user, chat)?.book ?? null;
+  async book(user: string, chat: string): Promise<string | null> {
+    return (await this.#held(user, chat))?.book ?? null;
   }
 
   /** Whether the chat's setting has the projection book on. */
@@ -83,11 +83,11 @@ export class LoreProjection {
 
   async #refresh(user: string, chat: string): Promise<ProjectionOutcome> {
     const { writes, books } = this.deps;
-    const held = this.#held(user, chat);
+    const held = await this.#held(user, chat);
     if (!(await this.deps.enabled(user, chat))) {
       if (held === null) return { off: true, removed: null };
       await books.remove(user, held.book);
-      await writes.run((d) => d.run("DELETE FROM lore_projection WHERE user = ? AND chat = ?", [user, chat]), "taking away a projection book");
+      await writes.run((d) => d.run('DELETE FROM lore_projection WHERE "user" = $1 AND chat = $2', [user, chat]), "taking away a projection book");
       return { off: true, removed: held.book };
     }
     const notes = overlayNotes(this.deps.path.overlays(user, chat), null);
@@ -110,7 +110,7 @@ export class LoreProjection {
     const at = (this.deps.now ?? Date.now)();
     await writes.run(
       (d) =>
-        d.run("INSERT INTO lore_projection (user, chat, book, signature, written) VALUES (?, ?, ?, ?, ?) ON CONFLICT (user, chat) DO UPDATE SET book = excluded.book, signature = excluded.signature, written = excluded.written", [
+        d.run('INSERT INTO lore_projection ("user", chat, book, signature, written) VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("user", chat) DO UPDATE SET book = EXCLUDED.book, signature = EXCLUDED.signature, written = EXCLUDED.written', [
           user,
           chat,
           book,
@@ -122,7 +122,7 @@ export class LoreProjection {
     return { book, written: true };
   }
 
-  #held(user: string, chat: string): { book: string; signature: string | null } | null {
-    return this.deps.db.query<{ book: string; signature: string | null }, [string, string]>("SELECT book, signature FROM lore_projection WHERE user = ? AND chat = ?").get(user, chat);
+  #held(user: string, chat: string): Promise<{ book: string; signature: string | null } | null> {
+    return this.deps.db.get<{ book: string; signature: string | null }>('SELECT book, signature FROM lore_projection WHERE "user" = $1 AND chat = $2', [user, chat]);
   }
 }

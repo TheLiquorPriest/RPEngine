@@ -453,7 +453,7 @@ export class Lore {
       const ref = await this.numbers.refOf(at.user, id);
       signal.throwIfAborted();
       if (ref?.kind !== "book") continue;
-      const entry = this.numbers.entry(at.user, ref.n);
+      const entry = await this.numbers.entry(at.user, ref.n);
       if (entry !== null) named.add(entry);
     }
     if ((ids !== null && !named.size) || chosen.books?.length === 0) return inputs;
@@ -654,7 +654,7 @@ export class Lore {
    */
   async bookText(at: LoreAt, id: string): Promise<string | null> {
     const ref = await this.numbers.refOf(at.user, id);
-    const lumiverse = ref === null ? id : ref.kind === "book" ? this.numbers.entry(at.user, ref.n) : null;
+    const lumiverse = ref === null ? id : ref.kind === "book" ? await this.numbers.entry(at.user, ref.n) : null;
     const row = lumiverse === null ? null : await this.books.entry(at.user, lumiverse);
     const text = row === null ? "" : publicText(row.content).trim();
     return text === "" ? null : text;
@@ -730,7 +730,8 @@ export class Lore {
     budget?.signal.throwIfAborted();
     const refs = await Promise.all(ids.map((id) => this.numbers.refOf(at.user, id)));
     // The book entries a reader names are the ones bound to a character or attached for it: read as it may know them, switched off or not.
-    const named = new Set(refs.flatMap((ref) => (ref?.kind === "book" ? [this.numbers.entry(at.user, ref.n)] : [])).filter((id): id is string => id !== null));
+    const namedEntries = await Promise.all(refs.map((ref) => (ref?.kind === "book" ? this.numbers.entry(at.user, ref.n) : Promise.resolve(null))));
+    const named = new Set(namedEntries.filter((id): id is string => id !== null));
     const omitSecrets = narrator !== undefined && leavesOutSecrets(narrator);
     const world = plays !== undefined || omitSecrets || refs.some((ref) => ref !== null) ? await this.worldAtOffThread(at) : null;
     const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
@@ -752,7 +753,7 @@ export class Lore {
     const out: LoreEntry[] = [];
     for (const ref of refs) {
       if (ref?.kind === "world") {
-        const numbered = this.numbers.worldEntry(at.user, ref.n);
+        const numbered = await this.numbers.worldEntry(at.user, ref.n);
         // A world entry is read from the chat's own world only, as a book entry is read only from a book the chat reads.
         const key = world !== null && numbered?.world === world.world.id ? numbered.key : null;
         const entry = world !== null && key !== null && hasOwn(world.world.lore, key) ? world.world.lore[key] : undefined;
@@ -771,7 +772,7 @@ export class Lore {
           if (reads.readable(key, entry)) out.push(worldEntry(world, ref.n, key, entry));
         }
       } else if (ref?.kind === "book") {
-        const id = this.numbers.entry(at.user, ref.n);
+        const id = await this.numbers.entry(at.user, ref.n);
         read ??= this.readBatch ? Promise.resolve(this.readBatch) : this.booksOf(at, world, s.books, budget).then(async (list) => {
           const rows = await this.rowsOf(at, list, budget);
           return { books: new Map(list.map((b) => [b.id, b])), rows: new Map(rows.flat().map((r) => [r.id, r])) };

@@ -51,7 +51,7 @@ export function proposalOwner(proposals: LoreProposals) {
     sizes: () => ({ default: proposals.settings.page, most: proposals.settings.page * 10 }),
 
     /** The proposals his agents drafted, newest first, a page at a time (every chat's when none is named, only those in a state when one is). */
-    list(user: string, ask: { chat?: string; status?: LoreProposalView["status"]; after?: string; limit?: number }): { items: LoreProposalView[]; next: string | null } {
+    list(user: string, ask: { chat?: string; status?: LoreProposalView["status"]; after?: string; limit?: number }): Promise<{ items: LoreProposalView[]; next: string | null }> {
       const from = after(ask.after);
       return proposals.proposals(user, { ...(ask.chat === undefined ? {} : { chat: ask.chat }), ...(ask.status === undefined ? {} : { status: ask.status }), ...(from === undefined ? {} : { after: from }), ...(ask.limit === undefined ? {} : { limit: ask.limit }) });
     },
@@ -61,7 +61,7 @@ export function proposalOwner(proposals: LoreProposals) {
       const number = numberOf(id, "proposal");
       const outcome = await proposals.approve(user, number, { ...(edit.text === undefined ? {} : { text: edit.text }), ...(edit.title === undefined ? {} : { title: edit.title }), ...(edit.keys === undefined ? {} : { keys: edit.keys }), ...(edit.book === undefined ? {} : { book: edit.book }) } satisfies ApprovalEdit);
       const write = written(outcome);
-      const proposal = proposals.one(user, number);
+      const proposal = await proposals.one(user, number);
       if (proposal === null) throw new Error(`The proposal ${number} was approved and cannot be read back.`);
       return { proposal, write };
     },
@@ -75,7 +75,7 @@ export function proposalOwner(proposals: LoreProposals) {
     },
 
     /** Every write RPE made to his lore, newest first, a page at a time. */
-    writes(user: string, ask: { after?: string; limit?: number }): { items: LoreWriteView[]; next: string | null } {
+    writes(user: string, ask: { after?: string; limit?: number }): Promise<{ items: LoreWriteView[]; next: string | null }> {
       const from = after(ask.after);
       return proposals.writesMade(user, { ...(from === undefined ? {} : { after: from }), ...(ask.limit === undefined ? {} : { limit: ask.limit }) });
     },
@@ -84,7 +84,7 @@ export function proposalOwner(proposals: LoreProposals) {
     async putBack(user: string, id: string): Promise<{ write: LoreWriteView; of: LoreWriteView }> {
       const number = numberOf(id, "write");
       const write = written(await proposals.putBack(user, number));
-      const of = write.of === null ? null : proposals.writeOne(user, write.of);
+      const of = write.of === null ? null : await proposals.writeOne(user, write.of);
       if (of === null) throw new Error(`The write ${number} was put back and cannot be read back.`);
       return { write, of };
     },

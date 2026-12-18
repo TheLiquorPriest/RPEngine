@@ -14,7 +14,7 @@
 // first briefing from the database half alone, and again whenever the text it would hold differs from
 // the file (an entry changed in Lumiverse, or a run in another chat that changed lines this chat shares).
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { LinesPart } from "../app/guidance";
@@ -279,7 +279,7 @@ function joined(entry: LoreCatalogEntry, held: Held | undefined, bound: Bound | 
 
 export interface LoreIndexDeps {
   lore: Lore;
-  db: Database;
+  db: PgDb;
   writes: LoreWrites;
   /** What each reading of the overlays sees: the story's overlays as the store folded them at its point. */
   path: LorePath;
@@ -481,7 +481,7 @@ export class LoreIndex {
     const chat = `${at.user}\u0000${at.chat}`;
     const kept = this.#joined.get(chat);
     const same = kept !== undefined && kept.catalog.length === catalog.length && kept.catalog.every((e, i) => e === catalog[i]);
-    const held = same && kept.written === written ? kept.held : this.rows(at.user, catalog);
+    const held = same && kept.written === written ? kept.held : await this.rows(at.user, catalog);
     const bound = await this.bindings(at, catalog);
     if (same && held === kept.held && sameBound(kept.bound, bound)) return [...kept.entries];
     const entries = catalog.map((entry) => joined(entry, held.get(placeOf(entry)), bound.get(entry.id)));
@@ -495,7 +495,7 @@ export class LoreIndex {
    */
   async ofWorld(user: string, world: WorldDoc, lines: LinesPart | undefined): Promise<{ text: string; books: { id: string; name: string; entries: number }[] }> {
     const catalog = await this.deps.lore.worldCatalog(user, world);
-    const held = this.rows(user, catalog);
+    const held = await this.rows(user, catalog);
     const entries = catalog.map((entry) => joined(entry, held.get(placeOf(entry)), undefined));
     const books = new Map<string, { id: string; name: string; entries: number }>();
     for (const e of entries) {
@@ -513,7 +513,7 @@ export class LoreIndex {
    */
   private async bindings(at: LoreAt, catalog: readonly LoreCatalogEntry[], preReadWorld?: WorldAt | null): Promise<Map<string, Bound>> {
     const world = preReadWorld !== undefined ? preReadWorld : await this.deps.lore.worldAtOffThread(at);
-    const stored = storedBindings(this.deps.db, at.user);
+    const stored = await storedBindings(this.deps.db, at.user);
     // Each record's name, read once however many entries are bound to it.
     const names = new Map<string, { what: string; linked: boolean }>();
     const read = (r: BindingRow): { what: string; linked: boolean } => {
@@ -740,22 +740,20 @@ export class LoreIndex {
       return entry === undefined ? [] : [{ entry, lines: l }];
     });
     const world = await this.deps.lore.worldAtOffThread(at);
-    await this.deps.writes.run((db) => {
-      const put = db.query<unknown, [string, string, string, string, string | null, string | null, string, string, string, number]>(
-        `INSERT INTO lore_index (user, world, entry, revision, kind, line, related, fields, by, written) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (user, world, entry, revision) DO UPDATE SET kind = excluded.kind, line = excluded.line, related = excluded.related, fields = excluded.fields, by = excluded.by, written = excluded.written`,
-      );
+    await this.deps.writes.run(async (db) => {
       for (const { entry, lines: l } of kept) {
-        put.run(at.user, entry.world, entry.id, l.revision, l.kind, l.line, JSON.stringify(l.related), JSON.stringify(l.fields ?? {}), by, now);
-        // What the run says the entry defines is its bindings, each to the record by its id: the run's latest replaces its earlier ones, and the owner's stand over them.
-        putBindings(db, at.user, entry.id, "run", l.defines.map((b) => ({ ...resolveRecord(world, b.what), aspect: b.aspect })), l.revision, now);
+        await db.run(
+          `INSERT INTO lore_index ("user", world, entry, revision, kind, line, related, fields, by, written) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           ON CONFLICT ("user", world, entry, revision) DO UPDATE SET kind = EXCLUDED.kind, line = EXCLUDED.line, related = EXCLUDED.related, fields = EXCLUDED.fields, by = EXCLUDED.by, written = EXCLUDED.written`,
+          [at.user, entry.world, entry.id, l.revision, l.kind, l.line, JSON.stringify(l.related), JSON.stringify(l.fields ?? {}), by, now],
+        );
+        await putBindings(db, at.user, entry.id, "run", l.defines.map((b) => ({ ...resolveRecord(world, b.what), aspect: b.aspect })), l.revision, now);
       }
     }, "keeping lore index lines");
     this.#linesWritten++;
-    // What was written is no longer held for the job that was handed it.
     if (job !== undefined) for (const { entry, lines: l } of kept) this.#claims.delete(claimOf(at.user, { ...entry, revision: l.revision }));
     await this.keepFiles(at);
-    const held = this.rows(at.user, kept.map((k) => k.entry));
+    const held = await this.rows(at.user, kept.map((k) => k.entry));
     const bound = await this.bindings(at, kept.map((k) => k.entry), world);
     return lines.map((l): LoreIndexOutcome => {
       const entry = catalog.get(l.id);
@@ -774,18 +772,17 @@ export class LoreIndex {
       return typeof given === "string" ? given : JSON.stringify(given);
     };
     const world = await this.deps.lore.worldAtOffThread(at);
-    await this.deps.writes.run((db) => {
-      db.query<unknown, [string, string, string]>("INSERT OR IGNORE INTO lore_index_own (user, world, entry) VALUES (?, ?, ?)").run(at.user, entry.world, entry.id);
+    await this.deps.writes.run(async (db) => {
+      await db.run('INSERT INTO lore_index_own ("user", world, entry) VALUES ($1, $2, $3) ON CONFLICT ("user", world, entry) DO NOTHING', [at.user, entry.world, entry.id]);
       for (const field of LORE_INDEX_FIELDS) {
         if (field === "defines" || !(field in edit)) continue;
-        db.query<unknown, [string | null, number, string, string, string]>(`UPDATE lore_index_own SET own_${field} = ?, edited = ? WHERE user = ? AND world = ? AND entry = ?`).run(value(field), now, at.user, entry.world, entry.id);
+        await db.run(`UPDATE lore_index_own SET own_${field} = $1, edited = $2 WHERE "user" = $3 AND world = $4 AND entry = $5`, [value(field), now, at.user, entry.world, entry.id]);
       }
-      // His own bindings stand over a run's and outlive a run that redoes the entry; null takes them off, and the run's show again.
-      if ("defines" in edit) putBindings(db, at.user, entry.id, "owner", (edit.defines ?? []).map((b) => ({ ...resolveRecord(world, b.what), aspect: b.aspect })), null, now);
+      if ("defines" in edit) await putBindings(db, at.user, entry.id, "owner", (edit.defines ?? []).map((b) => ({ ...resolveRecord(world, b.what), aspect: b.aspect })), null, now);
     }, "keeping your edit of the lore index");
     this.#linesWritten++;
     await this.keepFiles(at);
-    return joined(entry, this.rows(at.user, [entry]).get(placeOf(entry)), (await this.bindings(at, [entry], world)).get(entry.id));
+    return joined(entry, (await this.rows(at.user, [entry])).get(placeOf(entry)), (await this.bindings(at, [entry], world)).get(entry.id));
   }
 
   /**
@@ -853,14 +850,16 @@ export class LoreIndex {
   }
 
   /** The index's rows for these entries, by where each is kept. */
-  private rows(user: string, entries: readonly Pick<LoreCatalogEntry, "world" | "id">[]): Map<string, Held> {
+  private async rows(user: string, entries: readonly Pick<LoreCatalogEntry, "world" | "id">[]): Promise<Map<string, Held>> {
     const worlds = [...new Set(entries.map((e) => e.world))];
     const out = new Map<string, Held>();
     if (worlds.length === 0) return out;
     const wanted = new Set(entries.map(placeOf));
-    const marks = worlds.map(() => "?").join(", ");
-    // Prepared rather than cached: the statement's shape changes with the number of worlds asked about.
-    const runs = this.deps.db.prepare<IndexRow, string[]>(`SELECT world, entry, revision, kind, line, related, fields FROM lore_index WHERE user = ? AND world IN (${marks}) ORDER BY written DESC, rowid DESC`).all(user, ...worlds);
+    const marks = worlds.map((_, i) => `$${i + 2}`).join(", ");
+    const runs = await this.deps.db.all<IndexRow>(
+      `SELECT world, entry, revision, kind, line, related, fields FROM lore_index WHERE "user" = $1 AND world IN (${marks}) ORDER BY written DESC, entry DESC`,
+      [user, ...worlds],
+    );
     for (const row of runs) {
       const place = placeOf({ world: row.world, id: row.entry });
       if (!wanted.has(place)) continue;
@@ -868,7 +867,10 @@ export class LoreIndex {
       held.runs.push(row);
       out.set(place, held);
     }
-    const owns = this.deps.db.prepare<OwnRow, string[]>(`SELECT world, entry, own_kind, own_line, own_related FROM lore_index_own WHERE user = ? AND world IN (${marks})`).all(user, ...worlds);
+    const owns = await this.deps.db.all<OwnRow>(
+      `SELECT world, entry, own_kind, own_line, own_related FROM lore_index_own WHERE "user" = $1 AND world IN (${marks})`,
+      [user, ...worlds],
+    );
     for (const row of owns) {
       const place = placeOf({ world: row.world, id: row.entry });
       if (!wanted.has(place)) continue;

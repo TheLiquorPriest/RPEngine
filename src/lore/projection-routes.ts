@@ -36,7 +36,7 @@ const refreshedReply = shape.named(
 export function projectionOps(projection: LoreProjection) {
   return {
     /** Whether the chat has the projection book on (the setting `lore.projection`) and the book RPE made for it. */
-    state: async (user: string, chat: string) => ({ on: await projection.on(user, chat), book: projection.book(user, chat) }),
+    state: async (user: string, chat: string) => ({ on: await projection.on(user, chat), book: await projection.book(user, chat) }),
     /** Applies the chat's `lore.projection` setting now: on, the book is made or rewritten from the path as it stands; off, a book made while it was on is taken away. */
     refresh: async (user: string, chat: string) => {
       const done = await projection.refresh(user, chat);
