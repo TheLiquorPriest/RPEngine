@@ -3,7 +3,7 @@
 // and squares drawn anew kept as that change. Each is recorded in the store as a turn's change, read
 // by the grid's functions, and taken back by a swipe like any other change.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { playedWorld } from "../../../src/engine/places-in-play";
 import { drawnOf, footprint, movingOf, blockersOf, indexOf, moveTime, type Drawn, type Moving } from "../../../src/packs/space/core/grid-model";
 import { MAP_DEFAULTS } from "../../../src/shared/map-config";
@@ -14,18 +14,25 @@ import type { JsonObject } from "../../../src/shared/json";
 import { readMap } from "../../../src/shared/maps";
 import type { MapDoc, WorldDoc } from "../../../src/shared/world";
 import type { StoreState } from "../../../src/store/types";
-import { hashOf, testStore } from "../../store/fixtures";
+import { hashOf, type TestStore, testStore } from "../../store/fixtures";
 import { CELLAR, OPEN, registry, worldWith } from "./fixtures";
 
+const stores: TestStore[] = [];
+afterEach(async () => {
+  for (const t of stores.splice(0)) await t.close();
+});
+
 /** A chat on `world` and a way to play a reply whose turn records `events`, or a swipe of one. */
-function chatOn(world: WorldDoc) {
-  const { s, revision } = testStore({ world });
-  s.createChat({ id: "c", revision });
-  const play = (message: string, events: JsonObject[], swipe = false) => {
-    const t = s.beginTurn({ chat: "c", kind: swipe ? "swipe" : "normal", target: swipe ? message : null });
-    const { changes } = events.length > 0 ? s.addChanges(t.id, events.map((e) => ({ lane: "engine" as const, op: String(e.type), value: e, by: "gm", source: "gm" as const }))) : { changes: [] };
-    s.tieTurn(t.id, { message, hash: hashOf(`${message} ${swipe}`), date: swipe ? 2 : 1 });
-    return { turn: t, changes, state: s.stateAt(t.id).state };
+async function chatOn(world: WorldDoc) {
+  const ts = await testStore({ world });
+  stores.push(ts);
+  const { s, revision } = ts;
+  await s.createChat({ id: "c", revision });
+  const play = async (message: string, events: JsonObject[], swipe = false) => {
+    const t = await s.beginTurn({ chat: "c", kind: swipe ? "swipe" : "normal", target: swipe ? message : null });
+    const { changes } = events.length > 0 ? await s.addChanges(t.id, events.map((e) => ({ lane: "engine" as const, op: String(e.type), value: e, by: "gm", source: "gm" as const }))) : { changes: [] };
+    await s.tieTurn(t.id, { message, hash: hashOf(`${message} ${swipe}`), date: swipe ? 2 : 1 });
+    return { turn: t, changes, state: (await s.stateAt(t.id)).state };
   };
   return { s, play };
 }
@@ -39,11 +46,11 @@ function layers(world: WorldDoc, state: StoreState, place: string): { drawn: Dra
 }
 
 describe("a door's state", () => {
-  test("a locked door shuts the way and the view, and a swipe of the turn that locked it leaves it as drawn", () => {
+  test("a locked door shuts the way and the view, and a swipe of the turn that locked it leaves it as drawn", async () => {
     const world = worldWith(CELLAR);
-    const { play } = chatOn(world);
+    const { play } = await chatOn(world);
     const cellar = { scope: "cellar" };
-    const locked = play("m1", [positionEvent(cellar, "odile", [2, 3], null), doorEvent(cellar, [5, 3], "locked")]);
+    const locked = await play("m1", [positionEvent(cellar, "odile", [2, 3], null), doorEvent(cellar, [5, 3], "locked")]);
     expect(locked.changes.map((c) => [c.op, c.applied])).toEqual([
       ["space.pos", true],
       ["space.door", true],
@@ -53,17 +60,17 @@ describe("a door's state", () => {
     expect(walk(now.drawn, now.moving, [2, 3], [8, 3])).toBeNull();
     expect(sees(now.drawn, now.moving, "odile", [8, 3])).toBe(false);
 
-    const swiped = play("m1", [], true);
+    const swiped = await play("m1", [], true);
     const before = layers(world, swiped.state, "cellar");
     expect(before.moving.doors).toEqual({});
     expect(walk(before.drawn, before.moving, [2, 3], [8, 3])?.distance).toBe(6);
     expect(sees(before.drawn, before.moving, [2, 3], [8, 3])).toBe(true);
   });
 
-  test("a door state for a place that is not there, or that is none of the three, does not apply", () => {
+  test("a door state for a place that is not there, or that is none of the three, does not apply", async () => {
     const world = worldWith(CELLAR);
-    const { play } = chatOn(world);
-    const r = play("m1", [doorEvent({ scope: "nowhere" }, [5, 3], "open"), { type: "space.door", data: { scope: "cellar", x: 4, y: 2, state: "ajar" } }]);
+    const { play } = await chatOn(world);
+    const r = await play("m1", [doorEvent({ scope: "nowhere" }, [5, 3], "open"), { type: "space.door", data: { scope: "cellar", x: 4, y: 2, state: "ajar" } }]);
     expect(r.changes.map((c) => [c.applied, c.reports.map((x) => x.code)])).toEqual([
       [false, ["missing_place"]],
       [false, ["bad_state"]],
@@ -72,11 +79,11 @@ describe("a door's state", () => {
 });
 
 describe("a footprint and what it blocks", () => {
-  test("a cart two squares by one blocks the way and not the view, and moves with its square", () => {
+  test("a cart two squares by one blocks the way and not the view, and moves with its square", async () => {
     const world = worldWith(OPEN);
     world.entities.cart = { id: "cart", kind: "item", name: "Hand cart", tier: "background", fields: { place: "market_square" }, relations: [] } as WorldDoc["entities"][string];
-    const { play } = chatOn(world);
-    const r = play("m1", [positionEvent({ scope: "market_square" }, "cart", [2, 3], null), shapeEvent("cart", { size: [2, 1], blocks: { way: true } })]);
+    const { play } = await chatOn(world);
+    const r = await play("m1", [positionEvent({ scope: "market_square" }, "cart", [2, 3], null), shapeEvent("cart", { size: [2, 1], blocks: { way: true } })]);
     const { drawn, moving } = layers(world, r.state, "market_square");
     expect(moving.pieces.cart).toEqual({ at: [2, 3], size: [2, 1], blocks: { way: true, view: false } });
     expect(footprint(drawn, moving, "cart").map((i) => i - (indexOf(drawn, [2, 3]) ?? 0))).toEqual([0, 1]);
@@ -85,7 +92,7 @@ describe("a footprint and what it blocks", () => {
     expect(sees(drawn, moving, [1, 3], [5, 3])).toBe(true);
     expect(walk(drawn, moving, [1, 3], [5, 3])?.squares.some(([, row]) => row !== 3)).toBe(true);
     // One square that blocks nothing takes the footprint away.
-    const back = play("m2", [shapeEvent("cart", {})]);
+    const back = await play("m2", [shapeEvent("cart", {})]);
     expect(layers(world, back.state, "market_square").moving.pieces.cart).toEqual({ at: [2, 3] });
   });
 });
@@ -117,9 +124,9 @@ describe("what a map draws that today's could not", () => {
 });
 
 describe("squares drawn anew", () => {
-  test("a bar drawn across a room, kept as that change, lets the view over it and not the way", () => {
+  test("a bar drawn across a room, kept as that change, lets the view over it and not the way", async () => {
     const world = worldWith(OPEN);
-    const { play } = chatOn(world);
+    const { play } = await chatOn(world);
     const across: [number, number][] = [
       [1, 3],
       [2, 3],
@@ -127,7 +134,7 @@ describe("squares drawn anew", () => {
       [4, 3],
       [5, 3],
     ];
-    const r = play("m1", [squaresEvent("market_floor", across.map((at) => ({ at, symbol: "b" })), { b: BAR_CELL })]);
+    const r = await play("m1", [squaresEvent("market_floor", across.map((at) => ({ at, symbol: "b" })), { b: BAR_CELL })]);
     expect(r.changes.map((c) => [c.op, c.applied])).toEqual([["space.squares", true]]);
     const { drawn, moving } = layers(world, r.state, "market_square");
     expect(drawn.seeThrough.size).toBe(5);
@@ -135,7 +142,7 @@ describe("squares drawn anew", () => {
     expect(walk(drawn, moving, [3, 1], [3, 5])).toBeNull();
     expect(drawnOf(world, "market_square")?.blocked.size).toBe(0);
     // A legend the format cannot read is not applied.
-    const bad = play("m2", [squaresEvent("market_floor", [{ at: [1, 1], symbol: "q" }], { q: { place: "nowhere at all" } })]);
+    const bad = await play("m2", [squaresEvent("market_floor", [{ at: [1, 1], symbol: "q" }], { q: { place: "nowhere at all" } })]);
     expect(bad.changes.map((c) => [c.applied, c.reports.map((x) => x.code)])).toEqual([[false, ["bad_legend"]]]);
   });
 });

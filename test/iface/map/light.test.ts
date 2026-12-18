@@ -2,18 +2,23 @@
 // place; sight says whether the target stands lit and whether it is past the sight radius, as facts.
 // Through the tools as a model meets them. Every name here is made up.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { gridMoves, mapLines, shippedTexts } from "../../../src/iface/index";
 import { INN, worldWith } from "./fixtures";
-import { dataOf, rig, texts } from "../rig";
+import { dataOf, type Rig, rig, texts } from "../rig";
 
 const src = { source: { from: "prose", message: "m-9" } };
+const rigs: Rig[] = [];
+afterEach(async () => {
+  for (const t of rigs.splice(0)) await t.close?.();
+});
 
 /** The inn's common room, Wren at one end of it and Odile at the other, and a sight that reaches `radius` squares. */
 async function inn(radius: number) {
   const world = worldWith(INN);
   world.mapSettings = { display: "knowledge", grid: { movement: false, sightRadius: radius } };
   const t = await rig({ grid: gridMoves(await mapLines(shippedTexts())) }, world);
+  rigs.push(t);
   const placed = await t.call("map_place", { at: "The Common Room", pieces: [{ who: "Wren", square: [2, 5] }, { who: "Odile", square: [11, 5] }], ...src });
   expect(placed.error).toBeUndefined();
   return t;

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { playedWorld } from "../../../src/engine/places-in-play";
 import { initialState } from "../../../src/engine/world-state";
 import { drawnOf, movingOf, squareAt, standsAt, type Drawn } from "../../../src/packs/space/core/grid-model";
@@ -7,8 +7,13 @@ import { between } from "../../../src/packs/space/core/grid-measure";
 import { positionChange } from "../../../src/iface/map/record";
 import type { WorldDoc } from "../../../src/shared/world";
 import type { ChangeInput, ChangeRow } from "../../../src/store/types";
-import { testStore } from "../../store/fixtures";
+import { type TestStore, testStore } from "../../store/fixtures";
 import { registry, TOWN, worldWith } from "./fixtures";
+
+const stores: TestStore[] = [];
+afterEach(async () => {
+  for (const t of stores.splice(0)) await t.close();
+});
 
 /** The town drawn a block to a square, with Wren and Bram both in the Crooked Kettle, on its square of the town. */
 function townWorld(): WorldDoc {
@@ -24,10 +29,12 @@ function grid(world: WorldDoc, place: string): Drawn {
 }
 
 /** A store over `world` with one chat and an open turn, and a way to record changes in it as the GM. */
-function chatOn(world: WorldDoc) {
-  const { s, revision } = testStore({ world });
-  s.createChat({ id: "c", revision });
-  const turn = s.beginTurn({ chat: "c", kind: "normal" });
+async function chatOn(world: WorldDoc) {
+  const ts = await testStore({ world });
+  stores.push(ts);
+  const { s, revision } = ts;
+  await s.createChat({ id: "c", revision });
+  const turn = await s.beginTurn({ chat: "c", kind: "normal" });
   const record = (changes: ChangeInput[]) => s.addChanges(turn.id, changes.map((c) => ({ ...c, by: "gm", source: "gm" as const })));
   return { record, start: initialState(world, revision, registry()) };
 }
@@ -35,7 +42,7 @@ function chatOn(world: WorldDoc) {
 const outcome = (rows: ChangeRow[]) => rows.map((c) => [c.op, c.applied, c.reports]);
 
 describe("a room grid over one square of a coarse map", () => {
-  test("places people where the coarse map alone could not", () => {
+  test("places people where the coarse map alone could not", async () => {
     const world = townWorld();
     const reg = registry();
     // The coarse map alone: the inn is one square of the town, 80 m across, and both stand on it.
@@ -48,20 +55,20 @@ describe("a room grid over one square of a coarse map", () => {
     ]);
     expect([between(town, coarse, "wren", "bram"), town.scale.metres]).toEqual([0, 80]);
     const apart = [positionChange({ scope: "crooked_kettle" }, "wren", [3, 3], null), positionChange({ scope: "crooked_kettle" }, "bram", [6, 4], null)];
-    expect(chatOn(world).record(apart).changes.map((c) => [c.applied, c.reports[0]?.code])).toEqual([
+    expect((await (await chatOn(world)).record(apart)).changes.map((c) => [c.applied, c.reports[0]?.code])).toEqual([
       [true, "off_grid"],
       [true, "off_grid"],
     ]);
 
     // Laid over the inn's square: the map is the inn's own, and both are taken off the town's square.
-    const { record, start } = chatOn(world);
+    const { record, start } = await chatOn(world);
     const laid = layOverSquare(world, start, "thornbury", [3, 2], { id: "kettle_taproom", title: "The taproom", rows: plainRows(8, 6, [[1, 3]]) });
     expect(laid.scope).toBe("crooked_kettle");
     expect(laid.reports).toEqual([]);
     // The town's map draws the inn, so its square opens onto the room grid.
     expect(laid.changes.map((c) => c.op)).toEqual(["engine.world", "space.pos", "space.pos", "engine.world"]);
     expect(laid.opens).toBe("thornbury_streets");
-    const { changes, state } = record([...laid.changes, ...apart]);
+    const { changes, state } = await record([...laid.changes, ...apart]);
     expect(outcome(changes)).toEqual(["engine.world", "space.pos", "space.pos", "engine.world", "space.pos", "space.pos"].map((op) => [op, true, []]));
     expect(playedWorld(world, state.world).maps.thornbury_streets?.places?.find((p) => p.id === "crooked_kettle")?.opens).toBe("kettle_taproom");
     const played = playedWorld(world, state.world);
@@ -78,13 +85,13 @@ describe("a room grid over one square of a coarse map", () => {
     expect(drawnOf(played, "thornbury")?.id).toBe("thornbury_streets");
   });
 
-  test("where no place is drawn on the square, one is made there for the grid", () => {
+  test("where no place is drawn on the square, one is made there for the grid", async () => {
     const world = townWorld();
-    const { record, start } = chatOn(world);
+    const { record, start } = await chatOn(world);
     expect(layOverSquare(world, start, "thornbury", [4, 3], { id: "forge_floor", rows: plainRows(5, 4) }).reports).toEqual([{ code: "needs_place", values: { square: [4, 3] } }]);
     const laid = layOverSquare(world, start, "thornbury", [4, 3], { id: "forge_floor", rows: plainRows(5, 4) }, undefined, { id: "smithy", name: "The Smithy", made: true });
     expect(laid.scope).toBe("smithy");
-    const { changes, state } = record(laid.changes);
+    const { changes, state } = await record(laid.changes);
     expect(outcome(changes)).toEqual([
       ["engine.world", true, []],
       ["engine.world", true, []],
@@ -106,12 +113,12 @@ describe("a room grid over one square of a coarse map", () => {
 });
 
 describe("a grid laid for a place with no map", () => {
-  test("is recorded as the chat's own, and people stand on it", () => {
+  test("is recorded as the chat's own, and people stand on it", async () => {
     const world = worldWith();
-    const { record, start } = chatOn(world);
+    const { record, start } = await chatOn(world);
     const laid = layForPlace(world, start, "market_square", { id: "market_stalls", rows: plainRows(6, 5, [[3, 1]]) });
     expect(laid.changes.map((c) => c.op)).toEqual(["engine.world"]);
-    const { changes, state } = record([...laid.changes, positionChange({ scope: "market_square" }, "tam", [3, 3], null)]);
+    const { changes, state } = await record([...laid.changes, positionChange({ scope: "market_square" }, "tam", [3, 3], null)]);
     expect(outcome(changes)).toEqual([
       ["engine.world", true, []],
       ["space.pos", true, []],

@@ -2,17 +2,16 @@
 // of its places, the map settings, a map taken out, and what a chat changed kept into its world's draft,
 // the draft's other changes standing beside it.
 
-import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { HostTool, ToolCtx, ToolResult } from "../../../src/shared/host-contracts";
 import type { JsonObject } from "rp-harness/contracts";
 import { isRecord } from "../../../src/shared/json";
 import { WriteQueue } from "../../../src/app/database";
 import { hashJson } from "../../../src/shared/hash";
 import type { WorldDoc } from "../../../src/shared/world";
-import { migrateStore } from "../../../src/store/schema";
 import { openStore, type UserStore } from "../../../src/store/store";
 import { type EngineDeps, engineTools, shippedTexts, stateScan } from "../../../src/iface/index";
+import { openTestPgDb } from "../../helpers/pg-test";
 import { PORTS } from "../rig";
 import { Working } from "../../../src/engine/working";
 import { initialState } from "../../../src/engine/world-state";
@@ -25,18 +24,27 @@ const USER = "user-a";
 const CHAT = "chat-a";
 const SRC = { source: { from: "prose", message: "m-1" } } as const;
 
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
 /** A store over `world`, kept as a world with a draft of its own, with one chat and a first turn, and the engine's tools. */
 async function rig(world: WorldDoc) {
   const revision = hashJson(world);
-  const db = new Database(":memory:");
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
   const env = { registry: registry(), worlds: (r: string) => (r === revision ? world : undefined) };
   const store = openStore({ db, ...env });
   const writes = new WriteQueue(db, 10);
+  closers.push(async () => {
+    await writes.close();
+    await pg.close();
+  });
   const s: UserStore = store.user(USER);
-  await writes.run(() => {
-    s.worlds.putRevision(world.id, JSON.stringify(world), revision);
-    s.worlds.putIndex(world.id, JSON.stringify({ id: world.id, name: world.name, head: revision, loreBookId: null, revisions: [revision] }));
+  await writes.run(async () => {
+    await s.worlds.putRevision(world.id, JSON.stringify(world), revision);
+    await s.worlds.putIndex(world.id, JSON.stringify({ id: world.id, name: world.name, head: revision, loreBookId: null, revisions: [revision] }));
   });
   await writes.run(() => s.createChat({ id: CHAT, world: world.id, revision }));
   const first = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new" }));
@@ -54,8 +62,8 @@ async function rig(world: WorldDoc) {
 const texts = (r: ToolResult): string[] => r.content.flatMap((p) => (p.type === "text" ? [p.text] : []));
 
 /** The world's draft as the store keeps it. */
-function draftOf(s: UserStore, world: WorldDoc): { doc: WorldDoc; version: number } | null {
-  const read = s.worlds.draft(world.id);
+async function draftOf(s: UserStore, world: WorldDoc): Promise<{ doc: WorldDoc; version: number } | null> {
+  const read = await s.worlds.draft(world.id);
   if (read.bytes === null) return null;
   const raw: unknown = JSON.parse(new TextDecoder().decode(read.bytes));
   return isRecord(raw) ? { doc: raw.doc as WorldDoc, version: read.version } : null;
@@ -94,14 +102,14 @@ describe("today's map tools", () => {
     const squares = await t.call("map_edit", { at: "The Common Room", strokes: [{ symbol: "#", squares: [[3, 3]] }], ...SRC });
     expect(squares.error).toBeUndefined();
     // The draft changed elsewhere meanwhile: a place of the world's own was renamed there.
-    const base = t.s.worlds.draft(t.world.id);
+    const base = await t.s.worlds.draft(t.world.id);
     const elsewhere = { ...t.world, name: "Renamed in Build" };
     const wrote = await t.writes.run(() => t.s.worlds.writeDraft(t.world.id, JSON.stringify({ base: hashJson(t.world), doc: elsewhere, version: base.version + 1 }), base.version));
     expect(wrote).toEqual({ done: true, version: base.version + 1 });
     const kept = await t.call("world_keep", { maps: ["inn_room", "Road"] });
     expect(kept.error).toBeUndefined();
     expect(texts(kept).some((x) => x.startsWith("Kept in the world's draft, now at version 2"))).toBe(true);
-    const draft = draftOf(t.s, t.world);
+    const draft = await draftOf(t.s, t.world);
     expect(draft?.version).toBe(2);
     expect(draft?.doc.name).toBe("Renamed in Build");
     expect(draft?.doc.maps.inn_room?.layout?.[2]?.[2]).toBe("#");
