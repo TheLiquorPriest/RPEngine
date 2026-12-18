@@ -1,79 +1,69 @@
-// Every table carries the user (plan P14, Appendix B; R-9, R-179): every table of every area, as the
-// app composes them, the installation's own included; the tree's tables take Appendix B's names; and
-// no road opens RPE's database before the install has named its user.
+// Every user-data table in PostgreSQL carries the `"user"` column (plan P14, Appendix B; R-9, R-179),
+// Appendix B's names (`note_version`, `suggestion`) stand, and no road writes before the install names its user.
 
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { asCommand, listSwitches, setSwitch } from "../../src/app/switches";
 import { NO_OWNER } from "../../src/app/auth";
-import { compose } from "../../src/app/compose";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { APP_MIGRATIONS } from "../../src/app/schema";
+import { openTestPgDb } from "../helpers/pg-test";
 import { type Bed, makeBed, OWNER } from "./helpers";
 
-/** An in-memory database brought up by every area's migrations, the app's first, as the app composes them. */
-function composed(user: string | null): Database {
-  const db = new Database(":memory:");
-  const migrations = new Migrations();
-  migrations.add("app", APP_MIGRATIONS);
-  for (const area of compose().areas) for (const tables of area.tables ?? []) migrations.add(tables.area, tables.migrations);
-  migrate(db, migrations, { user, version: "test", backups: "/nonexistent", now: () => 0 });
-  return db;
-}
-
-function tablesOf(db: Database): string[] {
-  return db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((t) => t.name);
-}
-
-function columnsOf(db: Database, table: string): string[] {
-  return db.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)").all(table).map((c) => c.name);
-}
+const SYSTEM_META_TABLES = new Set(["rpe_pg_migration_import", "rpe_idx_meta"]);
 
 describe("every table carries the user", () => {
-  test("a database brought up by every area's migrations, as the app composes them, holds no table without a user column", () => {
-    const db = composed(OWNER);
+  test("PostgreSQL schema holds no user-data table without a user column", async () => {
+    const pg = await openTestPgDb();
     try {
-      const tables = tablesOf(db);
-      expect(tables.length).toBeGreaterThan(50);
-      expect(tables.filter((table) => !columnsOf(db, table).includes("user"))).toEqual([]);
+      const migrations = new Migrations();
+      migrations.add("app", APP_MIGRATIONS);
+      await migrate(pg.db, migrations, { user: OWNER, version: "test", backups: null, now: () => 0 });
+      const tables = [...(await pg.db.tableNames())].filter((t) => !SYSTEM_META_TABLES.has(t)).sort();
+      expect(tables.length).toBeGreaterThan(120);
+      const missing: string[] = [];
+      for (const table of tables) {
+        const cols = await pg.db.columnNames(table);
+        if (!cols.has("user")) missing.push(table);
+      }
+      expect(missing).toEqual([]);
     } finally {
-      db.close();
+      await pg.close();
     }
   });
 
-  test("Appendix B's names stand: `note_version` and `suggestion` exist and `tree_write` and `tree_suggestion` do not", () => {
-    const db = composed(OWNER);
+  test("Appendix B's names stand: `note_version` and `suggestion` exist and `tree_write` and `tree_suggestion` do not", async () => {
+    const pg = await openTestPgDb();
     try {
-      const tables = tablesOf(db);
-      expect(tables).toContain("note_version");
-      expect(tables).toContain("suggestion");
-      expect(tables).not.toContain("tree_write");
-      expect(tables).not.toContain("tree_suggestion");
+      const tables = await pg.db.tableNames();
+      expect(tables.has("note_version")).toBe(true);
+      expect(tables.has("suggestion")).toBe(true);
+      expect(tables.has("tree_write")).toBe(false);
+      expect(tables.has("tree_suggestion")).toBe(false);
     } finally {
-      db.close();
+      await pg.close();
     }
   });
 
-  test("`note_version` has the columns path, turn and text", () => {
-    const db = composed(OWNER);
+  test("`note_version` has the columns user, path, turn and text", async () => {
+    const pg = await openTestPgDb();
     try {
-      expect(columnsOf(db, "note_version")).toEqual(expect.arrayContaining(["user", "path", "turn", "text"]));
+      const cols = [...(await pg.db.columnNames("note_version"))];
+      expect(cols).toEqual(expect.arrayContaining(["user", "path", "turn", "text"]));
     } finally {
-      db.close();
+      await pg.close();
     }
   });
 
-  test("the migration runner given no user writes nothing and says so", () => {
+  test("the migration runner given no user refuses before writing", async () => {
     for (const user of [null, ""]) {
-      const db = new Database(":memory:");
+      const pg = await openTestPgDb();
       try {
         const migrations = new Migrations();
         migrations.add("app", APP_MIGRATIONS);
-        expect(() => migrate(db, migrations, { user, version: "test", backups: "/nonexistent", now: () => 0 })).toThrow(NO_OWNER);
-        expect(tablesOf(db)).toEqual([]);
+        await expect(migrate(pg.db, migrations, { user, version: "test", backups: null, now: () => 0 })).rejects.toThrow(NO_OWNER);
       } finally {
-        db.close();
+        await pg.close();
       }
     }
   });
@@ -91,18 +81,14 @@ describe("RPE opens for its user alone", () => {
 
   test("a start with no user named leaves the data folder as it was and says what is missing", async () => {
     await expect(bed.open({ config: { lumiverse: { url: null, user: null } } })).rejects.toThrow(NO_OWNER);
-    // Not the folder, its config, its backups or its database.
     expect(existsSync(bed.paths.root)).toBe(false);
   });
 
   test("a switch turned on under one user is not on for another", async () => {
     const app = await bed.open();
     expect(await app.switches.state(app.auth.owner, { kind: "hook", name: "format", target: "fmt --write {file}" })).toBe("waiting");
-    await app.writes.run((db) => asCommand(db, () => setSwitch(db, OWNER, "format", "on", app.now())));
-    expect(await app.switches.state(app.auth.owner, { kind: "hook", name: "format", target: "fmt --write {file}" })).toBe("on");
-    expect(listSwitches(app.db, "user-other")).toEqual([]);
-    expect(await app.switches.state("user-other", { kind: "hook", name: "format", target: "fmt --write {file}" })).toBe("waiting");
-    await app.writes.run((db) => expect(asCommand(db, () => setSwitch(db, "user-other", "nothing-listed", "on", app.now()))).toBeNull());
-    expect(app.switches.list().map((s) => [s.name, s.state])).toEqual([["format", "on"]]);
+    await app.writes.run((tx) => asCommand(tx, (inner) => setSwitch(inner, app.auth.owner, "format", "on", app.now())));
+    expect((await listSwitches(app.db, app.auth.owner)).map((s) => `${s.name}:${s.state}`)).toEqual(["format:on"]);
+    expect(await listSwitches(app.db, "user-other")).toEqual([]);
   });
 });

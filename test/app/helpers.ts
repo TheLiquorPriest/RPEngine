@@ -16,6 +16,7 @@ import type { KeyKind } from "../../src/app/auth";
 import type { CliIO } from "../../src/app/cli";
 import { configOf } from "../../src/app/config";
 import { isRecord } from "../../src/shared/json";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 
 export const OWNER = "user-owner";
 export const LUMIVERSE = "http://127.0.0.1:7860";
@@ -36,6 +37,7 @@ export async function makeBed(): Promise<Bed> {
   const clock = { now: Date.UTC(2026, 10, 13, 12, 0, 0) };
   const logs: string[] = [];
   const opened: App[] = [];
+  let pg: TestPgDatabase | null = null;
   const config = (extra: Record<string, unknown> = {}): AppConfig => configOf({ port: 0, lumiverse: { url: LUMIVERSE, user: OWNER }, ...extra }, {}, "the test's config");
   return {
     root,
@@ -44,12 +46,14 @@ export async function makeBed(): Promise<Bed> {
     logs,
     config,
     async open(options = {}) {
-      const app = await openApp({ paths, appFile: options.appFile, config: config(options.config), version: options.version ?? "1.0.0", areas: options.areas ?? [], ui: options.ui ?? null, now: () => clock.now, log: lineLog((line) => logs.push(line), () => clock.now) });
+      pg ??= await openTestPgDb();
+      const app = await openApp({ paths, appFile: options.appFile, config: config(options.config), version: options.version ?? "1.0.0", areas: options.areas ?? [], ui: options.ui ?? null, now: () => clock.now, log: lineLog((line) => logs.push(line), () => clock.now), postgres: pg.handle });
       opened.push(app);
       return app;
     },
     async remove() {
       for (const app of opened) await app.close();
+      await pg?.close();
       await rm(root, { recursive: true, force: true });
     },
   };

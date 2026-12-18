@@ -1,28 +1,23 @@
 // The index of vectors for search by meaning, on an index file of its own, with a made-up embedder: one number per letter of the alphabet.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { Embedded } from "../../src/shared/host-contracts";
 import { lineLog } from "../../src/app";
 import { IndexFile } from "../../src/app/index-file/index-file";
-import { Workers } from "../../src/app/workers/pool";
 import { MEANING_TABLE, MeaningIndex } from "../../src/search/meaning";
+import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 
 const letters = (text: string): number[] => [..."abcdefghijklmnopqrstuvwxyz"].map((l) => [...text.toLowerCase()].filter((c) => c === l).length);
 
-let dir = "";
-let workers: Workers;
+let pg: TestPgDatabase;
 let index: IndexFile;
 let embedded: string[] = [];
 let set = true;
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), "rpe-meaning-"));
   const log = lineLog(() => undefined);
-  workers = new Workers({ threads: 1, name: "the meaning test's pool", log });
-  index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 50, busyMs: 5000, log });
+  pg = await openTestPgDb();
+  index = await IndexFile.open({ db: pg.db, batch: 50, log });
   await index.table(MEANING_TABLE);
   embedded = [];
   set = true;
@@ -30,8 +25,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await index.close();
-  await workers.close();
-  rmSync(dir, { recursive: true, force: true });
+  await pg.close();
 });
 
 const meaning = (): MeaningIndex =>

@@ -1,11 +1,8 @@
 // A worker thread with nothing to do ends after the pool's idle time and lets its memory go; the next task starts another, and the
 // index file's writer opens the file again on its new thread.
 
-import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { openTestPgDb } from "../helpers/pg-test";
 import { appRoutes, lineLog, STATUS_PATH } from "../../src/app";
 import { Answers } from "../../src/app/answers";
 import { Builds } from "../../src/app/update";
@@ -49,12 +46,12 @@ test("sibling reads share immutable work and cancelling one waiter leaves the ot
   expect(await retained).toBe("present");
 });
 
-test("a thread with no task ends after the idle time, and the next task starts another; the index file's writer writes on after its thread ended", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "rpe-workers-"));
-  closing.push(async () => rmSync(dir, { recursive: true, force: true }));
+test("a thread with no task ends after the idle time, and the next task starts another; PostgreSQL IndexFile indexes and searches with 0 worker threads", async () => {
+  const pg = await openTestPgDb();
+  closing.push(() => pg.close());
   const workers = new Workers({ threads: 2, name: "the idle test's pool", log, idleMs: 20 });
   closing.push(() => workers.close());
-  const index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 50, busyMs: 5000, log });
+  const index = await IndexFile.open({ db: pg.db, batch: 50, log });
   closing.push(() => index.close());
 
   expect(await workers.run("parseJson", new TextEncoder().encode('{"a":1}'))).toEqual({ a: 1 });
@@ -62,22 +59,9 @@ test("a thread with no task ends after the idle time, and the next task starts a
   await until("the pool's thread to end", () => workers.running === 0);
   expect(await workers.run("parseJson", new TextEncoder().encode('{"b":2}'))).toEqual({ b: 2 });
 
+  expect(index.threads).toBe(0);
   await index.put("messages", "user-ann", [{ id: "m1", revision: "r1", scope: "chat-a", text: "the lamp turns" }]);
-  await until("the writer's thread to end", () => index.threads === 0);
-  const other = new Database(join(dir, "index.db"));
-  try {
-    other.run("BEGIN IMMEDIATE");
-    const writing = index.put("messages", "user-ann", [{ id: "m2", revision: "r1", scope: "chat-a", text: "the lamp is lit" }]);
-    // A reopened writer must still wait for the other connection. Release it on the main thread.
-    const release = setTimeout(() => other.run("COMMIT"), 250);
-    try {
-      expect(await writing).toEqual({ written: 1 });
-    } finally {
-      clearTimeout(release);
-    }
-  } finally {
-    other.close();
-  }
+  expect(await index.put("messages", "user-ann", [{ id: "m2", revision: "r1", scope: "chat-a", text: "the lamp is lit" }])).toEqual({ written: 1 });
   expect((await index.search("messages", "user-ann", "lamp", { limit: 10 })).map((hit) => hit.id).sort()).toEqual(["m1", "m2"]);
 });
 

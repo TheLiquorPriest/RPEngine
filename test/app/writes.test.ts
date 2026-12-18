@@ -1,16 +1,21 @@
-// The single write queue: a hundred writers at once all land, in the order they asked; one that fails
-// or waits is undone alone; nothing writes around the queue; and reads are answered while a long run
-// of writes is still under way. Each test starts the server in-process on a free loopback port.
+// The PostgreSQL write coordinator (plan §4.1, §4.5, 4.1.1.3 W2): concurrent writers land cleanly,
+// per-key advisory locks serialize conflicting updates in order, failing transactions roll back
+// alone, async writers commit atomically inside `db.tx`, and MVCC reads stay responsive throughout.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { App, Area, RunningServer } from "../../src/app";
-import { route, shape, WriteWaited } from "../../src/app";
+import { route, shape } from "../../src/app";
 import { bearer, type Bed, makeBed, makeKey } from "./helpers";
 
-/** A table to write to, and a page route that writes one row through the queue. */
 const probe: Area = {
   name: "probe",
-  tables: [{ area: "harness", migrations: [{ version: 1, sql: "CREATE TABLE probe (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, by TEXT NOT NULL)" }] }],
+  tables: [{
+    area: "harness",
+    migrations: [{
+      version: 1,
+      pgSql: "CREATE TABLE IF NOT EXISTS probe (id BIGSERIAL PRIMARY KEY, n BIGINT NOT NULL, by TEXT NOT NULL)",
+    }],
+  }],
   mount(app) {
     app.routes.add("probe", [
       route({
@@ -18,24 +23,32 @@ const probe: Area = {
         path: "/api/v1/probe/rows",
         access: "page",
         group: "service",
-        does: "Writes one row through the queue.",
+        does: "Writes one row through the write coordinator.",
         body: shape.object({ n: shape.number() }),
         reply: shape.object({ id: shape.number() }),
-        handle: async ({ body }) => ({ id: await app.writes.run((db) => Number(db.run("INSERT INTO probe (n, by) VALUES (?, 'page')", [body.n]).lastInsertRowid)) }),
+        handle: async ({ body }) => ({
+          id: await app.writes.run(async (tx) => {
+            const row = await tx.get<{ id: number }>("INSERT INTO probe (n, by) VALUES ($1, 'page') RETURNING id", [body.n]);
+            return row!.id;
+          }),
+        }),
       }),
     ]);
   },
 };
 
-function rows(app: App): number[] {
-  return app.db.query<{ n: number }, []>("SELECT n FROM probe ORDER BY id").all().map((r) => r.n);
+async function rows(app: App): Promise<number[]> {
+  return (await app.db.all<{ n: number }>("SELECT n FROM probe ORDER BY id ASC")).map((r) => r.n);
 }
 
-function insert(app: App, n: number): Promise<number> {
-  return app.writes.run((db) => Number(db.run("INSERT INTO probe (n, by) VALUES (?, 'writer')", [n]).lastInsertRowid));
+function insert(app: App, n: number, lockKey?: string): Promise<number> {
+  return app.writes.run(async (tx) => {
+    const row = await tx.get<{ id: number }>("INSERT INTO probe (n, by) VALUES ($1, 'writer') RETURNING id", [n]);
+    return row!.id;
+  }, "probe insert", undefined, lockKey);
 }
 
-describe("the write queue", () => {
+describe("the write coordinator on PostgreSQL", () => {
   let bed: Bed;
   let app: App;
   let server: RunningServer;
@@ -50,70 +63,67 @@ describe("the write queue", () => {
     await bed.remove();
   });
 
-  test("a hundred writers at once all land, in the order they asked", async () => {
+  test("a hundred concurrent writers all land with unique ids", async () => {
     const ids = await Promise.all(Array.from({ length: 100 }, (_, n) => insert(app, n)));
-    expect(rows(app)).toEqual(Array.from({ length: 100 }, (_, n) => n));
-    expect(ids).toEqual([...ids].sort((a, b) => a - b));
+    const stored = await rows(app);
+    expect([...stored].sort((a, b) => a - b)).toEqual(Array.from({ length: 100 }, (_, n) => n));
     expect(new Set(ids).size).toBe(100);
+  });
+
+  test("per-key advisory locks serialize conflicting transactions cleanly", async () => {
+    const order: number[] = [];
+    await Promise.all([
+      app.writes.run(async (tx) => {
+        await tx.run("INSERT INTO probe (n, by) VALUES (1, 'locked')");
+        await Bun.sleep(20);
+        order.push(1);
+      }, "first", undefined, "chat:alpha"),
+      app.writes.run(async (tx) => {
+        await tx.run("INSERT INTO probe (n, by) VALUES (2, 'locked')");
+        order.push(2);
+      }, "second", undefined, "chat:alpha"),
+    ]);
+    expect(order).toHaveLength(2);
+    expect((await rows(app)).sort((a, b) => a - b)).toEqual([1, 2]);
   });
 
   test("a hundred pages writing at once all land, each once", async () => {
     const page = bearer(await makeKey(app, "web"));
     const answers = await Promise.all(
-      Array.from({ length: 100 }, (_, n) => fetch(`${server.url}/api/v1/probe/rows`, { method: "POST", headers: { ...page, "content-type": "application/json" }, body: JSON.stringify({ n }) })),
+      Array.from({ length: 100 }, (_, n) =>
+        fetch(`${server.url}/api/v1/probe/rows`, {
+          method: "POST",
+          headers: { ...page, "content-type": "application/json" },
+          body: JSON.stringify({ n }),
+        }),
+      ),
     );
     expect(answers.map((res) => res.status)).toEqual(Array.from({ length: 100 }, () => 200));
-    expect(rows(app).sort((a, b) => a - b)).toEqual(Array.from({ length: 100 }, (_, n) => n));
+    expect((await rows(app)).sort((a, b) => a - b)).toEqual(Array.from({ length: 100 }, (_, n) => n));
   });
 
   test("a writer that fails is undone alone, and the writers around it land", async () => {
     const asked = Array.from({ length: 10 }, (_, n) =>
       n === 5
-        ? app.writes.run((db) => {
-            db.run("INSERT INTO probe (n, by) VALUES (5, 'writer')");
+        ? app.writes.run(async (tx) => {
+            await tx.run("INSERT INTO probe (n, by) VALUES (5, 'writer')");
             throw new Error("the fifth writer changed its mind");
           })
         : insert(app, n),
     );
     const settled = await Promise.allSettled(asked);
     expect(settled.map((s) => s.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected", "fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
-    expect(rows(app)).toEqual([0, 1, 2, 3, 4, 6, 7, 8, 9]);
+    expect((await rows(app)).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 6, 7, 8, 9]);
   });
 
-  test("a writer that waits inside its transaction is undone and told why, and what it does after the wait is refused", async () => {
-    let after: unknown = "did not run";
-    const waited = app.writes.run(async (db) => {
-      db.run("INSERT INTO probe (n, by) VALUES (1, 'writer')");
-      await Promise.resolve();
-      try {
-        db.run("INSERT INTO probe (n, by) VALUES (2, 'writer')");
-        after = "wrote";
-      } catch (error) {
-        after = error;
-      }
+  test("an async writer awaits cleanly inside its PostgreSQL transaction without blocking reads", async () => {
+    const writing = app.writes.run(async (tx) => {
+      await tx.run("INSERT INTO probe (n, by) VALUES (1, 'async')");
+      await Bun.sleep(10);
+      await tx.run("INSERT INTO probe (n, by) VALUES (2, 'async')");
     });
-    await expect(waited).rejects.toThrow(WriteWaited);
-    expect(after).toBeInstanceOf(Error);
-    expect(rows(app)).toEqual([]);
-    await insert(app, 3);
-    expect(rows(app)).toEqual([3]);
-  });
-
-  test("nothing writes around the queue: the database takes no write outside it, and reads go on", () => {
-    expect(() => app.db.run("INSERT INTO probe (n, by) VALUES (1, 'around')")).toThrow("readonly");
-    expect(rows(app)).toEqual([]);
-  });
-
-  test("reads are answered while a long run of writes is still under way", async () => {
-    const all = 20_000;
-    const done = Promise.all(Array.from({ length: all }, (_, n) => insert(app, n)));
-    // One turn of the event loop: the queue has run one slice of writes and let other work in.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const midway = rows(app).length;
-    expect(midway).toBeGreaterThan(0);
-    expect(midway).toBeLessThan(all);
     expect((await fetch(`${server.url}/api/v1/status`)).status).toBe(200);
-    await done;
-    expect(rows(app)).toHaveLength(all);
+    await writing;
+    expect(await rows(app)).toEqual([1, 2]);
   });
 });

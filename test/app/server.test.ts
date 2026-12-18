@@ -3,7 +3,7 @@
 // access allows. A route in the form is held to its declaration: what it does not take is refused,
 // when it is added and when it is asked. Each test starts the server in-process on a free loopback port.
 
-import { Database } from "bun:sqlite";
+import { openTestPgDb } from "../helpers/pg-test";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { App, QueryFields, Route, RunningServer } from "../../src/app";
 import { appRoutes, connectionRoutes, lineLog, RouteTable, rawRoute, route, shape, WritesClosed } from "../../src/app";
@@ -667,15 +667,15 @@ describe("the server", () => {
   });
 
   test("a JoinedTurnError thrown under a route is answered 409 in the one place, never 500, and nothing more is read or written", async () => {
-    const changes = (): number => app.db.query<{ n: number }, []>("SELECT total_changes() AS n").get()?.n ?? -1;
+    const changes = async (): Promise<number> => (await app.db.get<{ n: number }>("SELECT COALESCE(SUM(n_tup_ins + n_tup_upd + n_tup_del), 0) AS n FROM pg_stat_user_tables"))?.n ?? -1;
     const failures = (): string[] => bed.logs.filter((line) => line.includes(" error "));
     // What one ordinary request of a page costs the database, for what a refused one is held to.
-    const first = changes();
+    const first = await changes();
     expect((await fetch(`${server.url}/api/v1/probe/notes`, { headers: page })).status).toBe(200);
-    const ordinary = changes() - first;
+    const ordinary = (await changes()) - first;
     ran = 0;
 
-    const before = changes();
+    const before = await changes();
     const noted = await fetch(`${server.url}/api/v1/probe/turns/turn-held/note`, { method: "POST", headers: { ...page, "content-type": "application/json" }, body: JSON.stringify({ text: "A note." }) });
     expect(noted.status).toBe(409);
     expect(noted.headers.get("cache-control")).toBe("no-store");
@@ -686,7 +686,7 @@ describe("the server", () => {
     expect(await raw.json()).toEqual({ joined: { turn: "turn-held", joined: "turn-first" } });
     // Each handler ran once and stopped where it threw; the database was written no more than a request that answered.
     expect(ran).toBe(2);
-    expect(changes() - before).toBeLessThanOrEqual(2 * ordinary);
+    expect((await changes()) - before).toBeLessThanOrEqual(2 * ordinary);
     expect(failures()).toEqual([]);
 
     // A failure of the server's own is still one: 500, and logged.
@@ -771,21 +771,11 @@ describe("where the server listens", () => {
   });
 });
 
-test("an error of RPE's database once it is closed is told as the closed database's, by the kind and the words its handle threw, and no other error is", () => {
-  const db = new Database(":memory:");
-  const asked = db.query("SELECT 1");
-  const read = db.query("SELECT 2");
-  db.close();
-  const closed = closedErrorsOf(db, asked);
-  const thrown = (ask: () => unknown): unknown => {
-    try {
-      ask();
-    } catch (error) {
-      return error;
-    }
-    return null;
-  };
-  expect(closed(thrown(() => db.query("SELECT 3").get()))).toBe(true);
-  expect(closed(thrown(() => read.get()))).toBe(true);
+test("an error of RPE's database once it is closed is told as the closed database's, and no other error is", async () => {
+  const pg = await openTestPgDb();
+  const closed = closedErrorsOf(pg.db);
+  await pg.close();
+  const err = await pg.db.get("SELECT 3").then(() => null, (e: unknown) => e);
+  expect(closed(err)).toBe(true);
   expect(closed(new Error("the tide table is torn"))).toBe(false);
 });

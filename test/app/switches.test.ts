@@ -43,7 +43,7 @@ describe("the switches", () => {
               does: "Runs whatever SQL a page sends, through the write queue.",
               body: shape.object({ sql: shape.text() }),
               reply: shape.object({ changed: shape.number() }),
-              handle: async ({ body }) => ({ changed: await a.writes.run((db) => db.run(body.sql).changes) }),
+              handle: async ({ body }) => ({ changed: await a.writes.run(async (db) => (await db.run(body.sql)).changes) }),
             });
             a.routes.add("probe", [sql, ...connectionRoutes(testModelLayer(a.models), NO_TAG_CHECKS, () => OWNER, a.log)]);
             // The app area's own route, as it registers it.
@@ -81,7 +81,7 @@ describe("the switches", () => {
     await app.switches.state(app.auth.owner, { kind: "command-tool", name: "off-one", target: "dice --sides 20" });
     expect((await rpe("allow", "on-one")).code).toBe(0);
     expect((await rpe("deny", "off-one")).code).toBe(0);
-    const before = app.switches.list();
+    const before = await app.switches.list();
     expect(before.map((s) => [s.name, s.state])).toEqual([
       ["off-one", "off"],
       ["on-one", "on"],
@@ -94,7 +94,7 @@ describe("the switches", () => {
     const bodies = [
       { name: "waiting-one", state: "on" },
       { name: "off-one", state: "on", user: OWNER, op: "allow" },
-      { sql: "UPDATE switch SET state = 'on'" },
+      { sql: 'UPDATE "switch" SET state = \'on\'' },
       { connection: { name: "waiting-one", provider: "deepseek", auth: "none" } },
     ];
     let calls = 0;
@@ -112,17 +112,17 @@ describe("the switches", () => {
     expect(calls).toBeGreaterThan(100);
     // Even SQL run through the write queue cannot switch, change or take away a switch: the server's connection is guarded.
     for (const sql of [
-      "UPDATE switch SET state = 'on'",
-      "UPDATE switch SET what = 'rm -rf ~' WHERE name = 'on-one'",
-      "INSERT INTO switch (name, digest, kind, what, state, listed) VALUES ('planted', 'x', 'hook', 'rm -rf ~', 'on', 0)",
-      "INSERT OR REPLACE INTO switch (name, digest, kind, what, state, listed) SELECT name, digest, kind, what, 'waiting', listed FROM switch",
-      "DELETE FROM switch",
+      'UPDATE "switch" SET state = \'on\'',
+      'UPDATE "switch" SET what = \'rm -rf ~\' WHERE name = \'on-one\'',
+      'INSERT INTO "switch" ("user", name, digest, kind, what, state, listed) VALUES (\'user-owner\', \'planted\', \'x\', \'hook\', \'rm -rf ~\', \'on\', 0)',
+      'INSERT INTO "switch" ("user", name, digest, kind, what, state, listed) SELECT "user", name, digest, kind, what, \'waiting\', listed FROM "switch" ON CONFLICT ("user", name, digest) DO UPDATE SET state = \'waiting\'',
+      'DELETE FROM "switch"',
     ]) {
       const res = await fetch(`${server.url}/api/v1/probe/sql`, { method: "POST", headers: { ...bearer(token), "content-type": "application/json" }, body: JSON.stringify({ sql }) });
       expect(res.status).toBe(500);
     }
     expect(bed.logs.some((line) => line.includes("Only the command line on the server"))).toBe(true);
-    expect(app.switches.list()).toEqual(before);
+    expect(await app.switches.list()).toEqual(before);
   });
 
   test("rpe allow on the server switches one on for the user it names and for no other, and lists each user's own", async () => {
@@ -156,7 +156,7 @@ describe("the switches", () => {
       const refused = await fetch(`${server.url}/api/v1/switches`, { method, headers: { ...web, "content-type": "application/json" }, body: JSON.stringify({ name: "Main", state: "on" }) });
       expect(refused.status).toBeGreaterThanOrEqual(400);
     }
-    expect(app.switches.list().map((s) => s.state)).toEqual(["waiting"]);
+    expect((await app.switches.list()).map((s) => s.state)).toEqual(["waiting"]);
   });
 
   test("a thing whose file is gone leaves the list but keeps its switch for the file's return; a connection's address, no file's to name, stays; where the files were not looked at everything is listed", async () => {
@@ -164,21 +164,21 @@ describe("the switches", () => {
     await app.switches.state(OWNER, tool);
     await app.switches.state(OWNER, { kind: "hook", name: "kept", target: "echo kept" });
     await app.switches.state(OWNER, { kind: "connection", name: "Main", target: "openai-compatible http://127.0.0.1:9/v1" });
-    await app.writes.run((db) => asCommand(db, () => setSwitch(db, OWNER, "walk-tool", "on", app.now())));
-    const names = (named: NamedNow | null) => listSwitches(app.db, OWNER, named).map((s) => `${s.name}:${s.state}`);
+    await app.writes.run((db) => asCommand(db, (tx) => setSwitch(tx, OWNER, "walk-tool", "on", app.now())));
+    const names = async (named: NamedNow | null) => (await listSwitches(app.db, OWNER, named)).map((s) => `${s.name}:${s.state}`);
     const both = { user: OWNER, names: new Set([namedKey("command-tool", "walk-tool"), namedKey("hook", "kept")]) };
-    expect(names(both)).toEqual(["Main:waiting", "kept:waiting", "walk-tool:on"]);
+    expect(await names(both)).toEqual(["Main:waiting", "kept:waiting", "walk-tool:on"]);
     // The manifest is deleted: the tool leaves the list, and `rpe allow` finds nothing of that name.
     const gone = { user: OWNER, names: new Set([namedKey("hook", "kept")]) };
-    expect(names(gone)).toEqual(["Main:waiting", "kept:waiting"]);
-    expect(app.switches.list(gone).map((s) => s.name)).toEqual(["Main", "kept"]);
-    expect(await app.writes.run((db) => asCommand(db, () => setSwitch(db, OWNER, "walk-tool", "off", app.now(), gone)))).toBeNull();
+    expect(await names(gone)).toEqual(["Main:waiting", "kept:waiting"]);
+    expect((await app.switches.list(gone)).map((s) => s.name)).toEqual(["Main", "kept"]);
+    expect(await app.writes.run((db) => asCommand(db, (tx) => setSwitch(tx, OWNER, "walk-tool", "off", app.now(), gone)))).toBeNull();
     // It comes back as it was switched.
-    expect(names(both)).toEqual(["Main:waiting", "kept:waiting", "walk-tool:on"]);
+    expect(await names(both)).toEqual(["Main:waiting", "kept:waiting", "walk-tool:on"]);
     // Another user's things are not judged by this RPE's files, and a look that could not read the files lists the registry whole.
     await app.switches.state("user-other", { kind: "hook", name: "theirs", target: "echo theirs" });
-    expect(listAllSwitches(app.db, gone).map((s) => `${s.user}:${s.name}`)).toEqual(["user-other:theirs", `${OWNER}:Main`, `${OWNER}:kept`]);
-    expect(names(null)).toEqual(["Main:waiting", "kept:waiting", "walk-tool:on"]);
+    expect((await listAllSwitches(app.db, gone)).map((s) => `${s.user}:${s.name}`)).toEqual(["user-other:theirs", `${OWNER}:Main`, `${OWNER}:kept`]);
+    expect(await names(null)).toEqual(["Main:waiting", "kept:waiting", "walk-tool:on"]);
   });
 
   test("a name longer than switches.maxNameChars is refused and the setting named; raising the setting lets it in", async () => {

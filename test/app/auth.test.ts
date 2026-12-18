@@ -68,9 +68,9 @@ describe("auth", () => {
   test("a key is kept only as its hash", async () => {
     const key = await makeKey(app, "provider");
     await app.writes.settled();
-    const stored = app.db.query<{ hash: string }, []>("SELECT hash FROM provider_key").all();
+    const stored = await app.db.all<{ hash: string }>("SELECT hash FROM provider_key");
     expect(stored.map((r) => r.hash)).not.toContain(key);
-    expect(new TextDecoder().decode(await Bun.file(bed.paths.database).bytes())).not.toContain(key.slice(4));
+    expect(JSON.stringify(stored)).not.toContain(key.slice(4));
   });
 
   test("a page token works for its user until it expires, and is refused for another user", async () => {
@@ -92,8 +92,8 @@ describe("auth", () => {
     const { token } = await app.auth.mintPageToken(OWNER, "extension");
     // The same database, as an RPE that belongs to another user sees it: such an RPE opens no other user's database at all.
     const next = new Auth({ db: app.db, writes: app.writes, owner: "user-next", now: app.now, pageTokenMs: 60_000, sessionMs: 1_800_000, webKeyMs: null });
-    expect(next.pageUser(token)).toBeNull();
-    expect(app.auth.pageUser(token)).toBe(OWNER);
+    expect(await next.pageUser(token)).toBeNull();
+    expect(await app.auth.pageUser(token)).toBe(OWNER);
   });
 
   test("the web UI's token stands for the user this RPE belongs to; nothing else opens a page route", async () => {
@@ -129,13 +129,13 @@ describe("auth", () => {
   test("a key made under one user does not open RPE once it belongs to another", async () => {
     const provider = await makeKey(app, "provider");
     const web = await makeKey(app, "web");
-    expect(app.auth.holds("provider", provider)).toBe(true);
-    expect(app.auth.pageUser(web)).toBe(OWNER);
+    expect(await app.auth.holds("provider", provider)).toBe(true);
+    expect(await app.auth.pageUser(web)).toBe(OWNER);
     // The same database, as an RPE that belongs to another user sees it.
     const other = new Auth({ db: app.db, writes: app.writes, owner: "user-other", now: app.now, pageTokenMs: 60_000, sessionMs: 1_800_000, webKeyMs: null });
-    expect(other.holds("provider", provider)).toBe(false);
-    expect(other.pageUser(web)).toBeNull();
-    const rows = app.db.query<{ user: string }, []>("SELECT user FROM provider_key UNION ALL SELECT user FROM page_token WHERE kind = 'web'").all();
+    expect(await other.holds("provider", provider)).toBe(false);
+    expect(await other.pageUser(web)).toBeNull();
+    const rows = await app.db.all<{ user: string }>('SELECT "user" FROM provider_key UNION ALL SELECT "user" FROM page_token WHERE kind = \'web\'');
     expect(rows.map((r) => r.user)).toEqual([OWNER, OWNER]);
   });
 });

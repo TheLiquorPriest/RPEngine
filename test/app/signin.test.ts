@@ -118,7 +118,7 @@ describe("signing in to the web app", () => {
     expect(opened.lumiverse.token).toMatch(/^owner:/);
     expect(await who(opened.session)).toBe("web shell");
     expect(accounts.live.has(opened.lumiverse.token)).toBe(true);
-    expect(JSON.stringify([...app.db.query("SELECT * FROM page_token").all()])).not.toContain("invented owner password");
+    expect(JSON.stringify(await app.db.all("SELECT * FROM page_token"))).not.toContain("invented owner password");
     expect((await post(SIGNOUT_PATH, {}, opened.session)).status).toBe(204);
     expect(accounts.live.has(opened.lumiverse.token)).toBe(false);
 

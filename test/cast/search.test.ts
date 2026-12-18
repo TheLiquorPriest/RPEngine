@@ -8,7 +8,7 @@ import type { AgentRef, ToolResult } from "../../src/shared/host-contracts";
 import type { JsonObject } from "rp-harness/contracts";
 import { lineLog } from "../../src/app";
 import { IndexFile } from "../../src/app/index-file/index-file";
-import { Workers } from "../../src/app/workers/pool";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CAST_DEFAULTS } from "../../src/cast/kit";
 import { memoriesNow, strongestFirst, touches } from "../../src/cast/memory";
 import { type CastWrite } from "../../src/cast/record";
@@ -24,14 +24,12 @@ afterEach(async () => {
 
 /** The index file on a folder of its own, with what is sent to it and asked of it counted. */
 async function openIndex(): Promise<{ port: MemoryIndexPort; sent: { docs: number; searches: number } }> {
-  const dir = mkdtempSync(join(tmpdir(), "rpe-cast-search-"));
   const log = lineLog(() => undefined);
-  const workers = new Workers({ threads: 1, name: "the cast search test's pool", log });
-  const index = await IndexFile.open({ path: join(dir, "index.db"), workers, batch: 200, busyMs: 5000, log });
+  const pg = await openTestPgDb();
+  const index = await IndexFile.open({ db: pg.db, batch: 200, log });
   closers.push(async () => {
     await index.close();
-    await workers.close();
-    rmSync(dir, { recursive: true, force: true });
+    await pg.close();
   });
   const sent = { docs: 0, searches: 0 };
   const port: MemoryIndexPort = {
