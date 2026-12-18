@@ -115,7 +115,7 @@ async function knownAboutPerson(
   }
 
   // 2. Knowledge (rows, carried statements, and held secrets)
-  const ctx = minds(call);
+  const ctx = await minds(call);
   const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, { words: [], fact: null }, { struck: false, secrets: true }));
   for (const entry of known) {
     const score = matterScore(flatText(entry), tokens);
@@ -257,8 +257,8 @@ function says(item: CastItem, words: readonly string[]): boolean {
 }
 
 /** Who is in the cast on this path, and as what. */
-function castList(call: CastCall, reading: CastReading, reply: Reply): Reply {
-  const members = castOn(reading.record, charactersOf(call.deps.store.db, call.scope.user, reading.chats));
+async function castList(call: CastCall, reading: CastReading, reply: Reply): Promise<Reply> {
+  const members = castOn(reading.record, await charactersOf(call.deps.store.db, call.scope.user, reading.chats));
   if (members.length === 0) return reply.line("no_cast", {});
   return reply.data({ cast: members.map((m) => ({ ...whoView(m.character), casting: m.as, ...(m.pinned ? { pinned: true } : {}), ...(m.line !== null ? { line: m.line } : {}) })) }, { pretty: true });
 }
@@ -296,7 +296,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   if (knownAbout !== undefined) {
     const { db } = call.deps.store;
     const user = call.scope.user;
-    const allChars = charactersOf(db, user, reading.chats);
+    const allChars = await charactersOf(db, user, reading.chats);
     const rawWho = listOf(args.who).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim());
     let targets: Character[];
     if (rawWho.length === 0) {
@@ -307,7 +307,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
       const seen = new Set<string>();
       const near = nearOf(call);
       for (const said of rawWho) {
-        const found = findCharacter(db, user, reading.chats, said);
+        const found = await findCharacter(db, user, reading.chats, said);
         if (found === null) {
           return reply.line("no_character", { who: said, near: textOf(nearestOf(said, allChars.map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
         }
@@ -374,7 +374,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
     return given;
   };
   // A relationship is toward whoever it is by reference (a character, the world's person, or the name when it is neither), so a rename or a nickname finds it as the name written does.
-  const toward = typeof args.with === "string" && args.with.trim() !== "" ? towardOf(db, user, reading.chats, minds(call), args.with) : null;
+  const toward = typeof args.with === "string" && args.with.trim() !== "" ? await towardOf(db, user, reading.chats, await minds(call), args.with) : null;
   const towardThem = (item: CastItem): boolean => toward === null || item.fields.toward === toward.ref || nameKey(String(item.fields.with ?? "")) === nameKey(toward.name);
   const skip = typeof args.skip === "number" ? args.skip : 0;
   const more: { count: number; part: string; who?: string; skip: number; tokens?: number }[] = [];
@@ -383,7 +383,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
    * the answer is for the whole cast: a part with nothing in it is then left out, and the lines that say what is left out name the character. Says
    * whether the character holds anything of what was asked.
    */
-  const readRows = (character: Character, into: JsonObject, across: string | null, omitEmpty = across !== null, multiAll = false, omitted?: Record<string, number>, onBound?: () => void): boolean => {
+  const readRows = async (character: Character, into: JsonObject, across: string | null, omitEmpty = across !== null, multiAll = false, omitted?: Record<string, number>, onBound?: () => void): Promise<boolean> => {
     let held = false;
     for (const name of parts) {
       const rowPart = ROWS[name];
@@ -398,13 +398,12 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
       );
       if (omitEmpty && matches.length === 0) continue;
       held ||= matches.length > 0;
-      const view = (item: CastItem): JsonObject => (rowPart === "perception" ? { ...perceptionView(reading, item), ...(history ? { history: itemView(reading, item, true).history ?? [] } : {}) } : itemView(reading, item, history));
+      const view = async (item: CastItem): Promise<JsonObject> => (rowPart === "perception" ? { ...perceptionView(reading, item), ...(history ? { history: (await itemView(reading, item, true)).history ?? [] } : {}) } : await itemView(reading, item, history));
       if (multiAll) {
         const cap = Math.min(call.settings.queryItems, multiPartCap(rowPart));
         let shownItems: CastItem[];
         let omittedCount = 0;
         if (rowPart === "mind" && skip === 0 && matches.length > cap) {
-          // Prioritize live mind entries over carried imported files when capping.
           const live = matches.filter((m) => m.fields.kind !== IMPORTED_KIND);
           const carried = matches.filter((m) => m.fields.kind === IMPORTED_KIND);
           const keptLive = live.length > cap ? live.slice(-cap) : live;
@@ -414,18 +413,19 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
           shownItems = matches.filter((m) => keptSet.has(m));
           omittedCount = matches.length - shownItems.length;
         } else if (skip === 0 && matches.length > cap) {
-          // Keep the most recent entries in chronological order when capping multi-character all-parts queries.
           shownItems = matches.slice(-cap);
           omittedCount = matches.length - shownItems.length;
         } else {
           shownItems = matches.slice(skip, skip + cap);
           omittedCount = Math.max(0, matches.length - (skip + shownItems.length));
         }
-        into[name] = shownItems.map((item) => {
-          const b = boundMultiRow(rowPart, view(item));
+        const rendered: JsonObject[] = [];
+        for (const item of shownItems) {
+          const b = boundMultiRow(rowPart, await view(item));
           if (b.bounded) onBound?.();
-          return b.view;
-        });
+          rendered.push(b.view);
+        }
+        into[name] = rendered;
         if (omittedCount > 0) {
           if (omitted !== undefined) omitted[name] = omittedCount;
           onBound?.();
@@ -434,10 +434,15 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
       }
       const shown = matches.slice(skip, skip + call.settings.queryItems);
       const spec = gists ? ROW_GISTS[rowPart] : undefined;
-      into[name] = shown.map((item) => (spec === undefined ? view(item) : gist(spec, view(item))));
-      // What is left out is counted, and sized where a counter is given: an answer that is not the whole says how much more there is.
+      const renderedShown: JsonObject[] = [];
+      for (const item of shown) {
+        const v = await view(item);
+        renderedShown.push(spec === undefined ? v : gist(spec, v));
+      }
+      into[name] = renderedShown;
       const rest = matches.slice(skip + shown.length);
-      const left = rest.length > 0 ? sizeOf(rest.map(view), tokens) : undefined;
+      const restViews = rest.length > 0 ? await Promise.all(rest.map(view)) : [];
+      const left = rest.length > 0 ? sizeOf(restViews, tokens) : undefined;
       if (rest.length > 0) more.push({ count: rest.length, part: name, ...(across !== null ? { who: across } : {}), skip: skip + shown.length, ...(left !== undefined ? { tokens: left } : {}) });
     }
     return held;
@@ -460,14 +465,13 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
     if (casting === null) reply.line("not_cast", { who: character.name });
 
     if (parts.includes("sources") || parts.includes("base")) {
-      const base = baseOf(db, user, character.id, call.scope.chat);
-      const states = await sourcesNow(call.deps.sources, { user, chat: call.scope.chat }, bindingsOf(db, user, character.id), base.values());
+      const base = await baseOf(db, user, character.id, call.scope.chat);
+      const states = await sourcesNow(call.deps.sources, { user, chat: call.scope.chat }, await bindingsOf(db, user, character.id), base.values());
       if (parts.includes("sources")) data.sources = states.map(sourceView);
       if (parts.includes("base")) {
         const older = states.filter((s) => s.newer);
-        // Growth is laid over the base wherever the base is shown.
         const growth = growthOver(reading, character.id);
-        const versions = baseView(base, history ? baseHistory(db, user, character.id, call.scope.chat) : null);
+        const versions = baseView(base, history ? await baseHistory(db, user, character.id, call.scope.chat) : null);
         let shown: JsonObject;
         if (gists) {
           shown = Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one as JsonObject)) : gist(GISTS.base, v as JsonObject)]));
@@ -496,26 +500,24 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
     }
     if (parts.includes("casting") && (history || turn !== null)) {
       const item = castingOf(character);
-      if (item !== undefined) data.casting = itemView(reading, item, true);
+      if (item !== undefined) data.casting = await itemView(reading, item, true);
     }
 
-    readRows(character, data, across, false, multiAll, omitted, onBound);
-    // Asked of the whole record: what waits on it (`recordWaits`), as the Cast page counts it: the perceptions not taken in, the carried
-    // files not filed by name, and what is on its mind with its size and whether all of it is shown to its own agent whole.
+    await readRows(character, data, across, false, multiAll, omitted, onBound);
     if (part === undefined && turn === null) {
       const { tokens: count, start } = call.deps;
       const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
-      // What a job going on has in hand, and when its record was last put in order, from the chat's jobs as the Cast page reads them.
       const { at } = reading.record;
-      const began = at.turn === null ? Number.POSITIVE_INFINITY : (reading.user.turn(at.turn)?.created ?? Number.POSITIVE_INFINITY);
+      const began = at.turn === null ? Number.POSITIVE_INFINITY : ((await reading.user.turn(at.turn))?.created ?? Number.POSITIVE_INFINITY);
       const jobs = call.deps.jobs === undefined ? [] : await call.deps.jobs({ user, chat: call.scope.chat }, 0);
-      const [w] = recordWaits(reading.record, [character], reading.user.playedOf(at.turns), jobsAt(jobs, at, began, playedByIn(db, user, reading.chats)), size);
+      const [w] = recordWaits(reading.record, [character], await reading.user.playedOf(at.turns), jobsAt(jobs, at, began, await playedByIn(db, user, reading.chats)), size);
       if (w !== undefined) data.waits = { perceptions: w.untaken.length, files: w.files, mind: w.mind };
     }
-    // What it knows, as every reader of it reads it: its rows, what filing its carried notes will carry, and the lore secrets it holds.
     if (parts.includes("knowledge") && wrote === null) {
-      const ctx = minds(call);
-      const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
+      const ctx = await minds(call);
+      const rowsById = new Map<string, JsonObject>();
+      for (const item of reading.record.of(character.id, "knowledge", history)) rowsById.set(item.id, await itemView(reading, item, history));
+      const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => rowsById.get(item.id) ?? {} }));
       if (multiAll) {
         const cap = Math.min(call.settings.queryItems, MULTI_KNOWLEDGE_CAP);
         const isSecret = (k: JsonObject): boolean => k.held === true || typeof k.secret === "string";
@@ -554,12 +556,12 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   };
   // Multiple characters requested via `who: string[]`: resolve each in order and return their requested parts under `characters`.
   if (multiWho !== null) {
-    const allChars = charactersOf(db, user, reading.chats);
+    const allChars = await charactersOf(db, user, reading.chats);
     const targets: Character[] = [];
     const seen = new Set<string>();
     const near = nearOf(call);
     for (const said of multiWho) {
-      const found = findCharacter(db, user, reading.chats, said);
+      const found = await findCharacter(db, user, reading.chats, said);
       if (found === null) {
         return reply.line("no_character", { who: said, near: textOf(nearestOf(said, allChars.map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
       }
@@ -579,28 +581,26 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
     }
     return answered({ characters, ...(anyBounded ? { boundedHint: MULTI_BOUNDED_HINT } : {}) });
   }
-  // With no one named, the cast; asked of knowledge (or of a secret), who across the cast knows it; asked of a turn, each character that wrote in it, by name.
   if (typeof args.who !== "string" || args.who.trim() === "") {
     if (turn !== null) {
       const characters: JsonObject = {};
-      for (const c of charactersOf(db, user, reading.chats)) {
+      for (const c of await charactersOf(db, user, reading.chats)) {
         const mine: JsonObject = { id: c.id };
         const casting = parts.includes("casting") ? castingOf(c) : undefined;
-        if (casting !== undefined) mine.casting = itemView(reading, casting, true);
-        // A name two characters of the line share keeps both, the second by its id.
-        if (readRows(c, mine, c.name, true) || casting !== undefined) characters[characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`] = mine;
+        if (casting !== undefined) mine.casting = await itemView(reading, casting, true);
+        if ((await readRows(c, mine, c.name, true)) || casting !== undefined) characters[characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`] = mine;
       }
       return answered({ characters });
     }
-    if (part !== "knowledge" && typeof args.secret !== "string") return castList(call, reading, reply);
-    const knowers = await whoKnows(call, reading, charactersOf(db, user, reading.chats), ask);
+    if (part !== "knowledge" && typeof args.secret !== "string") return await castList(call, reading, reply);
+    const knowers = await whoKnows(call, reading, await charactersOf(db, user, reading.chats), ask);
     if (knowers.length === 0) return reply.line("no_knowers", {});
     return reply.data({ knowers }, { pretty: true });
   }
-  const character = findCharacter(db, user, reading.chats, args.who);
+  const character = await findCharacter(db, user, reading.chats, args.who);
   if (character === null) {
     const near = nearOf(call);
-    return reply.line("no_character", { who: args.who.trim(), near: textOf(nearestOf(args.who, charactersOf(db, user, reading.chats).map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
+    return reply.line("no_character", { who: args.who.trim(), near: textOf(nearestOf(args.who, (await charactersOf(db, user, reading.chats)).map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
   }
   return answered(await queryOne(character, null));
 }

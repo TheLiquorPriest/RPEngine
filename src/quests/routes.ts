@@ -64,45 +64,34 @@ async function standingAt(
   turn: string | null,
   selectTracks?: (views: readonly QuestView[], slice: QuestSlice) => readonly string[],
 ): Promise<Standing> {
-  // Keep only the target state (invalidated if `stateKey` changes) and this read's mark-keyed placed-change projections so
-  // historical trail folds past `statesPerChat` never evict and refold the target state or thrash earlier turns.
-  let heldHead: { key: string; folded: Folded } | null = null;
   const missed = new Map<string, Set<number>>();
-  const result = await deps.store.afar((): Standing | "no_turn" => {
-    const s: UserStore = deps.store.user(user);
-    // A chat RPE does not hold reads as an untouched one.
-    const row = s.chatOrUntouched(chat);
-    if (turn !== null) {
-      const t = s.turn(turn);
-      if (t?.chat !== chat) return "no_turn";
-      if (t.joined !== null) throw new JoinedTurnError(turn, t.joined);
-    }
-    const key = s.stateKey(chat, turn);
-    if (heldHead === null || heldHead.key !== key) {
-      heldHead = { key, folded: turn === null ? s.projectedHead(chat) : s.stateAt(turn) };
-    }
-    const folded = heldHead.folded;
-    const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);
-    const tracks = doc?.tracks ?? {};
-    const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
-    const slice = questSliceOf(folded.state);
-    const knows = (quest: string): boolean => {
-      const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
-      return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
-    };
-    // Each world stage's objectives met or not, and the way on that holds, as the engine reads the conditions on this record.
-    const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
-    const baseViews = questViews(tracks, slice, read);
-    let trailTracks: Readonly<Record<string, TrackDef>> = tracks;
-    if (selectTracks !== undefined) {
-      const picked = selectTracks(baseViews, slice);
-      trailTracks = Object.fromEntries(picked.flatMap((id) => (Object.hasOwn(tracks, id) ? [[id, tracks[id] as TrackDef]] : [])));
-    }
-    const trails = trailsOf(s, deps.store.env, chat, turn, trailTracks, folded.state.world.tracks, missed);
-    return { state: folded.state, views: withTrails(baseViews, tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
-  });
-  if (result === "no_turn") return refuse(deps, user, chat, 404, "no_turn", { id: turn ?? "" });
-  return result;
+  const s: UserStore = deps.store.user(user);
+  // A chat RPE does not hold reads as an untouched one.
+  const row = await s.chatOrUntouched(chat);
+  if (turn !== null) {
+    const t = await s.turn(turn);
+    if (t?.chat !== chat) return refuse(deps, user, chat, 404, "no_turn", { id: turn });
+    if (t.joined !== null) throw new JoinedTurnError(turn, t.joined);
+  }
+  const folded = turn === null ? await s.projectedHead(chat) : await s.stateAt(turn);
+  const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);
+  const tracks = doc?.tracks ?? {};
+  const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
+  const slice = questSliceOf(folded.state);
+  const knows = (quest: string): boolean => {
+    const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
+    return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
+  };
+  // Each world stage's objectives met or not, and the way on that holds, as the engine reads the conditions on this record.
+  const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
+  const baseViews = questViews(tracks, slice, read);
+  let trailTracks: Readonly<Record<string, TrackDef>> = tracks;
+  if (selectTracks !== undefined) {
+    const picked = selectTracks(baseViews, slice);
+    trailTracks = Object.fromEntries(picked.flatMap((id) => (Object.hasOwn(tracks, id) ? [[id, tracks[id] as TrackDef]] : [])));
+  }
+  const trails = await trailsOf(s, deps.store.env, chat, turn, trailTracks, folded.state.world.tracks, missed);
+  return { state: folded.state, views: withTrails(baseViews, tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
 }
 
 /**

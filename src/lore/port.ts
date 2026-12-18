@@ -333,8 +333,8 @@ export async function projectSearch(input: LoreSearchInput, store: Store, castNa
 
 export async function projectLore(input: LoreReadInput, store: Store, castName: NonNullable<LoreWorlds["castName"]>, host?: LoreBooks): Promise<LoreEntry[]> {
   const { lore, words, writes } = await snapshotLore(input, store, castName, host);
-  const notes = input.indexed ? storePath(store).overlays(input.scope.user, input.scope.chat, input.scope.turn) : [];
-  const reader = input.indexed ? new LoreIndex({ lore, db: store.db, writes, path: { overlays: () => notes }, file: { folder: () => null, lines: words } }) : lore;
+  const notes = input.indexed ? await storePath(store).overlays(input.scope.user, input.scope.chat, input.scope.turn) : [];
+  const reader = input.indexed ? new LoreIndex({ lore, db: store.db, writes, path: { overlays: async () => notes }, file: { folder: () => null, lines: words } }) : lore;
   return readFor(lore, reader, input, input.brief.limits);
 }
 

@@ -150,6 +150,8 @@ export class Reading {
     /** True when this reading stands over a named trial's state rather than the turn's staged state. */
     readonly fromTrial: boolean = false,
   ) {}
+  /** Cached result of `reviewHead(call, turn)` populated by async callers before running `merge`. */
+  reviewHeadValue: string | null | undefined = undefined;
 
   /**
    * The state the store folds for the call's scope, the scene's reality at its top, and its turn: at its turn, with what the turn has
@@ -158,33 +160,33 @@ export class Reading {
    * names an open trial of the turn (or `call.wakingWindow` names an open table trial when `call.trial` is absent), reads that trial's
    * state instead.
    */
-  static folded(call: ReadingCall): { state: StoreState; turn: TurnRow | null; fromTrial?: boolean } | Unreadable {
+  static async folded(call: ReadingCall): Promise<{ state: StoreState; turn: TurnRow | null; fromTrial?: boolean } | Unreadable> {
     const { store, env } = call.deps;
     const near = call.settings.nearMatches;
-    if (store.chat(call.scope.chat) === null) return { missing: "chat", id: call.scope.chat, exist: store.chats().slice(-near).map((c) => c.id) };
+    if ((await store.chat(call.scope.chat)) === null) return { missing: "chat", id: call.scope.chat, exist: (await store.chats()).slice(-near).map((c) => c.id) };
     let turn: TurnRow | null = null;
     if (call.scope.turn !== undefined) {
-      turn = store.turn(call.scope.turn);
-      if (turn === null || turn.chat !== call.scope.chat) return { missing: "turn", id: call.scope.turn, exist: store.line(call.scope.chat).slice(-near).map((t) => t.turn) };
+      turn = await store.turn(call.scope.turn);
+      if (turn === null || turn.chat !== call.scope.chat) return { missing: "turn", id: call.scope.turn, exist: (await store.line(call.scope.chat)).slice(-near).map((t) => t.turn) };
       if (turn.joined !== null) return { missing: "joined", id: turn.id, into: turn.joined };
       if (turn.status === "dropped") return { missing: "gone", id: turn.id, what: "turn" };
     }
     const explicitTrial = typeof call.trial === "string" && call.trial.trim() !== "" ? call.trial.trim() : undefined;
     if (explicitTrial !== undefined) {
       if (turn === null) return { missing: "trial", id: explicitTrial, exist: [] };
-      const open = store.trials.openByName(turn.id, explicitTrial);
-      if (open === null) return { missing: "trial", id: explicitTrial, exist: store.trials.openOfTurn(turn.id).map((t) => t.name) };
+      const open = await store.trials.openByName(turn.id, explicitTrial);
+      if (open === null) return { missing: "trial", id: explicitTrial, exist: (await store.trials.openOfTurn(turn.id)).map((t) => t.name) };
       return { state: foldInputsOnto(env, open.baseState, open.changes, turn.id), turn, fromTrial: true };
     }
     if (call.trial === undefined && call.wakingWindow !== undefined && turn !== null) {
-      const tableTrial = store.trials.openByName(turn.id, call.wakingWindow);
+      const tableTrial = await store.trials.openByName(turn.id, call.wakingWindow);
       if (tableTrial !== null) return { state: foldInputsOnto(env, tableTrial.baseState, tableTrial.changes, turn.id), turn, fromTrial: true };
     }
     try {
-      if (!call.agent.job && (!turn || ((call.tool === "world_query" || call.tool === "world_search") && store.projections.native(call.scope.chat, turn.id)))) {
-        return { state: store.projectedHead(call.scope.chat).state, turn };
+      if (!call.agent.job && (!turn || ((call.tool === "world_query" || call.tool === "world_search") && (await store.projections.native(call.scope.chat, turn.id))))) {
+        return { state: (await store.projectedHead(call.scope.chat)).state, turn };
       }
-      return { state: (turn ? store.stateFor(turn.id, call.agent.job ?? null) : store.headFor(call.scope.chat, call.agent.job ?? null)).state, turn };
+      return { state: (turn ? await store.stateFor(turn.id, call.agent.job ?? null) : await store.headFor(call.scope.chat, call.agent.job ?? null)).state, turn };
     } catch (error) {
       if (error instanceof JoinedTurnError) return { missing: "joined", id: error.turn, into: error.joined };
       throw error;
@@ -196,9 +198,9 @@ export class Reading {
    * with that reality's world. A reality not open on the line is told with those the call may reach (`reachable`). A world revision
    * that is kept is loaded; one that cannot be is a fault, and throws.
    */
-  static of(call: ReadingCall): Reading | Unreadable {
+  static async of(call: ReadingCall): Promise<Reading | Unreadable> {
     const { env } = call.deps;
-    const folded = Reading.folded(call);
+    const folded = await Reading.folded(call);
     if ("missing" in folded) return folded;
     const whole = folded.state;
     const state = call.reality === undefined ? whole : realityState(whole, call.reality);
@@ -258,14 +260,7 @@ export class Reading {
    */
   view(): TreeView {
     const { store } = this.call.deps;
-    const reality = this.call.reality;
-    try {
-      if (this.fromTrial || reality !== undefined || projected.has(this.whole)) this.tree ??= store.viewIn(this.state);
-      else this.tree ??= this.turn ? store.viewFor(this.turn.id, this.call.agent.job ?? null) : store.viewHeadFor(this.call.scope.chat, this.call.agent.job ?? null);
-    } catch (error) {
-      if (error instanceof JoinedTurnError) throw new ScopeError({ missing: "joined", id: error.turn, into: error.joined });
-      throw error;
-    }
+    this.tree ??= store.viewIn(this.state);
     return this.tree;
   }
 

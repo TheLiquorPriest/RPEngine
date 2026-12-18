@@ -133,10 +133,10 @@ function originOf(state: Readonly<WorldState>, drawn: Drawn): "world" | "laid" |
 
 export function mapRoutes(deps: MapRoutesDeps) {
   /** The chat's store: a chat RPE does not hold reads as an untouched one. A turn asked for is one of the chat's; a joined one is answered as a fact. */
-  const held = (user: string, chat: string, turn?: string): UserStore => {
+  const held = async (user: string, chat: string, turn?: string): Promise<UserStore> => {
     const s = deps.store.user(user);
     if (turn !== undefined) {
-      const row = s.turn(turn);
+      const row = await s.turn(turn);
       if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
     }
@@ -144,8 +144,8 @@ export function mapRoutes(deps: MapRoutesDeps) {
   };
 
   /** The chat's world as it plays at its head, or at `turn`, in the scene's reality or the one looked into: the revision it plays, the state, and the world as played. */
-  const played = (s: UserStore, chat: string, turn?: string, reality?: string): { doc: WorldDoc; state: WorldState; world: WorldDoc } => {
-    const state = stateIn((turn === undefined ? s.projectedHead(chat) : s.stateAt(turn)).state, chat, reality, deps.store.env.worlds).world;
+  const played = async (s: UserStore, chat: string, turn?: string, reality?: string): Promise<{ doc: WorldDoc; state: WorldState; world: WorldDoc }> => {
+    const state = stateIn((turn === undefined ? await s.projectedHead(chat) : await s.stateAt(turn)).state, chat, reality, deps.store.env.worlds).world;
     const doc = deps.store.env.worlds(state.revision);
     if (doc === undefined) throw new RouteError(409, `The world revision ${state.revision} of chat ${chat} is not to hand.`);
     return { doc, state, world: playedWorld(doc, state) };
@@ -154,11 +154,9 @@ export function mapRoutes(deps: MapRoutesDeps) {
   /** Records an edit of his, as every page's edit is, refused unless the scene is in the reality the page showed (`shown`, where it names one); a refusal the one way gives is the route's. */
   const edited = async (user: string, chat: string, request: JsonObject, tell: boolean | undefined, resolve: (head: Head, doc: WorldDoc) => { events: LedgerEvent[]; advised?: Report[] }, shown?: string) => {
     try {
-      await deps.store.afar(() => {
-        const s = deps.store.user(user);
-        const row = s.chat(chat);
-        if (row !== null && row.world !== null) s.headState(chat);
-      });
+      const s = deps.store.user(user);
+      const row = await s.chat(chat);
+      if (row !== null && row.world !== null) await s.headState(chat);
       const out = await recordOwnerEdit(
         { store: deps.store, writes: deps.writes, live: deps.live },
         user,
@@ -196,8 +194,8 @@ export function mapRoutes(deps: MapRoutesDeps) {
       query: { reality: looked },
       reply: mapsReply,
       handle: async ({ user, params, query }) => {
-        const s = held(user, params.chat);
-        const { state, world } = await deps.store.afar(() => played(s, params.chat, undefined, query.reality));
+        const s = await held(user, params.chat);
+        const { state, world } = await played(s, params.chat, undefined, query.reality);
         const config = await deps.config(params.chat);
         const placeMaps = Object.keys(world.places)
           .sort()
@@ -226,8 +224,8 @@ export function mapRoutes(deps: MapRoutesDeps) {
       joined: true,
       reply: mapGridReply,
       handle: async ({ user, params, query }) => {
-        const s = held(user, params.chat, query.turn);
-        const { state, world } = await deps.store.afar(() => played(s, params.chat, query.turn, query.reality));
+        const s = await held(user, params.chat, query.turn);
+        const { state, world } = await played(s, params.chat, query.turn, query.reality);
         const config = await deps.config(params.chat);
         const drawn = drawnOf(world, params.place, config, state);
         if (drawn === null) throw new RouteError(404, `Place ${params.place} has no grid in chat ${params.chat}.`);
@@ -377,8 +375,8 @@ export function mapRoutes(deps: MapRoutesDeps) {
       // What it keeps is the world's draft's, not the chat's, and only a chat RPE holds plays a world: a chat RPE does not hold is not taken on.
       takesChat: false,
       handle: async ({ user, params, body }) => {
-        const s = held(user, params.chat);
-        const { doc, state, world } = await deps.store.afar(() => played(s, params.chat));
+        const s = await held(user, params.chat);
+        const { doc, state, world } = await played(s, params.chat);
         const map = Object.values(world.maps).find((m) => m.scope === params.place);
         if (map === undefined) throw new RouteError(404, `Place ${params.place} has no map in chat ${params.chat}.`);
         const out = await deps.writes.run(() => keepInDraft(s.worlds, doc, state, { maps: [map.id], places: body.places ?? [], paths: body.paths ?? [], settings: body.settings === true }), "keeping a chat's map in its world");

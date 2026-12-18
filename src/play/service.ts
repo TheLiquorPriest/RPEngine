@@ -18,7 +18,7 @@
 // written through the settings routes. Every word is a line of `.prompts/play-answers.md`. After each
 // change the chat's followers are told its state changed.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Log } from "rp-harness/contracts";
@@ -151,7 +151,7 @@ export interface PlayDeps {
   /** Pending next-message gate for `(user, chat)` while an earlier turn's owed work is still running (4.58 (d)). */
   nextMessagePending?(user: string, chat: string): NextMessageChipState | null;
   /** The application's database: the runs' usage, the questions waiting on his word and the carried chips (`panel-reads.ts`). */
-  db: Database;
+  db: PgQueryable;
   log: Log;
 }
 
@@ -261,8 +261,8 @@ function tapFrom(source: string): TapFrom {
 }
 
 /** The turns of the chat's path, oldest first; the newest left out where `turning` (a run of the chat goes on). */
-function pathTurns(s: UserStore, chat: string, turning: boolean): string[] {
-  const turns = s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+async function pathTurns(s: UserStore, chat: string, turning: boolean): Promise<string[]> {
+  const turns = (await s.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn]));
   return turning ? turns.slice(0, -1) : turns;
 }
 
@@ -322,7 +322,7 @@ export class PlayService {
       deps.store,
       deps.turning,
       async (user, chat) => {
-        if (deps.store.user(user).chat(chat)?.world == null) return;
+        if ((await deps.store.user(user).chat(chat))?.world == null) return;
         await storeEndedNotes(deps.store, user, chat, await this.journalWords(user, chat), this.keep);
       },
       failed,
@@ -347,7 +347,7 @@ export class PlayService {
    */
   async state(user: string, chat: string, turn: string | null, reality: string | null = null): Promise<StateView> {
     const s = this.deps.store.user(user);
-    const row = turn === null ? null : s.turn(turn);
+    const row = turn === null ? null : await s.turn(turn);
     if (turn !== null && row?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     // A turn joined to another is answered as a fact, naming the turn it joined, whatever kind of chat this is.
     if (turn !== null && row?.joined != null) throw new JoinedTurnError(turn, row.joined);
@@ -356,7 +356,7 @@ export class PlayService {
     // builds its own.
     const { taps, map } = await this.deps.settings(user, chat);
     const knowledge = knowledgeOf(taps);
-    const key = chatViewKey({ store: this.deps.store, user, chat, turn, map, knowledge, offstage: taps.tell, reality });
+    const key = await chatViewKey({ store: this.deps.store, user, chat, turn, map, knowledge, offstage: taps.tell, reality });
     const going = this.building.get(key);
     if (going !== undefined) return await going;
     const work = this.stateView(user, chat, turn, { taps, map }, knowledge, reality);
@@ -377,16 +377,22 @@ export class PlayService {
     const { db } = this.deps;
     // Supply only visible turns a panel press was actually told on. The
     // Requests reader keeps its own answered/dropped and action checks.
-    const told = () => s.projections.isCurrent(chat)
-      ? db.query<{ turn: string }, [string, string, number]>(`SELECT DISTINCT t.turn FROM request r
-          JOIN request_told t ON t.user=r.user AND t.request=r.id
-          JOIN store_proj_turn p ON p.user=r.user AND p.chat=r.chat AND p.turn=t.turn
-          WHERE r.user=?1 AND r.chat=?2 AND r.kind='panel' AND r.dropped=0 AND p.message IS NOT NULL
-          AND (?3=0 OR p.ord<>(SELECT max(ord) FROM store_proj_turn WHERE user=?1 AND chat=?2 AND message IS NOT NULL))`)
-        .all(user, chat, +turning).map(r => r.turn)
-      : pathTurns(s, chat, turning);
+    const told = async (): Promise<string[]> => (await s.projections.isCurrent(chat))
+      ? (await db.all<{ turn: string }>(`SELECT DISTINCT t.turn FROM request r
+          JOIN request_told t ON t."user"=r."user" AND t.request=r.id
+          JOIN store_proj_turn p ON p."user"=r."user" AND p.chat=r.chat AND p.turn=t.turn
+          WHERE r."user"=$1 AND r.chat=$2 AND r.kind='panel' AND r.dropped=0 AND p.message IS NOT NULL
+          AND ($3=0 OR p.ord<>(SELECT max(ord) FROM store_proj_turn WHERE "user"=$1 AND chat=$2 AND message IS NOT NULL))`,
+        [user, chat, +turning])).map(r => r.turn)
+      : await pathTurns(s, chat, turning);
     // From now on, a run of the chat that ends tells the page to read it again.
     this.runEnds.follow(chat);
+    const [chips, meter, pending, notCarried] = await Promise.all([
+      chipsOf(db, s, user, chat, turn === null ? (this.deps.nextMessagePending?.(user, chat) ?? null) : null),
+      meterOf(db, user, chat, taps.meterTurns),
+      turning ? pendingOf(db, s, user, chat) : Promise.resolve([]),
+      turn === null ? told().then((t) => this.deps.requests.notCarried(user, chat, t).flatMap((r) => pressOf(r) ?? [])) : Promise.resolve([]),
+    ]);
     return chatView({
       store: this.deps.store,
       user,
@@ -397,15 +403,15 @@ export class PlayService {
       offstage: taps.tell,
       map,
       knowledge,
-      chips: chipsOf(db, s, user, chat, turn === null ? (this.deps.nextMessagePending?.(user, chat) ?? null) : null),
-      meter: meterOf(db, user, chat, taps.meterTurns),
-      pending: turning ? pendingOf(db, s, user, chat) : [],
+      chips,
+      meter,
+      pending,
       clocksMost: taps.clocksMost,
       // What waits for his next message from a panel: one at a time, the turn lane's held request; a turn of the past shows none.
       staged: turn === null ? (this.deps.requests.waiting(user, chat).map(stagedOf).findLast((s) => s !== null) ?? null) : null,
       // What a turn of the path was told from a panel and did not carry out, until he sends it again or drops it; the newest turn is left
       // out while a run of the chat goes on, for it may still act. A turn of the past shows none.
-      notCarried: turn === null ? this.deps.requests.notCarried(user, chat, told()).flatMap((r) => pressOf(r) ?? []) : [],
+      notCarried,
     });
   }
 
@@ -413,12 +419,12 @@ export class PlayService {
   async realities(user: string, chat: string, turn: string | null): Promise<RealityShown[]> {
     const s = this.deps.store.user(user);
     if (turn !== null) {
-      const row = s.turn(turn);
+      const row = await s.turn(turn);
       if (row?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       if (row.joined != null) throw new JoinedTurnError(turn, row.joined);
     }
-    if (s.chat(chat)?.world == null) return [];
-    return await this.deps.store.afar(() => realitiesShown((turn === null ? s.projectedHead(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds));
+    if ((await s.chat(chat))?.world == null) return [];
+    return realitiesShown((turn === null ? await s.projectedHead(chat) : await s.stateAt(turn)).state, this.deps.store.env.worlds);
   }
 
   /**
@@ -429,11 +435,11 @@ export class PlayService {
   async journal(user: string, chat: string): Promise<JournalNote[]> {
     const s = this.deps.store.user(user);
     // A chat RPE plays on no world has none, as its view had none.
-    if (s.chat(chat)?.world == null) return [];
+    if ((await s.chat(chat))?.world == null) return [];
     const { taps } = await this.deps.settings(user, chat);
     // Each turn's notes are kept and stored while its state and these words stand, so the words name themselves by what they hold.
     const words = await this.journalWords(user, chat);
-    const key = JSON.stringify([s.stateKey(chat, null), words.key, taps.journalMost]);
+    const key = JSON.stringify([await s.stateKey(chat, null), words.key, taps.journalMost]);
     const going = this.reading.get(key);
     if (going !== undefined) return await going;
     const work = journalNotes(this.deps.store, user, chat, taps.journalMost, words, this.keep);
@@ -465,15 +471,15 @@ export class PlayService {
   private async viewItem(user: string, chat: string, panel: string, id: string): Promise<JsonValue | null> {
     const { taps, map } = await this.deps.settings(user, chat);
     const knowledge = knowledgeOf(taps);
-    return await this.deps.store.afar(() => chatViewItem({ store: this.deps.store, user, chat, turn: null, offstage: taps.tell, map, knowledge }, panel, id));
+    return await chatViewItem({ store: this.deps.store, user, chat, turn: null, offstage: taps.tell, map, knowledge }, panel, id);
   }
 
   /** What `turn`'s time brought due, or the chat's newest turn's where none is named (`due.ts`); a chat RPE does not hold has no turn yet. */
   async due(user: string, chat: string, turn: string | null): Promise<DueRead> {
     const s = this.deps.store.user(user);
-    const at = turn ?? headTurn(s, chat);
+    const at = turn ?? (await headTurn(s, chat));
     if (at === null) throw new RouteError(404, `Chat ${chat} has no turn yet.`);
-    const row = s.turn(at);
+    const row = await s.turn(at);
     if (row?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${at}.`);
     if (row.joined != null) throw new JoinedTurnError(at, row.joined);
     const [part, settings] = await Promise.all([this.part(), this.deps.settings(user, chat)]);
@@ -582,7 +588,7 @@ export class PlayService {
    * words, a chip, a command or Send now, played now. Undefined for a tap that manages, which is recorded as his edit.
    */
   private async requested(user: string, chat: string, r: ActionAsk & { offstage?: boolean }): Promise<{ held: RequestRecord | null } | Played | undefined> {
-    const { registry, world } = await this.deps.store.afar(() => headOf(this.deps.store, user, chat));
+    const { registry, world } = await headOf(this.deps.store, user, chat);
     const action = r.action === TIMELAPSE_ACTION ? undefined : (own(world.actions, r.action) ?? registry.actions.get(r.action));
     if (action !== undefined && playsOffstage(r.action, r, action.mechanical === true)) return undefined;
     const from = tapFrom(r.source);
@@ -665,7 +671,7 @@ export class PlayService {
    * An unknown action is not there, and an id his character cannot know of names no one (`unfit.ts`).
    */
   private async pressed(user: string, chat: string, tap: PanelTap, text: string): Promise<PanelAsk> {
-    const { registry, world, state } = await this.deps.store.afar(() => headOf(this.deps.store, user, chat));
+    const { registry, world, state } = await headOf(this.deps.store, user, chat);
     const ask = (what: string, on: string[], values: JsonObject = tap.values): PanelAsk => ({ action: tap.action, values, from: tap.from, what, on: on.length > 0 ? on.join(", ") : null });
     if (tap.action === TIMELAPSE_ACTION) {
       const label = tap.values.label;
@@ -880,7 +886,7 @@ export class PlayService {
    * original prefix and require the exact sequence, including every per-entry group. The same
    * item can occur at several positions. Neither the request nor a group alone proves a split.
    */
-  private itemOwners(user: string, chat: string, edit: string, unit: readonly ChangeRow[], before: WorldState, settings: PlaySettings): Map<number, string> | null {
+  private itemOwners(user: string, chat: string, edit: string, unit: readonly ChangeRow[], before: WorldState, settings: PlaySettings, linkedChanges: ReadonlySet<number>): Map<number, string> | null {
     const first = unit[0];
     const cite = first?.cite;
     if (!first || !isRecord(cite) || cite.tap !== edit || !isRecord(cite.request) ||
@@ -890,11 +896,10 @@ export class PlayService {
         Object.keys(cite.request.fix).some((key) => key !== "things" && key !== "label") ||
         Object.keys(cite).some((key) => key !== "tap" && key !== "request" && key !== "tell") ||
         (cite.tell !== undefined && typeof cite.tell !== "boolean")) return null;
-    const linked = this.deps.db.query("SELECT 1 FROM talk_change INDEXED BY talk_change_origin WHERE user = ? AND change = ? LIMIT 1");
     const original = JSON.stringify(cite);
     if (unit.some((c, i) => c.chat !== chat || c.turn !== "" || c.job !== null || c.handle !== null ||
         !c.applied || c.by !== PLAYER || c.source !== PLAYER || c.lane !== "engine" || c.ord !== first.ord + i ||
-        JSON.stringify(c.cite) !== original || linked.get(user, c.id))) return null;
+        JSON.stringify(c.cite) !== original || linkedChanges.has(c.id))) return null;
 
     const { registry, worlds } = this.deps.store.env;
     const doc = worlds(before.revision);
@@ -923,36 +928,38 @@ export class PlayService {
   private async undone(user: string, chat: string, undo: string): Promise<{ done: boolean; left: readonly Report[] }> {
     const s = this.deps.store.user(user);
     const edit = editId(undo);
-    // Prewarm the chat's head off-thread before acquiring the write transaction when an undoable edit exists, so cold undo never folds inside writes.run.
-    const pre = s.ownerChanges(chat);
+    // Prewarm the chat's head before acquiring the write transaction when an undoable edit exists.
+    const pre = await s.ownerChanges(chat);
     const matching = pre.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
     const matchingIds = new Set(matching.map((c) => c.id));
     const alreadyUndone = pre.some((c) => isRecord(c.cite) && typeof c.cite.undoes === "number" && matchingIds.has(c.cite.undoes));
     const settings = !alreadyUndone && matching.some(itemBatch) ? await this.deps.settings(user, chat) : null;
-    if (matching.length > 0 && !alreadyUndone && s.chat(chat)?.world != null) {
-      await this.deps.store.afar(() => {
-        if (s.chat(chat)?.world != null) s.headState(chat);
-      });
+    if (matching.length > 0 && !alreadyUndone && (await s.chat(chat))?.world != null) {
+      await s.headState(chat);
     }
-    return await this.deps.writes.run(() => {
-      const own = s.ownerChanges(chat);
+    return await this.deps.writes.run(async () => {
+      const own = await s.ownerChanges(chat);
       const all = own.filter((c) => isRecord(c.cite) && c.cite.tap === edit);
       const first = all[0];
       if (!first) throw new Refused("not_found", { line: "no_undo" });
       // Undone already: a change of his cites one of the edit's as the one it undoes.
       const ids = new Set(all.map((c) => c.id));
       if (own.some((c) => isRecord(c.cite) && typeof c.cite.undoes === "number" && ids.has(c.cite.undoes))) return { done: false, left: [] };
+      const linkedRows = settings && ids.size > 0
+        ? await this.deps.db.all<{ change: number }>('SELECT change FROM talk_change WHERE "user" = $1 AND change = ANY(ARRAY(SELECT (jsonb_array_elements_text(($2::text)::jsonb))::bigint))', [user, JSON.stringify([...ids])])
+        : [];
+      const linkedChanges = new Set(linkedRows.map((r) => r.change));
       // The payment and each opening can have different groups but share one tap.
       const requested = all.find((c) => isRecord(c.cite) && c.cite.request !== undefined);
       const items = settings || all.some(itemBatch) ? (unit: readonly ChangeRow[], before: WorldState) => {
         if (!settings || unit.length !== all.length || unit.length !== matching.length ||
             unit.some((c, i) => c.id !== matching[i]?.id || !ids.has(c.id))) return null;
-        return this.itemOwners(user, chat, edit, unit, before, settings);
+        return this.itemOwners(user, chat, edit, unit, before, settings, linkedChanges);
       } : undefined;
-      const { changes, left } = s.undo((requested ?? first).id, PLAYER, undefined, items);
+      const { changes, left } = await s.undo((requested ?? first).id, PLAYER, undefined, items);
       if (changes.some((c) => !c.applied)) throw new Refused("conflict", { line: "undo_not_applied" });
       // What stayed is named by what it was done to, as the world calls it now.
-      const entities = s.headState(chat).state.world.entities;
+      const entities = (await s.headState(chat)).state.world.entities;
       const named = left.map((l): Report => {
         const value = own.find((c) => c.id === l.values?.change)?.value;
         const data = isRecord(value) && isRecord(value.data) ? value.data : {};

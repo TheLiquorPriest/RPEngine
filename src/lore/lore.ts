@@ -579,25 +579,26 @@ export class Lore {
    * the cast's character it names is (`LoreWorlds.castName`). Null when it names no one there, or several.
    * `world` is the chat's world at `at`, where the caller has read it already.
    */
-  personPlayed(at: LoreAt, plays: string, world: WorldAt | null = this.worlds.at(at.user, at.chat, at.turn)): { id: EntityId; name: string } | null {
-    return world === null ? null : this.personIn(at, world, plays);
+  async personPlayed(at: LoreAt, plays: string, preReadWorld?: WorldAt | null): Promise<{ id: EntityId; name: string } | null> {
+    const world = preReadWorld !== undefined ? preReadWorld : await this.worlds.at(at.user, at.chat, at.turn);
+    return world === null ? null : await this.personIn(at, world, plays);
   }
 
   /** Async off-thread version of `personPlayed` so cold world folds never run on RPE's main thread. */
   async personPlayedOffThread(at: LoreAt, plays: string): Promise<{ id: EntityId; name: string } | null> {
     const world = await this.worldAtOffThread(at);
-    return world === null ? null : this.personIn(at, world, plays);
+    return world === null ? null : await this.personIn(at, world, plays);
   }
 
   /** The name of the cast's character `said` names (its id or its name), in the chat or one it was branched from; null for none. Its person in the world, where it is one, is `personPlayed`. */
-  castName(at: LoreAt, said: string): string | null {
-    return this.worlds.castName?.(at.user, at.chat, said) ?? null;
+  async castName(at: LoreAt, said: string): Promise<string | null> {
+    return (await this.worlds.castName?.(at.user, at.chat, said)) ?? null;
   }
 
-  private personIn(at: LoreAt, world: WorldAt, plays: string): { id: EntityId; name: string } | null {
+  private async personIn(at: LoreAt, world: WorldAt, plays: string): Promise<{ id: EntityId; name: string } | null> {
     let id = personNamedIn(world, plays);
     if (id === null) {
-      const name = this.worlds.castName?.(at.user, at.chat, plays) ?? null;
+      const name = (await this.worlds.castName?.(at.user, at.chat, plays)) ?? null;
       if (name !== null) id = personNamedIn(world, name);
     }
     return id === null ? null : { id, name: world.state.entities[id]?.name ?? id };
@@ -634,13 +635,13 @@ export class Lore {
   }
 
   /** The chat's world where `at` stands, with the Author's horizon there; null for a chat with no world. */
-  worldAt(at: LoreAt): WorldAt | null {
+  worldAt(at: LoreAt): Promise<WorldAt | null> {
     return this.worlds.at(at.user, at.chat, at.turn);
   }
 
   /** Off-thread world read for async lore operations so folds never stall the main thread. */
   async worldAtOffThread(at: LoreAt): Promise<WorldAt | null> {
-    return this.worlds.atOffThread !== undefined ? await this.worlds.atOffThread(at.user, at.chat, at.turn) : this.worlds.at(at.user, at.chat, at.turn);
+    return this.worlds.atOffThread !== undefined ? await this.worlds.atOffThread(at.user, at.chat, at.turn) : await this.worlds.at(at.user, at.chat, at.turn);
   }
 
   /** Every book of the user's, as his choice of books (`lore.books`) lists them; none where the host lists none. */
@@ -734,7 +735,7 @@ export class Lore {
     const named = new Set(namedEntries.filter((id): id is string => id !== null));
     const omitSecrets = narrator !== undefined && leavesOutSecrets(narrator);
     const world = plays !== undefined || omitSecrets || refs.some((ref) => ref !== null) ? await this.worldAtOffThread(at) : null;
-    const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
+    const as = plays === undefined || world === null ? undefined : (await this.personIn(at, world, plays))?.id;
     if (plays !== undefined && as === undefined) return [];
     const pov = world?.world.pov ?? null;
     const open = world === null ? null : loreGateReader(world.registry, world.world, world.state);
@@ -832,7 +833,7 @@ export class Lore {
     read?.signal.throwIfAborted();
     const limit = Math.min(read?.perCall ?? Infinity, Math.max(0, Math.floor(query.limit ?? s.lore.searchLimit)));
     const world = await this.worldAtOffThread(at);
-    const as = plays === undefined || world === null ? undefined : this.personIn(at, world, plays)?.id;
+    const as = plays === undefined || world === null ? undefined : (await this.personIn(at, world, plays))?.id;
     if (limit === 0 || (plays !== undefined && as === undefined)) return null;
     const omitSecrets = narrator !== undefined && leavesOutSecrets(narrator);
     const pov = world?.world.pov ?? null;
@@ -1201,7 +1202,7 @@ export class Lore {
    */
   async held(at: LoreAt, plays: string): Promise<{ secrets: HeldSecret[]; budget: number } | null> {
     const world = await this.worldAtOffThread(at);
-    const person = world === null ? null : this.personIn(at, world, plays);
+    const person = world === null ? null : await this.personIn(at, world, plays);
     if (world === null || person === null) return null;
     const s = await this.settingsOf(at);
     return { secrets: (await this.bookReads(at, world, s, person.id, new HoldersAt(world))).held(), budget: s.lore.heldBudget };

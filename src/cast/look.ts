@@ -44,22 +44,22 @@ import { topLeft } from "./self";
 const SKIP_FIELDS = new Set(["x", "y", "place", "visibility", "knownBy", "known_places", "activity", "worn", "equipped", "closed", "locked"]);
 
 /** Resolves the store state for `look`: reads an open table trial automatically when woken by a table window. */
-function stateForLook(call: CastCall): StoreState | null {
+async function stateForLook(call: CastCall): Promise<StoreState | null> {
   const u = call.deps.store.user(call.scope.user);
-  if (u.chat(call.scope.chat) === null) return null;
+  if ((await u.chat(call.scope.chat)) === null) return null;
   const turn = call.scope.turn ?? null;
   if (turn !== null) {
-    const row = u.turn(turn);
+    const row = await u.turn(turn);
     if (row === null || row.chat !== call.scope.chat) return null;
     if (call.wakingWindow !== undefined) {
-      const trial = u.trials.openByName(turn, call.wakingWindow);
+      const trial = await u.trials.openByName(turn, call.wakingWindow);
       if (trial !== null) {
         return foldInputsOnto(call.deps.store.envOf(call.scope.user), trial.baseState, trial.changes, turn);
       }
     }
-    return u.stateFor(turn, call.agent.job ?? null).state;
+    return (await u.stateFor(turn, call.agent.job ?? null)).state;
   }
-  return u.headFor(call.scope.chat, call.agent.job ?? null).state;
+  return (await u.headFor(call.scope.chat, call.agent.job ?? null)).state;
 }
 
 /** Formats a single visible field value into concise plain text for the viewer, checking ref visibility. */
@@ -226,7 +226,7 @@ async function callerCharacter(call: CastCall, reply: Reply, who: JsonValue | un
   const asked = typeof who === "string" ? who.trim() : "";
   const { db } = call.deps.store;
   if (playsGroup(call.agent)) {
-    const members = call.agent.job !== undefined ? reading.jobMembers ?? [] : groupsOn(reading.record, charactersOf(db, call.scope.user, reading.chats)).get(groupKey(plays))?.members ?? [];
+    const members = call.agent.job !== undefined ? reading.jobMembers ?? [] : groupsOn(reading.record, await charactersOf(db, call.scope.user, reading.chats)).get(groupKey(plays))?.members ?? [];
     const found = asked === "" ? null : (memberNamed({ members }, asked)?.character ?? null);
     if (found === null) {
       if (asked === "") {
@@ -238,12 +238,12 @@ async function callerCharacter(call: CastCall, reply: Reply, who: JsonValue | un
     }
     return { character: found };
   }
-  const character = findCharacter(db, call.scope.user, reading.chats, plays);
+  const character = await findCharacter(db, call.scope.user, reading.chats, plays);
   if (character === null) {
     reply.line("no_character", { who: plays }).fail();
     return null;
   }
-  if (asked !== "" && findCharacter(db, call.scope.user, reading.chats, asked)?.id !== character.id) {
+  if (asked !== "" && (await findCharacter(db, call.scope.user, reading.chats, asked))?.id !== character.id) {
     reply.line("own_other", { tool: call.tool, who: character.name, asked }).fail();
     return null;
   }
@@ -285,7 +285,7 @@ async function look(args: JsonObject, call: CastCall): Promise<Reply> {
   if (resolved === null) return reply;
   topLeft(call, reply, args, ["at"]);
 
-  const storeState = await call.deps.store.afar(() => stateForLook(call));
+  const storeState = await stateForLook(call);
   if (storeState === null) return reply.line("look_nowhere", {});
   const worldState = storeState.world;
   const doc = call.deps.store.env.worlds(worldState.revision);

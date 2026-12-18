@@ -111,7 +111,7 @@ async function control(args: JsonObject, call: AssistantCall, stop: boolean) {
   let press: SteerPress | undefined;
   if (key === "turn" || key === "run") {
     if (key === "turn") {
-      const row = turns.store.user(user).turn(id);
+      const row = await turns.store.user(user).turn(id);
       if (!row || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${id}.`);
       if (row.joined) throw new JoinedTurnError(id, row.joined);
     }
@@ -262,8 +262,10 @@ export const family: AssistantFamily = {
           const reason = text(args.reason);
           if (!privateCall(call)) return call.reply().line("run_private").fail();
           const turns = call.deps.turns();
-          const target = turns.store.db.query<{ chat: string; job: string | null; state: string }, [string, string]>(
-            "SELECT chat,job,state FROM approval WHERE user=? AND id=?").get(call.scope.user, approval);
+          const target = await turns.store.db.get<{ chat: string; job: string | null; state: string }>(
+            'SELECT chat, job, state FROM approval WHERE "user" = $1 AND id = $2',
+            [call.scope.user, approval],
+          );
           const gates = runsIn(call).flatMap(view => (view.waits ?? []).flatMap(w =>
             "agent" in w && w.reason.on === "approval" && w.reason.id === approval && !w.ended ?
               [{view,agent:w.agent.id,task:w.reason.call}] : []));

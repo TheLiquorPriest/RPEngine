@@ -15,7 +15,7 @@
 // own marks: each turn's plan reads the path afresh, releases what it finds shown that Lumiverse had answered RPE hid, and settles a row
 // whose call had no answer by what the path shows.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../../app";
 import type { Log } from "rp-harness/contracts";
 import { type LiveHub, liveKind, shape } from "../../app";
 import type { Writes } from "../../iface/kit";
@@ -48,7 +48,7 @@ export interface HideDoor {
 
 export interface HistoryHideDeps {
   /** RPE's database, which holds the record; read directly, written through the write queue. */
-  db: Database;
+  db: PgQueryable;
   writes: Writes;
   now(): number;
   log: Log;
@@ -130,8 +130,8 @@ export class HistoryHide {
    * The messages of the chat RPE hid and holds as its own (landed, or with Lumiverse's answer not known): their text is the story's,
    * readable to agents whatever the chat's setting on hidden messages. The readers mark one as RPE's only where Lumiverse holds it hidden.
    */
-  rpeHidden(user: string, chat: string): Set<string> {
-    const { landed, unlanded } = hiddenSets(this.#d.db, user, chat);
+  async rpeHidden(user: string, chat: string): Promise<Set<string>> {
+    const { landed, unlanded } = await hiddenSets(this.#d.db, user, chat);
     return new Set([...landed, ...unlanded]);
   }
 
@@ -145,12 +145,12 @@ export class HistoryHide {
     if (change.kind === "message-edited" && change.hidden === false && change.message !== undefined) {
       const message = change.message;
       const chat = change.chat;
-      const sets = hiddenSets(db, user, chat);
+      const sets = await hiddenSets(db, user, chat);
       if (!sets.landed.has(message) && !sets.unlanded.has(message)) return;
       const door = this.#d.door();
       if (door === null) return;
       await this.#after(user, chat, false, async () => {
-        if (!hiddenSets(db, user, chat).landed.has(message)) return;
+        if (!(await hiddenSets(db, user, chat)).landed.has(message)) return;
         const now = (await door.path(chat, true))?.find((m) => m.id === message);
         if (now === undefined || now.hidden) return;
         await this.#d.writes.run((w) => releaseHidden(w, user, chat, [message], this.#d.now()), "releasing a message he showed again");
@@ -160,7 +160,7 @@ export class HistoryHide {
       await this.#d.writes.run((w) => dropHidden(w, user, change.chat, [message]), "dropping a deleted message's hidden row");
     } else if (change.kind === "chat-forked" && change.from !== undefined && change.ids !== undefined) {
       const { from, ids } = change;
-      if (hiddenRows(db, user, from).length === 0) return;
+      if ((await hiddenRows(db, user, from)).length === 0) return;
       await this.#d.writes.run((w) => forkHidden(w, user, from, change.chat, ids), "copying a fork's hidden rows");
     } else if (change.kind === "chat-deleted") {
       await this.#d.writes.run((w) => dropChatHidden(w, user, change.chat), "dropping a deleted chat's hidden rows");
@@ -208,10 +208,10 @@ export class HistoryHide {
   /** The record's rows settled against the path: what he showed again released, what had no answer landed or dropped, what is gone dropped. */
   async #settle(user: string, chat: string, plan: Pick<HidePlan, "release" | "confirm" | "retry" | "gone">): Promise<void> {
     if (plan.release.length + plan.confirm.length + plan.retry.length + plan.gone.length === 0) return;
-    await this.#d.writes.run((w) => {
-      releaseHidden(w, user, chat, plan.release, this.#d.now());
-      landHidden(w, user, chat, plan.confirm, this.#d.now());
-      dropHidden(w, user, chat, [...plan.retry, ...plan.gone]);
+    await this.#d.writes.run(async (w) => {
+      await releaseHidden(w, user, chat, plan.release, this.#d.now());
+      await landHidden(w, user, chat, plan.confirm, this.#d.now());
+      await dropHidden(w, user, chat, [...plan.retry, ...plan.gone]);
     }, "settling the messages RPE hid against the chat as Lumiverse holds it");
   }
 
@@ -243,7 +243,7 @@ export class HistoryHide {
         if (this.#d.running(user, chat)) throw new RunBegan("a turn of the chat began");
         const path = await door.path(chat, true);
         if (path === null) return;
-        const { landed, unlanded, released } = hiddenSets(this.#d.db, user, chat);
+        const { landed, unlanded, released } = await hiddenSets(this.#d.db, user, chat);
         const texts = hide.by === "tokens" ? await door.texts(chat, path.length) : [];
         const plan = hidePlan({
           path,
@@ -299,7 +299,7 @@ export class HistoryHide {
       if (door === null) throw new HideUnavailable("RPE is not set up for a Lumiverse, so it cannot show the messages it hid.");
       const { hide } = await this.#d.settings(user, chat);
       const path = await door.path(chat, true);
-      const { landed, unlanded } = hiddenSets(this.#d.db, user, chat);
+      const { landed, unlanded } = await hiddenSets(this.#d.db, user, chat);
       const shown = new Set((path ?? []).flatMap((m) => (m.hidden ? [] : [m.id])));
       await this.#settle(user, chat, { release: [...landed].filter((id) => shown.has(id)), confirm: [], retry: [...unlanded].filter((id) => shown.has(id)), gone: [] });
       const ids = [...landed, ...unlanded].filter((id) => !shown.has(id));
@@ -325,7 +325,7 @@ export class HistoryHide {
    */
   async status(user: string, chat: string): Promise<HideStatus> {
     const { hide } = await this.#d.settings(user, chat);
-    const { landed, released } = hiddenSets(this.#d.db, user, chat);
+    const { landed, released } = await hiddenSets(this.#d.db, user, chat);
     const held = [...landed];
     const path = held.length === 0 ? null : await this.#d.door()?.path(chat, false);
     const places = new Map((path ?? []).map((m, i) => [m.id, i] as const));

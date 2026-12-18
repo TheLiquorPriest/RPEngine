@@ -54,16 +54,16 @@ export function memberNamed(group: Pick<Group, "members">, who: string): Member 
 }
 
 /** The cast at a reading of a chat (its turn, or its head; a job's own writes read at once): its record and its characters, along the chat's line. Null for a chat the store does not hold, or a turn it does not hold of that chat. */
-export function castHere(store: Store, user: string, chat: string, turn: string | null, job: string | null = null): { record: CastRecord; characters: Character[]; chats: string[] } | null {
+export async function castHere(store: Store, user: string, chat: string, turn: string | null, job: string | null = null): Promise<{ record: CastRecord; characters: Character[]; chats: string[] } | null> {
   const u = store.user(user);
-  if (u.chat(chat) === null || (turn !== null && u.turn(turn)?.chat !== chat)) return null;
-  const chats = chatLine(u, chat);
-  return { record: CastRecord.read(store, user, castAt(u, chat, turn), job), characters: charactersOf(store.db, user, chats), chats };
+  if ((await u.chat(chat)) === null || (turn !== null && (await u.turn(turn))?.chat !== chat)) return null;
+  const chats = await chatLine(u, chat);
+  return { record: await CastRecord.read(store, user, await castAt(u, chat, turn), job), characters: await charactersOf(store.db, user, chats), chats };
 }
 
 /** The group `words` name at a reading (its name or its key, `ensemble:` before either or not); null where no casting there names it. */
-export function groupAt(store: Store, user: string, chat: string, turn: string | null, words: string, job: string | null = null): Group | null {
-  const here = castHere(store, user, chat, turn, job);
+export async function groupAt(store: Store, user: string, chat: string, turn: string | null, words: string, job: string | null = null): Promise<Group | null> {
+  const here = await castHere(store, user, chat, turn, job);
   if (here === null) return null;
   return groupsOn(here.record, here.characters).get(groupKey(unprefixed(words))) ?? null;
 }
@@ -79,24 +79,24 @@ function unprefixed(words: string): string {
  * Single source of truth for `NamesPort.played` (`user: true`), `ChatSessionNamer` (`"Your character's understudy"`),
  * `reply:part` (`played_for`), and the Cast page's **Prepare the understudy** press (`4.01-tasks.md` §4.73).
  */
-export function isUserCharacter(
+export async function isUserCharacter(
   store: Store,
   user: string,
   chat: string,
   character: Pick<Character, "id" | "name" | "person">,
   turn: string | null = null,
   preReadCtx?: ReadContext | null,
-): boolean {
-  if (bindingsOf(store.db, user, character.id).some((b) => b.kind === "persona")) return true;
+): Promise<boolean> {
+  if ((await bindingsOf(store.db, user, character.id)).some((b) => b.kind === "persona")) return true;
   const u = store.user(user);
-  const chatRow = u.chat(chat);
+  const chatRow = await u.chat(chat);
   if (chatRow === null) return false;
   if (preReadCtx === undefined && chatRow.revision !== null) {
     const doc = store.env.worlds(chatRow.revision);
     if (doc !== undefined && (character.person === doc.pov || character.id === doc.pov)) return true;
   }
-  const atTurn = turn !== null && u.turn(turn) !== null ? turn : null;
-  const ctx = preReadCtx !== undefined ? preReadCtx : worldAt(store, user, atTurn, null, chat);
+  const atTurn = turn !== null && (await u.turn(turn)) !== null ? turn : null;
+  const ctx = preReadCtx !== undefined ? preReadCtx : await worldAt(store, user, atTurn, null, chat);
   if (ctx === null) return false;
   if (character.person === ctx.world.pov || character.id === ctx.world.pov) return true;
   const person = personOfCharacter(ctx, character);
@@ -112,16 +112,17 @@ interface Played {
 }
 
 /** A bare character address follows its current player. An explicit definition never switches roles. */
-export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): Played | undefined {
+export async function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): Promise<Played | undefined> {
   const { user, chat, turn } = scope;
   const said = plays.trim().replace(/^@(?=(character|ensemble):)/i, "");
   if (chat === undefined || !said) return undefined;
-  const here = castHere(store, user, chat, turn ?? null);
+  const here = await castHere(store, user, chat, turn ?? null);
   if (here === null) return undefined;
   const { record, characters, chats } = here;
   const groups = groupsOn(record, characters);
-  const resolved = (id: string, name: string, members: Character[], playedBy?: SessionOf): Played => {
-    const membership = members.map((c) => ({ id: c.id, own: isUserCharacter(store, user, chat, c, turn ?? null) }));
+  const resolved = async (id: string, name: string, members: Character[], playedBy?: SessionOf): Promise<Played> => {
+    const membership: { id: string; own: boolean }[] = [];
+    for (const c of members) membership.push({ id: c.id, own: await isUserCharacter(store, user, chat, c, turn ?? null) });
     const protectedPlayer = membership.some((m) => m.own);
     return {
       id, name,
@@ -139,44 +140,44 @@ export function playedAt(store: Store, scope: { user: string; chat?: string; tur
   if (explicitGroup || definition === ENSEMBLE_DEFINITION) {
     if (definition !== undefined && definition !== ENSEMBLE_DEFINITION) return undefined;
     const named = groups.get(groupKey(unprefixed(said)));
-    if (named !== undefined) return group(named);
+    if (named !== undefined) return await group(named);
     if (explicitGroup || personal) return undefined;
   }
-  const character = findCharacter(store.db, user, chats, personal ? said.slice("character:".length) : said);
+  const character = await findCharacter(store.db, user, chats, personal ? said.slice("character:".length) : said);
   if (character === null) {
     const named = definition === undefined && !personal ? groups.get(groupKey(said)) : undefined;
-    return named === undefined ? undefined : group(named);
+    return named === undefined ? undefined : await group(named);
   }
   const casting = castingInForce(record, character);
   const session = sessionOf(character, casting);
   if (session?.definition === "ensemble") {
     if (definition !== undefined && definition !== ENSEMBLE_DEFINITION) return undefined;
     const found = groups.get(session.key.slice(ENSEMBLE_PREFIX.length));
-    return found === undefined ? undefined : group(found);
+    return found === undefined ? undefined : await group(found);
   }
   if (definition === ENSEMBLE_DEFINITION || (session === null && casting !== null)) return undefined;
   if (session === null && (personal || definition === "character")) {
     // A bound persona can have an understudy before its first casting. The lane checks the owner's setting.
-    return isUserCharacter(store, user, chat, character, turn ?? null) ? { id: character.id, name: character.name, user: true } : undefined;
+    return (await isUserCharacter(store, user, chat, character, turn ?? null)) ? { id: character.id, name: character.name, user: true } : undefined;
   }
   // A custom definition may look up a character without acquiring the character definition's authority.
   const player = definition === undefined || definition === "character" ? session : null;
-  return resolved(character.id, character.name, [character], player ?? undefined);
+  return await resolved(character.id, character.name, [character], player ?? undefined);
 }
 
 /** A personal address from an earlier casting cannot read for the new player. */
-export function obsoletePersonal(store: Store, scope: Scope, agent: { plays?: string; definition?: string; job?: string }): boolean {
+export async function obsoletePersonal(store: Store, scope: Scope, agent: { plays?: string; definition?: string; job?: string }): Promise<boolean> {
   if (agent.definition !== "character" || agent.plays === undefined) return false;
   const { user, chat } = scope;
-  const character = findCharacter(store.db, user, chatLine(store.user(user), chat), agent.plays);
+  const character = await findCharacter(store.db, user, await chatLine(store.user(user), chat), agent.plays);
   if (!character) return true;
-  const personal = (turn: string | null) => {
-    const here = castHere(store, user, chat, turn);
+  const personal = async (turn: string | null) => {
+    const here = await castHere(store, user, chat, turn);
     if (!here) return false;
     const casting = castingInForce(here.record, character);
-    return casting === null ? isUserCharacter(store, user, chat, character, turn) : sessionOf(character, casting)?.definition === "character";
+    return casting === null ? await isUserCharacter(store, user, chat, character, turn) : sessionOf(character, casting)?.definition === "character";
   };
-  return !personal(scope.turn ?? null) || (agent.job !== undefined && scope.turn !== undefined && !personal(null));
+  return !(await personal(scope.turn ?? null)) || (agent.job !== undefined && scope.turn !== undefined && !(await personal(null)));
 }
 
 /** The session that plays a character: its own, or its group's. */
@@ -219,17 +220,19 @@ export function playerOf(record: CastRecord, characters: readonly Character[], c
  * definition, the names of the chat line's characters, as `cast_query` offers them for a `who` it does not know. Nothing for a job of
  * no chat, and nothing where the cast holds none.
  */
-export function nearAt(store: Store, scope: { user: string; chat?: string; turn?: string }, definition: string, said: string, near: NearSettings, excludeUser = false): string[] {
+export async function nearAt(store: Store, scope: { user: string; chat?: string; turn?: string }, definition: string, said: string, near: NearSettings, excludeUser = false): Promise<string[]> {
   if (scope.chat === undefined || said.trim() === "") return [];
   const { chat } = scope;
   if (definition === ENSEMBLE_DEFINITION) {
-    const here = castHere(store, scope.user, chat, scope.turn ?? null);
+    const here = await castHere(store, scope.user, chat, scope.turn ?? null);
     const names = here === null ? [] : [...groupsOn(here.record, here.characters).values()].flatMap((g) => [g.name, g.key]);
     return nearIds(unprefixed(said), [...new Set(names)], near);
   }
-  const chars = charactersOf(store.db, scope.user, chatLine(store.user(scope.user), chat)).filter(
-    (c) => !excludeUser || !isUserCharacter(store, scope.user, chat, c, scope.turn ?? null),
-  );
+  const all = await charactersOf(store.db, scope.user, await chatLine(store.user(scope.user), chat));
+  const chars: Character[] = [];
+  for (const c of all) {
+    if (!excludeUser || !(await isUserCharacter(store, scope.user, chat, c, scope.turn ?? null))) chars.push(c);
+  }
   return nearIds(said, [...new Set(chars.map((c) => c.name))], near);
 }
 

@@ -512,7 +512,7 @@ export function agentsReads(deps: AgentsRoutesDeps): AgentsReads {
 
       const [inspected, toolRights, runs] = await Promise.all([
         deps.own !== undefined && deps.filesRoot !== undefined
-          ? inspectAgentFolder(deps.filesRoot, deps.own().locationOf(user, chat), agent)
+          ? inspectAgentFolder(deps.filesRoot, await deps.own().locationOf(user, chat), agent)
           : Promise.resolve({ files: [], scenarios: [{ id: "", label: "General" }], shadowed: [], ownWords: [], shippedParts: [] }),
         deps.toolRights !== undefined ? deps.toolRights(user, chat) : Promise.resolve(new Map<string, Pick<HostTool, "right" | "rightStates">>()),
         this.generalRuns(user, chat),
@@ -645,7 +645,7 @@ export function agentsReads(deps: AgentsRoutesDeps): AgentsReads {
       if (source === undefined) throw new RouteError(404, `No agent named ${ask.agent} is in force here.`);
 
       const { own, filesRoot } = requireOwn();
-      const loc = own.locationOf(user, ask.chat);
+      const loc = await own.locationOf(user, ask.chat);
       const inspected = await inspectAgentFolder(filesRoot, loc, source);
       const globalAgents = treeLayers().find((l) => l.level === "global")?.folders.agents ?? ".agents";
       const folderPath = viewPath("global", [globalAgents, newName]);

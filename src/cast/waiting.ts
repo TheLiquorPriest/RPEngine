@@ -7,14 +7,14 @@
 // the host's to say (`JobsOf`); which of them have a character's perceptions in hand is worked out here once (`inHandOf`), so that the
 // cast's facts, the Cast page and the press that starts a take-in count it alike. Code decides nothing about what should be done with it.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import type { JobState } from "../shared/host-contracts";
 import { fileName, importedFiles, isFiled } from "./imported";
 import type { CastClock } from "./kit";
 import { type CastAt } from "./path";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
-import { type CastItem, type CastRecord, type Character, dreamItemId, findCharacter } from "./record";
+import { type CastItem, type CastRecord, type Character, charactersOf, dreamItemId, nameKey } from "./record";
 import { mindSized, type Tokens } from "./zoom";
 
 /**
@@ -70,11 +70,21 @@ export function isGoing(job: Pick<JobRead, "state">): boolean {
   return GOING[job.state] === true;
 }
 
-/** The character a job's agent plays, by the name its start gave, among the characters of `chats` (null: none of them); each name is looked up once. */
-export function playedByIn(db: Database, user: string, chats: readonly string[]): (plays: string) => string | null {
+/** The character a job's agent plays, by the name its start gave, among the characters of `chats` (null: none of them); preloads the line's characters once. */
+export async function playedByIn(db: PgQueryable, user: string, chats: readonly string[]): Promise<(plays: string) => string | null> {
+  const all = await charactersOf(db, user, chats);
   const found = new Map<string, string | null>();
   return (plays) => {
-    if (!found.has(plays)) found.set(plays, findCharacter(db, user, chats, plays)?.id ?? null);
+    if (!found.has(plays)) {
+      const trimmed = plays.trim();
+      const byId = all.find((c) => c.id === trimmed);
+      if (byId !== undefined) found.set(plays, byId.id);
+      else {
+        const key = nameKey(plays);
+        const named = all.filter((c) => nameKey(c.name) === key).sort((a, b) => chats.indexOf(a.chat) - chats.indexOf(b.chat));
+        found.set(plays, named[0]?.id ?? null);
+      }
+    }
     return found.get(plays) ?? null;
   };
 }

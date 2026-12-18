@@ -163,15 +163,15 @@ type Fields = Record<string, JsonValue | undefined>;
  * The views among `names` that this module gives, in the order named, of the character `input` names; none for a name of another
  * kind. A character the cast does not hold is given no text.
  */
-export function takeInViews(names: readonly string[], input: Pick<CastViewInput, "store" | "user" | "chat" | "turn" | "job" | "character" | "tokens" | "settings">, layouts: TakeInLayouts): TakeInView[] {
+export async function takeInViews(names: readonly string[], input: Pick<CastViewInput, "store" | "user" | "chat" | "turn" | "job" | "character" | "tokens" | "settings">, layouts: TakeInLayouts): Promise<TakeInView[]> {
   const asked = names.filter(isTakeInView);
   if (asked.length === 0) return [];
   const { db } = input.store;
   const user = input.store.user(input.user);
-  const character = findCharacter(db, input.user, chatLine(user, input.chat), input.character);
+  const character = await findCharacter(db, input.user, await chatLine(user, input.chat), input.character);
   if (character === null) return asked.map((name) => ({ name, text: "" }));
-  const record = CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null);
-  const clock = castClock(input.store, input.user, input.chat, input.turn);
+  const record = await CastRecord.read(input.store, input.user, await castAt(user, input.chat, input.turn), input.job ?? null);
+  const clock = await castClock(input.store, input.user, input.chat, input.turn);
   const reading = { record, clock };
   const settings: CastSettings = { ...CAST_DEFAULTS, ...(input.settings ?? {}) };
   const casting = castingInForce(record, character);
@@ -181,12 +181,15 @@ export function takeInViews(names: readonly string[], input: Pick<CastViewInput,
   const listed = (items: JsonObject[]): { items: JsonObject[] } => ({ items: items.map((item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, Array.isArray(value) ? { ".": value } : value]))) });
   const laid = (layout: Layout | undefined, fields: Fields): string => (layout === undefined ? "" : layout.render(fields).text.trimEnd());
   const waiting = importedFiles(record, character.id).filter((f) => !isFiled(f));
-  const fileFields = (f: CastItem): Fields =>
+  const fileTexts = new Map<string, string | null>();
+  for (const f of waiting) fileTexts.set(f.id, await importedText(db, input.user, f));
+  const fileFields = async (f: CastItem): Promise<Fields> =>
     isRecord(f.fields.minds)
-      ? { ...head, minds: mindsShown(f.fields.minds as JsonObject, worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat), clock) }
-      : { ...head, files: listed([{ file: fileName(f), text: importedText(db, input.user, f) ?? "" }]) };
+      ? { ...head, minds: mindsShown(f.fields.minds as JsonObject, await worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat), clock) }
+      : { ...head, files: listed([{ file: fileName(f), text: fileTexts.get(f.id) ?? "" }]) };
 
-  return asked.map((name): TakeInView => {
+  const out: TakeInView[] = [];
+  for (const name of asked) {
     const argued = arguedView(name);
     if (argued?.view === PERCEPTIONS) {
       // The perceptions between the two ids in the record's own order, both included, that are still not taken in. The ends are looked
@@ -197,13 +200,15 @@ export function takeInViews(names: readonly string[], input: Pick<CastViewInput,
       const ids = a < 0 || b < 0 ? new Set<string>() : new Set(all.slice(Math.min(a, b), Math.max(a, b) + 1).map((p) => p.id));
       const items = untakenPerceptions(record, character.id).filter((p) => ids.has(p.id));
       // A range with nothing left in it says so in the batch's own line, not as a character nothing has reached.
-      return { name, text: laid(layouts.perceptions, items.length > 0 ? { ...head, batch: { from: argued.from, to: argued.to, count: items.length }, perceptions: listed(shown(items)) } : { ...head, batch: { from: argued.from, to: argued.to, done: true } }) };
+      out.push({ name, text: laid(layouts.perceptions, items.length > 0 ? { ...head, batch: { from: argued.from, to: argued.to, count: items.length }, perceptions: listed(shown(items)) } : { ...head, batch: { from: argued.from, to: argued.to, done: true } }) });
+      continue;
     }
     if (argued?.view === IMPORTED) {
       const file = fileNamed(waiting, argued.file);
-      return { name, text: laid(layouts.imported, file === undefined ? { ...head, none: true } : fileFields(file)) };
+      out.push({ name, text: laid(layouts.imported, file === undefined ? { ...head, none: true } : await fileFields(file)) });
+      continue;
     }
-    const plan = takeInPlan(reading, character.id, settings.takeInTokens, input.tokens, (f) => importedText(db, input.user, f));
+    const plan = takeInPlan(reading, character.id, settings.takeInTokens, input.tokens, (f) => fileTexts.get(f.id) ?? null);
     const perceptions = plan.batches.reduce((n, batch) => n + batch.items.length, 0);
     const dated = (item: CastItem | undefined): string | undefined => {
       const at = item === undefined ? {} : datedAt(clock, item.at);
@@ -232,6 +237,7 @@ export function takeInViews(names: readonly string[], input: Pick<CastViewInput,
     };
     const only = plan.batches.length === 1 ? plan.batches[0] : undefined;
     const whole = only === undefined ? "" : laid(layouts.perceptions, { ...head, perceptions: listed(shown(only.items)) });
-    return { name, text: [laid(layouts.plan, fields), whole].filter((part) => part.trim() !== "").join("\n\n") };
-  });
+    out.push({ name, text: [laid(layouts.plan, fields), whole].filter((part) => part.trim() !== "").join("\n\n") });
+  }
+  return out;
 }

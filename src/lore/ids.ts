@@ -1,6 +1,6 @@
 // Lore ids (plan §9.1, R-148), on PostgreSQL: short stable numbers (`e-1`, `w-1`) per user.
 
-import type { PgDb, PgQueryable, PgTx } from "../app";
+import type { PgQueryable, PgTx } from "../app";
 
 export type LoreRef = { kind: "book"; n: number } | { kind: "world"; n: number };
 
@@ -129,7 +129,7 @@ export async function giveWorldNumbers(db: PgQueryable, user: string, world: str
 
 export class EntryNumbers {
   constructor(
-    private readonly db: PgDb,
+    private readonly db: PgQueryable,
     private readonly writes: LoreWrites,
   ) {}
 

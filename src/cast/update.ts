@@ -19,7 +19,7 @@
 // the call's turn, the way a perception that names it does (`secrets.ts`); a secret that cannot be
 // held is left out, and said.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import type { CallLane } from "../shared/host-contracts";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
@@ -240,9 +240,9 @@ export function characterNamed(cast: CastReading, characters: readonly Character
 }
 
 /** Makes, inside the call's write, each character it named that the cast did not hold: their ids, by the stand-in ids its items used. */
-export function makeFresh(db: Database, call: CastCall, fresh: ReadonlyMap<string, string>, now: number): Map<string, string> {
+export async function makeFresh(db: PgQueryable, call: CastCall, fresh: ReadonlyMap<string, string>, now: number): Promise<Map<string, string>> {
   const ids = new Map<string, string>();
-  for (const [key, name] of fresh) ids.set(`new:${key}`, addCharacter(db, call.scope.user, call.scope.chat, name, now).id);
+  for (const [key, name] of fresh) ids.set(`new:${key}`, (await addCharacter(db, call.scope.user, call.scope.chat, name, now)).id);
   return ids;
 }
 
@@ -373,10 +373,14 @@ export function outsideDimensions(it: ItemRead, given: JsonObject, near: NearSet
 }
 
 /** The ids of the sources of one kind bound to any character of the chat: where a source Lumiverse does not hold is looked for among the near ones. */
-function boundAnywhere(call: CastCall, cast: CastReading, kind: SourceKind): string[] {
+async function boundAnywhere(call: CastCall, cast: CastReading, kind: SourceKind): Promise<string[]> {
   const { db } = call.deps.store;
   const user = call.scope.user;
-  return [...new Set(charactersOf(db, user, cast.chats).flatMap((c) => bindingsOf(db, user, c.id).filter((b) => b.kind === kind).map((b) => b.ref)))];
+  const refs: string[] = [];
+  for (const c of await charactersOf(db, user, cast.chats)) {
+    for (const b of await bindingsOf(db, user, c.id)) if (b.kind === kind) refs.push(b.ref);
+  }
+  return [...new Set(refs)];
 }
 
 /** What a kind of operation reads besides `op`, what every one of it needs, and what a new item of it needs. */
@@ -408,7 +412,7 @@ interface Reading {
   /** The world as the call's turn plays it, read once, for the people and places the words name; null where the chat plays none. */
   ctx: () => ReadContext | null;
   /** What a word names in the world (the engine's one reading of names), at the call's own point. */
-  names: (said: string) => Named;
+  names: (said: string) => Promise<Named>;
   /** The story's beats at the call's own point, read once; null where the store holds no story record to check a link against. */
   beats: () => Beat[] | null;
 }
@@ -419,7 +423,7 @@ async function boundOf(r: Reading, character: string): Promise<Map<string, { kin
   if (bound === undefined) {
     bound = new Map();
     if (!character.startsWith("new:")) {
-      for (const b of bindingsOf(r.call.deps.store.db, r.call.scope.user, character)) bound.set(sourceKey(b.kind, b.ref), { kind: b.kind, ref: b.ref, now: await r.read(b.kind, b.ref) });
+      for (const b of await bindingsOf(r.call.deps.store.db, r.call.scope.user, character)) bound.set(sourceKey(b.kind, b.ref), { kind: b.kind, ref: b.ref, now: await r.read(b.kind, b.ref) });
     }
     r.bound.set(character, bound);
   }
@@ -447,7 +451,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
   else {
     const said = who as string;
     const target = r.call.right === "own"
-      ? ownCastTarget(r.call, r.cast, said, r.characters)
+      ? await ownCastTarget(r.call, r.cast, said, r.characters)
       : characterNamed(r.cast, r.characters, r.fresh, said, r.introductions.has(nameKey(said)));
     if (isUnread(target)) out.fatal.push(target);
     else character = target;
@@ -512,7 +516,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
         planned.source = { kind, ref, now: null };
       } else {
         const now = await r.read(kind, ref);
-        if (now === null) return unreadable({ line: "no_source", fields: { n, op, kind, id: ref, near: textOf(nearIds(ref, boundAnywhere(r.call, r.cast, kind), nearOf(r.call))) } });
+        if (now === null) return unreadable({ line: "no_source", fields: { n, op, kind, id: ref, near: textOf(nearIds(ref, await boundAnywhere(r.call, r.cast, kind), nearOf(r.call))) } });
         bound.set(key, { kind, ref, now });
         planned.source = { kind, ref, now };
       }
@@ -531,7 +535,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
       if (typeof value.with !== "string") return needed(out, ["with"]);
       if (Object.keys(value).length === 1) return unreadable({ line: "needs_one", fields: { n, op, fields: ["text", ...RELATIONSHIP_DIMENSIONS, "drop"] } });
       // Toward a person by reference: a rename follows, and the id or a nickname joins the same relationship.
-      const toward = towardOf(r.call.deps.store.db, r.call.scope.user, r.cast.chats, r.ctx(), value.with);
+      const toward = await towardOf(r.call.deps.store.db, r.call.scope.user, r.cast.chats, r.ctx(), value.with);
       planned.toward = toward.ref;
       value.with = toward.name;
       value.toward = toward.ref;
@@ -543,14 +547,14 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
       // people they name and the story time the intention is meant for. A word the world holds nothing for is left unreferenced and says so.
       const ctx = r.ctx();
       if (value.place !== undefined) {
-        const named = r.names(value.place as string);
+        const named = await r.names(value.place as string);
         if ("ref" in named) value.place_ref = named.ref;
         else out.unread.push({ line: "no_ref", fields: { n, op, field: "place", said: value.place as string, near: textOf(named.near) } });
       }
       if (Array.isArray(value.names)) {
         const refs: string[] = [];
         for (const said of value.names as string[]) {
-          const named = r.names(said);
+          const named = await r.names(said);
           if ("ref" in named) refs.push(named.ref);
           else out.unread.push({ line: "no_ref", fields: { n, op, field: "names", said, near: textOf(named.near) }, kept: true });
         }
@@ -587,7 +591,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
       if (name === "knowledge" && Array.isArray(planned.value.about)) {
         const refs: string[] = [];
         for (const said of planned.value.about as string[]) {
-          const named = r.names(said);
+          const named = await r.names(said);
           if ("ref" in named) refs.push(named.ref);
           else out.unread.push({ line: "no_ref", fields: { n, op, field: "about", said, near: textOf(named.near) }, kept: true });
         }
@@ -620,7 +624,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
         out.ignored.push("secret");
       } else if (typeof secret === "string") {
         const turn = r.call.scope.turn;
-        const learned = turn === undefined ? null : r.call.deps.store.user(r.call.scope.user).turn(turn);
+        const learned = turn === undefined ? null : await r.call.deps.store.user(r.call.scope.user).turn(turn);
         // How it was learned, whether they believe it and how sure, as the writer says; who told them, if one did.
         const v = planned.value;
         const given: HoldingGiven = { ...(typeof v.learned === "string" ? { how: v.learned as HoldingHow } : {}), ...(typeof v.belief === "string" ? { belief: v.belief as HoldingBelief } : {}), ...(typeof v.sure === "number" ? { sure: v.sure } : {}) };
@@ -691,12 +695,12 @@ function onceEach(read: SourceReader, scope: { user: string; chat: string }): (k
   };
 }
 
-function castPreState(call: CastCall): import("../store").StoreState | null {
+async function castPreState(call: CastCall): Promise<import("../store").StoreState | null> {
   const u = call.deps.store.user(call.scope.user);
-  if (u.chat(call.scope.chat) === null) return null;
+  if ((await u.chat(call.scope.chat)) === null) return null;
   const turn = call.scope.turn ?? null;
   const job = call.agent.job ?? null;
-  return (turn === null ? u.headFor(call.scope.chat, job) : u.stateFor(turn, job)).state;
+  return (turn === null ? await u.headFor(call.scope.chat, job) : await u.stateFor(turn, job)).state;
 }
 
 function castNearAsk(call: CastCall, op: string, given: JsonObject, state: import("../store").StoreState | null): NearAsk {
@@ -769,8 +773,8 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   if (cast === null) return reply;
   const { store, writes } = call.deps;
   const scope = { user: call.scope.user, chat: call.scope.chat };
-  const preState = await store.afar(() => castPreState(call));
-  const preChars = charactersOf(store.db, scope.user, cast.chats);
+  const preState = await castPreState(call);
+  const preChars = await charactersOf(store.db, scope.user, cast.chats);
 
   const nearOnlyIdx = new Set<number>();
   const introductions = new Set<string>();
@@ -803,10 +807,10 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
 
   const fresh = new Map<string, string>();
   const at = call.scope.turn;
-  const world = new SecretWorld(() => worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat), (book, entry) => (call.deps.books === undefined ? Promise.resolve(null) : call.deps.books(scope, book, entry)), secretResolver(call.deps.secretFact, scope.user));
-  let ctxOf: ReadContext | null | undefined;
-  let beatsOf: Beat[] | null | undefined;
-  const reading: Reading = { call, cast, characters: preChars, introductions, fresh, bound: new Map(), read, world, ctx: () => (ctxOf ??= worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat)), names: namesIn(call), beats: () => (beatsOf === undefined ? (beatsOf = beatsAt(store, scope.user, cast.record.at, call.agent.job ?? null)) : beatsOf) };
+  const preCtx = await worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat);
+  const preBeats = await beatsAt(store, scope.user, cast.record.at, call.agent.job ?? null);
+  const world = new SecretWorld(() => preCtx, (book, entry) => (call.deps.books === undefined ? Promise.resolve(null) : call.deps.books(scope, book, entry)), secretResolver(call.deps.secretFact, scope.user));
+  const reading: Reading = { call, cast, characters: preChars, introductions, fresh, bound: new Map(), read, world, ctx: () => preCtx, names: namesIn(call), beats: () => preBeats };
   const ops: OpRead[] = [];
   for (const [i, raw] of list.entries()) {
     if (nearOnlyIdx.has(i)) ops.push({ n: i + 1, op: String((raw as JsonObject).op).trim(), fatal: [], unread: [], ignored: [] });
@@ -827,7 +831,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const by = call.agent.definition;
   const job = call.agent.job ?? null;
   // Detect writes overwriting a value last set by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)).
-  const castOverwrites = findCastOverwrites(
+  const castOverwrites = await findCastOverwrites(
     store,
     user,
     scope.chat,
@@ -840,13 +844,13 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   );
   // A call with no turn (a job of his own) is recorded as changes of no turn, kept where the store keeps a job's: the writer names the chat.
   const writer: CastWriter = { user, turn, chat: scope.chat, by, agent: call.agent.id, job, at: cast.clock?.now ?? null, now };
-  const written = await writes.run((db) => {
+  const written = await writes.run(async (db) => {
     // Each character this call names that the cast does not hold is made first, so every operation can name it.
-    const ids = makeFresh(db, call, fresh, now);
+    const ids = await makeFresh(db, call, fresh, now);
     // A secret's fact is recorded before anyone holds it.
     const u = store.user(user);
-    const target = u.writeTarget({ chat: scope.chat, turn, job });
-    if (world.facts.length > 0) u.record(target, holdingChanges(world.facts, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...LORE_STAMP })));
+    const target = await u.writeTarget({ chat: scope.chat, turn, job });
+    if (world.facts.length > 0) await u.record(target, holdingChanges(world.facts, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...LORE_STAMP })));
     const items = new Map<number, string>();
     const changes = new Map<number, number>();
     // What filing a character's notes carries is written once a call, whatever names them twice.
@@ -854,26 +858,26 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     for (const p of planned) {
       const id = ids.get(p.character) ?? p.character;
       if (p.op === "bind" && p.source !== undefined) {
-        if (p.value.drop === true) unbindSource(db, user, id, p.source.kind, p.source.ref);
-        else bindSource(db, user, id, { kind: p.source.kind, ref: p.source.ref, defines: typeof p.value.defines === "string" ? p.value.defines : null }, now);
+        if (p.value.drop === true) await unbindSource(db, user, id, p.source.kind, p.source.ref);
+        else await bindSource(db, user, id, { kind: p.source.kind, ref: p.source.ref, defines: typeof p.value.defines === "string" ? p.value.defines : null }, now);
       } else if (p.op === "base") {
-        writeBase(db, { user, chat: scope.chat, turn, by, agent: call.agent.id, now }, id, p.value as Partial<Record<BasePart, string>>, p.seen ?? {});
+        await writeBase(db, { user, chat: scope.chat, turn, by, agent: call.agent.id, now }, id, p.value as Partial<Record<BasePart, string>>, p.seen ?? {});
       } else if (p.op === "filed" && p.files !== undefined) {
         const carry = p.carry !== undefined && !carried.has(id) ? p.carry : undefined;
         if (carry !== undefined) carried.add(id);
-        writeCast(store, writer, [...p.files.map((item): CastWrite => ({ character: id, part: "mind", item, value: { filed: p.value.drop !== true }, ...stampOn(p.prov) })), ...(carry?.writes ?? [])]);
-        if (carry !== undefined) recordCarried(store, writer, carry.events);
+        await writeCast(store, writer, [...p.files.map((item): CastWrite => ({ character: id, part: "mind", item, value: { filed: p.value.drop !== true }, ...stampOn(p.prov) })), ...(carry?.writes ?? [])]);
+        if (carry !== undefined) await recordCarried(store, writer, carry.events);
       } else if (p.part !== undefined) {
         const item = p.part === "casting" ? castingItemId(id) : p.part === "relationship" ? relationshipItemId(id, p.toward ?? (p.value.with as string)) : p.part === "away" ? awayItemId(id) : (p.item ?? null);
-        const [row] = writeCast(store, writer, [{ character: id, part: p.part, item, value: p.value, ...stampOn(p.prov) }]);
+        const [row] = await writeCast(store, writer, [{ character: id, part: p.part, item, value: p.value, ...stampOn(p.prov) }]);
         if (row !== undefined) {
           items.set(p.n, row.item);
           if (row.change !== undefined) changes.set(p.n, row.change);
         }
         // The world's person a character is: kept on the character, outside the turn, as a binding of a source is.
-        if (p.person !== undefined) setPerson(db, user, id, p.person);
+        if (p.person !== undefined) await setPerson(db, user, id, p.person);
         const events = [...(p.holds?.events ?? []), ...(p.forgets?.flatMap((f) => f.events) ?? [])];
-        if (events.length > 0) u.record(target, holdingChanges(events, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...(stampOn(p.prov).stamp ?? {}) })));
+        if (events.length > 0) await u.record(target, holdingChanges(events, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...(stampOn(p.prov).stamp ?? {}) })));
       }
     }
     return { ids, items, changes };
@@ -906,21 +910,21 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     const done: JsonObject = { n: p.n, op: p.op, who, wrote: p.op === "bind" && p.source !== undefined ? { [p.source.kind]: p.source.ref, ...p.value } : p.value, ...(p.prov !== undefined ? provenanceData(p.prov) : {}) };
     const short: JsonObject = { n: p.n, op: p.op, who };
     if (p.op === "cast") {
-      const character = findCharacter(store.db, user, after.chats, id) as Character;
+      const character = (await findCharacter(store.db, user, after.chats, id)) as Character;
       const casting = castingInForce(after.record, character);
       done.now = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}), ...(casting.group !== null ? { group: casting.group } : {}), ...(casting.parked ? { parked: true } : {}) };
       if (casting?.pinned === true && p.value.as !== undefined && casting.as !== p.value.as) reply.report("pinned", { n: p.n, who: p.name, as: casting.as });
     } else if (p.op === "bind" || p.op === "base") {
-      const states = await sourcesNow((_s, src) => read(src.kind, src.ref), scope, bindingsOf(store.db, user, id), baseOf(store.db, user, id, scope.chat).values());
+      const currentBase = await baseOf(store.db, user, id, scope.chat);
+      const states = await sourcesNow((_s, src) => read(src.kind, src.ref), scope, await bindingsOf(store.db, user, id), currentBase.values());
       if (p.op === "bind") {
         done.now = states.map(sourceView);
-        // The source as Lumiverse holds it now: its title, and whether the base is older than it.
         const bound = states.find((s) => s.kind === p.source?.kind && s.ref === p.source.ref);
         if (bound !== undefined) Object.assign(short, bound.title !== null ? { title: bound.title } : { gone: true }, bound.newer ? { newer_than_base: true } : {});
       } else {
         const older = states.filter((s) => s.newer);
         const growth = growthOver(after, id);
-        done.now = { ...baseView(baseOf(store.db, user, id, scope.chat), null), ...(growth.length > 0 ? { growth } : {}), ...(older.length > 0 ? { older_than: older.map(sourceView) } : {}) };
+        done.now = { ...baseView(currentBase, null), ...(growth.length > 0 ? { growth } : {}), ...(older.length > 0 ? { older_than: older.map(sourceView) } : {}) };
         if (older.length > 0) short.older_than = older.map(sourceView);
       }
     } else if (p.op === "filed") {
@@ -933,7 +937,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       const itemId = written.items.get(p.n);
       const item = itemId === undefined ? undefined : after.record.items.get(itemId);
       done.id = itemId ?? null;
-      done.now = item === undefined ? null : itemView(after, item);
+      done.now = item === undefined ? null : await itemView(after, item);
       short.id = itemId ?? null;
       if (p.holds !== undefined) done.holds = short.holds = [p.holds.fact];
       const gone = p.forgets?.flatMap((f) => (f.events.length > 0 ? [f.fact] : [])) ?? [];

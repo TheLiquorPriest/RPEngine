@@ -34,9 +34,9 @@ export function secretIds(deps: SecretIdsDeps): SecretIds {
       const m = SHOWN.exec(said);
       if (m === null) {
         // An id of today's own lore index (`lre0001`, `lr0101`), alone or with its mark from 1 (`lre0001#2`): the book entry it was given to.
-        const whole = deps.numbers.oldRef(user, said);
+        const whole = await deps.numbers.oldRef(user, said);
         const marked = whole === null ? /^(.+)#(\d+)$/.exec(said) : null;
-        const old = whole ?? (marked === null ? null : deps.numbers.oldRef(user, marked[1] ?? ""));
+        const old = whole ?? (marked === null ? null : await deps.numbers.oldRef(user, marked[1] ?? ""));
         if (old !== null) {
           const place = marked === null ? null : Number(marked[2]);
           return place !== null && place < 1 ? null : factId({ kind: "wi", book: old.book, entry: old.entry, mark: place === null ? null : place - 1 });

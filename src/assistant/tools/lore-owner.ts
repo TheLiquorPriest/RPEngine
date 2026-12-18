@@ -151,7 +151,7 @@ const loreIndexRead: AssistantSpec = {
   example: { world: "world-thornbury" },
   async run(args, call) {
     const named = textOf(args, "world");
-    const world = named ?? (call.chat === null ? null : call.deps.turns().store.user(call.scope.user).chat(call.chat)?.world ?? null);
+    const world = named ?? (call.chat === null ? null : (await call.deps.turns().store.user(call.scope.user).chat(call.chat))?.world ?? null);
     if (world === null || world === undefined) return call.reply().line("needs_world").fail();
     return await building(call, async (lore) => call.reply().line("index_read", { world }).data({ world, index: jsonOf(await lore.index(call.scope.user, world)) }));
   },
@@ -218,7 +218,7 @@ const loreProposalsList: AssistantSpec = {
       const status = (["open", "approved", "rejected", "refused"] as const).find((s) => s === args.status);
       const chat = textOf(args, "chat") ?? call.chat ?? undefined;
       const after = textOf(args, "after");
-      const page = proposals.list(call.scope.user, { ...(chat === undefined ? {} : { chat }), ...(status === undefined ? {} : { status }), ...(after === undefined ? {} : { after }), limit: wholeOf(args, "limit") ?? proposals.sizes().default });
+      const page = await proposals.list(call.scope.user, { ...(chat === undefined ? {} : { chat }), ...(status === undefined ? {} : { status }), ...(after === undefined ? {} : { after }), limit: wholeOf(args, "limit") ?? proposals.sizes().default });
       const reply = call.reply();
       if (page.items.length === 0) return reply.line("proposals_none", { filtered: status !== undefined, status: status ?? "" });
       return reply.line("proposals_listed", { n: page.items.length, one: page.items.length === 1, filtered: status !== undefined, status: status ?? "", more: page.next !== null, next: page.next ?? "" }).data({ proposals: jsonOf(page.items), next: page.next });

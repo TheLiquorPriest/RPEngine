@@ -498,29 +498,30 @@ function levelOf(ref: string): Level {
  * refused with the typed error naming the turn it joined, before any state is read. A system that cannot be read says so in a
  * row of its own and the others are still given.
  */
-export function systemsAt(store: Store, user: string, chat: string, asked: string, turn: string | null): { at: string; systems: SystemOut[] } {
+export async function systemsAt(store: Store, user: string, chat: string, asked: string, turn: string | null): Promise<{ at: string; systems: SystemOut[] }> {
   const s = store.user(user);
   // A chat RPE does not hold reads as an untouched one: it plays no world, so no system keeps anything there.
-  const chatRow = s.chatOrUntouched(chat);
+  const chatRow = await s.chatOrUntouched(chat);
   if (turn !== null) {
-    const t = s.turn(turn);
+    const t = await s.turn(turn);
     if (t?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     if (t.joined !== null) throw new JoinedTurnError(turn, t.joined);
   }
-  const folded = turn === null ? s.projectedHead(chat) : s.stateAt(turn);
+  const folded = turn === null ? await s.projectedHead(chat) : await s.stateAt(turn);
   const tree = s.viewIn(folded.state);
   const ref = tree.resolve(asked);
   if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${chat} is called ${asked}.`);
   const doc = store.env.worlds(folded.state.world.revision);
   if (chatRow.world === null || doc === undefined) return { at: ref, systems: [] };
   const level = levelOf(ref);
+  const aboard = turn === null && level.kind === "entity"
+    ? [...new Set((await s.projections.listRelations(chat, { entityId: level.id, kind: "in", limit: Infinity })).filter((rel) => rel.to === level.id).map((rel) => rel.from))]
+    : undefined;
   return readPass(() => {
     const ctx = store.env.registry.context(doc, folded.state.world);
     const hidden = level.kind === "entity" ? !couldSeeEntity(ctx.registry, ctx.world, ctx.state, ctx.world.pov, level.id) : level.kind === "place" ? !canSeePlace(ctx.registry, ctx.world, ctx.state, ctx.world.pov, level.id) : false;
     const read: Read = { ctx, marks: folded.state.marks, stored: folded.state, level, pov: ctx.world.pov, hidden };
-    if (turn === null) read.passengers = vehicle => [...new Set(s.projections.listRelations(chat, {
-      entityId: vehicle, kind: "in", limit: Infinity,
-    }).filter(rel => rel.to === vehicle).map(rel => rel.from))];
+    if (aboard !== undefined) read.passengers = (vehicle) => (vehicle === level.id ? aboard : []);
     const systems: SystemOut[] = [];
     for (const { system, title, build } of SYSTEMS) {
       try {
@@ -548,7 +549,7 @@ export function systemsRoutes(takes: SystemsTakes) {
       },
       reply: systemsReply,
       joined: true,
-      handle: ({ user, params, query }) => takes.store.afar(() => systemsAt(takes.store, user, params.chat, query.at, query.turn ?? null)),
+      handle: ({ user, params, query }) => systemsAt(takes.store, user, params.chat, query.at, query.turn ?? null),
     }),
   ] as const;
 }

@@ -109,38 +109,36 @@ function changesFor(store: Store, world: WorldDoc, state: StoreState, changes: r
  */
 export async function turnDue(store: Store, user: string, turn: string, most: number, say: Say): Promise<DueRead> {
   const s = store.user(user);
-  return await store.afar(() => {
-    const chat = s.turn(turn)?.chat;
-    const indexed = chat && store.projections.turnDue(user, chat, turn, most);
-    const saved = indexed ? indexed.span : null;
-    const start = saved ? null : s.startOf(turn).state;
-    const from = saved?.from ?? start!.world.clock;
-    if (saved && saved.to <= from) return { turn, span: null, items: [], more: 0 };
-    const end = saved && chat ? s.projectedHead(chat).state : s.stateAt(turn).state;
-    const to = end.world.clock;
-    if (to <= from) return { turn, span: null, items: [], more: 0 };
-    const changes = s.changes(turn);
-    const world = store.env.worlds(saved?.revision ?? start!.world.revision);
-    const listing = indexed ? indexed.listing : timeDue(store).due(start!, { from, to }, null, most);
-    const schedules = new Set(saved?.schedules ?? (world === undefined ? [] : chatSchedulesIn(store.env.registry.context(world, start!.world)).map((schedule) => schedule.id)));
-    const name = (id: string) => (saved ? own(saved.names, id) : own(start!.world.entities, id)?.name) ?? plain(id);
-    const when = (clock: number) => !saved ? printed(world, start!, clock, from) :
-      !saved.recorded || !world ? `+${clock - from}` : formatClock(calendarOf(world), clock, placeOffset(world, clock, saved.place));
-    return {
-      turn,
-      span: { from: when(from), to: printed(world, end, to, from) },
-      items: listing.items.map((item) => {
-        const where = item.where ?? null;
-        const who = item.who ?? [];
-        return {
-          label: say(`due_kind_${item.kind}`) || plain(item.kind),
-          words: world === undefined ? plain(item.kind) : dueWords(item, world, name, schedules, say),
-          when: when(item.at),
-          at: where ?? (who[0] === undefined ? null : `entity:${who[0]}`),
-          changes: world === undefined ? [] : changesFor(store, world, end, changes, item),
-        };
-      }),
-      more: listing.more,
-    };
-  });
+  const chat = (await s.turn(turn))?.chat;
+  const indexed = chat && (await store.projections.turnDue(user, chat, turn, most));
+  const saved = indexed ? indexed.span : null;
+  const start = saved ? null : (await s.startOf(turn)).state;
+  const from = saved?.from ?? start!.world.clock;
+  if (saved && saved.to <= from) return { turn, span: null, items: [], more: 0 };
+  const end = saved && chat ? (await s.projectedHead(chat)).state : (await s.stateAt(turn)).state;
+  const to = end.world.clock;
+  if (to <= from) return { turn, span: null, items: [], more: 0 };
+  const changes = await s.changes(turn);
+  const world = store.env.worlds(saved?.revision ?? start!.world.revision);
+  const listing = indexed ? indexed.listing : (await timeDue(store).due(start!, { from, to }, null, most));
+  const schedules = new Set(saved?.schedules ?? (world === undefined ? [] : chatSchedulesIn(store.env.registry.context(world, start!.world)).map((schedule) => schedule.id)));
+  const name = (id: string) => (saved ? own(saved.names, id) : own(start!.world.entities, id)?.name) ?? plain(id);
+  const when = (clock: number) => !saved ? printed(world, start!, clock, from) :
+    !saved.recorded || !world ? `+${clock - from}` : formatClock(calendarOf(world), clock, placeOffset(world, clock, saved.place));
+  return {
+    turn,
+    span: { from: when(from), to: printed(world, end, to, from) },
+    items: listing.items.map((item) => {
+      const where = item.where ?? null;
+      const who = item.who ?? [];
+      return {
+        label: say(`due_kind_${item.kind}`) || plain(item.kind),
+        words: world === undefined ? plain(item.kind) : dueWords(item, world, name, schedules, say),
+        when: when(item.at),
+        at: where ?? (who[0] === undefined ? null : `entity:${who[0]}`),
+        changes: world === undefined ? [] : changesFor(store, world, end, changes, item),
+      };
+    }),
+    more: listing.more,
+  };
 }

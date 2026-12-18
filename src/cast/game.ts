@@ -30,9 +30,9 @@ function inside(view: TreeView, ref: string, of: string): boolean {
 }
 
 /** The game side of the world's person a character is, at a turn (null: the chat's head), as layout fields; null when the store holds no one it is, or several. */
-export function gameSide(store: Store, user: string, chat: string, turn: string | null, character: Pick<Character, "name" | "person">, projected?: import("../store").StoreState): Record<string, JsonValue> | null {
+export async function gameSide(store: Store, user: string, chat: string, turn: string | null, character: Pick<Character, "name" | "person">, projected?: import("../store").StoreState): Promise<Record<string, JsonValue> | null> {
   const u = store.user(user);
-  const whole = projected ?? (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state;
+  const whole = projected ?? (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state;
   const state = whole.world;
   const doc = store.env.worlds(state.revision);
   if (doc === undefined) return null;

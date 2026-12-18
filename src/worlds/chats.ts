@@ -125,7 +125,7 @@ export class WorldChats {
   /** The chat's head as an Upgrade reads it, with the world it plays; a chat that plays no world is refused. */
   private async head(user: UserId, chat: string) {
     const s = this.deps.store.user(user);
-    const row = s.chat(chat);
+    const row = await s.chat(chat);
     if (row === null || row.world === null) throw new WorldError("not_found", `chat ${chat} plays no world of yours`);
     // The chat's world is its first reality's, wherever the scene stands (plan §6.6).
     const whole = await s.projections.readyState(chat);
@@ -157,7 +157,7 @@ export class WorldChats {
    */
   async chatsWithGaps(user: UserId, of: { world?: WorldId; chat?: string } = {}): Promise<{ chats: WorldChat[]; unread: string[] }> {
     const s = this.deps.store.user(user);
-    const rows = s.worldChats(of);
+    const rows = await s.worldChats(of);
     const unread: string[] = [];
     const indexes = new Map<string, ReturnType<typeof this.deps.worlds.index>>();
     const ready: { row: typeof rows[number]; revision: RevisionId }[] = [];
@@ -165,7 +165,7 @@ export class WorldChats {
       let revision: RevisionId;
       try {
         // One cold build at a time, only for chats actually being returned.
-        revision = s.projections.currentRevision(row.id) ?? await s.projections.revision(row.id) ?? BLANK_REVISION;
+        revision = (await s.projections.currentRevision(row.id)) ?? (await s.projections.revision(row.id)) ?? BLANK_REVISION;
       } catch {
         unread.push(row.id);
         continue;
@@ -225,7 +225,7 @@ export class WorldChats {
     const s = this.deps.store.user(user);
     const edit = crypto.randomUUID();
     const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { tap: edit, request: { kind: "migrate", ...moved } }, reality: FIRST_REALITY };
-    const applied = await this.deps.writes.run(() => s.record(s.writeTarget({ chat }), [input]).changes.every((c) => c.applied), "moving a chat to another revision of its world");
+    const applied = await this.deps.writes.run(async () => (await s.record(await s.writeTarget({ chat }), [input])).changes.every((c) => c.applied), "moving a chat to another revision of its world");
     this.told(chat);
     return { edit, applied };
   }
@@ -237,7 +237,7 @@ export class WorldChats {
    */
   async undoUpgrade(user: UserId, chat: string, edit: string): Promise<UpgradeUndone> {
     const { s, state } = await this.head(user, chat);
-    const own = s.ownerChanges(chat);
+    const own = await s.ownerChanges(chat);
     const change = own.find((c) => isRecord(c.cite) && c.cite.tap === edit && movedBy(c) !== null);
     const moved = change === undefined ? null : movedBy(change);
     if (change === undefined || moved === null) throw new WorldError("not_found", `no Upgrade of this chat has the id ${edit}`);
@@ -258,7 +258,7 @@ export class WorldChats {
       const level = validMarkerBody({ kind: "resolve", domain: c.cite.domain as DomainId, scope: { all: true }, to: c.cite.was as Level });
       if (level !== null) inputs.push({ lane: "engine", op: STORE_OPS.marker, value: level as unknown as JsonValue, by: "player", source: "player", cite: { undoes: c.id }, reality: FIRST_REALITY });
     }
-    await this.deps.writes.run(() => s.record(s.writeTarget({ chat }), inputs), "taking an Upgrade back");
+    await this.deps.writes.run(async () => await s.record(await s.writeTarget({ chat }), inputs), "taking an Upgrade back");
     this.told(chat);
     return { undone: true, words: "" };
   }
@@ -282,7 +282,7 @@ export class WorldChats {
     if (index === null) throw new WorldError("not_found", `world ${world} not found`);
     const s = this.deps.store.user(user);
     const waiting = this.deps.turning(user, chat);
-    const row = s.chat(chat);
+    const row = await s.chat(chat);
     // A deletion lets go of the chats that played the world; one made before that did not, so a world that is gone counts as none here too.
     const gone = row !== null && row.world !== null && row.world !== world && (await this.deps.worlds.index(row.world, user)) === null ? row.world : null;
     if (row === null || row.world === null || gone !== null) await this.known(chat);

@@ -124,7 +124,7 @@ export const family: AssistantFamily = {
       async run(_args, call) {
         const { app } = call.deps;
         // The files are looked at first, as the page's read does, so a thing written in one is listed before the answer.
-        const switches = listSwitches(app.db, call.scope.user, await app.hooks.listFiles());
+        const switches = await listSwitches(app.db, call.scope.user, await app.hooks.listFiles());
         const waiting = switches.filter((s) => s.state === "waiting").length;
         return call.reply().line("switches_read", { n: switches.length, one: switches.length === 1, waiting, any_waiting: waiting > 0 }).data({ switches: plain(switches) });
       },

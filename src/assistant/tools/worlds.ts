@@ -85,11 +85,11 @@ function fields(view: object): JsonObject {
  * The world a call names, else the one the thread's chat plays; null where neither names one. A thread of no chat must name it, from
  * `worlds_list`.
  */
-function worldOf(call: AssistantCall, args: JsonObject): string | null {
+async function worldOf(call: AssistantCall, args: JsonObject): Promise<string | null> {
   const said = text(args.world);
   if (said !== "") return said;
   const chat = text(args.chat) === "" ? call.scope.chat : text(args.chat);
-  return chat === undefined ? null : (call.deps.turns().store.user(call.scope.user).chat(chat)?.world ?? null);
+  return chat === undefined ? null : ((await call.deps.turns().store.user(call.scope.user).chat(chat))?.world ?? null);
 }
 
 /** The chat a call names, else the thread's; null where neither names one. */
@@ -106,7 +106,7 @@ async function serving(call: AssistantCall, work: (service: WorldService, user: 
 
 /** Runs a tool on a world the call names, or says that none is named. */
 async function onWorld(call: AssistantCall, args: JsonObject, work: (service: WorldService, user: string, world: string) => Promise<Reply>): Promise<Reply> {
-  const world = worldOf(call, args);
+  const world = await worldOf(call, args);
   if (world === null) return call.reply().line("world_not_named").fail();
   return await serving(call, (service, user) => work(service, user, world));
 }
@@ -392,7 +392,7 @@ export const family: AssistantFamily = {
         return await serving(call, async (service, user) => {
           const said = text(args.to);
           // Left out, the revision to move to is the head of the world the chat plays.
-          const world = call.deps.turns().store.user(user).chat(chat)?.world ?? null;
+          const world = (await call.deps.turns().store.user(user).chat(chat))?.world ?? null;
           const to = said !== "" ? said : world === null ? "" : (await service.read(user, world)).revision;
           if (to === "") return call.reply().line("chat_plays_none", { chat }).fail();
           if (args.apply !== true) return call.reply().line("chat_upgrade_preview", { chat, to }).data({ chat, to, preview: plain(await service.chats.preview(user, chat, to)) });
@@ -428,7 +428,7 @@ export const family: AssistantFamily = {
       async run(args, call) {
         const kind = JOB_KINDS.find((each) => each === text(args.kind));
         if (kind === undefined) return call.reply().line("job_kind_unknown", { kind: text(args.kind) }).fail();
-        const world = worldOf(call, args);
+        const world = await worldOf(call, args);
         if (world === null) return call.reply().line("world_not_named").fail();
         return await buildJobs(call, async (home, user) => {
           // What the call gives of each input; the job home checks what its kind takes and refuses in its own words.
@@ -448,10 +448,10 @@ export const family: AssistantFamily = {
       required: [],
       example: { world: "w_a-world" },
       async run(args, call) {
-        const world = worldOf(call, args);
+        const world = await worldOf(call, args);
         if (world === null) return call.reply().line("world_not_named").fail();
         return await buildJobs(call, async (home, user) => {
-          const jobs = home.list(user, world);
+          const jobs = await home.list(user, world);
           const reply = call.reply();
           if (jobs.length === 0) return reply.line("jobs_none", { world });
           // Each job as a line of its own: what it is, where it stands and how many proposals it holds, without the proposals.
@@ -468,11 +468,11 @@ export const family: AssistantFamily = {
       required: ["job"],
       example: { world: "w_a-world", job: "a-job-id", at: "/result/proposals/0" },
       async run(args, call) {
-        const world = worldOf(call, args);
+        const world = await worldOf(call, args);
         if (world === null) return call.reply().line("world_not_named").fail();
         return await buildJobs(call, async (home, user) => {
           const id = text(args.job);
-          const job = home.list(user, world).find((each) => each.jobId === id);
+          const job = (await home.list(user, world)).find((each) => each.jobId === id);
           if (job === undefined) return call.reply().line("job_not_found", { job: id, world }).fail();
           let tokens: string[];
           try {
@@ -498,7 +498,7 @@ export const family: AssistantFamily = {
       required: ["job"],
       example: { world: "w_a-world", job: "a-job-id", proposals: ["p1", "p2"], version: 4 },
       async run(args, call) {
-        const world = worldOf(call, args);
+        const world = await worldOf(call, args);
         if (world === null) return call.reply().line("world_not_named").fail();
         const home = call.deps.services.buildJobs?.();
         const service = call.deps.services.worlds?.();
@@ -507,7 +507,7 @@ export const family: AssistantFamily = {
           guarded(async () => {
             const user = call.scope.user;
             const id = text(args.job);
-            const job = home.list(user, world).find((each) => each.jobId === id);
+            const job = (await home.list(user, world)).find((each) => each.jobId === id);
             if (job === undefined) return call.reply().line("job_not_found", { job: id, world }).fail();
             if (job.status === "running") return call.reply().line("job_running", { job: id, percent: Math.round(job.progress * 100) }).fail();
             const result = job.result;

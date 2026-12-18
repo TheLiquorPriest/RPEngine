@@ -104,38 +104,43 @@ const namesIn = (value: JsonValue | undefined): string[] => textsIn(value).filte
 const GIST_OF: Readonly<Record<ListPart, GistOf>> = { perceptions: GISTS.perception, imported: GISTS.file, mind: GISTS.mind, memories: GISTS.memory, relationships: GISTS.relationship, knowledge: GISTS.knowledge, history: GISTS.history, lived: GISTS.perception };
 
 /** A part's entries, every one the character holds of it, in the record's order; what is on its mind, the newest touched first, as its view lists it. */
-function entriesOf(part: ListPart, own: OwnReading, self: Self, call: CastCall): Entry[] {
+async function entriesOf(part: ListPart, own: OwnReading, self: Self, call: CastCall): Promise<Entry[]> {
   const { record, clock } = own;
   const size = call.deps.tokens ?? (() => 0);
   switch (part) {
     case "perceptions":
       return untakenSized(own, self.character.id, size).map((p) => ({ id: p.item.id, whole: p.view, at: p.item.at, turn: perceivedTurn(p.item), names: namesIn(p.view.told_by) }));
-    case "imported":
-      return filesWaiting(own, self.character.id, size).map((file): Entry => {
+    case "imported": {
+      const out: Entry[] = [];
+      for (const file of await filesWaiting(own, self.character.id, size)) {
         // A file's text, word for word; the older minds pack's notes with the names and dates the world gives them now, as their view lays them out.
-        const whole: JsonObject = file.text !== null ? { file: file.file, text: file.text } : { file: file.file, ...mindsShown(file.item.fields.minds as JsonObject, worldAt(own.store, own.user, own.turn, own.job, own.chat), clock) };
-        return { id: file.file, whole, at: null, turn: null, names: [file.file, file.file.replace(/\.md$/i, ""), file.item.id], tokens: file.tokens };
-      });
+        const whole: JsonObject = file.text !== null ? { file: file.file, text: file.text } : { file: file.file, ...mindsShown(file.item.fields.minds as JsonObject, await worldAt(own.store, own.user, own.turn, own.job, own.chat), clock) };
+        out.push({ id: file.file, whole, at: null, turn: null, names: [file.file, file.file.replace(/\.md$/i, ""), file.item.id], tokens: file.tokens });
+      }
+      return out;
+    }
     case "mind":
       // In the order the mind's view lays it out and lists its rest, so that a run of ids from the list reads what the list names.
       return mindSized(own, self.character.id, size).map((m) => ({ id: m.item.id, whole: m.whole, at: m.item.at, turn: null, names: namesIn(m.item.fields.about) }));
     case "memories":
       return memoriesNow(record, self.character.id, self.now, call.settings).map((m) => ({ id: m.item.id, whole: memoryView(m, clock), at: m.item.at, turn: null, names: [...namesIn(m.item.fields.who), ...namesIn(m.item.fields.about)], tier: m.tier, faint: m.faint }));
     case "relationships": {
-      const ctx = worldAt(own.store, own.user, own.turn, own.job, own.chat);
-      return record.of(self.character.id, "relationship").map((item) => {
-        const whole = ownRelationship(own, ctx, item);
-        return { id: item.id, whole, at: null, turn: null, names: [...namesIn(whole.with), ...namesIn(item.fields.with), ...namesIn(item.fields.toward)] };
-      });
+      const ctx = await worldAt(own.store, own.user, own.turn, own.job, own.chat);
+      const out: Entry[] = [];
+      for (const item of record.of(self.character.id, "relationship")) {
+        const whole = await ownRelationship(own, ctx, item);
+        out.push({ id: item.id, whole, at: null, turn: null, names: [...namesIn(whole.with), ...namesIn(item.fields.with), ...namesIn(item.fields.toward)] });
+      }
+      return out;
     }
     case "knowledge":
       // A statement filing its carried notes will carry has no row yet, and so no id to be read by.
-      return ownKnowledge(own, self.character).map((whole) => {
+      return await ownKnowledge(own, self.character).then((list) => list.map((whole) => {
         const id = typeof whole.id === "string" ? whole.id : "";
         return { id, whole, at: id === "" ? null : (record.items.get(id)?.at ?? null), turn: null, names: [...namesIn(whole.about), ...namesIn(whole.told_by)] };
-      });
+      }));
     case "history":
-      return ownHistory(own, self.character.id).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [] }));
+      return (await ownHistory(own, self.character.id)).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [] }));
     case "lived": {
       const taken = takenIn(record, self.character.id);
       return record
@@ -184,12 +189,16 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
 
   // With no part named: every part, with how many entries it holds and how large it is whole.
   if (part === undefined) {
-    const side = sideFields(own, self.character);
-    const parts = SELF_PARTS.map((name): JsonObject => {
-      if (name === "game-side") return { part: name, count: side === null ? 0 : 1, ...(side === null || tokens === undefined ? {} : { tokens: tokens(JSON.stringify(sideData(side))) }) };
-      const entries = entriesOf(name, own, self, call);
-      return { part: name, count: entries.length, ...(entries.length === 0 ? {} : sized(entries)) };
-    });
+    const side = await sideFields(own, self.character);
+    const parts: JsonObject[] = [];
+    for (const name of SELF_PARTS) {
+      if (name === "game-side") {
+        parts.push({ part: name, count: side === null ? 0 : 1, ...(side === null || tokens === undefined ? {} : { tokens: tokens(JSON.stringify(sideData(side))) }) });
+        continue;
+      }
+      const entries = await entriesOf(name, own, self, call);
+      parts.push({ part: name, count: entries.length, ...(entries.length === 0 ? {} : sized(entries)) });
+    }
     return reply.data({ who: self.character.name, parts }).line("own_parts", { tool: call.tool, ...(tokens !== undefined ? { sized: true } : {}) });
   }
   const name = part as SelfPart;
@@ -199,7 +208,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
   if (name !== "lived" && args.how === "lines") return reply.line("unreadable", { field: "how", value: JSON.stringify(args.how), choices: textOf(["gist", "whole"]) }).fail();
 
   if (name === "game-side") {
-    const side = sideFields(own, self.character);
+    const side = await sideFields(own, self.character);
     if (side === null) return reply.line("own_no_side", {});
     const whole = sideData(side);
     if (!gists) return reply.data({ "game-side": whole });
@@ -207,7 +216,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
     return reply.data({ "game-side": gist }).line("own_side_names", { tool: call.tool, ...(tokens !== undefined ? { shown: tokens(JSON.stringify(gist)), whole: tokens(JSON.stringify(whole)) } : {}) });
   }
 
-  const all = entriesOf(name, own, self, call);
+  const all = await entriesOf(name, own, self, call);
   if (name === "lived") {
     const turnRaw = args.turn;
     const turnLabel =
@@ -353,7 +362,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
   const named = said("name");
   if (named !== undefined) {
     // A person is found by reference too, as a relationship is kept: a nickname or an id joins the name they go by now.
-    const toward = name === "relationships" ? towardOf(db, call.scope.user, self.reading.chats, worldAt(own.store, own.user, own.turn, own.job, own.chat), named) : null;
+    const toward = name === "relationships" ? await towardOf(db, call.scope.user, self.reading.chats, await worldAt(own.store, own.user, own.turn, own.job, own.chat), named) : null;
     const keys = new Set([named, ...(toward === null ? [] : [toward.ref, toward.name])].map(nameKey));
     matches = matches.filter((entry) => entry.names.some((one) => keys.has(nameKey(one))));
     if (name === "imported" && matches.length === 0) return reply.line("own_no_file", { name: named, files: textOf(all.map((entry) => entry.id)) }).fail();

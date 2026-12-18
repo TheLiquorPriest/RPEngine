@@ -360,10 +360,10 @@ export interface Worked<T> {
  * started it with the job, a call of no turn (a job he started, a Talk) to his own changes of the chat, never refused for that.
  * A turn dropped, a job ended or a turn joined to another by the time it records is told (`gone`), never thrown.
  */
-export async function commit<T>(call: Call, work: () => { out: T; draft: Draft | null }): Promise<Worked<T>> {
+export async function commit<T>(call: Call, work: () => Promise<{ out: T; draft: Draft | null }> | { out: T; draft: Draft | null }): Promise<Worked<T>> {
   const { store, writes } = call.deps;
-  return writes.run((db): Worked<T> => {
-    const { out, draft } = work();
+  return writes.run(async (db): Promise<Worked<T>> => {
+    const { out, draft } = await work();
     if (draft === null) return { out, done: null };
     const turn = draft.base.turn;
     const job = call.agent.job ?? null;
@@ -371,17 +371,17 @@ export async function commit<T>(call: Call, work: () => { out: T; draft: Draft |
     // What the call is answered with is read in the reality it worked in, wherever the scene stands once it is recorded.
     const done = (rows: ChangeRow[], whole: StoreState): Committed => ({ rows, state: realityState(whole, draft.base.reality) ?? whole, whole });
     try {
-      if (draft.inputs.length === 0) return { out, done: done([], (turn === null ? store.headFor(chat, job) : store.stateFor(turn.id, job)).state) };
-      const { changes, state } = store.record(store.writeTarget({ chat, turn: turn?.id ?? null, job }), draft.inputs);
+      if (draft.inputs.length === 0) return { out, done: done([], (turn === null ? await store.headFor(chat, job) : await store.stateFor(turn.id, job)).state) };
+      const { changes, state } = await store.record(await store.writeTarget({ chat, turn: turn?.id ?? null, job }), draft.inputs);
       call.keepChanges?.(db, changes.map((row) => row.id));
       return { out, done: done(changes, state) };
     } catch (error) {
       if (error instanceof JoinedTurnError) return { out, done: null, gone: { missing: "joined", id: error.turn, into: error.joined } };
       if (!(error instanceof StoreInputError)) throw error;
       // What the store refuses for what is no longer there: a turn dropped with its staged changes, a job that has ended, or the chat itself.
-      if (turn !== null && store.turn(turn.id)?.status === "dropped") return { out, done: null, gone: { missing: "gone", id: turn.id, what: "turn" } };
+      if (turn !== null && (await store.turn(turn.id))?.status === "dropped") return { out, done: null, gone: { missing: "gone", id: turn.id, what: "turn" } };
       if (job !== null) return { out, done: null, gone: { missing: "gone", id: job, what: "job" } };
-      if (store.chat(chat) === null) return { out, done: null, gone: { missing: "chat", id: chat, exist: store.chats().slice(-call.settings.nearMatches).map((c) => c.id) } };
+      if ((await store.chat(chat)) === null) return { out, done: null, gone: { missing: "chat", id: chat, exist: (await store.chats()).slice(-call.settings.nearMatches).map((c) => c.id) } };
       throw error;
     }
   }, call.tool);
@@ -555,7 +555,7 @@ export interface AnswerDraftExtra {
   joined?: JoinedTurnError;
 }
 
-export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: AnswerDraftExtra = {}): Reply {
+export async function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: AnswerDraftExtra = {}): Promise<Reply> {
   const store = draft.call.deps.store;
   let view: TreeView | null = null;
   if (extra.joined !== undefined) {
@@ -568,7 +568,7 @@ export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: 
       const job = draft.call.agent.job ?? null;
       // A call in a trial or a reality the scene is not in reads how things now stand in its own state.
       if (extra.useViewIn === true || done.state !== done.whole) view = store.viewIn(done.state);
-      else view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
+      else view = turn === null ? await store.viewHeadFor(draft.call.scope.chat, job) : await store.viewFor(turn.id, job);
     } catch (error) {
       if (!(error instanceof JoinedTurnError)) throw error;
       reply.line("turn_joined", { id: error.turn, into: error.joined });
@@ -627,7 +627,7 @@ export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: 
  * synchronous main-thread fold after `commit`.
  */
 export async function answerDraftOffThread(draft: Draft, done: Committed, reply: Reply, extra: Omit<AnswerDraftExtra, "view" | "joined"> = {}): Promise<Reply> {
-  if (extra.useViewIn === true || done.state !== done.whole || draft.call.deps.offThread === undefined) {
+  if (extra.useViewIn === true || done.state !== done.whole) {
     return answerDraft(draft, done, reply, extra);
   }
   const store = draft.call.deps.store;
@@ -636,7 +636,7 @@ export async function answerDraftOffThread(draft: Draft, done: Committed, reply:
   let view: TreeView | null = null;
   let joined: JoinedTurnError | undefined;
   try {
-    view = await draft.call.deps.offThread(() => (turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job)));
+    view = turn === null ? await store.viewHeadFor(draft.call.scope.chat, job) : await store.viewFor(turn.id, job);
   } catch (error) {
     if (!(error instanceof JoinedTurnError)) throw error;
     joined = error;

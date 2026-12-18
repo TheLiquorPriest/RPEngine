@@ -36,14 +36,18 @@ export interface PlaceAt {
   world: WorldState;
   /** The world as the chat plays it (its own places and what play made or changed) with the state read through it. */
   ctx: ReadContext;
-  /** Optional turn -> formatted story time memo shared across `Store.offThread` retries so historical turns fold at most once. */
+  /** Optional turn -> formatted story time memo preloaded asynchronously so `factReader` stays synchronous. */
   times?: Map<string, string | null>;
+  /** Optional story record preloaded asynchronously for facts that cite beats. */
+  story?: StoryRecord;
+  /** Optional route -> turn map preloaded asynchronously for `waysOf`. */
+  laidRoutes?: Map<string, string>;
 }
 
 /** The point `turn` of `chat` (null: its head; a chat the store does not hold, as an untouched one), or null where the world its state is played on is not held. */
-export function placeAt(store: Store, user: string, chat: string, turn: string | null, times?: Map<string, string | null>): PlaceAt | null {
+export async function placeAt(store: Store, user: string, chat: string, turn: string | null, times?: Map<string, string | null>): Promise<PlaceAt | null> {
   const u = store.user(user);
-  const state = (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state;
+  const state = (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state;
   const doc = store.env.worlds(state.world.revision);
   if (doc === undefined) return null;
   return { env: store.env, u, user, chat, turn, state, world: state.world, ctx: store.env.registry.context(doc, state.world), ...(times !== undefined ? { times } : {}) };
@@ -74,23 +78,29 @@ export interface FactReader {
   row(f: Fact): PlaceFactRow;
 }
 
-/** A reader of fact rows at a point of the path: each turn's story time and the story record are read once. */
+/** Preloads story-time labels and the story record for standing facts of `place` (so `factReader` stays synchronous). */
+export async function preloadPlaceFacts(at: PlaceAt, place: string): Promise<void> {
+  const times = (at.times ??= new Map<string, string | null>());
+  const facts = standing(at.state, `place:${place}`);
+  let needsStory = false;
+  for (const f of facts) {
+    if (f.beat !== undefined) needsStory = true;
+    if (f.turn === "" || times.has(f.turn)) continue;
+    const clock = clockOfState(at.env, (await at.u.stateAt(f.turn)).state);
+    times.set(f.turn, clock === null ? null : clock.text(clock.now));
+  }
+  if (needsStory && at.story === undefined) {
+    at.story = new StoryRecord(await storyAt(at.u, at.chat, at.turn), storySliceOf(at.state), questSliceOf(at.state));
+  }
+}
+
+/** A reader of fact rows at a point of the path, backed by preloaded `times` and `story` on `at`. */
 export function factReader(at: PlaceAt): FactReader {
-  const times = at.times ?? new Map<string, string | null>();
-  let story: StoryRecord | undefined;
-  const timeOf = (turn: string): string | null => {
-    // A fact of his own change is written on the chat, at no turn: no turn's story time is its.
-    if (turn === "") return null;
-    if (!times.has(turn)) {
-      const clock = clockOfState(at.env, at.u.stateAt(turn).state);
-      times.set(turn, clock === null ? null : clock.text(clock.now));
-    }
-    return times.get(turn) ?? null;
-  };
+  const times = at.times;
+  const story = at.story;
   return {
     row(f) {
-      if (f.beat !== undefined) story ??= new StoryRecord(storyAt(at.u, at.chat, at.turn), storySliceOf(at.state), questSliceOf(at.state));
-      const beat = f.beat === undefined ? null : (story!.items.get(f.beat) ?? null);
+      const beat = f.beat === undefined || story === undefined ? null : (story.items.get(f.beat) ?? null);
       const text = beat === null || typeof beat.fields.text !== "string" ? null : beat.fields.text;
       return {
         id: f.id,
@@ -98,8 +108,8 @@ export function factReader(at: PlaceAt): FactReader {
         value: f.value,
         turn: f.turn,
         n: f.n,
-        time: timeOf(f.turn),
-        beat: f.beat === undefined ? null : { id: f.beat, text, message: beat === null ? null : story!.beatAt(beat) },
+        time: f.turn === "" ? null : (times?.get(f.turn) ?? null),
+        beat: f.beat === undefined ? null : { id: f.beat, text, message: beat === null || story === undefined ? null : story.beatAt(beat) },
         precision: f.precision,
         standing: f.standing,
         source: f.source,

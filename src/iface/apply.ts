@@ -571,8 +571,9 @@ async function runWorldNear(call: Call, reading: Reading, a: Asked): Promise<Nea
 }
 
 /** The worker supplies either the exact committed rows or a bounded window of this served turn. */
-export function itemAdvice(call: Call, reading: Reading, rows: readonly ChangeRow[]) {
-  if (!isItemReviewer(call) || reading.fromTrial || reviewHead(call, reading.turn) === undefined) return;
+export async function itemAdvice(call: Call, reading: Reading, rows: readonly ChangeRow[]) {
+  const head = await reviewHead(call, reading.turn);
+  if (!isItemReviewer(call) || reading.fromTrial || head === undefined) return;
   const { ctx, turn } = reading;
   const { worldListed, searchHits, nearMatches, worldChars } = call.settings;
   const limit = Math.min(worldListed, searchHits);
@@ -611,7 +612,7 @@ export function itemAdvice(call: Call, reading: Reading, rows: readonly ChangeRo
       const fix = finding.fix?.ops[0];
       if (fix?.op !== "item" || fix.change.do !== "merge") continue;
       const { keep, drop } = fix.change;
-      review ??= reviewItemPairs(call, reading);
+      review ??= reviewItemPairs(call, reading, head);
       const basis = review(keep, drop);
       if ("code" in basis) continue;
       const keep_name = reading.nameOf(keep);
@@ -630,7 +631,7 @@ export function itemAdvice(call: Call, reading: Reading, rows: readonly ChangeRo
   return { tidy, lines };
 }
 
-export function attachItemAdvice(reply: Reply, { tidy, lines }: NonNullable<ReturnType<typeof itemAdvice>>): void {
+export function attachItemAdvice(reply: Reply, { tidy, lines }: NonNullable<Awaited<ReturnType<typeof itemAdvice>>>): void {
   for (const text of lines) {
     reply.parts.push({ type: "text", text });
     reply.kinds.push("line");
@@ -746,8 +747,8 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     let preJobEntities = stagedCall.preJobEntities;
     if (preJobEntities === undefined) {
       try {
-        const readPreHead = () => stagedCall.deps.store.headFor(stagedCall.scope.chat, null).state;
-        const preState = stagedCall.deps.offThread !== undefined ? await stagedCall.deps.offThread(readPreHead) : readPreHead();
+        const readPreHead = async () => (await stagedCall.deps.store.headFor(stagedCall.scope.chat, null)).state;
+        const preState = await readPreHead();
         preJobEntities = new Set(Object.keys(preState.world.entities));
       } catch {
         preJobEntities = new Set(Object.keys(base.state.world.entities));
@@ -774,18 +775,19 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     return { ...a, args: { ...a.args, expected } };
   }) : writeOps;
   // Check if this write is tagged to an earlier turn than the chat's active path head (`4.01-means.md` §5.6, task 4.72 (d)).
-  const laterCtx = laterPathContext(stagedCall.deps.store, stagedCall.scope.chat, stagedCall.scope.turn ?? null);
+  const laterCtx = await laterPathContext(stagedCall.deps.store, stagedCall.scope.chat, stagedCall.scope.turn ?? null);
   let worldOverwrites: OverwriteHit[] = [];
   // Another call of the turn may be recorded while the player is asked, or at the same moment: the call is worked out again on what it left.
-  const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(stagedCall, () => {
+  const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(stagedCall, async () => {
     const missing = stagedCall.reply();
-    const now = readingOr(stagedCall, missing);
+    const now = await readingOr(stagedCall, missing);
     if (now === null) return { out: missing, draft: null };
+    if (merge) now.reviewHeadValue = await reviewHead(stagedCall, now.turn);
     const run = attempt(stagedCall, now, reviewed, skip);
     // If the whole call reads on this same state, what could not be read is what the player held back.
     const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, reviewed, new Set()).unread === undefined;
     if (run.unread === undefined && laterCtx !== null) {
-      const headWhole = stagedCall.deps.store.headState(stagedCall.scope.chat).state;
+      const headWhole = (await stagedCall.deps.store.headState(stagedCall.scope.chat)).state;
       worldOverwrites = findWorldOverwrites(stagedCall.deps.env, headWhole, run.draft, laterCtx);
     }
     if (merge) stagedCall.signal.throwIfAborted();

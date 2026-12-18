@@ -34,7 +34,8 @@ export function rejectPerceiveRight(call: CastCall, reply: Reply): Reply | null 
  * Resolves `asked` strictly against the caller's own played character (or ensemble group members)
  * when `records.cast` resolves to `"own"`; never creates a fresh character or reaches another.
  */
-export function ownCastTarget(call: CastCall, cast: CastReading, asked: string, characters = charactersOf(call.deps.store.db, call.scope.user, cast.chats)): Character | Unread {
+export async function ownCastTarget(call: CastCall, cast: CastReading, asked: string, preloadedCharacters?: readonly Character[]): Promise<Character | Unread> {
+  const characters = preloadedCharacters ?? (await charactersOf(call.deps.store.db, call.scope.user, cast.chats));
   const plays = call.agent.plays;
   if (plays === undefined) return { line: "plays_none", fields: { tool: call.tool } };
   const target = characterTarget(characters, asked);
@@ -61,7 +62,7 @@ export function ownCastTarget(call: CastCall, cast: CastReading, asked: string, 
 export async function selfOr(call: CastCall, reply: Reply, who?: JsonValue): Promise<Self | null> {
   const reading = await readingOrOffThread(call, reply);
   if (reading === null) return null;
-  const character = ownCastTarget(call, reading, typeof who === "string" ? who.trim() : "");
+  const character = await ownCastTarget(call, reading, typeof who === "string" ? who.trim() : "");
   if (isUnread(character)) {
     reply.line(character.line, character.fields).fail();
     return null;

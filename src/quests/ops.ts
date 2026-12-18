@@ -45,8 +45,8 @@ export interface QuestRecorded {
 }
 
 /** Records a call's writes to quests on the writer's turn (or as his own change), inside the caller's queued write. */
-export function recordQuests(store: Store, writer: QuestWriter, list: readonly (QuestWrite | QuestOpening)[]): QuestRecorded[] {
-  const first = nextChange(store);
+export async function recordQuests(store: Store, writer: QuestWriter, list: readonly (QuestWrite | QuestOpening)[]): Promise<QuestRecorded[]> {
+  const first = await nextChange(store);
   const given = new Map<string, string>();
   const quests: string[] = [];
   const inputs = list.map((w, i): ChangeInput => {
@@ -58,6 +58,6 @@ export function recordQuests(store: Store, writer: QuestWriter, list: readonly (
     return { lane: "engine", op: QUEST_OPS[w.op], value: { ...w.value, quest: id }, by: writer.by, handle: writer.agent, source: writer.source ?? null };
   });
   const u = store.user(writer.user);
-  const { changes } = u.record(u.writeTarget({ chat: writer.chat, turn: writer.turn, job: writer.job }), inputs);
+  const { changes } = await u.record(await u.writeTarget({ chat: writer.chat, turn: writer.turn, job: writer.job }), inputs);
   return changes.map((c, i) => ({ change: c.id, quest: quests[i] as string }));
 }

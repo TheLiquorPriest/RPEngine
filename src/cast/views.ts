@@ -237,13 +237,11 @@ export async function castViews(names: readonly string[], input: CastViewInput):
   if (asked.length === 0) return [];
   const { db } = input.store;
   const user = input.store.user(input.user);
-  const chats = chatLine(user, input.chat);
-  const character = findCharacter(db, input.user, chats, input.character);
+  const chats = await chatLine(user, input.chat);
+  const character = await findCharacter(db, input.user, chats, input.character);
   if (character === null) return asked.map((name) => ({ name, text: "" }));
-  const { record, clock } = await input.store.afar(() => ({
-    record: CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null),
-    clock: castClock(input.store, input.user, input.chat, input.turn),
-  }));
+  const record = await CastRecord.read(input.store, input.user, await castAt(user, input.chat, input.turn), input.job ?? null);
+  const clock = await castClock(input.store, input.user, input.chat, input.turn);
   const settings: CastViewSettings = { ...CAST_VIEW_DEFAULTS, ...(input.settings ?? {}) };
   const casting = castingInForce(record, character);
   const head: ViewFields = { name: character.name, ...(casting !== null ? { casting: casting.as } : {}), ...(casting?.line != null ? { line: casting.line } : {}) };
@@ -255,7 +253,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       .map((g) => ({ ...g.fields, ...datedAt(clock, g.at) })),
   );
   // The agent given the views plays this character: they are its own start (plan 3.2 §6.4).
-  const own = input.own !== undefined && findCharacter(db, input.user, chats, input.own.plays)?.id === character.id ? input.own : null;
+  const own = input.own !== undefined && (await findCharacter(db, input.user, chats, input.own.plays))?.id === character.id ? input.own : null;
   const reading: OwnReading = { store: input.store, user: input.user, chat: input.chat, chats, turn: input.turn, job: input.job ?? null, record, clock };
   /** What the character perceived and has not taken in, as its layout takes it: those held whole, oldest first, and a line for those that wait. */
   const perceivedFields = (whole: readonly OwnPerception[], waiting: readonly OwnPerception[]): ViewFields => ({
@@ -285,10 +283,9 @@ export async function castViews(names: readonly string[], input: CastViewInput):
     let fields: ViewFields | null = null;
     let version: BaseVersions | undefined;
     if (name === "base") {
-      const base = baseOf(db, input.user, character.id, input.chat);
-      // The base's newest version: how many versions of its parts have been written, which any redraw of any part raises.
-      const baseVersion = baseHistory(db, input.user, character.id, input.chat).length;
-      const states = await sourcesNow(input.sources, { user: input.user, chat: input.chat }, bindingsOf(db, input.user, character.id), base.values());
+      const base = await baseOf(db, input.user, character.id, input.chat);
+      const baseVersion = (await baseHistory(db, input.user, character.id, input.chat)).length;
+      const states = await sourcesNow(input.sources, { user: input.user, chat: input.chat }, await bindingsOf(db, input.user, character.id), base.values());
       // Why a source is newer than the base: it is gone, it changed since it was drawn from, or it was bound after.
       const sources = listed(
         states.map((s) => ({
@@ -385,11 +382,10 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       }
     } else if (name === "present") {
       // Who is with the character now, as the stage has them, each with what the character can see of them (`zoom.ts`).
-      const people = presentSeen(reading, character, input.present);
+      const people = await presentSeen(reading, character, input.present);
       if (people.length > 0) fields = { ...head, present: listed(people) };
     } else if (name === "carried") {
-      // What the character carries toward those currently present: regard, wants, and plans with their `because` (`4.71 (d)`).
-      const carried = carriedToward(reading, character, input.present);
+      const carried = await carriedToward(reading, character, input.present);
       if (carried.length > 0) {
         fields = {
           ...head,
@@ -407,7 +403,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // voices it), whether it is parked, how its sheet says it is played off-screen (none: as its casting's dial), and whether it may
       // answer as the reply, which holds only for a character with a session, where `cast.line` is on and its sheet trusts it.
       if (casting !== null) {
-        const sheet = sheetSettings(db, input.user, chats, character.id);
+        const sheet = await sheetSettings(db, input.user, chats, character.id);
         // The session that plays it (`sessionOf`): its own, or its group's.
         const session = sessionOf(character, casting);
         fields = {
@@ -424,8 +420,9 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // more such file: laid out under their own heading, with the names and dates the world gives them now. For its own agent they
       // are whole as far as its size holds, in the order they were carried, and the others are listed by name and size (plan 3.2
       // §6.4); for anyone else, with no size set, or by a layout with no line for what is listed, every one is whole.
-      const waiting = filesWaiting(reading, character.id, input.tokens);
+      const waiting = await filesWaiting(reading, character.id, input.tokens);
       const layout = input.layouts[name];
+      const mindsCtx = waiting.some((f) => f.text === null) ? await worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat) : null;
       const laid = (whole: readonly OwnFile[]): ViewFields => {
         const files = listed(whole.flatMap((f) => (f.text === null ? [] : [{ file: f.file, text: f.text }])));
         const notes = whole.find((f) => f.text === null);
@@ -433,7 +430,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
         return {
           ...head,
           ...(files !== undefined ? { files } : {}),
-          ...(notes !== undefined ? { minds: mindsShown(notes.item.fields.minds as JsonObject, worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat), clock) } : {}),
+          ...(notes !== undefined ? { minds: mindsShown(notes.item.fields.minds as JsonObject, mindsCtx, clock) } : {}),
           ...(rest.length > 0 ? { listed: { count: rest.length, one: rest.length === 1, tokens: rest.reduce((sum, f) => sum + f.tokens, 0), ...filesListed(rest) } } : {}),
         };
       };
@@ -445,20 +442,21 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       if (waiting.length > 0) fields = laid(whole);
     } else if (name === "imported-outline") {
       // The same files, listed: each by its name and its size, and the older minds pack's notes as one more. Their text is the `imported` view's.
-      const waiting = filesWaiting(reading, character.id, input.tokens);
+      const waiting = await filesWaiting(reading, character.id, input.tokens);
       if (waiting.length > 0) fields = { ...head, ...filesListed(waiting) };
     } else if (name === "relationships:present") {
       const here = new Set(input.present.map(nameKey));
       here.delete(nameKey(character.name));
       // Toward a person by reference: called by the name they have now, whatever the relationship was first written under.
-      const ctx = worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat);
+      const ctx = await worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat);
       // A dimension is given as words, so that a 0 shows as one.
-      const shown = record
-        .of(character.id, "relationship")
-        .flatMap((r) => {
-          const toward = towardName(db, input.user, chats, ctx, r);
-          return toward !== null && here.has(nameKey(toward)) ? [{ ...r.fields, with: toward, ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.flatMap((d) => (typeof r.fields[d] === "number" ? [[d, String(r.fields[d])]] : []))) }] : [];
-        });
+      const shown: JsonObject[] = [];
+      for (const r of record.of(character.id, "relationship")) {
+        const toward = await towardName(db, input.user, chats, ctx, r);
+        if (toward !== null && here.has(nameKey(toward))) {
+          shown.push({ ...r.fields, with: toward, ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.flatMap((d) => (typeof r.fields[d] === "number" ? [[d, String(r.fields[d])]] : []))) });
+        }
+      }
       const relationships = listed(shown);
       if (relationships !== undefined) fields = { ...head, relationships };
     } else if (name === "history" || name === "history-outline") {
@@ -466,7 +464,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       const rows = record.of(character.id, "history");
       const history = listed(rows.map((h) => ({ ...h.fields, ...datedAt(clock, h.at) })));
       if (history !== undefined) {
-        const beats = new Map((beatsAt(input.store, input.user, record.at, input.job ?? null) ?? []).map((b) => [b.id, b.time]));
+        const beats = new Map(((await beatsAt(input.store, input.user, record.at, input.job ?? null)) ?? []).map((b) => [b.id, b.time]));
         for (const [i, item] of history.items.entries()) {
           const ids = rows[i]?.fields.beats;
           const linked = (Array.isArray(ids) ? ids : []).flatMap((id): JsonObject[] => (typeof id === "string" ? [{ id, ...(typeof beats.get(id) === "string" ? { when: beats.get(id) as string } : {}) }] : []));
@@ -501,7 +499,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
     } else if (name === "game-side") {
       // The world's person they are, as the world state holds them, and, for a principal out of view, where it is and what it means
       // to do, as the Author recorded them. For its own agent, what is large of it is closed (plan 3.2 §6.4).
-      const side = sideFields(reading, character);
+      const side = await sideFields(reading, character);
       const layout = input.layouts[name];
       if (side !== null) fields = { ...head, ...(own !== null && own.foldTokens !== null && layout !== undefined ? foldedSide(side, layout, own.foldTokens, input.tokens) : side) };
     } else if (name === "outline") {
@@ -510,13 +508,14 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       if (layout !== undefined) {
         const here = new Set(input.present.map(nameKey));
         here.delete(nameKey(character.name));
-        const ctx = worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat);
+        const ctx = await worldAt(input.store, input.user, input.turn, input.job ?? null, input.chat);
         const size = (value: JsonValue): number => input.tokens(JSON.stringify(value));
-        const absent = record.of(character.id, "relationship").flatMap((r) => {
-          const held = ownRelationship(reading, ctx, r);
+        const absent: { who: string; tokens: number }[] = [];
+        for (const r of record.of(character.id, "relationship")) {
+          const held = await ownRelationship(reading, ctx, r);
           const who = String(held.with);
-          return who === "" || here.has(nameKey(who)) ? [] : [{ who, tokens: size(held) }];
-        });
+          if (who !== "" && !here.has(nameKey(who))) absent.push({ who, tokens: size(held) });
+        }
         const { whole, waiting } = input.perceivedApart === true ? { whole: [], waiting: [] } : perceived();
         fields = outlineFields({
           head,
@@ -526,10 +525,10 @@ export async function castViews(names: readonly string[], input: CastViewInput):
           sceneOf: (await input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))])) ?? new Map(),
           memories: memoriesNow(record, character.id, clock?.now ?? null, settings).map((m) => ({ tier: m.tier, tokens: size(memoryView(m, clock)) })),
           absent,
-          knowledge: ownKnowledge(reading, character).map(size),
-          history: ownHistory(reading, character.id).map(size),
+          knowledge: (await ownKnowledge(reading, character)).map(size),
+          history: (await ownHistory(reading, character.id)).map(size),
           // Its old mind files are the `imported` view's to show or list, where that is given beside the outline.
-          files: asked.includes("imported") && input.layouts.imported !== undefined ? [] : filesWaiting(reading, character.id, input.tokens),
+          files: asked.includes("imported") && input.layouts.imported !== undefined ? [] : await filesWaiting(reading, character.id, input.tokens),
           layout,
           most: settings.outlineTokens,
           tokens: input.tokens,
@@ -573,12 +572,12 @@ export async function castPresentViews(names: readonly string[], input: Omit<Cas
   if (asked.length === 0) return [];
   const { db } = input.store;
   const user = input.store.user(input.user);
-  const chats = chatLine(user, input.chat);
-  const record = CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null);
+  const chats = await chatLine(user, input.chat);
+  const record = await CastRecord.read(input.store, input.user, await castAt(user, input.chat, input.turn), input.job ?? null);
   // Each character on stage the cast holds, once, in the stage's order, with the casting in force.
   const onStage = new Map<string, Casting | null>();
   for (const said of input.present) {
-    const character = findCharacter(db, input.user, chats, said);
+    const character = await findCharacter(db, input.user, chats, said);
     if (character !== null && !onStage.has(character.id)) onStage.set(character.id, castingInForce(record, character)?.as ?? null);
   }
   const out: CastPresentView[] = [];

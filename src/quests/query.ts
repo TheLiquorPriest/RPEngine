@@ -48,27 +48,27 @@ function engineOf(reading: Reading, id: string, def: TrackDef): JsonObject {
 }
 
 /** The quests as a reading sees them, as the pages see them: the world's tracks and those opened in play, each with the stages it was moved past and why, and which are open. */
-function questsOf(call: ReadingCall, reading: Reading, missed?: Map<string, Set<number>>) {
+async function questsOf(call: ReadingCall, reading: Reading, missed?: Map<string, Set<number>>) {
   const slice = questSliceOf(reading.state);
   const tracks = reading.doc.tracks;
   const standing = Object.fromEntries(Object.entries(reading.state.world.tracks).map(([id, t]) => [id, t.stage]));
-  const views = withTrails(questViews(tracks, slice), tracks, trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, tracks, reading.state.world.tracks, missed));
+  const views = withTrails(questViews(tracks, slice), tracks, await trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, tracks, reading.state.world.tracks, missed));
   const open = new Set(openQuests(tracks, slice, standing).map((q) => q.id));
   return { slice, tracks, standing, views, open };
 }
 
-/** Pure outcome of `queryQuests`, safe to run inside `Store.offThread` without mutating `reply`. */
+/** Pure outcome of `queryQuests`. */
 export type QuestQueryResult =
   | { kind: "none" }
   | { kind: "data"; data: JsonObject }
   | { kind: "unknown"; name: string; near: string[] };
 
 /** Evaluates `world_query` at the quests' level or at a quest by name, id, or ref without touching `reply`. */
-export function queryQuestsResult(call: Call, reading: Reading, said: unknown, missed?: Map<string, Set<number>>): QuestQueryResult {
+export async function queryQuestsResult(call: Call, reading: Reading, said: unknown, missed?: Map<string, Set<number>>): Promise<QuestQueryResult> {
   if (typeof said !== "string" || said.trim() === "") return { kind: "none" };
   const asked = said.trim();
   if (asked.toLowerCase() === QUESTS_POINT) {
-    const { tracks, standing, views, open } = questsOf(call, reading, missed);
+    const { tracks, standing, views, open } = await questsOf(call, reading, missed);
     return {
       kind: "data",
       data: { quests: views.map((q) => questLine(q, open.has(q.id), standing, Object.hasOwn(tracks, q.id) && q.world ? { status: engineOf(reading, q.id, tracks[q.id] as TrackDef).status } : {})) },
@@ -91,11 +91,11 @@ export function queryQuestsResult(call: Call, reading: Reading, said: unknown, m
   let view = rawView;
   if (rawView.world && Object.hasOwn(tracks, rawView.id)) {
     const single = { [rawView.id]: tracks[rawView.id] as TrackDef };
-    const trails = trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, single, reading.state.world.tracks, missed);
+    const trails = await trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, single, reading.state.world.tracks, missed);
     view = withTrails([rawView], single, trails)[0] ?? rawView;
   }
   const turn = reading.turn;
-  const record = new StoryRecord(storyAt(call.deps.store, call.scope.chat, turn?.id ?? null), storySliceOf(reading.state), slice);
+  const record = new StoryRecord(await storyAt(call.deps.store, call.scope.chat, turn?.id ?? null), storySliceOf(reading.state), slice);
   const sources = (call.deps.placeSources?.recordBindings?.(call.scope.user, questRef(view.id)) ?? []).map((b) => ({ entry: b.entry, aspect: b.aspect, title: null as string | null }));
   const settings = { ...QUESTS_DEFAULTS, ...(call.deps.quests ?? {}) };
   const shown: JsonObject = questRead({
@@ -119,8 +119,8 @@ export function queryQuestsResult(call: Call, reading: Reading, said: unknown, m
  * `world_query` at the quests' level, or at a quest by name, id or ref (not at a place, person or thing that goes by that name): answers
  * on `reply` and returns it; null where `said` asks for anything else, which the tool answers as it always did.
  */
-export function queryQuests(call: Call, reading: Reading, reply: Reply, said: unknown, missed?: Map<string, Set<number>>): Reply | null {
-  const res = queryQuestsResult(call, reading, said, missed);
+export async function queryQuests(call: Call, reading: Reading, reply: Reply, said: unknown, missed?: Map<string, Set<number>>): Promise<Reply | null> {
+  const res = await queryQuestsResult(call, reading, said, missed);
   if (res.kind === "none") return null;
   if (res.kind === "unknown") return reply.line("unknown", { name: res.name, sought: "a quest", near: textOf(res.near) }).fail();
   return reply.data(res.data);

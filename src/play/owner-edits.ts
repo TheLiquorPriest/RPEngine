@@ -90,11 +90,11 @@ export function editId(undo: string): string {
 }
 
 /** The chat's head as a tap that records nothing reads it: the world as its state plays it; refused for a chat that plays none, or one whose revision is not held. */
-export function headOf(store: Store, user: string, chat: string): Omit<Head, "seed"> {
+export async function headOf(store: Store, user: string, chat: string): Promise<Omit<Head, "seed">> {
   const s = store.user(user);
-  const row = s.chat(chat);
+  const row = await s.chat(chat);
   if (row === null || row.world === null) throw new Refused("not_world_chat", { line: "not_world" });
-  const state = s.projectedHead(chat).state.world;
+  const state = (await s.projectedHead(chat)).state.world;
   const doc = store.env.worlds(state.revision);
   if (doc === undefined) throw new Refused("unavailable", { line: "no_revision" });
   return { registry: store.env.registry, world: playedWorld(doc, state), state };
@@ -115,16 +115,14 @@ export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: s
   const s = deps.store.user(user);
   const { env } = deps.store;
   const edit = deps.desk ? "desk:" + crypto.randomUUID() : crypto.randomUUID();
-  // Prewarm the head state off-thread before acquiring the write transaction so cold or long folds never block writes.run or replay writes.
+  // Prewarm the head state before acquiring the write transaction so cold or long folds never block writes.run or replay writes.
   const warm = async () => {
-    if (s.chat(chat)?.world != null) await deps.store.afar(() => {
-      if (s.chat(chat)?.world != null) s.headState(chat);
-    });
+    if ((await s.chat(chat))?.world != null) await s.headState(chat);
   };
-  const write = () => {
-    const row = s.chat(chat);
+  const write = async () => {
+    const row = await s.chat(chat);
     if (row === null || row.world === null) throw new Refused("not_world_chat", { line: "not_world" });
-    const head = s.headState(chat).state;
+    const head = (await s.headState(chat)).state;
     const reality = sceneOf(head);
     if (shown !== undefined && shown !== null && shown !== reality) {
       const named = new Map(realitiesShown(head, env.worlds).map((r) => [r.id, r.name]));
@@ -137,7 +135,7 @@ export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: s
     if (events.length === 0 && store.length === 0) return { undo: null, advised, changes: [] };
     const group = events.length > 1 && events.every((e) => e.group === undefined) ? `tap:${edit}` : undefined;
     const cite = { tap: edit, request, ...(tell !== null ? { tell } : {}), ...(advised.length > 0 ? { advised } : {}) } as unknown as JsonValue;
-    const { changes } = s.record(s.writeTarget({ chat }), [
+    const { changes } = await s.record(await s.writeTarget({ chat }), [
       // What the world gave, opened: the owner set it in his world, so it stands established, from him (as the tools' `AUTHORED`, plan §6.6).
       ...opened.map((e): ChangeInput => ({ lane: "engine", op: e.type, value: e as unknown as JsonValue, by: PLAYER, source: PLAYER, standing: "established", precision: null, cite: { tap: edit }, reality })),
       ...events.map((e, i): ChangeInput => ({ lane: "engine", op: e.type, value: (group === undefined ? e : { ...e, group }) as unknown as JsonValue, by: PLAYER, ...(bookkeeping(events, i) ? { ...DEFAULTS, cite: { tap: edit } } : { source: PLAYER, cite }), reality })),

@@ -21,10 +21,10 @@ const STORY = "story";
  * on top where `job` is given (as `CastRecord.read` reads the cast). Null where the store holds no story area, so no beat can be
  * checked and none is linked.
  */
-export function beatsAt(store: Store, user: string, at: CastAt, job: string | null): Beat[] | null {
+export async function beatsAt(store: Store, user: string, at: CastAt, job: string | null): Promise<Beat[] | null> {
   if (store.env.areas?.owns(`${STORY}.write`) !== true) return null;
   const u = store.user(user);
-  const folded = at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
+  const folded = at.turn === null ? await u.headFor(at.chat, job) : job === null ? await u.stateAt(at.turn) : await u.stateFor(at.turn, job);
   return store.readArea(folded.state, STORY, "beats") as unknown as Beat[];
 }
 

@@ -4,7 +4,7 @@
 // an answer from `.prompts/story-answers.md`). An answer is data from the record plus those lines,
 // made with the engine's own answer builder, so both lanes answer in one shape.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../app";
 import type { JsonObject } from "rp-harness/contracts";
 import { calendarOf, formatClock, placeOffset } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
@@ -51,7 +51,7 @@ export const STORY_ANSWERS = "story-answers";
  * when it is known and is shown by another id (the overlay is kept under that one); else the entry it does not know and any near it.
  * The overlay itself is a change of the story's area, written with the call's other writes.
  */
-export type LoreOverlay = (db: Database, input: { user: string; chat: string; turn: string | null; entry: string }) => { unknown: string; near?: string[] } | { as: string } | null;
+export type LoreOverlay = (db: PgQueryable, input: { user: string; chat: string; turn: string | null; entry: string }) => Promise<{ unknown: string; near?: string[] } | { as: string } | null> | { unknown: string; near?: string[] } | { as: string } | null;
 
 /** What the story tools are given by the host (the turn lane). */
 export interface StoryDeps {
@@ -118,18 +118,18 @@ export function storyWords(deps: StoryDeps, lines: Lines): AreaWords<StoryCall> 
 // ---------------------------------------------------------------- reading
 
 /** The record a call reads: at its turn (a job's own reading, with its own writes on top), or at the chat's head when it has none. A line says what is missing when the scope names a chat or a turn the store does not have. */
-export function recordOr(call: StoryCall, reply: Reply): StoryRecord | null {
+export async function recordOr(call: StoryCall, reply: Reply): Promise<StoryRecord | null> {
   const user = call.deps.store.user(call.scope.user);
-  if (user.chat(call.scope.chat) === null) {
+  if ((await user.chat(call.scope.chat)) === null) {
     reply.line("no_chat", { id: call.scope.chat }).fail();
     return null;
   }
   const turn = call.scope.turn ?? null;
-  if (turn !== null && user.turn(turn)?.chat !== call.scope.chat) {
+  if (turn !== null && (await user.turn(turn))?.chat !== call.scope.chat) {
     reply.line("no_turn", { id: turn }).fail();
     return null;
   }
-  return StoryRecord.read(call.deps.store, call.scope.user, storyAt(user, call.scope.chat, turn), call.agent.job ?? null);
+  return await StoryRecord.read(call.deps.store, call.scope.user, await storyAt(user, call.scope.chat, turn), call.agent.job ?? null);
 }
 
 /** Story time, where the chat keeps a clock: now, a time read as the engine reads one, and a time as answers show it. */
@@ -149,10 +149,10 @@ export interface StoryClock {
  * state whose world it cannot find. A time is shown as text once the clock is a recorded value
  * (`clockRecorded`); its minutes count from the first, so what falls due falls due all the same.
  */
-export function storyClock(store: Store, user: string, chat: string, turn: string | null): StoryClock | null {
+export async function storyClock(store: Store, user: string, chat: string, turn: string | null): Promise<StoryClock | null> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return null;
-  return clockOfState(store.env, (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state);
+  if ((await u.chat(chat)) === null) return null;
+  return clockOfState(store.env, (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state);
 }
 
 /** The story time of a folded state, as `storyClock` reads it; null where the world the state is played on cannot be found. */
@@ -239,9 +239,9 @@ export function namesOf(item: StoryItem): string[] {
 }
 
 /** The tree a call reads: at its turn (a job's own, with its own writes on top), or at the chat's head when it has none. */
-export function treeOf(call: StoryCall): TreeView {
+export async function treeOf(call: StoryCall): Promise<TreeView> {
   const user = call.deps.store.user(call.scope.user);
-  return call.scope.turn === undefined ? user.view(call.scope.chat) : user.viewFor(call.scope.turn, call.agent.job ?? null);
+  return call.scope.turn === undefined ? await user.view(call.scope.chat) : await user.viewFor(call.scope.turn, call.agent.job ?? null);
 }
 
 /**

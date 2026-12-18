@@ -10,7 +10,6 @@ import { route, RouteError, shape } from "../app";
 import { buildGmRoster, buildGmWorldPart, type GmPick, type GmWorldPart, gmWorldPartCount } from "../engine/gm-view";
 import { authorLines, markerLines } from "../engine/player-events";
 import type { Workers } from "../app/workers/pool";
-import type { StoreBrief } from "../store/away";
 import { TAP, UNDOES } from "../store/change-units";
 import { orgTypeOf } from "../engine/org";
 import { isGone, kindIs } from "../engine/scope";
@@ -50,19 +49,23 @@ const GM_ENTITIES_MAX_LIMIT = 200;
 const HISTORY = 12;
 const NOT_HERE: readonly GmReadPart[] = ["minds"];
 const tablesOfDb = new WeakMap<object, Set<string>>();
-function hasTable(store: Store, name: string): boolean {
+async function hasTable(store: Store, name: string): Promise<boolean> {
   let set = tablesOfDb.get(store.db);
-  if (!set) tablesOfDb.set(store.db, (set = new Set(store.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name))));
+  if (!set) {
+    const rows = await store.db.all<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'");
+    tablesOfDb.set(store.db, (set = new Set(rows.map((r) => r.table_name))));
+  }
   return set.has(name);
 }
 const parseJson = (raw: string | null): unknown => { if (!raw) return null; try { return JSON.parse(raw); } catch { return null; } };
 const reasonText = (op: string, codes: readonly string[]) => (codes.length ? `${op}: ${codes.join(", ")}` : op);
-function refusedWrites(store: Store, user: string, chat: string): GmView["refused"] {
+async function refusedWrites(store: Store, user: string, chat: string): Promise<GmView["refused"]> {
   const out = new Map<string, string>();
-  for (const n of store.user(user).projectedHead(chat).notApplied) out.set(String(n.change), reasonText(n.op, n.reports.map((r) => r.code)));
-  for (const r of store.db.query<{ id: number; op: string; reports: string | null }, [string, string, number]>(
-    "SELECT id, op, reports FROM change INDEXED BY change_owner_ord WHERE user=?1 AND chat=?2 AND applied=0 ORDER BY ord DESC LIMIT ?3",
-  ).all(user, chat, GM_EDITS)) {
+  for (const n of (await store.user(user).projectedHead(chat)).notApplied) out.set(String(n.change), reasonText(n.op, n.reports.map((r) => r.code)));
+  for (const r of await store.db.all<{ id: number; op: string; reports: string | null }>(
+    'SELECT id, op, reports FROM change WHERE "user"=$1 AND chat=$2 AND applied=0 ORDER BY ord DESC LIMIT $3',
+    [user, chat, GM_EDITS],
+  )) {
     const id = String(r.id);
     if (out.has(id)) continue;
     const raw = parseJson(r.reports);
@@ -70,17 +73,19 @@ function refusedWrites(store: Store, user: string, chat: string): GmView["refuse
   }
   return [...out].slice(0, GM_EDITS).map(([id, reason]) => ({ id, reason }));
 }
-function heldWrites(store: Store, user: string, chat: string): GmHeldWrite[] {
+async function heldWrites(store: Store, user: string, chat: string): Promise<GmHeldWrite[]> {
   const out: GmHeldWrite[] = [];
-  if (hasTable(store, "approval")) {
-    for (const r of store.db.query<{ id: string; tool: string; lane: string }, [string, string, number]>(
-      "SELECT id, tool, lane FROM approval WHERE user=?1 AND chat=?2 AND state='waiting' ORDER BY asked ASC, id ASC LIMIT ?3",
-    ).all(user, chat, GM_EDITS)) out.push({ id: r.id, kind: "approval", lines: [`${r.tool} (${r.lane})`], waitsOn: "page" });
+  if (await hasTable(store, "approval")) {
+    for (const r of await store.db.all<{ id: string; tool: string; lane: string }>(
+      'SELECT id, tool, lane FROM approval WHERE "user"=$1 AND chat=$2 AND state=\'waiting\' ORDER BY asked ASC, id ASC LIMIT $3',
+      [user, chat, GM_EDITS],
+    )) out.push({ id: r.id, kind: "approval", lines: [`${r.tool} (${r.lane})`], waitsOn: "page" });
   }
-  if (hasTable(store, "request") && out.length < GM_EDITS) {
-    for (const r of store.db.query<{ id: string; kind: string; asked: string }, [string, string, number]>(
-      "SELECT id, kind, asked FROM request WHERE user=?1 AND chat=?2 AND turn IS NULL AND played=0 ORDER BY at ASC, id ASC LIMIT ?3",
-    ).all(user, chat, GM_EDITS - out.length)) {
+  if ((await hasTable(store, "request")) && out.length < GM_EDITS) {
+    for (const r of await store.db.all<{ id: string; kind: string; asked: string }>(
+      'SELECT id, kind, asked FROM request WHERE "user"=$1 AND chat=$2 AND turn IS NULL AND played=0 ORDER BY at ASC, id ASC LIMIT $3',
+      [user, chat, GM_EDITS - out.length],
+    )) {
       const p = parseJson(r.asked);
       const label = isRecord(p) && typeof p.action === "string" && p.action ? p.action : isRecord(p) && typeof p.what === "string" && p.what ? p.what : r.kind;
       out.push({ id: r.id, kind: r.kind, lines: [label], waitsOn: "engine" });
@@ -93,28 +98,28 @@ function heldWrites(store: Store, user: string, chat: string): GmHeldWrite[] {
 const HEAD_PATH_RETRIES = 4;
 
 /** The events on the chat's path to its head: every turn's applied changes and what was placed before each, then his changes since the head turn began. */
-export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<string, Set<number>>): PathEvent[] {
-  const head = headTurn(s, chat);
-  if (head && s.projections.native(chat, head)) {
-    const cached = s.projections.missed(chat);
-    if (cached) (missedCache ??= new Map()).set(`turn:${s.foldKey(head)}`, cached);
+export async function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<string, Set<number>>): Promise<PathEvent[]> {
+  const head = await headTurn(s, chat);
+  if (head && (await s.projections.native(chat, head))) {
+    const cached = await s.projections.missed(chat);
+    if (cached) (missedCache ??= new Map()).set(`turn:${await s.foldKey(head)}`, cached);
   }
-  const out: PathEvent[] = head === null ? [] : pathEventsBefore(s, head, missedCache);
+  const out: PathEvent[] = head === null ? [] : await pathEventsBefore(s, head, missedCache);
   const seen = new Set(out.map((e) => e.unit));
   const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
-  const headKey = `head:${s.stateKey(chat, null)}`;
+  const headKey = `head:${await s.stateKey(chat, null)}`;
   let missed = missedCache?.get(headKey);
   if (missed === undefined) {
-    missed = s.projections.missed(chat) ?? new Set(s.projectedHead(chat).notApplied.map((n) => n.change));
+    missed = (await s.projections.missed(chat)) ?? new Set((await s.projectedHead(chat)).notApplied.map((n) => n.change));
     missedCache?.set(headKey, missed);
   }
   const put = (origin: PathEvent["origin"], id: number, op: string, value: JsonValue, applied: boolean): void => {
-    const event = applied && !missed.has(id) && !seen.has(`change:${id}`) ? eventOf(op, value) : null;
+    const event = applied && !missed!.has(id) && !seen.has(`change:${id}`) ? eventOf(op, value) : null;
     if (event !== null) out.push({ turn, origin, unit: `change:${id}`, event });
   };
-  const row = head === null ? null : s.turn(head);
-  if (head !== null) for (const c of s.changes(head)) put(c.job !== null ? "agent" : "turn", c.id, c.op, c.value, c.applied);
-  for (const c of s.ownerChanges(chat)) if (row === null || c.created >= row.created) put("fix", c.id, c.op, c.value, c.applied);
+  const row = head === null ? null : await s.turn(head);
+  if (head !== null) for (const c of await s.changes(head)) put(c.job !== null ? "agent" : "turn", c.id, c.op, c.value, c.applied);
+  for (const c of await s.ownerChanges(chat)) if (row === null || c.created >= row.created) put("fix", c.id, c.op, c.value, c.applied);
   return out;
 }
 
@@ -123,42 +128,48 @@ export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<s
  * undone one is left out: an Undo records the reversal of one change of each unit of the edit (the store takes the rest of the unit with
  * it), citing it, so one change of the edit cited by an Undo is the edit undone, by whichever road the Undo came.
  */
-function editTaps(store: Store, user: string, chat: string) {
+async function editTaps(store: Store, user: string, chat: string) {
   // Seek backwards by first occurrence, the insertion order of the old tap map.
   // Only a tap with a marker/event and no reversed member reaches the limit.
   const tap = TAP.replaceAll("cite", "c.cite");
-  return store.db.query<{ tap: string }, [string, string, string, number]>(`
-    SELECT ${tap} AS tap FROM change c INDEXED BY change_owner_ord
-    WHERE c.user=?1 AND c.chat=?2 AND json_type(c.cite,'$.tap')='text'
-      AND c.ord=(SELECT min(ord) FROM change INDEXED BY change_tap
-        WHERE user=?1 AND chat=?2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap})
-      AND EXISTS (SELECT 1 FROM change INDEXED BY change_tap
-        WHERE user=?1 AND chat=?2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap}
-        AND json_type(value)='object' AND (op=?3 OR (substr(op,1,6)<>'store.' AND json_extract(value,'$.type')=op)))
-      AND NOT EXISTS (SELECT 1 FROM change m INDEXED BY change_tap
-        WHERE m.user=?1 AND m.chat=?2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap}
-        AND EXISTS (SELECT 1 FROM change INDEXED BY change_undo
-          WHERE user=?1 AND chat=?2 AND ${UNDOES} IS NOT NULL AND ${UNDOES}=m.id AND json_type(cite,'$.undoes') IN ('integer','real')))
-    ORDER BY c.ord DESC LIMIT ?4`).all(user, chat, STORE_OPS.marker, GM_EDITS);
+  return await store.db.all<{ tap: string }>(`
+    SELECT ${tap} AS tap FROM change c
+    WHERE c."user"=$1 AND c.chat=$2 AND public.rpe_json_type(c.cite,'tap')='string'
+      AND c.ord=(SELECT min(ord) FROM change
+        WHERE "user"=$1 AND chat=$2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap})
+      AND EXISTS (SELECT 1 FROM change
+        WHERE "user"=$1 AND chat=$2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap}
+        AND jsonb_typeof(public.rpe_try_jsonb(value))='object' AND (op=$3 OR (left(op,6)<>'store.' AND public.rpe_json_text(value,'type')=op)))
+      AND NOT EXISTS (SELECT 1 FROM change m
+        WHERE m."user"=$1 AND m.chat=$2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap}
+        AND EXISTS (SELECT 1 FROM change
+          WHERE "user"=$1 AND chat=$2 AND ${UNDOES} IS NOT NULL AND ${UNDOES}=m.id AND public.rpe_json_type(cite,'undoes')='number'))
+    ORDER BY c.ord DESC LIMIT $4`, [user, chat, STORE_OPS.marker, GM_EDITS]);
 }
 
-function editsOf(store: Store, user: string, chat: string, ctx: ReadContext, taps: { tap: string }[]): GmView["edits"] {
+async function editsOf(store: Store, user: string, chat: string, ctx: ReadContext, taps: { tap: string }[]): Promise<GmView["edits"]> {
   if (!taps.length) return [];
-  const messageId = store.db.query<{ last: string | null }, [string, string]>(
-    "SELECT json_extract(path,'$[#-1].message') AS last FROM chat WHERE user=? AND id=?").get(user, chat)?.last ?? "";
-  const members = store.db.query<{ op: string; value: string }, [string, string, string]>(
-    `SELECT op,value FROM change INDEXED BY change_tap WHERE user=? AND chat=? AND ${TAP} IS NOT NULL AND ${TAP}=? ORDER BY ord`);
-  return taps.map(({ tap }, seq) => {
+  const messageId = (await store.db.get<{ last: string | null }>(
+    'SELECT public.rpe_try_jsonb(path) -> -1 ->> \'message\' AS last FROM chat WHERE "user"=$1 AND id=$2',
+    [user, chat],
+  ))?.last ?? "";
+  const out: GmView["edits"] = [];
+  for (const [seq, { tap }] of taps.entries()) {
     const markers: MarkerBody[] = [];
     const events: LedgerEvent[] = [];
-    for (const c of members.all(user, chat, tap)) {
+    const rows = await store.db.all<{ op: string; value: string }>(
+      `SELECT op,value FROM change WHERE "user"=$1 AND chat=$2 AND ${TAP} IS NOT NULL AND ${TAP}=$3 ORDER BY ord`,
+      [user, chat, tap],
+    );
+    for (const c of rows) {
       const value = JSON.parse(c.value) as JsonValue;
       if (c.op === STORE_OPS.marker && isRecord(value)) markers.push(value as unknown as MarkerBody);
       const event = eventOf(c.op, value);
       if (event !== null) events.push(event);
     }
-    return { messageId, seq, lines: [...markerLines(ctx.state, markers), ...authorLines(ctx.registry, ctx.world, ctx.state, events, 12)], undo: tap };
-  });
+    out.push({ messageId, seq, lines: [...markerLines(ctx.state, markers), ...authorLines(ctx.registry, ctx.world, ctx.state, events, 12)], undo: tap });
+  }
+  return out;
 }
 
 /** Count the pack selectors without building finances, powers or routine pages.
@@ -232,13 +243,15 @@ function problemOf(ask: GmPartQuery, part: GmReadPart | typeof GM_OUTLINE | unde
 }
 
 /** The key of the chat's head as the GM view reads it: its path's node, its revision, his newest change, and the reality looked into. */
-function keyOf(store: Store, user: string, chat: string, reality: string | null): string {
-  const row = store.db.query<{ head: string | null; revision: string | null; last: number | null }, [string, string]>(
-    `SELECT head, revision, (SELECT id FROM change INDEXED BY change_owner_ord WHERE user=?1 AND chat=?2 ORDER BY ord DESC LIMIT 1) AS last
-      FROM chat WHERE user=?1 AND id=?2`).get(user, chat);
-  const approval = hasTable(store, "approval") ? store.db.query<{ n: number; last: string | null }, [string, string]>("SELECT count(*) AS n, max(id) AS last FROM approval WHERE user=?1 AND chat=?2 AND state='waiting'").get(user, chat) : null;
-  const req = hasTable(store, "request") ? store.db.query<{ n: number; last: string | null }, [string, string]>("SELECT count(*) AS n, max(id) AS last FROM request WHERE user=?1 AND chat=?2 AND turn IS NULL AND played=0").get(user, chat) : null;
-  const heldKey = approval?.n || req?.n ? `\u0000h${approval?.n ?? 0}:${approval?.last ?? ""}:${req?.n ?? 0}:${req?.last ?? ""}` : "";
+async function keyOf(store: Store, user: string, chat: string, reality: string | null): Promise<string> {
+  const row = await store.db.get<{ head: string | null; revision: string | null; last: number | null }>(
+    `SELECT head, revision, (SELECT id FROM change WHERE "user"=$1 AND chat=$2 ORDER BY ord DESC LIMIT 1) AS last
+      FROM chat WHERE "user"=$1 AND id=$2`,
+    [user, chat],
+  );
+  const approval = (await hasTable(store, "approval")) ? await store.db.get<{ n: number; last: string | null }>('SELECT count(*)::bigint AS n, max(id) AS last FROM approval WHERE "user"=$1 AND chat=$2 AND state=\'waiting\'', [user, chat]) : null;
+  const req = (await hasTable(store, "request")) ? await store.db.get<{ n: number; last: string | null }>('SELECT count(*)::bigint AS n, max(id) AS last FROM request WHERE "user"=$1 AND chat=$2 AND turn IS NULL AND played=0', [user, chat]) : null;
+  const heldKey = Number(approval?.n ?? 0) || Number(req?.n ?? 0) ? `\u0000h${Number(approval?.n ?? 0)}:${approval?.last ?? ""}:${Number(req?.n ?? 0)}:${req?.last ?? ""}` : "";
   return `${row?.head ?? "~"}\u0000${row?.revision ?? ""}\u0000${row?.last ?? 0}${heldKey}${reality === null ? "" : `\u0000${reality}`}`;
 }
 
@@ -253,17 +266,23 @@ function checkedPart(ask: GmPartQuery) {
  * One part of the GM view at the chat's head, as `lre.gm.part` answers it; `same` where `since` is the head's key still. With `reality`,
  * the world's parts as they are in that reality, which the page only looks at; his edits are the chat's, worded as the scene reads them.
  */
-export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null, head?: () => StoreState): (GmPartAnswer & { key: string }) | { part: string; id: string | null; key: string; same: true } {
+export async function gmPart(store: Store, user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null, head?: () => StoreState | Promise<StoreState>): Promise<(GmPartAnswer & { key: string }) | { part: string; id: string | null; key: string; same: true }> {
   const part = checkedPart(ask);
-  // The worker gives one head reader to one user, chat and reality in this pass.
-  const cached = <T>(name: string, read: () => T) => head ? passMemo([head], name, read) : read();
-  const key = cached("key", () => keyOf(store, user, chat, reality));
+  const key = await keyOf(store, user, chat, reality);
   if (since === key) return { part: ask.part, id: ask.id ?? null, key, same: true };
-  const ctx = cached("context", () => chatContext(store, user, chat, reality, head));
+  const headState = head ? await head() : undefined;
+  const headSync = headState ? () => headState : undefined;
+  const ctx = await chatContext(store, user, chat, reality, headSync);
   const { registry, world, state } = ctx;
-  const active = () => cached("taps", () => editTaps(store, user, chat));
-  const refused = () => cached("refused", () => refusedWrites(store, user, chat));
-  const heldList = () => cached("held", () => heldWrites(store, user, chat));
+  const active = await editTaps(store, user, chat);
+  const refused = await refusedWrites(store, user, chat);
+  const heldList = await heldWrites(store, user, chat);
+  const editsCtx = part === "edits" || part === GM_OUTLINE
+    ? (reality === null ? ctx : await chatContext(store, user, chat, null, headSync))
+    : ctx;
+  const editsList = part === "edits" || (part === GM_OUTLINE && ask.bytes === true)
+    ? await editsOf(store, user, chat, editsCtx, active)
+    : [];
   const slimEntities = (opts: Pick<GmPartQuery, "kind" | "includeGone" | "q" | "limit" | "after">) => {
     const matched = entityIdsForList(ctx, opts);
     const start = opts.after !== undefined ? matched.filter((id) => id > opts.after!) : matched;
@@ -276,9 +295,9 @@ export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuer
     };
   };
   const chatParts: Partial<Record<GmReadPart, () => unknown>> = {
-    edits: () => editsOf(store, user, chat, reality === null ? ctx : chatContext(store, user, chat, null, head), active()),
-    refused,
-    held: heldList,
+    edits: () => editsList,
+    refused: () => refused,
+    held: () => heldList,
   };
   const whole = (p: GmReadPart): unknown => chatParts[p]?.() ?? (p === "entities" ? slimEntities({}).value : p === GM_ROSTER ? buildGmRoster(registry, world, state) : buildGmWorldPart(registry, world, state, p as GmWorldPart));
   const answer = readPass((): GmPartAnswer & { next?: string | null; total?: number } => {
@@ -286,7 +305,7 @@ export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuer
       const outline: GmOutline = [GM_PARTS[0], GM_ROSTER, ...GM_PARTS.slice(1)]
         .filter((p) => !NOT_HERE.includes(p))
         .map((p) => {
-          const count = p === "edits" ? active().length : p === "refused" ? refused().length : p === "held" ? heldList().length
+          const count = p === "edits" ? active.length : p === "refused" ? refused.length : p === "held" ? heldList.length
             : p === "entities" ? Math.min(entityIdsForList(ctx, {}).length, GM_ENTITIES_DEFAULT_LIMIT)
             : countWorld(ctx, p === GM_ROSTER ? "entities" : p as GmWorldPart);
           return { part: p, count, ...(ask.bytes === true ? { bytes: Buffer.byteLength(JSON.stringify(whole(p)), "utf8") } : {}) };
@@ -333,7 +352,7 @@ export type GmReadDeps = Pick<PlayDeps, "store" | "settings" | "texts" | "writeC
 
 type GmRequest = { ask: GmPartQuery; since: string | null };
 export interface GmBatch {
-  brief: StoreBrief;
+  brief?: unknown;
   user: string;
   chat: string;
   reality: string | null;
@@ -346,23 +365,23 @@ type ThingsAsk = (
   { kind: "tidy"; left: readonly string[]; most: number } | { kind: "thing"; entity: string } | { kind: "list"; includePicks?: boolean } | { kind: "picks" }
 );
 
-export function projectThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
+export async function projectThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
   try {
-    return { answer: readThings(store, head, request) as unknown as JsonValue };
+    return { answer: (await readThings(store, head, request)) as unknown as JsonValue };
   } catch (error) {
     if (!(error instanceof RouteError)) throw error;
     return { status: error.status, message: error.message, fields: error.fields };
   }
 }
 
-function readThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
+async function readThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
   const { user, chat, reality } = request;
+  const ctx = await chatContext(store, user, chat, reality, head);
+  const away = elsewhere(head(), reality);
+  const path = request.kind === "list" || request.kind === "picks" ? [] : away === null ? await pathEventsAtHead(store.user(user), chat) : [];
   return withLines(partLines(request.texts), () => {
-    const ctx = chatContext(store, user, chat, reality, head);
     if (request.kind === "list") return readPass(() => ({ list: request.includePicks ? thingsList(ctx) : thingsListLean(ctx), here: gmThingsList(ctx) }));
     if (request.kind === "picks") return readPass(() => ({ pick: thingPicks(ctx) }));
-    const away = elsewhere(head(), reality);
-    const path = away === null ? pathEventsAtHead(store.user(user), chat) : [];
     if (request.kind === "tidy") return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(request.left), request.most) }));
     return thingDetail(ctx, request.entity, away, path);
   });
@@ -386,101 +405,38 @@ function partLines(texts: GmBatch["texts"]) {
   return wording.lines;
 }
 
-export function projectParts(store: Store, head: () => StoreState, batch: GmBatch) {
+export async function projectParts(store: Store, head: () => StoreState, batch: GmBatch) {
   const { user, chat, reality, requests } = batch;
   const lines = partLines(batch.texts);
-  const answers = new Map<string, ReturnType<typeof gmPart>>();
-  return withLines(lines, () => readPass(() => requests.map(({ ask, since }) => {
+  const answers = new Map<string, Awaited<ReturnType<typeof gmPart>>>();
+  const out: ({ answer: Awaited<ReturnType<typeof gmPart>> } | { status: number; message: string })[] = [];
+  for (const { ask, since } of requests) {
     try {
       const key = JSON.stringify([ask, since]);
       let answer = answers.get(key);
       if (!answer) {
-        answer = gmPart(store, user, chat, ask, since, reality, head);
+        answer = await withLines(lines, () => gmPart(store, user, chat, ask, since, reality, head));
         answers.set(key, answer);
       }
-      return { answer };
+      out.push({ answer });
     } catch (error) {
       if (!(error instanceof RouteError)) throw error;
-      return { status: error.status, message: error.message };
+      out.push({ status: error.status, message: error.message });
     }
-  })));
+  }
+  return out;
 }
 
-/** World opens several parts together. Share the guidance read, head and pass.
- * A cancelled request releases just its own interest in that snapshot. */
-function partReader({ store, texts, workers }: GmReadDeps) {
-  type Pending = GmRequest & PromiseWithResolvers<ReturnType<typeof gmPart>> & { signal?: AbortSignal };
-  const batches = new Map<string, Pending[]>();
-  // One answer per world part for the last authenticated page. As for
-  // chatView, a saved history file advances linesGiven. The chat's own
-  // edit log always reads its current effective wording.
-  let last: { stamp: string; answers: Map<string, { ask: string; value: ReturnType<typeof gmPart> }> } | undefined;
-  function pageStamp(user: string, chat: string, reality: string | null) {
-    const m = store.projections.mark(user, chat);
-    return m && JSON.stringify([user, chat, reality, m.node, m.revision, m.source_mark, m.updated_at,
-      keyOf(store, user, chat, reality), linesGiven()]);
-  }
-  async function send(key: string, group: Pending[], user: string, chat: string, reality: string | null) {
-    const controller = new AbortController();
-    const release = () => {
-      for (const p of group) if (p.signal?.aborted) p.reject(p.signal.reason);
-      if (group.every(p => p.signal?.aborted)) controller.abort();
-    };
-    try {
-      const version = linesGiven();
-      const [wording] = await Promise.all([historyTexts(texts(user, chat)), store.projections.ensureReady(user, chat)]);
-      batches.delete(key);
-      for (const p of group) p.signal?.addEventListener("abort", release, { once: true });
-      release();
-      const active = group.filter(p => !p.signal?.aborted);
-      if (!active.length) return;
-      const stamp = version === linesGiven() ? pageStamp(user, chat, reality) : null;
-      const requests = active.map(({ ask, since }) => ({ ask, since }));
-      const results = await workers!.run("gmParts", {
-        brief: store.workerBrief(), user, chat, reality, requests, texts: wording,
-      }, [], { signal: controller.signal });
-      const keep = stamp && pageStamp(user, chat, reality) === stamp;
-      if (keep && last?.stamp !== stamp) last = { stamp, answers: new Map() };
-      for (const [i, p] of active.entries()) {
-        const result = results[i]!;
-        if (p.signal?.aborted) p.reject(p.signal.reason);
-        else if (result.answer) {
-          if (keep && last && p.since === null && p.ask.part !== "edits" && !p.ask.id && !p.ask.ids &&
-              result.answer.key === keyOf(store, user, chat, reality)) {
-            last.answers.set(p.ask.part, { ask: JSON.stringify(p.ask), value: result.answer });
-          }
-          p.resolve(result.answer);
-        } else p.reject(new RouteError(result.status, result.message));
-      }
-    } catch (error) {
-      if (batches.get(key) === group) batches.delete(key);
-      for (const p of group) p.reject(error);
-    } finally {
-      for (const p of group) p.signal?.removeEventListener("abort", release);
-    }
-  }
+/** Reads one part of the GM view directly on PostgreSQL (with `since` short-circuit). */
+function partReader({ store, texts }: GmReadDeps) {
   return async (user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null, signal?: AbortSignal) => {
     signal?.throwIfAborted();
     if (since !== null) {
       checkedPart(ask);
-      if (since === keyOf(store, user, chat, reality)) return { part: ask.part, id: ask.id ?? null, key: since, same: true as const };
+      if (since === (await keyOf(store, user, chat, reality))) return { part: ask.part, id: ask.id ?? null, key: since, same: true as const };
     }
-    if (!workers) {
-      const lines = linesOf(await historyTexts(texts(user, chat)));
-      return store.afar(() => withLines(lines, () => gmPart(store, user, chat, ask, since, reality)));
-    }
-    const found = last?.answers.get(ask.part);
-    if (found && since === null && found.ask === JSON.stringify(ask) && last?.stamp === pageStamp(user, chat, reality)) return found.value;
-    const key = JSON.stringify([user, chat, reality]);
-    const pending = { ...Promise.withResolvers<ReturnType<typeof gmPart>>(), ask, since, signal };
-    const group = batches.get(key);
-    if (group) group.push(pending);
-    else {
-      const first = [pending];
-      batches.set(key, first);
-      void send(key, first, user, chat, reality);
-    }
-    return pending.promise;
+    const lines = linesOf(await historyTexts(texts(user, chat)));
+    return await withLines(lines, () => gmPart(store, user, chat, ask, since, reality));
   };
 }
 
@@ -504,8 +460,10 @@ function draftOf(raw: JsonValue): Pick<WorldDoc, "entities" | "places"> {
  */
 export function gmReads(deps: GmReadDeps) {
   const { store } = deps;
-  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
-    (await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))))) as unknown as JsonValue;
+  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> => {
+    const ctx = await chatContext(store, user, chat, reality);
+    return readPass(() => run(ctx)) as unknown as JsonValue;
+  };
   return {
     read,
 
@@ -667,23 +625,21 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       takesChat: false,
       handle: async ({ user, params, body }) => {
         const draft = draftOf(body.draft);
-        return (await deps.store.afar(() => {
-          const s = deps.store.user(user);
-          if (s.chat(params.chat)?.world != null) {
-            const head = s.projectedHead(params.chat).state;
-            const away = elsewhere(head, body.reality);
-            if (away !== null) {
-              const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
-              throw new RouteError(409, `This page showed ${named.get(away) ?? away}, but the scene is in ${named.get(sceneOf(head)) ?? sceneOf(head)}: what this chat made is kept in the world only from where the scene is. Nothing was kept.`);
-            }
+        const s = deps.store.user(user);
+        if ((await s.chat(params.chat))?.world != null) {
+          const head = (await s.projectedHead(params.chat)).state;
+          const away = elsewhere(head, body.reality);
+          if (away !== null) {
+            const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
+            throw new RouteError(409, `This page showed ${named.get(away) ?? away}, but the scene is in ${named.get(sceneOf(head)) ?? sceneOf(head)}: what this chat made is kept in the world only from where the scene is. Nothing was kept.`);
           }
-          return readPass(() => {
-            const ctx = chatContext(deps.store, user, params.chat);
-            const placed = keepPlaces(ctx, body.places, draft);
-            const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
-            return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
-          });
-        })) as unknown as JsonValue;
+        }
+        const ctx = await chatContext(deps.store, user, params.chat);
+        return readPass(() => {
+          const placed = keepPlaces(ctx, body.places, draft);
+          const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
+          return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
+        }) as unknown as JsonValue;
       },
     }),
     route({
@@ -715,41 +671,28 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
  */
 export function gmThingsOps(deps: GmReadDeps) {
   const { store } = deps;
-  const awayRead = async (user: string, chat: string, reality: string | null, ask: ThingsAsk) => {
+  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> => {
     await store.projections.ensureReady(user, chat);
-    const result = await deps.workers!.run("gmThings", { brief: store.workerBrief(), user, chat, reality, ...ask,
-      texts: await historyTexts(deps.texts(user, chat)) });
-    if (result.status !== undefined) throw new RouteError(result.status, result.message, result.fields);
-    return result.answer;
+    const state = (await store.user(user).projectedHead(chat)).state;
+    const ctx = await chatContext(store, user, chat, reality, () => state);
+    return readPass(() => run(ctx)) as unknown as JsonValue;
   };
-  const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
-    {
-      await store.projections.ensureReady(user, chat);
-      return store.afar(() => readPass(() => run(chatContext(store, user, chat, reality,
-        () => store.user(user).projectedHead(chat).state))) as unknown as JsonValue);
-    };
   /**
-   * Reads the chat's head context and, when looking at the scene's reality, its path events across two guarded `Store.afar` steps
+   * Reads the chat's head context and, when looking at the scene's reality, its path events,
    * checked by `stateKey(chat, null)` with bounded stale retries so continuous writes cannot spin indefinitely.
    */
   const headWithPath = async (user: string, chat: string, reality: string | null): Promise<{ ctx: ReadContext; away: string | null; path: PathEvent[] }> => {
     const s = store.user(user);
     await s.projections.ensureReady(chat);
     for (let attempt = 0; attempt < HEAD_PATH_RETRIES; attempt++) {
-      const first = await store.afar(() => {
-        const state = s.projectedHead(chat).state;
-        const ctx = chatContext(store, user, chat, reality, () => state);
-        const mark = s.stateKey(chat, null);
-        const away = elsewhere(state, reality);
-        return { ctx, mark, away };
-      });
-      if (first.away !== null) return { ctx: first.ctx, away: first.away, path: [] };
+      const state = (await s.projectedHead(chat)).state;
+      const ctx = await chatContext(store, user, chat, reality, () => state);
+      const mark = await s.stateKey(chat, null);
+      const away = elsewhere(state, reality);
+      if (away !== null) return { ctx, away, path: [] };
       const missedCache = new Map<string, Set<number>>();
-      const events = await store.afar((): { stale: true } | { stale: false; path: PathEvent[] } => {
-        if (s.stateKey(chat, null) !== first.mark) return { stale: true };
-        return { stale: false, path: pathEventsAtHead(s, chat, missedCache) };
-      });
-      if (!events.stale) return { ctx: first.ctx, away: first.away, path: events.path };
+      const path = await pathEventsAtHead(s, chat, missedCache);
+      if ((await s.stateKey(chat, null)) === mark) return { ctx, away, path };
     }
     throw new RouteError(409, "The chat's state changed repeatedly while reading its history; read it again.");
   };
@@ -759,7 +702,6 @@ export function gmThingsOps(deps: GmReadDeps) {
    */
   const tidy = async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => {
     const { taps } = await deps.settings(user, chat);
-    if (deps.workers) return awayRead(user, chat, reality, { kind: "tidy", left: taps.tidy.left, most: taps.tidyRunMost });
     const { ctx, path } = await headWithPath(user, chat, reality);
     return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) })) as unknown as JsonValue;
   };
@@ -767,18 +709,17 @@ export function gmThingsOps(deps: GmReadDeps) {
     tidy,
     /** GM → Things' list of the chat at its head; omits `pick` unless `includePicks` is true. */
     list: async (user: string, chat: string, reality: string | null = null, includePicks = false): Promise<JsonValue> =>
-      deps.workers ? awayRead(user, chat, reality, { kind: "list", includePicks }) : read(user, chat, (ctx) => ({ list: includePicks ? thingsList(ctx) : thingsListLean(ctx), here: gmThingsList(ctx) }), reality),
+      read(user, chat, (ctx) => ({ list: includePicks ? thingsList(ctx) : thingsListLean(ctx), here: gmThingsList(ctx) }), reality),
     /** GM → Things' transfer and holder pickers at the chat's head. */
     picks: async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> =>
-      deps.workers ? awayRead(user, chat, reality, { kind: "picks" }) : read(user, chat, (ctx) => ({ pick: thingPicks(ctx) }), reality),
+      read(user, chat, (ctx) => ({ pick: thingPicks(ctx) }), reality),
     /**
      * A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat
      * over the path's events, its findings). In a reality looked into, the thing as it is there, with no history and no findings: the
      * path's events are the scene's.
      */
     thing: async (user: string, chat: string, entity: string, reality: string | null = null): Promise<JsonValue> => {
-      const result = deps.workers ? await awayRead(user, chat, reality, { kind: "thing", entity })
-        : await headWithPath(user, chat, reality).then(({ ctx, away, path }) => thingDetail(ctx, entity, away, path));
+      const result = await headWithPath(user, chat, reality).then(({ ctx, away, path }) => thingDetail(ctx, entity, away, path));
       if (!result) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
       return result as unknown as JsonValue;
     },

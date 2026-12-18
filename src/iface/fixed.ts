@@ -43,8 +43,8 @@ function runOffThread<T>(deps: Pick<EngineDeps, "offThread">, read: () => T): Pr
 }
 
 /** A reading for the call, or the reply that says why there is none. */
-export function readingOr(call: Call, reply: Reply): Reading | null {
-  const r = Reading.of(call);
+export async function readingOr(call: Call, reply: Reply): Promise<Reading | null> {
+  const r = await Reading.of(call);
   if (r instanceof Reading) return r;
   saysUnreadable(reply, r);
   return null;
@@ -52,13 +52,13 @@ export function readingOr(call: Call, reply: Reply): Reading | null {
 
 const jobOf = (call: ReadingCall) => call.agent.job;
 
-/** Like `readingOr`, running any cold fold off RPE's main thread when `call.deps.offThread` is provided. */
+/** Like `readingOr`, ensuring projections are ready before reading. */
 export async function readingOrOffThread(call: Call, reply: Reply): Promise<Reading | null> {
   if (call.scope.turn === undefined &&
       call.deps.store.id === call.scope.user && !jobOf(call) && !call.trial) {
     await call.deps.store.projections.ensureReady(call.scope.chat);
   }
-  const r = await runOffThread(call.deps, () => Reading.of(call));
+  const r = await Reading.of(call);
   if (r instanceof Reading) return r;
   saysUnreadable(reply, r);
   return null;
@@ -398,7 +398,7 @@ export const WORLD_QUERY: ToolSpec = {
     }
     // (S17Story, quests) The quests' level, or a quest by name, id or ref: its record whole.
     const questMissed = new Map<string, Set<number>>();
-    const quest = await runOffThread(call.deps, () => queryQuestsResult(call, reading, args.at, questMissed));
+    const quest = await queryQuestsResult(call, reading, args.at, questMissed);
     if (quest.kind === "unknown") return reply.line("unknown", { name: quest.name, sought: "a quest", near: textOf(quest.near) }).fail();
     if (quest.kind === "data") return reply.data(quest.data);
     const at = foundOr(reading, reply, "at", args.at, "point");
@@ -586,15 +586,15 @@ export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDe
   let count: number | undefined;
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
   signal?.throwIfAborted();
-  const fromState = kind === "quest" ? [] : projectedSearch(call, reading, words, stateKind, limit, n => { count = n; })
+  const fromState = kind === "quest" ? [] : (await projectedSearch(call, reading, words, stateKind, limit, n => { count = n; }))
     ?? await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit, signal, count: n => { count = n; } });
   const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words)) : [];
   return { found: [...fromState, ...fromQuests.slice(0, Math.max(0, limit - fromState.length))], total: (count ?? fromState.length) + fromQuests.length };
 }
 
 /** How many rolls the turn has recorded for someone: the next of theirs is drawn after these. Read inside the write that records the next, so two rolls made at once are counted apart. */
-function rollsBefore(call: Call, turn: string, who: string): number {
-  return call.deps.store.changes(turn).filter((c) => c.op === ENGINE_EVENTS.check && isRecord(c.value) && isRecord(c.value.data) && c.value.data.actor === who).length;
+async function rollsBefore(call: Call, turn: string, who: string): Promise<number> {
+  return (await call.deps.store.changes(turn)).filter((c) => c.op === ENGINE_EVENTS.check && isRecord(c.value) && isRecord(c.value.data) && c.value.data.actor === who).length;
 }
 
 /** How a roll is made: dice by their notation, or a check of the world's by the id it was asked by. */
@@ -604,12 +604,12 @@ type RollBy = { dice: string } | { check: string; def: CheckDef };
  * A roll of one of the tabletop rules' skills, abilities or saves: the layer's own procedure (`d20.check`, `d20.save`), the one `act
  * check` and `act save` carry out, drawn and drafted as this roll and answered with its record and its words.
  */
-function layerRoll(call: Call, reading: Reading, who: Found, purpose: string, kind: "check" | "save", said: string, against: number | null, target: Found | null): { out: JsonObject | Reply; draft: Draft | null } {
+async function layerRoll(call: Call, reading: Reading, who: Found, purpose: string, kind: "check" | "save", said: string, against: number | null, target: Found | null): Promise<{ out: JsonObject | Reply; draft: Draft | null }> {
   const reply = call.reply();
   const turn = reading.turn;
   const type = `d20.${kind}`;
   // Drawn from the turn, who rolls and how many of the layer's rolls the turn has recorded for them, as any roll is.
-  const before = turn === null ? 0 : call.deps.store.changes(turn.id).filter((c) => c.op === type && isRecord(c.value) && isRecord(c.value.data) && c.value.data.who === who.id).length;
+  const before = turn === null ? 0 : (await call.deps.store.changes(turn.id)).filter((c) => c.op === type && isRecord(c.value) && isRecord(c.value.data) && c.value.data.who === who.id).length;
   const rng = createRng(turn === null ? hashParts("rpe.roll", type, jobOf(call) ?? call.scope.session, call.callId, who.id) : hashParts("rpe.roll", type, turn.id, who.id, String(before)));
   const draft = new Draft(reading, call);
   const effect = reading.registry.effects.get(type);
@@ -643,11 +643,11 @@ function modified(dice: string): boolean {
 }
 
 /** A roll drawn and drafted on the state as it stands: what it came to, or the reply that says why it could not be made. */
-function drawRoll(call: Call, reading: Reading, who: Found, purpose: string, by: RollBy, against: number | null, sum: { expression: string; total: number } | null, target: Found | null): { out: JsonObject | Reply; draft: Draft | null } {
+async function drawRoll(call: Call, reading: Reading, who: Found, purpose: string, by: RollBy, against: number | null, sum: { expression: string; total: number } | null, target: Found | null): Promise<{ out: JsonObject | Reply; draft: Draft | null }> {
   const reply = call.reply();
   const turn = reading.turn;
   // A roll is drawn from the turn, who rolls and how many rolls the turn has recorded for them; a call of no turn, from its job or session and the call: no wording moves it.
-  const rng = createRng(turn === null ? hashParts("rpe.roll", jobOf(call) ?? call.scope.session, call.callId, who.id) : hashParts("rpe.roll", turn.id, who.id, String(rollsBefore(call, turn.id, who.id))));
+  const rng = createRng(turn === null ? hashParts("rpe.roll", jobOf(call) ?? call.scope.session, call.callId, who.id) : hashParts("rpe.roll", turn.id, who.id, String(await rollsBefore(call, turn.id, who.id))));
   const data: JsonObject = { actor: who.id, for: purpose, ...(target !== null ? { target: target.id } : {}) };
   if ("dice" in by) {
     let rolled;
@@ -759,10 +759,10 @@ export const ROLL: ToolSpec = {
     if (layered !== null && checkId !== undefined) {
       const t = args.target === undefined || args.target === null || args.target === "" ? null : foundOr(reading, reply, "target", args.target, "entity");
       if (t === null && args.target !== undefined && args.target !== null && args.target !== "") return reply;
-      const done = await commit(call, () => {
+      const done = await commit(call, async () => {
         const missing = call.reply();
-        const now = readingOr(call, missing);
-        return now === null ? { out: missing, draft: null } : layerRoll(call, now, who, purpose, layered, checkId, against, t);
+        const now = await readingOr(call, missing);
+        return now === null ? { out: missing, draft: null } : await layerRoll(call, now, who, purpose, layered, checkId, against, t);
       });
       if (done.gone) return unreadable(call, done.gone);
       if (done.out instanceof Reply) return done.out;
@@ -780,10 +780,10 @@ export const ROLL: ToolSpec = {
     // A check rolled against someone, with no one named and no difficulty given, says what it needs.
     if ("check" in by && by.def.vs !== undefined && against === null && target === null) return reply.line("check_needs_against", { check: by.check }).fail();
     // Drawn inside the write that records it, on the state as it stands then, so a roll made at the same time for the same person is counted before this one and draws other dice.
-    const worked = await commit(call, () => {
+    const worked = await commit(call, async () => {
       const missing = call.reply();
-      const now = readingOr(call, missing);
-      return now === null ? { out: missing, draft: null } : drawRoll(call, now, who, purpose, by, against, sum, target);
+      const now = await readingOr(call, missing);
+      return now === null ? { out: missing, draft: null } : await drawRoll(call, now, who, purpose, by, against, sum, target);
     });
     if (worked.gone) return unreadable(call, worked.gone);
     if (worked.out instanceof Reply) return worked.out;

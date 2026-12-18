@@ -212,9 +212,9 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const filing: CastItem[] = [];
   // The story time a `when` gives, read against the world the call reads; none where the chat plays no world the store can read.
   let world: ReadContext | null | undefined;
-  const whenWorld = (): ReadContext | null => (world ??= minds(call));
-  const whenOf = (said: string): number | null => {
-    const ctx = whenWorld();
+  const whenWorld = async (): Promise<ReadContext | null> => (world ??= await minds(call));
+  const whenOf = async (said: string): Promise<number | null> => {
+    const ctx = await whenWorld();
     return ctx === null ? null : storyTimeBefore(ctx, said);
   };
   /** Which memory of the call each write of a memory is, by the write's place among the writes: a receipt names each id by it. */
@@ -254,7 +254,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     if (typeof when === "string") {
       if (perceived) it.unread.push({ line: "own_when_from", fields: { n, when, who: self.character.name }, kept: true });
       else {
-        const at = whenOf(when);
+        const at = await whenOf(when);
         if (at === null) it.unread.push({ line: "own_when_unread", fields: { n, when, who: self.character.name, ...(named !== undefined ? { stands: true } : {}) }, kept: true });
         else {
           moment = at;
@@ -293,7 +293,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const putting = writes.filter((w) => w.value.top === true);
   const leaving = leavingTop(self, call.settings, new Set(putting.flatMap((w) => (w.item === null ? [] : [w.item]))), putting.filter((w) => w.item === null).length);
   // Marking the older minds pack's notes filed carries the rest of that pack, in the same write: its holdings as rows, its open plans closed.
-  const carry = filing.some((f) => f.fields.file === MINDS_FILE) ? mindsCarry(whenWorld(), self.reading.record, self.character) : null;
+  const carry = filing.some((f) => f.fields.file === MINDS_FILE) ? mindsCarry(await whenWorld(), self.reading.record, self.character) : null;
   const memOverwrites = findCastOverwrites(
     call.deps.store,
     self.writer.user,
@@ -301,12 +301,12 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     self.writer.turn,
     writes.map((w, i) => ({ n: i + 1, op: "memory", name: self.character.name, character: w.character, part: w.part, item: w.item, value: w.value })),
   );
-  const rows = await call.deps.writes.run(() => {
-    const made = writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov), ...(carry?.writes ?? [])]);
-    if (carry !== null) recordCarried(call.deps.store, self.writer, carry.events);
+  const rows = await call.deps.writes.run(async () => {
+    const made = await writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov), ...(carry?.writes ?? [])]);
+    if (carry !== null) await recordCarried(call.deps.store, self.writer, carry.events);
     return made;
   }, call.tool);
-  await reportCastOverwrites(call, reply, memOverwrites);
+  await reportCastOverwrites(call, reply, await memOverwrites);
   // What still waits to be filed once this call's filing is written.
   const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
   // `filed` inside a memory is not read there, and marks nothing: said plainly once for the call, with what still waits, and not named
@@ -390,14 +390,14 @@ async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   const from = ownIds(self, it, "memory", "from", named, true);
   if (it.fatal.length > 0) return refused(reply, [it], () => REFLECT_READS);
   const leaving = leavingTop(self, call.settings, new Set(), top === true ? 1 : 0);
-  const written = await call.deps.writes.run(() => {
-    const [realization] = writeCast(call.deps.store, self.writer, [
+  const written = await call.deps.writes.run(async () => {
+    const [realization] = await writeCast(call.deps.store, self.writer, [
       { character: self.character.id, part: "memory", item: null, value: { ...fields, memories: from, kind: "realization", ...(top === true ? { top: true } : {}) }, ...stampOn(it.prov) },
       ...offTop(self, leaving, it.prov),
     ]);
     const id = realization?.item ?? "";
     // A change the realization proposes is growth the Author has yet to accept (`cast_update`'s growth `accept`).
-    const proposed = typeof growth === "string" ? writeCast(call.deps.store, self.writer, [{ character: self.character.id, part: "growth", item: null, value: { text: growth, cause: id, proposed: true }, ...stampOn(it.prov) }]) : [];
+    const proposed = typeof growth === "string" ? await writeCast(call.deps.store, self.writer, [{ character: self.character.id, part: "growth", item: null, value: { text: growth, cause: id, proposed: true }, ...stampOn(it.prov) }]) : [];
     return { id, growth: proposed[0]?.item ?? null };
   }, call.tool);
   saidLeft(reply, call.settings, leaving);
@@ -496,7 +496,7 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
     writes.map((w, i) => ({ n: i + 1, op: "dream", name: self.character.name, character: w.character, part: w.part, item: w.item, value: w.value })),
   );
   const rows = batch.length === 0 ? [] : (await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, batch), call.tool)).slice(0, writes.length);
-  await reportCastOverwrites(call, reply, dreamOverwrites);
+  await reportCastOverwrites(call, reply, await dreamOverwrites);
   for (const x of items) leftOut(reply, x, readsOf(x.op ?? "").reads);
   // The dream names where it comes from only when it wrote something of its own: what it settled, dimmed or raised.
   sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it), call.agent.definition);

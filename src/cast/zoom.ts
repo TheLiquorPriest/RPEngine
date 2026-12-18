@@ -165,8 +165,8 @@ export function newestWithin(count: number, most: number | null, sizeAt: (k: num
 }
 
 /** A relationship as the character holds it: toward whom, by the name they go by now, in its own words, with the dimensions written. */
-export function ownRelationship(reading: OwnReading, ctx: ReadContext | null, item: CastItem): JsonObject {
-  const out: JsonObject = { id: item.id, with: towardName(reading.store.db, reading.user, reading.chats, ctx, item) ?? "" };
+export async function ownRelationship(reading: OwnReading, ctx: ReadContext | null, item: CastItem): Promise<JsonObject> {
+  const out: JsonObject = { id: item.id, with: (await towardName(reading.store.db, reading.user, reading.chats, ctx, item)) ?? "" };
   if (typeof item.fields.text === "string") out.text = item.fields.text;
   for (const dimension of RELATIONSHIP_DIMENSIONS) {
     const value = item.fields[dimension];
@@ -184,8 +184,8 @@ const KNOWN = ["text", "told_by", "how", "about", "learned", "belief", "sure", "
  * each with the fields of `KNOWN` it holds and its date. A row that only gives a secret holds no words of its own: the secrets a
  * character holds reach it through the lore, by the lore's own rule of which holdings count, and are none of this.
  */
-export function ownKnowledge(reading: OwnReading, character: Character): JsonObject[] {
-  const ctx = worldAt(reading.store, reading.user, reading.turn, reading.job, reading.chat);
+export async function ownKnowledge(reading: OwnReading, character: Character): Promise<JsonObject[]> {
+  const ctx = await worldAt(reading.store, reading.user, reading.turn, reading.job, reading.chat);
   return knownOf(reading, ctx, character, { words: [], fact: null }, { struck: false, secrets: false }).flatMap((known): JsonObject[] => {
     if (typeof known.text !== "string") return [];
     const out: JsonObject = typeof known.id === "string" ? { id: known.id } : {};
@@ -198,8 +198,8 @@ export function ownKnowledge(reading: OwnReading, character: Character): JsonObj
 }
 
 /** A character's history as the Author recorded it, oldest first: each entry's words, its date, and the words the story record has for when each beat it is linked to happened. */
-export function ownHistory(reading: OwnReading, character: string): JsonObject[] {
-  const beats = new Map((beatsAt(reading.store, reading.user, reading.record.at, reading.job) ?? []).map((beat) => [beat.id, beat.time]));
+export async function ownHistory(reading: OwnReading, character: string): Promise<JsonObject[]> {
+  const beats = new Map(((await beatsAt(reading.store, reading.user, reading.record.at, reading.job)) ?? []).map((beat) => [beat.id, beat.time]));
   return reading.record.of(character, "history").map((entry) => {
     const when = (Array.isArray(entry.fields.beats) ? entry.fields.beats : []).flatMap((id) => {
       const time = typeof id === "string" ? beats.get(id) : undefined;
@@ -221,13 +221,14 @@ export interface OwnFile {
 }
 
 /** A character's old mind files not yet filed, in the order they were carried, the older minds pack's notes last, each with its size. */
-export function filesWaiting(reading: Pick<OwnReading, "store" | "user" | "record">, character: string, tokens: Tokens): OwnFile[] {
+export async function filesWaiting(reading: Pick<OwnReading, "store" | "user" | "record">, character: string, tokens: Tokens): Promise<OwnFile[]> {
   const waiting = importedFiles(reading.record, character).filter((file) => !isFiled(file));
-  const texts = waiting.flatMap((item): OwnFile[] => {
-    if (isRecord(item.fields.minds)) return [];
-    const text = importedText(reading.store.db, reading.user, item) ?? "";
-    return [{ item, file: fileName(item), text, tokens: tokens(text) }];
-  });
+  const texts: OwnFile[] = [];
+  for (const item of waiting) {
+    if (isRecord(item.fields.minds)) continue;
+    const text = (await importedText(reading.store.db, reading.user, item)) ?? "";
+    texts.push({ item, file: fileName(item), text, tokens: tokens(text) });
+  }
   const notes = waiting.flatMap((item): OwnFile[] => (isRecord(item.fields.minds) ? [{ item, file: fileName(item), text: null, tokens: tokens(JSON.stringify(item.fields.minds)) }] : []));
   return [...texts, ...notes.slice(0, 1)];
 }
@@ -244,8 +245,8 @@ export function filesListed(files: readonly OwnFile[]): { files?: { items: JsonO
  * principal out of view, where it is, what it means to do and by when, as the Author recorded them. Null where the world holds no
  * person it is and nothing is recorded of it away.
  */
-export function sideFields(reading: OwnReading, character: Character): Record<string, JsonValue> | null {
-  const side = gameSide(reading.store, reading.user, reading.chat, reading.turn, character);
+export async function sideFields(reading: OwnReading, character: Character): Promise<Record<string, JsonValue> | null> {
+  const side = await gameSide(reading.store, reading.user, reading.chat, reading.turn, character);
   const gone = reading.record.items.get(awayItemId(character.id));
   const away = gone === undefined || gone.dropped ? {} : Object.fromEntries(["whereabouts", "intention", "until"].flatMap((key) => (typeof gone.fields[key] === "string" ? [[key, gone.fields[key] as string]] : [])));
   const there = Object.keys(away).length > 0;
@@ -265,9 +266,9 @@ export function sideFields(reading: OwnReading, character: Character): Record<st
  * for, or several, is given by name and casting alone: the stage named them. Nothing of anyone's record is read but their casting:
  * not their mind, not the Author's line for them.
  */
-export function presentSeen(reading: OwnReading, character: Character, present: readonly string[]): JsonObject[] {
+export async function presentSeen(reading: OwnReading, character: Character, present: readonly string[]): Promise<JsonObject[]> {
   const { store, user, chats, record } = reading;
-  const ctx = worldAt(store, user, reading.turn, reading.job, reading.chat);
+  const ctx = await worldAt(store, user, reading.turn, reading.job, reading.chat);
   const self = ctx === null ? null : personOfCharacter(ctx, character);
   const viewer = self !== null && "id" in self ? self.id : null;
   const named = new Set([nameKey(character.name)]);
@@ -275,7 +276,7 @@ export function presentSeen(reading: OwnReading, character: Character, present: 
   for (const said of present) {
     if (named.has(nameKey(said))) continue;
     named.add(nameKey(said));
-    const cast = findCharacter(store.db, user, chats, said);
+    const cast = await findCharacter(store.db, user, chats, said);
     if (cast?.id === character.id) continue;
     const as = cast === null ? null : (castingInForce(record, cast)?.as ?? null);
     const head: JsonObject = { who: said, ...(as !== null ? { as } : {}) };
@@ -386,9 +387,9 @@ function regardLine(item: CastItem): string | undefined {
  * naming them in `about`/`toward`/`with`/`who` or mentioning their name/first name/alias in `text`
  * or `because`). Only present people toward whom something is carried are returned, in `present`'s order.
  */
-export function carriedToward(reading: OwnReading, character: Character, present: readonly string[]): CarriedTowardPerson[] {
+export async function carriedToward(reading: OwnReading, character: Character, present: readonly string[]): Promise<CarriedTowardPerson[]> {
   const { store, user, chats, record } = reading;
-  const ctx = worldAt(store, user, reading.turn, reading.job, reading.chat);
+  const ctx = await worldAt(store, user, reading.turn, reading.job, reading.chat);
   const selfPerson = ctx === null ? null : personOfCharacter(ctx, character);
   const selfEntityId = selfPerson !== null && "id" in selfPerson ? selfPerson.id : null;
 
@@ -407,7 +408,7 @@ export function carriedToward(reading: OwnReading, character: Character, present
   for (const raw of present) {
     const said = raw.trim();
     if (said === "" || seen.has(nameKey(said))) continue;
-    const cast = findCharacter(store.db, user, chats, said);
+    const cast = await findCharacter(store.db, user, chats, said);
     if (cast?.id === character.id) continue;
     const found = ctx === null ? null : cast !== null ? personOfCharacter(ctx, cast) : personNamed(ctx, said);
     const entityId = found !== null && "id" in found ? found.id : null;
@@ -446,7 +447,7 @@ export function carriedToward(reading: OwnReading, character: Character, present
     let regard: string | undefined;
     for (const r of rels) {
       const towardRef = typeof r.fields.toward === "string" ? r.fields.toward : null;
-      const towardLabel = towardName(store.db, user, chats, ctx, r);
+      const towardLabel = await towardName(store.db, user, chats, ctx, r);
       const matchesRel =
         (towardRef !== null && target.keys.has(towardRef)) ||
         (towardLabel !== null && target.keys.has(nameKey(towardLabel))) ||

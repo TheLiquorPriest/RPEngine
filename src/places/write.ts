@@ -14,10 +14,10 @@ export interface PlaceWriter {
 }
 
 /** Records a base as a change of the area, inside the caller's queued write; the id of the change that holds it. */
-export function writeBase(store: Store, writer: PlaceWriter, place: string, text: string, drawn: Record<string, string>): number {
+export async function writeBase(store: Store, writer: PlaceWriter, place: string, text: string, drawn: Record<string, string>): Promise<number> {
   const u = store.user(writer.user);
-  const target = u.writeTarget({ chat: writer.chat, turn: writer.turn, job: null });
-  const { changes } = u.record(target, [{ lane: "engine", op: PLACE_OPS.base, value: { place, text, drawn }, by: writer.by, handle: null, source: writer.by === "player" ? "player" : null }]);
+  const target = await u.writeTarget({ chat: writer.chat, turn: writer.turn, job: null });
+  const { changes } = await u.record(target, [{ lane: "engine", op: PLACE_OPS.base, value: { place, text, drawn }, by: writer.by, handle: null, source: writer.by === "player" ? "player" : null }]);
   const [one] = changes;
   if (one === undefined) throw new Error("the store recorded no change for a place's base");
   return one.id;

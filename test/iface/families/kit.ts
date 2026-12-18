@@ -2,7 +2,6 @@
 // level a family needs), a plain search by words over the searchable tools' descriptions, and the
 // check that every sentence of an answer is a line of the answers' file.
 
-import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { join } from "node:path";
 import type { HostTool, ToolCtx, ToolResult } from "../../../src/shared/host-contracts";
@@ -10,10 +9,10 @@ import type { JsonObject } from "rp-harness/contracts";
 import { WriteQueue } from "../../../src/app/database";
 import { hashJson } from "../../../src/shared/hash";
 import type { WorldDoc } from "../../../src/shared/world";
-import { migrateStore } from "../../../src/store/schema";
 import { openStore } from "../../../src/store/store";
 import { type EngineDeps, engineTools, Lines, SHIPPED_GUIDANCE, shippedTexts, stateScan, toolText } from "../../../src/iface/index";
 import { SEARCHABLE_TOOLS } from "../../../src/iface/searchable";
+import { openTestPgDb } from "../../helpers/pg-test";
 import { CHAT, dataOf, PORTS, type Rig, registry, texts, USER, world } from "../rig";
 
 /** The rig over its invented world, changed first by `edit`. */
@@ -21,8 +20,8 @@ export async function familyRig(edit: (w: WorldDoc) => void = () => undefined): 
   const doc = world();
   edit(doc);
   const revision = hashJson(doc);
-  const db = new Database(":memory:");
-  migrateStore(db);
+  const pg = await openTestPgDb();
+  const { db } = pg;
   const env = { registry: registry(), worlds: (r: string) => (r === revision ? doc : undefined) };
   const store = openStore({ db, ...env });
   const writes = new WriteQueue(db, 10);
@@ -37,7 +36,20 @@ export async function familyRig(edit: (w: WorldDoc) => void = () => undefined): 
     const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
     return tool.run(args, ctx);
   };
-  return { store, s, writes, turn, tools, deps, call };
+  return {
+    pg,
+    store,
+    s,
+    writes,
+    turn,
+    tools,
+    deps,
+    call,
+    async close() {
+      await writes.close();
+      await pg.close();
+    },
+  };
 }
 
 const words = (text: string): Set<string> => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""));

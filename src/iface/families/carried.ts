@@ -26,8 +26,8 @@ const TURN_CARRIED: ToolSpec = {
     const { store } = call.deps;
     const id = textArg(args, "turn") ?? call.scope.turn;
     if (id === undefined) return reply.line("needs_field", { field: "turn" }).fail();
-    const turn = store.turn(id);
-    if (turn === null || turn.chat !== call.scope.chat) return saysUnreadable(reply, { missing: "turn", id, exist: store.line(call.scope.chat).slice(-call.settings.nearMatches).map((t) => t.turn) });
+    const turn = await store.turn(id);
+    if (turn === null || turn.chat !== call.scope.chat) return saysUnreadable(reply, { missing: "turn", id, exist: (await store.line(call.scope.chat)).slice(-call.settings.nearMatches).map((t) => t.turn) });
     if (turn.joined !== null) return saysUnreadable(reply, { missing: "joined", id: turn.id, into: turn.joined });
     const record = call.deps.carried?.record(call.scope.user, turn.id) ?? null;
     if (record === null) return reply.line("carried_none", { turn: turn.id });

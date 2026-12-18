@@ -12,7 +12,7 @@
 // when its message is deleted, its chat is deleted, or RPE showed the message again on his word. A fork copies the rows of the messages it
 // copied, under their new ids (Lumiverse copies `extra` on a fork, the hidden mark with it).
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../../app";
 
 /** One row of `story_hidden`, the table the story area's second migration makes (`schema.ts`): a message RPE hid. */
 export interface HiddenRow {
@@ -34,11 +34,12 @@ interface Row {
 }
 
 /** Every row of the chat, oldest first. */
-export function hiddenRows(db: Database, user: string, chat: string): HiddenRow[] {
-  return db
-    .query<Row, [string, string]>("SELECT message, hidden_at, turn, landed_at, released_at FROM story_hidden WHERE user = ? AND chat = ? ORDER BY hidden_at, rowid")
-    .all(user, chat)
-    .map((r) => ({ message: r.message, hiddenAt: r.hidden_at, turn: r.turn, landedAt: r.landed_at, releasedAt: r.released_at }));
+export async function hiddenRows(db: PgQueryable, user: string, chat: string): Promise<HiddenRow[]> {
+  const rows = await db.all<Row>(
+    'SELECT message, hidden_at, turn, landed_at, released_at FROM story_hidden WHERE "user" = $1 AND chat = $2 ORDER BY hidden_at, message',
+    [user, chat],
+  );
+  return rows.map((r) => ({ message: r.message, hiddenAt: r.hidden_at, turn: r.turn, landedAt: r.landed_at, releasedAt: r.released_at }));
 }
 
 /** The chat's rows by what they say: RPE's own and landed, RPE's own with Lumiverse's answer not known, and those he showed again himself. */
@@ -48,67 +49,90 @@ export interface HiddenSets {
   released: Set<string>;
 }
 
-export function hiddenSets(db: Database, user: string, chat: string): HiddenSets {
+export async function hiddenSets(db: PgQueryable, user: string, chat: string): Promise<HiddenSets> {
   const out: HiddenSets = { landed: new Set(), unlanded: new Set(), released: new Set() };
-  for (const r of hiddenRows(db, user, chat)) (r.releasedAt !== null ? out.released : r.landedAt !== null ? out.landed : out.unlanded).add(r.message);
+  for (const r of await hiddenRows(db, user, chat)) (r.releasedAt !== null ? out.released : r.landedAt !== null ? out.landed : out.unlanded).add(r.message);
   return out;
 }
 
 /** Rows for messages RPE is about to hide, unlanded; a row it holds already stays as it is. */
-export function keepHidden(db: Database, user: string, chat: string, messages: readonly string[], at: number, turn: string | null): void {
-  const insert = db.query("INSERT OR IGNORE INTO story_hidden (user, chat, message, hidden_at, turn, landed_at, released_at) VALUES (?, ?, ?, ?, ?, NULL, NULL)");
-  db.transaction(() => {
-    for (const message of messages) insert.run(user, chat, message, at, turn);
-  })();
+export async function keepHidden(db: PgQueryable, user: string, chat: string, messages: readonly string[], at: number, turn: string | null): Promise<void> {
+  await db.tx(async (tx) => {
+    for (const message of messages) {
+      await tx.run(
+        'INSERT INTO story_hidden ("user", chat, message, hidden_at, turn, landed_at, released_at) VALUES ($1, $2, $3, $4, $5, NULL, NULL) ON CONFLICT ("user", chat, message) DO NOTHING',
+        [user, chat, message, at, turn],
+      );
+    }
+  });
 }
 
 /** Lumiverse answered that these messages are hidden (or the path shows them hidden): their rows, not released, are landed. */
-export function landHidden(db: Database, user: string, chat: string, messages: readonly string[], at: number): void {
-  const update = db.query("UPDATE story_hidden SET landed_at = ? WHERE user = ? AND chat = ? AND message = ? AND released_at IS NULL");
-  db.transaction(() => {
-    for (const message of messages) update.run(at, user, chat, message);
-  })();
+export async function landHidden(db: PgQueryable, user: string, chat: string, messages: readonly string[], at: number): Promise<void> {
+  await db.tx(async (tx) => {
+    for (const message of messages) {
+      await tx.run(
+        'UPDATE story_hidden SET landed_at = $1 WHERE "user" = $2 AND chat = $3 AND message = $4 AND released_at IS NULL',
+        [at, user, chat, message],
+      );
+    }
+  });
 }
 
 /** RPE is about to ask Lumiverse to show these messages again: until it answers, their rows say nothing of what Lumiverse holds. */
-export function unlandHidden(db: Database, user: string, chat: string, messages: readonly string[]): void {
-  const update = db.query("UPDATE story_hidden SET landed_at = NULL WHERE user = ? AND chat = ? AND message = ? AND released_at IS NULL");
-  db.transaction(() => {
-    for (const message of messages) update.run(user, chat, message);
-  })();
+export async function unlandHidden(db: PgQueryable, user: string, chat: string, messages: readonly string[]): Promise<void> {
+  await db.tx(async (tx) => {
+    for (const message of messages) {
+      await tx.run(
+        'UPDATE story_hidden SET landed_at = NULL WHERE "user" = $1 AND chat = $2 AND message = $3 AND released_at IS NULL',
+        [user, chat, message],
+      );
+    }
+  });
 }
 
 /** He showed these messages again himself: their landed rows are released, and RPE never hides them again. An unlanded row is left. */
-export function releaseHidden(db: Database, user: string, chat: string, messages: readonly string[], at: number): number {
-  const update = db.query("UPDATE story_hidden SET released_at = ? WHERE user = ? AND chat = ? AND message = ? AND released_at IS NULL AND landed_at IS NOT NULL");
+export async function releaseHidden(db: PgQueryable, user: string, chat: string, messages: readonly string[], at: number): Promise<number> {
   let changed = 0;
-  db.transaction(() => {
-    for (const message of messages) changed += update.run(at, user, chat, message).changes;
-  })();
+  await db.tx(async (tx) => {
+    for (const message of messages) {
+      changed += (
+        await tx.run(
+          'UPDATE story_hidden SET released_at = $1 WHERE "user" = $2 AND chat = $3 AND message = $4 AND released_at IS NULL AND landed_at IS NOT NULL',
+          [at, user, chat, message],
+        )
+      ).changes;
+    }
+  });
   return changed;
 }
 
 /** The rows of these messages gone, released or not. */
-export function dropHidden(db: Database, user: string, chat: string, messages: readonly string[]): void {
-  const remove = db.query("DELETE FROM story_hidden WHERE user = ? AND chat = ? AND message = ?");
-  db.transaction(() => {
-    for (const message of messages) remove.run(user, chat, message);
-  })();
+export async function dropHidden(db: PgQueryable, user: string, chat: string, messages: readonly string[]): Promise<void> {
+  await db.tx(async (tx) => {
+    for (const message of messages) {
+      await tx.run('DELETE FROM story_hidden WHERE "user" = $1 AND chat = $2 AND message = $3', [user, chat, message]);
+    }
+  });
 }
 
 /** Every row of a chat gone (the chat was deleted). */
-export function dropChatHidden(db: Database, user: string, chat: string): void {
-  db.query("DELETE FROM story_hidden WHERE user = ? AND chat = ?").run(user, chat);
+export async function dropChatHidden(db: PgQueryable, user: string, chat: string): Promise<void> {
+  await db.run('DELETE FROM story_hidden WHERE "user" = $1 AND chat = $2', [user, chat]);
 }
 
 /** A fork's copy: each row of `from` whose message the fork copied, under the copy's id in `to`, as it stood. */
-export function forkHidden(db: Database, user: string, from: string, to: string, ids: Readonly<Record<string, string>>): void {
-  const rows = hiddenRows(db, user, from);
-  const insert = db.query("INSERT OR IGNORE INTO story_hidden (user, chat, message, hidden_at, turn, landed_at, released_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
-  db.transaction(() => {
+export async function forkHidden(db: PgQueryable, user: string, from: string, to: string, ids: Readonly<Record<string, string>>): Promise<void> {
+  const rows = await hiddenRows(db, user, from);
+  await db.tx(async (tx) => {
     for (const r of rows) {
       const copy = ids[r.message];
-      if (copy !== undefined) insert.run(user, to, copy, r.hiddenAt, r.turn, r.landedAt, r.releasedAt);
+      if (copy !== undefined) {
+        await tx.run(
+          'INSERT INTO story_hidden ("user", chat, message, hidden_at, turn, landed_at, released_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT ("user", chat, message) DO NOTHING',
+          [user, to, copy, r.hiddenAt, r.turn, r.landedAt, r.releasedAt],
+        );
+      }
     }
-  })();
+  });
 }

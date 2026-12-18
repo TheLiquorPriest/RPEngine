@@ -98,7 +98,7 @@ export function knowledgeApplied(state: Readonly<WorldState>, set: Pick<SecretSe
  * switch and the threshold as recorded there (R-189), not as they are set now.
  */
 export async function secretsHeld(store: Store, settingsFor: SecretSettingsFor, at: LoreScope & { turn: string }): Promise<SecretSettings> {
-  const state = store.user(at.user).stateFor(at.turn, null).state.world;
+  const state = (await store.user(at.user).stateFor(at.turn, null)).state.world;
   const set = await settingsFor({ user: at.user, chat: at.chat, world: store.env.worlds(state.revision) ?? null });
   return { narrator: set.narrator, ...knowledgeRecorded(state) };
 }

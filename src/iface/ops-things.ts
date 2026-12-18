@@ -743,25 +743,24 @@ export function visibleEntity({ ctx }: Reading, id: string): boolean {
 }
 
 /** A review cannot be moved to a sibling reply or a session other than the one being served. */
-export function reviewHead(call: OpContext["call"], turn: Reading["turn"]): string | null | undefined {
+export async function reviewHead(call: OpContext["call"], turn: Reading["turn"]): Promise<string | null | undefined> {
   const { scope, deps } = call;
   const served = deps.reads?.scope?.();
   if (scope.user !== deps.store.id || !turn || scope.turn !== turn.id || scope.chat !== turn.chat || turn.joined || turn.status === "dropped") return;
   if (served && (served.user !== scope.user || served.chat !== scope.chat || served.session !== scope.session || served.turn !== scope.turn)) return;
-  const chat = deps.store.chat(scope.chat);
+  const chat = await deps.store.chat(scope.chat);
   if (!chat || chat.deleted !== null) return;
   const head = chat.head;
   // An open swipe can intentionally start before the head. A new turn cannot follow an abandoned parent.
   if (turn.status === "open") {
-    if (turn.kind === "new" && (turn.parent === null ? null : deps.store.turn(turn.parent)?.node) !== head) return;
+    if (turn.kind === "new" && (turn.parent === null ? null : (await deps.store.turn(turn.parent))?.node) !== head) return;
   } else if (turn.node !== head) return;
   return head;
 }
 
 /** Bind a review to the selected state and the records the item writer would redirect. */
-export function reviewItemPairs(call: OpContext["call"], reading: Reading) {
-  const { ctx, turn } = reading;
-  const head = reviewHead(call, turn);
+export function reviewItemPairs(call: OpContext["call"], reading: Reading, head: string | null | undefined) {
+  const { ctx } = reading;
   const incoming = new Map<string, Set<string>>();
   for (const [id, e] of Object.entries(ctx.state.entities)) {
     for (const r of e.relations) {
@@ -785,7 +784,7 @@ export function reviewItemPairs(call: OpContext["call"], reading: Reading) {
       if (grants.some((r) => r.to === drop) && grants.some((r) => r.to === keep)) return { code: "conflict" };
     }
     const ids = [keep, drop, ...refs];
-    return { expected: hashJson([call.scope.chat, turn?.node ?? null, head, reading.reality, ctx.state.revision, ids.map((id) => [id, own(ctx.state.entities, id)])]) };
+    return { expected: hashJson([call.scope.chat, reading.turn?.node ?? null, head, reading.reality, ctx.state.revision, ids.map((id) => [id, own(ctx.state.entities, id)])]) };
   };
 }
 
@@ -810,7 +809,7 @@ const merge: OpDef = {
     const gate = o.call.permissions?.engine;
     const confirmed = o.call.trial !== true && gate?.setting === "confirm" && gate.answer?.go === true;
     if (confirmed && typeof expected !== "string") return refuse("stale");
-    const review = reviewItemPairs(o.call, o.reading)(keep, drop);
+    const review = reviewItemPairs(o.call, o.reading, o.reading.reviewHeadValue)(keep, drop);
     if ("code" in review) return refuse(confirmed ? "stale" : review.code);
     if (expected !== undefined && expected !== review.expected) return refuse("stale");
     o.after(() => ({ keep, drop, expected: review.expected }));
