@@ -2,8 +2,11 @@
 // execution and workflow checks. RPE owns the tagged turn and release boundary.
 import type { HostToolCall, HostToolResult, HostToolSpec, JsonObject } from "rp-harness/contracts";
 import { loadGuidance } from "../../app/guidance";
+import { addUsage, emptyUsage } from "../../shared/usage-sum";
+import type { UsageCost } from "../../app/host-contracts";
 import type { Turns } from "../lane";
 import type { Run } from "../runs";
+import { traceKey } from "../usage";
 import type { RphService } from "../rph/service";
 import { definitionsApi } from "../rph/definitions-api";
 import { charactersOf, chatLine, CastRecord } from "../../cast/record";
@@ -226,6 +229,7 @@ async function observePieces(story: Story) {
   detach.push(company.session.subscribe(wake));
   function watch(actor: string, child: import("rp-harness/client").SessionClient) {
     let cursor = Number(child.getSnapshot().view.entries.at(-1)?.id ?? 0);
+    let callIndex = 0;
     let owed = false;
     const piece = id + "::" + actor;
     detach.push(child.subscribe(() => {
@@ -233,20 +237,72 @@ async function observePieces(story: Story) {
       const live = view.docs["pi.live"] as { run?: object; runFailure?: { reason: string; detail?: string } } | undefined;
       const entries = view.entries.filter(e => e.id > cursor);
       cursor = Number(entries.at(-1)?.id ?? cursor);
-      const last = entries.findLast(e => e.kind === "pi.assistant")?.model?.find(m => m.role === "assistant");
+      const assistantMessages = entries.flatMap(e =>
+        e.kind === "pi.assistant" ? (e.model ?? []).filter(m => m.role === "assistant") : [],
+      );
+      const last = assistantMessages.at(-1);
       const active = !!live?.run && status === "live";
-      if (busy.has(actor) === active && (!last || active)) return;
+      const stateChanged = busy.has(actor) !== active || (!!last && !active);
+      if (!stateChanged && assistantMessages.length === 0) return;
       const now = turns.app.now();
-      if (!busy.has(actor)) owed = run.released !== null && (actor === "keeper" || actor === "clerk");
-      if (active) busy.add(actor); else busy.delete(actor);
-      if (owed) {
-        run.owed ??= new Set();
-        if (active) run.owed.add(actor); else run.owed.delete(actor);
+      const recordedCalls = assistantMessages.map(msg => {
+        callIndex += 1;
+        const u = msg.usage;
+        const cacheRead = u?.cacheRead ?? 0;
+        const cacheWrite = u?.cacheWrite ?? 0;
+        const input = (u?.input ?? 0) + cacheRead + cacheWrite;
+        const output = u?.output ?? 0;
+        const rawCost = u?.cost;
+        const cost: UsageCost | null = rawCost && (rawCost.total > 0 || rawCost.totalFromProvider)
+          ? {
+              input: rawCost.input,
+              output: rawCost.output,
+              cacheRead: rawCost.cacheRead,
+              cacheWrite: rawCost.cacheWrite,
+              total: rawCost.total,
+              ...(rawCost.totalFromProvider ? { totalFromProvider: true } : {}),
+            }
+          : null;
+        const cutShort = msg.stopReason === "length" || msg.stopReason === "aborted" ? 1 : 0;
+        run.usage ??= emptyUsage();
+        addUsage(run.usage, {
+          calls: 1,
+          input,
+          cacheRead,
+          cacheWrite,
+          output,
+          ...(cost ? { cost } : {}),
+        });
+        return { call: callIndex, input, cacheRead, cacheWrite, output, cost, cutShort, at: msg.timestamp || now };
+      });
+      let state: "working" | "stopped" | "failed" | "done" | undefined;
+      let error: string | undefined;
+      let isOwed = owed;
+      if (stateChanged) {
+        if (!busy.has(actor)) owed = run.released !== null && (actor === "keeper" || actor === "clerk");
+        if (active) busy.add(actor); else busy.delete(actor);
+        if (owed) {
+          run.owed ??= new Set();
+          if (active) run.owed.add(actor); else run.owed.delete(actor);
+        }
+        error = live?.runFailure?.detail ?? live?.runFailure?.reason ?? last?.errorMessage;
+        state = active ? "working" : signal.aborted || last?.stopReason === "aborted" ? "stopped" : error ? "failed" : "done";
+        isOwed = owed;
       }
-      const error = live?.runFailure?.detail ?? live?.runFailure?.reason ?? last?.errorMessage;
-      const state = active ? "working" : signal.aborted || last?.stopReason === "aborted" ? "stopped" : error ? "failed" : "done";
-      const isOwed = owed;
       writes = writes.then(() => turns.writes.run(db => {
+        if (recordedCalls.length) {
+          const scopeCol = traceKey(db);
+          for (const rec of recordedCalls) {
+            db.run(
+              `INSERT OR REPLACE INTO turn_ledger_call(user,turn,run,agent,call,calls,input,cache_read,cache_write,output,reasoning,image_output,cost,estimated,cut_short,ms,at${scopeCol.column})
+                VALUES(?,?,?,?,?,1,?,?,?,?,NULL,NULL,?,NULL,?,0,?${scopeCol.slot})`,
+              [user, turn, id, actor, rec.call, rec.input, rec.cacheRead, rec.cacheWrite, rec.output,
+                rec.cost ? JSON.stringify(rec.cost) : null, rec.cutShort, rec.at, ...scopeCol.args],
+            );
+          }
+          turns.runs.put(db, run);
+        }
+        if (!state) return;
         db.run(`INSERT INTO turn_ledger_piece(user,turn,id,run,agent,definition,key,operation,owed,state,started,ended,error)
           VALUES(?,?,?,?,?,?,?,'stretch',?,?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state,
           ended=excluded.ended,error=excluded.error,owed=excluded.owed`,

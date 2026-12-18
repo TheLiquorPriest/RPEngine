@@ -22,6 +22,8 @@ test("tagged ruling releases one reply and ties the saved swipe by hash", async 
     expect(ledger.owed).toEqual([]);
     expect(ledger.pieces.map(p => p.agent)).toEqual(["author"]);
     expect(ledger.state).toBe("settled");
+    expect(ledger.usage.calls).toBeGreaterThanOrEqual(4);
+    expect(b.turns.runs.record(USER, turn.id)?.usage?.calls).toBeGreaterThanOrEqual(4);
   } catch (error) {
     console.error(b.logged.filter(l => l.level === "error" || l.level === "warn").slice(-5));
     throw error;

@@ -7,10 +7,11 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { connectRphDaemon, type Link } from "rp-harness/client";
 import { HostGuidanceContract, HostModelsContract, HostToolsContract } from "rp-harness/contracts";
+import { placeOf } from "rp-harness/helpers";
 import { lineLog, openApp } from "../../src/app";
 import { configOf, dataPaths } from "../../src/app/config";
 import { compose } from "../../src/app/compose";
-import { createRphService } from "../../src/turn/rph/service";
+import { createRphService, listHostModels, resolveConnectionSecret } from "../../src/turn/rph/service";
 import { connectRpeDaemon } from "../../src/ui/rph/relay-link";
 import type { LiveUpdate, Road } from "../../src/ui/roads";
 
@@ -423,6 +424,126 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
           toolsFacet.release();
           modelsFacet.release();
           guidanceFacet.release();
+        }
+      } finally {
+        await catalog.close();
+        await service.close();
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  test(
+    "hydrates connection UUIDs, custom unlisted models, openai-compatible targets, and default Assistant session model",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "rpe-rph-models-"));
+      const connId = "7c3b1e298f87e38cb989e1eac1bd3496";
+      const compatId = "compat-local-99";
+      const app = await openApp({
+        paths: dataPaths(join(dir, "data")),
+        config: configOf({ port: 0, lumiverse: { url: "http://127.0.0.1:9", user: OWNER } }, {}, "rph-models-test"),
+        version: "test",
+        areas: [],
+        ui: null,
+        log: lineLog(() => {}),
+      });
+      await app.models.saveConnections({ user: OWNER }, {
+        v: 1,
+        default: connId,
+        connections: [
+          {
+            id: connId,
+            name: "Deepseek",
+            provider: "deepseek",
+            auth: "key",
+            model: "deepseek-v4-flash",
+            effort: "medium",
+            limits: {
+              "deepseek-v4-flash": { contextWindow: 1000000, maxTokens: 384000 },
+            },
+          },
+          {
+            id: compatId,
+            name: "Local Gateway",
+            provider: "openai-compatible",
+            auth: "key",
+            api: "openai-completions",
+            baseUrl: "http://127.0.0.1:18080/v1",
+            model: "qwen-custom-72b",
+            limits: {
+              "qwen-custom-72b": { contextWindow: 131072, maxTokens: 8192 },
+            },
+          },
+        ],
+      });
+      await app.models.saveSecrets({ user: OWNER }, {
+        v: 1,
+        keys: { [connId]: "ds-test-secret", [compatId]: "local-test-secret" },
+        places: {
+          [connId]: placeOf("deepseek", undefined),
+          [compatId]: placeOf("openai-compatible", "http://127.0.0.1:18080/v1"),
+        },
+        headers: {},
+        signins: {},
+      });
+
+      const resolvedDs = await resolveConnectionSecret(app, connId, "deepseek-v4-flash", OWNER);
+      expect(resolvedDs).toMatchObject({
+        provider: connId,
+        targetProvider: "deepseek",
+        modelId: "deepseek-v4-flash",
+        connectionName: "Deepseek",
+        contextWindow: 1000000,
+        maxTokens: 384000,
+        apiKey: "ds-test-secret",
+      });
+
+      const resolvedCompat = await resolveConnectionSecret(app, compatId, "qwen-custom-72b", OWNER);
+      expect(resolvedCompat).toMatchObject({
+        provider: compatId,
+        targetProvider: "openai",
+        modelId: "qwen-custom-72b",
+        baseUrl: "http://127.0.0.1:18080/v1",
+        contextWindow: 131072,
+        maxTokens: 8192,
+        apiKey: "local-test-secret",
+      });
+
+      const listedModels = await listHostModels(app, OWNER);
+      expect(listedModels.map(m => [m.provider, m.targetProvider, m.modelId])).toEqual([
+        [connId, "deepseek", "deepseek-v4-flash"],
+        [compatId, "openai", "qwen-custom-72b"],
+      ]);
+
+      const service = await createRphService({ app, workerMode: "prebuilt" });
+      const catalog = await connectRphDaemon({
+        reconnect: false,
+        openLink: () => {
+          const [clientEnd, serverEnd] = createMemoryLinkPair();
+          service.daemon.acceptLink(serverEnd, { kind: "owner" });
+          return clientEnd;
+        },
+      });
+      try {
+        const created = await catalog.createSession({
+          kind: "chat",
+          title: "Assistant Model Test",
+          scope: { user: OWNER },
+        });
+        const session = await catalog.openSession(created.id);
+        try {
+          const agent = session.getSnapshot().view.docs["pi.agent"] as {
+            model?: { provider: string; modelId: string };
+            thinkingLevel?: string;
+          } | undefined;
+          expect(agent?.model).toEqual({ provider: connId, modelId: "deepseek-v4-flash" });
+          expect(agent?.thinkingLevel).toBe("medium");
+          const choices = await session.listModels?.();
+          expect(choices?.map(c => c.connectionName)).toEqual(["Deepseek", "Local Gateway"]);
+        } finally {
+          await session.close();
         }
       } finally {
         await catalog.close();

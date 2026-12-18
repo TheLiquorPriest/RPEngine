@@ -11,6 +11,7 @@ export type { RphService } from "./service";
 export interface RphAreaOptions {
   faux?: import("./service").RphServiceOptions["faux"];
   resolveChatFolders?: (user: string, chat: string) => { character: string; chat: string } | null;
+  resolveDefaultModel?: import("./service").RphServiceOptions["resolveDefaultModel"];
   hostTools?: RphHostToolBinding;
   domainMcpActions?: readonly McpDomainAction[];
 }
@@ -34,6 +35,7 @@ export function rphArea(options: RphAreaOptions = {}): RphAreaHandle {
         app,
         faux: options.faux,
         resolveChatFolders: options.resolveChatFolders,
+        resolveDefaultModel: options.resolveDefaultModel,
         hostTools: options.hostTools,
         domainMcpActions: options.domainMcpActions,
       });

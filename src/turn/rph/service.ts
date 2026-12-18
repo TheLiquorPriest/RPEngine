@@ -14,11 +14,19 @@ import {
   type McpDomainAction,
   type RphDaemonHandle,
 } from "rp-harness";
-import type { HostGuidanceRoots, HostToolCall, HostToolResult, HostToolSpec, JsonObject } from "rp-harness/contracts";
+import type {
+  HostGuidanceRoots,
+  HostModelDefault,
+  HostModelDefaultAsk,
+  HostToolCall,
+  HostToolResult,
+  HostToolSpec,
+  JsonObject,
+} from "rp-harness/contracts";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import type { App } from "../../app";
-import { connectionDocuments, resolveConnectionSecret } from "./models-api";
-export { resolveConnectionSecret } from "./models-api";
+import { connectionDocuments, defaultHostModel, listHostModels, resolveConnectionSecret } from "./models-api";
+export { defaultHostModel, listHostModels, resolveConnectionSecret } from "./models-api";
 import { RPE_GUIDANCE } from "../../tree";
 
 export interface RphHostToolBinding {
@@ -34,6 +42,7 @@ export interface RphServiceOptions {
   faux?: NonNullable<Parameters<typeof createRphDaemon>[0]>["faux"];
   hostTools?: RphHostToolBinding;
   resolveChatFolders?: (user: string, chat: string) => { character: string; chat: string } | null;
+  resolveDefaultModel?: (ask: HostModelDefaultAsk) => Promise<HostModelDefault | null>;
   domainMcpActions?: readonly McpDomainAction[];
 }
 
@@ -128,11 +137,17 @@ export async function createRphService(options: RphServiceOptions): Promise<RphS
 
   const hostModels: HostModelsProvider = {
     async resolve(ask) {
-      return resolveConnectionSecret(app, ask.provider, ask.modelId);
+      return resolveConnectionSecret(app, ask.provider, ask.modelId, ask.scope?.user);
     },
     async listProviders() {
       const { connections } = await connectionDocuments(app);
       return [...new Set(connections.map(c => c.provider))];
+    },
+    async listModels(ask) {
+      return listHostModels(app, ask.scope?.user);
+    },
+    async defaultModel(ask) {
+      return defaultHostModel(app, ask, options.resolveDefaultModel);
     },
   };
 

@@ -110,6 +110,24 @@ export function compose(options: ComposeOptions = {}): Composition {
   const rph = rphArea({
     faux: Array.isArray(options.harness?.models) ? options.harness.models : undefined,
     resolveChatFolders: (user, chat) => turn.turns()?.chats.folders(user, chat) ?? null,
+    resolveDefaultModel: async (ask) => {
+      const turns = turn.turns();
+      if (!turns) return null;
+      const user = ask.scope?.user ?? turns.app.auth.owner ?? turns.app.config.lumiverse.user ?? "";
+      if (!user) return null;
+      const name = ask.scope?.definition ?? (ask.kind === "assistant" || ask.kind === "chat" ? "assistant" : undefined);
+      if (!name) return null;
+      const def = await turns.harness.definitions.get(
+        { user, ...(ask.scope?.chat ? { chat: ask.scope.chat } : {}), session: ask.sessionId },
+        name,
+      );
+      if (!def?.runsOn.connection || !def.runsOn.model) return null;
+      return {
+        provider: def.runsOn.connection.id,
+        modelId: def.runsOn.model,
+        ...(def.runsOn.effort ? { thinkingLevel: def.runsOn.effort } : {}),
+      };
+    },
   });
   const turn = turnArea({
     lumiverse: door.lumiverse as Parameters<typeof turnArea>[0]["lumiverse"],

@@ -1,7 +1,7 @@
 // RPE connection documents and the Pi provider registry used by pages and Chord (PLAN §§1,3).
 import { builtinProviders, createCredentialStore, createRphModels, estimateMessageChars, getSupportedThinkingLevels, tokens } from "rp-harness";
 import { placeOf } from "rp-harness/helpers";
-import type { HostModelResolved } from "rp-harness/contracts";
+import type { HostModelDefault, HostModelDefaultAsk, HostModelInfo, HostModelResolved } from "rp-harness/contracts";
 import type { App } from "../../app";
 import type { ConnectionInput, ConnectionList, ConnectionsApi, ConnectionView, ModelLimits, SignInStart } from "../../app/connections";
 import { OneAtATime, readText } from "../../app/disk";
@@ -107,6 +107,71 @@ async function authFor(app: App, d: Docs, c: Stored) {
   return { apiKey, ...(Object.keys(headers).length ? { headers } : {}) };
 }
 
+function hostModelInfo(c: Stored, modelId: string): HostModelInfo {
+  const targetProvider = providerId(c.provider);
+  const limits = modelLimits(c, modelId);
+  const catalog = pi.getModel(targetProvider, modelId);
+  return {
+    provider: c.id,
+    targetProvider,
+    modelId,
+    name: c.name ? `${c.name} · ${modelId}` : modelId,
+    connectionName: c.name,
+    ...(c.api ? { api: c.api } : catalog?.api ? { api: catalog.api } : {}),
+    ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}),
+    ...(limits.contextWindow ? { contextWindow: limits.contextWindow.tokens } : {}),
+    ...(limits.maxTokens ? { maxTokens: limits.maxTokens.tokens } : {}),
+    ...(limits.pictures ? { supportsImages: limits.pictures.takes } : {}),
+    ...(catalog?.reasoning !== undefined ? { reasoning: catalog.reasoning } : {}),
+    ...(limits.cost ? {
+      cost: {
+        input: limits.cost.input,
+        output: limits.cost.output,
+        cacheRead: limits.cost.cacheRead,
+        cacheWrite: limits.cost.cacheWrite,
+      },
+    } : {}),
+    ...(c.effort ? { thinkingLevel: c.effort } : {}),
+  };
+}
+
+export async function listHostModels(app: App, user?: string): Promise<HostModelInfo[]> {
+  const d = await connectionDocuments(app, user);
+  const out: HostModelInfo[] = [];
+  for (const c of d.connections) {
+    if (d.waiting.has(c.id)) continue;
+    const ids = new Set<string>();
+    if (c.model) ids.add(c.model);
+    for (const id of Object.keys(c.limits ?? {})) ids.add(id);
+    for (const id of Object.keys(c.reported ?? {})) ids.add(id);
+    if (!ids.size) {
+      const first = pi.getModels(providerId(c.provider))[0]?.id;
+      if (first) ids.add(first);
+    }
+    for (const modelId of ids) out.push(hostModelInfo(c, modelId));
+  }
+  return out;
+}
+
+export async function defaultHostModel(
+  app: App,
+  ask: HostModelDefaultAsk,
+  resolveDefinition?: (ask: HostModelDefaultAsk) => Promise<HostModelDefault | null>,
+): Promise<HostModelDefault | null> {
+  if (resolveDefinition) {
+    const picked = await resolveDefinition(ask).catch(() => null);
+    if (picked?.provider && picked.modelId) return picked;
+  }
+  const d = await connectionDocuments(app, ask.scope?.user);
+  const c = find(d, null) ?? d.connections.find(item => !d.waiting.has(item.id) && item.model);
+  if (!c || d.waiting.has(c.id) || !c.model) return null;
+  return {
+    provider: c.id,
+    modelId: c.model,
+    ...(c.effort ? { thinkingLevel: c.effort } : {}),
+  };
+}
+
 export async function resolveConnectionSecret(app: App, provider: string, modelId: string, user?: string): Promise<HostModelResolved | null> {
   const d = await connectionDocuments(app, user);
   const c = d.connections.find(c => c.id === provider)
@@ -117,10 +182,17 @@ export async function resolveConnectionSecret(app: App, provider: string, modelI
   if (!c) {
     if (process.env.NODE_ENV !== "test") return null;
     const apiKey = d.secrets.keys[provider];
-    return typeof apiKey === "string" ? { provider, modelId, apiKey } : null;
+    return typeof apiKey === "string" ? { provider, targetProvider: providerId(provider), modelId, apiKey } : null;
   }
   if (d.waiting.has(c.id)) return null;
-  return { provider: c.provider, modelId, ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}), ...await authFor(app, d, c) };
+  const resolvedModelId = modelId || c.model || "";
+  const info = hostModelInfo(c, resolvedModelId);
+  return {
+    ...info,
+    provider: provider === c.id ? c.id : info.targetProvider ?? providerId(c.provider),
+    ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}),
+    ...await authFor(app, d, c),
+  };
 }
 
 function requiredSettings(provider: string) {
