@@ -34,6 +34,7 @@ import { tidyHolds } from "../../src/play/path-events";
 import type { JsonObject, JsonValue } from "../../src/shared/json";
 import { trailsOf } from "../../src/quests/trail";
 import { type ChangeInput, openStore, timeDue, WORLD_STATE_SECTIONS, worldState } from "../../src/store";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { storyBrief } from "../../src/story";
 import { maskWorldInfoScanExclusions, SCAN_SETTING, scannedSteps, scanSettingsOf } from "../../src/turn/scan";
 import { turnSettings } from "../../src/turn/settings";
@@ -138,12 +139,14 @@ async function timed<T>(part: string, work: () => T | Promise<T>, size: (out: T)
 
 // ---------------------------------------------------------------- RPE over the copies
 
-const found = (() => {
-  const db = new Database(rpeDb, { readonly: true });
+const found = await (async () => {
+  const url = rpeDb.startsWith("postgres") ? rpeDb : process.env.DATABASE_URL;
+  if (!url) throw new Error("Set DATABASE_URL or pass a postgres URL for rpeDb");
+  const db = new PgDb(openRpePgPool(url, { max: 2 }), true);
   try {
-    return db.query<{ user: string }, [string]>("SELECT user FROM chat WHERE id = ?").get(chat)?.user ?? null;
+    return (await db.get<{ user: string }>('SELECT "user" FROM chat WHERE id = $1', [chat]))?.user ?? null;
   } finally {
-    db.close();
+    await db.close();
   }
 })();
 if (found === null) {
@@ -215,7 +218,7 @@ await timed("before the turn: the head's state", () => s.headState(chat));
 
 // Read as the newest turn's own briefing read them, at its start, before the turn the probe plays: each cold, as the intake's
 // briefing finds them for its turn (that step's row below is all of them together, and the rest of the briefing).
-const newestTurn = s.path(chat).findLast((e) => e.turn !== null && !e.user)?.turn ?? null;
+const newestTurn = (await s.path(chat)).findLast((e) => e.turn !== null && !e.user)?.turn ?? null;
 if (newestTurn === null) notMade.push("the briefing's parts (the chat has no turn yet)");
 else {
   const point = { user: owner, chat, session: NO_SESSION, turn: newestTurn };
@@ -225,33 +228,32 @@ else {
   const maps = mapView(await mapWording(guidanceTexts(turns.files, point, turns.env.log)), settings.map);
   if (layout?.status === "read") {
     const text = layout.text;
-    const foldFor = (turn: string): void => {
-      const t = s.turn(turn);
+    const foldFor = async (turn: string): Promise<void> => {
+      const t = await s.turn(turn);
       if (t === null) return;
-      s.stateAt(t.id);
-      if (t.parent !== null && s.turn(t.parent) !== null) s.startOf(t.parent);
+      await s.stateAt(t.id);
+      if (t.parent !== null && (await s.turn(t.parent)) !== null) await s.startOf(t.parent);
     };
-    const inputAt = (turn: string, layoutText: string) => ({ chat, turn, layout: layoutText, map: maps, drawnGiven: {}, placeLines: placeLinesAt(s, turns.store.env, chat, turn, settings.places, settings.map), holds: tidyHolds(turns.store, owner, turn, settings.taps.tidy), due: timeDue(turns.store), settings: settings.worldState, charsPerToken: settings.charsPerToken });
-    // The states it reads, folded first under `Store.afar` (a long fold on a worker thread), then the world state over them.
-    await timed("a briefing's world state's states, folded as the briefing folds them", () => turns.store.afar(() => foldFor(newestTurn)));
-    await timed("a briefing's world state", () => worldState(s, inputAt(newestTurn, text)), (o) => o.text.length);
+    const inputAt = async (turn: string, layoutText: string) => ({ chat, turn, layout: layoutText, map: maps, drawnGiven: {}, placeLines: await placeLinesAt(s, turns.store.env, chat, turn, settings.places, settings.map), holds: await tidyHolds(turns.store, owner, turn, settings.taps.tidy), due: timeDue(turns.store), settings: settings.worldState, charsPerToken: settings.charsPerToken });
+    await timed("a briefing's world state's states, folded as the briefing folds them", () => foldFor(newestTurn));
+    await timed("a briefing's world state", async () => worldState(s, await inputAt(newestTurn, text)), (o) => o.text.length);
     // Its parts, read at the start of the turn before the newest (another state, as cold): the tree over the state, then each section of
     // the layout alone (the layout's own lines, a body of that section only), each on the tree the ones before it read.
-    const earlier = s.turn(newestTurn)?.parent ?? null;
+    const earlier = (await s.turn(newestTurn))?.parent ?? null;
     const closing = text.startsWith("---\n") ? text.indexOf("\n---", 4) : -1;
-    if (earlier !== null && s.turn(earlier)?.chat === chat && closing >= 0) {
+    if (earlier !== null && (await s.turn(earlier))?.chat === chat && closing >= 0) {
       const head = text.slice(0, text.indexOf("\n", closing + 1) + 1);
-      await timed("a world state's states, folded as the briefing folds them (the turn before)", () => turns.store.afar(() => foldFor(earlier)));
+      await timed("a world state's states, folded as the briefing folds them (the turn before)", () => foldFor(earlier));
       await timed("a world state's tree over the state (the turn before)", () => s.viewAt(earlier));
       await timed("a world state's holds that cannot be (the turn before)", () => tidyHolds(turns.store, owner, earlier, settings.taps.tidy), size);
       await timed("a world state's place lines, made (the turn before)", () => placeLinesAt(s, turns.store.env, chat, earlier, settings.places, settings.map));
-      for (const section of WORLD_STATE_SECTIONS) await timed(`a world state's section ${section} alone (the turn before)`, () => worldState(s, inputAt(earlier, `${head}{{${section}}}\n`)), (o) => o.text.length);
-      await timed("a world state whole, after its sections (the turn before)", () => worldState(s, inputAt(earlier, text)), (o) => o.text.length);
+      for (const section of WORLD_STATE_SECTIONS) await timed(`a world state's section ${section} alone (the turn before)`, async () => worldState(s, await inputAt(earlier, `${head}{{${section}}}\n`)), (o) => o.text.length);
+      await timed("a world state whole, after its sections (the turn before)", async () => worldState(s, await inputAt(earlier, text)), (o) => o.text.length);
     } else notMade.push("a world state's parts (no turn before the newest, or a layout with no header)");
   } else notMade.push("a briefing's world state (its layout part is not in force for the chat)");
   const said = (await guidance.part(PARTS.briefing))?.header[ON_STAGE_VIEWS];
   const named = Array.isArray(said) ? said.flatMap((n) => (typeof n === "string" && n.trim() !== "" ? [n.trim()] : [])) : [];
-  const stage = stageAt(turns.store, owner, chat, newestTurn);
+  const stage = await stageAt(turns.store, owner, chat, newestTurn);
   const search = new MemorySearch(app.index);
   const tokens = tokenCount(settings.charsPerToken);
   if (stage !== null && stage.who.length > 0) {
@@ -267,7 +269,7 @@ else {
       async () => {
         const layouts = await castLayouts(guidance, all);
         const out = [];
-        for (const character of new Set(present)) out.push(await castViews(all, { store: turns.store, user: owner, chat, turn: newestTurn, character, present, sources: turns.sources, search, layouts, tokens, settings: settings.cast, cues }));
+        for (const character of new Set(present)) out.push(await castViews(all, { store: turns.store, user: owner, chat, turn: newestTurn, character: String(character), present, sources: turns.sources, search, layouts, tokens, settings: settings.cast, cues }));
         return out;
       },
       size,
@@ -307,9 +309,8 @@ else {
 notMade.push("the lore's search and the session files (an agent's run reads and writes them, after the model's first call)");
 
 // What a page reads before the turn, so that what is read after it is what a turn changes.
-const newestReplies = (): string[] =>
-  s
-    .path(chat)
+const newestReplies = async (): Promise<string[]> =>
+  (await s.path(chat))
     .filter((e) => !e.user && e.turn !== null)
     .slice(-20)
     .map((e) => e.message);
@@ -317,7 +318,7 @@ await timed("before the turn: /state", () => route("/api/v1/chats/:chat/state", 
 // The Journal's notes, no part of the state: read apart as the Journal reads them when it opens, then again, as it finds them kept.
 await timed("before the turn: the Journal's notes read apart, the first read", () => route("/api/v1/chats/:chat/state/journal", { chat }), size);
 await timed("before the turn: the Journal's notes read apart, again", () => route("/api/v1/chats/:chat/state/journal", { chat }), size);
-await timed("before the turn: the reply lines of the newest 20 replies", () => route("/api/v1/chats/:chat/replies", { chat }, { ids: newestReplies().join(",") }), size);
+await timed("before the turn: the reply lines of the newest 20 replies", async () => route("/api/v1/chats/:chat/replies", { chat }, { ids: (await newestReplies()).join(",") }), size);
 
 // ---------------------------------------------------------------- the intake, to the model's first call
 
@@ -326,7 +327,8 @@ const reply = `probe-reply-${crypto.randomUUID()}`;
 const INVENTED = "An invented message, the probe's.";
 // The lore Lumiverse said activated, as the newest turn's request carried it (each entry with its text): a turn's tag carries as much,
 // which the lore map names and reads first.
-const activated = JSON.parse(app.db.query<{ lore: string }, [string, string, string]>("SELECT lore FROM turn_prompt WHERE user = ? AND chat = ? AND turn = ?").get(owner, chat, newestTurn ?? "")?.lore ?? "[]") as TaggedTurn["lore"];
+const activatedRow = await app.db.get<{ lore: string }>('SELECT lore::text AS lore FROM turn_prompt WHERE "user" = $1 AND chat = $2 AND turn = $3', [owner, chat, newestTurn ?? ""]);
+const activated = JSON.parse(activatedRow?.lore ?? "[]") as TaggedTurn["lore"];
 const tagged: TaggedTurn = {
   tag: { v: 1, user: owner, chat, generation, kind: "new", target: { message: reply, swipe: 0 }, speaker: { id: null, name: null }, connection: "probe", preset: null, persona: null, cut: { answered: false }, secrecy: { by: "rpe" }, question: null, messages: [] },
   prompt: [{ role: "user", content: INVENTED }],
@@ -353,6 +355,7 @@ const storyId = companyId({ user: owner, chat });
  * A turn's intake played to the model's first call (its row is `whole`), then each step of it as the lane timed it (`RunRecord.intake`,
  * each row `steps` and the step's name) with the longest hold inside it, and what is left of it to the model's first call. The run kept.
  */
+const rpeApp = app;
 async function intake(whole: string, steps: string, turn: TaggedTurn): Promise<{ turn: string; intake: string | null } | null> {
   stop.at = null;
   const began = performance.now();
@@ -372,7 +375,7 @@ async function intake(whole: string, steps: string, turn: TaggedTurn): Promise<{
     }
     if (stop.at === null) throw new Error("the intake ended before the model's first call");
   });
-  const kept = app?.db.query<{ turn: string; intake: string | null }, [string, string]>("SELECT turn, intake FROM turn_run WHERE user = ? AND generation = ?").get(owner, turn.tag.generation) ?? null;
+  const kept = await rpeApp.db.get<{ turn: string; intake: string | null }>('SELECT turn, intake::text AS intake FROM turn_run WHERE "user" = $1 AND generation = $2', [owner, turn.tag.generation]);
   let stepped = 0;
   for (const step of JSON.parse(kept?.intake ?? "[]") as { step: string; from: number; to: number }[]) {
     const row = { part: `${steps}${step.step}`, ms: Math.round(step.to - step.from), kb: 0, held: heldBetween(step.from - offset, step.to - offset) };
@@ -391,10 +394,10 @@ const run = await intake("the intake, to the model's first call", "intake: ", ta
 
 // ---------------------------------------------------------------- the commit, of invented changes of the kinds his turns hold most
 
-const head = s.headState(chat).state.world;
-const pov = turns.store.env.worlds(head.revision)?.pov ?? null;
+const head = (await s.headState(chat)).state.world;
+const pov = (await turns.store.env.worlds(head.revision))?.pov ?? null;
 const someone = Object.keys(head.entities).find((id) => id !== pov && head.entities[id]?.kind === "person") ?? Object.keys(head.entities)[0] ?? "";
-const character = charactersOf(app.db, owner, [chat])[0]?.id ?? "probe-character";
+const character = (await charactersOf(app.db, owner, [chat]))[0]?.id ?? "probe-character";
 const invented = (n: number): ChangeInput[] => [
   { lane: "engine", op: "clock", value: { type: "clock", minutes: 7, cause: "tick" }, by: "gm", source: "gm" },
   { lane: "engine", op: "set", value: { type: "set", entity: someone, field: "probe_mark", value: n }, by: "gm", source: "gm" },
@@ -403,17 +406,17 @@ const invented = (n: number): ChangeInput[] => [
   { lane: "story", op: "cast.write", value: { character, part: ROW_PARTS[2], item: `probe-item-${n}`, value: { text: "An invented note, the probe's." } }, by: "author" },
 ];
 let turn = run?.turn ?? "";
-if (s.turn(turn)?.status !== "open") turn = (await app.writes.run(() => s.beginTurn({ chat, kind: "normal" }), "the probe's turn")).id;
+if ((await s.turn(turn))?.status !== "open") turn = (await app.writes.run(() => s.beginTurn({ chat, kind: "normal" }), "the probe's turn")).id;
 await timed("the commit: the turn's changes recorded", () => app.writes.run(() => s.addChanges(turn, invented(1)), "the probe's changes"));
 await timed("the commit: the turn tied to its reply", () => app.writes.run(() => s.tieTurn(turn, { message: reply, hash: textHash("An invented reply, the probe's."), date: Date.now() }), "the probe's tie"));
 
 // The chat's head state as the turn's end leaves it, stored once the chat's writes settle and no run of it goes on (`storeHead`): from
 // the tie until its row is there, the settling included, with the longest hold meanwhile (the head's rows worked out, their write, and
 // the notes and lines the same settling stores).
-const tiedNode = s.turn(turn)?.node ?? "";
+const tiedNode = (await s.turn(turn))?.node ?? "";
 await timed("the commit: the head's state stored after the turn's end (from the tie, the settling included)", async () => {
   const began = performance.now();
-  while ((turns.store.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM snapshot WHERE user = ? AND node = ?").get(owner, tiedNode)?.n ?? 0) === 0) {
+  while (Number((await turns.store.db.get<{ n: number }>('SELECT count(*)::int AS n FROM snapshot WHERE "user" = $1 AND node = $2', [owner, tiedNode]))?.n ?? 0) === 0) {
     if (performance.now() - began > 10_000) throw new Error("the head's state was not stored within ten seconds of the turn's end");
     await Bun.sleep(5);
   }
@@ -443,8 +446,8 @@ say({ part: "after a restart: the changes the head's read folded", changes: fold
  */
 async function endStored(turn: string): Promise<void> {
   const began = performance.now();
-  const node = s.turn(turn)?.node ?? "";
-  while ((turns.store.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM turn_read WHERE user = ? AND node = ?").get(owner, node)?.n ?? 0) < 2) {
+  const node = (await s.turn(turn))?.node ?? "";
+  while (Number((await turns.store.db.get<{ n: number }>('SELECT count(*)::int AS n FROM turn_read WHERE "user" = $1 AND node = $2', [owner, node]))?.n ?? 0) < 2) {
     if (performance.now() - began > 10_000) throw new Error("a turn's end stored no notes and line within ten seconds");
     await Bun.sleep(5);
   }
@@ -460,9 +463,9 @@ async function afterReads(after: string, ended: string): Promise<void> {
   // where his own change or an ended job's is anywhere (`valueHistories`).
   await timed(
     `${after}: the quests' trails, alone`,
-    () => {
-      const { world } = s.headState(chat).state;
-      return trailsOf(s, turns.store.env, chat, null, turns.store.env.worlds(world.revision)?.tracks ?? {}, world.tracks);
+    async () => {
+      const { world } = (await s.headState(chat)).state;
+      return trailsOf(s, turns.store.env, chat, null, (await turns.store.env.worlds(world.revision))?.tracks ?? {}, world.tracks);
     },
     size,
   );
@@ -470,7 +473,7 @@ async function afterReads(after: string, ended: string): Promise<void> {
   // turns whose state the write changed are worked out again.
   await timed(`${after}: /state, the first ask`, () => route("/api/v1/chats/:chat/state", { chat }), size);
   await timed(`${after}: the Journal's notes read apart`, () => route("/api/v1/chats/:chat/state/journal", { chat }), size);
-  await timed(`${after}: the reply lines of the newest 20 replies`, () => route("/api/v1/chats/:chat/replies", { chat }, { ids: newestReplies().join(",") }), size);
+  await timed(`${after}: the reply lines of the newest 20 replies`, async () => route("/api/v1/chats/:chat/replies", { chat }, { ids: (await newestReplies()).join(",") }), size);
   await timed(`${after}: the head's state`, () => s.headState(chat));
   await timed(`${after}: /state, a second ask`, () => route("/api/v1/chats/:chat/state", { chat }), size);
 }

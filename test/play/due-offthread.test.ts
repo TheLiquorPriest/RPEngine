@@ -1,11 +1,10 @@
 // Guarded off-thread reads across `src/play/` and `PlayService.due` / `turnDue` (Patch 3.2.2.4.12):
-// proves over-bar and merely-cold snapshot reads offload via `Store.afar`, async I/O and writes are never replayed,
+// proves over-bar cold folds offload pure-CPU `foldSteps()` via `StoreOptions.offloadFold`, async I/O and writes are never replayed,
 // small held-state caches preserve spans, order, quest trails, path events and stale-mark consistency without
 // whole-walk thrash or mixed pre/post-write output, bounded stale retries reject under continuous writes, and
 // concurrent `GET /api/v1/status` stays responsive in an in-process `openApp` rig. Every name, chat and turn here is invented.
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,14 +30,15 @@ import { PLACE_STORE_AREA } from "../../src/places";
 import { STORY_STORE_AREA } from "../../src/story";
 import { hashJson } from "../../src/shared/hash";
 import { MAP_DEFAULTS } from "../../src/shared/map-config";
-import { JoinedTurnError, migrateStore, openStore, readPart, storedWorlds, type ChangeInput, type Store, type TurnRow } from "../../src/store";
+import { JoinedTurnError, openStore, readPart, storedWorlds, type ChangeInput, type Store, type TurnRow } from "../../src/store";
 import { STORE_OPS } from "../../src/store/types";
-import type { FoldJob, StoreBrief } from "../../src/store/away";
-import { foldAway } from "../../src/store/away-thread";
+import type { OffloadFoldInput } from "../../src/store/away";
+import { foldSteps } from "../../src/store/fold";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { keepCarriedRun } from "../../src/turn/runs";
 import { Requests } from "../../src/turn/requests";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import { callRoute } from "../app/call";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CHAT, GUIDANCE, registry, USER } from "./bed";
 
 const ALL_AREAS = [STORY_STORE_AREA, CAST_STORE_AREA, PLACE_STORE_AREA, QUEST_STORE_AREA] as const;
@@ -66,33 +66,27 @@ function engineChange(value: ChangeInput["value"]): ChangeInput {
   return { lane: "engine", op, value, by: "author", source: "author" };
 }
 
-function openPlayFixture(name: string, options: { workerFoldAt: number; snapshotEvery: number; statesPerChat?: number; onAway?: (job: FoldJob) => Promise<void> | void }) {
-  const file = join(rootDir, `${name}.db`);
-  const db = new Database(file, { create: true });
-  db.run("PRAGMA journal_mode = WAL");
-  migrateStore(db);
-  for (const step of HARNESS_MIGRATIONS) db.run(step.sql);
+async function openPlayFixture(_name: string, options: { workerFoldAt: number; snapshotEvery: number; statesPerChat?: number; onAway?: (job: OffloadFoldInput) => Promise<void> | void }) {
+  const pg = await openTestPgDb();
+  const db = pg.db;
 
   let nowMs = 1_700_000_000_000;
   const now = (): number => (nowMs += 100);
-  const jobs: FoldJob[] = [];
+  const jobs: OffloadFoldInput[] = [];
   const logs: string[] = [];
-  const away = {
-    path: file,
-    run: async (brief: StoreBrief, job: FoldJob) => {
-      jobs.push(job);
-      const done = foldAway({ brief, job }, ALL_AREAS);
-      await options.onAway?.(job);
-      return done;
-    },
-  };
+  let store!: Store;
 
-  const store = openStore({
+  store = openStore({
     db,
     registry: registry(),
     worlds: storedWorlds(db),
     areas: ALL_AREAS,
-    away,
+    offloadFold: async (input) => {
+      jobs.push(input);
+      const res = foldSteps(store.envOf(input.user), input.start, input.steps);
+      await options.onAway?.(input);
+      return { ...res, snapshots: [] };
+    },
     now,
     workerFoldAt: options.workerFoldAt,
     snapshotEvery: options.snapshotEvery,
@@ -134,17 +128,17 @@ function openPlayFixture(name: string, options: { workerFoldAt: number; snapshot
     await store.projections.settled();
     await writes.close();
     store.close();
-    db.close();
+    await pg.close();
   });
 
   const makeWorld = async (template = "modern_slice_of_life") => {
     const doc = STARTER_WORLDS[template]?.(template, template);
     if (doc === undefined) throw new Error(`missing starter ${template}`);
     const revision = hashJson(doc);
-    await writes.run(() => {
+    await writes.run(async () => {
       const s = store.user(USER);
-      s.putWorld(revision, doc);
-      s.createChat({ id: CHAT, world: doc.id, revision });
+      await s.putWorld(revision, doc);
+      await s.createChat({ id: CHAT, world: doc.id, revision });
     });
     return { doc, revision };
   };
@@ -159,7 +153,7 @@ function openPlayFixture(name: string, options: { workerFoldAt: number; snapshot
   };
 
   return {
-    file,
+    connectionUrl: pg.connectionUrl,
     db,
     store,
     writes,
@@ -180,8 +174,9 @@ function openPlayFixture(name: string, options: { workerFoldAt: number; snapshot
   };
 }
 
-function openNoWorkerService(file: string): { store: Store; service: PlayService; close: () => Promise<void> } {
-  const db = new Database(file, { readonly: true });
+function openNoWorkerService(connectionUrl: string): { store: Store; service: PlayService; close: () => Promise<void> } {
+  const pool = openRpePgPool(connectionUrl, { max: 4 });
+  const db = new PgDb(pool, true);
   const store = openStore({ db, registry: registry(), worlds: storedWorlds(db), areas: ALL_AREAS, turnStatesKept: 0 });
   const writes = new WriteQueue(db, 10);
   const live = new LiveHub({ queueEvents: 64, now: () => 0 });
@@ -208,14 +203,14 @@ function openNoWorkerService(file: string): { store: Store; service: PlayService
     close: async () => {
       await writes.close();
       store.close();
-      db.close();
+      await db.close();
     },
   };
 }
 
 describe("PlayService.due and turnDue", () => {
   test("guards both over-bar and merely-cold snapshot reads via Store.afar, preserves spans/order/repeated parity, isolates async I/O, and never masks refusals", async () => {
-    const f = openPlayFixture("due-over-bar-and-cold", { workerFoldAt: 30, snapshotEvery: 5 });
+    const f = await openPlayFixture("due-over-bar-and-cold", { workerFoldAt: 30, snapshotEvery: 5 });
     await f.makeWorld("modern_slice_of_life");
     const turns: TurnRow[] = [];
     // Turns 1..4 accumulate > 30 changes with no prior snapshot -> over-bar.
@@ -228,9 +223,9 @@ describe("PlayService.due and turnDue", () => {
     }
     // Turn 5 gets a stored snapshot; Turn 6 has only 3 changes (<= workerFoldAt 30) -> merely cold when caches drop.
     turns.push(await f.playTurn([engineChange({ type: "clock", minutes: 30, cause: "advance" })]));
-    await f.writes.run(() => {
-      f.store.user(USER).stateAt(turns[4]!.id);
-      f.store.user(USER).storeHeld();
+    await f.writes.run(async () => {
+      await f.store.user(USER).stateAt(turns[4]!.id);
+      await f.store.user(USER).storeHeld();
     });
     turns.push(
       await f.playTurn([
@@ -240,7 +235,7 @@ describe("PlayService.due and turnDue", () => {
       ]),
     );
 
-    const baseline = openNoWorkerService(f.file);
+    const baseline = openNoWorkerService(f.connectionUrl);
     cleanups.push(() => baseline.close());
 
     // 1. Over-bar read (turn 4, > 30 changes from chat start).
@@ -263,7 +258,7 @@ describe("PlayService.due and turnDue", () => {
     expect(cold.items.length).toBeGreaterThan(0);
     const marcus = cold.items.find((item) => item.words.startsWith("Marcus Delgado is due at "));
     expect(marcus?.changes).toHaveLength(2);
-    expect(f.store.projections.turnDue(USER, CHAT, turns[5]!.id, 50)).toBeDefined();
+    expect(await f.store.projections.turnDue(USER, CHAT, turns[5]!.id, 50)).toBeDefined();
     expect(f.jobs).toHaveLength(0);
     expect(f.counts().settingsCalls).toBe(1);
     expect(guardWarnings(f.logs)).toEqual([]);
@@ -282,15 +277,15 @@ describe("PlayService.due and turnDue", () => {
   });
 
   test("turnDue runs in one guarded closure under small cache and stays consistent when a concurrent write lands mid-fold", async () => {
-    let injectWrite: (() => void) | null = null;
-    const f = openPlayFixture("due-small-cache-stale", {
+    let injectWrite: (() => Promise<void>) | null = null;
+    const f = await openPlayFixture("due-small-cache-stale", {
       workerFoldAt: 2,
       snapshotEvery: 10_000,
       statesPerChat: 1,
-      onAway: () => {
+      onAway: async () => {
         const hook = injectWrite;
         injectWrite = null;
-        hook?.();
+        await hook?.();
       },
     });
     await f.makeWorld("modern_slice_of_life");
@@ -305,7 +300,7 @@ describe("PlayService.due and turnDue", () => {
       );
     }
     const target = turns[4]!;
-    const baseline = openNoWorkerService(f.file);
+    const baseline = openNoWorkerService(f.connectionUrl);
     cleanups.push(() => baseline.close());
 
     // 1. Cold read with statesPerChat: 1 (< 2 states needed in one closure; served by the bounded per-call overlay) where both startOf(target) and stateAt(target) exceed workerFoldAt (2).
@@ -322,13 +317,8 @@ describe("PlayService.due and turnDue", () => {
     const beforeSpan = res.span!;
     f.store.dropCaches();
     f.resetCounts();
-    injectWrite = () => {
-      f.db.run("PRAGMA query_only = OFF");
-      try {
-        f.store.user(USER).takeBack(target.id, 0);
-      } finally {
-        f.db.run("PRAGMA query_only = ON");
-      }
+    injectWrite = async () => {
+      await f.store.user(USER).takeBack(target.id, 0);
     };
     const updated = await turnDue(f.store, USER, target.id, 50, SAY);
     expect(updated.span).not.toBeNull();
@@ -339,8 +329,8 @@ describe("PlayService.due and turnDue", () => {
   });
 
   test("chatView never mixes old folded state with new quest trails, bounds stale retries on view and headWithPath, and pathEventsBefore projects ancestor missedCache by foldKey", async () => {
-    let onAwayJob: ((job: FoldJob) => Promise<void> | void) | null = null;
-    const f = openPlayFixture("bounded-retries-and-projections", {
+    let onAwayJob: ((job: OffloadFoldInput) => Promise<void> | void) | null = null;
+    const f = await openPlayFixture("bounded-retries-and-projections", {
       workerFoldAt: 2,
       snapshotEvery: 10_000,
       statesPerChat: 3,
@@ -382,11 +372,11 @@ describe("PlayService.due and turnDue", () => {
     }
 
     // 1. chatView mid-build write: inject a realistic queued clock + quest-stage owner write right when `trailsOf` folds turn 2 (`turns[1]`).
-    const preHead = (await f.store.afar(() => f.store.user(USER).headState(CHAT))).state.world;
+    const preHead = (await f.store.user(USER).headState(CHAT)).state.world;
     const questTurnNode = turns[1]!.node;
     // A separate writer has its own fold cache. The indexed reader no longer
     // warms write validation before it asks for a historical trail.
-    const writer = (db: Database) => openStore({ db, registry: registry(), worlds: storedWorlds(db), areas: ALL_AREAS });
+    const writer = (db: PgDb) => openStore({ db, registry: registry(), worlds: storedWorlds(db), areas: ALL_AREAS });
     const once = writer(f.db);
     const writeOnce = async (extraMinutes: number): Promise<void> => {
       const batch: ChangeInput[] = [
@@ -401,7 +391,7 @@ describe("PlayService.due and turnDue", () => {
     f.resetCounts();
     let injectedViewWrite = false;
     onAwayJob = async (job) => {
-      if (!injectedViewWrite && "node" in job && job.node === questTurnNode) {
+      if (!injectedViewWrite && job.node === questTurnNode) {
         injectedViewWrite = true;
         await writeOnce(45);
       }
@@ -412,7 +402,7 @@ describe("PlayService.due and turnDue", () => {
     expect(guardWarnings(f.logs)).toEqual([]);
     // The returned view reflects the post-write clock AND post-write quest stage/trail (never old folded state mixed with new trails),
     // and IS cached under the new stateKey.
-    const postHead = (await f.store.afar(() => f.store.user(USER).headState(CHAT))).state.world;
+    const postHead = (await f.store.user(USER).headState(CHAT)).state.world;
     expect(postHead.clock).toBe(preHead.clock + 45);
     expect(retriedView.hud?.clock.minutes).toBe(postHead.clock);
     const questsPanel = retriedView.panels["story.quests"] as { active?: { id: string; stage?: string; past?: { why: string | null }[] }[] };
@@ -428,8 +418,8 @@ describe("PlayService.due and turnDue", () => {
 
     // 2. Continuous writes on every `trailsOf` fold of turn 2 cause chatView to reject cleanly with 409 after bounded retries (never spinning forever).
     // Use a 2-slot cache so `headState` + `startOf` naturally evict the historical quest turn on every retry attempt.
-    let contAway: ((job: FoldJob) => Promise<void> | void) | null = null;
-    const fc = openPlayFixture("bounded-retries-continuous", {
+    let contAway: ((job: OffloadFoldInput) => Promise<void> | void) | null = null;
+    const fc = await openPlayFixture("bounded-retries-continuous", {
       workerFoldAt: 2,
       snapshotEvery: 10_000,
       statesPerChat: 2,
@@ -506,12 +496,12 @@ describe("PlayService.due and turnDue", () => {
     const s = f.store.user(USER);
     const missedCache = new Map<string, Set<number>>();
     const headId = turns[4]!.id;
-    pathEventsBefore(s, headId, missedCache);
+    await pathEventsBefore(s, headId, missedCache);
     const placedEntries = [...missedCache.entries()].filter(([k]) => k.startsWith("placed:"));
     const turnEntries = [...missedCache.entries()].filter(([k]) => k.startsWith("turn:"));
     expect(placedEntries.length).toBeGreaterThan(0);
     expect(turnEntries).toHaveLength(1);
-    const ghostChange = s.changes(turns[0]!.id).find((c) => !c.applied || (typeof c.value === "object" && c.value !== null && "entity" in c.value && c.value.entity === "nonexistent_ghost"));
+    const ghostChange = (await s.changes(turns[0]!.id)).find((c) => !c.applied || (typeof c.value === "object" && c.value !== null && "entity" in c.value && c.value.entity === "nonexistent_ghost"));
     expect(ghostChange).toBeDefined();
     // Cumulative notApplied id from turn 1 must NOT be retained inside later ancestors' placed projection sets.
     for (const [key, set] of placedEntries) {
@@ -521,8 +511,8 @@ describe("PlayService.due and turnDue", () => {
     // Mutating head turn changes its foldKey, so reusing missedCache creates a fresh turn entry rather than serving the old key.
     const oldTurnKey = turnEntries[0]![0];
     await f.writes.run(() => s.takeBack(headId, 0));
-    pathEventsBefore(s, headId, missedCache);
-    const newTurnKey = `turn:${s.foldKey(headId)}`;
+    await pathEventsBefore(s, headId, missedCache);
+    const newTurnKey = `turn:${await s.foldKey(headId)}`;
     expect(newTurnKey).not.toBe(oldTurnKey);
     expect(missedCache.has(newTurnKey)).toBe(true);
   });
@@ -530,7 +520,7 @@ describe("PlayService.due and turnDue", () => {
 
 describe("guarded play views, quests, journal, GM/things/map/own readers and write non-replay", () => {
   test("chatView (with quest trails), realities, orgPage, journal, GM/things/map/own readers, and owner edits offload cold reads without thrash or write replay", async () => {
-    const f = openPlayFixture("play-inventory-afar", { workerFoldAt: 3, snapshotEvery: 5, statesPerChat: 2 });
+    const f = await openPlayFixture("play-inventory-afar", { workerFoldAt: 3, snapshotEvery: 5, statesPerChat: 2 });
     const { doc } = await f.makeWorld("modern_slice_of_life");
     const turns: TurnRow[] = [];
     // Advance a world quest track and sprinkle owner edits across > statesPerChat turns to exercise trailsOf + pathEventsBefore caches.
@@ -555,9 +545,9 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
       }
     }
     // Persist snapshot at turn 5 so head is cold and near-snapshot.
-    await f.writes.run(() => {
-      f.store.user(USER).stateAt(turns[4]!.id);
-      f.store.user(USER).storeHeld();
+    await f.writes.run(async () => {
+      await f.store.user(USER).stateAt(turns[4]!.id);
+      await f.store.user(USER).storeHeld();
     });
 
     // 1. PlayService.state (`chatView` + `startOf` + `trailsOf` quest trails) on cold cache with statesPerChat: 2.
@@ -619,8 +609,8 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     f.resetCounts();
     expect(await gmThings.list(USER, CHAT)).toBeDefined();
     // Dropping JS folds no longer forces a worker to replay a materialized head.
-    expect(f.store.user(USER).projections.isCurrent(CHAT)).toBe(true);
-    expect(f.jobs.every(job => "project" in job && job.project)).toBe(true);
+    expect(await f.store.user(USER).projections.isCurrent(CHAT)).toBe(true);
+    expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     f.store.dropCaches();
@@ -665,7 +655,7 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     expect(f.jobs).toHaveLength(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
-    const ownerChangeIds = f.store.user(USER).ownerChanges(CHAT).map((c) => c.id);
+    const ownerChangeIds = (await f.store.user(USER).ownerChanges(CHAT)).map((c) => c.id);
     f.store.dropCaches();
     f.resetCounts();
     const worded = await changeWords(f.store, USER, ownerChangeIds);
@@ -676,20 +666,20 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     // 6. Owner edit (`tap` -> `recordOwnerEdit`) and `undoEdit` prewarm cold head off-thread without replaying writes, and repeat undo skips redundant prewarm.
     f.store.dropCaches();
     f.resetCounts();
-    const beforeOwnerCount = f.store.user(USER).ownerChanges(CHAT).length;
+    const beforeOwnerCount = (await f.store.user(USER).ownerChanges(CHAT)).length;
     const tapped = await f.service.tap(USER, CHAT, { kind: "fix", fix: { entity: "danny_okafor", field: "activity", value: "resting" } });
     expect(tapped.applied).toBe(true);
     expect(tapped.undo).not.toBeNull();
-    expect(f.store.user(USER).ownerChanges(CHAT).length).toBe(beforeOwnerCount + 1);
+    expect((await f.store.user(USER).ownerChanges(CHAT)).length).toBe(beforeOwnerCount + 1);
     expect(f.jobs.length).toBeGreaterThan(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     f.store.dropCaches();
     f.resetCounts();
-    const afterTapCount = f.store.user(USER).ownerChanges(CHAT).length;
+    const afterTapCount = (await f.store.user(USER).ownerChanges(CHAT)).length;
     const undone = await f.service.undoEdit(USER, CHAT, tapped.undo!);
     expect(undone.applied).toBe(true);
-    expect(f.store.user(USER).ownerChanges(CHAT).length).toBe(afterTapCount + 1);
+    expect((await f.store.user(USER).ownerChanges(CHAT)).length).toBe(afterTapCount + 1);
     expect(f.jobs.length).toBeGreaterThan(0);
     expect(guardWarnings(f.logs)).toEqual([]);
 
@@ -705,6 +695,8 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
 
 describe("concurrent GET /api/v1/status in an in-process openApp rig", () => {
   test("GET /api/v1/status stays responsive while cold and over-bar /state/due and world:since fold, GM parts and Turns read on workers", async () => {
+    const pg = await openTestPgDb();
+    cleanups.push(() => pg.close());
     const appDir = join(rootDir, "in-process-app");
     const paths = dataPaths(join(appDir, "rpe"));
     await prepareDataFolder(paths);
@@ -715,6 +707,7 @@ describe("concurrent GET /api/v1/status in an in-process openApp rig", () => {
       config: configOf({ port: 0, lumiverse: { url: null, user: USER } }, {}, "the test's config"),
       version: "p412-test",
       areas: composition.areas,
+      postgres: pg.handle,
       ui: null,
       log: lineLog((line) => lines.push(line), () => 0),
     });
@@ -726,10 +719,10 @@ describe("concurrent GET /api/v1/status in an in-process openApp rig", () => {
     const doc = STARTER_WORLDS.modern_slice_of_life?.("modern_slice_of_life", "Port Alder");
     if (doc === undefined) throw new Error("missing starter world");
     const revision = hashJson(doc);
-    await app.writes.run(() => {
+    await app.writes.run(async () => {
       const s = store.user(USER);
-      s.putWorld(revision, doc);
-      s.createChat({ id: CHAT, world: doc.id, revision });
+      await s.putWorld(revision, doc);
+      await s.createChat({ id: CHAT, world: doc.id, revision });
     });
 
     // Seed 26 clock-advancing turns with > 500 total changes so cold and over-bar reads genuinely exercise worker folds.
@@ -801,8 +794,8 @@ describe("concurrent GET /api/v1/status in an in-process openApp rig", () => {
     expect(Math.max(...statusLatenciesMs)).toBeLessThan(3_000);
 
     // One timestamp across page boundaries. No first-page read needs the reply bodies.
-    await app.writes.run((db) => {
-      for (const turn of createdTurns) keepCarriedRun(db, { user: USER, chat: CHAT, turn: turn.id, at: 100, released: "A long reply. ".repeat(2000), saved: null });
+    await app.writes.run(async (db) => {
+      for (const turn of createdTurns) await keepCarriedRun(db, { user: USER, chat: CHAT, turn: turn.id, at: 100, released: "A long reply. ".repeat(2000), saved: null });
     });
     const get = (path: string) => fetch(`${listening.url}/api/v1/chats/${CHAT}/${path}`, { headers: { authorization: `Bearer ${pageToken}` } });
     const read = async <T>(path: string): Promise<T> => {

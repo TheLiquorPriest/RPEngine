@@ -31,7 +31,7 @@
 //        bun scripts/perf/long-chat.ts base <RPE data folder> <chat> [--base-cast 4661] [--base-story 1553] [--base-characters 36]
 //        bun scripts/perf/long-chat.ts read <root> [--pages 3] [--rpe <rpe.js>]
 
-import { Database } from "bun:sqlite";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -574,22 +574,25 @@ async function make(root: string, bundleFolder: string): Promise<void> {
 async function writeBase(data: string, chat: string): Promise<void> {
   await installHistoryLines(shippedTexts());
   const t0 = performance.now();
-  const db = new Database(join(data, "rpe.db"));
-  db.run("PRAGMA busy_timeout = 10000");
+  const connectionUrl = data.startsWith("postgres") ? data : process.env.DATABASE_URL;
+  if (!connectionUrl) throw new Error(`Set DATABASE_URL or pass a postgres URL instead of ${data}`);
+  const db = new PgDb(openRpePgPool(connectionUrl, { max: 4 }), true);
   const store = openStore({ db, registry: createRegistry(ALL_PACKS), worlds: storedWorlds(db), areas: STORE_AREAS, log: () => undefined, handlerFailed: () => undefined });
-  const user = db.query<{ user: string }, [string]>("SELECT user FROM chat WHERE id = ?").get(chat)?.user;
+  const user = (await db.get<{ user: string }>('SELECT "user" FROM chat WHERE id = $1', [chat]))?.user;
   if (user === undefined) throw new Error(`no chat ${chat} in ${data}`);
   const s = store.user(user);
-  const first = s.path(chat).find((e) => e.turn !== null)?.turn ?? null;
+  const first = (await s.path(chat)).find((e) => e.turn !== null)?.turn ?? null;
   if (first === null) throw new Error(`the chat ${chat} has no turn`);
-  const state = s.stateAt(first).state.world;
-  const world = store.env.worlds(state.revision);
+  const state = (await s.stateAt(first)).state.world;
+  const world = await store.env.worlds(state.revision);
   if (world === undefined) throw new Error(`the revision ${state.revision} is not kept`);
   const now = Date.now();
-  const cast = Object.values(world.entities)
-    .filter((e) => e.kind === "character" && e.id !== world.pov)
-    .slice(0, num(values["base-characters"], 36))
-    .map((e) => addCharacter(db, user, chat, e.name, now, e.id));
+  const cast = await Promise.all(
+    Object.values(world.entities)
+      .filter((e) => e.kind === "character" && e.id !== world.pov)
+      .slice(0, num(values["base-characters"], 36))
+      .map((e) => addCharacter(db, user, chat, e.name, now, e.id)),
+  );
   const prose = proseOf(9);
   const names = Object.values(world.entities).filter((e) => e.kind === "character").map((e) => e.name);
   const parts = ["memory", "perception", "knowledge"] as const;
@@ -605,9 +608,9 @@ async function writeBase(data: string, chat: string): Promise<void> {
     return { part: "beat", item: null, value: { text: prose(420), who, place: null, kind: "event", surface: prose(150), quotes: [], time: null, message: null, last: null } };
   });
   const writer = { user, turn: first, by: "migration", agent: null, job: null, at: state.clock, now, source: "import" as const };
-  for (let i = 0; i < castWrites.length; i += 500) writeCast(store, writer, castWrites.slice(i, i + 500));
-  for (let i = 0; i < storyWrites.length; i += 500) writeStory(store, { user, chat, turn: first, by: "migration", agent: null, job: null, source: "import" }, storyWrites.slice(i, i + 500));
-  db.close();
+  for (let i = 0; i < castWrites.length; i += 500) await writeCast(store, writer, castWrites.slice(i, i + 500));
+  for (let i = 0; i < storyWrites.length; i += 500) await writeStory(store, { user, chat, turn: first, by: "migration", agent: null, job: null, source: "import" }, storyWrites.slice(i, i + 500));
+  await db.close();
   process.stderr.write(`the base: ${cast.length} characters of the cast, ${castWrites.length} cast writes and ${storyWrites.length} story writes on the chat's first turn, in ${Math.round(performance.now() - t0)} ms\n`);
 }
 

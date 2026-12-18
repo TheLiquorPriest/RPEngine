@@ -10,7 +10,6 @@ import type { TurnLoreRow } from "../../src/shared/api";
 import { loreArea } from "../../src/lore/area";
 import { loreRoutes, type LoreRoutesDeps, TURN_LORE_PATH } from "../../src/lore/routes";
 import { JoinedTurnError } from "../../src/store";
-import { PROMPT_MIGRATIONS } from "../../src/turn/tables";
 import { type TurnPrompts, turnPrompts } from "../../src/turn/prompt";
 import { callRoute } from "../app/call";
 import { CHAT, openTable, type Table, USER } from "../story/rig";
@@ -39,10 +38,6 @@ afterEach(async () => {
 async function openBed(): Promise<Bed> {
   const t = await openTable();
   beds.push(t);
-  // The turn lane's table of what each turn's request carried, beside the store's and the lore's.
-  await t.writes.run((d) => {
-    for (const m of PROMPT_MIGRATIONS) d.run(m.sql);
-  });
   const prompts = turnPrompts(t.db, t.writes, () => 1_000);
   const numbers = new EntryNumbers(t.db, t.writes);
   const deps = { store: t.store, turns: prompts.lore, numbers };

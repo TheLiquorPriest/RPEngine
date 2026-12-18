@@ -14,7 +14,7 @@ import { CHAT, makeBed, USER } from "./bed";
 
 describe("a chat's state view", () => {
   test("built in stretches, a page at a time, has the panels one pass builds whole", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     await bed.turn();
     const view = await bed.state();
@@ -41,7 +41,7 @@ describe("a chat's state view", () => {
   });
 
   test("is kept under the store's key for its state, past the store letting the state go, until a turn", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const turns = [];
     for (let i = 0; i < STORE_DEFAULTS.statesPerChat + 2; i++) turns.push(await bed.turn());
@@ -68,7 +68,7 @@ describe("a chat's state view", () => {
   });
 
   test("is built again once the application's lines are given again, as a history file written gives them", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     await bed.turn();
     const first = await bed.state();

@@ -246,9 +246,9 @@ async function measureRun(): Promise<void> {
   const settled = async (b: TurnBed, chat: string, generation: string): Promise<void> => {
     const store = b.turns.store.user(USER);
     await b.until(`the turn of ${generation} to settle`, async () => {
-      const run = b.turns.runs.byGeneration(USER, generation);
-      const turn = run === null ? null : store.turn(run.turn);
-      if (turn === null || turn.status === "open" || b.turns.runs.ofChat(USER, chat).length > 0) return false;
+      const run = await b.turns.runs.byGeneration(USER, generation);
+      const turn = run === null ? null : await store.turn(run.turn);
+      if (turn === null || turn.status === "open" || (await b.turns.runs.ofChat(USER, chat)).length > 0) return false;
       return !(await b.turns.harness.jobs.list({ user: USER, chat })).jobs.some((j) => j.state === "running" || j.state === "queued");
     });
   };
@@ -277,8 +277,8 @@ async function measureRun(): Promise<void> {
           const out = await b.host.generate({ chat, connection: CONNECTION, preset: PRESET });
           if (out.error !== null || out.generationId === null) throw new Error(`turn ${turn} of ${chat} failed: ${out.error}`);
           await settled(b, chat, out.generationId);
-          const run = b.turns.runs.byGeneration(USER, out.generationId);
-          const row = run === null ? null : b.turns.store.user(USER).turn(run.turn);
+          const run = await b.turns.runs.byGeneration(USER, out.generationId);
+          const row = run === null ? null : await b.turns.store.user(USER).turn(run.turn);
           if (turn === 1 || turn % EVERY === 0) console.log(`  ${chat}: turn ${row?.status ?? "none"}, ${row?.tokensIn ?? 0} tokens in, ${row?.tokensOut ?? 0} out, reply of ${out.reply?.content.length ?? 0} characters`);
         }),
       );

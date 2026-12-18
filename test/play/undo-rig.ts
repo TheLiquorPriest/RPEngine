@@ -3,7 +3,6 @@
 // (an Undo makes a thing gone, never takes its id back), the books' own journals and totals (an Undo posts the other way, so the journal keeps
 // both lines), an account at nothing, an empty record and the counter that keeps ids apart. Every chat, person and place here is invented.
 
-import { Database } from "bun:sqlite";
 import { LiveHub, WriteQueue } from "../../src/app";
 import type { WorldState } from "../../src/engine/state";
 import { shippedTexts } from "../../src/iface/index";
@@ -15,12 +14,12 @@ import { hashJson } from "../../src/shared/hash";
 import { isRecord, type JsonObject, type JsonValue } from "../../src/shared/json";
 import type { LedgerEvent } from "../../src/shared/ledger";
 import { MAP_DEFAULTS } from "../../src/shared/map-config";
-import { migrateStore, openStore, type Report, type Store, storedWorlds, type UserStore } from "../../src/store";
+import { openStore, type Report, type Store, storedWorlds, type UserStore } from "../../src/store";
 import type { ChangeRow } from "../../src/store/types";
 import { Requests } from "../../src/turn/requests";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 import type { StateView } from "../../src/shared/state-view";
 import type { WorldDoc } from "../../src/shared/world";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CHAT, GUIDANCE, registry, USER } from "./bed";
 
 /** A chat on a starter world as the Undo tests drive it. */
@@ -42,13 +41,13 @@ export interface Rig {
   take(change: number): Promise<{ left: Report[] }>;
   /** The chat's state view at its head, as the page reads it. */
   view(): Promise<StateView>;
+  close(): Promise<void>;
 }
 
 /** A chat on a starter world, one turn played, and the play service over its store. */
 export async function rig(pov?: string, template = "modern_slice_of_life"): Promise<Rig> {
-  const db = new Database(":memory:");
-  migrateStore(db);
-  for (const step of HARNESS_MIGRATIONS) db.run(step.sql);
+  const pg = await openTestPgDb();
+  const db = pg.db;
   const store = openStore({ db, registry: registry(), worlds: storedWorlds(db) });
   const writes = new WriteQueue(db, 10);
   const live = new LiveHub({ queueEvents: 64, now: () => 0 });
@@ -64,34 +63,54 @@ export async function rig(pov?: string, template = "modern_slice_of_life"): Prom
   if (pov !== undefined) doc.pov = pov;
   const revision = hashJson(doc);
   const s = store.user(USER);
-  await writes.run(() => {
-    s.putWorld(revision, doc);
-    s.createChat({ id: CHAT, world: doc.id, revision });
+  await writes.run(async () => {
+    await s.putWorld(revision, doc);
+    await s.createChat({ id: CHAT, world: doc.id, revision });
   });
   const begun = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "normal" }), "a turn");
   await writes.run(() => s.tieTurn(begun.id, { message: "msg-1", hash: "hash-1" }), "tying the turn");
+  let currentWorld = (await s.headState(CHAT)).state.world;
+  const refresh = async (): Promise<void> => {
+    currentWorld = (await s.headState(CHAT)).state.world;
+  };
   let replies = 1;
   return {
     store,
     s,
     doc,
     writes,
-    world: () => s.headState(CHAT).state.world,
+    world: () => currentWorld,
     view: () => service.state(USER, CHAT, null),
-    tap: (ask) => service.tap(USER, CHAT, ask),
-    time: (ask) => service.time(USER, CHAT, ask),
+    tap: async (ask) => {
+      const out = await service.tap(USER, CHAT, ask);
+      await refresh();
+      return out;
+    },
+    time: async (ask) => {
+      const out = await service.time(USER, CHAT, ask);
+      await refresh();
+      return out;
+    },
     undo: async (id) => {
       if (id === null) throw new Error("the tap gave no Undo");
-      return await service.undoEdit(USER, CHAT, id);
+      const out = await service.undoEdit(USER, CHAT, id);
+      await refresh();
+      return out;
     },
     async record(events) {
       const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "normal" }), "a turn");
       const { changes } = await writes.run(() => s.addChanges(turn.id, events.map((e) => ({ lane: "engine" as const, op: e.type, value: e as unknown as JsonValue, by: "gm", source: "prose" as const }))), "its changes");
       replies += 1;
       await writes.run(() => s.tieTurn(turn.id, { message: `msg-${replies}`, hash: `hash-${replies}` }), "tying the turn");
+      await refresh();
       return changes;
     },
-    take: (change) => writes.run(() => s.undo(change), "an undo"),
+    take: async (change) => {
+      const out = await writes.run(() => s.undo(change), "an undo");
+      await refresh();
+      return out;
+    },
+    close: () => pg.close(),
   };
 }
 

@@ -108,14 +108,14 @@ describe("the Author's views of those on stage", () => {
     await t.writes.run(() => writeStory(t.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, [{ part: "scene", item: null, value: { place: "The Common Room", who: [bram.id, "Bram"] } }]));
     await t.writes.run(() => t.s.addChanges(turn.id, engine(goTo("bram", "cellar"), goTo("bram", "common_room"), goTo("bram", "cellar"), goTo("odile", "common_room"))));
     const moved = await t.tie(turn);
-    const stage = stageAt(t.store, USER, CHAT, turn.id)!;
+    const stage = (await stageAt(t.store, USER, CHAT, turn.id))!;
     expect(countedOn(stage)).toMatchObject({ who: [], participants: ["Bram", "Odile"] });
     expect(stage.who).toEqual(["Odile"]);
-    const history = async () => (await castPresentViews(["history"], input(b, stageAt(t.store, USER, CHAT, null)!.who)))[0]!.text;
+    const history = async () => (await castPresentViews(["history"], input(b, (await stageAt(t.store, USER, CHAT, null))!.who)))[0]!.text;
     expect(await history()).toContain("Odile's history");
     expect(await history()).not.toContain("Bram's history");
     const swipe = await t.tie(await t.swipe());
-    expect(countedOn(stageAt(t.store, USER, CHAT, swipe.id)!)).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
+    expect(countedOn((await stageAt(t.store, USER, CHAT, swipe.id))!)).toMatchObject({ who: ["Bram"], participants: ["Bram"] });
     expect(await history()).toContain("Bram's history");
     await t.showSwipe(moved);
     expect(await history()).not.toContain("Bram's history");

@@ -71,14 +71,14 @@ test("each time control is listed, newest first, worded as what it did, and Undo
   expect(await r.undo(listed[0]?.undo ?? null)).toMatchObject({ applied: true });
   expect([r.world().time.paused, r.world().time.scale]).toEqual([false, 1]);
   expect((await edits(r)).map((e) => e.undo)).toEqual([resumed.undo, paused.undo]);
-  const after = gmPart(r.store, USER, CHAT, { part: "outline" }, outline.key);
+  const after = await gmPart(r.store, USER, CHAT, { part: "outline" }, outline.key);
   expect(after).toMatchObject({ part: "outline", value: expect.arrayContaining([{ part: "edits", count: 2 }]) });
 });
 
 test("the whole public batch is checked by position before queuing a write or opening cash", async () => {
   const r = await rig("marcus_delgado");
   const before = JSON.stringify(r.world());
-  const changes = r.s.ownerChanges(CHAT);
+  const changes = await r.s.ownerChanges(CHAT);
   const first = { op: "set", entity: "marcus_delgado", field: "cash", value: 500 };
   const tails: JsonValue[] = [
     null, {}, { op: "stale" }, { op: "set", field: "mood", value: "calm" },
@@ -118,7 +118,7 @@ test("the whole public batch is checked by position before queuing a write or op
   } finally {
     writes.mockRestore();
   }
-  expect(r.s.ownerChanges(CHAT)).toEqual(changes);
+  expect(await r.s.ownerChanges(CHAT)).toEqual(changes);
   expect(JSON.stringify(r.world())).toBe(before);
 });
 

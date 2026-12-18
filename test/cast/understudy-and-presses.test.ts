@@ -147,15 +147,15 @@ describe("4. The three presses of the Cast page & Assistant tools (cast_weigh, c
     // - Ash Reed (user character, principal, has lived NOTHING yet)
     // - Wren Hale (principal)
     // - Ada & Tomas (supporting, both in ensemble group "Dock Watch")
-    const seeded = await b.app.writes.run((db) => {
+    const seeded = await b.app.writes.run(async (db) => {
       const now = Date.now();
-      b.turns.store.user(USER).createChat({ id: CHAT, started: now });
-      const ash = addCharacter(db, USER, CHAT, "Ash Reed", now);
-      bindSource(db, USER, ash.id, { kind: "persona", ref: "persona-ash", defines: "player character" }, now + 1);
-      const wren = addCharacter(db, USER, CHAT, "Wren Hale", now + 2);
-      const ada = addCharacter(db, USER, CHAT, "Ada Moss", now + 3);
-      const tomas = addCharacter(db, USER, CHAT, "Tomas Pike", now + 4);
-      writeCast(
+      await b.turns.store.user(USER).createChat({ id: CHAT, started: now });
+      const ash = await addCharacter(db, USER, CHAT, "Ash Reed", now);
+      await bindSource(db, USER, ash.id, { kind: "persona", ref: "persona-ash", defines: "player character" }, now + 1);
+      const wren = await addCharacter(db, USER, CHAT, "Wren Hale", now + 2);
+      const ada = await addCharacter(db, USER, CHAT, "Ada Moss", now + 3);
+      const tomas = await addCharacter(db, USER, CHAT, "Tomas Pike", now + 4);
+      await writeCast(
         b.turns.store,
         { user: USER, turn: null, chat: CHAT, by: "player", agent: null, job: null, at: null, now: now + 5 },
         [
@@ -250,8 +250,8 @@ describe("4. The three presses of the Cast page & Assistant tools (cast_weigh, c
     expect(listedIds.has(prepareRes.body.job!.id)).toBe(true);
 
     // 6. Once Ash has lived something (a memory / stretch), Prepare the understudy is hidden and refuses cleanly.
-    await b.app.writes.run(() => {
-      writeCast(
+    await b.app.writes.run(async () => {
+      await writeCast(
         b.turns.store,
         { user: USER, turn: null, chat: CHAT, by: "character", agent: null, job: null, at: null, now: Date.now() },
         [{ character: seeded.ash.id, part: "memory", item: null, value: { what: "Arrived at the harbor at dusk." } }],

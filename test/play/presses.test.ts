@@ -56,7 +56,7 @@ async function refusedWith(work: Promise<unknown>): Promise<{ status: number; wo
 
 describe("a press that is part of the next message", () => {
   test("is held and shown as waiting, in the briefing's words, until the same press takes it back", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const before = await bed.state();
     expect(before.staged ?? null).toBeNull();
@@ -65,7 +65,7 @@ describe("a press that is part of the next message", () => {
 
     const held = await bed.service.tap(USER, CHAT, press);
     expect(held.asked !== undefined && "held" in held.asked ? held.asked.held?.kind : null).toBe("panel");
-    const waiting = bed.requests.waiting(USER, CHAT);
+    const waiting = await bed.requests.waiting(USER, CHAT);
     expect(waiting).toHaveLength(1);
     const asked = waiting[0]?.asked as PanelAsk;
     const shown = (await bed.state()).staged;
@@ -74,14 +74,14 @@ describe("a press that is part of the next message", () => {
 
     const again = await bed.service.tap(USER, CHAT, press);
     expect(again.asked).toEqual({ held: null });
-    expect(bed.requests.waiting(USER, CHAT)).toEqual([]);
+    expect(await bed.requests.waiting(USER, CHAT)).toEqual([]);
     expect((await bed.state()).staged ?? null).toBeNull();
   });
 });
 
 describe("a press that manages", () => {
   test("is done at once with its Undo, and its answer says what was done in the words a press is shown in", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const pay = (await bed.state()).palette?.entries.find((e) => e.action === "pay");
     const option = pay?.options.find((o) => o.disabled === undefined && o.next === undefined);
@@ -97,7 +97,7 @@ describe("a press that manages", () => {
 
 describe("what a press needs, in words", () => {
   test("a parameter left out is said by its label, and one that takes one of a list by the names the Money panel's offers show, never an id", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const { registry, world, state } = await headOf(bed.store, USER, CHAT);
     const ctx = registry.context(world, state);
@@ -118,7 +118,7 @@ describe("what a press needs, in words", () => {
   });
 
   test("a press held for the next message, played now or done at once, that leaves out what its action needs is refused naming it, as the palette names it", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const refused = async (action: string, extra: JsonObject = {}): Promise<{ status: number; words: string }> => refusedWith(bed.service.holdTap(USER, CHAT, { action, values: {}, from: "palette", ...extra }));
     expect(await refused("buy")).toEqual({ status: 422, words: "Buy needs Item or category." });
@@ -133,7 +133,7 @@ describe("what a press needs, in words", () => {
 describe("Send now", () => {
   test("puts what waits in the chat as his message, in the words it was shown in, starts the reply, and it waits no more", async () => {
     const lv = lumiverse();
-    const bed = makeBed(() => lv.writes);
+    const bed = await makeBed(() => lv.writes);
     await bed.plays("modern_slice_of_life");
     const press = await pressThatWaits(bed);
     await bed.service.tap(USER, CHAT, press);
@@ -143,7 +143,7 @@ describe("Send now", () => {
     expect(lv.lines).toEqual([shown.label]);
     expect(lv.started).toBe(1);
     expect(played).toEqual({ message: "msg-1", generation: "gen-1", request: shown.request });
-    expect(bed.requests.waiting(USER, CHAT)).toEqual([]);
+    expect(await bed.requests.waiting(USER, CHAT)).toEqual([]);
     expect((await bed.state()).staged ?? null).toBeNull();
     // Pressed again, nothing waits any more, and nothing more is written.
     expect(await refusedWith(bed.service.playTap(USER, CHAT, { request: shown.request }))).toEqual({ status: 404, words: words("no_request") });
@@ -152,30 +152,30 @@ describe("Send now", () => {
 
   test("writes nothing while a turn of the chat runs, nor where RPE has no Lumiverse, and what waits still waits", async () => {
     const lv = lumiverse();
-    const bed = makeBed(() => lv.writes);
+    const bed = await makeBed(() => lv.writes);
     await bed.plays("modern_slice_of_life");
     const press = await pressThatWaits(bed);
     await bed.service.tap(USER, CHAT, press);
-    const request = bed.requests.waiting(USER, CHAT)[0]?.id ?? "";
+    const request = (await bed.requests.waiting(USER, CHAT))[0]?.id ?? "";
     bed.running.add(CHAT);
     expect(await refusedWith(bed.service.playTap(USER, CHAT, { request }))).toEqual({ status: 409, words: words("turn_running") });
     expect(lv.lines).toEqual([]);
-    const unconnected = makeBed();
+    const unconnected = await makeBed();
     await unconnected.plays("modern_slice_of_life");
     await unconnected.service.tap(USER, CHAT, press);
-    const waits = unconnected.requests.waiting(USER, CHAT)[0]?.id ?? "";
+    const waits = (await unconnected.requests.waiting(USER, CHAT))[0]?.id ?? "";
     expect(await refusedWith(unconnected.service.playTap(USER, CHAT, { request: waits }))).toEqual({ status: 409, words: words("no_lumiverse") });
-    expect(unconnected.requests.waiting(USER, CHAT).map((r) => r.id)).toEqual([waits]);
+    expect((await unconnected.requests.waiting(USER, CHAT)).map((r) => r.id)).toEqual([waits]);
   });
 
   test("a press played now from the palette puts its line in the chat and is answered as played", async () => {
     const lv = lumiverse();
-    const bed = makeBed(() => lv.writes);
+    const bed = await makeBed(() => lv.writes);
     await bed.plays("modern_slice_of_life");
     const press = await pressThatWaits(bed);
     const answer = await bed.service.tap(USER, CHAT, { ...press, now: true });
     expect(answer.asked).toMatchObject({ message: "msg-1", generation: "gen-1" });
-    expect(bed.requests.waiting(USER, CHAT)).toEqual([]);
+    expect(await bed.requests.waiting(USER, CHAT)).toEqual([]);
     expect(lv.lines).toHaveLength(1);
   });
 });

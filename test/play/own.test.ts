@@ -14,7 +14,7 @@ async function played(own: OwnService): Promise<Extract<OwnShown, { world: true 
 }
 
 async function chat() {
-  const bed = makeBed();
+  const bed = await makeBed();
   await bed.plays("modern_slice_of_life");
   const own = new OwnService({ store: bed.store, writes: bed.writes, live: bed.live, guidance: GUIDANCE });
   return { bed, own };
@@ -67,7 +67,7 @@ test("a level under the world's floor is refused in words, and nothing changes",
 });
 
 test("a chat that plays no world reads as one with no values of its own, and a change of it is refused in words", async () => {
-  const bed = makeBed();
+  const bed = await makeBed();
   const own = new OwnService({ store: bed.store, writes: bed.writes, live: bed.live, guidance: GUIDANCE });
   expect(await own.values(USER, "chat-nowhere")).toEqual({ world: false });
   const refused = await own.change(USER, "chat-nowhere", { kind: "level", domain: "money", to: 2 });

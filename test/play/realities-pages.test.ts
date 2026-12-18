@@ -78,7 +78,7 @@ async function twoRealities(bed: Bed) {
 
 describe("a chat of one reality", () => {
   test("offers one reality, the scene's, and reads as it always did whether the page names it or not", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await bed.plays("fantasy_town");
     await bed.turn();
     const routes = routesOf(bed);
@@ -96,7 +96,7 @@ describe("a chat of one reality", () => {
 
 describe("a chat of two realities", () => {
   test("each is looked into on its own: its state view, its GM view and its grids; one who travelled is away where they left, with where they went", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc, mirror, revision, at } = await twoRealities(bed);
     const routes = routesOf(bed);
     expect((await callRoute(routes.realities, { params: { chat: CHAT }, user: USER })).realities).toEqual([
@@ -124,14 +124,14 @@ describe("a chat of two realities", () => {
   });
 
   test("the HUD names the reality its values are of: the scene's, or the one looked into", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await twoRealities(bed);
     expect((await bed.state()).hud?.reality).toEqual({ id: "r1", name: doc.name });
     expect((await bed.state({ reality: "r2" })).hud?.reality).toEqual({ id: "r2", name: "The Mirror" });
   });
 
   test("an edit says the reality the page showed: refused, with nothing recorded, unless the scene is in it, and recorded as the scene's when it is", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await twoRealities(bed);
     const { taps } = routesOf(bed);
     const s = bed.store.user(USER);
@@ -148,7 +148,7 @@ describe("a chat of two realities", () => {
   });
 
   test("a map's change and Keep in the world, sent for a reality the scene is not in, are refused with nothing recorded or answered", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc, at } = await twoRealities(bed);
     const { moves, keep } = routesOf(bed);
     const s = bed.store.user(USER);
