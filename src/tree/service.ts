@@ -283,7 +283,7 @@ export function yourFiles(kit: RouteKit) {
 
   /** A suggestion of the user's, as the page shows it: with the difference from its file as it is now to the text proposed, and where accepting it writes. */
   const shownSuggestion = async (user: string, s: TreeSuggestion) => {
-    const loc = own.locationOf(user, s.chat);
+    const loc = await own.locationOf(user, s.chat);
     const lookup = await locate(loc, s.path);
     const now = lookup.ok && lookup.at.is === "file" && lookup.at.disk !== null ? await readText(lookup.at.disk) : null;
     const where = await placesOf(loc, s);
@@ -291,8 +291,8 @@ export function yourFiles(kit: RouteKit) {
   };
 
   /** An open suggestion of the user's; a 404 for none, a 409 for one decided already. */
-  const openSuggestion = (user: string, id: string): TreeSuggestion => {
-    const s = /^\d+$/.test(id) ? deps.suggestions.one(user, Number(id)) : null;
+  const openSuggestion = async (user: string, id: string): Promise<TreeSuggestion> => {
+    const s = /^\d+$/.test(id) ? await deps.suggestions.one(user, Number(id)) : null;
     if (s === null) throw new RouteError(404, `There is no suggestion ${id}.`);
     if (s.state !== "open") throw new RouteError(409, `Suggestion ${id} was ${s.state} already.`);
     return s;
@@ -300,11 +300,11 @@ export function yourFiles(kit: RouteKit) {
 
   /** The earlier versions kept of one of the user's own files, the newest first; with `at`, that version whole. A deleted file is asked for by the name it had. */
   const versionsOf = async (user: string, ask: { chat: string | null; path: string; at?: number }) => {
-    const loc = own.locationOf(user, ask.chat);
+    const loc = await own.locationOf(user, ask.chat);
     const at = await own.located(loc, viewPathOf(ask.path));
     const key = at.disk === null ? null : writtenKey(deps.files, at.disk);
-    const kept = key === null ? [] : versions.list(user, key);
-    const version = ask.at === undefined || key === null ? null : versions.read(user, key, ask.at);
+    const kept = key === null ? [] : await versions.list(user, key);
+    const version = ask.at === undefined || key === null ? null : await versions.read(user, key, ask.at);
     if (ask.at !== undefined && version === null) throw new RouteError(404, `${at.path} has no version kept at ${ask.at}.`);
     return { path: at.path, gone: at.is !== "file", versions: kept, version };
   };
@@ -444,7 +444,7 @@ export function yourFiles(kit: RouteKit) {
     const theirs = await locate(where.loc, shipped);
     const now = theirs.ok && theirs.at.is === "file" && theirs.at.disk !== null ? await readText(theirs.at.disk) : null;
     const key = writtenKey(deps.files, at.disk);
-    const standing = standingOf({ mine: held.text, history: defaultUpdateTexts(deps.db, user, shipped), now, written: kept.standing.written.get(key), changed: mine[1].mtimeMs, cells, alike, marks });
+    const standing = standingOf({ mine: held.text, history: await defaultUpdateTexts(deps.db, user, shipped), now, written: kept.standing.written.get(key), changed: mine[1].mtimeMs, cells, alike, marks });
     if (standing === null) return null;
     const settled = kept.settled.get(key);
     const below = place.join("/");
@@ -472,7 +472,7 @@ export function yourFiles(kit: RouteKit) {
     const renamed = await Promise.all(
       [...moves.moved].map(async ([path, to]) => ((await stat(join(deps.files, SHIPPED_FOLDER, ...path.split("/"))).then((s) => s.isFile(), () => false)) ? [] : [{ path, to, from: writtenItem(path, layers), item: writtenItem(to, layers) }])),
     );
-    return { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user), moves, renamed: renamed.flat() };
+    return { standing: await defaultStanding(deps.db, user), settled: await settledOf(deps.db, user), moves, renamed: renamed.flat() };
   };
 
   /**
@@ -495,7 +495,7 @@ export function yourFiles(kit: RouteKit) {
     };
     const shared: ChatLocation = { files: deps.files, character: null, chat: null };
     await scan({ loc: shared, chat: null, chats: [] }, "global", judging(shared));
-    const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+    const placed = (await deps.chats.placed(user)).filter((c) => c.deleted === null);
     const characters = new Set<string>();
     for (const c of chat === null ? placed : placed.filter((p) => p.chat === chat)) {
       const loc: ChatLocation = { files: deps.files, character: c.character, chat: c.folder };
@@ -510,13 +510,13 @@ export function yourFiles(kit: RouteKit) {
 
   /** The user's own file an ask names, and how it stands behind the shipped file of its name (null where it does not): the file at `path`, or with `level` his file of that name at that level. */
   const behindAt = async (user: string, ask: { chat: string | null; path: string; level?: LayerLevel }, marks: MergeMarks, readers: boolean) => {
-    const loc = own.locationOf(user, ask.chat);
+    const loc = await own.locationOf(user, ask.chat);
     const named = await own.found(loc, viewPathOf(ask.path));
     const level = ask.level === undefined ? named.level : levelOf(ask.level, OWN_LEVELS, ask.chat);
     const place = placeAt(named.level, named.rest, level);
     const at = place === null ? null : await own.found(loc, viewPath(level, place));
     if (at === null || at.is !== "file" || !userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(404, `You have no file of your own of the name of ${named.path} at the ${level} level.`);
-    const chats = at.level === "chat" && ask.chat !== null ? [ask.chat] : at.level === "character" ? deps.chats.placed(user).filter((c) => c.deleted === null && c.character === loc.character).map((c) => c.chat) : [];
+    const chats = at.level === "chat" && ask.chat !== null ? [ask.chat] : at.level === "character" ? (await deps.chats.placed(user)).filter((c) => c.deleted === null && c.character === loc.character).map((c) => c.chat) : [];
     const where: Where = { loc, chat: at.level === "global" ? null : ask.chat, chats };
     const kept = await keptOf(user);
     // A level's config is no file of a shipped name: what may wait for it is its settings that name moved files.
@@ -562,9 +562,9 @@ export function yourFiles(kit: RouteKit) {
    * by its path in the view that holds it, and when. A file that is gone since is left out: its row stays, and says nothing to him.
    */
   const settledSince = async (user: string, chat: string | null): Promise<SettledFile[]> => {
-    const rows = settledSinceLast(deps.db, user);
+    const rows = await settledSinceLast(deps.db, user);
     if (rows.length === 0) return [];
-    const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+    const placed = (await deps.chats.placed(user)).filter((c) => c.deleted === null);
     const views: Where[] = [{ loc: { files: deps.files, character: null, chat: null }, chat: null, chats: [] }, ...(chat === null ? placed : placed.filter((c) => c.chat === chat)).map((c) => ({ loc: { files: deps.files, character: c.character, chat: c.folder }, chat: c.chat, chats: [c.chat] }))];
     const out: SettledFile[] = [];
     for (const row of rows) {
@@ -600,7 +600,7 @@ export function yourFiles(kit: RouteKit) {
       did: "carried",
       hash: now?.hash ?? null,
       gone: false,
-      version: versions.list(user, writtenKey(deps.files, at.disk)).find((v) => v.hash === settings.hash)?.at ?? null,
+      version: (await versions.list(user, writtenKey(deps.files, at.disk))).find((v) => v.hash === settings.hash)?.at ?? null,
       file: await shown(user, chat, loc, at.path),
       merged: null,
       names: settings.names.length,
@@ -615,7 +615,7 @@ export function yourFiles(kit: RouteKit) {
     async compareVersion(user: string, ask: { chat: string | null; path: string; at: number }) {
       const kept = (await versionsOf(user, ask)).version;
       if (kept === null) throw new RouteError(404, `${ask.path} has no version kept at ${ask.at}.`);
-      const loc = own.locationOf(user, ask.chat);
+      const loc = await own.locationOf(user, ask.chat);
       const at = await own.found(loc, viewPathOf(ask.path));
       const now = at.is === "file" ? ((await readText(at.disk)) ?? "") : "";
       return { path: at.path, at: kept.at, gone: at.is !== "file", lines: lineDiff(kept.text, now, (await treeSettingsOf(loc)).diffCells) };
@@ -626,12 +626,12 @@ export function yourFiles(kit: RouteKit) {
       const [parts, definitions] = await Promise.all([deps.stack(user, ask.chat, ask.agent, ask.run), deps.guidance(user, ask.chat).definitions()]);
       const def = definitions.find((d) => d.name === ask.agent);
       const given = ask.run?.purpose !== undefined && def?.purposes?.[ask.run.purpose] !== undefined ? def.purposes[ask.run.purpose]! : (def?.given ?? []);
-      return { agent: ask.agent, parts, handed: await handedOf(own.locationOf(user, ask.chat), ask.agent, given) };
+      return { agent: ask.agent, parts, handed: await handedOf(await own.locationOf(user, ask.chat), ask.agent, given) };
     },
 
     /** A prompt part or a tool's description rendered as RPH renders it for a chat, as saved or as drafted; nothing is written. */
     async preview(user: string, ask: { chat: string | null; path: string; text?: string }) {
-      const found = await locate(own.locationOf(user, ask.chat), viewPathOf(ask.path));
+      const found = await locate(await own.locationOf(user, ask.chat), viewPathOf(ask.path));
       // A part is a `.md` file right in a level's folder of prompt parts or of tools' descriptions; its name is the file's.
       const layer = found.ok ? treeLayers().find((l) => l.level === found.at.level) : undefined;
       const [folder, file] = found.ok && found.at.rest.length === 2 ? found.at.rest : [];
@@ -646,10 +646,10 @@ export function yourFiles(kit: RouteKit) {
     /** One folder of the chat's view a page at a time (the chat's own top when none is named), or a search by name and by text across every level. */
     async list(user: string, ask: { chat: string | null; folder?: string; search?: string; limit?: number; after?: string }) {
       // A chat RPE has not played yet is placed as its first turn places it; where RPE cannot (Lumiverse is out of reach), its view is the shipped and global levels' alone.
-      const loc = await own.locationFor(user, ask.chat).catch(() => own.locationOf(user, ask.chat));
+      const loc = await own.locationFor(user, ask.chat).catch(async () => await own.locationOf(user, ask.chat));
       const settings = await treeSettingsOf(loc);
       const page = { limit: Math.min(ask.limit ?? settings.listPage, settings.listMost), after: ask.after };
-      const ctx = await listingContext(loc, defaultStanding(deps.db, user));
+      const ctx = await listingContext(loc, await defaultStanding(deps.db, user));
       const wanted = ask.search?.trim() ?? "";
       const listed = wanted === "" ? await listFolder(ctx, ask.folder ?? "", page) : await searchTree(ctx, wanted, page, { grepBytes: settings.grepBytes, grepMs: settings.grepMs });
       // RPH's own standing of the guidance files on the page: what it holds out and why, what it found wrong, whose stacks they join.
@@ -660,7 +660,7 @@ export function yourFiles(kit: RouteKit) {
 
     /** A file's difference from the shipped file of its name, and what the updates that changed the shipped file since it was written changed of it, together and one by one. */
     async diff(user: string, ask: { chat: string | null; path: string }): Promise<TreeFileDiff> {
-      const loc = own.locationOf(user, ask.chat);
+      const loc = await own.locationOf(user, ask.chat);
       const at = await own.found(loc, viewPathOf(ask.path));
       const entry = await kit.entryOf(user, loc, at.path);
       const text = entry === null ? null : await readText(at.disk);
@@ -670,9 +670,9 @@ export function yourFiles(kit: RouteKit) {
       const diff: TreeFileDiff = { path: entry.path, shipped: entry.shipped, lines: shipped === null ? [] : lineDiff(shipped, text, diffCells), update: null, updates: [] };
       if (entry.shipped === null || shipped === null) return diff;
       // Every change updates made to the default since the user wrote this file: each one's text before it is the text after the one before.
-      const standing = defaultStanding(deps.db, user);
+      const standing = await defaultStanding(deps.db, user);
       const since = new Set(updatesSince(standing.updates.get(entry.shipped) ?? [], standing.written.get(writtenKey(deps.files, at.disk)), (await stat(at.disk)).mtimeMs).map((u) => u.seq));
-      const texts = defaultUpdateTexts(deps.db, user, entry.shipped);
+      const texts = await defaultUpdateTexts(deps.db, user, entry.shipped);
       const changes = texts.flatMap((u, i) => (since.has(u.seq) && !u.removed ? [{ at: u.at, before: u.before ?? "", after: texts[i + 1]?.before ?? shipped }] : []));
       const first = changes[0];
       const last = changes.at(-1);
@@ -685,13 +685,13 @@ export function yourFiles(kit: RouteKit) {
 
     /** One file of the tree as text, a part of it where it is long, with the hash of the whole. */
     async read(user: string, ask: ReadAsk & { chat: string | null; path: string }) {
-      const loc = own.locationOf(user, ask.chat);
+      const loc = await own.locationOf(user, ask.chat);
       return await readFound(loc, await own.found(loc, viewPathOf(ask.path)), ask);
     },
 
     /** The file in force for the chat by the name of the file at a path (a shipped file's, say), read as one file is read. */
     async inForce(user: string, ask: ReadAsk & { chat: string | null; path: string }) {
-      const loc = own.locationOf(user, ask.chat);
+      const loc = await own.locationOf(user, ask.chat);
       // The name alone is looked for: a chat with no folder yet reads as its defaults, the nearest of the shared levels' files.
       const named = await own.located(loc, viewPathOf(ask.path));
       const path = await inForceOf(await listingContext(loc), named.level, named.rest);
@@ -843,9 +843,9 @@ export function yourFiles(kit: RouteKit) {
 
     /** The files of the chat's view that have earlier versions kept, each with how many, when the newest was kept and whether the file is gone. */
     async versioned(user: string, chat: string | null) {
-      const loc = own.locationOf(user, chat);
+      const loc = await own.locationOf(user, chat);
       const named = await Promise.all(
-        versions.files(user).map(async (f) => {
+        (await versions.files(user)).map(async (f) => {
           const view = await viewNameOf(loc, f.file);
           return view === null ? null : { path: view.path, versions: f.versions, last: f.last, gone: view.gone };
         }),
@@ -855,13 +855,13 @@ export function yourFiles(kit: RouteKit) {
 
     /** A chat's suggestions from the agents (every chat's when none is named), newest first, each with what it would change and the level accepting it writes at. */
     async suggestions(user: string, chat: string | null, state?: TreeSuggestion["state"]) {
-      const listed = deps.suggestions.list(user, chat, state);
+      const listed = await deps.suggestions.list(user, chat, state);
       return { suggestions: await Promise.all(listed.map((s) => shownSuggestion(user, s))) };
     },
 
     /** Accepts a suggestion as it is or edited, writing it as the user at the level named, or where the suggestion says it writes. */
     async accept(user: string, id: string, ask: { text?: string | null; level?: LayerLevel }) {
-      const s = openSuggestion(user, id);
+      const s = await openSuggestion(user, id);
       // Taken, it is written as yours: a chat not placed yet is placed first, as any write at its level places it.
       const loc = await own.locationFor(user, s.chat);
       const level = ask.level === undefined ? (await placesOf(loc, s)).level : levelOf(ask.level, LEVELS, s.chat);
@@ -875,14 +875,14 @@ export function yourFiles(kit: RouteKit) {
         throw error;
       }
       await kit.written(user, s.chat, written, level);
-      return { suggestion: deps.suggestions.one(user, s.id), path: written, level, file: await kit.entryOf(user, loc, written) };
+      return { suggestion: await deps.suggestions.one(user, s.id), path: written, level, file: await kit.entryOf(user, loc, written) };
     },
 
     /** Dismisses a suggestion. */
     async dismiss(user: string, id: string) {
-      const s = openSuggestion(user, id);
+      const s = await openSuggestion(user, id);
       if (!(await deps.suggestions.decide(user, s.id, "dismissed"))) throw new RouteError(409, `Suggestion ${s.id} was decided already.`);
-      return { suggestion: deps.suggestions.one(user, s.id) };
+      return { suggestion: await deps.suggestions.one(user, s.id) };
     },
 
     /**
@@ -933,7 +933,7 @@ export function yourFiles(kit: RouteKit) {
         hash,
         gone: standing.theirs === null,
         // The version that keeps his text as it was before this, where this replaced or removed it.
-        version: did === "kept" || did === "none" ? null : (versions.list(user, key).find((v) => v.hash === before)?.at ?? null),
+        version: did === "kept" || did === "none" ? null : ((await versions.list(user, key)).find((v) => v.hash === before)?.at ?? null),
         file: did === "shipped" ? null : await shown(user, ask.chat, loc, did === "carried" && moved !== undefined ? moved.to : at.path),
         merged: did === "none" && offered !== null ? { text: offered.text, conflicts: offered.conflicts } : null,
         ...moved,

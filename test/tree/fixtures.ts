@@ -3,15 +3,15 @@
 // real ones), and the kit's seed placed at each level as RPE keeps its chats. Every name and text
 // here is made up.
 
-import type { Database } from "bun:sqlite";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { LayerLevel, Scope } from "rp-harness/contracts";
 import type { ExecutionEnv, HostDisk } from "rp-harness/helpers";
 import type { CarriedKey } from "rp-harness/contracts";
-import { openDatabase, WriteQueue } from "../../src/app/database";
+import { type PgDb, WriteQueue } from "../../src/app";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { carriedKeysFor, CHATS_FOLDER, type ChatFolders, layShipped, recordCarriedKeys, SHIPPED_FOLDER, TREE_MIGRATIONS, TreeChats, type TreeFiles, treeFiles, turnFolderName } from "../../src/tree/index";
+import { openTestPgDb } from "../helpers/pg-test";
 
 interface KitFile { level: LayerLevel; path: string; text: string }
 interface KitSeed { scope: Scope; files: KitFile[]; carried?: CarriedKey[] }
@@ -31,7 +31,7 @@ export const KIT_SEED = {
 export function guidanceFiles(dir: string, user: string, character = "hero"): TreeFiles {
   return treeFiles({
     files: join(dir, "files"), user, turnFolder: async () => null, now: () => 0,
-    chats: { folders: (_, chat) => ({ character, chat }), grew: async () => { throw new Error("Unexpected write"); } },
+    chats: { folders: async (_, chat) => ({ character, chat }), grew: async () => { throw new Error("Unexpected write"); } },
     writes: { run: async () => { throw new Error("Unexpected write"); } },
   });
 }
@@ -50,7 +50,7 @@ export interface LaidTree {
   chats: TreeChats;
   port: TreeFiles;
   /** The tree's database, and its write queue. */
-  db: Database;
+  db: PgDb;
   writes: WriteQueue;
   /** A level's folder on disk. */
   levelDir(level: LayerLevel): string;
@@ -81,15 +81,16 @@ export async function layTree(seed: KitSeed, place: string, options: { rpe?: rea
     for (const f of options.rpe ?? []) await put(own.rpe, f.path, f.text);
   }
 
-  const db = openDatabase(join(place, "rpe.db"), 2_000);
+  const pg = await openTestPgDb();
+  const db = pg.db;
   const migrations = new Migrations();
   migrations.add("files", TREE_MIGRATIONS);
-  migrate(db, migrations, { user: seed.scope.user, version: "tree-test", backups: join(place, "backups"), now: () => 0 });
+  await migrate(db, migrations, { user: seed.scope.user, version: "tree-test", backups: join(place, "backups"), now: () => 0 });
   const writes = new WriteQueue(db, 50);
 
   await layShipped(files, scratch, sources);
   const chats = new TreeChats(db, writes, files);
-  const known = chats.folders(seed.scope.user, seed.scope.chat);
+  const known = await chats.folders(seed.scope.user, seed.scope.chat);
   const folders = await chats.place(seed.scope.user, seed.scope.chat, KIT_NAMES);
   const levelDir = (level: LayerLevel): string =>
     level === "shipped" ? join(files, SHIPPED_FOLDER) : level === "global" ? files : level === "character" ? join(files, CHATS_FOLDER, folders.character) : join(files, CHATS_FOLDER, folders.character, folders.chat);
@@ -124,7 +125,7 @@ export async function layTree(seed: KitSeed, place: string, options: { rpe?: rea
     levelDir,
     async close() {
       await writes.close();
-      db.close();
+      await pg.close();
     },
   };
 }

@@ -12,9 +12,6 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { JobView, SessionView } from "../../src/shared/host-contracts";
 import type { Log } from "rp-harness/contracts";
 import { KIT_SEED } from "./fixtures";
-import { migrate, Migrations } from "../../src/app/migrations";
-import { EVIDENCE_STEP } from "../../src/turn/evidence-tables";
-import { TREE_MIGRATIONS } from "../../src/tree/chats";
 import { pruneChat } from "../../src/tree/retention";
 import { planPrune, type PruneDeps } from "../../src/tree/prune";
 import { TreeSuggestions } from "../../src/tree/suggestions";
@@ -79,17 +76,16 @@ test("an intervening dependency stops a planned prune and automatic cleanup with
   const at = join(tree.levelDir("chat"), "sessions", "s-past", "turns", "turn-1-abc1", "snapshot");
   await put(at, "map");
   await global("retention:\n  turnFolders: 0\n");
-  const registry = new Migrations();
-  registry.add("files", TREE_MIGRATIONS);
-  registry.add("harness", [EVIDENCE_STEP]);
-  await tree.writes.run(db => {
-    migrate(db, registry, { user, version: "tree-test", backups: null, now: () => NOW });
-    db.run("INSERT INTO effect_pin VALUES('another','space','source',1,1)");
-    db.run("INSERT INTO effect_refusal VALUES(?,'scope','key',0,'identity')", [user]);
-  });
   const plan = await planPrune(deps(), user, { what: "sessions", chat });
   expect(plan.files).toBeGreaterThan(0);
-  await tree.writes.run(db => db.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,'private','id','one','landing','{}')", [user]));
+  await tree.writes.run(async (db) => {
+    await db.run('INSERT INTO effect_pin ("user", space, resource, intent, exclusive) VALUES (\'another\', \'space\', \'source\', 1, 1)');
+    await db.run('INSERT INTO effect_refusal ("user", owner, op, idx, identity) VALUES ($1, \'scope\', \'key\', 0, \'identity\')', [user]);
+  });
+  await tree.writes.run(async (db) => {
+    await db.run('INSERT INTO dependency ("user", path, id, rev, scene, body) VALUES ($1, \'private\', \'id\', \'one\', \'landing\', \'{}\')', [user]);
+    await db.run('INSERT INTO evidence_unplaced ("user", source, record) VALUES ($1, \'dependency\', 1) ON CONFLICT DO NOTHING', [user]);
+  });
   await expect(plan.take()).rejects.toThrow("unresolved");
   await expect(planPrune(deps(), user, { what: "sessions", chat })).rejects.toThrow("unresolved");
   expect((await planPrune(deps(), user, { what: "tidy" })).items).toEqual([]);
@@ -236,12 +232,12 @@ test("the tidy by itself does nothing while storage.tidy.auto is off; on, it tak
   await put(join(c, "workspace", "shared", "old.md"), "old", 10);
   await global("retention:\n  workspaceDays: 5\n");
   await new Tidy(deps()).afterTurn(user);
-  expect([lastTidy(tree.db, user), existsSync(join(c, "workspace", "shared", "old.md"))]).toEqual([null, true]);
+  expect([await lastTidy(tree.db, user), existsSync(join(c, "workspace", "shared", "old.md"))]).toEqual([null, true]);
 
   await global("retention:\n  workspaceDays: 5\nstorage:\n  tidy:\n    auto: true\n    everyHours: 24\n");
   await new Tidy(deps()).afterTurn(user);
   expect(existsSync(join(c, "workspace", "shared", "old.md"))).toBe(false);
-  expect(lastTidy(tree.db, user)).toEqual({ at: NOW, files: 1, bytes: 3, took: [{ kind: "workspace-file", places: 1, files: 1, bytes: 3 }] });
+  expect(await lastTidy(tree.db, user)).toEqual({ at: NOW, files: 1, bytes: 3, took: [{ kind: "workspace-file", places: 1, files: 1, bytes: 3 }] });
   expect(logged.some((l) => l.startsWith("RPE tidied the files by itself"))).toBe(true);
   // What it took is on the Storage page, and it is not his own prune.
   const kinds = await storageKinds({ files: tree.files, chats: tree.chats, db: tree.db, backups: join(place, "backups"), copiesKept: 3 }, user);

@@ -13,7 +13,7 @@
 // - Runs `DefinitionsApi.compareAll` at install and persists any differences (`tree_carry_report`) for
 //   the Agents page and the first message after update.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { CarriedKey, JsonValue, LayerLevel, Scope, UserScope } from "rp-harness/contracts";
@@ -73,16 +73,17 @@ export function carryScopeKey(level: LayerLevel, loc: ChatLocation): string | nu
 }
 
 /** Reads every carried key recorded for `loc`'s levels (global, plus this character and chat when present), for `FilesPort.carried`. */
-export function carriedKeysFor(db: Database, user: string, loc: ChatLocation): CarriedKey[] {
+export async function carriedKeysFor(db: PgDb, user: string, loc: ChatLocation): Promise<CarriedKey[]> {
   const queries: [LayerLevel, string][] = [["global", ""]];
   if (loc.character !== null) queries.push(["character", loc.character]);
   if (loc.character !== null && loc.chat !== null) queries.push(["chat", `${loc.character}/${loc.chat}`]);
   const out: CarriedKey[] = [];
-  const stmt = db.query<{ level: string; key_json: string; value_json: string }, [string, string, string]>(
-    "SELECT level, key_json, value_json FROM tree_carried WHERE user = ? AND level = ? AND scope_key = ?",
-  );
   for (const [level, scopeKey] of queries) {
-    for (const row of stmt.all(user, level, scopeKey)) {
+    const rows = await db.all<{ level: string; key_json: string; value_json: string }>(
+      'SELECT level, key_json, value_json FROM tree_carried WHERE "user" = $1 AND level = $2 AND scope_key = $3',
+      [user, level, scopeKey],
+    );
+    for (const row of rows) {
       try {
         const key = JSON.parse(row.key_json) as string[];
         const value = JSON.parse(row.value_json) as JsonValue;
@@ -98,12 +99,15 @@ export function carriedKeysFor(db: Database, user: string, loc: ChatLocation): C
 /** Records carried keys in `tree_carried` (replacing any earlier value for the same level, scope and key). */
 export async function recordCarriedKeys(writes: TreeWrites, user: string, loc: ChatLocation, entries: readonly CarriedKey[], now: number): Promise<void> {
   if (entries.length === 0) return;
-  await writes.run((db) => {
+  await writes.run(async (db) => {
     for (const entry of entries) {
       const scopeKey = carryScopeKey(entry.level, loc);
       if (scopeKey === null) continue;
-      db.run(
-        "INSERT OR REPLACE INTO tree_carried (user, level, scope_key, key_json, value_json, at) VALUES (?, ?, ?, ?, ?, ?)",
+      await db.run(
+        `INSERT INTO tree_carried ("user", level, scope_key, key_json, value_json, at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT ("user", level, scope_key, key_json)
+         DO UPDATE SET value_json = EXCLUDED.value_json, at = EXCLUDED.at`,
         [user, entry.level, scopeKey, JSON.stringify(entry.key), JSON.stringify(entry.value), now],
       );
     }
@@ -111,12 +115,15 @@ export async function recordCarriedKeys(writes: TreeWrites, user: string, loc: C
 }
 
 /** Seeds carried keys directly into `tree_carried` (for tests and the contract kit). */
-export function seedCarriedKeys(db: Database, user: string, loc: ChatLocation, entries: readonly CarriedKey[]): void {
+export async function seedCarriedKeys(db: PgDb, user: string, loc: ChatLocation, entries: readonly CarriedKey[]): Promise<void> {
   for (const entry of entries) {
     const scopeKey = carryScopeKey(entry.level, loc);
     if (scopeKey === null) continue;
-    db.run(
-      "INSERT OR REPLACE INTO tree_carried (user, level, scope_key, key_json, value_json, at) VALUES (?, ?, ?, ?, ?, ?)",
+    await db.run(
+      `INSERT INTO tree_carried ("user", level, scope_key, key_json, value_json, at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT ("user", level, scope_key, key_json)
+       DO UPDATE SET value_json = EXCLUDED.value_json, at = EXCLUDED.at`,
       [user, entry.level, scopeKey, JSON.stringify(entry.key), JSON.stringify(entry.value), 0],
     );
   }
@@ -328,15 +335,15 @@ function shouldReportDiff(one: RunsOnCompared, d: RunsOnCompared["differ"][numbe
 /** Persists the carry comparison report differences for `chat` (null: global scope), filtering out pure shipped-vs-shipped scenario differences. */
 export async function saveCarryReport(writes: TreeWrites, user: string, chat: string | null, at: number, compared: number, differing: readonly RunsOnCompared[], userLaid?: UserLaidSources): Promise<number> {
   let count = 0;
-  await writes.run((db) => {
-    if (chat === null) db.run("DELETE FROM tree_carry_report WHERE user = ? AND chat IS NULL", [user]);
-    else db.run("DELETE FROM tree_carry_report WHERE user = ? AND chat = ?", [user, chat]);
+  await writes.run(async (db) => {
+    if (chat === null) await db.run('DELETE FROM tree_carry_report WHERE "user" = $1 AND chat IS NULL', [user]);
+    else await db.run('DELETE FROM tree_carry_report WHERE "user" = $1 AND chat = $2', [user, chat]);
     for (const one of differing) {
       const scenario = scenarioLabel(one.run);
       for (const d of one.differ) {
         if (!shouldReportDiff(one, d, userLaid)) continue;
-        db.run(
-          "INSERT INTO tree_carry_report (user, chat, at, compared, agent, scenario, key, before_json, now_json, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        await db.run(
+          'INSERT INTO tree_carry_report ("user", chat, at, compared, agent, scenario, key, before_json, now_json, seen) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0)',
           [user, chat, at, compared, one.agent, scenario, d.key, JSON.stringify(d.today), JSON.stringify(d.now)],
         );
         count++;
@@ -347,16 +354,18 @@ export async function saveCarryReport(writes: TreeWrites, user: string, chat: st
 }
 
 /** Reads persisted carry comparison differences for a chat (with global differences included) or global alone when `chat` is null. */
-export function carryReportOf(db: Database, user: string, chat: string | null, unseenOnly = false): CarryDiffRow[] {
+export async function carryReportOf(db: PgDb, user: string, chat: string | null, unseenOnly = false): Promise<CarryDiffRow[]> {
   const seenClause = unseenOnly ? " AND seen = 0" : "";
   const rows =
     chat === null
-      ? db.query<{ id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before_json: string; now_json: string; seen: number }, [string]>(
-          `SELECT id, chat, at, agent, scenario, key, before_json, now_json, seen FROM tree_carry_report WHERE user = ? AND chat IS NULL${seenClause} ORDER BY id`,
-        ).all(user)
-      : db.query<{ id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before_json: string; now_json: string; seen: number }, [string, string]>(
-          `SELECT id, chat, at, agent, scenario, key, before_json, now_json, seen FROM tree_carry_report WHERE user = ? AND (chat IS NULL OR chat = ?)${seenClause} ORDER BY id`,
-        ).all(user, chat);
+      ? await db.all<{ id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before_json: string; now_json: string; seen: number }>(
+          `SELECT id, chat, at, agent, scenario, key, before_json, now_json, seen FROM tree_carry_report WHERE "user" = $1 AND chat IS NULL${seenClause} ORDER BY id`,
+          [user],
+        )
+      : await db.all<{ id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before_json: string; now_json: string; seen: number }>(
+          `SELECT id, chat, at, agent, scenario, key, before_json, now_json, seen FROM tree_carry_report WHERE "user" = $1 AND (chat IS NULL OR chat = $2)${seenClause} ORDER BY id`,
+          [user, chat],
+        );
   return rows.map((r) => ({
     id: r.id,
     chat: r.chat,
@@ -372,9 +381,9 @@ export function carryReportOf(db: Database, user: string, chat: string | null, u
 
 /** Marks carry comparison report rows as seen for `chat` (and global). */
 export async function markCarryReportSeen(writes: TreeWrites, user: string, chat: string | null): Promise<void> {
-  await writes.run((db) => {
-    if (chat === null) db.run("UPDATE tree_carry_report SET seen = 1 WHERE user = ? AND chat IS NULL", [user]);
-    else db.run("UPDATE tree_carry_report SET seen = 1 WHERE user = ? AND (chat IS NULL OR chat = ?)", [user, chat]);
+  await writes.run(async (db) => {
+    if (chat === null) await db.run('UPDATE tree_carry_report SET seen = 1 WHERE "user" = $1 AND chat IS NULL', [user]);
+    else await db.run('UPDATE tree_carry_report SET seen = 1 WHERE "user" = $1 AND (chat IS NULL OR chat = $2)', [user, chat]);
   }, "marking the carry comparison report seen");
 }
 
@@ -430,7 +439,7 @@ function alreadyCarried(carried: readonly CarriedKey[], level: LayerLevel, key: 
 
 export interface CarryScopeDeps {
   files: string;
-  db: Database;
+  db: PgDb;
   writes: TreeWrites;
   own: OwnFiles;
   harness: CarryHarness;
@@ -530,7 +539,7 @@ export async function carryScope(deps: CarryScopeDeps, user: string, scope: Scop
 
   // Carry `stack.off` (naming an agent), `stack.instructions` and `stack.pins` from each level's config file (§8.1 table).
   if (only?.key === undefined || only.key.startsWith("stack.")) {
-    const existingCarried = carriedKeysFor(deps.db, user, loc);
+    const existingCarried = await carriedKeysFor(deps.db, user, loc);
     const moves = readMoved(await readMovedNames(deps.files));
     const scopeLevels: LayerLevel[] = "chat" in scope ? ["global", "character", "chat"] : ["global"];
     for (const level of scopeLevels) {
@@ -653,10 +662,17 @@ export async function carryScope(deps: CarryScopeDeps, user: string, scope: Scop
  * Scopes already recorded in `tree_carry_run` are skipped so post-carry edits to config files are flagged rather than overwritten.
  */
 export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats; log?: { info(msg: string, fields?: Record<string, JsonValue>): void; warn(msg: string, fields?: Record<string, JsonValue>): void } }, user: string): Promise<{ scopes: number; carried: number; diffs: number }> {
-  const hasRun = (scopeKey: string): boolean => deps.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM tree_carry_run WHERE user = ? AND scope_key = ?").get(user, scopeKey)?.n === 1;
+  const hasRun = async (scopeKey: string): Promise<boolean> =>
+    (await deps.db.get<{ ok: number }>(
+      'SELECT 1 AS ok FROM tree_carry_run WHERE "user" = $1 AND scope_key = $2',
+      [user, scopeKey],
+    )) !== null;
   const markRun = async (scopeKey: string): Promise<void> => {
-    await deps.writes.run((db) => {
-      db.run("INSERT OR REPLACE INTO tree_carry_run (user, scope_key, at) VALUES (?, ?, ?)", [user, scopeKey, deps.now()]);
+    await deps.writes.run(async (db) => {
+      await db.run(
+        'INSERT INTO tree_carry_run ("user", scope_key, at) VALUES ($1, $2, $3) ON CONFLICT ("user", scope_key) DO UPDATE SET at = EXCLUDED.at',
+        [user, scopeKey, deps.now()],
+      );
     }, "recording that the install carry ran");
   };
 
@@ -665,7 +681,7 @@ export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats;
   let diffs = 0;
 
   // 1. Global level (shared by every chat).
-  if (!hasRun("")) {
+  if (!(await hasRun(""))) {
     const loc: ChatLocation = { files: deps.files, character: null, chat: null };
     const scope: UserScope = { user };
     const res = await carryScope(deps, user, scope, loc);
@@ -679,9 +695,9 @@ export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats;
   }
 
   // 2. Every placed chat (covering its character level and chat level).
-  for (const c of deps.chats.placed(user).filter((p) => p.deleted === null)) {
+  for (const c of (await deps.chats.placed(user)).filter((p) => p.deleted === null)) {
     const scopeKey = `${c.character}/${c.folder}`;
-    if (hasRun(scopeKey)) continue;
+    if (await hasRun(scopeKey)) continue;
     const loc: ChatLocation = { files: deps.files, character: c.character, chat: c.folder };
     const scope: Scope = { user, chat: c.chat, session: "no-session" };
     const res = await carryScope(deps, user, scope, loc);

@@ -12,8 +12,9 @@ import { YAML } from "bun";
 import { definitionReads } from "../../src/turn/rph/definitions-api";
 import type { Scope } from "rp-harness/contracts";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
-import { openDatabase, WriteQueue } from "../../src/app/database";
+import { WriteQueue } from "../../src/app";
 import { migrate, Migrations } from "../../src/app/migrations";
+import { openTestPgDb } from "../helpers/pg-test";
 import { settingsRoutes } from "../../src/app/settings-routes";
 import {
   carriedKeysFor,
@@ -98,10 +99,11 @@ describe("per-agent settings carry, comparison report and post-carry detection",
     await put(rpe, ".agents/scout/context.yml", "reads:\n  ALL-AGENTS: on\n");
     await put(rpe, ".agents/scout/system-prompt.md", "You are the Scout.\n");
 
-    const db = openDatabase(join(root, "rpe.db"), 2_000);
+    const pg = await openTestPgDb();
+    const db = pg.db;
     const migrations = new Migrations();
     migrations.add("files", TREE_MIGRATIONS);
-    migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
+    await migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
     const writes = new WriteQueue(db, 50);
     let clock = Date.now();
     const now = () => ++clock;
@@ -127,7 +129,7 @@ describe("per-agent settings carry, comparison report and post-carry detection",
     const chatDir = join(charDir, folders.chat);
     const close = async () => {
       await writes.close();
-      db.close();
+      await pg.close();
     };
     return { root, files, db, writes, now, chats, folders, charDir, chatDir, versions, own, port, harness, scope, close };
   }
@@ -411,10 +413,10 @@ describe("per-agent settings carry, comparison report and post-carry detection",
       expect(byKey.get("profiles")?.message).toContain("your own level's file");
 
       // §8.1 exception #1 (`agents.scout: ~` at chat over global `model` & `effort`): persisted in `tree_carry_report`!
-      const report = carryReportOf(e.db, USER, CHAT);
+      const report = await carryReportOf(e.db, USER, CHAT);
       expect(report.some((d) => d.agent === "scout" && (d.key === "model" || d.key === "effort") && !d.seen)).toBe(true);
       await markCarryReportSeen(e.writes, USER, CHAT);
-      expect(carryReportOf(e.db, USER, CHAT).every((d) => d.seen)).toBe(true);
+      expect((await carryReportOf(e.db, USER, CHAT)).every((d) => d.seen)).toBe(true);
     } finally {
       await e.close();
     }
@@ -439,7 +441,7 @@ describe("per-agent settings carry, comparison report and post-carry detection",
         definitions: async () => ["author", "director"],
         facts: () => [],
         unread: (user, chat) => unreadSettingsFor(e.harness, chat === null ? { user } : { user, chat, session: "s-1" }),
-        carry: (user, chat, only) => carryScope({ files: e.files, db: e.db, writes: e.writes, now: e.now, own: e.own, harness: e.harness }, user, chat === null ? { user } : { user, chat, session: "s-1" }, e.own.locationOf(user, chat), only),
+        carry: async (user, chat, only) => carryScope({ files: e.files, db: e.db, writes: e.writes, now: e.now, own: e.own, harness: e.harness }, user, chat === null ? { user } : { user, chat, session: "s-1" }, await e.own.locationOf(user, chat), only),
       });
       const getRoute = routes.find((r) => r.method === "GET" && r.path === "/api/v1/settings")!;
       const carryRoute = routes.find((r) => r.method === "POST" && r.path === "/api/v1/settings/carry")!;
@@ -453,9 +455,9 @@ describe("per-agent settings carry, comparison report and post-carry detection",
       expect(midReply.unread.map((u) => u.key)).toEqual(["agents.director.effort"]);
       expect(YAML.parse(await readFile(join(e.files, ".agents/author/config.yml"), "utf8"))).toEqual({ effort: "max" });
       // File version of previous `.agents/author/config.yml` (`effort: high`) was kept!
-      const versions = e.versions.list(USER, ".agents/author/config.yml");
+      const versions = await e.versions.list(USER, ".agents/author/config.yml");
       expect(versions).toHaveLength(1);
-      expect(YAML.parse(e.versions.read(USER, ".agents/author/config.yml", versions[0]!.at)!.text)).toEqual({ effort: "high" });
+      expect(YAML.parse((await e.versions.read(USER, ".agents/author/config.yml", versions[0]!.at))!.text)).toEqual({ effort: "high" });
 
       // Carry all remaining unread keys.
       const afterReply = (await carryRoute.handle({ user: USER, params: {}, query: {}, body: {} } as never)) as { unread: { key: string }[] };
@@ -471,10 +473,11 @@ describe("per-agent settings carry, comparison report and post-carry detection",
     dirs.push(root);
     const files = join(root, "files");
     const scratch = join(root, "scratch");
-    const db = openDatabase(join(root, "rpe.db"), 2_000);
+    const pg = await openTestPgDb();
+    const db = pg.db;
     const migrations = new Migrations();
     migrations.add("files", TREE_MIGRATIONS);
-    migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
+    await migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
     const writes = new WriteQueue(db, 50);
     let clock = Date.now();
     const now = () => ++clock;
@@ -554,17 +557,17 @@ describe("per-agent settings carry, comparison report and post-carry detection",
       const rawClean = await harness.definitions.compareAll({ user: USER, chat: "chat-clean", session: "no-session" });
       expect(rawClean.compared).toBeGreaterThan(0);
       expect(rawClean.differing).toEqual([]);
-      expect(carryReportOf(db, USER, "chat-clean")).toEqual([]);
+      expect(await carryReportOf(db, USER, "chat-clean")).toEqual([]);
 
       // Genuine user discrepancies in `chat-diff` MUST still be reported cleanly without shipped noise!
-      const diffReport = carryReportOf(db, USER, "chat-diff");
+      const diffReport = await carryReportOf(db, USER, "chat-diff");
       expect(diffReport.some((r) => r.agent === "keeper" && r.key === "effort")).toBe(true);
       expect(diffReport.some((r) => r.agent === "clerk" && r.scenario === "for books" && r.key === "skills.economy" && r.before === "brief" && r.now === "always")).toBe(true);
       expect(diffReport.every((r) => r.key !== "given" && r.key !== "opening" && r.key !== "reads")).toBe(true);
       expect(diffReport.every((r) => r.agent === "keeper" || r.agent === "clerk")).toBe(true);
     } finally {
       await writes.close();
-      db.close();
+      await pg.close();
     }
   });
 });

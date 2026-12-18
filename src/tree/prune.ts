@@ -23,7 +23,7 @@
 // does. As shipped every setting keeps all, so nothing goes but what he asks for.
 
 import { createHash } from "node:crypto";
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { duringCleanup, retainedSources } from "../app/retained";
 import { lstat, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -81,7 +81,7 @@ export interface PruneDeps {
   /** Every job of the chat, as RPH holds it: a window is not removed while one is under way. None given: none is known. */
   jobsOfChat?(user: string, chat: string): Promise<JobView[]>;
   /** RPE's database, read at any time. */
-  db: Database;
+  db: PgDb;
   suggestions: TreeSuggestions;
   derived?: readonly DerivedMeans[];
   dropStored?(user: string, chat: string): Promise<{ kept: boolean }>;
@@ -127,8 +127,8 @@ export interface PrunePlan {
   take(by?: "you" | "tidy"): Promise<void>;
 }
 
-function chatFolder(deps: PruneDeps, user: string, chat: string): { loc: ChatLocation; disk: string } {
-  const folders = deps.chats.folders(user, chat);
+async function chatFolder(deps: PruneDeps, user: string, chat: string): Promise<{ loc: ChatLocation; disk: string }> {
+  const folders = await deps.chats.folders(user, chat);
   if (folders === null) throw new RouteError(404, `RPE has no folder for chat ${chat}.`);
   return { loc: { files: deps.files, character: folders.character, chat: folders.chat }, disk: join(deps.files, CHATS_FOLDER, folders.character, folders.chat) };
 }
@@ -221,7 +221,7 @@ interface Tally {
 
 /** Plans forgetting a closed session through RPH (and deleting its non-window folder files after), sparing any session whose chat is at work or whose earlier store is uncarried. */
 async function planSessionPrune(deps: PruneDeps, user: string, chat: string, sessions: string, id: string, earlier: readonly EarlierStore[], tally: Tally): Promise<Planned | null> {
-  if (retainedSources(deps.db, user, chat, "session", id)) return null;
+  if (await retainedSources(deps.db, user, chat, "session", id)) return null;
   const uncarriedStore = earlier.find((e) => "uncarried" in e.state && (e.session === id || e.sessions.includes(id)));
   if (uncarriedStore !== undefined && (await stat(uncarriedStore.path).then((s) => s.isFile(), () => false))) {
     tally.spared.push({ session: id, why: "uncarried", sessions: [], jobs: [] });
@@ -250,9 +250,12 @@ async function planSessionPrune(deps: PruneDeps, user: string, chat: string, ses
     tally.spared.push({ session: id, why: "uncarried", sessions: [], jobs: [] });
     return null;
   }
-  const dependent = (view: typeof fv) => view.sessions.some(s => retainedSources(deps.db, user, chat, "session", s))
-    || view.jobs.some(j => retainedSources(deps.db, user, chat, "job", j));
-  if (dependent(fv)) return null;
+  const dependent = async (view: typeof fv): Promise<boolean> => {
+    for (const s of view.sessions) if (await retainedSources(deps.db, user, chat, "session", s)) return true;
+    for (const j of view.jobs) if (await retainedSources(deps.db, user, chat, "job", j)) return true;
+    return false;
+  };
+  if (await dependent(fv)) return null;
   const disk = await sessionTaken(deps, folder);
   const files = (disk?.files ?? 0) + (disk === null && (fv.conversations > 0 || fv.entries > 0) ? Math.max(1, fv.conversations) : 0);
   const bytes = (disk?.bytes ?? 0) + fv.bytes;
@@ -267,7 +270,7 @@ async function planSessionPrune(deps: PruneDeps, user: string, chat: string, ses
     disks: [],
     run: async () => {
       const current = await deps.forget!(user, chat, id, { plan: true });
-      if ("refused" in current || current.uncarried !== undefined || dependent(current)) throw new RouteError(409, "unresolved");
+      if ("refused" in current || current.uncarried !== undefined || (await dependent(current))) throw new RouteError(409, "unresolved");
       const res = await deps.forget!(user, chat, id);
       if ("refused" in res) {
         if (res.refused === "working") {
@@ -289,33 +292,35 @@ async function planSessionPrune(deps: PruneDeps, user: string, chat: string, ses
 
 /** What `what` takes of one chat, by its setting or (for his presses of one chat) as asked; `taken`: folders already in the plan, which empty folders are not looked for inside; `name`: the window he named. */
 async function planChat(deps: PruneDeps, user: string, chat: string, what: PruneWhat, tally: Tally, taken: readonly string[] = [], name?: string | null): Promise<Planned[]> {
-  const retained = (session?: string) => {
+  const retained = async (session?: string): Promise<boolean> => {
     switch (what) {
       case "derived": case "empty-folders": return false;
-      case "suggestions": return retainedSources(deps.db, user, chat, "suggestions");
-      case "versions": return retainedSources(deps.db, user, chat, "notes");
-      case "turns": return deps.chats.retainsTurnFiles(user, chat, session);
+      case "suggestions": return await retainedSources(deps.db, user, chat, "suggestions");
+      case "versions": return await retainedSources(deps.db, user, chat, "notes");
+      case "turns": return await deps.chats.retainsTurnFiles(user, chat, session);
       case "sessions": case "closed-sessions": case "earlier-stores":
-        return retainedSources(deps.db, user, chat, "files") || retainedSources(deps.db, user, chat, "session", session);
-      case "workspace": return retainedSources(deps.db, user, chat, "files");
-      case "window": return deps.chats.retainsTurnFiles(user, chat, session);
-      default: return retainedSources(deps.db, user, chat);
+        return (await retainedSources(deps.db, user, chat, "files")) || (await retainedSources(deps.db, user, chat, "session", session));
+      case "workspace": return await retainedSources(deps.db, user, chat, "files");
+      case "window": return await deps.chats.retainsTurnFiles(user, chat, session);
+      default: return await retainedSources(deps.db, user, chat);
     }
   };
   const candidates = await chatCandidates(deps, user, chat, what, tally, taken, name);
-  return candidates.filter(p => {
+  const out: Planned[] = [];
+  for (const p of candidates) {
     const dependent = p.retained;
-    p.retained = () => retained(p.session) || dependent?.() === true;
-    return !p.retained();
-  });
+    p.retained = async () => (await retained(p.session)) || (await dependent?.()) === true;
+    if (!(await p.retained())) out.push(p);
+  }
+  return out;
 }
 
 async function chatCandidates(deps: PruneDeps, user: string, chat: string, what: PruneWhat, tally: Tally, taken: readonly string[], name?: string | null): Promise<Planned[]> {
-  const { loc, disk } = chatFolder(deps, user, chat);
+  const { loc, disk } = await chatFolder(deps, user, chat);
   const sessions = join(disk, SESSIONS_FOLDER);
   switch (what) {
     case "turns":
-      return await planTurnPrune(loc, await retentionOf(loc), new Set(), deps.chats.turnsBegun(user, chat));
+      return await planTurnPrune(loc, await retentionOf(loc), new Set(), await deps.chats.turnsBegun(user, chat));
     case "sessions": {
       // Every session not open nor at work; never a standing session, and never the windows of a scene.
       const on = await folderNames(sessions);
@@ -370,7 +375,10 @@ async function chatCandidates(deps: PruneDeps, user: string, chat: string, what:
         const filesCount = disks.some((d) => d.endsWith(`/${SESSION_DATABASE}`)) ? 1 : disks.length;
         out.push({
           kind: "earlier-store", session: e.session,
-          retained: () => e.sessions.some(id => retainedSources(deps.db, user, chat, "session", id)),
+          retained: async () => {
+            for (const id of e.sessions) if (await retainedSources(deps.db, user, chat, "session", id)) return true;
+            return false;
+          },
           path: below(deps.files, e.path),
           files: filesCount,
           bytes,
@@ -408,23 +416,25 @@ async function chatCandidates(deps: PruneDeps, user: string, chat: string, what:
     }
     case "suggestions": {
       const { decidedKept } = await deps.chats.suggestionLimits(user, chat);
-      const past = deps.suggestions.decidedPast(user, chat, decidedKept);
+      const past = await deps.suggestions.decidedPast(user, chat, decidedKept);
       return past.count > 0 ? [{ kind: "suggestions", path: `suggestions of ${chat}`, files: past.count, bytes: past.bytes, disks: [], run: async () => void (await deps.suggestions.pruneDecided(user, chat, decidedKept)) }] : [];
     }
     case "versions": {
       const kept = await versionsKeptOf(loc);
       const notes = new TreeNotes({ files: deps.files, db: deps.db, writes: deps.writes, chats: deps.chats });
-      const past = kept === null ? { ids: [], bytes: 0 } : notes.foldable(user, chat, kept);
+      const past = kept === null ? { ids: [], bytes: 0 } : await notes.foldable(user, chat, kept);
       return kept !== null && past.ids.length > 0 ? [{ kind: "note-versions", path: `note versions of ${chat}`, files: past.ids.length, bytes: past.bytes, disks: [], run: async () => void (await notes.fold(user, chat, kept)) }] : [];
     }
     case "rows": {
-      if (deps.chats.placed(user).find((c) => c.chat === chat)?.deleted == null) throw new RouteError(409, `Lumiverse has not deleted chat ${chat}: only a deleted chat's rows are pruned whole.`);
-      if (retainedSources(deps.db, user, chat)) return [];
-      const linked = deps.db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'message_link'").get()?.n === 1;
-      if (linked && (deps.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM message_link WHERE user = ? AND source_chat = ?").get(user, chat)?.n ?? 0) > 0) {
+      if ((await deps.chats.placed(user)).find((c) => c.chat === chat)?.deleted == null) throw new RouteError(409, `Lumiverse has not deleted chat ${chat}: only a deleted chat's rows are pruned whole.`);
+      if (await retainedSources(deps.db, user, chat)) return [];
+      const linked = (await deps.db.get<{ ok: number }>(
+        "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'message_link'",
+      )) !== null;
+      if (linked && ((await deps.db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM message_link WHERE "user" = $1 AND source_chat = $2', [user, chat]))?.n ?? 0) > 0) {
         throw new RouteError(409, `A chat made from chat ${chat} still reads its turns, so its rows stay until the last of them goes.`);
       }
-      const held = chatRows(deps.db, user, chat);
+      const held = await chatRows(deps.db, user, chat);
       if (held.length === 0) return [];
       return [
         {
@@ -435,9 +445,9 @@ async function chatCandidates(deps: PruneDeps, user: string, chat: string, what:
           disks: [],
           run: async () => {
             await deps.dropStored?.(user, chat);
-            await deps.writes.run((db) => {
-              if (retainedSources(db, user, chat)) throw new RouteError(409, "unresolved");
-              removeChatRows(db, user, chat);
+            await deps.writes.run(async (db) => {
+              if (await retainedSources(db, user, chat)) throw new RouteError(409, "unresolved");
+              await removeChatRows(db, user, chat);
             }, "removing a deleted chat's rows");
           },
         },
@@ -446,7 +456,7 @@ async function chatCandidates(deps: PruneDeps, user: string, chat: string, what:
     case "derived": {
       const out: Planned[] = [];
       for (const means of deps.derived ?? []) {
-        const held = chatRows(deps.db, user, chat, means.keeps);
+        const held = await chatRows(deps.db, user, chat, means.keeps);
         const outside = (await means.held?.(user, chat)) ?? { rows: 0, bytes: 0 };
         const rows = held.reduce((n, t) => n + t.rows, 0) + outside.rows;
         if (rows > 0) out.push({ kind: "derived-rows", path: `${means.name} of ${chat}`, files: rows, bytes: held.reduce((n, t) => n + t.bytes, 0) + outside.bytes, disks: [], run: () => means.drop(user, chat) });
@@ -454,8 +464,8 @@ async function chatCandidates(deps: PruneDeps, user: string, chat: string, what:
       return out;
     }
     case "chat": {
-      if (deps.chats.placed(user).find((c) => c.chat === chat)?.deleted == null) throw new RouteError(409, `Lumiverse has not deleted chat ${chat}: only a deleted chat's files are pruned whole.`);
-      if (retainedSources(deps.db, user, chat)) return [];
+      if ((await deps.chats.placed(user)).find((c) => c.chat === chat)?.deleted == null) throw new RouteError(409, `Lumiverse has not deleted chat ${chat}: only a deleted chat's files are pruned whole.`);
+      if (await retainedSources(deps.db, user, chat)) return [];
       // The folder goes whole; its standing sessions and its scenes' and own windows are named apart first, each counted once, so he sees them before he presses.
       const out: Planned[] = [];
       for (const id of (await folderNames(sessions)).filter((id) => isStandingSession(id))) {
@@ -488,10 +498,13 @@ async function planJobSessions(deps: PruneDeps, user: string): Promise<Planned[]
     const last = ended.length > 0 ? Math.max(...ended) : Math.max(0, ...(await filesOf(join(root, id))).map((f) => f.at));
     if (last >= before) continue;
     const one = await measure(join(root, id));
-    const retained = () => retainedSources(deps.db, user, undefined, "files")
-      || retainedSources(deps.db, user, undefined, "session", id)
-      || of.some(j => retainedSources(deps.db, user, undefined, "job", j.id));
-    if (retained()) continue;
+    const retained = async (): Promise<boolean> => {
+      if (await retainedSources(deps.db, user, undefined, "files")) return true;
+      if (await retainedSources(deps.db, user, undefined, "session", id)) return true;
+      for (const j of of) if (await retainedSources(deps.db, user, undefined, "job", j.id)) return true;
+      return false;
+    };
+    if (await retained()) continue;
     out.push({ kind: "job-session", retained, path: below(deps.files, join(root, id)), files: one.files, bytes: one.bytes, disks: [join(root, id)] });
   }
   return out;
@@ -507,9 +520,8 @@ async function planJobsEmpty(deps: PruneDeps, user: string, taken: readonly stri
 }
 
 /** The chats a prune of every chat takes from: those placed and not deleted, and with no turn going on. */
-function everyChat(deps: PruneDeps, user: string): string[] {
-  return deps.chats
-    .placed(user)
+async function everyChat(deps: PruneDeps, user: string): Promise<string[]> {
+  return (await deps.chats.placed(user))
     .filter((c) => c.deleted == null && !deps.turning(user, c.chat))
     .map((c) => c.chat);
 }
@@ -521,7 +533,7 @@ function everyChat(deps: PruneDeps, user: string): string[] {
 async function planEvery(deps: PruneDeps, user: string, kinds: readonly PruneWhat[], jobs: "none" | "empty" | "all", tally: Tally): Promise<{ planned: Planned[]; chats: string[] }> {
   const planned: Planned[] = [];
   const chats: string[] = [];
-  for (const chat of everyChat(deps, user)) {
+  for (const chat of await everyChat(deps, user)) {
     const before = planned.length;
     for (const what of kinds) {
       const taken = planned.flatMap((p) => (p.disks.length > 0 ? p.disks : p.kind === "session" ? [join(deps.files, p.path)] : []));
@@ -555,7 +567,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
   } else {
     const chat = chatNamed(ask);
     if (deps.turning(user, chat)) throw new RouteError(409, "A turn of this chat is going on: prune once it is over.");
-    if (ask.what !== "empty-folders" && ask.what !== "derived" && retainedSources(deps.db, user, chat, "scope")) throw new RouteError(409, "unresolved");
+    if (ask.what !== "empty-folders" && ask.what !== "derived" && (await retainedSources(deps.db, user, chat, "scope"))) throw new RouteError(409, "unresolved");
     planned = await planChat(deps, user, chat, ask.what, tally, [], ask.name);
     chats = [chat];
   }
@@ -571,11 +583,18 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
     spared: tally.spared,
     take: async (by = "you") => {
       if (backup !== null) await rm(join(deps.backups, backup.name), { force: true });
-      else await duringCleanup(deps.db, user, () => {
-        if (planned.some(p => p.retained?.())) throw new RouteError(409, "unresolved");
-        return takePlanned(planned);
+      else await duringCleanup(deps.db, user, async () => {
+        for (const p of planned) if (await p.retained?.()) throw new RouteError(409, "unresolved");
+        return await takePlanned(planned);
       });
-      if (by === "you") await deps.writes.run((db) => db.run("INSERT INTO tree_prune (user, at) VALUES (?, ?) ON CONFLICT (user) DO UPDATE SET at = excluded.at", [user, deps.now()]), "keeping when you last pruned");
+      if (by === "you") {
+        await deps.writes.run(async (db) => {
+          await db.run(
+            'INSERT INTO tree_prune ("user", at) VALUES ($1, $2) ON CONFLICT ("user") DO UPDATE SET at = EXCLUDED.at',
+            [user, deps.now()],
+          );
+        }, "keeping when you last pruned");
+      }
     },
   };
 }

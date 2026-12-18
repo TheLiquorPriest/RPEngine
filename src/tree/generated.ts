@@ -36,7 +36,7 @@ export class GeneratedFiles {
   /** Writes `text` as the generated file `name` at the top of the chat's folder, unless it holds that already. A chat RPE has not placed has no folder, so nothing is written. */
   async write(user: string, chat: string, name: string, text: string): Promise<GeneratedWrite> {
     if (!GENERATED_FILES.includes(name)) throw new Error(`${name} is not a file RPE makes at the top of a chat's folder: ${GENERATED_FILES.join(", ")}.`);
-    const folders = this.#d.chats.folders(user, chat);
+    const folders = await this.#d.chats.folders(user, chat);
     if (folders === null) return "unplaced";
     const disk = join(this.#d.files, CHATS_FOLDER, folders.character, folders.chat, name);
     return await oneFileAtATime(disk, async () => {

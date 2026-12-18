@@ -2,7 +2,7 @@
 // them, the chat's view of the tree for a user, and the checks every route puts on what a page names: a
 // path of the view, a chat, a level.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type { JsonObject, LayerLevel } from "rp-harness/contracts";
 import type { PartPreview, RunAs, StackPart } from "../shared/host-contracts";
 import { RouteError } from "../app";
@@ -34,7 +34,7 @@ export interface TreeRoutesDeps {
   files: string;
   chats: TreeChats;
   /** RPE's database: what updates changed of the shipped files, what agents wrote, and its own size. */
-  db: Database;
+  db: PgDb;
   /** How RPE's database takes a write: the application's write queue. */
   writes: TreeWrites;
   now(): number;
@@ -117,11 +117,12 @@ export interface RouteKit {
 export function routeKit(deps: TreeRoutesDeps): RouteKit {
   const versions = new FileVersions({ db: deps.db, writes: deps.writes, now: deps.now });
   const own = new OwnFiles({ files: deps.files, chats: deps.chats, writes: deps.writes, now: deps.now, versions, ...(deps.place === undefined ? {} : { place: deps.place }) });
-  const listingOf = (user: string, loc: ChatLocation): Promise<TreeFileEntry[]> => treeListing(loc, defaultStanding(deps.db, user));
+  const listingOf = async (user: string, loc: ChatLocation): Promise<TreeFileEntry[]> =>
+    await treeListing(loc, await defaultStanding(deps.db, user));
   const entryOf = async (user: string, loc: ChatLocation, path: string): Promise<TreeFileEntry | null> => {
     const lookup = await locate(loc, path);
     if (!lookup.ok || lookup.at.is !== "file" || lookup.at.disk === null) return null;
-    return await entryAt(await listingContext(loc, defaultStanding(deps.db, user)), lookup.at.level, lookup.at.rest, lookup.at.disk);
+    return await entryAt(await listingContext(loc, await defaultStanding(deps.db, user)), lookup.at.level, lookup.at.rest, lookup.at.disk);
   };
   const written = async (user: string, chat: string | null, path: string, level: LayerLevel): Promise<void> => void (await deps.written?.({ user, chat, path, level }));
   return { deps, own, versions, listingOf, entryOf, written };

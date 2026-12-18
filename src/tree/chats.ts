@@ -5,7 +5,7 @@
 // which of those versions stand in each chat's notes folder; the turn each chat's notes were last put at
 // (plan §5.1, `notes.ts`); the shipped defaults an update changed; and agents' suggestions.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgTx } from "../app";
 import { duringCleanup, retainedSources } from "../app/retained";
 import { mkdir, readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,282 +19,28 @@ import { FILE_VERSIONS_MIGRATION } from "./versions";
 
 /** How RPE's database takes a write: the application's write queue. */
 export interface TreeWrites {
-  run<T>(write: (db: Database) => T, label?: string): Promise<T>;
+  run<T>(write: (tx: PgTx) => Promise<T> | T, label?: string): Promise<T>;
 }
 
+/** Version metadata for the `files` area; all 15 tables are created by `ensureRpePostgresSchema`. */
 export const TREE_MIGRATIONS: readonly Migration[] = [
-  {
-    version: 1,
-    name: "chat folders and agents' writes",
-    sql: `
-CREATE TABLE tree_chat (
-  user TEXT NOT NULL,
-  chat TEXT NOT NULL,
-  character TEXT NOT NULL,
-  folder TEXT NOT NULL,
-  PRIMARY KEY (user, chat),
-  UNIQUE (user, character, folder)
-);
-CREATE TABLE tree_write (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user TEXT NOT NULL,
-  chat TEXT NOT NULL,
-  turn TEXT NOT NULL,
-  agent TEXT NOT NULL,
-  path TEXT NOT NULL,
-  before TEXT,
-  after TEXT,
-  at INTEGER NOT NULL
-);
-CREATE INDEX tree_write_turn ON tree_write (user, turn);
-`,
-  },
-  {
-    version: 2,
-    name: "whose level a chat's character folder is",
-    // Null for a chat placed before: it neither keeps a folder for its owner nor keeps another owner out.
-    sql: `
-ALTER TABLE tree_chat ADD COLUMN owner TEXT;
-CREATE INDEX tree_chat_owner ON tree_chat (user, owner);
-`,
-  },
-  {
-    version: 3,
-    name: "notes that follow the turn",
-    // A write's text after it (`text`, null for a delete and for a write recorded before this), and whether the lead dropped it. Which
-    // writes stand in each chat's notes folder (`tree_applied`): every note write recorded so far stood there when it was made. The
-    // turn each chat's notes were last put at (`tree_notes`): a chat with none has not been put at a turn yet, so a branch is started.
-    sql: `
-ALTER TABLE tree_write ADD COLUMN text TEXT;
-ALTER TABLE tree_write ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX tree_write_path ON tree_write (user, path);
-CREATE TABLE tree_applied (
-  user TEXT NOT NULL,
-  chat TEXT NOT NULL,
-  write_id INTEGER NOT NULL,
-  PRIMARY KEY (user, chat, write_id)
-);
-INSERT INTO tree_applied (user, chat, write_id) SELECT user, chat, id FROM tree_write WHERE path LIKE 'persistent-workspace/%';
-CREATE TABLE tree_notes (
-  user TEXT NOT NULL,
-  chat TEXT NOT NULL,
-  turn TEXT,
-  PRIMARY KEY (user, chat)
-);
-`,
-  },
-  {
-    version: 4,
-    name: "shipped defaults an update changed",
-    // By the file's path below the shipped level: its text before the update that last changed it, and when that update was laid out.
-    sql: `
-CREATE TABLE tree_default (
-  path TEXT PRIMARY KEY,
-  before TEXT NOT NULL,
-  at INTEGER NOT NULL
-);
-`,
-  },
-  {
-    version: 5,
-    name: "agents' suggestions",
-    sql: `
-CREATE TABLE tree_suggestion (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user TEXT NOT NULL,
-  chat TEXT NOT NULL,
-  turn TEXT,
-  agent TEXT NOT NULL,
-  path TEXT NOT NULL,
-  text TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  state TEXT NOT NULL,
-  decided INTEGER
-);
-CREATE INDEX tree_suggestion_chat ON tree_suggestion (user, chat, state);
-`,
-  },
-  {
-    version: 6,
-    name: "shipped defaults an update changed carry the user",
-    // The rows already there are the install's user's, given him in this same step (R-179).
-    up: (db, user) => {
-      db.run(`
-CREATE TABLE tree_default_user (
-  user TEXT NOT NULL,
-  path TEXT NOT NULL,
-  before TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (user, path)
-);`);
-      db.run("INSERT INTO tree_default_user (user, path, before, at) SELECT ?, path, before, at FROM tree_default", [user]);
-      db.run("DROP TABLE tree_default; ALTER TABLE tree_default_user RENAME TO tree_default;");
-    },
-  },
-  {
-    version: 7,
-    name: "Appendix B's names: note_version and suggestion",
-    sql: `
-ALTER TABLE tree_write RENAME TO note_version;
-DROP INDEX tree_write_turn;
-DROP INDEX tree_write_path;
-CREATE INDEX note_version_turn ON note_version (user, turn);
-CREATE INDEX note_version_path ON note_version (user, path);
-ALTER TABLE tree_suggestion RENAME TO suggestion;
-DROP INDEX tree_suggestion_chat;
-CREATE INDEX suggestion_chat ON suggestion (user, chat, state);
-`,
-  },
-  {
-    version: 8,
-    name: "every change an update made to a default, and when you wrote your own files",
-    // `tree_default` becomes one row for each file an update changed or took away (`removed`), numbered in the order updates came (`seq`),
-    // where it kept only the last change of each file. `tree_written`: when the user wrote one of their files through RPE (by its place below
-    // the tree's folder), and the last `seq` there had been then, which is what says which updates came after.
-    sql: `
-CREATE TABLE tree_default_updates (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  user TEXT NOT NULL,
-  path TEXT NOT NULL,
-  before TEXT NOT NULL,
-  removed INTEGER NOT NULL DEFAULT 0,
-  at INTEGER NOT NULL
-);
-INSERT INTO tree_default_updates (user, path, before, removed, at) SELECT user, path, before, 0, at FROM tree_default ORDER BY at;
-DROP TABLE tree_default;
-ALTER TABLE tree_default_updates RENAME TO tree_default;
-CREATE INDEX tree_default_path ON tree_default (user, path);
-CREATE TABLE tree_written (
-  user TEXT NOT NULL,
-  file TEXT NOT NULL,
-  seen INTEGER NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (user, file)
-);
-`,
-  },
-  {
-    version: 9,
-    name: "chats Lumiverse deleted, and when you last pruned",
-    // `tree_chat.deleted`: when RPE heard Lumiverse delete the chat. `tree_prune`: when the user last pruned anything the Storage page offers.
-    sql: `
-ALTER TABLE tree_chat ADD COLUMN deleted INTEGER;
-CREATE TABLE tree_prune (
-  user TEXT PRIMARY KEY,
-  at INTEGER NOT NULL
-);
-`,
-  },
-  {
-    version: 10,
-    name: "what each chat's folder takes, kept",
-    // By area, as `storage.ts` measures them: kept as the tree writes and prunes, and checked against the disk (`checked`) in the background.
-    sql: `
-CREATE TABLE tree_size (
-  user TEXT NOT NULL,
-  chat TEXT NOT NULL,
-  notes INTEGER NOT NULL,
-  turns INTEGER NOT NULL,
-  sessions INTEGER NOT NULL,
-  files INTEGER NOT NULL,
-  checked INTEGER NOT NULL,
-  PRIMARY KEY (user, chat)
-);
-`,
-  },
-  {
-    version: 11,
-    name: "what each chat's lasting workspace takes, kept",
-    // The workspace (item 10) apart from the rest of the chat's files: a chat measured before it counts its workspace with its files until it is measured again.
-    sql: `
-ALTER TABLE tree_size ADD COLUMN workspace INTEGER NOT NULL DEFAULT 0;
-`,
-  },
-  {
-    version: 12,
-    name: "the tidy's last run by itself",
-    // When the tidy last ran by itself (`tidy.ts`), and what it took by kind, as JSON, for the Storage page.
-    sql: `
-CREATE TABLE tree_tidy (
-  user TEXT PRIMARY KEY,
-  at INTEGER NOT NULL,
-  files INTEGER NOT NULL,
-  bytes INTEGER NOT NULL,
-  took TEXT NOT NULL
-);
-`,
-  },
+  { version: 1, name: "chat folders and agents' writes" },
+  { version: 2, name: "whose level a chat's character folder is" },
+  { version: 3, name: "notes that follow the turn" },
+  { version: 4, name: "shipped defaults an update changed" },
+  { version: 5, name: "agents' suggestions" },
+  { version: 6, name: "shipped defaults an update changed carry the user" },
+  { version: 7, name: "Appendix B's names: note_version and suggestion" },
+  { version: 8, name: "every change an update made to a default, and when you wrote your own files" },
+  { version: 9, name: "chats Lumiverse deleted, and when you last pruned" },
+  { version: 10, name: "what each chat's folder takes, kept" },
+  { version: 11, name: "what each chat's lasting workspace takes, kept" },
+  { version: 12, name: "the tidy's last run by itself" },
   FILE_VERSIONS_MIGRATION,
-  {
-    version: 14,
-    name: "the updates you settled for your own files",
-    // `tree_settled`: for a file of the user's (by its place below the tree's folder, as `tree_written` names it), the last `seq` of
-    // `tree_default` there had been when he settled what updates changed of the shipped file under it (took it into his file, or chose
-    // to keep his as it is), and when: the file waits again only when a later update changes that shipped file (D58).
-    sql: `
-CREATE TABLE tree_settled (
-  user TEXT NOT NULL,
-  file TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (user, file)
-);
-`,
-  },
+  { version: 14, name: "the updates you settled for your own files" },
   DEFAULT_ADDED_MIGRATION,
-  {
-    version: 16,
-    name: "what each chat's standing sessions and shared windows take, kept",
-    // Apart from its sessions' files and the rest of its files: every chat is measured again (`checked` 0), so none counts them with the rest.
-    sql: `
-ALTER TABLE tree_size ADD COLUMN standing INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE tree_size ADD COLUMN windows INTEGER NOT NULL DEFAULT 0;
-UPDATE tree_size SET checked = 0;
-`,
-  },
-  {
-    version: 17,
-    name: "per-agent carry record, comparison report, and binary turn write versions",
-    // `note_version`: `before_b64` / `text_b64` mark non-UTF8 binary file writes recorded against a turn (4.50).
-    // `tree_carried`: per-agent config keys carried into agent/profile folders, keyed by level and scope folder (`""` global, `<character>`, `<character>/<chat>`).
-    // `tree_carry_run`: scopes on which the install carry has already run, so post-carry edits to config files are flagged rather than overwritten.
-    // `tree_carry_report`: differences found by the harness comparison (`DefinitionsApi.compareAll`) at install, surfaced on the Agents page and the first message after update.
-    sql: `
-ALTER TABLE note_version ADD COLUMN before_b64 INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE note_version ADD COLUMN text_b64 INTEGER NOT NULL DEFAULT 0;
-CREATE TABLE tree_carried (
-  user TEXT NOT NULL,
-  level TEXT NOT NULL,
-  scope_key TEXT NOT NULL,
-  key_json TEXT NOT NULL,
-  value_json TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (user, level, scope_key, key_json)
-);
-CREATE INDEX tree_carried_scope ON tree_carried (user, level, scope_key);
-CREATE TABLE tree_carry_run (
-  user TEXT NOT NULL,
-  scope_key TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (user, scope_key)
-);
-CREATE TABLE tree_carry_report (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user TEXT NOT NULL,
-  chat TEXT,
-  at INTEGER NOT NULL,
-  compared INTEGER NOT NULL,
-  agent TEXT NOT NULL,
-  scenario TEXT NOT NULL,
-  key TEXT NOT NULL,
-  before_json TEXT NOT NULL,
-  now_json TEXT NOT NULL,
-  seen INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX tree_carry_report_user ON tree_carry_report (user, chat, seen);
-`,
-  },
+  { version: 16, name: "what each chat's standing sessions and shared windows take, kept" },
+  { version: 17, name: "per-agent carry record, comparison report, and binary turn write versions" },
 ];
 
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */
@@ -352,7 +98,7 @@ export interface ChatNamesRead {
  */
 export function chatPlacer(chats: TreeChats, reads: () => ChatNamesRead | null): (user: string, chat: string) => Promise<ChatFolders> {
   return async (user, chat) => {
-    const known = chats.folders(user, chat);
+    const known = await chats.folders(user, chat);
     if (known !== null) return await chats.laid(known);
     const at = reads();
     if (at === null) throw new RouteError(503, "RPE is not connected to Lumiverse, so it cannot make that chat's folder yet: try again once it is.");
@@ -365,14 +111,14 @@ export function chatPlacer(chats: TreeChats, reads: () => ChatNamesRead | null):
 
 export class TreeChats {
   constructor(
-    private readonly db: Database,
+    private readonly db: PgDb,
     private readonly writes: TreeWrites,
     private readonly files: string,
   ) {}
 
-  retainsTurnFiles(user: string, chat: string, session?: string): boolean {
-    return retainedSources(this.db, user, chat, "files")
-      || (session !== undefined && retainedSources(this.db, user, chat, "session", session));
+  async retainsTurnFiles(user: string, chat: string, session?: string): Promise<boolean> {
+    if (await retainedSources(this.db, user, chat, "files")) return true;
+    return session !== undefined && (await retainedSources(this.db, user, chat, "session", session));
   }
 
   duringCleanup<T>(user: string, remove: () => Promise<T>): Promise<T> {
@@ -380,28 +126,40 @@ export class TreeChats {
   }
 
   /** The chat's folders; null for a chat not placed yet. */
-  folders(user: string, chat: string): ChatFolders | null {
-    const row = this.db.query<{ character: string; folder: string }, [string, string]>("SELECT character, folder FROM tree_chat WHERE user = ? AND chat = ?").get(user, chat);
+  async folders(user: string, chat: string): Promise<ChatFolders | null> {
+    const row = await this.db.get<{ character: string; folder: string }>(
+      'SELECT "character", folder FROM tree_chat WHERE "user" = $1 AND chat = $2',
+      [user, chat],
+    );
     return row === null ? null : { character: row.character, chat: row.folder };
   }
 
   /** The chat's levels' limits on its suggestions (`suggestions.maxOpen`, `suggestions.decidedKept`), as its config files set them; the defaults for a chat not placed. */
   async suggestionLimits(user: string, chat: string): Promise<{ openMost: number; decidedKept: number }> {
-    const at = this.folders(user, chat);
+    const at = await this.folders(user, chat);
     const s = await treeSettingsOf({ files: this.files, character: at?.character ?? null, chat: at?.chat ?? null });
     return { openMost: s.suggestionsOpenMost, decidedKept: s.suggestionsDecidedKept };
   }
 
   /** When RPE's record of each of the chat's turns says it began, by the id's first letters a turn folder's name holds (`id8`); none where the store keeps no turns here. */
-  turnsBegun(user: string, chat: string): Map<string, number> {
-    const stored = this.db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn'").get()?.n === 1;
-    if (!stored) return new Map();
-    return new Map(this.db.query<{ id: string; created: number }, [string, string]>("SELECT id, created FROM turn WHERE user = ? AND chat = ?").all(user, chat).map((t) => [id8(t.id), t.created]));
+  async turnsBegun(user: string, chat: string): Promise<Map<string, number>> {
+    const stored = await this.db.get<{ ok: number }>(
+      "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'turn'",
+    );
+    if (stored === null) return new Map();
+    const rows = await this.db.all<{ id: string; created: number }>(
+      'SELECT id, created FROM turn WHERE "user" = $1 AND chat = $2',
+      [user, chat],
+    );
+    return new Map(rows.map((t) => [id8(t.id), t.created]));
   }
 
   /** Every chat placed for the user, each with when RPE heard that Lumiverse deleted it (null while it has not). */
-  placed(user: string): { chat: string; character: string; folder: string; deleted: number | null }[] {
-    return this.db.query<{ chat: string; character: string; folder: string; deleted: number | null }, [string]>("SELECT chat, character, folder, deleted FROM tree_chat WHERE user = ? ORDER BY chat").all(user);
+  async placed(user: string): Promise<{ chat: string; character: string; folder: string; deleted: number | null }[]> {
+    return await this.db.all<{ chat: string; character: string; folder: string; deleted: number | null }>(
+      'SELECT chat, "character", folder, deleted FROM tree_chat WHERE "user" = $1 ORDER BY chat',
+      [user],
+    );
   }
 
   /**
@@ -413,17 +171,17 @@ export class TreeChats {
    * the deleted chat's files like the rest. A chat RPE never placed has nothing here, and a chat already marked keeps its first mark.
    */
   async deleted(user: string, chat: string, at: number, going: ReadonlySet<string> = new Set()): Promise<void> {
-    const folders = this.folders(user, chat);
+    const folders = await this.folders(user, chat);
     if (folders === null) return;
-    await this.writes.run((db) => {
-      db.run("UPDATE tree_chat SET deleted = ? WHERE user = ? AND chat = ? AND deleted IS NULL", [at, user, chat]);
+    await this.writes.run(async (db) => {
+      await db.run('UPDATE tree_chat SET deleted = $1 WHERE "user" = $2 AND chat = $3 AND deleted IS NULL', [at, user, chat]);
       // What the folder took is not what it took: the Storage page measures it again.
-      db.run("DELETE FROM tree_size WHERE user = ? AND chat = ?", [user, chat]);
+      await db.run('DELETE FROM tree_size WHERE "user" = $1 AND chat = $2', [user, chat]);
     }, "marking a deleted chat");
     const sessions = join(this.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER);
     await this.duringCleanup(user, async () => {
       for (const name of await readdir(sessions).catch(() => [] as string[])) {
-        if (going.has(name) || isStandingSession(name) || this.retainsTurnFiles(user, chat, name)) continue;
+        if (going.has(name) || isStandingSession(name) || (await this.retainsTurnFiles(user, chat, name))) continue;
         const folder = join(sessions, name);
         const inside = await readdir(folder).catch(() => null);
         if (inside === null || !inside.includes(WINDOWS_FOLDER)) await rm(folder, { recursive: true, force: true });
@@ -434,27 +192,41 @@ export class TreeChats {
   }
 
   /** What each chat's folder takes, by area, as kept (`tree_size`), with when each was last checked against the disk. A chat measured never has no entry. */
-  sizesKept(user: string): Map<string, { areas: Record<StorageArea, number>; checked: number }> {
+  async sizesKept(user: string): Promise<Map<string, { areas: Record<StorageArea, number>; checked: number }>> {
+    const rows = await this.db.all<{ chat: string; checked: number } & Record<StorageArea, number>>(
+      'SELECT chat, notes, workspace, turns, sessions, standing, windows, files, checked FROM tree_size WHERE "user" = $1',
+      [user],
+    );
     return new Map(
-      this.db
-        .query<{ chat: string; checked: number } & Record<StorageArea, number>, [string]>("SELECT chat, notes, workspace, turns, sessions, standing, windows, files, checked FROM tree_size WHERE user = ?")
-        .all(user)
-        .map((r) => [r.chat, { areas: { notes: r.notes, workspace: r.workspace, turns: r.turns, sessions: r.sessions, standing: r.standing, windows: r.windows, files: r.files }, checked: r.checked }]),
+      rows.map((r) => [r.chat, { areas: { notes: r.notes, workspace: r.workspace, turns: r.turns, sessions: r.sessions, standing: r.standing, windows: r.windows, files: r.files }, checked: r.checked }]),
     );
   }
 
   /** Keeps what a chat's folder takes by area, as just measured on the disk. */
   async keepSizes(user: string, chat: string, areas: Record<StorageArea, number>, checked: number): Promise<void> {
-    await this.writes.run((db) => {
-      db.run("INSERT OR REPLACE INTO tree_size (user, chat, notes, workspace, turns, sessions, standing, windows, files, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [user, chat, areas.notes, areas.workspace, areas.turns, areas.sessions, areas.standing, areas.windows, areas.files, checked]);
+    await this.writes.run(async (db) => {
+      await db.run(
+        `INSERT INTO tree_size ("user", chat, notes, workspace, turns, sessions, standing, windows, files, checked)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT ("user", chat) DO UPDATE SET
+           notes = EXCLUDED.notes,
+           workspace = EXCLUDED.workspace,
+           turns = EXCLUDED.turns,
+           sessions = EXCLUDED.sessions,
+           standing = EXCLUDED.standing,
+           windows = EXCLUDED.windows,
+           files = EXCLUDED.files,
+           checked = EXCLUDED.checked`,
+        [user, chat, areas.notes, areas.workspace, areas.turns, areas.sessions, areas.standing, areas.windows, areas.files, checked],
+      );
     }, "keeping what a chat's folder takes");
   }
 
   /** A file of the chat grew by `delta` bytes (shrank, when negative): the kept size of its area follows, for a chat whose sizes are kept. */
   async grew(user: string, chat: string, area: StorageArea, delta: number): Promise<void> {
     if (delta === 0) return;
-    await this.writes.run((db) => {
-      db.run(`UPDATE tree_size SET ${area} = MAX(0, ${area} + ?) WHERE user = ? AND chat = ?`, [delta, user, chat]);
+    await this.writes.run(async (db) => {
+      await db.run(`UPDATE tree_size SET ${area} = GREATEST(0, ${area} + $1) WHERE "user" = $2 AND chat = $3`, [delta, user, chat]);
     }, "keeping what a chat's folder takes");
   }
 
@@ -471,20 +243,44 @@ export class TreeChats {
    * first letters agree are told apart by the whole id.
    */
   async place(user: string, chat: string, names: ChatNames): Promise<ChatFolders> {
-    const known = this.folders(user, chat);
+    const known = await this.folders(user, chat);
     if (known !== null) return await this.laid(known);
     const level = names.character ?? { id: chat, name: names.chat.name };
     const owner = names.character === null ? `chat:${chat}` : `character:${names.character.id}`;
-    const chosen = await this.writes.run((db) => {
-      const again = db.query<{ character: string; folder: string }, [string, string]>("SELECT character, folder FROM tree_chat WHERE user = ? AND chat = ?").get(user, chat);
+    const chosen = await this.writes.run(async (db) => {
+      const again = await db.get<{ character: string; folder: string }>(
+        'SELECT "character", folder FROM tree_chat WHERE "user" = $1 AND chat = $2',
+        [user, chat],
+      );
       if (again !== null) return { character: again.character, chat: again.folder };
-      const kept = db.query<{ character: string }, [string, string]>("SELECT character FROM tree_chat WHERE user = ? AND owner = ? LIMIT 1").get(user, owner);
-      const othersLevel = (folder: string): boolean => db.query<{ n: number }, [string, string, string]>("SELECT count(*) AS n FROM tree_chat WHERE user = ? AND character = ? AND owner IS NOT NULL AND owner <> ?").get(user, folder, owner)?.n !== 0;
-      const character = kept?.character ?? firstFree(folderFor(level.name, level.id), `${folderFor(level.name, level.id)}-${wholeId(level.id)}`, othersLevel);
-      const taken = (folder: string): boolean => db.query<{ n: number }, [string, string, string]>("SELECT count(*) AS n FROM tree_chat WHERE user = ? AND character = ? AND folder = ?").get(user, character, folder)?.n !== 0;
+      const kept = await db.get<{ character: string }>(
+        'SELECT "character" FROM tree_chat WHERE "user" = $1 AND owner = $2 LIMIT 1',
+        [user, owner],
+      );
+      let character = kept?.character;
+      if (character === undefined) {
+        const shortChar = folderFor(level.name, level.id);
+        const longChar = `${shortChar}-${wholeId(level.id)}`;
+        const takenChars = new Set(
+          (await db.all<{ character: string }>(
+            'SELECT DISTINCT "character" FROM tree_chat WHERE "user" = $1 AND owner IS NOT NULL AND owner <> $2',
+            [user, owner],
+          )).map((r) => r.character),
+        );
+        character = firstFree(shortChar, longChar, (folder) => takenChars.has(folder));
+      }
+      const takenFolders = new Set(
+        (await db.all<{ folder: string }>(
+          'SELECT folder FROM tree_chat WHERE "user" = $1 AND "character" = $2',
+          [user, character],
+        )).map((r) => r.folder),
+      );
       const short = folderFor(names.chat.name, chat);
-      const folder = firstFree(short, `${short}-${wholeId(chat)}`, taken);
-      db.run("INSERT INTO tree_chat (user, chat, character, folder, owner) VALUES (?, ?, ?, ?, ?)", [user, chat, character, folder, owner]);
+      const folder = firstFree(short, `${short}-${wholeId(chat)}`, (f) => takenFolders.has(f));
+      await db.run(
+        'INSERT INTO tree_chat ("user", chat, "character", folder, owner) VALUES ($1, $2, $3, $4, $5)',
+        [user, chat, character, folder, owner],
+      );
       return { character, chat: folder };
     }, "placing a chat's folders");
     await layLevels(this.files, chosen);

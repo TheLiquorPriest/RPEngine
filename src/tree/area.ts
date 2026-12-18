@@ -74,7 +74,7 @@ export function treeArea(takes: () => TreeTakes): Area {
       }
       const check = async (): Promise<void> => {
         const { recheckHours } = await treeSettingsOf({ files: at.paths.files, character: null, chat: null }, at.log);
-        measurer?.requestStale(user, recheckHours * 3_600_000);
+        await measurer?.requestStale(user, recheckHours * 3_600_000);
       };
       await check();
       timer = setInterval(() => void check(), 3_600_000);

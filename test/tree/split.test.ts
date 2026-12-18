@@ -21,13 +21,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
 import type { ListedDefinition } from "../../src/shared/host-contracts";
-import { openDatabase, WriteQueue } from "../../src/app/database";
+import { WriteQueue } from "../../src/app";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { createRegistry } from "../../src/engine/registry-impl";
 import { ALL_PACKS } from "../../src/packs/index";
 import { chipsOf } from "../../src/play/panel-reads";
 import { CARRY_REPORT_CHIP, WHOLE_FILES_CHIP } from "../../src/shared/state-view";
-import { openStore, STORE_MIGRATIONS } from "../../src/store";
+import { openStore } from "../../src/store";
+import { openTestPgDb } from "../helpers/pg-test";
 import {
   FileVersions,
   layDefaults,
@@ -84,8 +85,10 @@ const SHIPPED_RULE_V2 = "---\nname: tides\ndescription: Tide rule.\n---\nLine on
 
 describe("whole-file definition split press, Bring all up to date, and first-message gate (4.62)", () => {
   const dirs: string[] = [];
+  const closes: (() => Promise<void>)[] = [];
 
   afterEach(async () => {
+    for (const close of closes.splice(0)) await close();
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
 
@@ -108,20 +111,19 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     await put(rpe, ".agents/gm.md", SHIPPED_GM_V1);
     await put(rpe, ".rules/tides.md", SHIPPED_RULE_V1);
 
-    const db = openDatabase(join(root, "rpe.db"), 2_000);
+    const pg = await openTestPgDb();
+    const db = pg.db;
     let clock = 1_700_000_000_000;
     const now = () => (clock += 100);
     const migrations = new Migrations();
     migrations.add("files", TREE_MIGRATIONS);
-    migrations.add("store", STORE_MIGRATIONS);
-    migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now });
-    // Ensure `kv`, `turn_ledger_meta`, `approval`, and `chip` tables exist for WholeFileGate & chipsOf tests.
-    db.run("CREATE TABLE IF NOT EXISTS kv (user TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (user, key))");
-    db.run("CREATE TABLE IF NOT EXISTS turn_ledger_meta (user TEXT NOT NULL, turn TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, extra TEXT, PRIMARY KEY (user, turn, kind, key))");
-    db.run("CREATE TABLE IF NOT EXISTS approval (user TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, turn TEXT, tool TEXT NOT NULL, lane TEXT NOT NULL, state TEXT NOT NULL, asked INTEGER NOT NULL, PRIMARY KEY (user, id))");
-    db.run("CREATE TABLE IF NOT EXISTS chip (user TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, turn TEXT, source TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (user, id))");
+    await migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now });
 
     const writes = new WriteQueue(db, 50);
+    closes.push(async () => {
+      await writes.close();
+      await pg.close();
+    });
     const chats = new TreeChats(db, writes, files);
     const versions = new FileVersions({ db, writes, now });
     const scratch = join(root, "scratch");
@@ -156,7 +158,7 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
       stack: async () => [],
       preview: async () => ({ part: { fields: [], missing: [], problems: [] }, values: null }),
       apply: async () => ({ session: null }),
-      place: async (u, c) => chats.folders(u, c) ?? (await chats.place(u, c, { character: { id: "char-wren", name: "Wren" }, chat: { name: "Drowned Bell" } })),
+      place: async (u, c) => (await chats.folders(u, c)) ?? (await chats.place(u, c, { character: { id: "char-wren", name: "Wren" }, chat: { name: "Drowned Bell" } })),
       sessions: async () => [],
       standing: async () => [],
       jobsOfNoChat: async () => [],
@@ -171,7 +173,7 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
   }
 
   test("1. carries ONLY differing header lines that are in force; overridden lines never come into force", async () => {
-    const { files, splitDeps, db } = await makeEnv();
+    const { files, splitDeps } = await makeEnv();
 
     // Global whole-file copy of gm changing BOTH `model: Strong` and `effort: high`, with unchanged body.
     const userGm = SHIPPED_GM_V1.replace("model: default", "model: Strong").replace("effort: medium", "effort: high");
@@ -200,12 +202,10 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     expect(cfg.connection).toBe("Strong");
     // `effort` MUST remain `low` — the overridden `high` never came into force!
     expect(cfg.effort).toBe("low");
-
-    db.close();
   });
 
   test("2. profile and connection-effort overrides are listed with warnings and carried only on explicit choice", async () => {
-    const { files, splitDeps, folders, db } = await makeEnv();
+    const { files, splitDeps, folders } = await makeEnv();
 
     // User sets a profile in force for the chat that sets `gm` connection and effort.
     await put(files, `chats/${folders.character}/${folders.chat}/RPE.yml`, "profile: fast\n");
@@ -230,12 +230,10 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     const cfg = YAML.parse(await readFile(join(files, ".agents/gm/config.yml"), "utf8")) as Record<string, unknown>;
     expect(cfg.connection).toBe("Strong");
     expect(cfg.effort).toBeUndefined();
-
-    db.close();
   });
 
   test("3. lists that differ are carried entry by entry; order-only changes are reported and not carried", async () => {
-    const { files, splitDeps, db } = await makeEnv();
+    const { files, splitDeps } = await makeEnv();
 
     const userGm = [
       "---",
@@ -299,12 +297,10 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     };
     expect(permsYml.speak.director).toBe("yes");
     expect(permsYml.speak.keeper).toBe("no");
-
-    db.close();
   });
 
   test("4. changed body keeps system-prompt.md with prompt.identity: off, lists shipped parts, and preserves removed .md as version EVEN WHEN files.versionsKept is 0", async () => {
-    const { files, splitDeps, versions, db } = await makeEnv();
+    const { files, splitDeps, versions } = await makeEnv();
 
     // Set `files.versionsKept: 0` globally!
     await put(files, "RPE-global.yml", "files:\n  versionsKept: 0\n");
@@ -333,16 +329,14 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     expect(ctxYml.prompt.identity).toBe("off");
 
     // Removed `.md` file was STILL preserved as a file version even though `files.versionsKept` is `0`!
-    const keptVersions = versions.list(USER, ".agents/gm.md");
+    const keptVersions = await versions.list(USER, ".agents/gm.md");
     expect(keptVersions.length).toBeGreaterThanOrEqual(1);
-    const savedVersion = versions.read(USER, ".agents/gm.md", res.version!);
+    const savedVersion = await versions.read(USER, ".agents/gm.md", res.version!);
     expect(savedVersion?.text).toBe(customBodyGm);
-
-    db.close();
   });
 
   test("5. whole file not made from any shipped text (own agent) splits whole into YAML files + system-prompt.md", async () => {
-    const { files, splitDeps, versions, db } = await makeEnv();
+    const { files, splitDeps, versions } = await makeEnv();
 
     const ownAgent = [
       "---",
@@ -382,13 +376,11 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     };
     expect(ctxYml.reads["ALL-AGENTS"]).toBe("on");
     expect(ctxYml.prompt?.identity).toBeUndefined();
-    expect(versions.list(USER, ".agents/lantern-keeper.md").length).toBeGreaterThanOrEqual(1);
-
-    db.close();
+    expect((await versions.list(USER, ".agents/lantern-keeper.md")).length).toBeGreaterThanOrEqual(1);
   });
 
   test("6. Bring all up to date applies clean file updates and clean whole-file splits, listing remaining ones", async () => {
-    const { files, service, folders, db } = await makeEnv();
+    const { files, service, folders } = await makeEnv();
 
     // Clean update: user copy of tides rule that changed a different line from v2.
     await put(files, ".rules/tides.md", "---\nname: tides\ndescription: Tide rule.\n---\nLine one, custom.\nLine two.\n");
@@ -416,8 +408,6 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     expect(await exists(join(files, ".agents/gm/config.yml"))).toBe(true);
     expect(await readFile(join(files, ".rules/tides.md"), "utf8")).toContain("Line two, updated.");
     expect(await exists(join(files, `chats/${folders.character}/${folders.chat}/agents/gm.md`))).toBe(true);
-
-    db.close();
   });
 
   test("7. first-message whole-file gate & chips name character/ensemble first, record on turn ledger, and show carry report chip", async () => {

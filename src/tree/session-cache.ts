@@ -46,14 +46,14 @@ export class SessionCache {
     this.#d = deps;
   }
 
-  #folder(user: string, chat: string, session: string): string | null {
-    const folders = this.#d.chats.folders(user, chat);
+  async #folder(user: string, chat: string, session: string): Promise<string | null> {
+    const folders = await this.#d.chats.folders(user, chat);
     return folders === null ? null : join(this.#d.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER, session, CACHE_FOLDER);
   }
 
   /** Keeps `text` in the session's cache as `name`, unless a file of that name is there: the name says what it is drawn from, so one there holds. */
   async keep(user: string, chat: string, session: string, name: string, text: string): Promise<CacheKept> {
-    const folder = this.#folder(user, chat, session);
+    const folder = await this.#folder(user, chat, session);
     if (folder === null) return "unplaced";
     const disk = join(folder, name);
     return await oneFileAtATime(disk, async () => {
@@ -66,7 +66,7 @@ export class SessionCache {
 
   /** The files of RPE's the session's cache holds, by name, as `kind` is when given. */
   async held(user: string, chat: string, session: string, kind?: CacheKind): Promise<string[]> {
-    const folder = this.#folder(user, chat, session);
+    const folder = await this.#folder(user, chat, session);
     if (folder === null) return [];
     const names = await readdir(folder).catch(() => [] as string[]);
     return names.filter((n) => (kind === undefined ? KINDS : [kind]).some((k) => n.startsWith(`${k}-`)) && n.endsWith(".md")).sort();

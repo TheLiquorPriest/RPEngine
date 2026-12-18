@@ -6,7 +6,7 @@
 // files, what the migration carried, the shipped level, the database, the migration's backups, the copies of
 // the database made before migrations, and the archives `rpe backup` made. It measures; it decides nothing.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { LayerLevel } from "rp-harness/contracts";
@@ -104,7 +104,7 @@ export interface StorageKinds {
 export interface KindsDeps {
   files: string;
   chats: TreeChats;
-  db: Database;
+  db: PgDb;
   /** The data folder's backups. */
   backups: string;
   /** How many copies of the database taken before migrations are kept (`database.copiesKept`). */
@@ -216,7 +216,8 @@ export async function jobSessions(files: string, standing?: Tally): Promise<Tall
 
 /** The empty folders RPE drew and a tidy would remove: inside each chat's sessions' folders and those of jobs of no chat, never the `sessions/` the layout makes. */
 export async function emptySessionFolders(files: string, chats: TreeChats, user: string): Promise<string[]> {
-  const roots = [join(files, JOBS_FOLDER, SESSIONS_FOLDER), ...chats.placed(user).map((c) => join(files, CHATS_FOLDER, c.character, c.folder, SESSIONS_FOLDER))];
+  const placed = await chats.placed(user);
+  const roots = [join(files, JOBS_FOLDER, SESSIONS_FOLDER), ...placed.map((c) => join(files, CHATS_FOLDER, c.character, c.folder, SESSIONS_FOLDER))];
   return (await Promise.all(roots.map((root) => emptyFolders(root)))).flat();
 }
 
@@ -227,7 +228,7 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
   await tally(none, "global", totals, "");
   await tally(none, "shipped", totals, "");
   const characters = new Set<string>();
-  for (const c of deps.chats.placed(user)) {
+  for (const c of await deps.chats.placed(user)) {
     const loc: ChatLocation = { files: deps.files, character: c.character, chat: c.folder };
     if (!characters.has(c.character)) {
       characters.add(c.character);
@@ -245,16 +246,22 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
   const global = await treeSettingsOf(none);
   const keep = await keepSettingsOf(none);
   const versionsKept = await versionsKeptOf(none);
-  const versions = deps.db.query<{ n: number; bytes: number; oldest: number | null }, [string]>("SELECT count(*) AS n, COALESCE(sum(COALESCE(length(before), 0) + COALESCE(length(after), 0) + COALESCE(length(text), 0)), 0) AS bytes, min(at) AS oldest FROM note_version WHERE user = ?").get(user);
-  const suggestions = deps.db.query<{ n: number; bytes: number; oldest: number | null }, [string]>("SELECT count(*) AS n, COALESCE(sum(length(text) + length(reason)), 0) AS bytes, min(at) AS oldest FROM suggestion WHERE user = ?").get(user);
-  const database = deps.db.filename === "" || deps.db.filename === ":memory:" ? 0 : (await stat(deps.db.filename).then((s) => s.size, () => 0)) + (await stat(`${deps.db.filename}-wal`).then((s) => s.size, () => 0));
+  const versions = await deps.db.get<{ n: number; bytes: number; oldest: number | null }>(
+    'SELECT count(*)::bigint AS n, COALESCE(SUM(COALESCE(length(before), 0) + COALESCE(length(after), 0) + COALESCE(length(text), 0)), 0)::bigint AS bytes, min(at)::bigint AS oldest FROM note_version WHERE "user" = $1',
+    [user],
+  );
+  const suggestions = await deps.db.get<{ n: number; bytes: number; oldest: number | null }>(
+    'SELECT count(*)::bigint AS n, COALESCE(SUM(length(text) + length(reason)), 0)::bigint AS bytes, min(at)::bigint AS oldest FROM suggestion WHERE "user" = $1',
+    [user],
+  );
+  const database = (await deps.db.get<{ bytes: number }>("SELECT pg_database_size(current_database())::bigint AS bytes"))?.bytes ?? 0;
   const backups = await listBackups(deps.backups);
   const ofBackups = (kind: "migration" | "copy" | "archive"): Tally => {
     const t = empty();
     for (const b of backups.filter((x) => x.kind === kind)) add(t, b.bytes, b.at);
     return t;
   };
-  const lastPrune = deps.db.query<{ at: number }, [string]>("SELECT at FROM tree_prune WHERE user = ?").get(user)?.at ?? null;
+  const lastPrune = (await deps.db.get<{ at: number }>('SELECT at FROM tree_prune WHERE "user" = $1', [user]))?.at ?? null;
   const of = (kind: KindId, t: Tally, kept: KeptFor): StorageKind => {
     const note = KIND_NOTES[kind];
     const prune = KIND_PRUNES[kind];
@@ -287,6 +294,6 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
       of("archives", ofBackups("archive"), { by: "never" }),
     ],
     lastPrune,
-    lastTidy: lastTidy(deps.db, user),
+    lastTidy: await lastTidy(deps.db, user),
   };
 }

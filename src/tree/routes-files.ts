@@ -94,7 +94,7 @@ export function fileRoutes(kit: RouteKit, files: YourFiles) {
       handle: async ({ user, query }) => {
         const chat = chatOf(query.chat);
         // A chat RPE has not played yet is placed as its first turn places it, so its levels have folders; where RPE cannot (Lumiverse is out of reach), its view is the shipped and global levels' alone.
-        const loc = await own.locationFor(user, chat).catch(() => own.locationOf(user, chat));
+        const loc = await own.locationFor(user, chat).catch(async () => await own.locationOf(user, chat));
         return { files: await kit.listingOf(user, loc) };
       },
     }),
@@ -185,7 +185,7 @@ export function fileRoutes(kit: RouteKit, files: YourFiles) {
       does: "One file of the tree whole, as it is on disk, for a download: its bytes with its name. `chat` (a query) names the chat whose view the path is of; with none, the shipped level and the user's own.",
       answers: "the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file",
       raw: async (request, { params, user }) => {
-        const loc = own.locationOf(user, chatOf(new URL(request.url).searchParams.get("chat")));
+        const loc = await own.locationOf(user, chatOf(new URL(request.url).searchParams.get("chat")));
         const at = await own.found(loc, viewPathOf(params["*"]));
         if (at.is !== "file") throw new RouteError(404, `The tree has no file ${at.path}.`);
         const name = at.rest.at(-1) ?? "file";
@@ -255,7 +255,7 @@ export function fileRoutes(kit: RouteKit, files: YourFiles) {
       reply: pinsReply,
       handle: async ({ user, query }) => {
         const chat = chatOf(query.chat);
-        const loc = own.locationOf(user, chat);
+        const loc = await own.locationOf(user, chat);
         const [names, definitions] = await Promise.all([namesInForce(loc), deps.guidance(user, chat).definitions()]);
         const named = new Set(definitions.map((d) => d.name));
         return {

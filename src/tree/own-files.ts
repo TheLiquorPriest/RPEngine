@@ -51,8 +51,8 @@ export class OwnFiles {
   }
 
   /** The chat's view of the tree, for the user; with no chat, the shipped and global levels alone. */
-  locationOf(user: string, chat: string | null): ChatLocation {
-    const folders = chat === null ? null : this.#d.chats.folders(user, chat);
+  async locationOf(user: string, chat: string | null): Promise<ChatLocation> {
+    const folders = chat === null ? null : await this.#d.chats.folders(user, chat);
     return { files: this.#d.files, character: folders?.character ?? null, chat: folders?.chat ?? null };
   }
 
@@ -63,7 +63,7 @@ export class OwnFiles {
    */
   async locationFor(user: string, chat: string | null): Promise<ChatLocation> {
     if (chat !== null && this.#d.place !== undefined) await this.#d.place(user, chat);
-    return this.locationOf(user, chat);
+    return await this.locationOf(user, chat);
   }
 
   /** A path of the view, found, wherever it is on disk or whether it has a place there yet; a 400 for one that is not a path, a 404 for one the view does not hold. */
@@ -170,7 +170,7 @@ export class OwnFiles {
       await rm(at.disk, { force: true });
     });
     if (keptHash === null || this.#d.versions === undefined) return null;
-    return this.#d.versions.list(user, key).find((v) => v.hash === keptHash)?.at ?? null;
+    return (await this.#d.versions.list(user, key)).find((v) => v.hash === keptHash)?.at ?? null;
   }
 
   /**

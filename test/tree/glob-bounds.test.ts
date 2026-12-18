@@ -65,7 +65,7 @@ test("file_find by glob stops with partial results and stopped.time when directo
 
 test("file_find by glob stops with stopped.time when visited entries reach GLOB_MAX_ENTRIES", async () => {
   const base = tree.port.disk;
-  const at = tree.chats.folders(KIT_SEED.scope.user, KIT_SEED.scope.chat)!;
+  const at = (await tree.chats.folders(KIT_SEED.scope.user, KIT_SEED.scope.chat))!;
   const targetDir = join(tree.files, CHATS_FOLDER, at.character, at.chat, NOTES_FOLDER, "huge");
   const seed = await tree.port.write(KIT_SEED.scope, `${NOTES_FOLDER}/huge/seed.md`, { op: "write", text: "seed\n" }, LEAD);
   expect(seed.status).toBe("written");

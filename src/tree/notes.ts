@@ -13,7 +13,7 @@
 //
 // Which turns stand at a turn's start is the turn lane's to say: the tree knows no turn tree.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { retainedSources } from "../app/retained";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -28,7 +28,7 @@ export interface NotesDeps {
   /** The tree's folder: the global level. */
   files: string;
   /** RPE's database, read at any time. */
-  db: Database;
+  db: PgDb;
   writes: TreeWrites;
   chats: TreeChats;
 }
@@ -61,7 +61,7 @@ interface WriteRow {
   /** The hash of what it left; null for a delete. */
   after: string | null;
   /** Its text after was kept (or it was a delete): it can be put back. */
-  whole: number;
+  whole: boolean;
   dropped: number;
   /** Stands in the chat's notes folder now. */
   stands: number;
@@ -103,8 +103,8 @@ export class TreeNotes {
     this.#d = deps;
   }
 
-  #location(user: string, chat: string): (ChatLocation & { character: string; chat: string }) | null {
-    const folders = this.#d.chats.folders(user, chat);
+  async #location(user: string, chat: string): Promise<(ChatLocation & { character: string; chat: string }) | null> {
+    const folders = await this.#d.chats.folders(user, chat);
     return folders === null ? null : { files: this.#d.files, character: folders.character, chat: folders.chat };
   }
 
@@ -114,22 +114,27 @@ export class TreeNotes {
    */
   async follow(user: string, chat: string, at: NotesAt): Promise<NotesMoved> {
     const moved: NotesMoved = { undone: 0, redone: 0, kept: [], started: 0 };
-    const loc = this.#location(user, chat);
+    const loc = await this.#location(user, chat);
     if (loc === null) return moved;
-    const first = this.#d.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM tree_notes WHERE user = ? AND chat = ?").get(user, chat)?.n === 0;
+    const first = ((await this.#d.db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM tree_notes WHERE "user" = $1 AND chat = $2', [user, chat]))?.n ?? 0) === 0;
     if (first && at.branchOf !== null) moved.started = await this.#start(user, loc, at.branchOf, chat);
     const standing = new Set(at.turns);
-    const rows = this.#d.db
-      .query<WriteRow, [string, string, string]>(
-        `SELECT ${COLUMNS}, 1 AS stands FROM tree_applied a JOIN note_version w ON w.id = a.write_id WHERE a.user = ?1 AND a.chat = ?2
-         UNION ALL
-         SELECT ${COLUMNS}, 0 AS stands FROM note_version w WHERE w.user = ?1 AND w.dropped = 0 AND w.turn IN (SELECT value FROM json_each(?3))
-           AND NOT EXISTS (SELECT 1 FROM tree_applied a WHERE a.user = ?1 AND a.chat = ?2 AND a.write_id = w.id)`,
-      )
-      .all(user, chat, JSON.stringify(at.turns));
+    const turnIn = at.turns.length === 0 ? "FALSE" : `w.turn IN (${at.turns.map((_, i) => `$${i + 3}`).join(", ")})`;
+    const rows = await this.#d.db.all<WriteRow>(
+      `SELECT ${COLUMNS}, 1 AS stands FROM tree_applied a JOIN note_version w ON w.id = a.write_id WHERE a."user" = $1 AND a.chat = $2
+       UNION ALL
+       SELECT ${COLUMNS}, 0 AS stands FROM note_version w WHERE w."user" = $1 AND w.dropped = 0 AND ${turnIn}
+         AND NOT EXISTS (SELECT 1 FROM tree_applied a WHERE a."user" = $1 AND a.chat = $2 AND a.write_id = w.id)`,
+      [user, chat, ...at.turns],
+    );
     await this.#move(user, chat, loc, rows, (w) => w.dropped === 0 && standing.has(w.turn), moved);
     await this.#d.writes.run(
-      (db) => db.run("INSERT INTO tree_notes (user, chat, turn) VALUES (?, ?, ?) ON CONFLICT (user, chat) DO UPDATE SET turn = excluded.turn", [user, chat, at.turns.at(-1) ?? null]),
+      async (db) => {
+        await db.run(
+          'INSERT INTO tree_notes ("user", chat, turn) VALUES ($1, $2, $3) ON CONFLICT ("user", chat) DO UPDATE SET turn = EXCLUDED.turn',
+          [user, chat, at.turns.at(-1) ?? null],
+        );
+      },
       "keeping the turn a chat's notes stand at",
     );
     // Versions of turns further back than the setting says, on every path that reaches them, are folded into the notes as they stand.
@@ -142,12 +147,18 @@ export class TreeNotes {
   async drop(user: string, chat: string, turn: string, agent: string): Promise<NotesMoved> {
     const moved: NotesMoved = { undone: 0, redone: 0, kept: [], started: 0 };
     const marked = await this.#d.writes.run(
-      (db) => db.query<{ id: number }, [string, string, string]>("UPDATE note_version SET dropped = 1 WHERE user = ? AND turn = ? AND dropped = 0 AND json_extract(agent, '$.id') = ? RETURNING id").all(user, turn, agent).length,
+      async (db) => (await db.all<{ id: number }>(
+        'UPDATE note_version SET dropped = 1 WHERE "user" = $1 AND turn = $2 AND dropped = 0 AND (agent::jsonb)->>\'id\' = $3 RETURNING id',
+        [user, turn, agent],
+      )).length,
       "dropping an agent's notes",
     );
-    const loc = this.#location(user, chat);
+    const loc = await this.#location(user, chat);
     if (marked === 0 || loc === null) return moved;
-    const rows = this.#d.db.query<WriteRow, [string, string]>(`SELECT ${COLUMNS}, 1 AS stands FROM tree_applied a JOIN note_version w ON w.id = a.write_id WHERE a.user = ? AND a.chat = ?`).all(user, chat);
+    const rows = await this.#d.db.all<WriteRow>(
+      `SELECT ${COLUMNS}, 1 AS stands FROM tree_applied a JOIN note_version w ON w.id = a.write_id WHERE a."user" = $1 AND a.chat = $2`,
+      [user, chat],
+    );
     await this.#move(user, chat, loc, rows, (w) => w.dropped === 0, moved);
     return moved;
   }
@@ -158,12 +169,17 @@ export class TreeNotes {
    * the store's `path_node`. Each is folded into the notes as they stand: the notes are not changed, the version goes, and a swipe or a
    * branch that reaches back that far leaves the notes as they stand.
    */
-  foldable(user: string, chat: string, kept: number): { ids: number[]; bytes: number } {
-    const stored = (name: string): boolean => this.#d.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.n === 1;
-    if (retainedSources(this.#d.db, user, chat, "notes") || !stored("path_node") || !stored("turn")) return { ids: [], bytes: 0 };
-    const nodes = this.#d.db
-      .query<{ key: string; prev: string | null; turn: string; depth: number }, [string, string]>("SELECT n.key, n.prev, n.turn, n.depth FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn WHERE n.user = ? AND t.chat = ?")
-      .all(user, chat);
+  async foldable(user: string, chat: string, kept: number): Promise<{ ids: number[]; bytes: number }> {
+    const stored = async (name: string): Promise<boolean> =>
+      (await this.#d.db.get<{ ok: number }>(
+        "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1",
+        [name],
+      )) !== null;
+    if ((await retainedSources(this.#d.db, user, chat, "notes")) || !(await stored("path_node")) || !(await stored("turn"))) return { ids: [], bytes: 0 };
+    const nodes = await this.#d.db.all<{ key: string; prev: string | null; turn: string; depth: number }>(
+      'SELECT n.key, n.prev, n.turn, n.depth FROM path_node n JOIN turn t ON t."user" = n."user" AND t.id = n.turn WHERE n."user" = $1 AND t.chat = $2',
+      [user, chat],
+    );
     const children = new Map<string, string[]>();
     for (const n of nodes) if (n.prev !== null) children.set(n.prev, [...(children.get(n.prev) ?? []), n.key]);
     // How far each node is from the newest end of the nearest path below it: the deepest first, so its followers are known.
@@ -177,20 +193,29 @@ export class TreeNotes {
     for (const n of nodes) ((back.get(n.key) ?? 0) > kept ? far : near).add(n.turn);
     const turns = [...far].filter((t) => !near.has(t));
     if (turns.length === 0) return { ids: [], bytes: 0 };
-    const rows = this.#d.db
-      .query<{ id: number; bytes: number }, [string, string, string]>("SELECT id, COALESCE(length(before), 0) + COALESCE(length(text), 0) AS bytes FROM note_version WHERE user = ? AND chat = ? AND turn IN (SELECT value FROM json_each(?))")
-      .all(user, chat, JSON.stringify(turns));
+    const turnIn = turns.map((_, i) => `$${i + 3}`).join(", ");
+    const rows = await this.#d.db.all<{ id: number; bytes: number }>(
+      `SELECT id, (COALESCE(length(before), 0) + COALESCE(length(text), 0))::bigint AS bytes FROM note_version WHERE "user" = $1 AND chat = $2 AND turn IN (${turnIn})`,
+      [user, chat, ...turns],
+    );
     return { ids: rows.map((r) => r.id), bytes: rows.reduce((sum, r) => sum + r.bytes, 0) };
   }
 
   /** Lets go of the versions `foldable` names, and of which of them stood in the notes folder: how many went. */
   async fold(user: string, chat: string, kept: number): Promise<number> {
-    const { ids } = this.foldable(user, chat, kept);
+    const { ids } = await this.foldable(user, chat, kept);
     if (ids.length === 0) return 0;
-    return await this.#d.writes.run((db) => {
-      if (retainedSources(db, user, chat, "notes")) return 0;
-      db.run("DELETE FROM tree_applied WHERE user = ?1 AND chat = ?2 AND write_id IN (SELECT value FROM json_each(?3))", [user, chat, JSON.stringify(ids)]);
-      db.run("DELETE FROM note_version WHERE user = ?1 AND chat = ?2 AND id IN (SELECT value FROM json_each(?3))", [user, chat, JSON.stringify(ids)]);
+    const idIn = ids.map((_, i) => `$${i + 3}`).join(", ");
+    return await this.#d.writes.run(async (db) => {
+      if (await retainedSources(db, user, chat, "notes")) return 0;
+      await db.run(
+        `DELETE FROM tree_applied WHERE "user" = $1 AND chat = $2 AND write_id IN (${idIn})`,
+        [user, chat, ...ids],
+      );
+      await db.run(
+        `DELETE FROM note_version WHERE "user" = $1 AND chat = $2 AND id IN (${idIn})`,
+        [user, chat, ...ids],
+      );
       return ids.length;
     }, "folding old note versions into the notes");
   }
@@ -201,9 +226,14 @@ export class TreeNotes {
    * earlier carried reply again puts its notes back as for RPE's own.
    */
   async recordVersion(user: string, chat: string, turn: string, path: string, before: string | null, after: string | null, by: { id: string; definition: string }, at: number, stands: boolean): Promise<void> {
-    await this.#d.writes.run((db) => {
-      const row = db.run("INSERT INTO note_version (user, chat, turn, agent, path, before, after, text, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [user, chat, turn, JSON.stringify(by), path, before, hashOf(after), after, at]);
-      if (stands) db.run("INSERT INTO tree_applied (user, chat, write_id) VALUES (?, ?, ?)", [user, chat, Number(row.lastInsertRowid)]);
+    await this.#d.writes.run(async (db) => {
+      const row = await db.get<{ id: number }>(
+        'INSERT INTO note_version ("user", chat, turn, agent, path, before, after, text, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id',
+        [user, chat, turn, JSON.stringify(by), path, before, hashOf(after), after, at],
+      );
+      if (stands && row !== null) {
+        await db.run('INSERT INTO tree_applied ("user", chat, write_id) VALUES ($1, $2, $3)', [user, chat, row.id]);
+      }
     }, "recording a carried note's version");
   }
 
@@ -212,16 +242,19 @@ export class TreeNotes {
    * them, so a later run that replaces the chat's imported turns leaves no version of a turn that is gone. RPE's own writes stay.
    */
   async forgetCarried(user: string, chat: string): Promise<void> {
-    await this.#d.writes.run((db) => {
-      const carried = "SELECT id FROM note_version WHERE user = ?1 AND chat = ?2 AND json_extract(agent, '$.id') = 'carried'";
-      db.run(`DELETE FROM tree_applied WHERE user = ?1 AND chat = ?2 AND write_id IN (${carried})`, [user, chat]);
-      db.run("DELETE FROM note_version WHERE user = ?1 AND chat = ?2 AND json_extract(agent, '$.id') = 'carried'", [user, chat]);
+    await this.#d.writes.run(async (db) => {
+      const carried = 'SELECT id FROM note_version WHERE "user" = $1 AND chat = $2 AND (agent::jsonb)->>\'id\' = \'carried\'';
+      await db.run(`DELETE FROM tree_applied WHERE "user" = $1 AND chat = $2 AND write_id IN (${carried})`, [user, chat]);
+      await db.run('DELETE FROM note_version WHERE "user" = $1 AND chat = $2 AND (agent::jsonb)->>\'id\' = \'carried\'', [user, chat]);
     }, "forgetting the note versions a migration carried");
   }
 
   /** What a write found and what it left, as raw bytes (supporting both UTF-8 text and binary writes). */
-  #texts(id: number): { before: Uint8Array | null; text: Uint8Array | null } {
-    const row = this.#d.db.query<{ before: string | null; text: string | null; before_b64: number; text_b64: number }, [number]>("SELECT before, text, before_b64, text_b64 FROM note_version WHERE id = ?").get(id);
+  async #texts(id: number): Promise<{ before: Uint8Array | null; text: Uint8Array | null }> {
+    const row = await this.#d.db.get<{ before: string | null; text: string | null; before_b64: number; text_b64: number }>(
+      "SELECT before, text, before_b64, text_b64 FROM note_version WHERE id = $1",
+      [id],
+    );
     return row === null ? { before: null, text: null } : { before: decodeStored(row.before, row.before_b64), text: decodeStored(row.text, row.text_b64) };
   }
 
@@ -250,14 +283,14 @@ export class TreeNotes {
             kept = true;
             break;
           }
-          data = this.#texts(w.id).before;
+          data = (await this.#texts(w.id)).before;
           undone.push(w);
         }
         // Put back, oldest first, each that the file holds what it was written over. A write recorded before its text was kept cannot be.
         const redone: WriteRow[] = [];
         for (const w of missing) {
-          if (w.whole === 0) continue;
-          const texts = this.#texts(w.id);
+          if (!w.whole) continue;
+          const texts = await this.#texts(w.id);
           if (hashOf(data) !== hashOf(texts.before)) {
             kept = true;
             continue;
@@ -273,9 +306,9 @@ export class TreeNotes {
           }
         }
         if (undone.length + redone.length > 0) {
-          await this.#d.writes.run((db) => {
-            for (const w of undone) db.run("DELETE FROM tree_applied WHERE user = ? AND chat = ? AND write_id = ?", [user, chat, w.id]);
-            for (const w of redone) db.run("INSERT OR IGNORE INTO tree_applied (user, chat, write_id) VALUES (?, ?, ?)", [user, chat, w.id]);
+          await this.#d.writes.run(async (db) => {
+            for (const w of undone) await db.run('DELETE FROM tree_applied WHERE "user" = $1 AND chat = $2 AND write_id = $3', [user, chat, w.id]);
+            for (const w of redone) await db.run('INSERT INTO tree_applied ("user", chat, write_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [user, chat, w.id]);
           }, "keeping which notes stand");
         }
         moved.undone += undone.length;
@@ -291,7 +324,7 @@ export class TreeNotes {
    * branch point. A branch whose folder holds notes already (a migration carried them) keeps its own.
    */
   async #start(user: string, loc: ChatLocation & { character: string; chat: string }, from: string, chat: string): Promise<number> {
-    const source = this.#location(user, from);
+    const source = await this.#location(user, from);
     const own = await locate(loc, NOTES_FOLDER);
     if (source === null || !own.ok || own.at.disk === null) return 0;
     if (own.at.is === "folder") for await (const e of walk(loc, "chat", [NOTES_FOLDER], own.at.disk, Number.POSITIVE_INFINITY)) if (!e.folder) return 0;
@@ -307,7 +340,12 @@ export class TreeNotes {
       started++;
     }
     await this.#d.writes.run(
-      (db) => db.run("INSERT OR IGNORE INTO tree_applied (user, chat, write_id) SELECT user, ?3, write_id FROM tree_applied WHERE user = ?1 AND chat = ?2", [user, from, chat]),
+      async (db) => {
+        await db.run(
+          'INSERT INTO tree_applied ("user", chat, write_id) SELECT "user", $3, write_id FROM tree_applied WHERE "user" = $1 AND chat = $2 ON CONFLICT DO NOTHING',
+          [user, from, chat],
+        );
+      },
       "starting a branch's notes",
     );
     return started;

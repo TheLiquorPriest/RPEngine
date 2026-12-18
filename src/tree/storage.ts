@@ -9,7 +9,7 @@
 // editor included) every `storage.recheckHours`. The Storage route answers from what is kept, a page of chats
 // at a time, and has any chat that is not kept, or whose check is old, measured in the background.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { TreeChats } from "./chats";
@@ -63,7 +63,7 @@ export interface NoteFiles {
 
 export interface StorageDeps {
   files: string;
-  db: Database;
+  db: PgDb;
 }
 
 async function sizeOf(path: string): Promise<number> {
@@ -130,9 +130,9 @@ export class ChatMeasurer {
   }
 
   /** Has every chat of the user that has no kept sizes, or whose check is older than `staleMs`, measured. */
-  requestStale(user: string, staleMs: number): void {
-    const kept = this.#d.chats.sizesKept(user);
-    for (const c of this.#d.chats.placed(user)) {
+  async requestStale(user: string, staleMs: number): Promise<void> {
+    const [kept, placed] = await Promise.all([this.#d.chats.sizesKept(user), this.#d.chats.placed(user)]);
+    for (const c of placed) {
       const k = kept.get(c.chat);
       if (k === undefined || this.#d.now() - k.checked > staleMs) this.request(user, c.chat);
     }
@@ -148,7 +148,7 @@ export class ChatMeasurer {
       const [key, chat] = this.#waiting.entries().next().value as [string, string];
       this.#waiting.delete(key);
       const user = key.slice(0, key.indexOf("\0"));
-      const folders = this.#d.chats.folders(user, chat);
+      const folders = await this.#d.chats.folders(user, chat);
       if (folders === null) continue;
       try {
         const areas = await measureFolder({ files: this.#d.files, character: folders.character, chat: folders.chat });
@@ -171,13 +171,13 @@ export interface StoragePage {
 /** What the tree and the database take, chat by chat and area by area, from the sizes kept; chats not measured, or not for long enough, are measured meanwhile. */
 export async function treeStorage(deps: StorageDeps & { chats: TreeChats; now(): number; measurer: ChatMeasurer }, user: string, page: StoragePage): Promise<TreeStorage> {
   const none: ChatLocation = { files: deps.files, character: null, chat: null };
-  const placed = deps.chats.placed(user);
+  const placed = await deps.chats.placed(user);
   const from = page.after === undefined ? 0 : placed.findIndex((c) => c.chat > (page.after as string));
   const shown = from < 0 ? [] : placed.slice(from, from + page.limit);
   const next = from >= 0 && from + page.limit < placed.length ? (shown.at(-1)?.chat ?? null) : null;
-  const kept = deps.chats.sizesKept(user);
-  const database = deps.db.filename === "" || deps.db.filename === ":memory:" ? 0 : (await sizeOf(deps.db.filename)) + (await sizeOf(`${deps.db.filename}-wal`));
-  const shares = rowShares(deps.db, user, database);
+  const kept = await deps.chats.sizesKept(user);
+  const database = (await deps.db.get<{ bytes: number }>("SELECT pg_database_size(current_database())::bigint AS bytes"))?.bytes ?? 0;
+  const shares = await rowShares(deps.db, user, database);
   const chats = shown.map((row): ChatStorage => {
     const k = kept.get(row.chat);
     if (k === undefined || deps.now() - k.checked > page.staleMs) deps.measurer.request(user, row.chat);
@@ -195,7 +195,11 @@ export async function noteFiles(deps: StorageDeps, loc: ChatLocation, user: stri
   if (notes.ok) for await (const f of sized(loc, notes.at)) sizes.set(f.rest.join("/"), f.bytes);
   // A version names its note below the notes folder or with it, as the agent wrote it: both are the one note's.
   const counts = new Map<string, number>();
-  for (const r of deps.db.query<{ path: string; writes: number }, [string, string]>("SELECT path, count(*) AS writes FROM note_version WHERE user = ? AND chat = ? GROUP BY path").all(user, chat)) {
+  const rows = await deps.db.all<{ path: string; writes: number }>(
+    'SELECT path, count(*)::bigint AS writes FROM note_version WHERE "user" = $1 AND chat = $2 GROUP BY path',
+    [user, chat],
+  );
+  for (const r of rows) {
     const path = r.path.startsWith(`${NOTES_FOLDER}/`) ? r.path : `${NOTES_FOLDER}/${r.path}`;
     counts.set(path, (counts.get(path) ?? 0) + r.writes);
   }
