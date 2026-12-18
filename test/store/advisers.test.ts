@@ -6,11 +6,11 @@ import { ruling } from "../../src/store/fold";
 import { engine, testStore } from "./fixtures";
 
 describe("the validators advise on the store's own path", () => {
-  test("a stage that moved, a cap that lowers a number and a rule of the world apply with their codes; a thing not there stays unapplied", () => {
-    const { s, revision } = testStore();
-    s.createChat({ id: "c", revision });
-    const t = s.beginTurn({ chat: "c", kind: "normal" });
-    const { changes, state } = s.addChanges(
+  test("a stage that moved, a cap that lowers a number and a rule of the world apply with their codes; a thing not there stays unapplied", async () => {
+    const { s, revision } = await testStore();
+    await s.createChat({ id: "c", revision });
+    const t = await s.beginTurn({ chat: "c", kind: "normal" });
+    const { changes, state } = await s.addChanges(
       t.id,
       engine(
         { type: "set", entity: "wren", field: "stamina", value: 9 },
@@ -29,7 +29,7 @@ describe("the validators advise on the store's own path", () => {
     expect(state.world.tracks.errand?.stage).toBe("done");
   });
 
-  test("a code of a rule of the world is content, and one that names what is not there is structural", () => {
+  test("a code of a rule of the world is content, and one that names what is not there is structural", async () => {
     expect(["stage_moved", "materialized", "exists", "declined", "not_open"].map(ruling)).toEqual(["content", "content", "content", "content", "content"]);
     expect(["missing_entity", "unknown_event", "bad_event", "not_found", "tied"].map(ruling)).toEqual(["structural", "structural", "structural", "structural", "structural"]);
   });
