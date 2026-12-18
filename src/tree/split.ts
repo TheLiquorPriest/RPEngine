@@ -24,7 +24,7 @@
 // - Removes the `.md` copy and ALWAYS keeps it as a file version regardless of `files.versionsKept`.
 // - Nothing is split without the user's press.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { FileText, JsonValue, LayerLevel } from "rp-harness/contracts";
@@ -144,7 +144,7 @@ export interface WholeFileSplitResult {
 
 export interface SplitDeps {
   files: string;
-  db: Database;
+  db: PgDb;
   chats: TreeChats;
   own: OwnFiles;
 }
@@ -385,7 +385,7 @@ async function shippedBaselineInfo(
 
   for (const n of namesToCheck) {
     const shippedPath = `${MOUNTS.shipped}.agents/${n}.md`;
-    const history = defaultUpdateTexts(deps.db, user, shippedPath);
+    const history = await defaultUpdateTexts(deps.db, user, shippedPath);
     for (const h of history) {
       if (h.before !== null) candidateTexts.push(h.before);
     }
@@ -696,7 +696,7 @@ async function planSplit(
   user: string,
   where: { loc: ChatLocation; chat: string | null; chats: string[]; level: OwnLevel; path: string; disk: string },
   moves: Moves,
-  standing: ReturnType<typeof defaultStanding>,
+  standing: Awaited<ReturnType<typeof defaultStanding>>,
 ): Promise<SplitPlan | null> {
   const rawName = wholeFileAgentName(where.path, where.level);
   if (rawName === null) return null;
@@ -761,7 +761,7 @@ async function planSplit(
   const leave: string[] = [];
 
   // Determine affected chats for profile & connection-effort override checks.
-  const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+  const placed = (await deps.chats.placed(user)).filter((c) => c.deleted === null);
   const affectedScopes: { label: string; loc: ChatLocation; nearerLevels: OwnLevel[] }[] =
     where.level === "chat"
       ? [{ label: where.chat ?? where.loc.chat ?? "this chat", loc: where.loc, nearerLevels: [] }]
@@ -873,7 +873,7 @@ async function planSplit(
 /** Lists all whole-file definitions at user levels (`global`, and `chat`'s character & chat levels, or all placed chats when `chat` is null). */
 export async function listWholeFileSplits(deps: SplitDeps, user: string, chat: string | null): Promise<WholeFileSplitPreview[]> {
   const moves = readMoved(await readMovedNames(deps.files));
-  const standing = defaultStanding(deps.db, user);
+  const standing = await defaultStanding(deps.db, user);
   const layers = treeLayers();
   const out: WholeFileSplitPreview[] = [];
 
@@ -902,7 +902,7 @@ export async function listWholeFileSplits(deps: SplitDeps, user: string, chat: s
   const shared: ChatLocation = { files: deps.files, character: null, chat: null };
   await scanLevel(shared, "global", null, []);
 
-  const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+  const placed = (await deps.chats.placed(user)).filter((c) => c.deleted === null);
   const characters = new Set<string>();
   for (const c of chat === null ? placed : placed.filter((p) => p.chat === chat)) {
     const loc: ChatLocation = { files: deps.files, character: c.character, chat: c.folder };
@@ -931,7 +931,7 @@ async function resolvePlan(
   user: string,
   ask: { chat: string | null; path: string; level?: OwnLevel },
 ): Promise<SplitPlan> {
-  const loc = deps.own.locationOf(user, ask.chat);
+  const loc = await deps.own.locationOf(user, ask.chat);
   const found = await deps.own.found(loc, ask.path);
   if (found.is !== "file") throw new RouteError(404, `The tree has no file ${found.path}.`);
   if (found.level === "shipped") throw new RouteError(400, "A shipped definition cannot be split: split your own whole-file copy instead.");
@@ -939,10 +939,10 @@ async function resolvePlan(
   if (!isWholeFileDefinitionPath(found.path, level)) {
     throw new RouteError(400, `${found.path} is not a whole-file agent definition from an earlier build.`);
   }
-  const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+  const placed = (await deps.chats.placed(user)).filter((c) => c.deleted === null);
   const chats = level === "global" ? [] : level === "chat" && ask.chat !== null ? [ask.chat] : placed.filter((c) => c.character === loc.character).map((c) => c.chat);
   const moves = readMoved(await readMovedNames(deps.files));
-  const standing = defaultStanding(deps.db, user);
+  const standing = await defaultStanding(deps.db, user);
   const plan = await planSplit(deps, user, { loc, chat: level === "global" ? null : ask.chat, chats, level, path: found.path, disk: found.disk }, moves, standing);
   if (plan === null) throw new RouteError(409, `${found.path} could not be parsed as an agent definition.`);
   return plan;

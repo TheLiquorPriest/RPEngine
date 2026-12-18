@@ -38,8 +38,8 @@ describe("notes that follow the turn", () => {
   });
 
   /** A chat's notes folder on disk. */
-  const folderOf = (chat: string): string => {
-    const at = tree.chats.folders(USER, chat);
+  const folderOf = async (chat: string): Promise<string> => {
+    const at = await tree.chats.folders(USER, chat);
     if (at === null) throw new Error(`chat ${chat} is not placed`);
     return join(tree.files, CHATS_FOLDER, at.character, at.chat, NOTES_FOLDER);
   };
@@ -53,7 +53,7 @@ describe("notes that follow the turn", () => {
 
   /** The notes of `STORY` on disk, by name. */
   const story = async (chat = CHAT): Promise<Record<string, string>> => {
-    const folder = join(folderOf(chat), STORY);
+    const folder = join(await folderOf(chat), STORY);
     const found = await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => []);
     const out: Record<string, string> = {};
     for (const d of found.filter((d) => d.isFile()).sort((a, b) => (a.name < b.name ? -1 : 1))) out[relative(folder, join(d.parentPath, d.name))] = await readFile(join(d.parentPath, d.name), "utf8");
@@ -88,22 +88,22 @@ describe("notes that follow the turn", () => {
   });
 
   test("the user's edits between turns, their own notes and the notes a migration carried survive a swipe", async () => {
-    const imported = join(folderOf(CHAT), "imported", "notebook.md");
-    await mkdir(join(folderOf(CHAT), "imported"), { recursive: true });
+    const imported = join(await folderOf(CHAT), "imported", "notebook.md");
+    await mkdir(join(await folderOf(CHAT), "imported"), { recursive: true });
     await writeFile(imported, "The old notebook: the bell rang at dusk.\n");
     await at(["t1"]);
     await agentWrites("t1", "ada.md", write("Ada distrusts the guard.\n"));
     await at(["t1", "t2"]);
     // Between turns 2 and 3 the user changes a note, and starts one of their own.
-    await writeFile(join(folderOf(CHAT), STORY, "ada.md"), "Ada distrusts the guard, and the user says why.\n");
-    await writeFile(join(folderOf(CHAT), STORY, "mine.md"), "My own note.\n");
+    await writeFile(join(await folderOf(CHAT), STORY, "ada.md"), "Ada distrusts the guard, and the user says why.\n");
+    await writeFile(join(await folderOf(CHAT), STORY, "mine.md"), "My own note.\n");
     await at(["t1", "t2", "t3"]);
     await agentWrites("t3", "ada.md", { op: "append", text: "Turn 3 adds a line.\n" });
     await agentWrites("t3", "fog.md", write("The fog came.\n"));
     const done = await tree.port.write({ user: USER, chat: CHAT, session: "s-1", turn: "t3" }, `${NOTES_FOLDER}/imported/notebook.md`, { op: "edit", old: "dusk", new: "dawn" }, LEAD);
     expect(done.status).toBe("written");
     // Between turns 3 and 4 the user changes a note turn 3 wrote.
-    await writeFile(join(folderOf(CHAT), STORY, "fog.md"), "The fog came, and the user kept it.\n");
+    await writeFile(join(await folderOf(CHAT), STORY, "fog.md"), "The fog came, and the user kept it.\n");
 
     const swiped = await at(["t1", "t2", "t3b"]);
     expect(swiped).toEqual({ undone: 2, redone: 0, kept: [`${NOTES_FOLDER}/${STORY}/fog.md`], started: 0 });
@@ -154,7 +154,7 @@ describe("notes that follow the turn", () => {
   });
 
   test("non-note agent writes in the workspace are undone on swipe or drop, while writes under an agent's own cache/ stay", async () => {
-    const chatFolder = join(folderOf(CHAT), "..");
+    const chatFolder = join(await folderOf(CHAT), "..");
     const scope = (turn: string) => ({ user: USER, chat: CHAT, session: "s-1", turn });
     const wrote = (turn: string, path: string, op: FileOp, by: AgentRef = LEAD) => tree.port.write(scope(turn), path, op, by);
     /** The workspace on disk, by path below it. */

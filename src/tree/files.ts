@@ -640,10 +640,10 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   }
 
   /** Where a scope's levels are on disk: its chat's; a job of no chat's notes and sessions under `jobs/`; or, with no chat in view, the tree's folder alone. */
-  function location(scope: RunScope | UserScope): ChatLocation {
+  async function location(scope: RunScope | UserScope): Promise<ChatLocation> {
     check(scope);
     if (!namesChat(scope)) return { files: deps.files, character: null, chat: null, ...(runOf(scope) === undefined ? {} : { jobs: true as const }) };
-    const folders = deps.chats.folders(scope.user, scope.chat);
+    const folders = await deps.chats.folders(scope.user, scope.chat);
     return { files: deps.files, character: folders?.character ?? null, chat: folders?.chat ?? null };
   }
 
@@ -660,11 +660,11 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
    * switch of a rule) writes, and is never refused for a turn not yet played. A chat Lumiverse does not have is refused in words.
    */
   async function lookupToWrite(scope: RunScope | UserScope, path: string): Promise<{ loc: ChatLocation; lookup: Lookup }> {
-    const loc = location(scope);
+    const loc = await location(scope);
     const lookup = await lookupIn(scope, loc, path);
     if (!lookup.ok || lookup.at.disk !== null || !namesChat(scope) || scope.chat === NO_CHAT || deps.place === undefined) return { loc, lookup };
     await deps.place(scope.user, scope.chat);
-    const placed = location(scope);
+    const placed = await location(scope);
     return { loc: placed, lookup: await lookupIn(scope, placed, path) };
   }
 
@@ -676,13 +676,13 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
    * group's own folder, by the group's key, and none where it plays no group.
    */
   async function places(scope: RunScope, agent?: AgentRef): Promise<Places> {
-    const { idChars } = await cachedTreeSettings(location(scope));
+    const loc = await location(scope);
+    const { idChars } = await cachedTreeSettings(loc);
     for (const [what, id] of [["session", scope.session], ["turn", scope.turn]] as const) {
       if (id !== undefined && id.length > idChars) throw new Error(`A ${what} id names a folder, so it is at most ${idChars} characters (the setting files.maxIdChars), and this one is ${id.length}.`);
     }
     const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
-    const loc = location(scope);
     const [sessionInfo, rawUnreachedTurns] = await Promise.all([
       sessionIndexOf(loc),
       deps.unreachedTurns !== undefined ? Promise.resolve(deps.unreachedTurns(scope)) : Promise.resolve<readonly string[]>([]),
@@ -773,13 +773,13 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   }
 
   async function disk(scope: RunScope, view: string): Promise<string | null> {
-    const lookup = await locate(location(scope), view, d);
+    const lookup = await locate(await location(scope), view, d);
     return lookup.ok ? lookup.at.disk : null;
   }
 
   async function find(scope: Scope | UserScope, query: FileQuery, signal?: AbortSignal): Promise<Found | Refused> {
     const gen = cacheGen;
-    const loc = location(scope);
+    const loc = await location(scope);
     const limit = query.limit ?? (await cachedTreeSettings(loc)).findLimit;
     const listCacheKey =
       query.by === "list"
@@ -1037,7 +1037,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
    * when it was last seen and now gone. Reports are told in the order they came.
    */
   async function watch(scope: Scope | UserScope, targets: readonly WatchTarget[], onChange: (change: FileChange) => void): Promise<FileWatcher | Refused> {
-    const loc = location(scope);
+    const loc = await location(scope);
     const mapped: {
       level: LayerLevel;
       rest: string[];
@@ -1149,14 +1149,14 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       ? {}
       : {
           async carried(scope: Scope | UserScope): Promise<CarriedKey[]> {
-            const loc = location(scope);
+            const loc = await location(scope);
             return await deps.carried!(scope.user, loc);
           },
         }),
 
     async read(scope, path, range): Promise<FileRead> {
       const gen = cacheGen;
-      const loc = location(scope);
+      const loc = await location(scope);
       const cacheKey = range === undefined ? `${namesChat(scope) ? "c" : "u"}\0${locKeyOf(loc)}\0${path}` : undefined;
       if (cacheKey !== undefined) {
         const cached = readCache.get(cacheKey);
@@ -1217,7 +1217,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     },
 
     async readBytes(scope, path, span?: ByteSpan): Promise<FileBytesRead> {
-      const lookup = await lookupIn(scope, location(scope), path);
+      const lookup = await lookupIn(scope, await location(scope), path);
       if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, undefined);
       const at = lookup.at;
       if (at.is === "none" || at.disk === null) return { status: "missing", path: at.path };
@@ -1278,12 +1278,12 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
             const { user, chat, turn } = run;
             const oldEnc = encodeBytes(oldBytes);
             const afterEnc = encodeBytes(afterBytes);
-            await deps.writes.run((db) => {
-              const row = db.run(
-                "INSERT INTO note_version (user, chat, turn, agent, path, before, after, text, at, before_b64, text_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            await deps.writes.run(async (db) => {
+              const row = await db.get<{ id: number }>(
+                'INSERT INTO note_version ("user", chat, turn, agent, path, before, after, text, at, before_b64, text_b64) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id',
                 [user, chat, turn, JSON.stringify(by), result.path, oldEnc.text, result.hash, afterEnc.text, deps.now(), oldEnc.b64, afterEnc.b64],
               );
-              db.run("INSERT INTO tree_applied (user, chat, write_id) VALUES (?, ?, ?)", [user, chat, Number(row.lastInsertRowid)]);
+              if (row !== null) await db.run('INSERT INTO tree_applied ("user", chat, write_id) VALUES ($1, $2, $3)', [user, chat, row.id]);
             }, "recording an agent's write");
           }
           return result;

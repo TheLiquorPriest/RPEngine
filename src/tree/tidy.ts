@@ -26,8 +26,11 @@ export interface TidyRun {
 }
 
 /** The user's last tidy by itself, as kept; null where it never ran. */
-export function lastTidy(db: PruneDeps["db"], user: string): TidyRun | null {
-  const row = db.query<{ at: number; files: number; bytes: number; took: string }, [string]>("SELECT at, files, bytes, took FROM tree_tidy WHERE user = ?").get(user);
+export async function lastTidy(db: PruneDeps["db"], user: string): Promise<TidyRun | null> {
+  const row = await db.get<{ at: number; files: number; bytes: number; took: string }>(
+    'SELECT at, files, bytes, took FROM tree_tidy WHERE "user" = $1',
+    [user],
+  );
   return row === null ? null : { at: row.at, files: row.files, bytes: row.bytes, took: JSON.parse(row.took) as TidyTook[] };
 }
 
@@ -65,16 +68,19 @@ export class Tidy {
   async #run(user: string): Promise<void> {
     const { tidy } = await keepSettingsOf({ files: this.deps.files, character: null, chat: null }, this.deps.log);
     if (!tidy.auto) return;
-    const last = lastTidy(this.deps.db, user);
+    const last = await lastTidy(this.deps.db, user);
     const now = this.deps.now();
     if (last !== null && now - last.at < tidy.everyHours * 3_600_000) return;
     const plan = await planPrune(this.deps, user, { what: "tidy" });
     if (plan.items.length > 0) await plan.take("tidy");
     const took = tookByKind(plan.items);
-    await this.deps.writes.run((db) => {
-      db.run("INSERT INTO tree_tidy (user, at, files, bytes, took) VALUES (?, ?, ?, ?, ?) ON CONFLICT (user) DO UPDATE SET at = excluded.at, files = excluded.files, bytes = excluded.bytes, took = excluded.took", [user, now, plan.files, plan.bytes, JSON.stringify(took)]);
+    await this.deps.writes.run(async (db) => {
+      await db.run(
+        'INSERT INTO tree_tidy ("user", at, files, bytes, took) VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("user") DO UPDATE SET at = EXCLUDED.at, files = EXCLUDED.files, bytes = EXCLUDED.bytes, took = EXCLUDED.took',
+        [user, now, plan.files, plan.bytes, JSON.stringify(took)],
+      );
       // What the chats it took from take is measured again at their next read.
-      for (const chat of plan.chats) db.run("DELETE FROM tree_size WHERE user = ? AND chat = ?", [user, chat]);
+      for (const chat of plan.chats) await db.run('DELETE FROM tree_size WHERE "user" = $1 AND chat = $2', [user, chat]);
     }, "keeping what the tidy took");
     if (plan.items.length > 0) this.deps.log.info(`RPE tidied the files by itself: ${plan.items.length} places, ${plan.files} files, ${plan.bytes} bytes.`, { took: took.map((t) => `${t.kind}: ${t.places}`).join(", ") });
   }

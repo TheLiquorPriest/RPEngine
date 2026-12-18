@@ -12,9 +12,10 @@ import { dirname, join } from "node:path";
 import { YAML } from "bun";
 import { definitionReads } from "../../src/turn/rph/definitions-api";
 import type { Scope } from "rp-harness/contracts";
-import { openDatabase, WriteQueue } from "../../src/app/database";
+import { WriteQueue } from "../../src/app";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { displayDefinitionName, normalizePositionalArg, normalizeSourceKind, sortWholeFileNames } from "../../src/shared/moves";
+import { openTestPgDb } from "../helpers/pg-test";
 import {
   carryMovedNames,
   FileVersions,
@@ -85,11 +86,12 @@ describe("name carry for renamed definitions and shared move helpers (4.62 d)", 
     await put(rpe, ".agents/author/config.yml", "effort: high\n");
     await put(rpe, ".agents/author/identity.md", "You are the Author.\n");
 
-    const db = openDatabase(join(root, "rpe.db"), 2_000);
+    const pg = await openTestPgDb();
+    const db = pg.db;
     const now = () => 1_700_000_000_000;
     const migrations = new Migrations();
     migrations.add("files", TREE_MIGRATIONS);
-    migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now });
+    await migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now });
     const writes = new WriteQueue(db, 50);
     const chats = new TreeChats(db, writes, files);
     const versions = new FileVersions({ db, writes, now });
@@ -99,7 +101,7 @@ describe("name carry for renamed definitions and shared move helpers (4.62 d)", 
     await layDefaults({ files, scratch, sources: { rph, rpe }, writes, user: USER, now });
     const folders = await chats.place(USER, CHAT, { character: { id: "char-wren", name: "Wren" }, chat: { name: "Lantern" } });
 
-    return { root, files, db, writes, chats, versions, own, folders, now };
+    return { root, files, db, pg, writes, chats, versions, own, folders, now };
   }
 
   test("carries user agent folder, profile row, other-agent YAML refs, rule headers, config keys, and wording folders — found as co-writer by RPH", async () => {
@@ -212,7 +214,8 @@ describe("name carry for renamed definitions and shared move helpers (4.62 d)", 
     expect(second.updated).toBe(0);
     expect(second.files).toEqual([]);
 
-    db.close();
+    await env.writes.close();
+    await env.pg.close();
   });
 
   test("shared move helpers map historical names, invented->improvised, and positional near->beside while preserving near: true", () => {

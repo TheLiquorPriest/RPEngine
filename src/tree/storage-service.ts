@@ -53,23 +53,23 @@ export function storageService(kit: RouteKit): StorageService {
   const { deps, own } = kit;
   return {
     async chats(user, ask) {
-      const s = await treeSettingsOf(own.locationOf(user, null));
+      const s = await treeSettingsOf(await own.locationOf(user, null));
       return await treeStorage(deps, user, { limit: Math.min(ask.limit ?? s.chatsListed, s.listMost), after: ask.after, staleMs: s.recheckHours * 3_600_000 });
     },
     kinds: (user) => storageKinds(deps, user),
     async notes(user, ask) {
-      const loc = own.locationOf(user, ask.chat);
+      const loc = await own.locationOf(user, ask.chat);
       const { notesListed, notesMost } = await treeSettingsOf(loc);
       return await noteFiles(deps, loc, user, ask.chat, Math.min(ask.limit ?? notesListed, notesMost));
     },
     async keeping(user, ask) {
-      const folders = deps.chats.folders(user, ask.chat);
+      const folders = await deps.chats.folders(user, ask.chat);
       if (folders === null) throw new RouteError(404, `RPE has no folder for chat ${ask.chat}.`);
       const reads = { sessions: deps.sessions, standing: deps.standing ?? (async () => []), ...(deps.earlier !== undefined ? { earlier: deps.earlier } : {}) };
       return await chatKeeping(reads, join(deps.files, CHATS_FOLDER, folders.character, folders.chat), user, ask.chat);
     },
     async compact(user, ask) {
-      const folders = deps.chats.folders(user, ask.chat);
+      const folders = await deps.chats.folders(user, ask.chat);
       if (folders === null) throw new RouteError(404, `RPE has no folder for chat ${ask.chat}.`);
       if (deps.turning(user, ask.chat)) return { refused: "working", sessions: [], jobs: [] };
       if (deps.compactStore === undefined) return { refused: "none" };

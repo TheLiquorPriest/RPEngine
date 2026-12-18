@@ -265,7 +265,7 @@ export function folderSettingsStore(deps: { files: string; own(): OwnFiles }): F
   return {
     async read(user, chat) {
       const own = deps.own();
-      const loc = own.locationOf(user, chat);
+      const loc = await own.locationOf(user, chat);
       return await readFolderSettings(loc);
     },
 
@@ -350,7 +350,7 @@ export function folderSettingsStore(deps: { files: string; own(): OwnFiles }): F
         return;
       }
       const own = deps.own();
-      const loc = own.locationOf(user, null);
+      const loc = await own.locationOf(user, null);
       await own.writeYamlKeys(user, loc, viewPath("global", [GLOBAL_FOLDERS.profiles, found.slug, "profile.yml"]), "global", [{ path: ["name"], value: to }]);
       const desiredSlug = slug(to) || "profile";
       if (desiredSlug !== found.slug && !existing.some((p) => p.slug === desiredSlug)) {

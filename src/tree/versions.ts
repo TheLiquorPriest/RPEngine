@@ -5,30 +5,17 @@
 // says in the delete that they go too, and are listed by that name (`gone`). Notes an agent wrote have their own versions
 // (`notes.ts`), and the shipped files their updates (`defaults.ts`); these are only the user's own files, as he wrote them.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { createHash } from "node:crypto";
 import type { Migration } from "../app/migrations";
 import type { TreeWrites } from "./chats";
 
 /**
- * The files area's table of earlier versions: one row for each text a file held before a save, by its time (`at`, made one past the
- * newest where two fall in the same millisecond, so a time names one version of a file), with the text's SHA-256 and size as a read of the
- * file gives them. Numbered 13 so that it follows the steps of the branches merged before it (11 and 12).
+ * The files area's table of earlier versions: version metadata entry for `files` (table created by `ensureRpePostgresSchema`).
  */
 export const FILE_VERSIONS_MIGRATION: Migration = {
   version: 13,
   name: "earlier versions of your own files",
-  sql: `
-CREATE TABLE file_version (
-  user TEXT NOT NULL,
-  file TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  hash TEXT NOT NULL,
-  bytes INTEGER NOT NULL,
-  text TEXT NOT NULL,
-  PRIMARY KEY (user, file, at)
-);
-`,
 };
 
 /** What a file held, as a version keeps it: the text, its SHA-256 as a read of the file gives it, and its size in bytes. */
@@ -58,7 +45,7 @@ export interface VersionedFile {
 }
 
 export interface FileVersionsDeps {
-  db: Database;
+  db: PgDb;
   /** How RPE's database takes a write: the application's write queue. */
   writes: TreeWrites;
   now(): number;
@@ -76,35 +63,63 @@ export class FileVersions {
    * (null: none is let go; 0: none is kept at all, and the versions it had go). A text the file's newest version already is, is kept once.
    */
   async keep(user: string, file: string, held: HeldText, kept: number | null): Promise<void> {
-    await this.#d.writes.run((db) => {
+    await this.#d.writes.run(async (db) => {
       if (kept !== 0) {
-        const newest = db.query<{ at: number; hash: string }, [string, string]>("SELECT at, hash FROM file_version WHERE user = ? AND file = ? ORDER BY at DESC LIMIT 1").get(user, file);
-        if (newest?.hash !== held.hash) db.run("INSERT INTO file_version (user, file, at, hash, bytes, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [user, file, Math.max(this.#d.now(), (newest?.at ?? 0) + 1), held.hash, held.bytes, held.text]);
+        const newest = await db.get<{ at: number; hash: string }>(
+          'SELECT at, hash FROM file_version WHERE "user" = $1 AND file = $2 ORDER BY at DESC LIMIT 1',
+          [user, file],
+        );
+        if (newest?.hash !== held.hash) {
+          await db.run(
+            'INSERT INTO file_version ("user", file, at, hash, bytes, text) VALUES ($1, $2, $3, $4, $5, $6)',
+            [user, file, Math.max(this.#d.now(), (newest?.at ?? 0) + 1), held.hash, held.bytes, held.text],
+          );
+        }
       }
-      if (kept !== null) db.run("DELETE FROM file_version WHERE user = ?1 AND file = ?2 AND at NOT IN (SELECT at FROM file_version WHERE user = ?1 AND file = ?2 ORDER BY at DESC LIMIT ?3)", [user, file, kept]);
+      if (kept !== null) {
+        await db.run(
+          'DELETE FROM file_version WHERE "user" = $1 AND file = $2 AND at NOT IN (SELECT at FROM file_version WHERE "user" = $1 AND file = $2 ORDER BY at DESC LIMIT $3)',
+          [user, file, kept],
+        );
+      }
     }, "keeping an earlier version of a file");
   }
 
   /** A file's versions, the newest first. */
-  list(user: string, file: string): FileVersionRow[] {
-    return this.#d.db.query<FileVersionRow, [string, string]>("SELECT at, bytes, hash FROM file_version WHERE user = ? AND file = ? ORDER BY at DESC").all(user, file);
+  async list(user: string, file: string): Promise<FileVersionRow[]> {
+    return await this.#d.db.all<FileVersionRow>(
+      'SELECT at, bytes, hash FROM file_version WHERE "user" = $1 AND file = $2 ORDER BY at DESC',
+      [user, file],
+    );
   }
 
   /** One version of a file by its time, with its text; null when the file has none at that time. */
-  read(user: string, file: string, at: number): (FileVersionRow & { text: string }) | null {
-    return this.#d.db.query<FileVersionRow & { text: string }, [string, string, number]>("SELECT at, bytes, hash, text FROM file_version WHERE user = ? AND file = ? AND at = ?").get(user, file, at);
+  async read(user: string, file: string, at: number): Promise<(FileVersionRow & { text: string }) | null> {
+    return await this.#d.db.get<FileVersionRow & { text: string }>(
+      'SELECT at, bytes, hash, text FROM file_version WHERE "user" = $1 AND file = $2 AND at = $3',
+      [user, file, at],
+    );
   }
 
   /** Every file that has versions kept, by name. */
-  files(user: string): VersionedFile[] {
-    return this.#d.db.query<VersionedFile, [string]>("SELECT file, count(*) AS versions, max(at) AS last FROM file_version WHERE user = ? GROUP BY file ORDER BY file").all(user);
+  async files(user: string): Promise<VersionedFile[]> {
+    return await this.#d.db.all<VersionedFile>(
+      'SELECT file, count(*)::bigint AS versions, max(at)::bigint AS last FROM file_version WHERE "user" = $1 GROUP BY file ORDER BY file',
+      [user],
+    );
   }
 
   /** Lets go of a file's versions, or, for a folder (`under`), of every version of every file in it. */
   async drop(user: string, file: string, under: boolean): Promise<void> {
-    await this.#d.writes.run((db) => {
-      if (under) db.run("DELETE FROM file_version WHERE user = ?1 AND substr(file, 1, length(?2) + 1) = ?2 || '/'", [user, file]);
-      else db.run("DELETE FROM file_version WHERE user = ?1 AND file = ?2", [user, file]);
+    await this.#d.writes.run(async (db) => {
+      if (under) {
+        await db.run(
+          'DELETE FROM file_version WHERE "user" = $1 AND substr(file, 1, length($2) + 1) = $2 || \'/\'',
+          [user, file],
+        );
+      } else {
+        await db.run('DELETE FROM file_version WHERE "user" = $1 AND file = $2', [user, file]);
+      }
     }, "letting go of a file's earlier versions");
   }
 }

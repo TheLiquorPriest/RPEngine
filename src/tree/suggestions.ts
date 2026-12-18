@@ -5,7 +5,7 @@
 // file, and no agent can reach a decision. A new chat's suggested `WORLD.md`, `SIMULATION.md` and
 // `WRITING.md` arrive the same way. A suggestion for lore is the lore's, not the tree's.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { retainedSources } from "../app/retained";
 import type { AgentRef, Suggestion } from "../shared/host-contracts";
 import type { Scope } from "rp-harness/contracts";
@@ -35,7 +35,7 @@ export interface TreeSuggestion {
 }
 
 export interface SuggestionsDeps {
-  db: Database;
+  db: PgDb;
   writes: TreeWrites;
   now(): number;
   /** The chat's limits (`suggestions.maxOpen`, `suggestions.decidedKept`), as its levels' config files set them; the defaults where absent. */
@@ -47,8 +47,8 @@ export type SuggestionFiled = { kept: true; id: number } | { kept: false; openMo
 
 /** The decided suggestions of a chat past the `kept` newest, by the decision's time: their count and bytes, and their removal. */
 const DECIDED_PAST = {
-  count: "SELECT count(*) AS n, sum(length(text) + length(reason)) AS bytes FROM suggestion WHERE user = ?1 AND chat = ?2 AND state <> 'open' AND id NOT IN (SELECT id FROM suggestion WHERE user = ?1 AND chat = ?2 AND state <> 'open' ORDER BY decided DESC, id DESC LIMIT ?3)",
-  delete: "DELETE FROM suggestion WHERE user = ?1 AND chat = ?2 AND state <> 'open' AND id NOT IN (SELECT id FROM suggestion WHERE user = ?1 AND chat = ?2 AND state <> 'open' ORDER BY decided DESC, id DESC LIMIT ?3)",
+  count: 'SELECT count(*)::bigint AS n, COALESCE(SUM(length(text) + length(reason)), 0)::bigint AS bytes FROM suggestion WHERE "user" = $1 AND chat = $2 AND state <> \'open\' AND id NOT IN (SELECT id FROM suggestion WHERE "user" = $1 AND chat = $2 AND state <> \'open\' ORDER BY decided DESC, id DESC LIMIT $3)',
+  delete: 'DELETE FROM suggestion WHERE "user" = $1 AND chat = $2 AND state <> \'open\' AND id NOT IN (SELECT id FROM suggestion WHERE "user" = $1 AND chat = $2 AND state <> \'open\' ORDER BY decided DESC, id DESC LIMIT $3)',
 } as const;
 
 interface SuggestionRow {
@@ -89,52 +89,74 @@ export class TreeSuggestions {
     if (!("file" in suggestion.target)) return null;
     const path = suggestion.target.file;
     const { openMost } = await this.#limits(scope.user, scope.chat);
-    return await this.#d.writes.run((db): SuggestionFiled => {
-      const open = db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM suggestion WHERE user = ? AND chat = ? AND state = 'open'").get(scope.user, scope.chat)?.n ?? 0;
+    return await this.#d.writes.run(async (db): Promise<SuggestionFiled> => {
+      const open = (await db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM suggestion WHERE "user" = $1 AND chat = $2 AND state = \'open\'', [scope.user, scope.chat]))?.n ?? 0;
       if (open >= openMost) return { kept: false, openMost };
-      const id = Number(db.run("INSERT INTO suggestion (user, chat, turn, agent, path, text, reason, at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')", [scope.user, scope.chat, scope.turn ?? null, JSON.stringify(agent), path, suggestion.text, suggestion.reason, this.#d.now()]).lastInsertRowid);
-      return { kept: true, id };
+      const inserted = await db.get<{ id: number }>(
+        'INSERT INTO suggestion ("user", chat, turn, agent, path, text, reason, at, state) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \'open\') RETURNING id',
+        [scope.user, scope.chat, scope.turn ?? null, JSON.stringify(agent), path, suggestion.text, suggestion.reason, this.#d.now()],
+      );
+      if (inserted === null) throw new Error("Failed to insert suggestion.");
+      return { kept: true, id: inserted.id };
     }, "keeping an agent's suggestion");
   }
 
   /** A chat's suggestions (every chat's when none is named), newest first; only those in `state` when it is given. */
-  list(user: string, chat: string | null, state?: SuggestionState): TreeSuggestion[] {
-    return this.#d.db
-      .query<SuggestionRow, [string, string | null, string | null]>("SELECT id, chat, turn, agent, path, text, reason, at, state, decided FROM suggestion WHERE user = ?1 AND (?2 IS NULL OR chat = ?2) AND (?3 IS NULL OR state = ?3) ORDER BY id DESC")
-      .all(user, chat, state ?? null)
-      .map(suggestionOf);
+  async list(user: string, chat: string | null, state?: SuggestionState): Promise<TreeSuggestion[]> {
+    const rows = await this.#d.db.all<SuggestionRow>(
+      'SELECT id, chat, turn, agent, path, text, reason, at, state, decided FROM suggestion WHERE "user" = $1 AND ($2::text IS NULL OR chat = $2::text) AND ($3::text IS NULL OR state = $3::text) ORDER BY id DESC',
+      [user, chat, state ?? null],
+    );
+    return rows.map(suggestionOf);
   }
 
-  one(user: string, id: number): TreeSuggestion | null {
-    const row = this.#d.db.query<SuggestionRow, [string, number]>("SELECT id, chat, turn, agent, path, text, reason, at, state, decided FROM suggestion WHERE user = ? AND id = ?").get(user, id);
+  async one(user: string, id: number): Promise<TreeSuggestion | null> {
+    const row = await this.#d.db.get<SuggestionRow>(
+      'SELECT id, chat, turn, agent, path, text, reason, at, state, decided FROM suggestion WHERE "user" = $1 AND id = $2',
+      [user, id],
+    );
     return row === null ? null : suggestionOf(row);
   }
 
   /** Decides an open suggestion; false when it is not open (decided already, or none). The chat's decided suggestions are then kept to its setting, the oldest going. */
   async decide(user: string, id: number, state: Exclude<SuggestionState, "open">): Promise<boolean> {
-    const chat = this.one(user, id)?.chat;
+    const chat = (await this.one(user, id))?.chat;
     const kept = chat === undefined ? null : (await this.#limits(user, chat)).decidedKept;
-    return await this.#d.writes.run((db) => {
-      const decided = db.run("UPDATE suggestion SET state = ?, decided = ? WHERE user = ? AND id = ? AND state = 'open'", [state, this.#d.now(), user, id]).changes === 1;
-      if (decided && chat !== undefined && kept !== null && !retainedSources(db, user, chat, "suggestions")) db.run(DECIDED_PAST.delete, [user, chat, kept]);
+    return await this.#d.writes.run(async (db) => {
+      const res = await db.run(
+        'UPDATE suggestion SET state = $1, decided = $2 WHERE "user" = $3 AND id = $4 AND state = \'open\'',
+        [state, this.#d.now(), user, id],
+      );
+      const decided = res.changes === 1;
+      if (decided && chat !== undefined && kept !== null && !(await retainedSources(db, user, chat, "suggestions"))) {
+        await db.run(DECIDED_PAST.delete, [user, chat, kept]);
+      }
       return decided;
     }, "deciding a suggestion");
   }
 
   /** The decided suggestions of a chat past the `kept` newest, and the bytes they hold: what pruning them takes. */
-  decidedPast(user: string, chat: string, kept: number): { count: number; bytes: number } {
-    if (retainedSources(this.#d.db, user, chat, "suggestions")) return { count: 0, bytes: 0 };
-    const row = this.#d.db.query<{ n: number; bytes: number | null }, [string, string, number]>(DECIDED_PAST.count).get(user, chat, kept);
+  async decidedPast(user: string, chat: string, kept: number): Promise<{ count: number; bytes: number }> {
+    if (await retainedSources(this.#d.db, user, chat, "suggestions")) return { count: 0, bytes: 0 };
+    const row = await this.#d.db.get<{ n: number; bytes: number | null }>(DECIDED_PAST.count, [user, chat, kept]);
     return { count: row?.n ?? 0, bytes: row?.bytes ?? 0 };
   }
 
   /** Lets go of a chat's decided suggestions past the `kept` newest; open ones never. How many went. */
   async pruneDecided(user: string, chat: string, kept: number): Promise<number> {
-    return await this.#d.writes.run((db) => retainedSources(db, user, chat, "suggestions") ? 0 : db.run(DECIDED_PAST.delete, [user, chat, kept]).changes, "pruning decided suggestions");
+    return await this.#d.writes.run(
+      async (db) => (await retainedSources(db, user, chat, "suggestions")) ? 0 : (await db.run(DECIDED_PAST.delete, [user, chat, kept])).changes,
+      "pruning decided suggestions",
+    );
   }
 
   /** Opens a suggestion again: its acceptance could not be written. */
   async reopen(user: string, id: number): Promise<void> {
-    await this.#d.writes.run((db) => db.run("UPDATE suggestion SET state = 'open', decided = NULL WHERE user = ? AND id = ?", [user, id]), "opening a suggestion again");
+    await this.#d.writes.run(
+      async (db) => {
+        await db.run('UPDATE suggestion SET state = \'open\', decided = NULL WHERE "user" = $1 AND id = $2', [user, id]);
+      },
+      "opening a suggestion again",
+    );
   }
 }

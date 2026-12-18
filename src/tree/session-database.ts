@@ -40,7 +40,7 @@ export interface SessionDatabaseDeps {
   /** The tree's folder: the global level. */
   files: string;
   /** A chat's folders, where RPE has taken it on. */
-  folders(user: string, chat: string): ChatFolders | null;
+  folders(user: string, chat: string): ChatFolders | null | Promise<ChatFolders | null>;
 }
 
 /** The port RPH is given (4.113 (a)): each chat's database beside `sessions/`, each root session of no chat under `jobs/sessions/`, and where earlier builds kept per-session databases. */
@@ -48,7 +48,7 @@ export function sessionDatabases(deps: SessionDatabaseDeps): DurablePort {
   return {
     async file(owner) {
       if (owner.chat !== undefined) {
-        const folders = deps.folders(owner.user, owner.chat);
+        const folders = await deps.folders(owner.user, owner.chat);
         if (folders === null) return join(deps.files, CHATS_FOLDER, NOT_PLACED, id8(owner.chat), SESSION_DATABASE);
         return join(deps.files, CHATS_FOLDER, folders.character, folders.chat, SESSION_DATABASE);
       }
@@ -61,13 +61,13 @@ export function sessionDatabases(deps: SessionDatabaseDeps): DurablePort {
       if (!owner.session) throw new Error("Missing session id");
       const session = safeId("session", owner.session);
       if (owner.chat === undefined) return join(deps.files, JOBS_FOLDER, SESSIONS_FOLDER, session, SESSION_DATABASE);
-      const folders = deps.folders(owner.user, owner.chat);
+      const folders = await deps.folders(owner.user, owner.chat);
       if (folders === null) return join(deps.files, CHATS_FOLDER, NOT_PLACED, SESSIONS_FOLDER, session, SESSION_DATABASE);
       return join(deps.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER, session, SESSION_DATABASE);
     },
 
     async earlierSessions(owner) {
-      const folders = deps.folders(owner.user, owner.chat);
+      const folders = await deps.folders(owner.user, owner.chat);
       if (folders === null) return [];
       const root = join(deps.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER);
       let entries;

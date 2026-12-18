@@ -9,10 +9,11 @@ import { dirname, join } from "node:path";
 import type { AgentRef, Layer } from "../../src/shared/host-contracts";
 import type { FileRead, FilesPort, FileWatcher, Scope } from "rp-harness/contracts";
 import { hostDisk, type HostDisk, machineEnv, type NodeWatchOptions } from "rp-harness/helpers";
-import { openDatabase, WriteQueue } from "../../src/app/database";
+import { WriteQueue } from "../../src/app";
 import { loadGuidance } from "../../src/app/guidance";
 import { migrate, Migrations } from "../../src/app/migrations";
 import type { App } from "../../src/app";
+import { openTestPgDb } from "../helpers/pg-test";
 import { type AssistantDeps, type AssistantFamily, familyTools } from "../../src/assistant/kit";
 import { ASSISTANT_DEFAULTS } from "../../src/assistant/settings";
 import type { GuidanceFiles } from "../../src/iface/texts";
@@ -48,10 +49,11 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     await put(rpe, ".prompts/sample.md", "---\nformat: lines\n---\nhi: Hello {{who}}.\n");
     await put(rpe, ".tools/sample_tool.md", "---\ndescription: A sample tool.\n---\nReads the quay.\n");
 
-    const db = openDatabase(join(root, "rpe.db"), 2_000);
+    const pg = await openTestPgDb();
+    const db = pg.db;
     const migrations = new Migrations();
     migrations.add("files", TREE_MIGRATIONS);
-    migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
+    await migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
     const writes = new WriteQueue(db, 50);
     let clock = Date.now();
     const now = () => ++clock;
@@ -79,7 +81,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
     const chatDir = join(files, "chats", folders.character, folders.chat);
     const close = async () => {
       await writes.close();
-      db.close();
+      await pg.close();
     };
     return { root, files, chatDir, port, calls, close };
   }
@@ -332,7 +334,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
       if (watcher !== null) await watcher.stop?.(BACKGROUND_CONTEXT);
       await s.close();
     }
-  });
+  }, 15_000);
 
   test("familyTools with onlyFamily skips reading unrelated families' prompts and tool files", async () => {
     const readLog: string[] = [];

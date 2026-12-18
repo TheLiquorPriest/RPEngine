@@ -45,7 +45,7 @@ export interface Planned {
   /** What takes it where it is not on disk. */
   run?: () => Promise<void>;
   session?: string;
-  retained?: () => boolean;
+  retained?: () => boolean | Promise<boolean>;
 }
 
 /** The chat's retention settings, as its levels' config files set them over the default. */
@@ -168,10 +168,13 @@ export async function pruneTurnFolders(loc: ChatLocation, settings: RetentionSet
 
 /** Prunes a chat's turn folders by its own retention settings; nothing for a chat RPE has not placed. */
 export async function pruneChat(deps: { files: string; chats: TreeChats }, user: string, chat: string, spare: ReadonlySet<string> = new Set()): Promise<Pruned> {
-  const folders = deps.chats.folders(user, chat);
-  if (folders === null || deps.chats.retainsTurnFiles(user, chat)) return { folders: 0, files: 0, bytes: 0 };
+  const folders = await deps.chats.folders(user, chat);
+  if (folders === null || (await deps.chats.retainsTurnFiles(user, chat))) return { folders: 0, files: 0, bytes: 0 };
   const loc: ChatLocation = { files: deps.files, character: folders.character, chat: folders.chat };
-  const planned = await planTurnPrune(loc, await retentionOf(loc), spare, deps.chats.turnsBegun(user, chat));
-  return await deps.chats.duringCleanup(user, () =>
-    takePlanned(planned.filter(p => !deps.chats.retainsTurnFiles(user, chat, p.session))));
+  const planned = await planTurnPrune(loc, await retentionOf(loc), spare, await deps.chats.turnsBegun(user, chat));
+  return await deps.chats.duringCleanup(user, async () => {
+    const allowed: Planned[] = [];
+    for (const p of planned) if (!(await deps.chats.retainsTurnFiles(user, chat, p.session))) allowed.push(p);
+    return await takePlanned(allowed);
+  });
 }

@@ -353,7 +353,7 @@ export interface TreeReaderDeps {
   /** The tree's folder. */
   files(): string;
   /** A chat's folders; null for a chat not placed yet. */
-  folders(user: string, chat: string): ChatFolders | null;
+  folders(user: string, chat: string): ChatFolders | null | Promise<ChatFolders | null>;
   log(): Log;
   /** Every setting of the registry: the short forms a section may hold. */
   known(): readonly Declared[];
@@ -379,7 +379,7 @@ export function treeReader(deps: TreeReaderDeps): SettingsReader {
   let shared: { stamp: string; read: ConfigRead } | null = null;
   return {
     read: async (user: string, chat: string | null): Promise<ConfigRead> => {
-      const folders = chat === null ? null : deps.folders(user, chat);
+      const folders = chat === null ? null : await deps.folders(user, chat);
       return readConfig(await levelTexts({ files: deps.files(), character: folders?.character ?? null, chat: folders?.chat ?? null }), deps.log(), deps.known());
     },
     shared: (): ConfigRead => {

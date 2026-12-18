@@ -8,11 +8,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentRef } from "../../src/shared/host-contracts";
 import type { Scope } from "rp-harness/contracts";
-import { openDatabase, WriteQueue } from "../../src/app/database";
+import { WriteQueue } from "../../src/app";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { defaultStanding, FileVersions, layDefaults, OwnFiles, TREE_MIGRATIONS, TreeChats, treeFiles, treeListing, TreeNotes, turnFolderName } from "../../src/tree/index";
 import { routeKit } from "../../src/tree/route-kit";
 import { yourFiles } from "../../src/tree/service";
+import { openTestPgDb } from "../helpers/pg-test";
 
 const USER = "user-harbor";
 const CHAT = "chat-bell";
@@ -54,10 +55,11 @@ describe("agent folders in the tree, update tracking, Places.own and binary turn
     await put(rpe, ".agents/co-gm/system-prompt.md", "Keep the ledger tidy v1.\n");
     await put(rpe, ".agents/co-gm/scene.md", "Scene guidance v1.\n");
 
-    const db = openDatabase(join(root, "rpe.db"), 2_000);
+    const pg = await openTestPgDb();
+    const db = pg.db;
     const migrations = new Migrations();
     migrations.add("files", TREE_MIGRATIONS);
-    migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
+    await migrate(db, migrations, { user: USER, version: "test", backups: join(root, "backups"), now: () => 1 });
     const writes = new WriteQueue(db, 50);
     let clock = Date.now();
     const now = () => ++clock;
@@ -67,10 +69,10 @@ describe("agent folders in the tree, update tracking, Places.own and binary turn
     const folders = await chats.place(USER, CHAT, { character: { id: "char-wren", name: "Wren" }, chat: { name: "Bell" } });
     const versions = new FileVersions({ db, writes, now });
     const own = new OwnFiles({ files, chats, writes, now, versions });
-    const loc = own.locationOf(USER, CHAT);
+    const loc = await own.locationOf(USER, CHAT);
     const close = async () => {
       await writes.close();
-      db.close();
+      await pg.close();
     };
     return { root, files, scratch, rph, rpe, db, writes, now, chats, folders, versions, own, loc, close };
   }
@@ -90,12 +92,12 @@ describe("agent folders in the tree, update tracking, Places.own and binary turn
       await s.own.writeAsUser(USER, s.loc, "agents/co-gm/context.yml", "chat", "pins:\n  WORLD.md: on\n");
 
       // Overwriting config.yml kept its previous text as a version.
-      const configVersions = s.versions.list(USER, ".agents/co-gm/config.yml");
+      const configVersions = await s.versions.list(USER, ".agents/co-gm/config.yml");
       expect(configVersions).toHaveLength(1);
-      expect(s.versions.read(USER, ".agents/co-gm/config.yml", configVersions[0]!.at)?.text).toBe("effort: high\n");
+      expect((await s.versions.read(USER, ".agents/co-gm/config.yml", configVersions[0]!.at))?.text).toBe("effort: high\n");
 
       // Listing recognizes every part, shared folder and profile across levels.
-      const listed = new Map((await treeListing(s.loc, defaultStanding(s.db, USER))).map((e) => [e.path, e]));
+      const listed = new Map((await treeListing(s.loc, await defaultStanding(s.db, USER))).map((e) => [e.path, e]));
       expect(listed.get("@global/.agents/co-gm/config.yml")).toMatchObject({ level: "global", applies: true, editable: true });
       expect(listed.get("@shipped/.agents/co-gm/config.yml")).toMatchObject({ level: "shipped", applies: true, replacedBy: null });
       expect(listed.get("@global/.agents/co-gm/system-prompt.md")).toMatchObject({ level: "global", applies: true });
@@ -111,7 +113,7 @@ describe("agent folders in the tree, update tracking, Places.own and binary turn
       await put(s.rpe, ".agents/_all/config.yml", "cacheRetention: auto\n");
       await layDefaults({ files: s.files, scratch: s.scratch, sources: { rph: s.rph, rpe: s.rpe }, writes: s.writes, user: USER, now: s.now });
 
-      const after = new Map((await treeListing(s.loc, defaultStanding(s.db, USER))).map((e) => [e.path, e]));
+      const after = new Map((await treeListing(s.loc, await defaultStanding(s.db, USER))).map((e) => [e.path, e]));
       // Replaced markdown part waits!
       expect(after.get("@global/.agents/co-gm/system-prompt.md")?.defaultChanged).not.toBeNull();
       // YAML files NEVER wait!

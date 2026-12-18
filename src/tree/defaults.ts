@@ -11,7 +11,7 @@
 // he settled is kept (`tree_settled`: up to which update), so that a file he chose to keep as it is waits
 // again only when a later update changes the shipped file under it.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Migration } from "../app/migrations";
@@ -20,15 +20,12 @@ import { GLOBAL_FOLDERS, MOUNTS, NOTES_FOLDER } from "./layout";
 import { layShippedChanges, type ShippedChange } from "./shipped";
 
 /**
- * The files area's step that lets `tree_default` keep an update that brought a shipped file new: its `before` refuses null, so the step
- * only adds a column, `added` (1: the file was not there before, and `before` holds nothing), and every row kept before reads as it did.
+ * The files area's step that lets `tree_default` keep an update that brought a shipped file new: version metadata entry
+ * (the column is created by `ensureRpePostgresSchema`).
  */
 export const DEFAULT_ADDED_MIGRATION: Migration = {
   version: 15,
   name: "shipped files an update brought new",
-  sql: `
-ALTER TABLE tree_default ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
-`,
 };
 
 export interface DefaultsDeps {
@@ -86,31 +83,45 @@ export async function layDefaults(deps: DefaultsDeps): Promise<ShippedChange[]> 
   const changes = await layShippedChanges(deps.files, deps.scratch, deps.sources);
   if (changes.length > 0) {
     const at = deps.now();
-    await deps.writes.run((db) => {
-      for (const c of changes) db.run("INSERT INTO tree_default (user, path, before, removed, added, at) VALUES (?, ?, ?, ?, ?, ?)", [deps.user, c.path, c.before ?? "", c.removed === true ? 1 : 0, c.before === null ? 1 : 0, at]);
+    await deps.writes.run(async (db) => {
+      for (const c of changes) {
+        await db.run(
+          'INSERT INTO tree_default ("user", path, before, removed, added, at) VALUES ($1, $2, $3, $4, $5, $6)',
+          [deps.user, c.path, c.before ?? "", c.removed === true ? 1 : 0, c.before === null ? 1 : 0, at],
+        );
+      }
     }, "keeping what an update changed of the shipped files");
   }
   return changes;
 }
 
 /** What the Files page knows of the defaults for `user`: every update's change to each shipped file, and when each of their files was written. */
-export function defaultStanding(db: Database, user: string): DefaultStanding {
+export async function defaultStanding(db: PgDb, user: string): Promise<DefaultStanding> {
   const updates = new Map<string, DefaultUpdate[]>();
-  for (const r of db.query<{ path: string; seq: number; at: number; removed: number }, [string]>("SELECT path, seq, at, removed FROM tree_default WHERE user = ? ORDER BY seq").all(user)) {
+  const rows = await db.all<{ path: string; seq: number; at: number; removed: number }>(
+    'SELECT path, seq, at, removed FROM tree_default WHERE "user" = $1 ORDER BY seq',
+    [user],
+  );
+  for (const r of rows) {
     const path = `${MOUNTS.shipped}${r.path}`;
     updates.set(path, [...(updates.get(path) ?? []), { seq: r.seq, at: r.at, removed: r.removed === 1 }]);
   }
-  const written = new Map(db.query<{ file: string; seen: number; at: number }, [string]>("SELECT file, seen, at FROM tree_written WHERE user = ?").all(user).map((r) => [r.file, { seen: r.seen, at: r.at }]));
+  const writtenRows = await db.all<{ file: string; seen: number; at: number }>(
+    'SELECT file, seen, at FROM tree_written WHERE "user" = $1',
+    [user],
+  );
+  const written = new Map(writtenRows.map((r) => [r.file, { seen: r.seen, at: r.at }]));
   return { updates, written };
 }
 
 /** Every change updates made to one shipped default (by its path in the view), with its text before (null where it brought the file new), oldest first. */
-export function defaultUpdateTexts(db: Database, user: string, path: string): DefaultUpdateText[] {
+export async function defaultUpdateTexts(db: PgDb, user: string, path: string): Promise<DefaultUpdateText[]> {
   const below = path.slice(MOUNTS.shipped.length);
-  return db
-    .query<{ seq: number; at: number; removed: number; added: number; before: string }, [string, string]>("SELECT seq, at, removed, added, before FROM tree_default WHERE user = ? AND path = ? ORDER BY seq")
-    .all(user, below)
-    .map((r) => ({ seq: r.seq, at: r.at, removed: r.removed === 1, before: r.added === 1 ? null : r.before }));
+  const rows = await db.all<{ seq: number; at: number; removed: number; added: number; before: string }>(
+    'SELECT seq, at, removed, added, before FROM tree_default WHERE "user" = $1 AND path = $2 ORDER BY seq',
+    [user, below],
+  );
+  return rows.map((r) => ({ seq: r.seq, at: r.at, removed: r.removed === 1, before: r.added === 1 ? null : r.before }));
 }
 
 /**
@@ -125,25 +136,42 @@ export function updatesSince<U extends DefaultUpdate>(updates: readonly U[], wri
 
 /** Keeps that the user wrote their file `file` (its place below the tree's folder, "/" between names) now, after the updates there have been. */
 export async function recordWritten(writes: TreeWrites, user: string, file: string, at: number): Promise<void> {
-  await writes.run((db) => {
-    db.run("INSERT INTO tree_written (user, file, seen, at) VALUES (?1, ?2, COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0), ?3) ON CONFLICT (user, file) DO UPDATE SET seen = excluded.seen, at = excluded.at", [user, file, at]);
+  await writes.run(async (db) => {
+    await db.run(
+      `INSERT INTO tree_written ("user", file, seen, at)
+       VALUES ($1, $2, COALESCE((SELECT MAX(seq) FROM tree_default WHERE "user" = $1), 0), $3)
+       ON CONFLICT ("user", file) DO UPDATE SET seen = EXCLUDED.seen, at = EXCLUDED.at`,
+      [user, file, at],
+    );
   }, "keeping when you wrote a file");
 }
 
 /** Up to which update the user settled what updates changed of the shipped file under each of their own files (`tree_settled`), by the file's place below the tree's folder: the last `seq` there had been, and when. */
-export function settledOf(db: Database, user: string): Map<string, FileWritten> {
-  return new Map(db.query<{ file: string; seq: number; at: number }, [string]>("SELECT file, seq, at FROM tree_settled WHERE user = ?").all(user).map((r) => [r.file, { seen: r.seq, at: r.at }]));
+export async function settledOf(db: PgDb, user: string): Promise<Map<string, FileWritten>> {
+  const rows = await db.all<{ file: string; seq: number; at: number }>(
+    'SELECT file, seq, at FROM tree_settled WHERE "user" = $1',
+    [user],
+  );
+  return new Map(rows.map((r) => [r.file, { seen: r.seq, at: r.at }]));
 }
 
 /** What the user settled since the last update that changed any shipped file (`tree_settled` rows at the newest `seq`), by file, oldest first. */
-export function settledSinceLast(db: Database, user: string): { file: string; at: number }[] {
-  return db.query<{ file: string; at: number }, [string]>("SELECT file, at FROM tree_settled WHERE user = ?1 AND seq >= COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0) ORDER BY at").all(user);
+export async function settledSinceLast(db: PgDb, user: string): Promise<{ file: string; at: number }[]> {
+  return await db.all<{ file: string; at: number }>(
+    'SELECT file, at FROM tree_settled WHERE "user" = $1 AND seq >= COALESCE((SELECT MAX(seq) FROM tree_default WHERE "user" = $1), 0) ORDER BY at',
+    [user],
+  );
 }
 
 /** Keeps that the user settled, now, what the updates there have been changed under their file `file`: taken into it, or left out of it on their word. */
 export async function recordSettled(writes: TreeWrites, user: string, file: string, at: number): Promise<void> {
-  await writes.run((db) => {
-    db.run("INSERT INTO tree_settled (user, file, seq, at) VALUES (?1, ?2, COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0), ?3) ON CONFLICT (user, file) DO UPDATE SET seq = excluded.seq, at = excluded.at", [user, file, at]);
+  await writes.run(async (db) => {
+    await db.run(
+      `INSERT INTO tree_settled ("user", file, seq, at)
+       VALUES ($1, $2, COALESCE((SELECT MAX(seq) FROM tree_default WHERE "user" = $1), 0), $3)
+       ON CONFLICT ("user", file) DO UPDATE SET seq = EXCLUDED.seq, at = EXCLUDED.at`,
+      [user, file, at],
+    );
   }, "keeping that you settled an update for a file");
 }
 

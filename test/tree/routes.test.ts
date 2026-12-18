@@ -617,10 +617,10 @@ describe("the Files page's routes", () => {
 
   test("a chat RPE has not played yet has its levels on the Files page: listing it places its folders, and writing its WORLD.md leaves the chat's file for its first turn", async () => {
     const ghost = "chat-lamp";
-    expect(await app.db.query("SELECT 1 FROM tree_chat WHERE chat = ?").get(ghost)).toBeNull();
+    expect(await app.db.get("SELECT 1 FROM tree_chat WHERE chat = $1", [ghost])).toBeNull();
     const listed = await call<{ files: TreeFileEntry[] }>("GET", `/api/v1/files?chat=${ghost}`);
     expect(listed.status).toBe(200);
-    const folders = new TreeChats(app.db, app.writes, app.paths.files).folders(OWNER, ghost);
+    const folders = await new TreeChats(app.db, app.writes, app.paths.files).folders(OWNER, ghost);
     expect(folders).not.toBeNull();
     const lamp = join(app.paths.files, CHATS_FOLDER, folders?.character ?? "", folders?.chat ?? "");
     expect((await readdir(lamp)).sort()).toContain("rules");

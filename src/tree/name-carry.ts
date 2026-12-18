@@ -433,7 +433,7 @@ export async function carryMovedNames(deps: NameCarryDeps, user: string): Promis
   }
 
   // Every placed character and chat level.
-  const placed = deps.chats?.placed(user).filter((c) => c.deleted === null) ?? [];
+  const placed = deps.chats === undefined ? [] : (await deps.chats.placed(user)).filter((c) => c.deleted === null);
   const seenChars = new Set<string>();
   const charLayer = layerOf("character");
   const chatLayer = layerOf("chat");
