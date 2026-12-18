@@ -31,12 +31,12 @@ async function play(t: Rig, operations: JsonObject[]): Promise<ToolResult> {
   return t.call("world_apply", asHarnessPasses(t.tools.get("world_apply") as HostTool, { operations }));
 }
 
-const entities = (t: Rig): number => Object.keys(t.s.stateAt(t.turn.id).state.world.entities).length;
+const entities = async (t: Rig): Promise<number> => Object.keys((await t.s.stateAt(t.turn.id)).state.world.entities).length;
 
 describe("a name nothing recorded goes by", () => {
   test("in each of move, place, give, wear and store is refused with the unknown answer and the spawn line, and nothing is made", async () => {
     const t = await scene();
-    const before = entities(t);
+    const before = await entities(t);
     const calls: JsonObject[] = [
       { op: "move", who: "Marta Venn", to: "Boat shed" },
       { op: "move", who: "Ghost of Odile", to: "Keeper's kitchen" },
@@ -53,12 +53,12 @@ describe("a name nothing recorded goes by", () => {
     }
     const near = await play(t, [{ op: "give", what: "lantren", from: "Traveller", to: "Marta Venn", how: "given", source: SRC }]);
     expect(texts(near)[0]).toContain("Oil lamp");
-    expect(entities(t)).toBe(before);
+    expect(await entities(t)).toBe(before);
   });
 
   test("move with an entry that is not a name is refused naming with, and spawn qty 2.5, 0 or three is refused naming qty", async () => {
     const t = await scene();
-    const before = entities(t);
+    const before = await entities(t);
     // Sent as it is: the argument check would coerce a number into text first.
     const withs = await t.call("world_apply", { operations: [{ op: "move", who: "Traveller", to: "Gull Skerry", with: [7], source: SRC }] });
     expect(withs.error).toBe(true);
@@ -68,7 +68,7 @@ describe("a name nothing recorded goes by", () => {
       expect(r.error).toBe(true);
       expect(texts(r)[0]).toContain("qty cannot be read");
     }
-    expect(entities(t)).toBe(before);
+    expect(await entities(t)).toBe(before);
   });
 
   test("store in the world or spawn in the groups is refused with what in takes", async () => {

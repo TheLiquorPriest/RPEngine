@@ -203,7 +203,7 @@ describe("4.74 (b) Money: pay clarity, money_journal, money_move, order, calc & 
     expect(reportsText).toContain("\"op\":\"spawn\"");
 
     // Check `wrongAccountChargesOf` flags it for Clerk's start!
-    const stateAfterPay = t.s.stateAt(t.turn.id).state;
+    const stateAfterPay = (await t.s.stateAt(t.turn.id)).state;
     const ctxAfterPay = registry().context(doc, stateAfterPay.world);
     const findings = bookFindingsOf(ctxAfterPay);
     expect(findings.wrongAccountCharges.length).toBe(1);
@@ -220,8 +220,8 @@ describe("4.74 (b) Money: pay clarity, money_journal, money_move, order, calc & 
 
     // Move time forward 2 hours, then move the posting to Wren's own account (`acct_wren`) via `world_apply` `money_move`!
     await t.call("world_apply", { operations: [{ op: "pass_time", minutes: 120, ...SRC }] });
-    const tillBefore = balance(t.s.stateAt(t.turn.id).state.world, "acct_inn_till");
-    const wrenBefore = balance(t.s.stateAt(t.turn.id).state.world, "acct_wren");
+    const tillBefore = balance((await t.s.stateAt(t.turn.id)).state.world, "acct_inn_till");
+    const wrenBefore = balance((await t.s.stateAt(t.turn.id)).state.world, "acct_wren");
 
     const moved = await t.call("world_apply", {
       operations: [{ op: "money_move", posting: postingId, to: "acct_wren", why: "personal supper", ...SRC }],
@@ -230,7 +230,7 @@ describe("4.74 (b) Money: pay clarity, money_journal, money_move, order, calc & 
     wordsFromFiles(moved);
     expect(texts(moved).join("\n")).toContain(`The posting ${postingId}`);
 
-    const stateAfterMove = t.s.stateAt(t.turn.id).state.world;
+    const stateAfterMove = (await t.s.stateAt(t.turn.id)).state.world;
     // Balances moved cleanly: Inn Till refunded +500, Wren charged -500!
     expect(balance(stateAfterMove, "acct_inn_till")).toBe(tillBefore + 500);
     expect(balance(stateAfterMove, "acct_wren")).toBe(wrenBefore - 500);
@@ -272,7 +272,7 @@ describe("4.74 (b) Money: pay clarity, money_journal, money_move, order, calc & 
     expect(opEntry.outside).toBe(true);
     expect(opEntry.fill_in_detail).toMatchObject({ who: "tam", aspect: "money" });
 
-    const outPayers = outsidePayersOf(registry().context(doc, t.s.stateAt(t.turn.id).state.world));
+    const outPayers = outsidePayersOf(registry().context(doc, (await t.s.stateAt(t.turn.id)).state.world));
     expect(outPayers.map((o) => o.party)).toContain("tam");
   });
 
@@ -300,7 +300,7 @@ describe("4.74 (b) Money: pay clarity, money_journal, money_move, order, calc & 
     expect(placedText).toContain("\"receive\":\"ord-1\"");
 
     // Verify order was not charged yet (opening balance of acct_wren is 1200 cents, unopened -> 0).
-    const s1 = t.s.stateAt(t.turn.id).state;
+    const s1 = (await t.s.stateAt(t.turn.id)).state;
     expect(orderOf(s1.world, "ord-1")?.paid).toBe(false);
 
     // Verify `timeDue` lists the order when time spans across its due time!
@@ -315,7 +315,7 @@ describe("4.74 (b) Money: pay clarity, money_journal, money_move, order, calc & 
     wordsFromFiles(received);
     expect(texts(received).join("\n")).toContain("The order ord-1 is received");
 
-    const s2 = t.s.stateAt(t.turn.id).state;
+    const s2 = (await t.s.stateAt(t.turn.id)).state;
     // Opening balance (1200 cents) minus payment of $10 (1000 cents) settled on receive = 200 cents!
     expect(balance(s2.world, "acct_wren")).toBe(200);
     // Goods were spawned and owned by Wren at common_room!
@@ -405,7 +405,7 @@ describe("4.74 (c) Vehicles & §5.4 UI: tiered query, fields, colour->color, ite
       operations: [{ op: "set", at: "truck_1", key: "colour", value: "slate blue", ...SRC }],
     });
     expect(setColor.error).toBeUndefined();
-    expect(t.s.stateAt(t.turn.id).state.world.entities.truck_1?.fields.color).toBe("slate blue");
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities.truck_1?.fields.color).toBe("slate blue");
 
     // Tier 1 (default): essentials + `vehicle_tier_more` naming details and full.
     const q1 = await t.call("world_query", { at: "truck_1" });
@@ -444,15 +444,15 @@ describe("4.74 (c) Vehicles & §5.4 UI: tiered query, fields, colour->color, ite
 
     const merged = await t.call("item_merge", { keep: "truck_1", drop: dupRef, ...SRC });
     expect(merged.error).toBeUndefined();
-    const afterMerge = t.s.stateAt(t.turn.id).state.world.entities.truck_1!;
+    const afterMerge = (await t.s.stateAt(t.turn.id)).state.world.entities.truck_1!;
     expect(afterMerge.fields.qty).not.toBe(2);
     expect(afterMerge.fields.make).toBe("Ford");
     expect(afterMerge.fields.model).toBe("F-150");
     expect(afterMerge.fields.service).toEqual(["2025-09: oil change at 40,000 mi", "2026-01: brake pads"]);
-    expect(t.s.stateAt(t.turn.id).state.world.entities[dupRef]?.fields[GONE_FIELD]).toBe(true);
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities[dupRef]?.fields[GONE_FIELD]).toBe(true);
 
     // Garage panel view + component render `"Color"`, `"Tires"`, `"Fluids"`, `"Service history"` (and never `"Colour"`).
-    const gView = buildGarageView(registry().context(doc, t.s.stateAt(t.turn.id).state.world));
+    const gView = buildGarageView(registry().context(doc, (await t.s.stateAt(t.turn.id)).state.world));
     const decoded = decodeGarageView(JSON.parse(JSON.stringify(gView)))!;
     expect(decoded.vehicles.length).toBe(1);
     const cardHtml = vnodeText(expand(h(VehicleCard, { vehicle: decoded.vehicles[0]! })));

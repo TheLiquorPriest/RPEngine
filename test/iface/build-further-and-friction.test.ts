@@ -86,7 +86,7 @@ describe("4.70 (c): friction tool, turn ledger, and Turn page 'The engine's faul
       },
     });
 
-    const changesBefore = r.s.changes(r.turn.id).length;
+    const changesBefore = (await r.s.changes(r.turn.id)).length;
 
     // Missing / blank required fields answer `friction_needs` and record nothing.
     const blank = await r.call("friction", { surface: "world_apply (stage)", needed: "   ", instead: "called twice" });
@@ -117,7 +117,7 @@ describe("4.70 (c): friction tool, turn ledger, and Turn page 'The engine's faul
     expect(faultsRecorded).toHaveLength(3);
     expect(faultsRecorded.map((f) => f.by)).toEqual(["co-writer", "keeper", "gm"]);
     // Zero world/story/cast mutations.
-    expect(r.s.changes(r.turn.id).length).toBe(changesBefore);
+    expect((await r.s.changes(r.turn.id)).length).toBe(changesBefore);
   });
 
   test("friction call in TurnBed records on turn ledger, shows under 'The engine's faults' on Turn page, and strikes cleanly", async () => {
@@ -158,7 +158,7 @@ describe("4.70 (c): friction tool, turn ledger, and Turn page 'The engine's faul
     expect(frictionTool?.right).toBeUndefined();
     expect(frictionTool?.lane).toBeUndefined();
 
-    const changesBefore = b.turns.store.user(USER).changes(turn).length;
+    const changesBefore = (await b.turns.store.user(USER).changes(turn)).length;
     const directRes = await frictionTool!.run(
       {
         surface: "world_query",
@@ -175,7 +175,7 @@ describe("4.70 (c): friction tool, turn ledger, and Turn page 'The engine's faul
       },
     );
     expect(directRes.error).toBeUndefined();
-    expect(b.turns.store.user(USER).changes(turn).length).toBe(changesBefore);
+    expect((await b.turns.store.user(USER).changes(turn)).length).toBe(changesBefore);
 
     // Ledger route exposes recorded faults.
     const ledgerRes = await b.page<TurnLedgerReply>("GET", `/api/v1/chats/${CHAT}/turns/${turn}/ledger`);
@@ -220,7 +220,7 @@ describe("4.70 (b): build-further add-only and placeCap enforcement", () => {
       isBuildFurther: () => true,
     });
 
-    const wrenBefore = placeOfEntity(r.s.stateFor(r.turn.id, null).state.world, "wren");
+    const wrenBefore = placeOfEntity((await r.s.stateFor(r.turn.id, null)).state.world, "wren");
     expect(wrenBefore).toBe("common_room");
 
     // Adding a new room inside common_room succeeds and does NOT count toward placeCap.
@@ -231,7 +231,7 @@ describe("4.70 (b): build-further add-only and placeCap enforcement", () => {
       ],
     });
     expect(addRoom.error).toBeUndefined();
-    const afterAdd = r.s.stateFor(r.turn.id, null).state;
+    const afterAdd = (await r.s.stateFor(r.turn.id, null)).state;
     expect(placesMade(afterAdd.world)).toBe(0);
     expect(Object.values(r.store.env.registry.context(r.store.env.worlds(afterAdd.world.revision)!, afterAdd.world).world.places).some((p) => p.name === "Back Kitchen")).toBe(true);
 
@@ -241,7 +241,7 @@ describe("4.70 (b): build-further add-only and placeCap enforcement", () => {
     });
     expect(movePreExisting.error).toBe(true);
     expect(texts(movePreExisting).join("\n")).toContain("build_further_adds_only");
-    expect(placeOfEntity(r.s.stateFor(r.turn.id, null).state.world, "wren")).toBe("common_room");
+    expect(placeOfEntity((await r.s.stateFor(r.turn.id, null)).state.world, "wren")).toBe("common_room");
 
     // Attempting to remove an existing place is refused.
     const removePlace = await r.call("place_remove", { place: "common_room", source: { from: "improvised" } });
@@ -518,7 +518,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
       const j = await b.turns.harness.jobs.get(USER, bfJob.id);
       return j?.ended !== undefined ? j : null;
     });
-    const headAfter = b.turns.store.user(USER).headState(CHAT).state;
+    const headAfter = (await b.turns.store.user(USER).headState(CHAT)).state;
     const headCtx = b.turns.store.env.registry.context(b.turns.store.env.worlds(headAfter.world.revision)!, headAfter.world);
     expect(Object.values(headCtx.world.places).some((p) => p.name === "Pantry Alcove")).toBe(true);
     expect(placesMade(headAfter.world)).toBe(0);
@@ -621,7 +621,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
     });
     expect(doneJob.state).toBe("done");
 
-    const headAfter = b.turns.store.user(USER).headState(CHAT).state;
+    const headAfter = (await b.turns.store.user(USER).headState(CHAT)).state;
     const headCtx = b.turns.store.env.registry.context(b.turns.store.env.worlds(headAfter.world.revision)!, headAfter.world);
     expect(Object.values(headCtx.world.places).some((p) => p.name === "Hallway Closet")).toBe(true);
     expect(placesMade(headAfter.world)).toBe(0);

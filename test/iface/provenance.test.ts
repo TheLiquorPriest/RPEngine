@@ -15,7 +15,7 @@ describe("provenance through the harness's argument check", () => {
     const tool = t.tools.get("world_apply") as HostTool;
     const r = await t.call("world_apply", asHarnessPasses(tool, { operations: [{ op: "set", at: "bram", key: "mood", value: "wary", source: "prose", standing: "established" }] }));
     expect(r.error).toBeUndefined();
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.source === "prose" && row.standing === "established")).toBe(true);
     // A searchable write takes the same.
@@ -37,6 +37,6 @@ describe("provenance through the harness's argument check", () => {
     }
     expect(() => asHarnessPasses(tool, { operations: [{ op: "teleport", who: "bram" }] })).toThrow("operations.0.op: expected one of");
     expect(() => asHarnessPasses(tool, { operations: [{ op: "move", who: "bram" }] })).toThrow("operations.0.to: missing");
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
   });
 });

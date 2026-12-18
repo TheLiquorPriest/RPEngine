@@ -21,10 +21,10 @@ describe("calls made at once", () => {
       t.call("world_apply", { operations: [{ op: "spawn", name: "Gate guard", bestiary: "town_guard", at: "common_room", ...SRC }, { op: "give", what: "knife", to: "Gate guard", how: "handed", ...SRC }] }),
     ]);
     if (a === undefined || b === undefined) throw new Error("two answers");
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     // Nothing recorded fails to apply: no call was recorded on a state another had already changed.
     expect(rows.filter((r) => !r.applied)).toEqual([]);
-    const world = t.s.stateAt(t.turn.id).state.world;
+    const world = (await t.s.stateAt(t.turn.id)).state.world;
     const answered = [
       { r: a, at: "market_square" },
       { r: b, at: "common_room" },
@@ -53,7 +53,7 @@ describe("calls made at once", () => {
     if (climb === undefined || knife === undefined) throw new Error("two answers");
     const rolls = [climb, knife].map((r) => dataOf(r).roll as JsonObject);
     expect(rolls[0]?.dice).not.toEqual(rolls[1]?.dice);
-    const rows = t.s.changes(t.turn.id);
+    const rows = await t.s.changes(t.turn.id);
     expect(rows.length).toBe(2);
     for (const roll of rolls) {
       const row = rows.find((r) => String(r.id) === roll.id);

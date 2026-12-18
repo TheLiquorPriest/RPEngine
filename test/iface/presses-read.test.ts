@@ -20,7 +20,7 @@ test("every press of the palette and of the map is read by act as the briefing t
     const doc = make(template, template);
     const t = await rig({}, doc);
     const reg = registry();
-    const view = palette(doc, t.s.stateAt(t.turn.id).state.world, reg);
+    const view = palette(doc, (await t.s.stateAt(t.turn.id)).state.world, reg);
     const send = async (action: string, values: JsonObject): Promise<void> => {
       pressed++;
       const said = texts(await t.call("world_apply", { operations: [{ op: "act", action, params: values, source: { from: "player" } }] })).join(" | ");

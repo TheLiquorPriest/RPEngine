@@ -16,8 +16,7 @@
 // - `Confirm` (asked once per turn for foreground staging; background delivery waits and shows on ledger)
 //   and `Never` (nothing staged/promised/delivered; Turn page/ledger reports `enginePermission: "never"`).
 
-import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { AgentRef } from "../../src/shared/host-contracts";
 import type { FilesPort, JsonObject } from "rp-harness/contracts";
@@ -26,7 +25,6 @@ import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
 import { placesMade } from "../../src/engine/places-in-play";
 import { placeOfEntity } from "../../src/engine/scope";
-import { CAST_MIGRATIONS } from "../../src/cast";
 import {
   allPromises,
   isPromised,
@@ -42,14 +40,18 @@ import { evaluateStandard, fixturesOf, PLACE_STORE_AREA, placeAt, PLACES_DEFAULT
 import { drawnOf } from "../../src/packs/space/core/grid-model";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { openStore, standing, timeDue } from "../../src/store";
-import { migrateStore } from "../../src/store/schema";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { Approvals } from "../../src/turn/approvals";
 import { givenViews, type EventsDeps } from "../../src/turn/events";
 import { TurnLedgerStore } from "../../src/turn/ledger";
 import { Runs } from "../../src/turn/runs";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
-import { CHAT, dataOf, registry, rig, texts, USER, wordsFromFiles, world } from "./rig";
+import { openTestPgDb } from "../helpers/pg-test";
+import { CHAT, dataOf, registry, type Rig, rig, texts, USER, wordsFromFiles, world } from "./rig";
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
 
 const NO_LOG = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
 
@@ -75,15 +77,6 @@ function guidanceFiles(overrides: Record<string, string> = {}): FilesPort {
     write: async () => ({ status: "ok" }),
     delete: async () => ({ status: "ok" }),
   } as unknown as FilesPort;
-}
-
-function migrateAll(db: Database): void {
-  migrateStore(db);
-  for (const step of HARNESS_MIGRATIONS) db.exec(step.sql);
-  for (const step of CAST_MIGRATIONS) {
-    if ("sql" in step && typeof step.sql === "string") db.exec(step.sql);
-    else if ("up" in step && typeof step.up === "function") step.up(db, USER);
-  }
 }
 
 describe("4.69 (a), (b), (e), (f): promise, reads across every surface, and world:promises", () => {
@@ -118,7 +111,7 @@ describe("4.69 (a), (b), (e), (f): promise, reads across every surface, and worl
     expect(pText).toContain("a way to it");
 
     // Never raises placeCap
-    const state = r.s.stateFor(r.turn.id, null).state;
+    const state = (await r.s.stateFor(r.turn.id, null)).state;
     expect(placesMade(state.world)).toBe(0);
 
     // Exported helpers `isPromised(state, ref)` and `promiseOf(state, ref)` work directly on StoreState (for 4.71 look)
@@ -143,12 +136,12 @@ describe("4.69 (a), (b), (e), (f): promise, reads across every surface, and worl
     expect(texts(added).join("\n")).toContain("keeper's family");
 
     // `near: true` on `promise` writes nothing and returns bearings
-    const beforeNear = r.s.changes(r.turn.id).length;
+    const beforeNear = (await r.s.changes(r.turn.id)).length;
     const near = await r.call("world_apply", {
       operations: [{ op: "promise", things: [{ name: "Kessel Tollhouse", kind: "place", in: "thornbury" }], near: true }],
     });
     expect(near.error).toBeUndefined();
-    expect(r.s.changes(r.turn.id).length).toBe(beforeNear);
+    expect((await r.s.changes(r.turn.id)).length).toBe(beforeNear);
     expect((dataOf(near).operations as JsonObject[])[0]?.near).toBeDefined();
 
     // `world_query` finds it by name and emits `promised_line` with deliver call
@@ -196,20 +189,20 @@ describe("4.69 (a), (b), (e), (f): promise, reads across every surface, and worl
     expect(texts(listOtherFor).join("\n")).toContain("No Promise is outstanding");
 
     // Places page reader (`readPlace`) and World page tree (`TreeView.node`) both report the Promise
-    const at = placeAt(r.store, USER, CHAT, r.turn.id);
+    const at = await placeAt(r.store, USER, CHAT, r.turn.id);
     expect(at).not.toBeNull();
     const placeRecord = await readPlace(at!, mark!.id, { settings: PLACES_DEFAULTS });
     expect(placeRecord?.promise?.owed).toContain("a way to it");
     expect(placeRecord?.promise?.settled).toContain("A stone tollhouse shut since the bridge went up");
 
-    const node = r.s.viewAt(r.turn.id).node(mark!.ref);
+    const node = (await r.s.viewAt(r.turn.id)).node(mark!.ref);
     expect(node?.promise?.owed).toContain("a way to it");
     expect(node?.promise?.settled).toContain("A stone tollhouse shut since the bridge went up");
   });
 
   test("world:promises and world:promises(<where>) render via guidance/.prompts/world-promises.md", async () => {
-    const db = new Database(":memory:");
-    migrateAll(db);
+    const pg = await openTestPgDb();
+    const { db } = pg;
     const doc = world();
     const rev = hashJson(doc);
     const store = openStore({
@@ -219,6 +212,11 @@ describe("4.69 (a), (b), (e), (f): promise, reads across every surface, and worl
       areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA],
     });
     const writes = new WriteQueue(db, 10);
+    closers.push(async () => {
+      await writes.close();
+      store.close();
+      await pg.close();
+    });
     const u = store.user(USER);
     await writes.run(() => u.createChat({ id: CHAT, world: doc.id, revision: rev }));
     const turn = await writes.run(() => u.beginTurn({ chat: CHAT, kind: "new" }));
@@ -325,7 +323,7 @@ describe("4.69 (e): map tools on a promised room with no grid answer needs_deliv
       ],
     });
 
-    const beforeChanges = r.s.changes(r.turn.id).length;
+    const beforeChanges = (await r.s.changes(r.turn.id)).length;
 
     // `map_measure` answers `needs_delivered` naming the deliver call and makes nothing up
     const measured = await r.call("map_measure", { at: "Attic Loft", from: [2, 2], to: [5, 5] });
@@ -365,7 +363,7 @@ describe("4.69 (e): map tools on a promised room with no grid answer needs_deliv
     expect(texts(edited).join("\n")).toContain("map_edit needs Attic Loft itself");
 
     // Zero changes recorded by any of those calls
-    expect(r.s.changes(r.turn.id).length).toBe(beforeChanges);
+    expect((await r.s.changes(r.turn.id)).length).toBe(beforeChanges);
   });
 });
 
@@ -388,7 +386,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
       ],
     });
     expect(p.error).toBeUndefined();
-    const state1 = r.s.stateFor(r.turn.id, null).state;
+    const state1 = (await r.s.stateFor(r.turn.id, null)).state;
     const boathouse = allPromises(state1).find((m) => m.name === "Boathouse")!;
     expect(boathouse).toBeDefined();
 
@@ -396,8 +394,8 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
     await r.call("world_apply", {
       operations: [{ op: "move", who: "tam", to: boathouse.id, source: { from: "prose", message: "m-1" } }],
     });
-    expect(placeOfEntity(r.s.stateFor(r.turn.id, null).state.world, "bram")).toBe("common_room");
-    expect(placeOfEntity(r.s.stateFor(r.turn.id, null).state.world, "tam")).toBe(boathouse.id);
+    expect(placeOfEntity((await r.s.stateFor(r.turn.id, null)).state.world, "bram")).toBe("common_room");
+    expect(placeOfEntity((await r.s.stateFor(r.turn.id, null)).state.world, "tam")).toBe(boathouse.id);
 
     // 2. Partial delivery (grid + fixtures, no way yet) -> `delivered_partly`, Promise stays for "a way to it"
     const partial = await r.call("world_apply", {
@@ -424,7 +422,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
     expect(partialText).toContain("Still owed: a way to it");
 
     // Verify Bram was NOT moved, Tam IS on the grid, and Boathouse has a `since` fact for Bram!
-    const state2 = r.s.stateFor(r.turn.id, null).state;
+    const state2 = (await r.s.stateFor(r.turn.id, null)).state;
     expect(placeOfEntity(state2.world, "bram")).toBe("common_room");
     expect(placeOfEntity(state2.world, "tam")).toBe(boathouse.id);
     expect(state2.world.entities.tam?.fields).toMatchObject({ x: 2, y: 2 });
@@ -444,7 +442,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
     });
     expect(unkept.error).toBeUndefined();
     expect(texts(unkept).join("\n")).toContain("could not be kept: way to Nonexistent Harbor");
-    expect(isPromised(r.s.stateFor(r.turn.id, null).state, boathouse.ref)).toBe(true);
+    expect(isPromised((await r.s.stateFor(r.turn.id, null)).state, boathouse.ref)).toBe(true);
 
     // 4. Complete delivery by giving a valid way -> Promise mark is removed!
     const done = await r.call("world_apply", {
@@ -463,7 +461,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
     expect(doneText).toContain("Boathouse");
     expect(doneText).toContain("It is no longer promised.");
 
-    const finalState = r.s.stateFor(r.turn.id, null).state;
+    const finalState = (await r.s.stateFor(r.turn.id, null)).state;
     expect(isPromised(finalState, boathouse.ref)).toBe(false);
     expect(placesMade(finalState.world)).toBe(0);
 
@@ -502,7 +500,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
       ],
     });
     expect(pp.error).toBeUndefined();
-    const state1 = r.s.stateFor(r.turn.id, null).state;
+    const state1 = (await r.s.stateFor(r.turn.id, null)).state;
     const personMark = allPromises(state1).find((m) => m.name === "Clara Hollis")!;
     expect(personMark).toBeDefined();
     expect(personMark.owed).toContain("where they stand");
@@ -521,7 +519,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
       ],
     });
     expect(dp.error).toBeUndefined();
-    const state2 = r.s.stateFor(r.turn.id, null).state;
+    const state2 = (await r.s.stateFor(r.turn.id, null)).state;
     expect(placeOfEntity(state2.world, personMark.id)).toBe("market_square");
     expect(state2.world.entities[personMark.id]?.fields.cash).toBe(25);
   });
@@ -531,7 +529,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
     await r.call("world_apply", {
       operations: [{ op: "promise", things: [{ name: "Watchtower", kind: "place", in: "thornbury" }], source: { from: "author" } }],
     });
-    expect(allPromises(r.s.stateFor(r.turn.id, null).state).some((m) => m.name === "Watchtower")).toBe(true);
+    expect(allPromises((await r.s.stateFor(r.turn.id, null)).state).some((m) => m.name === "Watchtower")).toBe(true);
 
     // Tie the turn to message m-1 (hash h-1) so it joins the chat path
     await r.writes.run(() => {
@@ -540,18 +538,18 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
 
     // Branch / next turn from this turn carries the Promise
     const child = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "new" }));
-    expect(allPromises(r.s.stateFor(child.id, null).state).some((m) => m.name === "Watchtower")).toBe(true);
+    expect(allPromises((await r.s.stateFor(child.id, null)).state).some((m) => m.name === "Watchtower")).toBe(true);
 
     // Swipe of message m-1 takes the Promise off the path with it!
     const swiped = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "swipe", target: "m-1" }));
-    expect(allPromises(r.s.stateFor(swiped.id, null).state).length).toBe(0);
+    expect(allPromises((await r.s.stateFor(swiped.id, null)).state).length).toBe(0);
   });
 });
 
 describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Confirm, and Never", () => {
   test("a delivery cut by a stop is marked begun on the ledger and finished cleanly on the next call without duplicating", async () => {
-    const db = new Database(":memory:");
-    migrateAll(db);
+    const pg = await openTestPgDb();
+    const { db } = pg;
     const doc = world();
     const rev = hashJson(doc);
     const store = openStore({
@@ -561,6 +559,11 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
       areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA],
     });
     const writes = new WriteQueue(db, 10);
+    closers.push(async () => {
+      await writes.close();
+      store.close();
+      await pg.close();
+    });
     const runs = new Runs(db, writes);
     const ledger = new TurnLedgerStore({
       db,
@@ -604,7 +607,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
     await r.call("world_apply", {
       operations: [{ op: "promise", things: [{ name: "Brick Kiln", kind: "venue", in: "thornbury", settled: "Red brick dome" }], source: { from: "author" } }],
     });
-    const mark = allPromises(u.stateFor(turn.id, null).state).find((m) => m.name === "Brick Kiln")!;
+    const mark = allPromises((await u.stateFor(turn.id, null)).state).find((m) => m.name === "Brick Kiln")!;
 
     // 2. Partial delivery lays the grid, then a stop interrupts before the way is laid -> marked `begun` on ledger
     await r.call("world_apply", {
@@ -625,7 +628,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
     expect(snapFailed.promises.find((p) => p.ref === mark.ref)?.delivered).toBe(false);
 
     // 3. Next `deliver` finishes it idempotently (no duplicate places/routes), emits `deliver_finished` + `delivered`, clears `begun` & `error`
-    const routesBefore = Object.keys(store.env.registry.context(doc, u.stateFor(turn.id, null).state.world).world.routes).length;
+    const routesBefore = Object.keys(store.env.registry.context(doc, (await u.stateFor(turn.id, null)).state.world).world.routes).length;
     const finished = await r.call("world_apply", {
       operations: [{ op: "deliver", name: "Brick Kiln", ways: [{ to: "market_square", minutes: 4 }], source: { from: "author" } }],
     });
@@ -635,7 +638,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
     expect(finText).toContain("a delivery of Brick Kiln was begun before and not finished. This call finished it; nothing was built twice.");
     expect(finText).toContain("It is no longer promised.");
 
-    const finalState = u.stateFor(turn.id, null).state;
+    const finalState = (await u.stateFor(turn.id, null)).state;
     expect(isPromised(finalState, mark.ref)).toBe(false);
     // Exactly one route added, zero duplicate Brick Kiln places
     const finalCtx = store.env.registry.context(doc, finalState.world);
@@ -667,13 +670,13 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
       neverPerms,
     );
     expect(held.error).toBeUndefined();
-    expect(r.s.changes(r.turn.id).length).toBe(0);
-    expect(allPromises(r.s.stateFor(r.turn.id, null).state).length).toBe(0);
+    expect((await r.s.changes(r.turn.id)).length).toBe(0);
+    expect(allPromises((await r.s.stateFor(r.turn.id, null)).state).length).toBe(0);
     expect(texts(held).join("\n")).toContain("allows no writes");
 
     // 2. TurnLedgerStore reads `permissions.engine: never` from config (driving the Turn page top banner)
-    const db = new Database(":memory:");
-    migrateAll(db);
+    const pg = await openTestPgDb();
+    const { db } = pg;
     const doc = world();
     const rev = hashJson(doc);
     const store = openStore({
@@ -683,6 +686,11 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
       areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA],
     });
     const writes = new WriteQueue(db, 10);
+    closers.push(async () => {
+      await writes.close();
+      store.close();
+      await pg.close();
+    });
     const runs = new Runs(db, writes);
     const u = store.user(USER);
     await writes.run(() => u.createChat({ id: CHAT, world: doc.id, revision: rev }));
@@ -842,7 +850,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
     const doc = compileMaps(rawDoc);
 
     const r = await rig({}, doc);
-    const state = r.s.stateFor(r.turn.id, null).state;
+    const state = (await r.s.stateFor(r.turn.id, null)).state;
     const ctx = r.store.env.registry.context(doc, state.world);
 
     const drawnFixture = drawnOf(ctx.world, "fixture_room", undefined, ctx.state);

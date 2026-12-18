@@ -26,7 +26,7 @@ describe("names joined in one text", () => {
       expect(said).toContain("Tam [tam]");
       wordsFromFiles(r);
     }
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect((await t.s.changes(t.turn.id))).toEqual([]);
   });
 
   test("a name with a note after it is still that name", async () => {

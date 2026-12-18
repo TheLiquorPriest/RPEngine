@@ -13,21 +13,21 @@ test("a group id, wrong-kind ref or missing ref cannot fall through to a person'
     w.entities.tam!.name = "Lamplighters";
     w.entities.tam!.fields.aliases = ["missing", "Night Watch"];
   });
-  const before = t.s.changes(t.turn.id);
+  const before = await t.s.changes(t.turn.id);
   const admit = (who: string) => t.call("gm_org", { change: { do: "admit", org: "entity:lamplighters", who, title: "Apprentice", why: "invited" }, ...SRC });
   for (const person of ["entity:lamplighters", "lamplighters", "entity:missing", "place:tam"]) {
     expect((await t.call("gm_set_life", { person, state: "dead", ...SRC })).error).toBe(true);
   }
   for (const who of ["place:tam", "entity:missing"]) expect((await admit(who)).error).toBe(true);
-  expect(t.s.changes(t.turn.id)).toEqual(before);
-  const world = () => t.s.stateAt(t.turn.id).state.world;
-  expect(world().entities.tam?.life).not.toBe("dead");
-  expect(world().entities.tam?.relations.some((r) => r.to === "lamplighters")).toBe(false);
+  expect(await t.s.changes(t.turn.id)).toEqual(before);
+  const world = async () => (await t.s.stateAt(t.turn.id)).state.world;
+  expect((await world()).entities.tam?.life).not.toBe("dead");
+  expect((await world()).entities.tam?.relations.some((r) => r.to === "lamplighters")).toBe(false);
   expect((await admit("entity:tam")).error).toBeUndefined();
-  expect(world().entities.tam?.relations.some((r) => r.to === "lamplighters" && r.type === "member_of")).toBe(true);
+  expect((await world()).entities.tam?.relations.some((r) => r.to === "lamplighters" && r.type === "member_of")).toBe(true);
   expect((await t.call("gm_set_life", { person: "Night Watch", state: "dead", ...SRC })).error).toBeUndefined();
-  expect(world().entities.tam?.life).toBe("dead");
-  expect(world().entities.lamplighters?.life).not.toBe("dead");
+  expect((await world()).entities.tam?.life).toBe("dead");
+  expect((await world()).entities.lamplighters?.life).not.toBe("dead");
 });
 
 const twoOfOneName = (w: WorldDoc): void => {
@@ -40,7 +40,7 @@ test("an action's organization and a who-may read find the company; a fact about
   const t = await familyRig(twoOfOneName);
   const admitted = await t.call("world_apply", { operations: [{ op: "act", action: "org_admit", who: "Bram", params: { org: "Alder Automotive", who: "Tam", title: "Mechanic" }, ...SRC }] });
   expect(admitted.error).toBeUndefined();
-  expect(t.s.stateAt(t.turn.id).state.world.entities.tam?.relations.some((r) => r.type === "member_of" && r.to === "alder_co")).toBe(true);
+  expect((await t.s.stateAt(t.turn.id)).state.world.entities.tam?.relations.some((r) => r.type === "member_of" && r.to === "alder_co")).toBe(true);
 
   const may = await t.call("orgs_who_may", { org: "Alder Automotive", power: "members.admit", who: "Bram" });
   expect(may.error).toBeUndefined();

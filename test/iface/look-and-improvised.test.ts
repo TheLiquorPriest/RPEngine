@@ -10,15 +10,13 @@
 // (d) `story_record` `thread` fields `by`, `end` (`stands` | `put_back` | `let_go`), and `told`,
 //     plus `untoldCommitments` and `TurnLedgerStore.untoldCommitments`.
 
-import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentRef, ChatHit, HostTool, LoreEntry, LoreHit, ToolCtx } from "../../src/shared/host-contracts";
 import type { JsonObject, Scope } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { castTools } from "../../src/cast/index";
 import { CAST_STORE_AREA } from "../../src/cast/fold";
 import { charactersOf } from "../../src/cast/record";
-import { CAST_MIGRATIONS } from "../../src/cast/schema";
 import { engineTools, gridMoves, mapLines, shippedTexts, stateScan } from "../../src/iface/index";
 import { MAX_STORY_NEAR_BEARS, nearTokens } from "../../src/iface/near";
 import type { IndexedEntry } from "../../src/lore/indexing";
@@ -26,20 +24,26 @@ import { whereOf } from "../../src/packs/space/core/grid-play";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { hashJson } from "../../src/shared/hash";
+import type { PgDb } from "../../src/store/postgres";
 import { openStore } from "../../src/store/store";
-import { migrateStore } from "../../src/store/schema";
 import { STORY_STORE_AREA, storyTools, untoldCommitments } from "../../src/story/index";
 import { storyAt } from "../../src/story/path";
 import { StoryRecord } from "../../src/story/record";
 import { createNearLook } from "../../src/turn/near";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CELLAR, worldWith } from "./map/fixtures";
 import { asHarnessPasses } from "../story/rig";
-import { CHAT, dataOf, PORTS, registry, rig, texts, USER, wordsFromFiles, world } from "./rig";
+import { CHAT, dataOf, PORTS, registry, type Rig, rig, texts, USER, wordsFromFiles, world } from "./rig";
 
 const SRC = { from: "prose", message: "m-10" } as const;
 
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
 interface FourSourceRig {
-  db: Database;
+  db: PgDb;
   store: ReturnType<typeof openStore>;
   writes: WriteQueue;
   turnId: string;
@@ -58,12 +62,8 @@ async function fourSourceRig(opts: {
 } = {}): Promise<FourSourceRig> {
   const doc = world();
   const rev = hashJson(doc);
-  const db = new Database(":memory:");
-  migrateStore(db);
-  for (const m of CAST_MIGRATIONS) {
-    if ("sql" in m) db.run(m.sql);
-    else m.up(db, USER);
-  }
+  const pg = await openTestPgDb();
+  const { db } = pg;
   const store = openStore({
     db,
     registry: registry(),
@@ -71,6 +71,11 @@ async function fourSourceRig(opts: {
     areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA, CAST_STORE_AREA],
   });
   const writes = new WriteQueue(db, 10);
+  closers.push(async () => {
+    await writes.close();
+    store.close();
+    await pg.close();
+  });
   const s = store.user(USER);
   await writes.run(() => s.createChat({ id: CHAT, world: doc.id, revision: rev }));
   const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new" }));
@@ -226,7 +231,7 @@ describe("Task 4.66 (a): near: true look before making across all four sources",
     await r.call("story_record", {
       operations: [{ op: "beat", text: "Old Hessa paused in Market Square near the bell.", place: "place:market_square", source: SRC }],
     });
-    const beforeChanges = r.store.user(USER).changes(r.turnId).length;
+    const beforeChanges = (await r.store.user(USER).changes(r.turnId)).length;
 
     // 1. spawn with near: true declares [] lanes (no Confirm prompt!) and writes nothing
     const spawnArgs: JsonObject = {
@@ -236,7 +241,7 @@ describe("Task 4.66 (a): near: true look before making across all four sources",
     const res = await r.call("world_apply", spawnArgs);
     expect(res.error).toBeUndefined();
     wordsFromFiles(res);
-    expect(r.store.user(USER).changes(r.turnId).length).toBe(beforeChanges);
+    expect((await r.store.user(USER).changes(r.turnId)).length).toBe(beforeChanges);
 
     const joined = texts(res).join("\n");
     expect(joined).toContain("made nothing");
@@ -266,7 +271,7 @@ describe("Task 4.66 (a): near: true look before making across all four sources",
       wordsFromFiles(ans);
       expect(texts(ans).join("\n")).toContain("made nothing");
     }
-    expect(r.store.user(USER).changes(r.turnId).length).toBe(beforeChanges);
+    expect((await r.store.user(USER).changes(r.turnId)).length).toBe(beforeChanges);
   });
 
   test("near: true strictly respects caller visibility and NEVER leaks lore hidden from a character caller", async () => {
@@ -320,8 +325,8 @@ describe("Task 4.66 (a): near: true look before making across all four sources",
         { op: "history", who: "Old Hessa", text: "Forged the brass lantern in Thornbury.", source: SRC },
       ],
     });
-    const beforeChanges = r.store.user(USER).changes(r.turnId).length;
-    const beforeChars = charactersOf(r.db, USER, [CHAT]).length;
+    const beforeChanges = (await r.store.user(USER).changes(r.turnId)).length;
+    const beforeChars = (await charactersOf(r.db, USER, [CHAT])).length;
 
     // story_record near: true on canon, thread, future, arc
     for (const op of [
@@ -358,8 +363,8 @@ describe("Task 4.66 (a): near: true look before making across all four sources",
     expect(texts(castLook).join("\n")).toContain("msg-42");
 
     // Zero writes and zero new cast rows created!
-    expect(r.store.user(USER).changes(r.turnId).length).toBe(beforeChanges);
-    expect(charactersOf(r.db, USER, [CHAT]).length).toBe(beforeChars);
+    expect((await r.store.user(USER).changes(r.turnId)).length).toBe(beforeChanges);
+    expect((await charactersOf(r.db, USER, [CHAT])).length).toBe(beforeChars);
   });
 
   test("making without near: true carries the near list AND detects duplicate people, things, and places with merge and remove hints", async () => {
@@ -457,7 +462,7 @@ describe("Task 4.66 (b): positional near renamed to beside with backward-compati
       source: SRC,
     }));
     expect(r1.error).toBeUndefined();
-    const s1 = t.s.stateAt(t.turn.id).state.world;
+    const s1 = (await t.s.stateAt(t.turn.id)).state.world;
     expect(s1.entities.bram?.fields.x).toBeNumber();
     expect(s1.entities.bram?.fields.y).toBeNumber();
 
@@ -468,7 +473,7 @@ describe("Task 4.66 (b): positional near renamed to beside with backward-compati
       source: SRC,
     });
     expect(r2.error).toBeUndefined();
-    const s2 = t.s.stateAt(t.turn.id).state.world;
+    const s2 = (await t.s.stateAt(t.turn.id)).state.world;
     expect(s2.entities.wren?.fields.x).toBeNumber();
     expect(s2.entities.wren?.fields.y).toBeNumber();
 
@@ -478,7 +483,7 @@ describe("Task 4.66 (b): positional near renamed to beside with backward-compati
     }));
     expect(r3.error).toBeUndefined();
     const tobyId = String(((dataOf(r3).operations as JsonObject[])[0] as JsonObject).made);
-    const s3 = t.s.stateAt(t.turn.id).state.world;
+    const s3 = (await t.s.stateAt(t.turn.id)).state.world;
     expect(s3.entities[tobyId]?.fields.x).toBeNumber();
     expect(s3.entities[tobyId]?.fields.y).toBeNumber();
 
@@ -490,17 +495,17 @@ describe("Task 4.66 (b): positional near renamed to beside with backward-compati
       ],
     }));
     expect(r4.error).toBeUndefined();
-    const s4 = t.s.stateAt(t.turn.id).state.world;
+    const s4 = (await t.s.stateAt(t.turn.id)).state.world;
     expect(whereOf(s4, "bram")).toEqual({ words: "beside the hearth" });
     expect(whereOf(s4, "wren")).toEqual({ words: "beside the bar" });
 
     // 5. Boolean `near: true` on spawn stays the look (writes nothing!)
-    const before = t.s.changes(t.turn.id).length;
+    const before = (await t.s.changes(t.turn.id)).length;
     const r5 = await t.call("world_apply", asHarnessPasses(apply, {
       operations: [{ op: "spawn", name: "Toby", kind: "character", at: "cellar", near: true }],
     }));
     expect(r5.error).toBeUndefined();
-    expect(t.s.changes(t.turn.id).length).toBe(before);
+    expect((await t.s.changes(t.turn.id)).length).toBe(before);
     expect(texts(r5).join("\n")).toContain("made nothing");
   });
 });
@@ -527,15 +532,13 @@ describe("Task 4.66 (c): improvised source, legacy invented normalization, and r
     expect(wText).not.toContain("gap check");
     expect(wText).not.toContain("consent");
 
-    const worldChanges = r.store.user(USER).changes(r.turnId);
+    const worldChanges = await r.store.user(USER).changes(r.turnId);
     expect(worldChanges.filter((c) => c.op !== "place.promise").map((c) => c.source)).toEqual(["improvised", "default", "improvised", null]);
     expect(worldChanges.find((c) => c.op === "place.promise")?.source).toBe("improvised");
 
-    // Legacy row written directly to SQLite with source = 'invented' reads back as 'improvised'
-    await r.writes.run(() => {
-      r.db.query("UPDATE change SET source = 'invented' WHERE ord = 0").run();
-    });
-    expect(r.store.user(USER).changes(r.turnId)[0]?.source).toBe("improvised");
+    // Legacy row written directly to PostgreSQL with source = 'invented' reads back as 'improvised'
+    await r.writes.run((tx) => tx.run("UPDATE change SET source = 'invented' WHERE ord = 0"));
+    expect((await r.store.user(USER).changes(r.turnId))[0]?.source).toBe("improvised");
 
     // story_record and cast_update with improvised & legacy invented
     const s = await r.call("story_record", {
@@ -572,8 +575,8 @@ describe("Task 4.66 (d): story_record thread by, end (stands | put_back | let_go
     expect(thWren).toMatch(/^th-/);
     expect(thTam).toMatch(/^th-/);
 
-    const readRecord = () => StoryRecord.read(r.store, USER, storyAt(r.store.user(USER), CHAT, r.turnId), null);
-    expect(untoldCommitments(readRecord())).toEqual([]);
+    const readRecord = async () => StoryRecord.read(r.store, USER, await storyAt(r.store.user(USER), CHAT, r.turnId), null);
+    expect(untoldCommitments(await readRecord())).toEqual([]);
 
     // 2. Settle them: Bram -> stands (stays open), Wren -> put_back (auto-closed!), Tam -> let_go (auto-closed, already told: true!)
     const settled = await r.call("story_record", {
@@ -585,7 +588,7 @@ describe("Task 4.66 (d): story_record thread by, end (stands | put_back | let_go
     });
     expect(settled.error).toBeUndefined();
 
-    const rec = readRecord();
+    const rec = await readRecord();
     const bramItem = rec.items.get(thBram!);
     const wrenItem = rec.items.get(thWren!);
     const tamItem = rec.items.get(thTam!);
@@ -622,6 +625,6 @@ describe("Task 4.66 (d): story_record thread by, end (stands | put_back | let_go
       operations: [{ op: "thread", id: thBram, told: true, source: SRC }],
     });
     expect(toldBram.error).toBeUndefined();
-    expect(untoldCommitments(readRecord()).map((c) => c.by)).toEqual(["Wren"]);
+    expect(untoldCommitments(await readRecord()).map((c) => c.by)).toEqual(["Wren"]);
   });
 });

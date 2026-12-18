@@ -14,7 +14,7 @@ const OPTS: ItemOpOptions = { by: "gm", confirmed: true, gm: true, salt: "s" };
 
 async function working(): Promise<Working> {
   const t = await rig();
-  return new Working(registry(), world(), t.s.stateAt(t.turn.id).state.world);
+  return new Working(registry(), world(), (await t.s.stateAt(t.turn.id)).state.world);
 }
 
 describe("the things model asked for advice", () => {
@@ -71,7 +71,7 @@ describe("the things model asked for advice", () => {
     const t = await familyRig();
     const r = await t.call("item_condition", { item: "knife", delta: -500, ...SRC });
     expect(r.error).toBeUndefined();
-    expect(t.s.stateAt(t.turn.id).state.world.entities.knife?.fields.condition).toBe(-400);
+    expect((await t.s.stateAt(t.turn.id)).state.world.entities.knife?.fields.condition).toBe(-400);
     expect((r.reports ?? []).some((x) => x.includes("outside what its sheet allows"))).toBe(true);
   });
 

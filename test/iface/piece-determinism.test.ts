@@ -3,7 +3,7 @@
 // standing flows with random range draws, late invoices, attended timesheets, year close,
 // pending card settlements, and mind payment plans. Every name here is invented.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { calendarOf, clockOfLocal } from "../../src/engine/calendar";
 import { standingRun } from "../../src/engine/standing";
 import { initialState } from "../../src/engine/world-state";
@@ -11,16 +11,20 @@ import { Working } from "../../src/engine/working";
 import { FINANCE_EVENTS } from "../../src/shared/finance";
 import { MINDS_EVENTS } from "../../src/shared/minds";
 import type { WorldDoc } from "../../src/shared/world";
-import { Database } from "bun:sqlite";
 import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
-import { migrateStore } from "../../src/store/schema";
 import { openStore } from "../../src/store/store";
 import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
+import { openTestPgDb } from "../helpers/pg-test";
 import { CHAT, PORTS, registry, USER, world as baseWorld } from "./rig";
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
 
 const SRC = { from: "prose", message: "m-1" };
 
@@ -319,10 +323,15 @@ describe("Verified footing: passing time in pieces equals passing time whole", (
     const doc = yearBoundaryWorld();
     const makeRig = async () => {
       const revision = hashJson(doc);
-      const db = new Database(":memory:");
-      migrateStore(db);
+      const pg = await openTestPgDb();
+      const { db } = pg;
       const store = openStore({ db, registry: registry(), worlds: (r) => (r === revision ? doc : undefined), areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA] });
       const writes = new WriteQueue(db, 10);
+      closers.push(async () => {
+        await writes.close();
+        store.close();
+        await pg.close();
+      });
       const s = store.user(USER);
       await writes.run(() => s.createChat({ id: CHAT, world: doc.id, revision }));
       const turn = await writes.run(() => s.beginTurn({ id: "turn-piece-det", chat: CHAT, kind: "new" }));
@@ -349,8 +358,8 @@ describe("Verified footing: passing time in pieces equals passing time whole", (
     const rPart3 = await splitRig.call({ op: "pass_time", until: "2027-01-01 15:00", source: SRC }, "call-p3");
     expect(rPart3.error).toBeUndefined();
 
-    const sWhole = wholeRig.s.stateAt(wholeRig.turn.id).state.world;
-    const sSplit = splitRig.s.stateAt(splitRig.turn.id).state.world;
+    const sWhole = (await wholeRig.s.stateAt(wholeRig.turn.id)).state.world;
+    const sSplit = (await splitRig.s.stateAt(splitRig.turn.id)).state.world;
     expect(sSplit.clock).toBe(sWhole.clock);
     expect(sSplit.accounts).toEqual(sWhole.accounts);
     expect(sSplit.entities).toEqual(sWhole.entities);

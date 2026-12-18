@@ -13,6 +13,7 @@ import type { ScheduleDef } from "../../src/shared/world";
 import { type DueItem, type DueList, IFACE_DEFAULTS, Lines, SHIPPED_GUIDANCE } from "../../src/iface/index";
 import { timeDue } from "../../src/store/due";
 import { openStore } from "../../src/store/store";
+import { openTestPgDb } from "../helpers/pg-test";
 import { dataOf, registry, rig, texts, wordsFromFiles, world } from "./rig";
 
 const lines = Lines.parse(await Bun.file(join(SHIPPED_GUIDANCE, ".prompts", "engine-answers.md")).text(), "engine-answers");
@@ -81,31 +82,37 @@ describe("what falls due, listed up to a setting", () => {
     );
     // The store's list over a store of its own on the same world: it reads only the world and the state it is handed.
     const revision = hashJson(doc);
-    const due = timeDue(openStore({ db: ":memory:", registry: registry(), worlds: (r) => (r === revision ? doc : undefined) }));
+    const pg = await openTestPgDb();
+    const due = timeDue(openStore({ db: pg.db, registry: registry(), worlds: (r) => (r === revision ? doc : undefined) }));
     const days = 365_243;
     const t = await rig({ due }, doc);
-    Bun.gc(true);
-    const heap = process.memoryUsage().heapUsed;
-    const started = performance.now();
-    const r = await t.call("world_query", { at: "thornbury", due: `${days} days` });
-    const took = performance.now() - started;
-    const grew = process.memoryUsage().heapUsed - heap;
-    expect(r.error).toBeUndefined();
-    expect(dataOf(r).due).toHaveLength(IFACE_DEFAULTS.dueItems);
-    // Twenty routines of two slots and the weather's four, each starting once a day, and the point-of-view character's four needs, each crossing its line once.
-    expect(texts(r)).toContain(lines.line("due_more", { listed: IFACE_DEFAULTS.dueItems, more: days * 44 + 4 - IFACE_DEFAULTS.dueItems }) ?? "");
-    expect(took).toBeLessThan(1000);
-    expect(grew).toBeLessThan(64 * 1024 * 1024);
+    try {
+      Bun.gc(true);
+      const heap = process.memoryUsage().heapUsed;
+      const started = performance.now();
+      const r = await t.call("world_query", { at: "thornbury", due: `${days} days` });
+      const took = performance.now() - started;
+      const grew = process.memoryUsage().heapUsed - heap;
+      expect(r.error).toBeUndefined();
+      expect(dataOf(r).due).toHaveLength(IFACE_DEFAULTS.dueItems);
+      // Twenty routines of two slots and the weather's four, each starting once a day, and the point-of-view character's four needs, each crossing its line once.
+      expect(texts(r)).toContain(lines.line("due_more", { listed: IFACE_DEFAULTS.dueItems, more: days * 44 + 4 - IFACE_DEFAULTS.dueItems }) ?? "");
+      expect(took).toBeLessThan(1000);
+      expect(grew).toBeLessThan(64 * 1024 * 1024);
+    } finally {
+      await t.close?.();
+      await pg.close();
+    }
   });
 
   test("a thousand years passed runs the world's own records over a year at most, and the clock stops there and says so", async () => {
     const t = await rig({});
-    const before = t.s.stateAt(t.turn.id).state.world.clock;
+    const before = (await t.s.stateAt(t.turn.id)).state.world.clock;
     const started = performance.now();
     const r = await t.call("world_apply", { operations: [{ op: "pass_time", minutes: 365_243 * 24 * 60, source: { from: "prose", message: "m-1" } }] });
     const took = performance.now() - started;
     expect(r.error).toBeUndefined();
-    expect(t.s.stateAt(t.turn.id).state.world.clock).toBe(before + 366 * 24 * 60);
+    expect((await t.s.stateAt(t.turn.id)).state.world.clock).toBe(before + 366 * 24 * 60);
     expect(r.reports).toEqual([expect.stringContaining("the clock stopped at")]);
     wordsFromFiles(r);
     expect(took).toBeLessThan(1000);

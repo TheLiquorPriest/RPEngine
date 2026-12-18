@@ -21,16 +21,16 @@ function busy(w: WorldDoc): void {
   w.tracks.errand = { ...errand, stages: { ...errand.stages, asked: { label: "Asked", next: [{ to: "done", when: "true" }] } } };
 }
 
-const world = (t: Rig) => t.s.stateAt(t.turn.id).state.world;
+const world = async (t: Rig) => (await t.s.stateAt(t.turn.id)).state.world;
 const stepped = (r: ToolResult): JsonObject => ((dataOf(r).operations as JsonObject[])[0] as JsonObject).stepped as JsonObject;
 
 describe("pass_time with the world's step", () => {
   test("a routine moves Tam, a rule of the part of the day fires and the errand moves on, each recorded and said", async () => {
     const t = await familyRig(busy);
-    const start = world(t).clock;
+    const start = (await world(t)).clock;
     const r = await t.call("world_apply", { operations: [{ op: "pass_time", minutes: DAY, step: "world", source: SRC }] });
     expect(r.error).toBeUndefined();
-    const after = world(t);
+    const after = (await world(t));
     expect(after.clock).toBe(start + DAY);
     expect(after.entities.tam?.fields.place).toBe("common_room");
     expect(after.entities.bram?.fields.mood).toBe("weary");
@@ -44,10 +44,10 @@ describe("pass_time with the world's step", () => {
 
   test("without the argument the clock moves and none of it happens", async () => {
     const t = await familyRig(busy);
-    const start = world(t).clock;
+    const start = (await world(t)).clock;
     const r = await t.call("world_apply", { operations: [{ op: "pass_time", minutes: DAY, source: SRC }] });
     expect(r.error).toBeUndefined();
-    const after = world(t);
+    const after = (await world(t));
     expect(after.clock).toBe(start + DAY);
     expect(after.entities.tam?.fields.place).toBe("market_square");
     expect(after.entities.bram?.fields.mood).toBe("steady");
@@ -71,7 +71,7 @@ describe("pass_time with the world's step", () => {
     const kinds = (r: ToolResult): unknown[] => (((dataOf(r).operations as JsonObject[])[0] as JsonObject).due as JsonObject[]).map((d) => d.kind);
     const stepT = await rig({ due }, doc);
     const r = await stepT.call("world_apply", { operations: [{ op: "pass_time", minutes: 180, step: "world", source: SRC }] });
-    expect(world(stepT).entities.tam?.fields.place).toBe("common_room");
+    expect((await world(stepT)).entities.tam?.fields.place).toBe("common_room");
     expect(kinds(r)).toEqual(["need"]);
     wordsFromFiles(r);
     // On the world's records alone, Tam did not go: his move stays due.

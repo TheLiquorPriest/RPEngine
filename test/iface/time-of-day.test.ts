@@ -21,14 +21,14 @@ async function play(t: Rig, operation: JsonObject): Promise<ToolResult> {
   return r;
 }
 
-const clock = (t: Rig): number => t.s.stateAt(t.turn.id).state.world.clock;
+const clock = async (t: Rig): Promise<number> => (await t.s.stateAt(t.turn.id)).state.world.clock;
 
 /** The blank world with its clock moved on to `to`. */
 async function blankAt(to: number): Promise<Rig> {
   const t = await rig({}, "blank");
-  const r = await play(t, { op: "pass_time", minutes: to - clock(t), source: SRC });
+  const r = await play(t, { op: "pass_time", minutes: to - (await clock(t)), source: SRC });
   expect(r.error).toBeUndefined();
-  expect(clock(t)).toBe(to);
+  expect(await clock(t)).toBe(to);
   return t;
 }
 
@@ -38,14 +38,14 @@ describe("pass_time reads a time of day", () => {
     const r = await play(t, { op: "pass_time", for: "four hours", until: "midnight" });
     expect(r.error).toBeUndefined();
     expect(r.reports).toBeUndefined();
-    expect(clock(t)).toBe(at(1, 0));
+    expect((await clock(t))).toBe(at(1, 0));
   });
 
   test("at 19:30: the two read as different times, so the end it names is applied and the other is reported, each as how long from now on a clock nobody has set", async () => {
     const t = await blankAt(at(0, 19, 30));
     const r = await play(t, { op: "pass_time", for: "four hours", until: "midnight" });
     expect(r.error).toBeUndefined();
-    expect(clock(t)).toBe(at(1, 0));
+    expect((await clock(t))).toBe(at(1, 0));
     expect(r.reports).toEqual(["Operation 1 (pass_time): for reads as 240 minutes from now and until as 270 minutes from now; the clock was set by until."]);
   });
 
@@ -53,7 +53,7 @@ describe("pass_time reads a time of day", () => {
     const t = await blankAt(at(0, 8));
     const r = await play(t, { op: "pass_time", for: "four hours", until: "when the tide turns", source: SRC });
     expect(r.error).toBeUndefined();
-    expect(clock(t)).toBe(at(0, 12));
+    expect((await clock(t))).toBe(at(0, 12));
     expect(r.reports).toEqual([
       expect.stringContaining('Operation 1 (pass_time): until cannot be read, you sent "when the tide turns", so it was left out and for was applied. It takes a date and time, YYYY-MM-DD HH:MM; a clock time, such as 22:00, 10pm, noon or midnight'),
     ]);
@@ -75,24 +75,24 @@ describe("pass_time reads a time of day", () => {
     ];
     for (const [until, to] of steps) {
       const r = await play(t, { op: "pass_time", until, source: SRC });
-      expect({ until, error: r.error, reports: r.reports, clock: clock(t) }).toEqual({ until, error: undefined, reports: undefined, clock: to });
+      expect({ until, error: r.error, reports: r.reports, clock: (await clock(t)) }).toEqual({ until, error: undefined, reports: undefined, clock: to });
     }
   });
 
   test("with none of them readable, nothing is recorded and the answer says what until takes", async () => {
     const t = await blankAt(at(0, 8));
-    const before = t.s.changes(t.turn.id).length;
+    const before = (await t.s.changes(t.turn.id)).length;
     const r = await play(t, { op: "pass_time", until: "when the tide turns", source: SRC });
     expect(r.error).toBe(true);
     expect(texts(r)[0]).toStartWith('Operation 1 (pass_time): until cannot be read, you sent "when the tide turns". It takes a date and time');
-    expect(t.s.changes(t.turn.id).length).toBe(before);
+    expect((await t.s.changes(t.turn.id)).length).toBe(before);
   });
 
   test("a vague span, and a turn of the day the calendar does not name, are not times: pass_time for a while and until dusk are refused naming what a time takes", async () => {
     const t = await blankAt(at(0, 8));
     for (const words of ["a while", "a few hours", "dusk", "dawn", "until dinner"]) {
       const r = await play(t, { op: "pass_time", [words === "a while" || words === "a few hours" ? "for" : "until"]: words, source: SRC });
-      expect({ words, error: r.error, clock: clock(t) }).toEqual({ words, error: true, clock: at(0, 8) });
+      expect({ words, error: r.error, clock: (await clock(t)) }).toEqual({ words, error: true, clock: at(0, 8) });
       expect(texts(r)[0]).toContain("It takes a date and time");
     }
   });
@@ -104,15 +104,15 @@ describe("the clock counts seconds", () => {
     const cal = calendarOf(blankWorld(registry()));
     const r = await play(t, { op: "pass_time", seconds: 6, source: SRC });
     expect(r.error).toBeUndefined();
-    expect(formatStamp(cal, clock(t))).toEndWith("10:00:06");
-    expect(formatClock(cal, clock(t))).toEndWith("10:00:06 AM");
-    expect(clockOfStamp(cal, formatStamp(cal, clock(t)))).toBe(clock(t));
+    expect(formatStamp(cal, (await clock(t)))).toEndWith("10:00:06");
+    expect(formatClock(cal, (await clock(t)))).toEndWith("10:00:06 AM");
+    expect(clockOfStamp(cal, formatStamp(cal, (await clock(t))))).toBe((await clock(t)));
     for (let i = 1; i < 10; i++) expect((await play(t, { op: "pass_time", seconds: 6, source: SRC })).error).toBeUndefined();
-    expect(clock(t)).toBe(at(0, 10, 1));
-    expect(formatClock(cal, clock(t))).toEndWith("10:01 AM");
+    expect((await clock(t))).toBe(at(0, 10, 1));
+    expect(formatClock(cal, (await clock(t)))).toEndWith("10:01 AM");
     // A span in words reads seconds too, and a part of a minute is kept to the second.
     await play(t, { op: "pass_time", for: "thirty seconds", source: SRC });
     await play(t, { op: "pass_time", minutes: 0.5, source: SRC });
-    expect(clock(t)).toBe(at(0, 10, 2));
+    expect((await clock(t))).toBe(at(0, 10, 2));
   });
 });

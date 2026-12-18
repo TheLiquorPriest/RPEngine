@@ -27,7 +27,7 @@ const op = (r: ToolResult): JsonObject => (dataOf(r).operations as JsonObject[])
 const worldChange = (r: ToolResult): JsonObject | undefined => (dataOf(r).changed as JsonObject[]).find((c) => c.at === "world");
 /** Every word of an answer: its data, its tree and its lines, and what it reports. */
 const said = (r: ToolResult): string => [...texts(r), ...(r.reports ?? [])].join("\n");
-const recorded = (t: Rig): boolean => clockRecorded(t.s.stateAt(t.turn.id).state);
+const recorded = async (t: Rig): Promise<boolean> => clockRecorded((await t.s.stateAt(t.turn.id)).state);
 
 describe("on a chat with no world, whose clock nobody has set", () => {
   test("pass_time of two hours answers with no date anywhere, and the views after it show none", async () => {
@@ -39,7 +39,7 @@ describe("on a chat with no world, whose clock nobody has set", () => {
     expect(op(r).due).toEqual([expect.objectContaining({ when: "60 minutes before now", kind: "arrival" })]);
     expect(worldChange(r)).toEqual({ at: "world", name: "", was: { time: "120 minutes before now" }, now: { time: "the time now" } });
     expect(said(r)).not.toMatch(DATED);
-    expect(recorded(t)).toBe(false);
+    expect(await recorded(t)).toBe(false);
 
     // The views: the world's own level has no time, and a span ahead is told from now.
     const tree = await call(t, "world_query", { at: "world", due: "two hours" });
@@ -65,13 +65,13 @@ describe("on a chat with no world, whose clock nobody has set", () => {
     for (const moved of moves) {
       const r = await apply(t, moved);
       expect({ moved, error: r.error, dated: DATED.test(said(r)) }).toEqual({ moved, error: undefined, dated: false });
-      expect(recorded(t)).toBe(false);
+      expect(await recorded(t)).toBe(false);
     }
 
     const set = await apply(t, { op: "set", at: "world", key: "time", value: "2026-01-02 09:00" });
     expect(set.error).toBeUndefined();
     expect(worldChange(set)?.now).toEqual({ time: "Fri 2 Jan 2026, 9:00 AM" });
-    expect(recorded(t)).toBe(true);
+    expect(await recorded(t)).toBe(true);
     const tree = await call(t, "world_query", { at: "world" });
     expect(said(tree)).toContain("· time: Fri 2 Jan 2026, 9:00 AM");
 
@@ -87,6 +87,6 @@ describe("on a chat with no world, whose clock nobody has set", () => {
     expect(r.error).toBeUndefined();
     expect(op(r).span).toEqual({ from: "Thu 1 Jan 2026, 8:00 AM", to: "Thu 1 Jan 2026, 6:00 PM" });
     expect(worldChange(r)?.now).toEqual({ time: "Thu 1 Jan 2026, 6:00 PM" });
-    expect(recorded(t)).toBe(true);
+    expect(await recorded(t)).toBe(true);
   });
 });
