@@ -34,7 +34,8 @@ Bun.serve<PreviewSocket>({
   websocket: rpeSockets,
   async fetch(request, server) {
     const { pathname } = new URL(request.url);
-    if (pathname === "/chord" || pathname.startsWith("/api/v1/")) return rpeAnswer(request, server);
+    const widget = /^\/api\/v1\/spindle\/[^/]+\/frontend\/widget$/.test(pathname);
+    if (!widget && pathname.startsWith("/api/v1/")) return rpeAnswer(request, server);
     if (pathname.startsWith("/preview/")) return previewControl(new URL(request.url));
     if (pathname === "/" || pathname === "/ui") return Response.redirect("/ui/", 308);
     if (pathname.startsWith("/ui/")) {
@@ -47,8 +48,8 @@ Bun.serve<PreviewSocket>({
       return file === undefined ? new Response("not found", { status: 404 }) : new Response(file, { headers: { "content-type": file.type } });
     }
     if (pathname === "/ui-drawer") return new Response(Bun.file(`${dir}/index.html`), { headers: { "content-type": "text/html" } });
-    if (pathname === "/ui-drawer.js") {
-      const build = await Bun.build({ entrypoints: [`${dir}/ui/drawer-main.ts`], target: "browser", define: { "process.env.LRE_BUILD_ID": JSON.stringify("preview") }, sourcemap: "inline" });
+    if (widget || pathname === "/ui-drawer.js") {
+      const build = await Bun.build({ entrypoints: [widget ? `${dir}/../../src/ui/kept/chunk.ts` : `${dir}/ui/drawer-main.ts`], target: "browser", define: { "process.env.LRE_BUILD_ID": JSON.stringify("preview") }, sourcemap: "inline" });
       if (!build.success) return new Response(build.logs.map(String).join("\n"), { status: 500 });
       const output = build.outputs[0];
       if (!output) return new Response("no output", { status: 500 });

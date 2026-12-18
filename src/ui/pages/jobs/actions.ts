@@ -2,11 +2,11 @@
 import type { JobRow, JobView } from "../../../shared/api";
 import { isRecord } from "../../../shared/json";
 import type { SteerPress, SteerReply } from "../../../shared/steer";
-import { changeJob, type JobSwitch } from "../../board/command-client";
 import type { RpeClient } from "../../client";
 import { jobTarget, matches, type JobObservation } from "./record";
 import { uuidV4 } from "../../uuid";
 
+type JobSwitch = "cancel" | "hold" | "pause" | "release";
 type Action = JobSwitch | "on" | "end";
 type Receipt = SteerReply["receipt"];
 type Observed = Omit<SteerPress, "op">;
@@ -44,7 +44,9 @@ export function jobControls(client: Pick<RpeClient, "call">, job: JobView, obser
       if (id !== job.id || !pin || pin.rev !== press.rev || pin.generation !== press.generation
         || pin.run !== press.run || pin.epoch !== press.epoch || pin.turn !== press.turn || pin.chat !== press.chat
         || pin.attempt !== press.attempt) throw Error("stale");
-      return changeJob(client, action, id, press, signal);
+      return client.call(`POST /api/v1/jobs/:job/${action}`, { job: id }, {
+        signal, singleAttempt: true, query: { ...press, chat: press.chat ?? undefined },
+      });
     },
     receipt: (op, signal) => client.call("GET /api/v1/live/receipts/:op", { op }, { signal, singleAttempt: true }),
   };

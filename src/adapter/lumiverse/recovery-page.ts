@@ -55,9 +55,11 @@ export function recoveryPage(page: Page, browser: Browser = {
       if (!res.ok) throw new Error();
       return res.json();
     };
-    const manifest = await get("/api/v1/spindle/" + installation + "/manifest").catch(() => null);
-    // Never put session material on the recovery channel, or in a saved receipt.
-    const login = await get("/api/auth/get-session").catch(() => null);
+    // Neither independent host read needs to wait on the other.
+    const [manifest, login] = await Promise.all([
+      get("/api/v1/spindle/" + installation + "/manifest").catch(() => null),
+      get("/api/auth/get-session").catch(() => null),
+    ]);
     if (!isRecord(login) || !isRecord(login.user) || !safeKey(login.user.id) || !isRecord(login.session) || !safeKey(login.session.id)) return { reason: "authentication" } as const;
     if (!isRecord(manifest) || manifest.identifier !== EXTENSION_IDENTIFIER) return { reason: "unavailable" } as const;
     const user = login.user.id;

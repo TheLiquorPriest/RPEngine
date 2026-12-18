@@ -338,6 +338,19 @@ describe("a page's request", () => {
     expect(elsewhere).toEqual([]);
   });
 
+  test("a disconnected Chord forward returns 503 to its requesting page", async () => {
+    const rig = await new Rig().start();
+    const answer = Promise.withResolvers<unknown>();
+    rig.lv.servers.set(RPE, async () => { throw Error("Disconnected"); });
+    rig.lv.frontends = m => {
+      if (m.session === PAGE && isRecord(m.payload) && m.payload.id === "chord") answer.resolve(m.payload);
+      return true;
+    };
+    rig.ext.fromFrontend({ rpe: "request", id: "chord", method: "POST", path: "/api/v1/rph/chord",
+      headers: { authorization: "Bearer rpp_page" }, body: JSON.stringify({ op: "open", linkId: "sample" }) }, USER, PAGE);
+    expect(await answer.promise).toMatchObject({ rpe: "response", status: 503 });
+  });
+
   test("a page's answer past 25 MiB fails as Lumiverse fails it: cut as it is read, or refused by its declared length, and told to the page as too large for Lumiverse's proxy", async () => {
     const rig = await new Rig().start();
     const limit = 25 * 1024 * 1024;
@@ -428,8 +441,11 @@ describe("independent service recovery", () => {
     const send = (document: string, body: object, user = USER) => rig.ext.fromFrontend({ recovery: RECOVERY, ...body }, user, document);
     const next = async () => until("an addressed message", () => replies.shift());
     try {
+      const started = performance.now();
       send(route.monitor, { kind: "hello", binding: route, epoch: route.epoch });
       const challenge = await next();
+      send(route.monitor, { kind: "hello", binding: route, epoch: route.epoch });
+      expect((await next()).payload.route).toEqual(challenge.payload.route);
       const registered = challenge.payload.route;
       if (!recoveryRoute(registered)) throw new Error("Missing route");
       const body = { kind: "register", route: registered } as const;
@@ -440,6 +456,7 @@ describe("independent service recovery", () => {
       expect((await next()).payload.kind).toBe("fault");
       send(route.monitor, { kind: "signed", body, signature: await signRecovery(signing.privateKey, body) });
       expect(await next()).toMatchObject({ session: route.monitor, user: USER, payload: { kind: "ready" } });
+      expect(performance.now() - started).toBeLessThan(1000);
       send(PAGE, { kind: "call", request, user: USER, route: registered }, "other");
       expect(await next()).toMatchObject({ user: "other", session: PAGE, payload: { kind: "fault" } });
       send(PAGE, { kind: "call", request, user: "other", document: route.monitor });

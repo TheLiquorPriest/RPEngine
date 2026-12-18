@@ -1,6 +1,7 @@
 // 4.1.1 PLAN §§1.3, 2A. A visible desk borrows the shell's authenticated road.
 // RPH owns link recovery and the transcript, including gaps across a drawer nap.
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { createContext, h, type ComponentChildren } from "preact";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { createTranscriptHandle, type CatalogClient, type SessionClient } from "rp-harness/client";
 import { applyThemeVars, RPH_UI_CSS } from "rp-harness/ui";
 import type { RpeClient } from "../client";
@@ -63,38 +64,110 @@ export function useDeskTheme() {
   return root;
 }
 
-export function useRpeDaemon(client: RpeClient, connect = connectRpeDaemon) {
-  const shown = useSelect(client.visible ?? always, value => value);
+const Daemon = createContext<ReturnType<typeof useConnection> | null>(null);
+
+export function RpeDaemonProvider({ client, connect, children }: {
+  client: RpeClient; connect?: typeof connectRpeDaemon; children?: ComponentChildren;
+}) {
+  const value = useConnection(client, connect);
+  return h(Daemon.Provider, { value }, children);
+}
+
+export function useRpeDaemon(client: RpeClient, needed = true) {
+  const active = useSelect(client.visible ?? always, value => value);
+  const shared = useContext(Daemon);
+  useLayoutEffect(() => {
+    if (active && needed) shared?.start(true);
+  }, [active, needed, shared?.start]);
+  return { ...shared, active, catalog: active ? shared?.catalog : undefined,
+    direct: shared?.direct ?? false, retry: shared?.retry ?? client.reconnect };
+}
+
+function useConnection(client: RpeClient, connect = connectRpeDaemon) {
   const road = useSelect(client.state, state => state);
+  // Runtime and the update path must work even before a daemon is available.
+  // Acquire once on first demand and retain it for the rest of this shell.
+  const [started, start] = useState(false);
   const [attempt, retry] = useState(0);
-  const [result, set] = useState<{ catalog?: CatalogClient; problem?: string; road: typeof road }>();
+  const [result, set] = useState<{ catalog?: CatalogClient; direct?: boolean; problem?: string; road: typeof road }>();
   useEffect(() => {
-    if (!shown) return;
+    if (!started) return;
     if (road.phase === "idle") client.connect();
     if (road.phase !== "direct" && road.phase !== "relay") return;
     const controller = new AbortController();
     const { signal } = controller;
+    let opened: CatalogClient | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function start() {
       const transport = await client.rphTransport();
       signal.throwIfAborted();
-      const catalog = await connect({ ...transport, signal });
-      if (signal.aborted) await catalog.close();
-      else set({ catalog, road });
+      let direct = road.phase === "direct";
+      const catalog = await connect({ ...transport, signal, onRoad: kind => { direct = kind === "direct"; } });
+      if (signal.aborted) return catalog.close();
+      opened = catalog;
+      set({ catalog, direct, road });
     }
     void start().catch(error => {
-      if (!signal.aborted) set({ problem: errorWords(error), road });
+      if (signal.aborted) return;
+      set({ problem: errorWords(error), road });
+      timer = setTimeout(() => retry(n => n + 1), 2000);
     });
-    return () => {
+    async function dispose() {
+      clearTimeout(timer);
       controller.abort();
-      set(undefined);
-    };
-  }, [client, road, shown, attempt, connect]);
-  const current = shown && result?.road === road ? result : undefined;
+      await opened?.close();
+    }
+    return () => { void dispose().catch(() => undefined); };
+  }, [client, road, attempt, connect, started]);
+  const current = result?.road === road ? result : undefined;
   return {
-    catalog: current?.catalog, direct: road.phase === "direct",
+    start, catalog: current?.catalog, direct: current?.direct ?? road.phase === "direct",
     problem: road.phase === "failed" ? road.error : current?.problem,
     retry: () => road.phase === "failed" ? client.reconnect() : retry(n => n + 1),
   };
+}
+
+// A change outside the selected chat or kind must not invalidate the view.
+export function catalogRevision(catalog: CatalogClient, kind: string, chat?: string | null, id?: string) {
+  const { status, sessions, workers } = catalog.getSnapshot();
+  return JSON.stringify([status, sessions.filter(row => row.kind === kind && (!chat || row.scope.chat === chat)
+    && (!id || row.id === id || row.scope.job === id || row.scope.legacyId === id))
+    .map(row => [row.id, row.updatedAt, row.archived, workers[row.id]?.status])]);
+}
+
+export function useCatalogRevision(catalog: CatalogClient | undefined, kind: string, chat?: string | null) {
+  const [, redraw] = useState(0);
+  const revision = catalog && catalogRevision(catalog, kind, chat);
+  useLayoutEffect(() => {
+    if (!catalog) return;
+    let before = revision;
+    const update = () => {
+      const after = catalogRevision(catalog, kind, chat);
+      if (before !== after) { before = after; redraw(n => n + 1); }
+    };
+    const off = catalog.subscribe(update);
+    update();
+    return off;
+  }, [catalog, kind, chat]);
+  return revision;
+}
+
+type Hold = { opening: Promise<SessionClient>; count: number };
+const holds = new WeakMap<CatalogClient, Map<string, Hold>>();
+
+/** A job record and its Studio may observe the same session. Only the final
+ * reader releases it, including when both leave while the hold is opening. */
+export function acquireSession(catalog: CatalogClient, id: string) {
+  let sessions = holds.get(catalog);
+  if (!sessions) holds.set(catalog, sessions = new Map());
+  let hold = sessions.get(id);
+  if (!hold) sessions.set(id, hold = { opening: catalog.openSession(id), count: 0 });
+  hold.count++;
+  return { opening: hold.opening, release() {
+    if (--hold.count) return;
+    sessions.delete(id);
+    void hold.opening.then(session => session.close()).catch(() => undefined);
+  } };
 }
 
 // Keep the kit's transcript (and its paging cursors) across road and visibility
@@ -107,8 +180,9 @@ export function useConversation(catalog: CatalogClient | undefined, id?: string)
     if (!catalog || !id) return;
     let disposed = false;
     let release: (() => void) | undefined;
-    void catalog.openSession(id).then(session => {
-      if (disposed) return session.close();
+    const hold = acquireSession(catalog, id);
+    void hold.opening.then(session => {
+      if (disposed) return;
       const view = session.getSnapshot().view;
       if (prior.current?.root !== view.conversation.id) prior.current = conversation(id, session);
       const held = prior.current;
@@ -116,10 +190,10 @@ export function useConversation(catalog: CatalogClient | undefined, id?: string)
       const sync = () => held.transcript.merge(session.getSnapshot().view);
       const off = session.subscribe(sync);
       sync();
-      release = () => { off(); held.source = undefined; void session.close(); };
+      release = () => { off(); held.source = undefined; };
       set({ id, catalog, client: { ...session, transcript: held.transcript } });
     }).catch(error => { if (!disposed) set({ id, catalog, error: errorWords(error) }); });
-    return () => { disposed = true; release?.(); };
+    return () => { disposed = true; release?.(); hold.release(); set(undefined); };
   }, [catalog, id]);
   return catalog && opened?.catalog === catalog && opened.id === id ? opened : undefined;
 }

@@ -12,7 +12,7 @@ import { createStore, type Readable } from "./store";
 import { ANSWER_GONE_STATUS, ANSWER_STATUS, ANSWERS_PATH, type ApiRoutes, JOINED_STATUS, type JoinedAnswer, type LiveEvent, type MissingPermissionShown } from "../shared/api";
 import { isRecord } from "../shared/json";
 import { type PreparingShown, preparingOf } from "../shared/preparing";
-import { type Credential, directRoad, type LiveUpdate, probeDirect, type RelayChannel, relayRoad, type Road, type RoadAnswer, type RoadDeps, SESSION_PATH, type StartFacts, type Timers } from "./roads";
+import { type Credential, directRoad, type LiveUpdate, probeDirect, type RelayChannel, relayRoad, type Road, type RoadAnswer, type RoadDeps, SESSION_PATH, STATUS_PATH, type StartFacts, type Timers } from "./roads";
 import { createUiSettings, type UiSettings } from "./ui-settings";
 import { errorWords } from "./words";
 
@@ -147,6 +147,8 @@ export interface RpeClient {
     road: Pick<Road, "kind" | "request" | "follow" | "unfollow" | "onLive">;
     baseUrl?: string;
     getToken(): string;
+    renew?(): Promise<boolean>;
+    relay?(): Road;
   }>;
   /** A read of a binary route (e.g., a kept picture), returning raw bytes and optional content-type; RPE's refusal is thrown as `call` throws it. */
   rawBytes(path: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string | null }>;
@@ -170,6 +172,7 @@ export interface Connection {
   road: Road;
   credential: Omit<Credential, "renew"> & { renew(signal?: AbortSignal): Promise<boolean> };
   state: Extract<ClientState, { phase: "direct" | "relay" }>;
+  relay?(): Road;
   watchDirect?(offer: (next: Connection, signal: AbortSignal) => Promise<void>): () => void;
 }
 
@@ -318,23 +321,23 @@ export function createClient(connector: Connector): RpeClient {
   // this authenticated client, never a settled cut or a command grant.
   type Flight = { answer: Promise<RoadAnswer>; stop: AbortController; readers: number; events: LiveEvent[]; bytes: number };
   const encoder = new TextEncoder();
-  const boards = new Map<string, Flight>();
-  async function board(chat: string, path: string, signal: AbortSignal) {
+  const activities = new Map<string, Flight>();
+  async function activityPage(chat: string, path: string, signal: AbortSignal) {
     signal.throwIfAborted();
-    let flight = boards.get(chat);
+    let flight = activities.get(chat);
     if (!flight) {
       const stop = new AbortController();
       const answer = answered("GET", path, undefined, { singleAttempt: true, signal: stop.signal });
       flight = { answer, stop, readers: 0, events: [], bytes: 0 };
-      boards.set(chat, flight);
-      const forget = () => { if (boards.get(chat) === flight) boards.delete(chat); };
+      activities.set(chat, flight);
+      const forget = () => { if (activities.get(chat) === flight) activities.delete(chat); };
       answer.then(forget, forget);
     }
     flight.readers++;
     const cancelled = Promise.withResolvers<never>();
     const cancel = () => {
       if (--flight.readers === 0) {
-        if (boards.get(chat) === flight) boards.delete(chat);
+        if (activities.get(chat) === flight) activities.delete(chat);
         flight.stop.abort();
       }
       cancelled.reject(signal.reason);
@@ -384,23 +387,23 @@ export function createClient(connector: Connector): RpeClient {
     // An observer joining mid-read needs the same tail. A missed batch,
     // invalidation or overflow closes the flight to new readers.
     if (update.type === "events") {
-      const held = boards.get(update.chat);
+      const held = activities.get(update.chat);
       if (held) {
         const { boardRows, filePieceBytes } = connector.settings.values.get();
         if (update.missed || update.events.some(e => e.kind === "state" || e.kind === "requests" || e.kind === "job"))
-          boards.delete(update.chat);
+          activities.delete(update.chat);
         else for (const event of update.events) {
           if (event.chat !== update.chat || event.kind === "reply") continue;
           held.bytes += encoder.encode(JSON.stringify(event)).length;
           if (held.events.length >= boardRows || held.bytes > filePieceBytes) {
-            boards.delete(update.chat);
+            activities.delete(update.chat);
             break;
           }
           held.events.push(event);
         }
       }
-    } else if ("chat" in update && update.chat !== undefined) boards.delete(update.chat);
-    else boards.clear();
+    } else if ("chat" in update && update.chat !== undefined) activities.delete(update.chat);
+    else activities.clear();
     if (update.type === "suspended") {
       if (following.has(update.chat)) {
         interrupted.add(update.chat);
@@ -496,7 +499,7 @@ export function createClient(connector: Connector): RpeClient {
     offLive = road.onLive(update => { if (road === next.road) deliver(update); });
     shared.clear();
     surfaces = new WeakMap();
-    boards.clear();
+    activities.clear();
     queued.clear();
     interrupted.clear();
     joining.clear();
@@ -614,7 +617,7 @@ export function createClient(connector: Connector): RpeClient {
   function drop(): void {
     stopProbing?.();
     stopProbing = undefined;
-    boards.clear();
+    activities.clear();
     queued.clear();
     interrupted.clear();
     joining.clear();
@@ -670,6 +673,32 @@ export function createClient(connector: Connector): RpeClient {
     tryAgainLater(failed);
   }
 
+  // A slow read tells us nothing about sibling requests. Share two lightweight
+  // probes across concurrent failures and pin both to the original road.
+  const checking = new WeakMap<Road, Promise<boolean>>();
+  function healthy(connection: Connection) {
+    const pending = checking.get(connection.road);
+    if (pending) return pending;
+    const probes = (async () => {
+      for (let i = 0; i < 2 && !closed && road === connection.road; i++) {
+        const controller = new AbortController();
+        const timer = connector.timers.setTimeout(() => controller.abort(), connector.settings.values.get().probeMs);
+        try {
+          const signal = AbortSignal.any([controller.signal, lifetime.signal]);
+          const result = await send(connection, "GET", STATUS_PATH, undefined, { signal });
+          if (result.status === 200 && JSON.parse(result.text)?.name === "rpe") return true;
+        } catch {
+          // Only consecutive failed probes can retire this connection.
+        } finally {
+          connector.timers.clearTimeout(timer);
+        }
+      }
+      return false;
+    })().finally(() => checking.delete(connection.road));
+    checking.set(connection.road, probes);
+    return probes;
+  }
+
   /** One request as RPE answers it: a road found if need be, found again once when the direct road stopped answering under the page, RPE found again when no road reached it, and a refused credential renewed. */
   async function exchange(method: string, path: string, body: string | undefined, options?: RequestOptions): Promise<RoadAnswer> {
     options?.signal?.throwIfAborted();
@@ -677,20 +706,21 @@ export function createClient(connector: Connector): RpeClient {
     let connection = await connect();
     let answer: RoadAnswer;
     try {
-      try {
-        answer = await send(connection, method, path, body, options);
-      } catch (error) {
-        options?.signal?.throwIfAborted();
-        if (closed || road !== connection.road || options?.signal || options?.singleAttempt || !(connector.canSwitch && connection.road.kind === "direct")) throw error;
-        // The direct road stopped answering under the page: find a road again, once (unless another call already has).
-        if (road === connection.road) client.reconnect();
-        issued = lifetime;
-        connection = await connect();
-        answer = await send(connection, method, path, body, options);
-      }
+      answer = await send(connection, method, path, body, options);
+      if (!answer.status) throw new RpeError(0, "RPE did not answer.");
     } catch (error) {
-      if (!options?.signal?.aborted && error instanceof RpeError && error.status === 0) lost(connection, error);
-      throw error;
+      options?.signal?.throwIfAborted();
+      if (!(error instanceof RpeError) || error.status !== 0 || closed || road !== connection.road || await healthy(connection)) throw error;
+      options?.signal?.throwIfAborted();
+      if (closed || road !== connection.road) throw error;
+      if (method !== "GET" || options?.signal || options?.singleAttempt || !connector.canSwitch || connection.road.kind !== "direct") {
+        lost(connection, error);
+        throw error;
+      }
+      client.reconnect();
+      issued = lifetime;
+      connection = await connect();
+      answer = await send(connection, method, path, body, options);
     }
     if (closed || issued !== lifetime) throw new RpeError(0, "The connection changed before the answer arrived.");
     if (answer.status === 401) {
@@ -730,7 +760,7 @@ export function createClient(connector: Connector): RpeClient {
         const words = refused.get(chat);
         if (words !== undefined) listener.refused(words);
         else if (following.has(chat)) {
-          const flight = boards.get(chat);
+          const flight = activities.get(chat);
           const readers = flight?.readers ?? 0;
           attached(listener);
           if (flight?.events.length && flight.readers > readers) listener.events(flight.events, null);
@@ -745,7 +775,7 @@ export function createClient(connector: Connector): RpeClient {
       if (mine.size > 0 || listeners.get(chat) !== mine) return;
       listeners.delete(chat);
       queued.delete(chat);
-      boards.delete(chat);
+      activities.delete(chat);
       joining.delete(chat);
       interrupted.delete(chat);
       following.delete(chat);
@@ -768,7 +798,7 @@ export function createClient(connector: Connector): RpeClient {
       const body = options.body === undefined ? undefined : JSON.stringify(options.body);
       const asked: Asked = { key, method, path };
       if (key === "GET /api/v1/chats/:chat/activity" && options.signal && options.singleAttempt && !path.includes("?")) {
-        return readAnswer(await board((params as { chat: string }).chat, path, options.signal), asked) as Answer<typeof key>;
+        return readAnswer(await activityPage((params as { chat: string }).chat, path, options.signal), asked) as Answer<typeof key>;
       }
       // A read the page has out already is not asked again: the second asker shares its answer, and reads its own copy of it.
       if (method !== "GET" || body !== undefined || options.signal && !options.surface || options.singleAttempt) return readAnswer(await answered(method, path, body, { signal: options.signal, singleAttempt: options.singleAttempt }), asked) as Answer<typeof key>;
@@ -795,8 +825,10 @@ export function createClient(connector: Connector): RpeClient {
       const active = connection.state;
       return {
         road: connection.road,
-        ...(active.phase === "direct" && { baseUrl: new URL("/chord", active.address).href }),
+        ...(active.phase === "direct" && { baseUrl: new URL("/api/v1/rph/chord-ws", active.address).href }),
         getToken: () => connection.credential.token(),
+        renew: () => connection.credential.renew(lifetime.signal),
+        relay: connection.relay,
       };
     },
     async rawJson<T>(method: string, path: string, body?: unknown, signal?: AbortSignal) {
@@ -908,6 +940,7 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
   let facts: StartFacts | null = null;
   let timer: unknown = null;
   let closed = false;
+  const starting = new Set<() => void>();
   const offPermissions = channel.onPermissions((lacking) => missing.set(lacking));
 
   async function start(signal?: AbortSignal): Promise<StartFacts> {
@@ -926,7 +959,16 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
         reject(new ConnectFailure({ phase: "failed", error: errorWords(error) }));
       },
     );
-    const got = await promise;
+    const cancel = () => reject(new DOMException("Stopped", "AbortError"));
+    starting.add(cancel);
+    signal?.addEventListener("abort", cancel, { once: true });
+    let got: StartFacts;
+    try { got = await promise; }
+    finally {
+      starting.delete(cancel);
+      signal?.removeEventListener("abort", cancel);
+      deps.timers.clearTimeout(wait);
+    }
     signal?.throwIfAborted();
     settings.take(got.pageSettings);
     facts = got;
@@ -979,7 +1021,7 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
     for (const address of candidates(got)) {
       const probe = await probeDirect(address, got.token, deps, settings.values.get().probeMs, signal);
       if (closed || signal?.aborted || facts !== got) break;
-      if (probe.ok) return { road: directRoad(address, credential, deps, settings.values), credential, state: { phase: "direct", address } };
+      if (probe.ok) return { relay: () => relayRoad(channel), road: directRoad(address, credential, deps, settings.values), credential, state: { phase: "direct", address } };
       tried.push(`${address}: ${probe.why}`);
     }
     return null;
@@ -1045,6 +1087,7 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
       closed = true;
       deps.timers.clearTimeout(timer);
       timer = null;
+      for (const cancel of starting) cancel();
       offPermissions();
     },
   };

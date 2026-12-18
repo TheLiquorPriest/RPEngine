@@ -7,17 +7,18 @@ import type { CatalogClient, RphSessionClient, SessionSummary } from "rp-harness
 import { useUiSetting } from "../ui-settings";
 import { useApp } from "../app";
 import { errorWords } from "../words";
-import { useConversation, useDeskTheme, useRpeDaemon } from "./use-rpe-daemon";
+import { useCatalogRevision, useConversation, useDeskTheme, useRpeDaemon } from "./use-rpe-daemon";
 import { EvidencePicker, withEvidence, type Pins } from "./evidence-picker";
 import { rpeSlots } from "./slots";
 
 type Scope = "chat" | "none" | "all";
-type Kind = "assistant" | "standing" | "job" | "bootstrap" | "all";
+type Kind = "assistant" | "standing" | "story" | "job" | "bootstrap" | "all";
 export interface DeskProps {
   chat: string | null;
   kindFilter: Kind;
   scopeFilter: Scope;
   initialSessionId?: string;
+  initialRow?: SessionSummary;
   actor?: { key: string; definition: string; name: string };
   evidence?: boolean;
   badges?: ComponentChildren;
@@ -31,11 +32,9 @@ export function inScope(row: SessionSummary, chat: string | null, scope: Scope, 
     && (scope === "all" || (scope === "none" ? !row.scope.chat : !!chat && chat === row.scope.chat));
 }
 
-export function sessionPath(kind: Kind, chat: string | null, scope: Scope, limit: number) {
-  const query = new URLSearchParams({ archived: "false", limit: String(limit) });
-  if (kind !== "all") query.set("kind", kind === "bootstrap" ? "job" : kind);
-  if (scope !== "all") query.set("chat", scope === "none" ? "none" : chat ?? "none");
-  return "/api/v1/rph/sessions?" + query;
+export function sessionQuery(kind: Kind, chat: string | null, scope: Scope, limit: number) {
+  return { archived: false, limit, kind: kind === "all" ? undefined : kind === "bootstrap" ? "job" as const : kind,
+    scope: scope === "all" ? undefined : scope === "none" || !chat ? { chatNone: true } : { chat } };
 }
 
 // Preserve composer drafts when the drawer sleeps or the page is reloaded.
@@ -47,7 +46,7 @@ class Drafts extends Map<string, string> {
     const key = JSON.stringify([row.id, root]);
     try {
       if (this.has(key) || localStorage.getItem("rpe:rph:" + key) !== null) return;
-      const raw = localStorage.getItem("rpe:assistant-draft:" + row.id);
+      const raw = localStorage.getItem("rpe:assistant-draft:" + (row.scope.legacyId || row.id));
       if (!raw) return;
       const draft = JSON.parse(raw);
       if (typeof draft?.text === "string" && (!draft.of || draft.of === (row.scope.chat || "none")))
@@ -85,7 +84,7 @@ function Library({ catalog, rows, select, current, create, children, chat, scope
     ...catalog,
     getSnapshot: () => filtered,
     async listSessions(query: Parameters<CatalogClient["listSessions"]>[0]) {
-      const page = await catalog.listSessions({ ...query, archived: false, kind: "assistant" });
+      const page = await catalog.listSessions({ ...query, ...sessionQuery("assistant", chat, scope, query.limit ?? (rows.length || 1)) });
       return page.filter(row => inScope(row, chat, scope, "assistant"));
     },
     createSession: ({ title = "" }: { title?: string }) => create(title),
@@ -127,18 +126,27 @@ function CatalogDesk(props: DeskProps) {
   const [title, name] = useState("");
   const [before, earlier] = useState<{ id: string; updatedAt: number }>();
   const [next, more] = useState<SessionSummary>();
-  const [page, setPage] = useState<{ catalog: CatalogClient; request: string; before: typeof before; rows: SessionSummary[] }>();
+  const [page, setPage] = useState<{ catalog: CatalogClient; revision?: string; request: string; before: typeof before; rows: SessionSummary[] }>();
   const [details, expand] = useState(false);
   const root = useDeskTheme();
   const daemon = useRpeDaemon(client);
   const { catalog } = daemon;
+  const revision = useCatalogRevision(assistant && !before ? catalog : undefined, "assistant", scope === "chat" ? chat : null);
   const drafts = useRef(new Drafts());
   const lifetime = useRef<AbortSignal | undefined>(undefined);
+  // A catalog notification can be the echo of our own creation. It must
+  // not cancel the result before the new thread can be selected.
+  useLayoutEffect(() => {
+    const owner = new AbortController();
+    lifetime.current = owner.signal;
+    return () => owner.abort();
+  }, [catalog, chat, scope, id, actor?.key]);
   const active = selected && inScope(selected, chat, scope, kind) && (!id || selected.id === id) ? selected : undefined;
   const opened = useConversation(catalog, active?.id);
   const problem = daemon.problem || error || opened?.error;
   const locked = !!initial && !assistant;
-  const request = sessionPath(kind, chat, scope, pageSize);
+  const query = sessionQuery(kind, chat, scope, pageSize);
+  const request = JSON.stringify(query);
   const rows = page?.request === request ? page.rows : [];
   useEffect(() => {
     choose(initial);
@@ -153,7 +161,6 @@ function CatalogDesk(props: DeskProps) {
     if (!catalog) return;
     const controller = new AbortController();
     const { signal } = controller;
-    lifetime.current = signal;
     load(true);
     fail("");
     const valid = (row: SessionSummary) => inScope(row, chat, scope, kind)
@@ -161,18 +168,17 @@ function CatalogDesk(props: DeskProps) {
     async function read() {
       // An explicit selection is a point lookup even beyond the visible page.
       // List older catalog slices on demand only. A sparse slice may be empty.
-      const cached = page && page.catalog === catalog && page.request === request && page.before === before;
-      const batch = cached || locked ? [] : before
-        ? await catalog!.listSessions({ before, archived: false, limit: pageSize, kind: kind === "all" ? undefined : kind === "bootstrap" ? "job" : kind })
-        : (await client.rawJson<{ sessions: SessionSummary[] }>("GET", request, undefined, signal)).sessions;
+      const cached = page && page.catalog === catalog && page.revision === revision && page.request === request && page.before === before;
+      const batch = cached || locked ? [] : await catalog!.listSessions({ ...query, before });
       signal.throwIfAborted();
       const visible = cached ? rows : batch.filter(valid);
       // A newer thread arriving while hidden must not replace the open one.
-      const target = id ?? (page && page.catalog !== catalog ? active?.id : undefined);
-      const row = target ? visible.find(s => s.id === target) ?? await catalog!.getSession({ id: target }) : visible[0];
+      const target = id ?? (page && (page.catalog !== catalog || page.revision !== revision) ? active?.id : undefined);
+      const known = props.initialRow?.id === target ? props.initialRow : undefined;
+      const row = target ? visible.find(s => s.id === target) ?? known ?? await catalog!.getSession({ id: target }) : visible[0];
       signal.throwIfAborted();
       if (!cached) {
-        setPage({ catalog: catalog!, request, before, rows: visible });
+        setPage({ catalog: catalog!, revision, request, before, rows: visible });
         more(batch.length === pageSize ? batch.at(-1) : undefined);
       }
       if (target && (!row || !valid(row))) {
@@ -186,7 +192,7 @@ function CatalogDesk(props: DeskProps) {
       if (!signal.aborted) { fail(errorWords(e)); load(false); }
     });
     return () => controller.abort();
-  }, [catalog, client, request, id, locked, actor?.key, before]);
+  }, [catalog, client, request, id, locked, actor?.key, before, props.initialRow, revision]);
 
   function select(target: string, filter = scope) {
     if (filter === scope && !target && !problem) return;

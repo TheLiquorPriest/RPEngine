@@ -2,7 +2,7 @@
 // answers (recorded.ts) and telling the chat's followers what its live hub would, every body going and
 // coming back as JSON, as over a road. Each call is kept, so a test can say what the page asked.
 
-import type { BoardRead, BoardRun } from "../../../../src/shared/board";
+import type { ChatActivity } from "../../../../src/shared/api";
 import type { AgentRef, LiveEvent, TraceEvent } from "../../../../src/shared/api";
 import type { SteerPress, SteerReply } from "../../../../src/shared/steer";
 import type { FrontendToBackend } from "../../../../src/shared/protocol";
@@ -69,11 +69,11 @@ export function recordedRpe(chat: string, first: StateView): RecordedRpe {
     asked: [],
     state: first,
     answer: (route) => {
-      if (route === BOARD) return board(chat);
+      if (route === ACTIVITY) return activityPage(chat);
       throw new RpeError(404, `No route ${route}.`);
     },
     publish(events, missed) {
-      const numbered = events.map((event) => ({ chat, seq: (seq += 1), at: seq, ...event }) as LiveEvent);
+      const numbered = events.map((event) => ({ ...event, chat, seq: (seq += 1), at: seq }) as LiveEvent);
       for (const listener of [...listeners]) listener.events(numbered, missed ?? null);
     },
     reset() {
@@ -100,19 +100,17 @@ export function runTrace(kind: "run_started" | "run_ended"): Pick<LiveEvent, "ki
   return { kind: "trace", data: { run: "run-1", seq: 1, event } } as unknown as Pick<LiveEvent, "kind" | "data">;
 }
 
-export const BOARD = "GET /api/v1/chats/:chat/board";
+export const ACTIVITY = "GET /api/v1/chats/:chat/activity";
 
-/** A complete page at one inventory cut. A trace watermark is independent of the inventory revision. */
-export function board(chat: string, turn?: string, run = "run-1", generation = "gen", through = 1): BoardRead {
-  const path = { space: "shelf", branch: "main", epoch: "path", turn, attempt: "attempt" };
-  const key = { scope: { chat, user: "quill", session: "session", turn }, run, generation };
+export function activityPage(chat: string, turn?: string, run = "run-1", generation = "gen"): ChatActivity {
+  const scope = { chat, user: "quill", session: "session", turn };
+  const press = { chat, turn, run, generation, epoch: "path", rev: "active", attempt: "attempt" };
   const agent = { id: "lead", definition: "author" };
-  const head: BoardRun = { ...key, path, turn, what: "turn", source: "live", liveRev: "active", state: "active", started: 1, agents: [agent], held: false, sessions: [], waits: [], asking: [] };
   return {
-    access: "reader", scope: { ...path }, epoch: path.epoch, asOf: "inventory", waitingRev: "wait", gaps: [], more: false, streamHeads: [],
-    runs: turn ? [head] : [],
-    watermarks: turn ? [{ ...key, epoch: path.epoch, asOf: "scan", oldest: through ? 1 : null, high: through || null, through: through || null }] : [],
-    rows: turn && through ? [{ ...key, agent, at: 1, seq: 1, kind: "run_started", lifecycle: { kind: "run_started", run: "turn" } }] : [],
+    asOf: new Date(1).toISOString(), more: false, runs: [],
+    active: turn ? [{ scope, sessionId: scope.session, run, generation, turn, what: "turn", state: "working",
+      started: 1, agents: [agent], held: false, sessions: [], waits: [], asking: [], press,
+      pendingApprovals: [], pendingQuestions: [], stop: { kind: "turn", confirmTurn: turn } }] : [],
   };
 }
 

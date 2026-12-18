@@ -4,7 +4,7 @@
 
 import { createContext } from "preact";
 import { useContext, useEffect, useState } from "preact/hooks";
-import { type Readable, useSelect } from "./store";
+import { type Readable, type Store, useSelect } from "./store";
 import type { RpeClient } from "./client";
 import type { Overlays } from "../frontend/app";
 import type { KeptChunk } from "./kept/chunk-api";
@@ -43,10 +43,107 @@ export interface UiApp {
   /** Loads the kept views (Build, Play, the things browser, the chat's sheets) when one is first shown, and hands them over (kept/chunk-api.ts): the web shell splits them off its script, the drawer fetches the extension's second file. */
   kept(): Promise<KeptChunk>;
   /** The sheets (the map, the actions sheet, the World sheet) the chat's own surfaces open for `chat`, asked at each opening: in the drawer, the ones the composer's entries open, while `chat` is the one Lumiverse has open; null where the shell has none for it (the web shell has no chat to adorn), and a view opens its own. */
+  chatApp?(chat: string): Pick<import("./kept/app").Kept, "app" | "said"> | undefined;
   chatSheets?(chat: string): Overlays | null;
   go(route: Route): void;
   /** What asks before a page that holds unsaved work is left (the Files page's editor); absent where the shell has none. */
   readonly guard?: LeaveGuard;
+}
+
+/** Safari can briefly lose intersection during a focus or address-bar change.
+ * Keep the same read lifetime through a flicker. Real hides release it once. */
+export function drawerVisibility(shown: Store<boolean>, timers: Timers) {
+  let hide: unknown;
+  const stop = () => {
+    if (hide !== undefined) timers.clearTimeout(hide);
+    hide = undefined;
+  };
+  return {
+    update(visible: boolean) {
+      if (visible) {
+        stop();
+        if (!shown.get()) shown.set(true);
+      } else if (shown.get() && hide === undefined) {
+        hide = timers.setTimeout(() => { hide = undefined; shown.set(false); }, 150);
+      }
+    },
+    stop,
+  };
+}
+
+// Keep the page and its edits mounted. Only drawer reads and follows sleep.
+// The chat surfaces keep the underlying client, including any shared activity
+// read they still need. Never repeat a mutation when the pane reappears.
+export function drawerClient(client: RpeClient, visible: Readable<boolean>, route: Readable<Route>): RpeClient {
+  const closed = new AbortController();
+  let stint = new AbortController();
+  const off = visible.subscribe(shown => {
+    if (shown) stint = new AbortController();
+    else stint.abort();
+  });
+  async function read<T>(request: (signal: AbortSignal) => Promise<T>, owner?: AbortSignal): Promise<T> {
+    const place = route.get();
+    for (;;) {
+      closed.signal.throwIfAborted();
+      owner?.throwIfAborted();
+      if (!visible.get()) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const cancel = () => resolve();
+        const wake = visible.subscribe(cancel);
+        const moved = route.subscribe(cancel);
+        closed.signal.addEventListener("abort", cancel);
+        owner?.addEventListener("abort", cancel);
+        await promise;
+        wake();
+        moved();
+        closed.signal.removeEventListener("abort", cancel);
+        owner?.removeEventListener("abort", cancel);
+        if (place !== route.get()) throw new DOMException("Page changed", "AbortError");
+        continue;
+      }
+      const current = stint.signal;
+      const signal = owner ? AbortSignal.any([owner, current]) : current;
+      try {
+        const answer = await request(signal);
+        signal.throwIfAborted();
+        return answer;
+      } catch (error) {
+        if (!current.aborted || place !== route.get()) throw error;
+      }
+    }
+  }
+  return {
+    ...client, visible,
+    call(key, params, options) {
+      if (!key.startsWith("GET ")) return client.call(key, params, options);
+      return read(signal => client.call(key, params, { ...options, signal, surface: !options?.signal }), options?.signal);
+    },
+    rphTransport: () => client.rphTransport(),
+    rawJson<T>(method: string, path: string, body?: unknown, owner?: AbortSignal) {
+      return method === "GET" ? read(signal => client.rawJson<T>(method, path, body, signal), owner)
+        : client.rawJson<T>(method, path, body, owner);
+    },
+    raw: (path, owner) => read(signal => client.raw(path, signal), owner),
+    rawBytes: (path, owner) => read(signal => client.rawBytes(path, signal), owner),
+    follow(chat, listener) {
+      let leave: (() => void) | undefined;
+      const update = (shown: boolean) => {
+        if (shown) leave = client.follow(chat, listener);
+        else {
+          leave?.();
+          leave = undefined;
+          listener.suspended?.("hidden");
+        }
+      };
+      if (visible.get()) update(true);
+      const stop = visible.subscribe(update);
+      return () => { stop(); leave?.(); };
+    },
+    onReset(listener) {
+      return client.onReset(() => { if (visible.get()) listener(); });
+    },
+    close() { off(); closed.abort(); stint.abort(); },
+  };
 }
 
 export const AppContext = createContext<UiApp | null>(null);

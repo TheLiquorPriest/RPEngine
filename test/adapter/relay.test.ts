@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { LiveBatch } from "../../src/app";
 import { liveTrace } from "../../src/app/live";
-import { readFromRpe } from "../../src/adapter/lumiverse/pipe-wire";
+import { LIVE_PATH, USER_HEADER, readFromRpe } from "../../src/adapter/lumiverse/pipe-wire";
 import { pageRoad } from "../../src/ext/page";
 import { FakeClock } from "../standin/clock";
 import type { ServerSocket } from "../standin/sockets";
@@ -257,7 +257,11 @@ describe("a page sharing the relay", () => {
     publish(CHAT, "revoked");
     permissions(false);
     await b.until("permission revoked", () => !relay.following().size);
-    relay.ask({ page: PAGE, chat: CHAT, follow: true });
+    const failed = await fetch(b.listening.url + LIVE_PATH, {
+      method: "POST", headers: { authorization: "Bearer " + b.registration.key, [USER_HEADER]: USER, "content-type": "application/json" },
+      body: JSON.stringify({ page: PAGE, chat: CHAT, follow: true }),
+    });
+    expect(failed.status).toBe(503);
     expect(b.app.live.heldNow()).toEqual({ held: 0, follows: 0 });
     permissions(true);
     await b.run(20, 10);

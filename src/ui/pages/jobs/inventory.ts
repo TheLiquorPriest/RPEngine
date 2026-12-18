@@ -1,6 +1,6 @@
 import type { JobRow, JobState } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
-import { deadline } from "../../board/read";
+import { deadline } from "./requests";
 import { browserDeps } from "../../roads";
 import { PAGE_DEFAULTS } from "../../../shared/page-settings";
 import { readRecord } from "./record";

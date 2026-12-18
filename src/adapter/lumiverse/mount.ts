@@ -507,7 +507,7 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
           raw: forOwner(async (body, _owner, p) => {
             const ask = readLiveAsk(body);
             if (ask === null) return json(400, { error: "That is not a follow RPE reads." });
-            p.relay.ask(ask);
+            if (!p.relay.ask(ask)) return json(503, { error: "The live relay is disconnected." });
             return json(200, {});
           }),
         }),

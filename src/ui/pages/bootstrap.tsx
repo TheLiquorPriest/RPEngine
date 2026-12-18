@@ -11,6 +11,7 @@
 // of them, with which started and which were refused, and why. Nothing starts by itself, and nothing
 // polls: the pages read again when the live view says a job changed.
 
+import { useCatalogRevision, useRpeDaemon } from "../rph/use-rpe-daemon";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { BootstrapBatchReply, BootstrapChatReply, BootstrapJobShown, BootstrapQuestion, BootstrapStartShown, CarriedBootstrap, DoneEnoughShown, FactNotKnown, JobView, MessageStretch } from "../../shared/api";
@@ -525,25 +526,14 @@ export function CarriedOffer() {
   const names = useChatNames();
   const [shown, setShown] = useState<OfferShown>(NO_OFFER);
   const [stamp, setStamp] = useState(0);
+  const revision = useCatalogRevision(useRpeDaemon(app.client).catalog, "job");
   const set = (next: Partial<OfferShown>): void => setShown((s) => ({ ...s, ...next }));
   useEffect(() => {
     app.client.call("GET /api/v1/bootstrap", {}, { query: {} }).then(
       (page) => set({ items: page.items, next: page.next, loading: false, problem: null }),
       (error: unknown) => set({ loading: false, problem: errorWords(error) }),
     );
-  }, [stamp]);
-  // A job that changes (one held for his word among them) is read again: nothing polls.
-  useEffect(
-    () =>
-      app.client.follow("~jobs", {
-        events(events) {
-          if (events.some((event) => String(event.kind) === "job")) setStamp((n) => n + 1);
-        },
-        reset: () => setStamp((n) => n + 1),
-        refused: () => undefined,
-      }),
-    [],
-  );
+  }, [stamp, revision]);
   const more = (): void => {
     if (shown.next === null) return;
     app.client.call("GET /api/v1/bootstrap", {}, { query: { cursor: shown.next } }).then(

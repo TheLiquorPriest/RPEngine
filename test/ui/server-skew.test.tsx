@@ -408,7 +408,10 @@ test("a lost Update stays unconfirmed through reconnect and the new process supp
     const after: BuildsStatus = { ...before, running: NEW, restart: "none", update: null, words: "Returned",
       identities: { ...ids, running: ids.waiting, waiting: { state: "unknown", id: null } } };
     rpe.taken[buildsRoute] = () => ({ ...buildsAnswer(after), version: NEW, started: 2 });
-    await act(() => shell.button("Try again").click());
+    // The health probe succeeded. The lost write must not disconnect sibling
+    // requests. Simulate the actual restart that follows the lost response.
+    expect(rpe.client.state.get().phase).toBe("direct");
+    await act(() => rpe.client.reconnect());
     await settled();
     expect(words(shell.root)).toContain("Update unconfirmed");
     expect(words(shell.root.querySelector('[data-notes="running"]'))).toContain(nextVersion);
@@ -534,9 +537,10 @@ test("the compact strip stays on the first handshake, unknown relay, running rel
     },
   };
   let tick!: () => void;
+  let elapsed = 0;
   const app: UiApp = {
     client: { ...rpe.client, state, subscriptions: createStore<"attached">("attached") }, route: createStore<Route>({ page: "live", chat: null }), shell: "drawer",
-    timers: { now: () => 10, setTimeout(fn) { tick = fn; return fn; }, clearTimeout() {} },
+    timers: { now: () => 10 + elapsed, setTimeout(fn, ms) { tick = () => { elapsed += ms; fn(); }; return fn; }, clearTimeout() {} },
     keptHost: () => { throw new Error(); }, kept: () => Promise.withResolvers<never>().promise, go() {},
   };
   const root = page.document.createElement("div");
@@ -554,6 +558,7 @@ test("the compact strip stays on the first handshake, unknown relay, running rel
     expect(label()).toBe("Via Lumiverse · Running");
     await act(() => state.set({ phase: "direct", address: "https://engine.example" }));
     expect(label()).toBe("Direct · Running");
+    expect(elapsed).toBeLessThan(1000);
     expect(reads).toBe(3);
   } finally {
     await act(() => render(null, root as unknown as HTMLElement));

@@ -17,7 +17,7 @@ export interface MoneyMount extends KeptEditorMount {
   party: string;
 }
 
-function CastMoney(props: { mount: MoneyMount; limits: Limits }) {
+function CastMoney(props: { mount: MoneyMount; limits: Limits | null }) {
   const { mount } = props;
   const { editor, notice } = useKeptEditor(mount.chat, props.limits, PARTS);
   const gm = (at: readonly string[]) => mount.open({ page: "gm", chat: mount.chat, at });

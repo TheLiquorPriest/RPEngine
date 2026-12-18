@@ -1,5 +1,5 @@
 // Steer and Resume-With-Steer UI behavior across HaltedOffer, Play SteerAuthorForm/TurnRunning,
-// LedgerTurnView, and StandingSessionCard. Every name and word here is invented.
+// LedgerTurnView, and StandingActions. Every name and word here is invented.
 
 import { describe, expect, test } from "bun:test";
 import { h, render } from "preact";
@@ -7,7 +7,7 @@ import type { GoOnAsk, HaltedTurn, StandingSessionSummary, TurnLedgerReply } fro
 import { SteerAuthorForm, TurnRunning } from "../../src/frontend/play/now";
 import { AppContext as UiAppContext, type UiApp } from "../../src/ui/app";
 import { HaltedOffer } from "../../src/ui/halted";
-import { StandingSessionCard } from "../../src/ui/pages/sessions/standing";
+import { StandingActions } from "../../src/ui/pages/sessions/standing";
 import { LedgerTurnView } from "../../src/ui/pages/turns/ledger-view";
 import { openPage, PageEvent, type PageElement } from "./kept/dom";
 import { expand, textOf } from "./vnodes";
@@ -190,7 +190,7 @@ describe("Play TurnRunning / SteerAuthorForm and LedgerTurnView steer controls",
   });
 });
 
-describe("StandingSessionCard urgent default", () => {
+describe("StandingActions urgent default", () => {
   test("defaults urgent to true when session.atWork is true and passes urgent to standing say route", async () => {
     const page = openPage();
     const root = makeRoot(page);
@@ -223,7 +223,7 @@ describe("StandingSessionCard urgent default", () => {
       };
 
       render(
-        h(UiAppContext.Provider, { value: app }, h(StandingSessionCard, { chat: CHAT, session, onChanged: () => undefined })),
+        h(UiAppContext.Provider, { value: app }, h(StandingActions, { chat: CHAT, session, onChanged: () => undefined })),
         root as unknown as Element,
       );
 

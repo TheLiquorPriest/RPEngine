@@ -151,10 +151,11 @@ export function startPipe(deps: PipeDeps): Pipe {
       });
       const back: Record<string, string> = {};
       for (const [k, v] of Object.entries(res.headers ?? {})) if (ANSWER_HEADERS.includes(k.toLowerCase())) back[k.toLowerCase()] = v;
-      answer(res.status, res.body ?? "", back, res.encoding);
+      answer(res.status || 503, res.body ?? "", back, res.encoding);
     } catch (error) {
       // An answer too large for the proxy: the page asks for it another way (a job's id, R-4).
       if (TOO_LARGE.test(words(error))) return answer(413, JSON.stringify({ error: `RPE's answer is larger than Lumiverse's proxy carries (${words(error)}).` }));
+      if (url.pathname === "/api/v1/rph/chord") return answer(503, JSON.stringify({ error: "The relay could not reach RPE." }));
       // Not reached at all (RPE stopped, or restarts on an update): no answer of RPE's, so the page finds RPE again and reads afresh.
       toPage(user, page, { rpe: "unreached", id: req.id, error: `RPE was not reached through Lumiverse: ${words(error)}` });
     }

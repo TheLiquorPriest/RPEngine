@@ -24,6 +24,9 @@ let reply: SettingsReply = {
     { level: "chat", file: "settings/chat.yml", problem: null },
   ],
   settings: [
+    setting("engine.maxEditOps", "Operations per edit", "How many changes one edit takes.", "Turns", "Limits", 64, { type: "whole", least: 1 }, "a positive integer", ["global", "chat"]),
+    setting("taps.maxThingsPerFix", "Things per move", "How many things to move together.", "Turns", "Limits", 50, { type: "whole", least: 1 }, "a positive integer", ["global", "chat"]),
+    setting("things.maxTidyFindings", "Tidy findings", "How many findings a run shows.", "Turns", "Limits", 20, { type: "whole", least: 1 }, "a positive integer", ["global", "chat"]),
     setting("limits.turn.calls", "Calls in a turn across all agents", "How many model calls a turn's agents make in all.", "Turns", "Limits", 200, { type: "whole", least: 0 }, "a whole number, 0 or more", ["global", "chat"]),
     setting("reply.streamAnyway", "Stream the reply anyway", "Shows the reply as it is written, even where the chat's connection holds it back.", "Turns", "The reply", false, { type: "yesNo" }, "yes or no", ["global", "chat"]),
     setting("update.restart", "Restart onto a new build", "RPE restarts by itself onto a new app file the extension brings, once no turn or job runs.", "Updates", "Restart", true, { type: "yesNo" }, "yes or no", ["global"]),

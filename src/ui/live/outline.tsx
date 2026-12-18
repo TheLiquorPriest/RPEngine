@@ -1,8 +1,9 @@
 // 4.1.1 PLAN §2B. Author obligations are conversation-specific. W5
 // prefixes reply parts with the turn so earlier drafts stay out of today's.
-import { useEffect, useMemo, useState } from "preact/hooks";
-import { useChildSession } from "rp-harness/ui";
-import type { ActorSummary, ArtifactListView, RoomSummary, RphSessionClient, SessionClient, SessionSnapshot } from "rp-harness/client";
+import { useEffect, useState } from "preact/hooks";
+import { GateCards, useChildSession } from "rp-harness/ui";
+import type { ActorSummary, ArtifactListView, RoomSummary, SessionClient, SessionSnapshot } from "rp-harness/client";
+import { useDeskTheme } from "../rph/use-rpe-daemon";
 import { RphChatDesk } from "../rph/desk";
 import { errorWords } from "../words";
 import { actorName, pretty } from "./stage";
@@ -22,6 +23,13 @@ export function Draft({ room, title, turn }: { room?: RoomSummary; title: string
       <strong>{room?.id === "outline" ? "Beat " : "Part "}{i + 1}</strong><p>{text}</p>
     </article>)}
   </section>;
+}
+
+export function Decisions({ session, snapshot }: { session: SessionClient; snapshot: SessionSnapshot }) {
+  const root = useDeskTheme();
+  return <div ref={root}>
+    <div class="rph" style={{ height: "auto" }}><GateCards client={session} session={snapshot} /></div>
+  </div>;
 }
 
 export function Outline({ session, snapshot, author, compact }: {
@@ -52,36 +60,17 @@ export function Outline({ session, snapshot, author, compact }: {
     {!problem && !obligations?.length && <p>No active requirements.</p>}
   </section>;
   if (compact) return <>{beats}{(problem || !!obligations?.length) && workflow}</>;
-  return <div class="g-columns">
+  return <><Decisions {...{ session, snapshot }} /><div class="g-columns">
     <Draft room={reply} title="Reply draft" turn={list?.turnId} />
     <div class="g-stack">{beats}{workflow}</div>
-  </div>;
-}
-
-// The desk borrows this actor, never the lead's room list, task graph or
-// pending decisions. Switches go through the roster above the desk.
-export function actorDesk(client: RphSessionClient, actor: ActorSummary): RphSessionClient {
-  let previous: SessionSnapshot | undefined, visible: SessionSnapshot;
-  return {
-    ...client,
-    getSnapshot() {
-      const next = client.getSnapshot();
-      if (previous !== next) {
-        previous = next;
-        visible = { ...next, actors: [{ ...actor, name: actorName(actor) }], rooms: [], taskGraph: { tasks: {} },
-          pendingApprovals: [], pendingQuestions: [] };
-      }
-      return visible;
-    },
-    async openChild() { throw Error("Choose a company member above."); },
-  };
+  </div></>;
 }
 
 export function Sidecar({ session, actor, chat, direct }: {
   session: SessionClient; actor: ActorSummary; chat: string; direct: boolean;
 }) {
   const opened = useChildSession(session, actor.conversationId);
-  const conversation = useMemo(() => opened?.value && actorDesk(opened.value, actor), [opened?.value, actor]);
+  const conversation = opened?.value;
   if (opened?.error) return <p role="alert">{opened.error}</p>;
   if (!conversation) return <p role="status">Opening the conversation…</p>;
   return <RphChatDesk conversation={conversation} title={actorName(actor)} chat={chat} direct={direct} />;

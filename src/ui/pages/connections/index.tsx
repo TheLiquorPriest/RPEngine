@@ -4,6 +4,7 @@
 // model shows its limits as RPH uses them and where each comes from, and whether it takes audio and video;
 // the form sets the user's own in their place. What the layer or the provider refuses is shown in its own words.
 
+import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ConnectionAuth, ConnectionShown, ConnectionsShown, ConnectionTested, Effort, ModelLimit, ModelLimits, ModelLimitsEntry, ProviderOffer, SaveConnection } from "../../../shared/api";
@@ -785,18 +786,8 @@ export function ConnectionsPage() {
   const readAgain = (): void => {
     app.client.call("GET /api/v1/connections", {}).then(setList, () => undefined);
   };
-  // A check is a job; when any job changes the connections are read again, so its result shows without a poll.
-  useEffect(
-    () =>
-      app.client.follow("~jobs", {
-        events(events) {
-          if (events.some((event) => String(event.kind) === "job")) readAgain();
-        },
-        reset: readAgain,
-        refused: () => undefined,
-      }),
-    [],
-  );
+  const revision = useCatalogRevision(useRpeDaemon(app.client).catalog, "job");
+  useEffect(() => { if (revision) readAgain(); }, [revision]);
   const checkTags = (id: string): void => {
     setTagStates((now) => ({ ...now, [id]: { ...NO_TAG_STATE, busy: true } }));
     app.client.call("POST /api/v1/connections/:id/tag-check", { id }).then(

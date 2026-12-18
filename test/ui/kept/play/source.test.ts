@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { RpeError } from "../../../../src/ui/client";
 import { chatState } from "../../../../src/ui/kept/play/source";
-import { BOARD, recordedRpe, runTrace } from "./bed";
+import { ACTIVITY, recordedRpe, runTrace } from "./bed";
 import { CHAT, LATER, recordedView } from "./recorded";
 
 /** Lets every answer on its way land: the recorded RPE answers in promises alone, so their turns are enough. */
@@ -24,7 +24,7 @@ describe("the chat's state from RPE", () => {
     expect(state.get()).toMatchObject({ chatId: CHAT, view: null, status: "syncing", failed: null });
     await settle();
     expect(state.get()).toMatchObject({ chatId: CHAT, view: FIRST, status: "live", failed: null });
-    expect(rpe.asked.map(call => call.key).sort()).toEqual([BOARD, "GET /api/v1/chats/:chat/state"]);
+    expect(rpe.asked.map(call => call.key).sort()).toEqual([ACTIVITY, "GET /api/v1/chats/:chat/state"]);
     expect(rpe.asked.every(call => call.chat === CHAT)).toBe(true);
     state.stop();
   });

@@ -1,5 +1,7 @@
 // 4.1.1 PLAN §§2B, 4. The newest indexed turn slice and a single
 // selected ledger. Full detail remains on the turn's own page.
+import { useSessionSnapshot } from "rp-harness/ui";
+import type { SessionClient } from "rp-harness/client";
 import { useEffect, useState } from "preact/hooks";
 import type { TurnLedgerReply, TurnRow } from "../../shared/api";
 import { useApp } from "../app";
@@ -23,6 +25,16 @@ export function Ledger({ ledger, open }: { ledger: TurnLedgerReply; open(): void
     {ledger.owed.map(item => <p>{item.item} · {item.status}</p>)}
     <button onClick={open}>Open full turn</button>
   </section>;
+}
+
+/** The live company is separate from the immutable, selected ledger. */
+export function CompanyReview({ session }: { session: SessionClient }) {
+  const live = useSessionSnapshot(session);
+  return <details>
+    <summary>Current company · {live.status} · {counted(live.actors.length, "actor")} · {counted(Object.keys(live.taskGraph.tasks).length, "task")}</summary>
+    {live.actors.map(actor => <p key={actor.id}>{actor.name || actor.id}</p>)}
+    <p>{counted(live.pendingApprovals.length + live.pendingQuestions.length, "pending decision")}</p>
+  </details>;
 }
 
 export function Review({ chat, turn, revision }: { chat: string; turn?: string; revision: number }) {

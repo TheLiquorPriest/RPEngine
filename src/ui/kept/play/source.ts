@@ -1,6 +1,5 @@
 // The HUD and reply marker share the chat's state follower. Startup and gap recovery
-// read one board page. Buffer bounded live changes over that cut and repair
-// once if they cannot be applied at its scanned watermark.
+// read one activity page. Only the live stream supplies trace sequence numbers.
 
 import { PAGE_DEFAULTS } from "../../../shared/page-settings";
 import type { Activity } from "../../../shared/turn-activity";
@@ -223,8 +222,10 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
     void snapshot(signal).then(result => {
       if (signal.aborted || dirty) return;
       const next = result.position;
-      if (position && next && sameRun(position, next) &&
-          (position.ended && !next.ended || next.through < position.through)) throw new Error("stale");
+      if (position && next && sameRun(position, next)) {
+        if (position.ended || position.epoch !== next.epoch) throw new Error("stale");
+        next.through = position.through;
+      }
       if (next) position = next;
       else if (position) position.ended = true;
       run = result.line;
@@ -285,7 +286,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
         const d = event.data;
         if (refresh || !position || position.ended || d.run !== position.run || !d.scope ||
             !d.generation || !sameRun(position, { run: d.run, scope: d.scope, generation: d.generation }) ||
-            (d.path && !samePath(position.path, d.path))) continue;
+            (d.path && !samePath(position, d.path))) continue;
       } else if (event.kind === "trace") {
         const r = event.data;
         if (r.scope?.chat !== chat) continue;
@@ -297,12 +298,12 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
           continue;
         }
         if (!r.generation || !sameRun(position, { run: r.run, generation: r.generation, scope: r.scope }) ||
-            (r.path && !samePath(position.path, r.path)) || !Number.isSafeInteger(r.seq)) {
+            (r.path && !samePath(position, r.path)) || !Number.isSafeInteger(r.seq)) {
           refresh = true;
           continue;
         }
-        if (position.ended || r.seq <= position.through) continue;
-        if (r.seq !== position.through + 1 || kind === "run_started" || kind === "resumed" ||
+        if (position.ended || position.through !== undefined && r.seq <= position.through) continue;
+        if (position.through !== undefined && r.seq !== position.through + 1 || kind === "resumed" ||
             kind === "paused" || kind === "approval_asked" || kind === "approval_answered" ||
             kind === "job" || kind === "player_answered") refresh = true;
         position.through = r.seq;

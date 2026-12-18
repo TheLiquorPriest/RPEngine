@@ -1,10 +1,11 @@
 // Dual-mode Chord transport for RPE Web App and Lumiverse Drawer (PLAN §1.3, 1.md W1).
-// Direct mode opens authenticated /chord WebSocket with subprotocols ["rpe.chord", "rpe.token.<key>"].
+// Direct mode opens authenticated /api/v1/rph/chord-ws WebSocket with subprotocols ["rpe.chord", "rpe.token.<key>"].
 // Via-Lumiverse Relay mode tunnels Chord binary frames over POST /api/v1/rph/chord + Relay LiveHub push
 // so 100% of rp-harness/client and rp-harness/ui works identically without direct loopback reachability.
 import { connectRphDaemon, type CatalogClient, type Link, type RphConnectOptions } from "rp-harness/client";
 import type { LiveUpdate, Road } from "../roads";
 
+const PART = 180 * 1024;
 const CHORD_PROTOCOL = "rpe.chord";
 const TOKEN_PROTOCOL_PREFIX = "rpe.token.";
 const CHORD_RELAY_PATH = "/api/v1/rph/chord";
@@ -40,6 +41,9 @@ export async function createRelayChordLink(
   road: Pick<Road, "request" | "follow" | "unfollow" | "onLive">,
   getToken: () => string,
   linkId: string = randomLinkId(),
+  renew?: () => Promise<boolean>,
+  dispose?: () => void,
+  signal?: AbortSignal,
 ): Promise<Link> {
   const channel = `${CHORD_LIVE_PREFIX}${linkId}`;
   const messageListeners = new Set<(bytes: Uint8Array) => void>();
@@ -48,14 +52,33 @@ export async function createRelayChordLink(
   let closed = false;
   let sendChain: Promise<void> = Promise.resolve();
 
+  let ackChain = Promise.resolve();
+  let received = 0, total = 0;
+  const pieces: string[] = [];
+  let refreshing: Promise<boolean> | undefined;
+  async function post(op: "open" | "send" | "close", frame?: string) {
+    const body = JSON.stringify({ op, linkId, frame });
+    const token = getToken();
+    const ask = (value: string) => road.request("POST", CHORD_RELAY_PATH, body, value);
+    let res = await ask(token);
+    // Only a definitive auth refusal permits resending these bytes.
+    if (res.status === 401 && renew && (!closed || op === "close")) {
+      if (token !== getToken() || await (refreshing ??= renew().finally(() => refreshing = undefined))) {
+        res = await ask(getToken());
+      }
+    }
+    if (res.status < 200 || res.status >= 300) throw Error(`Relay Chord ${op} failed (${res.status}): ${res.text}`);
+  }
+  const cancel = () => teardown(true);
   const teardown = (notifyServer: boolean): void => {
     if (closed) return;
     closed = true;
+    signal?.removeEventListener("abort", cancel);
     offLive();
     void road.unfollow(channel).catch(() => undefined);
-    if (notifyServer) {
-      void road.request("POST", CHORD_RELAY_PATH, JSON.stringify({ op: "close", linkId }), getToken()).catch(() => undefined);
-    }
+    if (notifyServer) void post("close").catch(() => undefined);
+    dispose?.();
+    pieces.length = 0;
     for (const fn of [...closeListeners]) fn();
     closeListeners.clear();
     messageListeners.clear();
@@ -64,7 +87,7 @@ export async function createRelayChordLink(
 
   const offLive = road.onLive((update: LiveUpdate) => {
     if (closed) return;
-    if (update.type === "reset" && (!update.chat || update.chat === channel)
+    if (update.type === "reset" && update.chat === channel
       || update.type === "events" && update.chat === channel && update.missed
       || update.type === "suspended" && update.chat === channel) {
       teardown(true);
@@ -80,7 +103,20 @@ export async function createRelayChordLink(
         return;
       }
       if (typeof data.frame === "string") {
-        const bytes = decodeBase64(data.frame);
+        const part = /^:(\d+):(\d+):(\d+):([A-Za-z0-9+/=]*)$/.exec(data.frame);
+        const seq = Number(part?.[1]), index = Number(part?.[2]), count = Number(part?.[3]), piece = part?.[4];
+        if (piece === undefined || seq !== ++received || index !== pieces.length || !Number.isSafeInteger(count) ||
+            count <= index || (index && total !== count) || piece.length > PART || (index + 1 < count && piece.length !== PART)) {
+          return teardown(true);
+        }
+        total = count;
+        pieces.push(piece);
+        ackChain = ackChain.then(() => closed ? undefined : post("send", ":ack:" + seq)).catch(cancel);
+        if (index + 1 < count) continue;
+        let bytes: Uint8Array;
+        try { bytes = decodeBase64(pieces.join("")); }
+        catch { return teardown(true); }
+        pieces.length = 0;
         if (messageListeners.size === 0) {
           buffered.push(bytes);
         } else {
@@ -91,13 +127,14 @@ export async function createRelayChordLink(
   });
 
   try {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", cancel, { once: true });
     await road.follow(channel);
-    const openRes = await road.request("POST", CHORD_RELAY_PATH, JSON.stringify({ op: "open", linkId }), getToken());
-    if (openRes.status < 200 || openRes.status >= 300) {
-      throw new Error(`Relay Chord open failed (${openRes.status}): ${openRes.text}`);
-    }
+    if (closed) throw Error("Chord link closed.");
+    await post("open");
+    if (closed) await post("close");
   } catch (error) {
-    teardown(false);
+    teardown(true);
     throw error;
   }
 
@@ -106,10 +143,11 @@ export async function createRelayChordLink(
       if (closed) return;
       const frame = encodeBase64(bytes);
       sendChain = sendChain.then(async () => {
-        if (closed) return;
-        const res = await road.request("POST", CHORD_RELAY_PATH, JSON.stringify({ op: "send", linkId, frame }), getToken());
-        if (res.status < 200 || res.status >= 300) teardown(false);
-      }).catch(() => teardown(false));
+        const count = Math.max(1, Math.ceil(frame.length / PART));
+        for (let i = 0; !closed && i < count; i++) {
+          await post("send", `:${i}:${count}:${frame.slice(i * PART, (i + 1) * PART)}`);
+        }
+      }).catch(cancel);
     },
     onMessage(listener) {
       messageListeners.add(listener);
@@ -141,20 +179,71 @@ export interface ConnectRpeDaemonOptions extends Omit<RphConnectOptions, "url" |
   road: Pick<Road, "kind" | "request" | "follow" | "unfollow" | "onLive">;
   baseUrl?: string;
   getToken: () => string;
+  renew?: () => Promise<boolean>;
+  relay?: () => Road;
+  onRoad?: (kind: Road["kind"]) => void;
 }
 
-/** Connects `rp-harness/client` to RPE over Direct `/chord` WS or Via-Lumiverse Relay `Link`. */
-export function connectRpeDaemon(options: ConnectRpeDaemonOptions): Promise<CatalogClient> {
-  const { road, baseUrl, getToken, ...rest } = options;
+/** HTTP reachability alone says nothing about a proxy's WebSocket upgrades. */
+export async function connectRpeDaemon(options: ConnectRpeDaemonOptions): Promise<CatalogClient> {
+  const { road, baseUrl, getToken, renew, relay, onRoad, ...rest } = options;
   if (road.kind === "direct" && baseUrl) {
-    return connectRphDaemon({
-      ...rest,
-      url: baseUrl,
-      get subprotocols() { return [CHORD_PROTOCOL, `${TOKEN_PROTOCOL_PREFIX}${getToken()}`]; },
-    });
+    const attempt = new AbortController();
+    const signal = rest.signal ? AbortSignal.any([rest.signal, attempt.signal]) : attempt.signal;
+    const failed = Promise.withResolvers<never>();
+    let ready = false;
+    const fail = () => {
+      if (ready) return;
+      failed.reject(Error("Direct Chord handshake interrupted."));
+      attempt.abort();
+    };
+    const timer = setTimeout(fail, 1800);
+    let off: (() => void) | undefined;
+    try {
+      const Socket = rest.webSocket ?? WebSocket;
+      const direct = connectRphDaemon({
+        ...rest, signal,
+        url: new URL("/api/v1/rph/chord-ws", baseUrl).href,
+        get subprotocols() { return [CHORD_PROTOCOL, TOKEN_PROTOCOL_PREFIX + getToken()]; },
+        webSocket: class extends Socket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols);
+            if (!ready) {
+              this.addEventListener("error", fail, { once: true });
+              this.addEventListener("close", fail, { once: true });
+            }
+          }
+        },
+      }).then(catalog => new Promise<CatalogClient>((resolve, reject) => {
+        function check() {
+          if (signal.aborted) return reject(signal.reason);
+          if (catalog.getSnapshot().ready) {
+            ready = true;
+            resolve(catalog);
+          }
+        }
+        off = catalog.subscribe(check);
+        check();
+      }));
+      signal.addEventListener("abort", fail, { once: true });
+      const catalog = await Promise.race([direct, failed.promise]);
+      onRoad?.("direct");
+      return catalog;
+    } catch {
+      attempt.abort();
+      rest.signal?.throwIfAborted();
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", fail);
+      off?.();
+    }
   }
+  onRoad?.("relay");
   return connectRphDaemon({
     ...rest,
-    openLink: () => createRelayChordLink(road, getToken),
+    openLink() {
+      const via = relay?.();
+      return createRelayChordLink(via ?? road, getToken, undefined, renew, () => via?.close(), rest.signal);
+    },
   });
 }
