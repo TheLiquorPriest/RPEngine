@@ -199,12 +199,17 @@ function ownerGroups(ctx: ReadContext, rows: readonly ThingRow[]): OwnerGroup[] 
   return nobody.on.length + nobody.away.length > 0 ? [...out, nobody] : out;
 }
 
-/** Things (ITEMS-SPEC §10.1): every thing, by owner too, and the pickers' choices. */
-export function thingsList(ctx: ReadContext): ThingsList {
+/** Things without picker maps (ITEMS-SPEC §10.1): every thing and its owner groups; pickers come from `thingPicks`. */
+export function thingsListLean(ctx: ReadContext): Omit<ThingsList, "pick"> {
   return readPass(() => {
     const rows = things(ctx).map((id) => thingRow(ctx, id));
-    return { rows, owners: ownerGroups(ctx, rows), pick: thingPicks(ctx) };
+    return { rows, owners: ownerGroups(ctx, rows) };
   });
+}
+
+/** Things (ITEMS-SPEC §10.1): every thing, by owner too, and the pickers' choices. */
+export function thingsList(ctx: ReadContext): ThingsList {
+  return readPass(() => ({ ...thingsListLean(ctx), pick: thingPicks(ctx) }));
 }
 
 /** Whose a thing nobody owns is presumed, put in a holder: the holder's, stated or presumed; on a person, theirs. */

@@ -38,9 +38,18 @@ export function chatsRoutes(service: WorldService) {
       access: "page",
       group: "worlds",
       does: "The chats that play one of his worlds (one world's, or one chat), each with its name, the revision it plays and whether that is behind the world's head.",
-      query: { world: opt(T, "Only the chats that play this world."), chat: opt(T, "Only this chat, if it plays a world.") },
+      query: {
+        world: opt(T, "Only the chats that play this world."),
+        chat: opt(T, "Only this chat, if it plays a world."),
+        limit: opt(T, "Optional maximum number of summary chat rows to return."),
+      },
       reply: shape.object({ chats: shape.list(worldChat) }),
-      handle: ({ query, user }) => guarded(async () => ({ chats: await service.chats.chatsOf(user, { ...(query.world === undefined ? {} : { world: query.world }), ...(query.chat === undefined ? {} : { chat: query.chat }) }) })),
+      handle: ({ query, user }) =>
+        guarded(async () => {
+          const chats = await service.chats.chatsOf(user, { ...(query.world === undefined ? {} : { world: query.world }), ...(query.chat === undefined ? {} : { chat: query.chat }) });
+          const limit = query.limit !== undefined && query.limit !== "" ? Number(query.limit) : undefined;
+          return { chats: limit !== undefined && Number.isFinite(limit) && limit >= 0 ? chats.slice(0, Math.trunc(limit)) : chats };
+        }),
     }),
     route({
       method: "POST",

@@ -362,3 +362,27 @@ test("usage and turn routes return cached vs uncached cost, provider-billed vs r
   expect(span.byPart.find((part) => part.part === "opening")?.cost).toBeCloseTo(0.00835, 10);
   expect(span.embeddings).toEqual(p.embeddings);
 });
+
+test("GET /api/v1/usage aggregates 1,200 calls in under 50 ms and short-circuits empty turn spans", async () => {
+  const p = await page();
+  const cost = JSON.stringify({ input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 });
+  const parts = JSON.stringify([{ part: "opening", chars: 2_000, tokens: 500 }]);
+  await p.b.writes.run((db) => {
+    const ins = db.prepare(
+      "INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    );
+    for (let i = 0; i < 1_200; i++) {
+      ins.run(USER, `r-${i % 40}`, "a-1", i, T0 + i * 10, T0 + i * 10 + 5, CHAT, `t-${i % 40}`, null, "author", null, "lead", null, "model-gull", "conn-harbor", "harbor", "high", null, 1_000, 0, 0, 100, 0, 0, cost, 1, null, 0.001, 0, null, 0, parts, null, "stop", null);
+    }
+  });
+  const t0 = performance.now();
+  const span = await p.span({});
+  const ms = performance.now() - t0;
+  expect(span.total.calls).toBe(1_200);
+  expect(span.total.cost.total).toBeCloseTo(3.6, 6);
+  expect(ms).toBeLessThan(50);
+
+  const empty = await p.span({ turns: 5, chat: "chat-missing" });
+  expect(empty.turns).toBe(0);
+  expect(empty.total.calls).toBe(0);
+});

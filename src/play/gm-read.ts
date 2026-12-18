@@ -26,9 +26,9 @@ import { passMemo, readPass } from "../engine/read-pass";
 import type { ReadContext } from "../engine/registry";
 import { gmThingExtras, gmThingsList, keepPlaces, keepThings, madePlaceViews, madeThings, type PathEvent } from "../engine/thing-gm";
 import { tidyFindings, tidyRun } from "../engine/thing-tidy";
-import { personThings, thingPage, thingPicks, thingsList } from "../engine/thing-view";
+import { personThings, thingPage, thingPicks, thingsList, thingsListLean } from "../engine/thing-view";
 import { routineChanges, routineGmView, routinePlayerView } from "../packs/castlife/core/view";
-import { GM_IDS_MAX, GM_IDS_PARTS, GM_KEYED_PARTS, GM_KIND_PARTS, GM_OUTLINE, GM_PARTS, GM_ROSTER, type GmOutline, type GmPartAnswer, type GmReadPart, keyedItem } from "../shared/gm-parts";
+import { GM_IDS_MAX, GM_IDS_PARTS, GM_KEYED_PARTS, GM_KIND_PARTS, GM_OUTLINE, GM_PARTS, GM_ROSTER, type GmHeldWrite, type GmOutline, type GmPartAnswer, type GmReadPart, keyedItem } from "../shared/gm-parts";
 import { isRecord, type JsonValue } from "../shared/json";
 import type { LedgerEvent, MarkerBody } from "../shared/ledger";
 import { linesGiven, withLines } from "../shared/lines";
@@ -44,12 +44,50 @@ import type { PlayDeps } from "./service";
 import { chatContext } from "./things";
 import { headTurn } from "./view";
 
-/** How many of his edits the GM view lists, newest first (today's `GM_EDITS`). */
 const GM_EDITS = 40;
-/** How many entries a thing's History strip shows, newest first (today's `HISTORY`). */
+const GM_ENTITIES_DEFAULT_LIMIT = 50;
+const GM_ENTITIES_MAX_LIMIT = 200;
 const HISTORY = 12;
-/** The parts RPE's store gives no source for: the characters' minds are the cast record's, on the Cast page. */
 const NOT_HERE: readonly GmReadPart[] = ["minds"];
+const tablesOfDb = new WeakMap<object, Set<string>>();
+function hasTable(store: Store, name: string): boolean {
+  let set = tablesOfDb.get(store.db);
+  if (!set) tablesOfDb.set(store.db, (set = new Set(store.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name))));
+  return set.has(name);
+}
+const parseJson = (raw: string | null): unknown => { if (!raw) return null; try { return JSON.parse(raw); } catch { return null; } };
+const reasonText = (op: string, codes: readonly string[]) => (codes.length ? `${op}: ${codes.join(", ")}` : op);
+function refusedWrites(store: Store, user: string, chat: string): GmView["refused"] {
+  const out = new Map<string, string>();
+  for (const n of store.user(user).projectedHead(chat).notApplied) out.set(String(n.change), reasonText(n.op, n.reports.map((r) => r.code)));
+  for (const r of store.db.query<{ id: number; op: string; reports: string | null }, [string, string, number]>(
+    "SELECT id, op, reports FROM change INDEXED BY change_owner_ord WHERE user=?1 AND chat=?2 AND applied=0 ORDER BY ord DESC LIMIT ?3",
+  ).all(user, chat, GM_EDITS)) {
+    const id = String(r.id);
+    if (out.has(id)) continue;
+    const raw = parseJson(r.reports);
+    out.set(id, reasonText(r.op, Array.isArray(raw) ? raw.flatMap((x) => (isRecord(x) && typeof x.code === "string" ? [x.code] : [])) : []));
+  }
+  return [...out].slice(0, GM_EDITS).map(([id, reason]) => ({ id, reason }));
+}
+function heldWrites(store: Store, user: string, chat: string): GmHeldWrite[] {
+  const out: GmHeldWrite[] = [];
+  if (hasTable(store, "approval")) {
+    for (const r of store.db.query<{ id: string; tool: string; lane: string }, [string, string, number]>(
+      "SELECT id, tool, lane FROM approval WHERE user=?1 AND chat=?2 AND state='waiting' ORDER BY asked ASC, id ASC LIMIT ?3",
+    ).all(user, chat, GM_EDITS)) out.push({ id: r.id, kind: "approval", lines: [`${r.tool} (${r.lane})`], waitsOn: "page" });
+  }
+  if (hasTable(store, "request") && out.length < GM_EDITS) {
+    for (const r of store.db.query<{ id: string; kind: string; asked: string }, [string, string, number]>(
+      "SELECT id, kind, asked FROM request WHERE user=?1 AND chat=?2 AND turn IS NULL AND played=0 ORDER BY at ASC, id ASC LIMIT ?3",
+    ).all(user, chat, GM_EDITS - out.length)) {
+      const p = parseJson(r.asked);
+      const label = isRecord(p) && typeof p.action === "string" && p.action ? p.action : isRecord(p) && typeof p.what === "string" && p.what ? p.what : r.kind;
+      out.push({ id: r.id, kind: r.kind, lines: [label], waitsOn: "engine" });
+    }
+  }
+  return out;
+}
 
 /** Bounded retries when concurrent writes move the chat's head between reading head context and path events. */
 const HEAD_PATH_RETRIES = 4;
@@ -168,13 +206,15 @@ export async function changeDescriptions(store: Store, user: string, ids: readon
   return { words: new Map(result.lines), oversized: new Set(result.oversized) };
 }
 
-/** What a page asks of one part, as `lre.gm.part` asks it. */
-export interface GmPartQuery {
-  part: string;
-  id?: string;
-  ids?: readonly string[];
-  kind?: string;
-  bytes?: boolean;
+export interface GmPartQuery { part: string; id?: string; ids?: readonly string[]; kind?: string; bytes?: boolean; limit?: number; after?: string; includeGone?: boolean; q?: string; }
+const clampEntityLimit = (limit?: number) => (limit === undefined || !Number.isFinite(limit) ? GM_ENTITIES_DEFAULT_LIMIT : Math.max(1, Math.min(GM_ENTITIES_MAX_LIMIT, Math.trunc(limit))));
+function entityIdsForList(ctx: ReadContext, ask: Pick<GmPartQuery, "kind" | "includeGone" | "q">): string[] {
+  const q = ask.q?.trim().toLowerCase() ?? "";
+  return Object.keys(ctx.state.entities).sort().filter((id) => {
+    const e = ctx.state.entities[id];
+    if (!e || (ask.includeGone !== true && isGone(ctx.state, id))) return false;
+    return (ask.kind === undefined || kindIs(ctx.registry, ctx.world, e.kind, ask.kind)) && (q === "" || id.toLowerCase().includes(q) || e.name.toLowerCase().includes(q));
+  });
 }
 
 /** Why a part cannot be read as asked; null when it can. */
@@ -196,7 +236,10 @@ function keyOf(store: Store, user: string, chat: string, reality: string | null)
   const row = store.db.query<{ head: string | null; revision: string | null; last: number | null }, [string, string]>(
     `SELECT head, revision, (SELECT id FROM change INDEXED BY change_owner_ord WHERE user=?1 AND chat=?2 ORDER BY ord DESC LIMIT 1) AS last
       FROM chat WHERE user=?1 AND id=?2`).get(user, chat);
-  return `${row?.head ?? "~"}\u0000${row?.revision ?? ""}\u0000${row?.last ?? 0}${reality === null ? "" : `\u0000${reality}`}`;
+  const approval = hasTable(store, "approval") ? store.db.query<{ n: number; last: string | null }, [string, string]>("SELECT count(*) AS n, max(id) AS last FROM approval WHERE user=?1 AND chat=?2 AND state='waiting'").get(user, chat) : null;
+  const req = hasTable(store, "request") ? store.db.query<{ n: number; last: string | null }, [string, string]>("SELECT count(*) AS n, max(id) AS last FROM request WHERE user=?1 AND chat=?2 AND turn IS NULL AND played=0").get(user, chat) : null;
+  const heldKey = approval?.n || req?.n ? `\u0000h${approval?.n ?? 0}:${approval?.last ?? ""}:${req?.n ?? 0}:${req?.last ?? ""}` : "";
+  return `${row?.head ?? "~"}\u0000${row?.revision ?? ""}\u0000${row?.last ?? 0}${heldKey}${reality === null ? "" : `\u0000${reality}`}`;
 }
 
 function checkedPart(ask: GmPartQuery) {
@@ -219,14 +262,32 @@ export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuer
   const ctx = cached("context", () => chatContext(store, user, chat, reality, head));
   const { registry, world, state } = ctx;
   const active = () => cached("taps", () => editTaps(store, user, chat));
-  const chatParts: Partial<Record<GmReadPart, () => unknown>> = { edits: () => editsOf(store, user, chat, reality === null ? ctx : chatContext(store, user, chat, null, head), active()), refused: () => [], held: () => [] };
-  const whole = (p: GmReadPart): unknown => chatParts[p]?.() ?? (p === GM_ROSTER ? buildGmRoster(registry, world, state) : buildGmWorldPart(registry, world, state, p as GmWorldPart));
-  const answer = readPass((): GmPartAnswer => {
+  const refused = () => cached("refused", () => refusedWrites(store, user, chat));
+  const heldList = () => cached("held", () => heldWrites(store, user, chat));
+  const slimEntities = (opts: Pick<GmPartQuery, "kind" | "includeGone" | "q" | "limit" | "after">) => {
+    const matched = entityIdsForList(ctx, opts);
+    const start = opts.after !== undefined ? matched.filter((id) => id > opts.after!) : matched;
+    const limit = clampEntityLimit(opts.limit);
+    const pageIds = start.slice(0, limit);
+    return {
+      value: buildGmRoster(registry, world, state, { ids: pageIds }),
+      next: start.length > limit ? (pageIds.at(-1) ?? null) : null,
+      total: matched.length,
+    };
+  };
+  const chatParts: Partial<Record<GmReadPart, () => unknown>> = {
+    edits: () => editsOf(store, user, chat, reality === null ? ctx : chatContext(store, user, chat, null, head), active()),
+    refused,
+    held: heldList,
+  };
+  const whole = (p: GmReadPart): unknown => chatParts[p]?.() ?? (p === "entities" ? slimEntities({}).value : p === GM_ROSTER ? buildGmRoster(registry, world, state) : buildGmWorldPart(registry, world, state, p as GmWorldPart));
+  const answer = readPass((): GmPartAnswer & { next?: string | null; total?: number } => {
     if (part === GM_OUTLINE) {
       const outline: GmOutline = [GM_PARTS[0], GM_ROSTER, ...GM_PARTS.slice(1)]
         .filter((p) => !NOT_HERE.includes(p))
         .map((p) => {
-          const count = p === "edits" ? active().length : p === "refused" || p === "held" ? 0
+          const count = p === "edits" ? active().length : p === "refused" ? refused().length : p === "held" ? heldList().length
+            : p === "entities" ? Math.min(entityIdsForList(ctx, {}).length, GM_ENTITIES_DEFAULT_LIMIT)
             : countWorld(ctx, p === GM_ROSTER ? "entities" : p as GmWorldPart);
           return { part: p, count, ...(ask.bytes === true ? { bytes: Buffer.byteLength(JSON.stringify(whole(p)), "utf8") } : {}) };
         });
@@ -234,6 +295,14 @@ export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuer
     }
     const pick: GmPick = { ...(ask.ids !== undefined ? { ids: ask.ids } : {}), ...(ask.kind !== undefined ? { kind: ask.kind } : {}) };
     if (ask.id === undefined) {
+      if (part === "entities" && pick.ids === undefined) {
+        const page = slimEntities(ask);
+        return { part, id: null, value: page.value, next: page.next, total: page.total } as unknown as GmPartAnswer & { next: string | null; total: number };
+      }
+      if (part === GM_ROSTER && pick.ids === undefined && (ask.limit !== undefined || ask.after !== undefined || ask.includeGone !== undefined || ask.q !== undefined)) {
+        const page = slimEntities(ask);
+        return { part, id: null, value: page.value, next: page.next, total: page.total } as unknown as GmPartAnswer & { next: string | null; total: number };
+      }
       if (pick.ids === undefined && pick.kind === undefined) return { part, id: null, value: whole(part) } as GmPartAnswer;
       return { part, id: null, value: part === GM_ROSTER ? buildGmRoster(registry, world, state, pick) : buildGmWorldPart(registry, world, state, part as GmWorldPart, pick) } as GmPartAnswer;
     }
@@ -274,7 +343,7 @@ export interface GmBatch {
 
 export type GmThingsRequest = Omit<GmBatch, "requests"> & ThingsAsk;
 type ThingsAsk = (
-  { kind: "tidy"; left: readonly string[]; most: number } | { kind: "thing"; entity: string } | { kind: "list" }
+  { kind: "tidy"; left: readonly string[]; most: number } | { kind: "thing"; entity: string } | { kind: "list"; includePicks?: boolean } | { kind: "picks" }
 );
 
 export function projectThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
@@ -290,7 +359,8 @@ function readThings(store: Store, head: () => StoreState, request: GmThingsReque
   const { user, chat, reality } = request;
   return withLines(partLines(request.texts), () => {
     const ctx = chatContext(store, user, chat, reality, head);
-    if (request.kind === "list") return readPass(() => ({ list: thingsList(ctx), here: gmThingsList(ctx) }));
+    if (request.kind === "list") return readPass(() => ({ list: request.includePicks ? thingsList(ctx) : thingsListLean(ctx), here: gmThingsList(ctx) }));
+    if (request.kind === "picks") return readPass(() => ({ pick: thingPicks(ctx) }));
     const away = elsewhere(head(), reality);
     const path = away === null ? pathEventsAtHead(store.user(user), chat) : [];
     if (request.kind === "tidy") return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(request.left), request.most) }));
@@ -483,13 +553,20 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
         id: shape.optional(T, "One entity, party or organization, by its id or name."),
         ids: shape.optional(T, "Several, by their ids, joined by commas."),
         kind: shape.optional(T, "Only those of this kind or one extending it."),
+        limit: shape.optional(T, "Maximum entities/roster entries (default 50, max 200)."),
+        after: shape.optional(T, "Cursor entity id to continue after (exclusive)."),
+        cursor: shape.optional(T, "Alias for after."),
+        includeGone: shape.optional(T, "`true` to include gone entities; excluded by default."),
+        q: shape.optional(T, "Case-insensitive substring filter over entity id and name."),
         since: shape.optional(T, "The key of the answer held."),
         bytes: shape.optional(T, "`true`: the outline tells each part's bytes."),
         reality: looked,
       },
       reply: answer,
       handle: async ({ user, params, query, signal }) => {
-        const ask: GmPartQuery = { part: params.part, ...(query.id ? { id: query.id } : {}), ...(query.ids ? { ids: query.ids.split(",") } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(query.bytes === "true" ? { bytes: true } : {}) };
+        const after = query.after ?? query.cursor;
+        const limit = query.limit !== undefined && query.limit !== "" ? Number(query.limit) : undefined;
+        const ask: GmPartQuery = { part: params.part, ...(query.id ? { id: query.id } : {}), ...(query.ids ? { ids: query.ids.split(",") } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}), ...(after ? { after } : {}), ...(query.includeGone === "true" ? { includeGone: true } : query.includeGone === "false" ? { includeGone: false } : {}), ...(query.q ? { q: query.q } : {}), ...(query.bytes === "true" ? { bytes: true } : {}) };
         return (await desk.part(user, params.chat, ask, query.since || null, query.reality ?? null, signal)) as unknown as JsonValue;
       },
     }),
@@ -498,10 +575,20 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       path: "/api/v1/chats/:chat/gm/things",
       access: "page",
       group: "state",
-      does: "GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs.",
+      does: "GM → Things' lean list of the chat at its head (omitting `pick` unless `includePicks=true`; fetch pickers from `/gm/things/picks`).",
+      query: { reality: looked, includePicks: shape.optional(T, "`true` to include the full `pick` map.") },
+      reply: answer,
+      handle: ({ user, params, query }) => things.list(user, params.chat, query.reality ?? null, query.includePicks === "true"),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/gm/things/picks",
+      access: "page",
+      group: "state",
+      does: "GM → Things' transfer and holder pickers at the chat's head: places, people, containers and parties.",
       query: { reality: looked },
       reply: answer,
-      handle: ({ user, params, query }) => things.list(user, params.chat, query.reality ?? null),
+      handle: ({ user, params, query }) => things.picks(user, params.chat, query.reality ?? null),
     }),
     route({
       method: "GET",
@@ -678,8 +765,12 @@ export function gmThingsOps(deps: GmReadDeps) {
   };
   return {
     tidy,
-    /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs; in the reality looked into, where one is named. */
-    list: async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => deps.workers ? awayRead(user, chat, reality, { kind: "list" }) : read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
+    /** GM → Things' list of the chat at its head; omits `pick` unless `includePicks` is true. */
+    list: async (user: string, chat: string, reality: string | null = null, includePicks = false): Promise<JsonValue> =>
+      deps.workers ? awayRead(user, chat, reality, { kind: "list", includePicks }) : read(user, chat, (ctx) => ({ list: includePicks ? thingsList(ctx) : thingsListLean(ctx), here: gmThingsList(ctx) }), reality),
+    /** GM → Things' transfer and holder pickers at the chat's head. */
+    picks: async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> =>
+      deps.workers ? awayRead(user, chat, reality, { kind: "picks" }) : read(user, chat, (ctx) => ({ pick: thingPicks(ctx) }), reality),
     /**
      * A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat
      * over the path's events, its findings). In a reality looked into, the thing as it is there, with no history and no findings: the
