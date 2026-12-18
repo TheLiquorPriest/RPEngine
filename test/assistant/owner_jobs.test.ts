@@ -165,7 +165,7 @@ test("owner_job_answer answers a job that asks whether to go on: it goes on to t
     const state = await stateOf(b, second.id);
     return state !== undefined && state !== "asking" && state !== "running" ? true : null;
   });
-  expect(b.app.db.query("SELECT run FROM call WHERE user=?").all(USER)).toHaveLength(3);
+  expect(await b.app.db.all('SELECT run FROM call WHERE "user"=?', [USER])).toHaveLength(3);
 });
 
 test("owner_job_change_undo undoes one change a job recorded, or all it recorded, as the user's own, and refuses what the page refuses", async () => {

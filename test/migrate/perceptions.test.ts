@@ -37,11 +37,11 @@ describe("what his characters perceived", () => {
       const run = await migrate(fixture.sources, { data, env: fixture.named, tree, now: () => new Date("2026-11-14T09:00:00.000Z") });
       expect(run.ran).toBe(true);
       expect(run.report.carried?.story).toMatchObject({ perceptions: 4, takenIn: 1, exposureLeft: 1, digestedUnknown: 0 });
-      look(data, (db, s, store) => {
-        const line = chatLine(s, CHAT.harness);
-        const [ada, bo] = [PEOPLE.ada.name, PEOPLE.bo.name].map((name) => findCharacter(db, USER, line, name));
-        if (ada === null || bo === null) throw new Error("a person of the chat has no character");
-        const record = CastRecord.read(store, USER, castAt(s, CHAT.harness, turnOf(db, CHAT.harness, "m-h6", 0)));
+      await look(data, async (db, s, store) => {
+        const line = await chatLine(s, CHAT.harness);
+        const [ada, bo] = await Promise.all([PEOPLE.ada.name, PEOPLE.bo.name].map((name) => findCharacter(db, USER, line, name)));
+        if (ada === null || bo === null || ada === undefined || bo === undefined) throw new Error("a person of the chat has no character");
+        const record = await CastRecord.read(store, USER, await castAt(s, CHAT.harness, await turnOf(db, CHAT.harness, "m-h6", 0)));
         const adas = record.of(ada.id, "perception");
         const bos = record.of(bo.id, "perception");
         // Ada: part of the fog, taken in; the lamp, whole, not yet taken in. Bo: told of the fog by Ada; saw the lamp.
@@ -57,19 +57,19 @@ describe("what his characters perceived", () => {
       const at = (hour: number) => ({ data, env: fixture.named, tree, now: () => new Date(`2026-11-14T${String(hour).padStart(2, "0")}:00:00.000Z`) });
       expect((await migrate(fixture.sources, at(9))).ran).toBe(true);
       // In RPE, before the chat is played: Bo, whom today's side never pinned, is pinned a principal.
-      const boId = look(data, (db, s) => {
-        const bo = findCharacter(db, USER, chatLine(s, CHAT.harness), PEOPLE.bo.name);
+      const boId = await look(data, async (db, s) => {
+        const bo = await findCharacter(db, USER, await chatLine(s, CHAT.harness), PEOPLE.bo.name);
         if (bo === null) throw new Error("Bo has no character");
-        pinCasting(db, USER, bo.id, "principal");
+        await pinCasting(db, USER, bo.id, "principal");
         return bo.id;
       });
       const second = await migrate(fixture.sources, at(10));
       expect(second.ran).toBe(true);
       expect(second.report.carried?.story.pinsKept).toEqual([{ chat: CHAT.harness, character: boId, standing: "principal" }]);
-      look(data, (db, s) => {
-        const line = chatLine(s, CHAT.harness);
-        expect(findCharacter(db, USER, line, PEOPLE.bo.name)?.pinned).toBe("principal");
-        expect(findCharacter(db, USER, line, PEOPLE.ada.name)?.pinned).toBe("principal");
+      await look(data, async (db, s) => {
+        const line = await chatLine(s, CHAT.harness);
+        expect((await findCharacter(db, USER, line, PEOPLE.bo.name))?.pinned).toBe("principal");
+        expect((await findCharacter(db, USER, line, PEOPLE.ada.name))?.pinned).toBe("principal");
       });
     });
   });

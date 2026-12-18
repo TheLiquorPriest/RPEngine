@@ -42,7 +42,7 @@ const KEY = "worldState.tokens";
 
 test("the character's level is listed beside the others and a write there is a key in its own RPE.yml, in the settings' own order of levels", async () => {
   const b = await playedBed();
-  const folders = b.turns.chats.folders(USER, CHAT);
+  const folders = await b.turns.chats.folders(USER, CHAT);
   if (folders === null) throw new Error("the chat is not placed");
   const disk = join(b.app.paths.files, CHATS_FOLDER, folders.character, CHARACTER_CONFIG);
 

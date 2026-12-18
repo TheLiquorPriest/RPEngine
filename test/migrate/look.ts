@@ -4,8 +4,7 @@
 // rows' things. Holds no tests.
 
 import { expect } from "bun:test";
-import { Database } from "bun:sqlite";
-import { join } from "node:path";
+import { openRpePostgres, type PgDb } from "../../src/app";
 import { dataPaths } from "../../src/app/config";
 import { castAt } from "../../src/cast/path";
 import { CastRecord, chatLine, findCharacter } from "../../src/cast/record";
@@ -27,68 +26,71 @@ const registry = createRegistry(ALL_PACKS);
 /** The store each user's store was opened by, so a look at a character reads through it. */
 const opened = new WeakMap<UserStore, Store>();
 
-/** The Migration page's input over RPE's database `db` in the data folder `data`, with no rehearsal and the runtime's folders as the fixture has them. */
-export function pageInput(db: Database, fixture: Pick<Fixture, "sources">, data: string): MigrationPageInput {
+/** The Migration page's input over RPE's PostgreSQL database `db` in the data folder `data`, with no rehearsal and the runtime's folders as the fixture has them. */
+export function pageInput(db: PgDb, fixture: Pick<Fixture, "sources">, data: string): MigrationPageInput {
   const none = async (): Promise<never> => {
     throw new Error("no rehearsal here");
   };
   return { db, user: USER, identifier: IDENT, rehearsals: new Rehearsals(none, Date.now), database: null, runtime: fixture.sources.runtime ?? { configDir: "", dataDir: "" }, data };
 }
 
-/** RPE's database in the data folder `data` and the user's store in it, its worlds the store's own, for one look. */
-export function look<T>(data: string, at: (db: Database, s: UserStore, store: Store) => T): T {
-  const db = new Database(join(data, "rpe.db"));
+/** RPE's PostgreSQL database in the data folder `data` and the user's store in it, its worlds the store's own, for one look. */
+export async function look<T>(data: string, at: (db: PgDb, s: UserStore, store: Store) => T | Promise<T>): Promise<T> {
+  const runtime = await openRpePostgres({ dataDir: data });
   try {
+    const db = runtime.db;
     const store = openStore({ db, registry, worlds: storedWorlds(db), areas: [CAST_STORE_AREA, STORY_STORE_AREA] });
     const s = store.user(USER);
     opened.set(s, store);
-    return at(db, s, store);
+    try {
+      return await at(db, s, store);
+    } finally {
+      store.close();
+    }
   } finally {
-    db.close();
+    await runtime.close();
   }
 }
 
 /** The turn the import made of a swipe of a chat's message, by the record the run kept beside it. */
-export function turnOf(db: Database, chat: string, message: string, swipe: number): string {
-  const row = db.query<{ turn: string }, [string, string, string, number]>("SELECT turn FROM imported_record WHERE user = ? AND chat = ? AND message = ? AND swipe = ?").get(USER, chat, message, swipe);
+export async function turnOf(db: PgDb, chat: string, message: string, swipe: number): Promise<string> {
+  const row = await db.get<{ turn: string }>('SELECT turn FROM imported_record WHERE "user" = ? AND chat = ? AND message = ? AND swipe = ?', [USER, chat, message, swipe]);
   if (row === null) throw new Error(`no turn for swipe ${swipe} of ${message}`);
   return row.turn;
 }
 
 /** A character's imported mind files in a chat at a turn (null: the chat's head), by file: each item's fields as they stand there, those a turn removed left out. */
-export function mindAt(db: Database, s: UserStore, chat: string, name: string, turn: string | null): Record<string, Record<string, unknown>> {
-  const character = findCharacter(db, USER, chatLine(s, chat), name);
+export async function mindAt(db: PgDb, s: UserStore, chat: string, name: string, turn: string | null): Promise<Record<string, Record<string, unknown>>> {
+  const character = await findCharacter(db, USER, await chatLine(s, chat), name);
   const store = opened.get(s);
   if (character === null || store === undefined) throw new Error(`no character ${name}`);
-  const record = CastRecord.read(store, USER, castAt(s, chat, turn));
+  const record = await CastRecord.read(store, USER, await castAt(s, chat, turn));
   // Each file as the earlier build kept it: its text is the version the item names.
-  return Object.fromEntries(
-    record
-      .of(character.id, "mind")
-      .filter((m) => m.fields.kind === "imported")
-      .map((m) => {
-        const { version: _version, ...rest } = m.fields;
-        return [String(m.fields.file), { ...rest, text: importedText(db, USER, m) }];
-      }),
-  );
+  const entries: [string, Record<string, unknown>][] = [];
+  for (const m of record.of(character.id, "mind")) {
+    if (m.fields.kind !== "imported") continue;
+    const { version: _version, ...rest } = m.fields;
+    entries.push([String(m.fields.file), { ...rest, text: await importedText(db, USER, m) }]);
+  }
+  return Object.fromEntries(entries);
 }
 
 /** A chat's notes as its own agents read them: each by its path under the notes folder, with its text; null where the chat has no folders. */
 export async function notesOf(data: string, chat: string): Promise<Map<string, string> | null> {
   const files = dataPaths(data).files;
-  const own = look(data, (db) => new TreeChats(db, { run: async (write) => write(db) }, files).folders(USER, chat));
+  const own = await look(data, (db) => new TreeChats(db, { run: async (write) => write(db as never) }, files).folders(USER, chat));
   if (own === null) return null;
   const prefix = `${NOTES_FOLDER}/`;
   return new Map([...(await readable({ files, ...own }))].flatMap(([path, text]) => (path.startsWith(prefix) ? [[path.slice(prefix.length), text] as const] : [])));
 }
 
 /** The versions of a chat's notes the run recorded in RPE's own history of notes: each note by its path, with its text before and after (null: none) and whether it stands on the chat's path. */
-export function versionsOf(data: string, chat: string): { turn: string; path: string; before: string | null; after: string | null; stands: boolean }[] {
-  return look(data, (db) =>
-    db
-      .query<{ turn: string; path: string; before: string | null; text: string | null; stands: number }, [string, string, string]>("SELECT v.turn, v.path, v.before, v.text, EXISTS(SELECT 1 FROM tree_applied a WHERE a.user = v.user AND a.chat = v.chat AND a.write_id = v.id) AS stands FROM note_version v WHERE v.user = ? AND v.chat = ? AND json_extract(v.agent, '$.id') = ? ORDER BY v.id")
-      .all(USER, chat, "carried")
-      .map((v) => ({ turn: v.turn, path: v.path, before: v.before, after: v.text, stands: v.stands === 1 })),
+export async function versionsOf(data: string, chat: string): Promise<{ turn: string; path: string; before: string | null; after: string | null; stands: boolean }[]> {
+  return await look(data, async (db) =>
+    (await db.all<{ turn: string; path: string; before: string | null; text: string | null; stands: boolean }>(
+      'SELECT v.turn, v.path, v.before, v.text, EXISTS(SELECT 1 FROM tree_applied a WHERE a."user" = v."user" AND a.chat = v.chat AND a.write_id = v.id) AS stands FROM note_version v WHERE v."user" = ? AND v.chat = ? AND (v.agent::jsonb)->>\'id\' = ? ORDER BY v.id',
+      [USER, chat, "carried"],
+    )).map((v) => ({ turn: v.turn, path: v.path, before: v.before, after: v.text, stands: Boolean(v.stands) })),
   );
 }
 

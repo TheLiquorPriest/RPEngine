@@ -183,14 +183,14 @@ test("approval_answer gives the user's yes or no to a question that waits, runs_
   b.turns.approvals.bind({
     answer: async (_user, id, answer) => {
       if (delivered.has(id)) return { answered: false, why: "settled" };
-      if (!b.turns.approvals.waitingIn(USER, CHAT).some((q) => q.id === id)) return { answered: false, why: "unknown" };
+      if (!(await b.turns.approvals.waitingIn(USER, CHAT)).some((q) => q.id === id)) return { answered: false, why: "unknown" };
       delivered.set(id, answer);
       return { answered: true };
     },
   });
   await b.turns.approvals.asked(scope, { ...ask, id: "rph-run-1", callId: "call-1" });
   await b.turns.approvals.asked(scope, { ...ask, id: "rph-run-2", callId: "call-2" });
-  await b.until("both questions to wait", () => (b.turns.approvals.waitingIn(USER, CHAT).length === 2 ? true : null));
+  await b.until("both questions to wait", async () => ((await b.turns.approvals.waitingIn(USER, CHAT)).length === 2 ? true : null));
 
   const listed = await offer.call("runs_list");
   expect(linesOf(listed)).toEqual(["0 runs at work; 2 questions wait for the user's word."]);

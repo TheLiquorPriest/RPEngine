@@ -16,9 +16,6 @@ import { PORTS } from "../../../iface/rig";
 import { playRoutes, PlayService } from "../../../../src/play";
 import { TAP_DEFAULTS } from "../../../../src/play/settings";
 import { MAP_DEFAULTS } from "../../../../src/shared/map-config";
-import { HARNESS_MIGRATIONS } from "../../../../src/turn/tables";
-import { migrateStore } from "../../../../src/store";
-import { Database } from "bun:sqlite";
 import type { Store } from "../../../../src/store";
 import { WriteQueue } from "../../../../src/app";
 import { Requests } from "../../../../src/turn/requests";
@@ -48,12 +45,13 @@ export interface ServedRpe {
   apply(chat: string, turn: string, operations: JsonObject[]): Promise<void>;
   /** Ties the turn to a reply, as Lumiverse's end of the generation does. */
   tie(turn: string): Promise<void>;
+  close(): Promise<void>;
 }
 
 let asked = 0;
 
-export function servedRpe(): ServedRpe {
-  const bed = makeBed();
+export async function servedRpe(): Promise<ServedRpe> {
+  const bed = await makeBed();
   const live = new LiveHub({ queueEvents: 64, now: () => 0 });
   const running = new Set<string>();
   const service = worldsOn(bed);
@@ -62,12 +60,9 @@ export function servedRpe(): ServedRpe {
   const noLumiverse = (): never => {
     throw new Error("This bed has no Lumiverse to put a message in.");
   };
-  // The turn lane's own tables, which the panels read beside the store (runs' usage, questions, carried chips, what waits for the next message), in a database of their own here.
-  const lane = new Database(":memory:");
-  migrateStore(lane);
-  for (const step of HARNESS_MIGRATIONS) lane.run(step.sql);
-  const requests = new Requests(lane, new WriteQueue(lane, 10), () => undefined);
-  const play = playRoutes(new PlayService({ store: bed.store, writes: bed.writes, live, db: lane, guidance: GUIDANCE, texts: () => shippedTexts(), turning: (_user, chat) => running.has(chat), settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), requests, lumiverse: noLumiverse, writeChatSetting: async () => {}, log: bed.log }));
+  // The turn lane's own tables live in the same isolated PostgreSQL database created by `makeBed()`.
+  const requests = new Requests(bed.db, bed.writes, () => undefined);
+  const play = playRoutes(new PlayService({ store: bed.store, writes: bed.writes, live, db: bed.db, guidance: GUIDANCE, texts: () => shippedTexts(), turning: (_user, chat) => running.has(chat), settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), requests, lumiverse: noLumiverse, writeChatSetting: async () => {}, log: bed.log }));
   worlds.push(...(play as unknown as typeof worlds));
 
   const serve = async (key: string, params: Record<string, string>, body: unknown, query: Record<string, string>): Promise<unknown> => {
@@ -135,6 +130,7 @@ export function servedRpe(): ServedRpe {
       const message = `msg-reply-${++asked}`;
       await bed.writes.run(() => s.tieTurn(turn, { message, hash: `hash-${message}` }), "tying the turn");
     },
+    close: () => bed.close(),
   };
   return rpe;
 }

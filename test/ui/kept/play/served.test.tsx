@@ -49,7 +49,7 @@ const hud = (root: PageElement): string => words(root.querySelector(".rpe-play-h
 
 /** RPE with the world "Fernwick" made in Build and `chat` playing it. */
 async function playing(chat: string): Promise<ServedRpe> {
-  const rpe = servedRpe();
+  const rpe = await servedRpe();
   const world = await rpe.world("Fernwick");
   await rpe.attach(world.id, chat);
   return rpe;
@@ -57,7 +57,7 @@ async function playing(chat: string): Promise<ServedRpe> {
 
 describe("the Play page on RPE's own routes", () => {
   test("a chat with no world shows today's picker of the worlds Build holds; Attach gives it the world, and the page then shows that world's HUD and panels", async () => {
-    const rpe = servedRpe();
+    const rpe = await servedRpe();
     const world = await rpe.world("Fernwick");
     await rpe.writes.run(() => rpe.store.user(USER).createChat({ id: NO_WORLD }), "a chat RPE has seen, with no world");
     const { root } = await openPlay(page.document, rpe.client, handTimers(), NO_WORLD);
@@ -69,16 +69,17 @@ describe("the Play page on RPE's own routes", () => {
     await until("the world's HUD and Play's bar", () => root.querySelector(".rpe-play-hud .lre-hud") !== null && root.querySelector(".lre-play .lre-bottomnav") !== null);
     expect(page.window.confirms.at(-1)).toContain("Fernwick");
     expect(rpe.asked.filter((call) => call.key === "POST /api/v1/worlds/:world/attach").map((call) => call.body)).toContainEqual({ chat: NO_WORLD });
-    expect(rpe.store.user(USER).chat(NO_WORLD)?.world).toBe(world.id);
+    expect((await rpe.store.user(USER).chat(NO_WORLD))?.world).toBe(world.id);
     expect(hud(root)).toContain(timeOf(await stateOf(rpe, NO_WORLD)));
     expect(picker()).toBeNull();
     // Nothing the page asked on the way was refused; what it says is the attach.
     expect(said(root)).toEqual([attachedWords("Fernwick")]);
     await leave(root);
+    await rpe.close();
   });
 
   test("after Attach the page says once, in its own words, that the world is attached, and no toast speaks of classic steps or a Harness page", async () => {
-    const rpe = servedRpe();
+    const rpe = await servedRpe();
     await rpe.world("Fernwick");
     const timers = handTimers();
     const { root } = await openPlay(page.document, rpe.client, timers, NO_WORLD);
@@ -95,16 +96,18 @@ describe("the Play page on RPE's own routes", () => {
     expect(rpe.asked.some((call) => (call.body as { type?: string; engines?: boolean } | undefined)?.type === "lre.chat.knowledge" && (call.body as { engines?: boolean }).engines === true)).toBe(false);
     expect(timers.waiting()).toBe(0);
     await leave(root);
+    await rpe.close();
   });
 
   test("the picker's Open Build goes to the shell's Build page", async () => {
-    const rpe = servedRpe();
+    const rpe = await servedRpe();
     const { root, route } = await openPlay(page.document, rpe.client, handTimers(), NO_WORLD);
     const none = (): string => words(root.querySelector('[data-lre-section="play-not-world"] .lre-play-none'));
     await until("the picker", () => none() === "No worlds yet. Create one in Build.");
     await act(() => button(root, "Open Build").click());
     expect(route()).toEqual({ page: "build", chat: NO_WORLD });
     await leave(root);
+    await rpe.close();
   });
 
   test("a turn whose run ends before it is tied to its reply shows once it is: the page reads at the run's end, and again when the turn joins the chat", async () => {

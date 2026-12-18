@@ -51,8 +51,8 @@ function setting(reply: SettingsReply, key: string): SettingView {
 }
 
 /** The chat's own config file on disk. */
-function chatFile(b: TurnBed): string {
-  const folders = b.turns.chats.folders(USER, CHAT);
+async function chatFile(b: TurnBed): Promise<string> {
+  const folders = await b.turns.chats.folders(USER, CHAT);
   if (folders === null) throw new Error("the chat has no folder");
   return join(b.app.paths.files, CHATS_FOLDER, folders.character, folders.chat, CHAT_CONFIG);
 }
@@ -66,7 +66,7 @@ test("every setting RPH and RPE read is listed for a chat: the value in force, i
   const b = await playedBed("history:\n  window: 30\nconnections:\n  Floor model:\n    reply:\n      form: two-step\n");
   const made = await b.page<{ id: string; error?: string }>("POST", "/api/v1/connections", { connection: { name: "Floor model", provider: "deepseek", auth: "key", model: "deepseek-v4-flash" }, key: "sk-invented-0000-1111" });
   expect(made.body.error).toBeUndefined();
-  await writeFile(chatFile(b), "# This chat's own.\nhistory:\n  window: 12\nlimits:\n  turn:\n    calls: -1\n");
+  await writeFile(await chatFile(b), "# This chat's own.\nhistory:\n  window: 12\nlimits:\n  turn:\n    calls: -1\n");
 
   const { status, body } = await settings(b, "GET", `?chat=${CHAT}`);
   expect(status).toBe(200);
@@ -130,7 +130,7 @@ test("a value set at a chat's level is in force at the chat's next turn, over th
   const removed = await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "history.window", value: null });
   expect(setting(removed.body, "history.window")).toMatchObject({ value: 30, from: "global" });
   expect(await windowAtNextTurn(b)).toBe(30);
-  expect(await readFile(chatFile(b), "utf8")).toBe("");
+  expect(await readFile(await chatFile(b), "utf8")).toBe("");
 
   expect((await settings(b, "PUT", "", { level: "shipped", key: "history.window", value: 7 })).status).toBe(400);
   expect(await readFile(shipped, "utf8")).toBe(shippedBefore);
@@ -176,7 +176,7 @@ test("the files switched off at a level are listed under it, and a write switche
   const b = await playedBed("");
   // His own file, with one `stack.off` list (the bed's own line replaced).
   await writeFile(b.app.paths.globalConfig, "stack:\n  off:\n    - rules/turn-unrecorded\n    - WORLD\n");
-  await writeFile(chatFile(b), "stack:\n  off: [SIMULATION]\n");
+  await writeFile(await chatFile(b), "stack:\n  off: [SIMULATION]\n");
   const listed = setting((await settings(b, "GET", `?chat=${CHAT}`)).body, "stack.off");
   // Every level's list, each under its level; together, what is off.
   expect(listed).toMatchObject({ joined: true, value: ["rules/turn-unrecorded", "WORLD", "SIMULATION"], takes: { type: "texts" } });
@@ -206,7 +206,7 @@ test("`stack.added` is shown and written as a table of situations, each with its
   const set = await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "stack.added", value: { swipe: ["RECAP", "AFTER"] } });
   expect(set.status).toBe(200);
   expect(setting(set.body, "stack.added").value).toEqual({ swipe: ["RECAP", "AFTER"], delete: ["GONE"] });
-  expect(Bun.YAML.parse(await readFile(chatFile(b), "utf8"))).toEqual({ stack: { added: { swipe: ["RECAP", "AFTER"] } } });
+  expect(Bun.YAML.parse(await readFile(await chatFile(b), "utf8"))).toEqual({ stack: { added: { swipe: ["RECAP", "AFTER"] } } });
 
   const refused = await settings<{ error: string }>(b, "PUT", "", { level: "chat", chat: CHAT, key: "stack.added", value: { swipe: "SWIPE" } });
   expect(refused).toEqual({ status: 400, body: { error: 'stack.added.swipe takes a list of names, not "SWIPE".' } });
@@ -451,11 +451,11 @@ test("a file whose layout the splice cannot follow is left as it was, and the an
 test("PUT at the chat level for a chat RPE has never played writes its RPE.yml, and its first turn plays under it", async () => {
   const b = await openTurnBed({ answers: [replying("The lamp catches.")] });
   beds.push(b);
-  expect(b.turns.chats.folders(USER, CHAT)).toBeNull();
+  expect(await b.turns.chats.folders(USER, CHAT)).toBeNull();
   const set = await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "history.window", value: 5 });
   expect(set.status).toBe(200);
   expect(setting(set.body, "history.window")).toMatchObject({ value: 5, from: "chat", file: "RPE.yml" });
-  const file = chatFile(b);
+  const file = await chatFile(b);
   expect(Bun.YAML.parse(await readFile(file, "utf8"))).toEqual({ history: { window: 5 } });
   expect(await windowAtNextTurn(b)).toBe(5);
 
@@ -464,14 +464,14 @@ test("PUT at the chat level for a chat RPE has never played writes its RPE.yml, 
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
   expect(out.error).toBeNull();
   await settledTurn(b, out.generationId!);
-  expect(chatFile(b)).toBe(file);
+  expect(await chatFile(b)).toBe(file);
   expect(await windowAtNextTurn(b)).toBe(5);
 
   // A chat Lumiverse does not have is not taken on: no row, no folder.
   const unknown = await settings<{ error: string }>(b, "PUT", "", { level: "chat", chat: "chat-nowhere", key: "history.window", value: 5 });
   expect(unknown).toEqual({ status: 404, body: { error: "Lumiverse has no such chat of yours, so RPE holds nothing of it." } });
-  expect(b.turns.chats.folders(USER, "chat-nowhere")).toBeNull();
-  expect(b.turns.store.user(USER).chat("chat-nowhere")).toBeNull();
+  expect(await b.turns.chats.folders(USER, "chat-nowhere")).toBeNull();
+  expect(await b.turns.store.user(USER).chat("chat-nowhere")).toBeNull();
 });
 
 /** The agents in force for the chat, as the Agents page reads them. */
@@ -499,9 +499,9 @@ test("PUT /api/v1/settings/many writes the connection, model and effort of three
   expect(put.status).toBe(200);
   expect(setting(put.body, `agents.${three[0]}.effort`)).toMatchObject({ value: "low", from: "chat" });
   // Per-agent keys are written to each agent's folder (`agents/<name>/config.yml`), never legacy `RPE.yml` `agents:`.
-  const chatCfgText = await readFile(chatFile(b), "utf8").catch(() => "");
+  const chatCfgText = await readFile(await chatFile(b), "utf8").catch(() => "");
   expect(chatCfgText).not.toContain("agents:");
-  const folders = b.turns.chats.folders(USER, CHAT)!;
+  const folders = (await b.turns.chats.folders(USER, CHAT))!;
   const chatAgentsDir = join(b.app.paths.files, CHATS_FOLDER, folders.character, folders.chat, "agents");
   for (const name of three) {
     const written = Bun.YAML.parse(await readFile(join(chatAgentsDir, name, "config.yml"), "utf8")) as Record<string, unknown>;

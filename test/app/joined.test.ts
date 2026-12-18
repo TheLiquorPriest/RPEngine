@@ -26,12 +26,12 @@ async function joinedBed(): Promise<{ b: TurnBed; held: string; first: string }>
   const first = await settledTurn(b, generationId ?? "");
   const store = b.turns.store.user(USER);
   // The player asked the reply to go on: what the continue changed is held on a turn of its own, which joins the turn it extended.
-  const held = await b.app.writes.run(() => {
-    const turn = store.beginTurn({ chat: CHAT, kind: "continue", on: first.node });
-    store.joinTurn(turn.id, first.id);
+  const held = await b.app.writes.run(async () => {
+    const turn = await store.beginTurn({ chat: CHAT, kind: "continue", on: first.node });
+    await store.joinTurn(turn.id, first.id);
     return turn.id;
   });
-  expect(store.joinedTo(held)).toBe(first.id);
+  expect(await store.joinedTo(held)).toBe(first.id);
   return { b, held, first: first.id };
 }
 

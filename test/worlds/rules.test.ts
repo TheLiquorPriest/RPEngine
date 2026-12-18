@@ -17,7 +17,7 @@ import { PORTS, texts, wordsFromFiles } from "../iface/rig";
 
 /** A world of the starters, its own `ruleset` part set first when it is given, with two chats on it. */
 async function world(own?: WorldDoc["ruleset"]) {
-  const bed = makeBed();
+  const bed = await makeBed();
   const service = worldsOn(bed);
   const made = await service.create(USER, "Fernwick", "fantasy_town");
   let revision = made.revision;
@@ -26,13 +26,13 @@ async function world(own?: WorldDoc["ruleset"]) {
     revision = (await service.commit(USER, made.world.id, { base: made.revision, source: "build" })).revision;
   }
   const s = bed.store.user(USER);
-  await bed.writes.run(() => {
-    s.createChat({ id: "c", world: made.world.id, revision });
-    s.createChat({ id: "other", world: made.world.id, revision });
+  await bed.writes.run(async () => {
+    await s.createChat({ id: "c", world: made.world.id, revision });
+    await s.createChat({ id: "other", world: made.world.id, revision });
   });
   const deps: RulesDeps = { worlds: service, s, registry: bed.store.env.registry, writes: bed.writes, user: USER, chat: "c" };
-  const at = (chat: string) => s.headState(chat).state.world;
-  return { service, made: { ...made, revision }, deps, at, env: bed.store.env };
+  const at = async (chat: string) => (await s.headState(chat)).state.world;
+  return { bed, service, made: { ...made, revision }, deps, at, env: bed.store.env };
 }
 
 test.skip("a rule set is put on the chat's world as a revision only this chat moves to; the world's own is kept unless named, and one Undo takes it back", async () => { // hardening
@@ -43,14 +43,14 @@ test.skip("a rule set is put on the chat's world as a revision only this chat mo
   expect(plan.added.length).toBeGreaterThan(0);
   expect(plan.kept.map((i) => i.path)).toEqual(["ruleset.adjudication"]);
   expect((await service.read(USER, made.world.id)).revision).toBe(made.revision);
-  expect(at("c").revision).toBe(made.revision);
+  expect((await at("c")).revision).toBe(made.revision);
 
   const done = await applyRules(deps, { rules: "classic", take: [], preview: false });
   expect(done.revision).not.toBe(made.revision);
   expect((await service.read(USER, made.world.id)).revision).toBe(done.revision ?? "");
-  expect(at("c").revision).toBe(done.revision ?? "");
-  expect(at("other").revision).toBe(made.revision);
-  expect(at("c").realism.levels.d20).toBe(1);
+  expect((await at("c")).revision).toBe(done.revision ?? "");
+  expect((await at("other")).revision).toBe(made.revision);
+  expect((await at("c")).realism.levels.d20).toBe(1);
   expect(done.level).toEqual({ was: 0, now: 1 });
   expect(done.noSheet.count).toBeGreaterThan(0);
   // The world's own was kept, and its draft in Build left as it was.
@@ -67,10 +67,10 @@ test.skip("a rule set is put on the chat's world as a revision only this chat mo
 
   // The Undo of each Upgrade puts the chat back on the revision it came from, and the first its level too.
   await service.chats.undoUpgrade(USER, "c", taken.edit ?? "");
-  expect(at("c").revision).toBe(done.revision ?? "");
+  expect((await at("c")).revision).toBe(done.revision ?? "");
   await service.chats.undoUpgrade(USER, "c", done.edit ?? "");
-  expect(at("c").revision).toBe(made.revision);
-  expect(at("c").realism.levels.d20 ?? 0).toBe(0);
+  expect((await at("c")).revision).toBe(made.revision);
+  expect((await at("c")).realism.levels.d20 ?? 0).toBe(0);
 });
 
 test("a row is added to one of the rules' tables as a revision the chat moves to; a row that cannot work says why and writes nothing", async () => {
@@ -86,8 +86,8 @@ test("a row is added to one of the rules' tables as a revision the chat moves to
   const added = await addRow(deps, { table: "feat", id: "power_attack", row: { label: "Power Attack", kind: "feat", text: "A penalty to hit for damage." } });
   expect(added.replaced).toBe(false);
   expect(added.revision).not.toBe(kept.revision);
-  expect(at("c").revision).toBe(added.revision ?? "");
-  expect(at("other").revision).toBe(made.revision);
+  expect((await at("c")).revision).toBe(added.revision ?? "");
+  expect((await at("other")).revision).toBe(made.revision);
   const row = (await service.read(USER, made.world.id)).world.tables["d20.traits"]?.rows.power_attack as unknown as { label: string };
   expect(row.label).toBe("Power Attack");
   // As given again, nothing is made; changed, it is a new revision.
@@ -100,7 +100,7 @@ test("a row is added to one of the rules' tables as a revision the chat moves to
 });
 
 test.skip("the tools say each answer in a line of the answers' file, and a row that cannot work says why", async () => { // hardening
-  const bed = makeBed();
+  const bed = await makeBed();
   const service = worldsOn(bed);
   const made = await service.create(USER, "Fernwick", "fantasy_town");
   const s = bed.store.user(USER);
@@ -139,7 +139,7 @@ test("where the scene stands in another reality of the chat's own world, a row i
   const s = deps.s;
   // A copy of the chat's own world at the same revision, the scene moved into it: it passes the revision check as the chat's own would.
   await deps.writes.run(() => s.record(s.writeTarget({ chat: "c" }), [{ lane: "engine", op: STORE_OPS.realityOpen, value: { name: "The copy", world: { id: made.world.id, revision: kept.revision }, scene: true }, by: "gm", source: "gm" }]));
-  expect(s.headState("c").state.reality?.id).toBe("r2");
+  expect((await s.headState("c")).state.reality?.id).toBe("r2");
 
   const turn = await deps.writes.run(() => s.beginTurn({ chat: "c", kind: "new" }));
   const tools = new Map((await engineTools({ store: s, env, writes: deps.writes, files: shippedTexts(), search: stateScan, ...PORTS, worlds: service } as unknown as EngineDeps)).map((x) => [x.name, x]));
@@ -152,8 +152,8 @@ test("where the scene stands in another reality of the chat's own world, a row i
   expect(texts(r as ToolResult).join(" ")).toContain("The scene is in another reality; the rules are this chat's own world's, in its first reality");
   const added = (await service.read(USER, made.world.id)).revision;
   expect(added).not.toBe(kept.revision);
-  const state = s.headState("c").state;
+  const state = (await s.headState("c")).state;
   expect(inReality(state, FIRST_REALITY)?.world.revision).toBe(added);
-  expect(at("c").revision).toBe(kept.revision);
-  expect(s.ownerChanges("c").filter((c) => c.op === STORE_OPS.marker).every((c) => c.reality === FIRST_REALITY)).toBe(true);
+  expect((await at("c")).revision).toBe(kept.revision);
+  expect((await s.ownerChanges("c")).filter((c) => c.op === STORE_OPS.marker).every((c) => c.reality === FIRST_REALITY)).toBe(true);
 });

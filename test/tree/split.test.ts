@@ -422,9 +422,9 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
       now,
     });
     const userStore = store.user(USER);
-    const turn = await writes.run(() => {
-      userStore.createChat({ id: CHAT });
-      return userStore.beginTurn({ chat: CHAT, kind: "new", generation: "g-1", on: null });
+    const turn = await writes.run(async () => {
+      await userStore.createChat({ id: CHAT });
+      return await userStore.beginTurn({ chat: CHAT, kind: "new", generation: "g-1", on: null });
     }, "create test chat and turn");
 
     const defs: ListedDefinition[] = [
@@ -486,7 +486,7 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
       } as unknown as Parameters<typeof saveCarryReport>[5][number],
     ]);
 
-    const chips = chipsOf(db, userStore, USER, CHAT);
+    const chips = await chipsOf(db, userStore, USER, CHAT);
     const wfChip = chips.find((c) => c.id === `${WHOLE_FILES_CHIP}${CHAT}`);
     expect(wfChip).toBeDefined();
     expect(chips[0]?.id).toBe(`${WHOLE_FILES_CHIP}${CHAT}`);
@@ -508,7 +508,7 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     expect(gateOutcome.items.map((i) => i.name)).toEqual(["character", "ensemble", "gm"]);
 
     await recordTurnWholeFiles(writes, USER, turn.id, gateOutcome.items);
-    expect(turnWholeFiles(db, USER, turn.id)).toEqual(["character", "ensemble", "gm"]);
+    expect(await turnWholeFiles(db, USER, turn.id)).toEqual(["character", "ensemble", "gm"]);
 
     // Next message in the same chat with the same whole files proceeds immediately without asking again!
     const second = await gate.check(USER, CHAT, defs, ac.signal);
@@ -576,12 +576,14 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     });
     await new Promise((r) => setTimeout(r, 20));
     expect(waitedCount).toBe(1);
-    expect(gate2.waiting(USER, chat2)?.names).toEqual(["gm"]);
+    expect((await gate2.waiting(USER, chat2))?.names).toEqual(["gm"]);
     const brought = await gate2.answer(USER, chat2, "bring_up_to_date");
     expect(brought.openFiles).toBe(false);
     expect(brought.remaining).toEqual([]);
     expect(await wait2).toEqual({ action: "proceed", items: [] });
 
-    db.close();
+    store.close();
+    await writes.close();
+    await db.close();
   });
 });

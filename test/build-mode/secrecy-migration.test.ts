@@ -3,7 +3,7 @@
 // secret's mark and each twin as the same mark and leaves the entries LRE switched off still off; Confirm, which only then takes the old fields off;
 // and Restore secrecy as it was, which puts the book back byte for byte.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { JsonObject } from "../../src/shared/json";
 import { LEDGER_NAMESPACE as NS } from "../../src/shared/ledger";
 import { parseSecretMarks } from "../../src/shared/secret-marks";
@@ -11,6 +11,16 @@ import { writeCarriedSecrecy } from "../../src/build/lore/carried";
 import { SecrecyError } from "../../src/build/lore/secrecy";
 import { FakeBooks, loreOn } from "./books-bed";
 import { makeBed, USER } from "./bed";
+
+const beds: Awaited<ReturnType<typeof makeBed>>[] = [];
+afterEach(async () => {
+  for (const bed of beds.splice(0)) await bed.close();
+});
+async function openBed() {
+  const bed = await makeBed();
+  beds.push(bed);
+  return bed;
+}
 
 const DEBT = "Marcus owes the bank four thousand dollars on the shop, and Danny knows it.";
 const GATE = "stage.shop_debt == 'out'";
@@ -33,7 +43,7 @@ const listed = (plan: { entries: { title: string }[] }) => Object.fromEntries(pl
 
 describe("moving a book's secrecy to marks", () => {
   test("the preview lists each secret with the mark it becomes, the twins and the entries LRE switched off, and writes nothing; the books list says where each move stands", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const { book, debt } = oldBook(books);
     const { lore } = loreOn(bed, books);
@@ -54,7 +64,7 @@ describe("moving a book's secrecy to marks", () => {
   });
 
   test("Apply turns each secret and each twin into its mark with the old fields left on; a second Apply is refused; Confirm takes the old fields off; Restore puts the book back byte for byte, after Confirm too, and it can be moved again", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const { book, debt, copy, harbor, plain, engine } = oldBook(books);
     const { lore } = loreOn(bed, books);
@@ -87,7 +97,7 @@ describe("moving a book's secrecy to marks", () => {
   });
 
   test("a book that changed in Lumiverse since the preview is a conflict, and an entry that changed while Apply ran is listed with its error and left as it stands", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const { book, debt, harbor } = oldBook(books);
     const { lore } = loreOn(bed, books);
@@ -108,7 +118,7 @@ describe("moving a book's secrecy to marks", () => {
   });
 
   test("a carried undo copy reads back as the move it was, and Restore puts the book back from it", async () => {
-    const bed = makeBed();
+    const bed = await openBed();
     const books = new FakeBooks();
     const { book, debt } = oldBook(books);
     const { lore } = loreOn(bed, books);

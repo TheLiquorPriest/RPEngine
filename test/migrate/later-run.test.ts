@@ -24,7 +24,7 @@ import { deleteMessage, editRecord, putArea, showSwipe } from "./today-edits";
 import { TREE as tree } from "./tree";
 
 /** Each of the harness chat's characters' pinned casting, by name. */
-const pins = (data: string): Record<string, string | null> => look(data, (db, s) => Object.fromEntries(charactersOf(db, USER, chatLine(s, CHAT.harness)).map((c) => [c.name, c.pinned])));
+const pins = async (data: string): Promise<Record<string, string | null>> => await look(data, async (db, s) => Object.fromEntries((await charactersOf(db, USER, await chatLine(s, CHAT.harness))).map((c) => [c.name, c.pinned])));
 
 /** A swipe's castings as `cast` says them, the rest of its story as it was. */
 const casting = (cast: NonNullable<NonNullable<Rec["story"]>["cast"]>) => (rec: Rec): Rec => ({ ...rec, story: { ...rec.story, cast } });
@@ -69,31 +69,31 @@ describe("a later run over today's data changed since", () => {
       const notes = await notesOf(data, CHAT.harness);
       expect(notes?.has("author/prepare.md")).toBe(false);
       // The first reply's version still holds it: its turn wrote it.
-      expect(versionsOf(data, CHAT.harness).find((v) => v.path === "author/prepare.md")).toMatchObject({ before: null, after: AREAS["gen-1"]["author/prepare.md"] });
+      expect((await versionsOf(data, CHAT.harness)).find((v) => v.path === "author/prepare.md")).toMatchObject({ before: null, after: AREAS["gen-1"]["author/prepare.md"] });
       expect(second.carried?.ownFiles).toMatchObject({ removed: 7, changed: 1 });
 
       // Then the player deleted the message before the last reply: every later version folder is numbered anew, and the old numbers go.
       deleteMessage(fixture, "m-h5");
       await migrated(fixture, data, 11);
-      expect(versionsOf(data, CHAT.harness).filter((v) => v.path === "notebook.md").map((v) => v.after)).toContain(AREAS["gen-2"]["notebook.md"]);
+      expect((await versionsOf(data, CHAT.harness)).filter((v) => v.path === "notebook.md").map((v) => v.after)).toContain(AREAS["gen-2"]["notebook.md"]);
       // None is left on a turn of the earlier import.
-      expect(look(data, (db) => db.query<{ n: number }, []>("SELECT count(*) AS n FROM note_version v WHERE json_extract(v.agent, '$.id') = 'carried' AND NOT EXISTS (SELECT 1 FROM turn t WHERE t.id = v.turn)").get()?.n)).toBe(0);
+      expect(await look(data, async (db) => (await db.get<{ n: number }>("SELECT count(*) AS n FROM note_version v WHERE (v.agent::jsonb)->>'id' = 'carried' AND NOT EXISTS (SELECT 1 FROM turn t WHERE t.id = v.turn)"))?.n)).toBe(0);
     });
   });
 
   test("a later run sets each pin as the chat shows it now: taken away where the player unpinned the person, or where the pinned casting is on a swipe the chat no longer shows", async () => {
     await withFixture(async (fixture, data) => {
       await migrated(fixture, data, 9);
-      expect(pins(data)).toEqual({ [PEOPLE.ada.name]: "principal", [PEOPLE.bo.name]: null });
+      expect(await pins(data)).toEqual({ [PEOPLE.ada.name]: "principal", [PEOPLE.bo.name]: null });
       // On today's side since: the player unpinned Ada on the first reply, and pinned her as supporting on the swipe of the last reply the chat doesn't show.
       editRecord(fixture, "m-h2", 0, casting([{ entity: PEOPLE.ada.entity, standing: "principal" }]));
       editRecord(fixture, "m-h6", 0, casting([{ entity: PEOPLE.bo.entity, standing: "supporting", why: "He keeps the ferry." }, { entity: PEOPLE.ada.entity, standing: "supporting", pinned: true }]));
       expect((await migrated(fixture, data, 10)).carried?.story.pinned).toBe(0);
-      expect(pins(data)).toEqual({ [PEOPLE.ada.name]: null, [PEOPLE.bo.name]: null });
+      expect(await pins(data)).toEqual({ [PEOPLE.ada.name]: null, [PEOPLE.bo.name]: null });
       // The player shows that swipe again: its pin is the one the chat shows.
       showSwipe(fixture, "m-h6", 0);
       await migrated(fixture, data, 11);
-      expect(pins(data)).toEqual({ [PEOPLE.ada.name]: "supporting", [PEOPLE.bo.name]: null });
+      expect(await pins(data)).toEqual({ [PEOPLE.ada.name]: "supporting", [PEOPLE.bo.name]: null });
     });
   });
 

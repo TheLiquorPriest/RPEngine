@@ -8,10 +8,10 @@
 // setting changed since the first.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { openRpePostgres } from "../../src/app";
 import { walk } from "../../src/app/archive";
 import { dataPaths } from "../../src/app/config";
 import { modelsPort } from "../../src/app/connections";
@@ -46,9 +46,10 @@ describe("what the real run carries besides the chats", () => {
   /** RPE's copy of the worlds and today's, each read by today's world store: the same answers to every read. */
   async function sameWorlds(): Promise<void> {
     const today = await openToday(fixture.sources);
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+    const runtime = await openRpePostgres({ dataDir: data });
+    const db = runtime.db;
     try {
-      const ours = carriedWorlds(db, USER, registry);
+      const ours = await carriedWorlds(db, USER, registry);
       const theirs = today.reader.worldStore;
       expect(await ours.list(user)).toEqual(await theirs.list(user));
       const world = fixture.worldId as WorldId;
@@ -61,10 +62,10 @@ describe("what the real run carries besides the chats", () => {
       // Byte for byte: every world file today's build keeps, and nothing else.
       const disk = new Map<string, string>();
       for (const f of await walk(join(fixture.userFolder, "worlds"))) disk.set(`worlds/${f.path}`, await readFile(join(fixture.userFolder, "worlds", f.path), "utf8"));
-      const kept = db.query<{ world: string; file: string; bytes: Uint8Array }, [string]>("SELECT world, file, bytes FROM world_file WHERE user = ?").all(USER);
+      const kept = await db.all<{ world: string; file: string; bytes: Uint8Array }>('SELECT world, file, bytes FROM world_file WHERE "user" = ?', [USER]);
       expect(new Map(kept.map((r) => [`worlds/${r.world}/${r.file}`, new TextDecoder().decode(r.bytes)]))).toEqual(disk);
     } finally {
-      db.close();
+      await runtime.close();
       today.close();
     }
   }
@@ -85,23 +86,25 @@ describe("what the real run carries besides the chats", () => {
   test("every world, revision, draft and history note is in RPE byte for byte, and RPE gives the same world documents today's build gives, pins and all", async () => {
     await sameWorlds();
     expect(report.carried?.worlds).toMatchObject({ worlds: 1, revisions: 2, drafts: 1, histories: 1 });
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+    const runtime = await openRpePostgres({ dataDir: data });
     try {
-      const head = await carriedWorlds(db, USER, registry).get(fixture.worldId as WorldId, user);
+      const head = await (await carriedWorlds(runtime.db, USER, registry)).get(fixture.worldId as WorldId, user);
       expect(head.world.lorePins).toEqual({ characters: { "e-ada": [{ lore: "lore-harbour" }] }, places: {}, steps: {} });
     } finally {
-      db.close();
+      await runtime.close();
     }
   });
 
   test("RPE's store keeps every world revision the run carried, so a migrated chat's world revision is found by the store's own resolver", async () => {
     expect(report.worldsInStore).toEqual({ added: 2, held: 0, unreadable: 0, copied: [fixture.worldId], followed: [], kept: [], removed: [] });
-    const db = new Database(join(data, "rpe.db"));
+    const runtime = await openRpePostgres({ dataDir: data });
+    const db = runtime.db;
     try {
-      const revision = openStore({ db, registry, worlds: () => undefined }).user(USER).chat(CHAT.classic)?.revision ?? null;
+      const store = openStore({ db, registry, worlds: () => undefined });
+      const revision = (await store.user(USER).chat(CHAT.classic))?.revision ?? null;
       expect(revision).toBe(fixture.revisions[0] ?? "");
       if (revision === null) return;
-      const doc = storedWorlds(db)(revision);
+      const doc = await storedWorlds(db)(revision);
       expect(doc?.id).toBe(fixture.worldId);
       // Read as today's world store reads that revision: the same document.
       const today = await openToday(fixture.sources);
@@ -110,8 +113,9 @@ describe("what the real run carries besides the chats", () => {
       } finally {
         today.close();
       }
+      store.close();
     } finally {
-      db.close();
+      await runtime.close();
     }
   });
 
@@ -177,10 +181,11 @@ describe("what the real run carries besides the chats", () => {
     const holding = (read: Map<string, string>): string[] => [...read].filter(([, t]) => texts.some((n) => t.includes(n))).map(([p]) => p);
     // What every chat's agents read above their own levels holds none of them.
     expect(holding(await readable({ files, character: null, chat: null }))).toEqual([]);
-    const db = new Database(join(data, "rpe.db"));
+    const runtime = await openRpePostgres({ dataDir: data });
+    const db = runtime.db;
     try {
-      const chats = new TreeChats(db, { run: async (write) => write(db) }, files);
-      const own = chats.folders(USER, CHAT.harness);
+      const chats = new TreeChats(db, { run: async (write) => write(db as never) }, files);
+      const own = await chats.folders(USER, CHAT.harness);
       if (own === null) throw new Error("the harness chat has no folders");
       // Another chat with the same character, one the run did not place, placed as RPE places it the first time it plays it: none of them either.
       const sibling = await chats.place(USER, "chat-sibling", { character: CHARACTER, chat: { name: "Harbour (sibling)" } });
@@ -192,9 +197,9 @@ describe("what the real run carries besides the chats", () => {
       expect([`${notes}/notebook.md`, `${notes}/author/prepare.md`, `${notes}/learned/notes.md`].map((p) => mine.get(p))).toEqual(texts);
       expect([...mine.keys()].filter((p) => p.includes("minds/"))).toEqual([]);
       // A chat LumiAH was told to forget is left in the backup, and no folder is made for it.
-      expect(chats.folders(USER, CHAT.forgot)).toBeNull();
+      expect(await chats.folders(USER, CHAT.forgot)).toBeNull();
     } finally {
-      db.close();
+      await runtime.close();
     }
   });
 
@@ -209,11 +214,11 @@ describe("what the real run carries besides the chats", () => {
     expect(second.report.worldsInStore).toEqual({ added: 0, held: 2, unreadable: 0, copied: [], followed: [`${fixture.worldId}/draft.json`], kept: [], removed: [] });
     expect(second.report.changes?.changed.sort()).toEqual([`user storage: worlds/${fixture.worldId}/draft.json`, "user storage: harness/settings.json"].sort());
     await sameWorlds();
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+    const runtime = await openRpePostgres({ dataDir: data });
     try {
-      expect((await carriedWorlds(db, USER, registry).working(fixture.worldId as WorldId, user)).name).toBe("Harbour, edited in Build");
+      expect((await (await carriedWorlds(runtime.db, USER, registry)).working(fixture.worldId as WorldId, user)).name).toBe("Harbour, edited in Build");
     } finally {
-      db.close();
+      await runtime.close();
     }
     const config = Bun.YAML.parse(await readFile(dataPaths(data).globalConfig, "utf8")) as Record<string, unknown>;
     expect(config.history).toEqual({ hiddenReadable: false, window: 30 });
@@ -221,15 +226,18 @@ describe("what the real run carries besides the chats", () => {
 
   test("a chat played on RPE keeps the notes it has: a later run leaves them as they are, and says so", async () => {
     const files = dataPaths(data).files;
-    const db = new Database(join(data, "rpe.db"));
+    const runtime = await openRpePostgres({ dataDir: data });
+    const db = runtime.db;
     let notebook = "";
     try {
-      const own = new TreeChats(db, { run: async (write) => write(db) }, files).folders(USER, CHAT.harness);
+      const own = await new TreeChats(db, { run: async (write) => write(db as never) }, files).folders(USER, CHAT.harness);
       notebook = join(files, "chats", own?.character ?? "", own?.chat ?? "", NOTES_FOLDER, "notebook.md");
       // A turn played on RPE, and its agents' word in the notes.
-      openStore({ db, registry, worlds: () => undefined }).user(USER).beginTurn({ chat: CHAT.harness, kind: "normal" });
+      const store = openStore({ db, registry, worlds: () => undefined });
+      await store.user(USER).beginTurn({ chat: CHAT.harness, kind: "normal" });
+      store.close();
     } finally {
-      db.close();
+      await runtime.close();
     }
     await writeFile(notebook, "Ada trusts the guard now.");
     const third = await migrate(fixture.sources, { data, env: fixture.named, tree, now: () => new Date("2026-11-14T11:00:00.000Z") });

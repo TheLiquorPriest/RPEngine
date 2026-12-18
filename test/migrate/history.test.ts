@@ -49,25 +49,25 @@ describe("what today's build recorded beside each turn", () => {
     await fixture.remove();
   });
 
-  test("each character's mind files are on its record in the cast, word for word, as each turn left them, marked imported and not yet filed", () => {
-    look(data, (db, s) => {
-      const first = turnOf(db, CHAT.harness, "m-h2", 0);
-      const lit = turnOf(db, CHAT.harness, "m-h6", 0);
+  test("each character's mind files are on its record in the cast, word for word, as each turn left them, marked imported and not yet filed", async () => {
+    await look(data, async (db, s) => {
+      const first = await turnOf(db, CHAT.harness, "m-h2", 0);
+      const lit = await turnOf(db, CHAT.harness, "m-h6", 0);
       const ada = PEOPLE.ada.name;
       const bo = PEOPLE.bo.name;
       // The first reply's turn: every file its area held, each on the character the world names.
-      expect(mindAt(db, s, CHAT.harness, ada, first)).toEqual({
+      expect(await mindAt(db, s, CHAT.harness, ada, first)).toEqual({
         "core.md": { kind: "imported", file: "core.md", text: AREAS["gen-1"]["minds/e-ada/core.md"], entity: "e-ada", filed: false },
         "memory.md": { kind: "imported", file: "memory.md", text: AREAS["gen-1"]["minds/e-ada/memory.md"], entity: "e-ada", filed: false },
       });
-      expect(mindAt(db, s, CHAT.harness, bo, first)).toEqual({ "profile.md": { kind: "imported", file: "profile.md", text: AREAS["gen-1"]["minds/e-bo/profile.md"], entity: "e-bo", filed: false } });
+      expect(await mindAt(db, s, CHAT.harness, bo, first)).toEqual({ "profile.md": { kind: "imported", file: "profile.md", text: AREAS["gen-1"]["minds/e-bo/profile.md"], entity: "e-bo", filed: false } });
       // Each swipe of the last reply as it left them: the one not shown changed Ada's core; the one shown changed it its own way and removed Bo's profile.
-      expect(mindAt(db, s, CHAT.harness, ada, lit)["core.md"]?.text).toBe(AREAS["gen-2"]["minds/e-ada/core.md"]);
-      expect(Object.keys(mindAt(db, s, CHAT.harness, bo, lit))).toEqual(["profile.md"]);
-      const head = mindAt(db, s, CHAT.harness, ada, null);
+      expect((await mindAt(db, s, CHAT.harness, ada, lit))["core.md"]?.text).toBe(AREAS["gen-2"]["minds/e-ada/core.md"]);
+      expect(Object.keys(await mindAt(db, s, CHAT.harness, bo, lit))).toEqual(["profile.md"]);
+      const head = await mindAt(db, s, CHAT.harness, ada, null);
       expect(new TextEncoder().encode(String(head["core.md"]?.text))).toEqual(new TextEncoder().encode(AREAS["gen-3"]["minds/e-ada/core.md"]));
       expect(head["memory.md"]?.text).toBe(AREAS["gen-1"]["minds/e-ada/memory.md"]);
-      expect(mindAt(db, s, CHAT.harness, bo, null)).toEqual({});
+      expect(await mindAt(db, s, CHAT.harness, bo, null)).toEqual({});
     });
   });
 
@@ -87,38 +87,38 @@ describe("what today's build recorded beside each turn", () => {
     expect(kept).not.toContain(what);
   });
 
-  test("the story record's beats, strikes and drafts are in RPE's story record, each on its turn, so the story so far and the story brief are not empty", () => {
-    look(data, (db, s, store) => {
+  test("the story record's beats, strikes and drafts are in RPE's story record, each on its turn, so the story so far and the story brief are not empty", async () => {
+    await look(data, async (db, s, store) => {
       const at = (turn: string | null) => ({ store, user: USER, chat: CHAT.harness, turn });
-      const lit = turnOf(db, CHAT.harness, "m-h6", 0);
+      const lit = await turnOf(db, CHAT.harness, "m-h6", 0);
       // At the chat's head: the first reply's beat and the shown swipe's; the draft, open and due, in the brief.
-      expect(storyRecordParts(at(null)).beats.map((b) => b.text)).toEqual(["Fog came.", "The lamp stayed dark."]);
-      const brief = storyBrief({ ...at(null), layout: parts.template("story-brief") });
+      expect((await storyRecordParts(at(null))).beats.map((b) => b.text)).toEqual(["Fog came.", "The lamp stayed dark."]);
+      const brief = await storyBrief({ ...at(null), layout: parts.template("story-brief") });
       expect(brief.fields.futures?.items.map((f) => f.text)).toEqual(["A ship comes in at dawn."]);
       expect(brief.text).toContain("A ship comes in at dawn.");
       // On the swipe not shown: the beat it struck dropped, its own beat with who and where by name, every field written, the draft it settled closed.
-      const record = StoryRecord.read(store, USER, storyAt(s, CHAT.harness, lit));
+      const record = await StoryRecord.read(store, USER, await storyAt(s, CHAT.harness, lit));
       expect(record.of("beat").map((b) => b.fields.text)).toEqual(["Ada lit the lamp."]);
       expect(record.items.get("b:b1")).toMatchObject({ dropped: true, fields: { text: "Fog came.", why: "The fog came after the lamp was lit." } });
       expect(record.items.get("b:b2")?.fields).toEqual({ text: "Ada lit the lamp.", who: [PEOPLE.ada.name, PEOPLE.bo.name], place: "Home", kind: "do", surface: "The lamp glows.", quotes: [], time: "Thu 1 Jan 2026, 12:30 AM", decided_by: "author", settles: null });
       expect(record.items.get("fu:d1")).toMatchObject({ closedBy: lit, fields: { text: "A ship comes in at dawn.", tier: 2, due: 0, who: [PEOPLE.bo.name], place: "Home", notes: null, state: "settled" } });
-      expect(storyBrief({ ...at(lit), layout: parts.template("story-brief") }).fields.futures).toBeUndefined();
+      expect((await storyBrief({ ...at(lit), layout: parts.template("story-brief") })).fields.futures).toBeUndefined();
       // Each row says the migration wrote it.
       expect(record.items.get("b:b2")?.rows.map((r) => r.by)).toEqual(["migration"]);
     });
   });
 
-  test("each casting is in the cast on its turn, and the casting the player pinned is pinned", () => {
-    look(data, (db, s, store) => {
-      const line = chatLine(s, CHAT.harness);
-      const ada = findCharacter(db, USER, line, PEOPLE.ada.name);
-      const bo = findCharacter(db, USER, line, PEOPLE.bo.name);
+  test("each casting is in the cast on its turn, and the casting the player pinned is pinned", async () => {
+    await look(data, async (db, s, store) => {
+      const line = await chatLine(s, CHAT.harness);
+      const ada = await findCharacter(db, USER, line, PEOPLE.ada.name);
+      const bo = await findCharacter(db, USER, line, PEOPLE.bo.name);
       if (ada === null || bo === null) throw new Error("a person of the chat has no character");
-      const head = CastRecord.read(store, USER, castAt(s, CHAT.harness, null));
+      const head = await CastRecord.read(store, USER, await castAt(s, CHAT.harness, null));
       expect(castingInForce(head, ada)).toEqual({ as: "principal", pinned: true, line: null, group: null, parked: false });
       // Bo was cast on the swipe that doesn't show: there, and only there.
       expect(castingInForce(head, bo)).toBeNull();
-      const lit = CastRecord.read(store, USER, castAt(s, CHAT.harness, turnOf(db, CHAT.harness, "m-h6", 0)));
+      const lit = await CastRecord.read(store, USER, await castAt(s, CHAT.harness, await turnOf(db, CHAT.harness, "m-h6", 0)));
       expect(castingInForce(lit, bo)).toEqual({ as: "supporting", pinned: false, line: null, group: null, parked: false });
       expect(lit.castingOf(bo.id)).toEqual({ as: "supporting", line: null });
     });
@@ -133,7 +133,7 @@ describe("what today's build recorded beside each turn", () => {
     const files = await notes();
     // The shown swipe's area, though the swipe the chat doesn't show was written after it.
     expect(files.get("notebook.md")).toBe(AREAS["gen-3"]["notebook.md"]);
-    const versions = versionsOf(data, CHAT.harness);
+    const versions = await versionsOf(data, CHAT.harness);
     const notebook = versions.filter((v) => v.path === "notebook.md");
     expect(notebook.map((v) => v.after)).toEqual(expect.arrayContaining([AREAS["gen-1"]["notebook.md"], AREAS["gen-2"]["notebook.md"], AREAS["gen-3"]["notebook.md"]]));
     // Only the versions of turns that stand on the chat's path stand, and the newest of them is what the folder holds.
@@ -151,13 +151,13 @@ describe("what today's build recorded beside each turn", () => {
 
   test("a second run over the same data duplicates nothing: each character once, the same rows read the same, the same notes, the migration's own tables the same", async () => {
     const snapshot = async (): Promise<unknown> => ({
-      ...look(data, (db, s, store) => ({
-        characters: db.query<{ name: string }, [string]>("SELECT name FROM character WHERE user = ? ORDER BY n").all(USER).map((c) => c.name),
-        counts: Object.fromEntries(["character", "change", "migration_person", "migration_file"].map((t) => [t, db.query<{ n: number }, [string]>(`SELECT count(*) AS n FROM ${t} WHERE user = ?`).get(USER)?.n])),
-        ada: mindAt(db, s, CHAT.harness, PEOPLE.ada.name, null),
-        bo: mindAt(db, s, CHAT.harness, PEOPLE.bo.name, turnOf(db, CHAT.harness, "m-h6", 0)),
-        beats: storyRecordParts({ store, user: USER, chat: CHAT.harness, turn: null }).beats,
-      })),
+      ...(await look(data, async (db, s, store) => ({
+        characters: (await db.all<{ name: string }>('SELECT name FROM "character" WHERE "user" = ? ORDER BY n', [USER])).map((c) => c.name),
+        counts: Object.fromEntries(await Promise.all(["character", "change", "migration_person", "migration_file"].map(async (t) => [t, (await db.get<{ n: number }>(`SELECT count(*) AS n FROM "${t}" WHERE "user" = ?`, [USER]))?.n]))),
+        ada: await mindAt(db, s, CHAT.harness, PEOPLE.ada.name, null),
+        bo: await mindAt(db, s, CHAT.harness, PEOPLE.bo.name, await turnOf(db, CHAT.harness, "m-h6", 0)),
+        beats: (await storyRecordParts({ store, user: USER, chat: CHAT.harness, turn: null })).beats,
+      }))),
       notes: await notes(),
     });
     const before = await snapshot();
@@ -171,7 +171,7 @@ describe("what today's build recorded beside each turn", () => {
   test("a migrated chat's first briefing says it was migrated and what was carried, laid out by the shipped part; a chat no run imported has none", async () => {
     const shipped = await shippedParts([MIGRATED_PART, "notices"]);
     try {
-      const fields = look(data, (db, _s, store) => migratedChat({ db, store, user: USER, chat: CHAT.harness }));
+      const fields = await look(data, (db, _s, store) => migratedChat({ db, store, user: USER, chat: CHAT.harness }));
       if (fields === null) throw new Error("the harness chat was migrated");
       const carried = shipped.template(MIGRATED_PART).render(fields).text.trimEnd();
       expect(shipped.lines("notices").line(MIGRATED_NOTICE, { carried })).toBe(`This chat was carried over from the earlier build. Its state, cast and story record are as that build left them. ${carried}`);
@@ -184,7 +184,7 @@ describe("what today's build recorded beside each turn", () => {
         "From the earlier build's story record: 3 beat(s) and 1 strike(s) on the timeline, 2 draft(s) as proposed futures, 2 casting(s) in the cast.",
         "The Author's notes from the earlier build are in `persistent-workspace`, as the reply now shown left them; each earlier version is in the notes' own history, on the turn that wrote it, so showing an earlier reply puts its notes back; what it had learned is in `persistent-workspace/learned`.",
       ]);
-      expect(look(data, (db, _s, store) => migratedChat({ db, store, user: USER, chat: CHAT.plain }))).toBeNull();
+      expect(await look(data, (db, _s, store) => migratedChat({ db, store, user: USER, chat: CHAT.plain }))).toBeNull();
       // A chat whose replies were written with no turn played: the engine alone, no count of turns, nothing of the minds pack's notes.
       expect(shipped.template(MIGRATED_PART).render({ played: { engine: "harness" } }).text.trimEnd()).toBe("It was played by the earlier build's harness engine.");
     } finally {

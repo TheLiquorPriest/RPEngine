@@ -42,7 +42,7 @@ function worldsFile(asked: unknown[], answer: () => Promise<unknown>): CallFile 
 
 describe("the App kept for Build and Play", () => {
   test("requests reach typed routes: a call file takes what it serves with no envelope, and what none takes is not served, with nothing sent", async () => {
-    const rpe = routeClient();
+    const rpe = await routeClient();
     const asked: unknown[] = [];
     const calls = [worldsFile(asked, async () => ({ worlds: [] }))];
     const kept = keptApp({ client: { ...rpe.client, ...quiet }, chat: createStore<string | null>(null), mode: "build", host: host(), timers: handTimers(), settings: () => SETTINGS, calls });
@@ -74,7 +74,7 @@ describe("the App kept for Build and Play", () => {
     failing.stop();
 
     // RPE's `unavailable` for a request it does not serve is said on the page; another error with the very same words is toasted.
-    const rpe = routeClient();
+    const rpe = await routeClient();
     const kept = keptApp({ client: { ...rpe.client, ...quiet }, chat: createStore<string | null>("c"), mode: "play", host: host(), timers: handTimers(), settings: () => SETTINGS });
     expect(await kept.app.request({ type: "lre.minds", op: "status", chatId: "c" })).toBeNull();
     const said = kept.said.get();

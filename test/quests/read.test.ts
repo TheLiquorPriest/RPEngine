@@ -72,7 +72,7 @@ describe("a call into a stage the world built", () => {
 describe("the beats that moved a quest", () => {
   test("a quest's record lists the beats tied to its ref, newest first, a count of the rest", async () => {
     const t = await opened();
-    const ref = `quest:${Object.keys(questSliceOf(t.s.stateAt(t.turn.id).state).quests)[0] ?? ""}`;
+    const ref = `quest:${Object.keys(questSliceOf((await t.s.stateAt(t.turn.id)).state).quests)[0] ?? ""}`;
     const beat = (id: string, text: string, refs: string[]) => ({ lane: "story" as const, op: STORY_OPS.write, value: { part: "beat", item: id, value: { text, quest_refs: refs } }, by: "author" });
     await t.writes.run(() => t.s.addChanges(t.turn.id, [beat("b-1", "Wren asks at the landing.", [ref]), beat("b-2", "Nothing to do with it.", []), beat("b-3", "The ferrywoman is cold.", [ref])]));
     const quest = dataOf(await t.call("world_query", { at: "The missing ferryman" }));
@@ -99,7 +99,7 @@ describe("the engine's reading of a quest and its stages", () => {
     const t = await opened();
     const { Reading } = await import("../../src/iface/reading");
     const call = { scope: { user: "user-a", chat: "chat-a", session: "s-1", turn: t.turn.id }, agent: { id: "gm-1", definition: "gm" }, deps: t.deps, settings: { nearMatches: 5, nearDistance: 0.25 }, lines: undefined } as never;
-    const reading = Reading.of(call);
+    const reading = await Reading.of(call);
     if (!(reading instanceof Reading)) throw new Error("the invented chat reads");
     const quest = reading.find("the missing ferryman", "quest");
     if (!("ref" in quest)) throw new Error("the quest is found by its name");

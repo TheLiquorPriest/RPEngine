@@ -5,10 +5,10 @@
 // another user's is refused before anything is written.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { openRpePostgres } from "../../src/app";
 import { type CliIO, runCli } from "../../src/app/cli";
 import { migrateCli } from "../../src/migrate/cli";
 import { migrate } from "../../src/migrate/migrate";
@@ -69,12 +69,12 @@ describe("migrate", () => {
     expect(lines.at(-1)).toMatch(new RegExp(`^ {2}In all: ${report.rows.reduce((n, r) => n + r.count.backup, 0)} thing\\(s\\), of \\d+ row\\(s\\)\\.$`));
     expect(report.rows.find((r) => r.row === "panel-requests")?.count).toMatchObject({ carried: 0, attached: 0 });
     expect(report.rows.find((r) => r.row === "panel-requests")?.count.backup).toBeGreaterThan(0);
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+    const runtime = await openRpePostgres({ dataDir: data });
     try {
-      expect(db.query("SELECT count(*) AS n FROM migration_run WHERE user = ?").get(USER)).toEqual({ n: 1 });
-      expect(db.query("SELECT count(*) AS n FROM chat WHERE user = ?").get(USER)).toEqual({ n: report.imports?.length ?? -1 });
+      expect(await runtime.db.get('SELECT count(*) AS n FROM migration_run WHERE "user" = ?', [USER])).toEqual({ n: 1 });
+      expect(await runtime.db.get('SELECT count(*) AS n FROM chat WHERE "user" = ?', [USER])).toEqual({ n: report.imports?.length ?? -1 });
     } finally {
-      db.close();
+      await runtime.close();
     }
   });
 
@@ -114,12 +114,13 @@ describe("migrate", () => {
     expect(await readFile(join(files, "imported", "GUIDANCE.md"), "utf8")).toBe("Keep the fog grey.");
     expect(existsSync(join(files, "imported", "agents", "scout", "system-prompt.md"))).toBe(true);
     expect(existsSync(join(files, "imported", "agents", "scout", "config.yml"))).toBe(true);
-    const db = new Database(join(data, "rpe.db"));
+    const runtime = await openRpePostgres({ dataDir: data });
+    const db = runtime.db;
     try {
-      const own = new TreeChats(db, { run: async (write) => write(db) }, files).folders(USER, CHAT.harness);
+      const own = await new TreeChats(db, { run: async (write) => write(db as never) }, files).folders(USER, CHAT.harness);
       expect((await readable({ files, character: own?.character ?? null, chat: own?.chat ?? null })).get(`${NOTES_FOLDER}/notebook.md`)).toBe("Ada distrusts the guard. The fog came.");
     } finally {
-      db.close();
+      await runtime.close();
     }
     await writeFile(join(fixture.userFolder, STRAY), "Back again.");
     out.length = 0;

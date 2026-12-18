@@ -31,8 +31,9 @@ async function refine(play: (propose: (agent: AgentRef, args: Record<string, unk
     copyFileSync(join(GUIDANCE, `.${kind}`, `${name}.md`), join(dir, "files", "defaults", `.${kind}`, `${name}.md`));
   }
   const files = guidanceFiles(dir, USER);
-  const bed = makeBed();
-  const worlds = new WorldService({ store: bed.store, writes: bed.writes, log: bed.log });
+  const bed = await makeBed();
+  try {
+    const worlds = new WorldService({ store: bed.store, writes: bed.writes, log: bed.log });
   const made = await worlds.create(USER, "Fernwick", "fantasy_town");
   let state: JobView["state"] = "running";
   let current: JobView | undefined = { id: "rph-1", state } as unknown as JobView;
@@ -74,10 +75,13 @@ async function refine(play: (propose: (agent: AgentRef, args: Record<string, unk
     reaches: async () => false,
   });
   const home = new JobHome({ db: bed.db, writes: bed.writes, log: bed.log, limits: async () => JOB_LIMIT_DEFAULTS, runners: models.runners(), told: () => undefined });
-  await home.start(USER, "refine", made.world.id, { instructions: "Add the old mill by the river." });
-  await home.idle();
-  const [job] = home.list(USER, made.world.id);
-  return { started, given, job };
+    await home.start(USER, "refine", made.world.id, { instructions: "Add the old mill by the river." });
+    await home.idle();
+    const [job] = await home.list(USER, made.world.id);
+    return { started, given, job };
+  } finally {
+    await bed.close();
+  }
 }
 
 const LEAD: AgentRef = { id: "build-refine-1", definition: "build-refine", job: "rph-1" };

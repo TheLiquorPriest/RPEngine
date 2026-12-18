@@ -3,9 +3,9 @@
 // the swap's steps, and going back's four steps with the previous build's permissions by name.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { openRpePostgres, type PgDb } from "../../src/app";
 import { PREVIOUS_PERMISSIONS } from "../../src/migrate/going-back";
 import { migrate } from "../../src/migrate/migrate";
 import { chatOne, chatsOf, type MigrationPage, migrationPage } from "../../src/migrate/page";
@@ -19,15 +19,15 @@ describe("the Migration page's data", () => {
   let data: string;
   let report: MigrationReport;
 
-  const withDb = <T>(read: (db: Database) => T): T => {
-    const db = new Database(join(data, "rpe.db"), { readonly: true });
+  const withDb = async <T>(read: (db: PgDb) => T | Promise<T>): Promise<T> => {
+    const runtime = await openRpePostgres({ dataDir: data });
     try {
-      return read(db);
+      return await read(runtime.db);
     } finally {
-      db.close();
+      await runtime.close();
     }
   };
-  const page = (): MigrationPage => withDb((db) => migrationPage(pageInput(db, fixture, data)));
+  const page = async (): Promise<MigrationPage> => await withDb((db) => migrationPage(pageInput(db, fixture, data)));
 
   beforeAll(async () => {
     fixture = await buildFixture("operator");
@@ -42,11 +42,11 @@ describe("the Migration page's data", () => {
     await fixture.remove();
   });
 
-  test("holds the last run in brief, and each chat's check with what was carried of it", () => {
-    const p = page();
+  test("holds the last run in brief, and each chat's check with what was carried of it", async () => {
+    const p = await page();
     expect(p.run?.at).toBe(report.at);
     expect(chatsOf(report, new Map(), null).filter((c) => c.outcome !== null).map((c) => c.chat).sort()).toEqual((report.imports ?? []).map((c) => c.chatId).sort());
-    const harness = withDb((db) => chatOne({ db, user: USER }, report, new Map(), CHAT.harness, "run"));
+    const harness = await withDb((db) => chatOne({ db, user: USER }, report, new Map(), CHAT.harness, "run"));
     expect(harness).toMatchObject({ outcome: "imported", imported: 3, check: { matched: { head: true } } });
     expect(harness?.carried?.characters).toEqual([
       { name: PEOPLE.ada.name, files: ["core.md", "memory.md"] },
@@ -56,13 +56,13 @@ describe("the Migration page's data", () => {
   });
 
   test("holds the backup with its checksum, and says when it is no longer there", async () => {
-    expect(page().backup).toEqual({ path: report.backup?.path ?? "", bytes: report.backup?.bytes ?? 0, sha256: report.backup?.sha256 ?? "", present: true });
+    expect((await page()).backup).toEqual({ path: report.backup?.path ?? "", bytes: report.backup?.bytes ?? 0, sha256: report.backup?.sha256 ?? "", present: true });
     await rm(report.backup?.path ?? "");
-    expect(page().backup?.present).toBe(false);
+    expect((await page()).backup?.present).toBe(false);
   });
 
-  test("lists what waits on the user, GUIDANCE.md first: each chat's paused question, staged change, chips and rollback, the filing", () => {
-    const waiting = page().waiting;
+  test("lists what waits on the user, GUIDANCE.md first: each chat's paused question, staged change, chips and rollback, the filing", async () => {
+    const waiting = (await page()).waiting;
     expect(waiting[0]).toEqual({ kind: "guidance", path: "imported/GUIDANCE.md", done: false });
     expect(waiting).toContainEqual({ kind: "paused", chat: CHAT.classic, questions: 1, answered: null, done: false });
     expect(waiting).toContainEqual({ kind: "staged", chat: CHAT.classic, staged: 1, done: false });
@@ -71,8 +71,8 @@ describe("the Migration page's data", () => {
     expect(waiting).toContainEqual({ kind: "filing", chat: CHAT.harness, characters: 2, notes: true, done: false });
   });
 
-  test("gives the swap's steps, the four steps of going back, the runtime's own install line among them, and the previous build's permissions by name", () => {
-    const p = page();
+  test("gives the swap's steps, the four steps of going back, the runtime's own install line among them, and the previous build's permissions by name", async () => {
+    const p = await page();
     expect(p.swap).toHaveLength(4);
     const back = p.goingBack;
     expect(back.steps).toHaveLength(4);

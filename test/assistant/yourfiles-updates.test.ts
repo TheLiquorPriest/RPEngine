@@ -87,7 +87,8 @@ test("a talk lists the user's files an update left behind, reads one with its pl
   expect(readFileSync(join(b.app.paths.files, "ALL-AGENTS.md"), "utf8")).toBe(`At my table the dice are rolled in the open.\n\n${all.now}`);
 
   // A place both changed is his to settle: the merge writes nothing, and the text he settled is written with `how` text.
-  const ruleOnDisk = () => readFileSync(join(b.app.paths.files, "chats", waitingFolder(b), "rules", "perceptions-owed.md"), "utf8");
+  const folder = await waitingFolder(b);
+  const ruleOnDisk = () => readFileSync(join(b.app.paths.files, "chats", folder, "rules", "perceptions-owed.md"), "utf8");
   const unsettled = await offer.call("file_update_apply", { path: RULE, how: "merge", hash: hashOf(RULE) });
   expect(linesOf(unsettled)[0]).toContain(`The update does not go into ${RULE} cleanly: 1 place was changed by both the user and the update. Nothing was written.`);
   expect(dataOf(unsettled)[0]).toMatchObject({ did: "none", merged: { conflicts: [{ part: "body", mine: ["The harbour bell is never rung."], theirs: [rule.line] }] } });
@@ -104,8 +105,8 @@ test("a talk lists the user's files an update left behind, reads one with its pl
 }, 60_000);
 
 /** The chat's own folder below `chats/`, as the tree placed it: its character's folder, then its own. */
-function waitingFolder(b: TurnBed): string {
-  const placed = b.app.db.query<{ character: string; folder: string }, [string, string]>("SELECT character, folder FROM tree_chat WHERE user = ? AND chat = ?").get(USER, CHAT);
+async function waitingFolder(b: TurnBed): Promise<string> {
+  const placed = await b.app.db.get<{ character: string; folder: string }>('SELECT character, folder FROM tree_chat WHERE "user" = ? AND chat = ?', [USER, CHAT]);
   if (placed === null) throw new Error("the bed's chat has no folder in the tree");
   return join(placed.character, placed.folder);
 }

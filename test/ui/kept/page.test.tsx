@@ -68,7 +68,7 @@ function webApp(rpe: RouteClient, timers: HandTimers): UiApp {
 
 describe("the Build page", () => {
   test("lists RPE's worlds, opens one, sends an edit as today's lre.editor message and commits it; leaving it leaves nothing behind", async () => {
-    const rpe = routeClient();
+    const rpe = await routeClient();
     const fernwick = (await twoWorlds(rpe)).get("Fernwick");
     const timers = handTimers();
     const root = page.document.createElement("div");
@@ -162,9 +162,10 @@ describe("the Build page", () => {
 
   test("while it shows, today's client hears the page's client; once it is left, nobody does", async () => {
     const root = page.document.createElement("div");
+    const rpe = await routeClient();
     let leave = (): void => undefined;
     await act(() => {
-      leave = mountBuild(root as unknown as HTMLElement, { client: { ...routeClient().client, follow: () => () => undefined }, chat: storeOf<string | null>(null), host: webHost({ revokeMs: () => 1000 }), timers: handTimers(), settings: () => ({ toastsShown: 3, errorToastMs: 6000, toastMs: 3500 }), open: () => undefined });
+      leave = mountBuild(root as unknown as HTMLElement, { client: { ...rpe.client, follow: () => () => undefined }, chat: storeOf<string | null>(null), host: webHost({ revokeMs: () => 1000 }), timers: handTimers(), settings: () => ({ toastsShown: 3, errorToastMs: 6000, toastMs: 3500 }), open: () => undefined });
     });
     await until("the worlds", () => root.querySelector("[data-lre-section=build]") !== null);
     await act(() => leave());

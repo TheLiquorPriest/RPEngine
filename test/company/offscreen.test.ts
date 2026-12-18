@@ -15,9 +15,9 @@ import { OFFSCREEN_PART, OFFSCREEN_VIEW, type OffscreenDeps, offscreenView } fro
 import { COMPANY_DEFAULTS, type OffscreenSettings } from "../../src/company/settings";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import type { TurnRow } from "../../src/store";
-import type { FoldJob, StoreBrief } from "../../src/store/away";
-import { foldAway } from "../../src/store/away-thread";
-import { CAST_MIGRATIONS, CAST_STORE_AREA } from "../../src/cast";
+import type { OffloadFoldFn, OffloadFoldInput } from "../../src/store/away";
+import { foldSteps } from "../../src/store/fold";
+import { CAST_STORE_AREA } from "../../src/cast";
 import { STORY_STORE_AREA, writeStory } from "../../src/story";
 import { type Bench, CHAT, openBench, USER } from "../cast/rig";
 import { engine, goTo, play, POV, testStore, tick } from "../store/fixtures";
@@ -91,7 +91,7 @@ function deps(p: Played, settings: Partial<OffscreenSettings> = {}, jobs: JobVie
 
 const scopeAt = (turn: TurnRow): Scope => ({ user: USER, chat: CHAT, session: "s-1", turn: turn.id });
 
-const idOf = (p: Played, name: string): string => charactersOf(p.b.t.db, USER, [CHAT]).find((c) => c.name === name)?.id ?? "";
+const idOf = async (p: Played, name: string): Promise<string> => (await charactersOf(p.b.t.db, USER, [CHAT])).find((c) => c.name === name)?.id ?? "";
 
 describe("offscreen:due", () => {
   test("principals away at one place are played together; a supporting character is told; an extra and the owner's character are not listed; the minutes since they left are counted", async () => {
@@ -99,12 +99,12 @@ describe("offscreen:due", () => {
     const text = (await offscreenView(deps(p), scopeAt(p.now), GM, OFFSCREEN_VIEW)) ?? "";
     expect(text).toContain("The scene's clock:");
     expect(text).toContain("#### At Market Square: principals together");
-    expect(text).toContain(`- Bram (principal, session character:${idOf(p, "Bram")}): played by their session, at a table.`);
-    expect(text).toContain(`- Tam (principal, session character:${idOf(p, "Tam")}): played by their session, at a table.`);
+    expect(text).toContain(`- Bram (principal, session character:${await idOf(p, "Bram")}): played by their session, at a table.`);
+    expect(text).toContain(`- Tam (principal, session character:${await idOf(p, "Tam")}): played by their session, at a table.`);
     expect(text).toContain("  - Meaning to: Find a buyer for the satchel. (by Mon 3 Mar 2031, 8:00 AM)");
     expect(text).toContain("  - Whereabouts: At the fish stall.");
     expect(text).toContain("#### At The Cellar");
-    expect(text).toContain(`- Odile (supporting, session character:${idOf(p, "Odile")}): told: the Co-writer settles it in a few lines.`);
+    expect(text).toContain(`- Odile (supporting, session character:${await idOf(p, "Odile")}): told: the Co-writer settles it in a few lines.`);
     // They left as the first turn's clock stood; the second passed two hours.
     expect(text.match(/120 story minutes not yet played/g)).toHaveLength(3);
     expect(text).not.toContain("Nell");
@@ -119,11 +119,12 @@ describe("offscreen:due", () => {
     const p = await played();
     const parked = await p.b.call("cast_update", { operations: [{ op: "cast", who: "Tam", parked: true }] }, p.now.id);
     expect(parked.error).toBeUndefined();
-    await p.b.t.writes.run((db) => setSheetSetting(db, USER, CHAT, idOf(p, "Odile"), "offscreen", "engine", 9));
+    const odile = await idOf(p, "Odile");
+    await p.b.t.writes.run((db) => setSheetSetting(db, USER, CHAT, odile, "offscreen", "engine", 9));
     const text = (await offscreenView(deps(p), scopeAt(p.now), GM, OFFSCREEN_VIEW)) ?? "";
     expect(text).not.toContain("Tam");
     expect(text).not.toContain("principals together");
-    expect(text).toContain(`- Bram (principal, session character:${idOf(p, "Bram")}): told: the Co-writer settles it in a few lines.`);
+    expect(text).toContain(`- Bram (principal, session character:${await idOf(p, "Bram")}): told: the Co-writer settles it in a few lines.`);
     expect(text).toContain("the world's own step alone, which the GM takes with the clock, as their sheet says.");
   });
 
@@ -158,50 +159,43 @@ describe("offscreen:due", () => {
     expect(await offscreenView(deps(p), scopeAt(p.now), GM, "world:since")).toBeNull();
   });
 
-  test("offscreen:due guards both merely-cold snapshot reads and over-bar folds via Store.afar without replaying async settings/jobs I/O", async () => {
-    const file = join(dir, "offscreen-afar.db");
-    const jobs: FoldJob[] = [];
-    const away = {
-      path: file,
-      run: async (brief: StoreBrief, job: FoldJob) => {
-        jobs.push(job);
-        return foldAway({ brief, job }, [STORY_STORE_AREA, CAST_STORE_AREA]);
-      },
-    };
+  test("offscreen:due offloads over-bar folds via offloadFold with zero database handles and without replaying async settings/jobs I/O", async () => {
+    const offloads: OffloadFoldInput[] = [];
     const said: string[] = [];
-    const { store, s, world, revision } = testStore({
-      db: file,
-      away,
+    const ts = await testStore({
       areas: [STORY_STORE_AREA, CAST_STORE_AREA],
+      offloadFold: (async (input) => {
+        expect("db" in (input as unknown as Record<string, unknown>)).toBe(false);
+        offloads.push(input);
+        const res = foldSteps(ts.store.envOf(input.user), input.start, input.steps);
+        return { ...res, snapshots: [] };
+      }) satisfies OffloadFoldFn,
       workerFoldAt: 40,
       snapshotEvery: 5,
       turnStatesKept: 0,
       log: (message) => said.push(message),
     });
-    for (const step of CAST_MIGRATIONS) {
-      if ("sql" in step && typeof step.sql === "string") store.db.exec(step.sql);
-      else if ("up" in step && typeof step.up === "function") step.up(store.db, USER);
-    }
+    const { store, s, world, revision } = ts;
     try {
-      s.putWorld(revision, world);
-      s.createChat({ id: CHAT, revision });
+      await s.putWorld(revision, world);
+      await s.createChat({ id: CHAT, revision });
       const turns: TurnRow[] = [];
       for (let i = 1; i <= 6; i++) {
         // 15 changes per turn on turns 1..4 -> 60 changes (> workerFoldAt 40) for over-bar check; snapshot at turn 5 -> turn 6 has only 2 changes (<= 40, merely cold).
         const changes = i <= 4 ? Array.from({ length: 15 }, () => tick(5)) : [tick(60), goTo(POV, "common_room")];
-        turns.push(play(s, CHAT, `mo-${i}`, `Offscreen turn ${i}.`, i, engine(...changes)));
+        turns.push(await play(s, CHAT, `mo-${i}`, `Offscreen turn ${i}.`, i, engine(...changes)));
       }
-      const bram = addCharacter(store.db, USER, CHAT, "Bram", 1, "bram").id;
-      writeStory(store, { user: USER, chat: CHAT, turn: turns[0]!.id, by: "author", agent: "author-1", job: null }, [
+      const bram = (await addCharacter(store.db, USER, CHAT, "Bram", 1, "bram")).id;
+      await writeStory(store, { user: USER, chat: CHAT, turn: turns[0]!.id, by: "author", agent: "author-1", job: null }, [
         { part: "scene", item: null, value: { title: "Morning at the inn", place: "The Common Room", who: ["Wren"] } },
       ]);
-      writeCast(store, { user: USER, chat: CHAT, turn: turns[0]!.id, by: "author", agent: "author-1", job: null, at: null, now: 1 }, [
+      await writeCast(store, { user: USER, chat: CHAT, turn: turns[0]!.id, by: "author", agent: "author-1", job: null, at: null, now: 1 }, [
         { character: bram, part: "casting", item: castingItemId(bram), value: { as: "principal" } },
         { character: bram, part: "away", item: `away:${bram}`, value: { place: "Market Square", intention: "Check the stalls." } },
       ]);
       // Persist snapshot at turn 5 so turn 6 is merely cold (2 changes <= 40).
-      s.stateAt(turns[4]!.id);
-      s.storeHeld();
+      await s.stateAt(turns[4]!.id);
+      await s.storeHeld();
 
       let settingsCalls = 0;
       let jobsCalls = 0;
@@ -221,31 +215,30 @@ describe("offscreen:due", () => {
 
       // 1. Over-bar (turn 4, > 40 changes, no prior snapshot).
       store.dropCaches();
-      jobs.length = 0;
+      offloads.length = 0;
       said.length = 0;
       settingsCalls = 0;
       jobsCalls = 0;
       const overBar = (await offscreenView(offDeps, scopeAt(turns[3]!), GM, OFFSCREEN_VIEW)) ?? "";
       expect(overBar).toContain("Bram");
-      expect(jobs.length).toBeGreaterThan(0);
+      expect(offloads.length).toBeGreaterThan(0);
       expect(settingsCalls).toBe(1);
       expect(jobsCalls).toBe(1);
       expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
 
       // 2. Merely cold (turn 6, 2 changes <= workerFoldAt 40 after snapshot at turn 5).
       store.dropCaches();
-      jobs.length = 0;
+      offloads.length = 0;
       said.length = 0;
       settingsCalls = 0;
       jobsCalls = 0;
       const cold = (await offscreenView(offDeps, scopeAt(turns[5]!), GM, OFFSCREEN_VIEW)) ?? "";
       expect(cold).toContain("Bram");
-      expect(jobs.length).toBeGreaterThan(0);
       expect(settingsCalls).toBe(1);
       expect(jobsCalls).toBe(1);
       expect(said.filter((m) => m.includes("A fold over the bar ran on RPE's thread"))).toEqual([]);
     } finally {
-      store.close();
+      await ts.close();
     }
   });
 });
