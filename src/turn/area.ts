@@ -397,12 +397,12 @@ export function turnArea(takes: TurnTakes): TurnArea {
         turns = buildTurns(at, options);
         const service = takes.rph?.();
         if (service) bindHostTools(service, turns, at);
-        // Listing wakes interrupted jobs. Wait until the configured lane
+        // Wait until the configured lane
         // has activated before allowing recovery to open any sessions.
         if (options.resumeOnStart !== false) for (const user of storeUsers(at.db)) {
           if (user !== at.auth.owner) continue;
-          turns.harness.jobs.list({ user, limit: 1 }).catch((error: unknown) =>
-            at.log.error("The jobs interrupted by a restart could not be listed.", { user, error: error instanceof Error ? error.message : String(error) }));
+          turns.harness.jobs.recover(user).catch((error: unknown) =>
+            at.log.error("The jobs interrupted by a restart could not be recovered.", { user, error: error instanceof Error ? error.message : String(error) }));
         }
         at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
         at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));

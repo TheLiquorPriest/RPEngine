@@ -4,7 +4,6 @@
 // the MCP server. Do not edit it: a route's declaration is where a type changes, and `bun run api`
 // writes this again. The reference for people is docs/api.md, written beside it.
 
-import type { BoardRange, BoardRead } from "../board";
 import type { JournalNote } from "../ledger";
 import type { OrgView } from "../org-view";
 import type { PaneAttestations, PaneBindings, PaneCatalog, PaneCheck, PaneDefinition, PaneDiff, PaneRange, PaneReceipt, PaneResolution, PaneResult, PaneRevisions, PaneSelection, PaneWindow, PaneWindowPage } from "../panes";
@@ -923,6 +922,15 @@ export interface CharacterReply {
   files: MindFileItems;
   /** The notes kept on it, by the owner or an agent: each note's `text` and what it is `about`. */
   notes: EntryItems;
+}
+
+/** Live work and a page of the chat's recorded runs, newest first. */
+export interface ChatActivity {
+  asOf: string;
+  active: ({ run: string; scope: RunScope; what: "turn" | "job" | "talk" | "stretch"; agents: AgentRef[]; started: number; held: boolean; sessions: SessionAtWork[]; waiting?: RunWait; generation?: string; rev?: string; asking?: PlayerAsk[]; holds?: HoldReason[]; waits?: WaitRecord[]; state: "working" | "waiting" | "paused"; sessionId: string; turn?: string; press: { generation: string; rev: string; epoch: string; chat: string | null; run: string; turn?: string; attempt?: string }; pendingApprovals: { key: string; taskId: number; conversationId?: number; digest: string; tool: string; preview?: JsonValue }[]; pendingQuestions: { key: string; taskId: number; conversationId?: number; question: string; choices?: string[] }[]; stop?: { kind: "turn"; confirmTurn: string } | { kind: "job"; job: string } | { kind: "talk"; session: string } })[];
+  runs: ({ run: string; turn: string; session: string | null; lead: string | null; source: "history"; state: "ended" | "unknown"; started: number; ended: number | null; usage: Usage | null })[];
+  more: boolean;
+  next?: string;
 }
 
 /** A chat's database (rph.sqlite) with its write-ahead log and shared-memory sizes. */
@@ -7388,6 +7396,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Shows active work, pending approvals and questions, and recent runs of this chat. */
+  "GET /api/v1/chats/:chat/activity": {
+    params: { chat: string };
+    query: { turn?: TurnId; limit?: number; cursor?: string };
+    body: undefined;
+    reply: ChatActivity;
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** His word on a question a lane set to Confirm is waiting on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting. */
   "POST /api/v1/chats/:chat/approvals/:approval/answer": {
     params: { chat: string; approval: string };
@@ -7397,16 +7415,6 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: false;
-  };
-  /** Read active work, the selected or latest turn and the newest job in this chat. The first page reports whether active discovery is complete independently of historical gaps. */
-  "GET /api/v1/chats/:chat/board": {
-    params: { chat: string };
-    query: { turn?: TurnId; cursor?: string };
-    body: undefined;
-    reply: BoardRead;
-    paged: false;
-    long: false;
-    joined: true;
   };
   /** A chat's bootstrap: the six facts of "done enough"; the start as it stands (whether the skill is in force, the relive words it offers, the token limit at which a job asks, how a cached token counts, and each cap on a bootstrap job's run); the chat's bootstrap jobs under way; and the question of each that waits for his word. */
   "GET /api/v1/chats/:chat/bootstrap": {
@@ -8362,7 +8370,7 @@ export interface ApiRoutes {
   "POST /api/v1/chats/:chat/say": {
     params: { chat: string };
     query: Record<string, never>;
-    body: { press: SteerPress; to: string; text: string; urgent?: boolean; wake?: boolean };
+    body: { press: SteerPress; to: string; text: string; urgent?: boolean; wake?: boolean; whenBusy?: "steer" | "followUp" };
     reply: SteerReply;
     paged: false;
     long: false;
@@ -9988,16 +9996,6 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Read active jobs and the newest job outside chats. */
-  "GET /api/v1/jobs/board": {
-    params: Record<string, never>;
-    query: { cursor?: string };
-    body: undefined;
-    reply: BoardRead;
-    paged: false;
-    long: false;
-    joined: false;
-  };
   /** His switches over all his jobs, and the limits in force for jobs (for the chat's levels, or the shared ones) with the use each is held against over the last 24 hours. */
   "GET /api/v1/jobs/switches": {
     params: Record<string, never>;
@@ -10014,16 +10012,6 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: { off?: boolean; held?: boolean };
     reply: JobSwitchesReply;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Whose the page's credential is, where the board can be read and when access ends. */
-  "GET /api/v1/live/board-reader": {
-    params: Record<string, never>;
-    query: { chat?: string; turn?: TurnId; session?: string; run?: string; generation?: string };
-    body: undefined;
-    reply: { user: string; chat: string | null; access: string; expires?: number; scope: { space: string; branch: string; epoch: string; reality?: string; scene?: string; input?: string; turn?: string; attempt?: string; take?: string }; target?: { session: string; run: string; generation: string } };
     paged: false;
     long: false;
     joined: false;
@@ -10352,7 +10340,7 @@ export interface ApiRoutes {
   "POST /api/v1/runs/:run/agents/:agent/answer": {
     params: { run: string; agent: string };
     query: Record<string, never>;
-    body: { press: SteerPress; question: string; call: string; text: string };
+    body: { press: SteerPress; question: string; call: string; text: string; approved?: boolean };
     reply: SteerReply;
     paged: false;
     long: false;
@@ -10378,16 +10366,6 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Read one run from a sequence number, optionally restricted to one generation and agent. */
-  "GET /api/v1/runs/:run/board": {
-    params: { run: string };
-    query: { chat?: string; session: string; turn?: TurnId; generation?: string; from?: number; agent?: string; cursor?: string };
-    body: undefined;
-    reply: BoardRead;
-    paged: false;
-    long: false;
-    joined: true;
-  };
   /** Changes only the hold on this run. */
   "POST /api/v1/runs/:run/pause": {
     params: { run: string };
@@ -10397,16 +10375,6 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: false;
-  };
-  /** Read part of a stored field at its exact revision. Resume at next with the returned cursor. */
-  "GET /api/v1/runs/:run/range": {
-    params: { run: string };
-    query: { chat?: string; session: string; turn?: TurnId; generation: string; from: number; to: number; cursor?: string; seq: number; rev: string; field: "event" | "text" | "thinking" | "arguments" | "result" };
-    body: undefined;
-    reply: BoardRange;
-    paged: false;
-    long: false;
-    joined: true;
   };
   /** Changes only the hold on this run. */
   "POST /api/v1/runs/:run/resume": {
@@ -10427,26 +10395,6 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: false;
-  };
-  /** Recover a missing text or thinking span of one call attempt. */
-  "GET /api/v1/runs/:run/stream": {
-    params: { run: string };
-    query: { chat?: string; session: string; turn?: TurnId; generation: string; from: number; to: number; cursor?: string; agent: string; call: number; attempt: number; field: "text" | "thinking" };
-    body: undefined;
-    reply: BoardRange;
-    paged: false;
-    long: false;
-    joined: true;
-  };
-  /** Resolve comma-separated sequence numbers to immutable event and field references. */
-  "GET /api/v1/runs/:run/whole": {
-    params: { run: string };
-    query: { chat?: string; session: string; turn?: TurnId; generation: string; seqs: string; cursor?: string };
-    body: undefined;
-    reply: BoardRead;
-    paged: false;
-    long: false;
-    joined: true;
   };
   /** How RPE runs: under its service or by hand, since when, where it listens, its build, whether its service put the known-good copy back, and the memory it holds now against its service's limit. */
   "GET /api/v1/service": {

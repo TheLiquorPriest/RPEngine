@@ -16,8 +16,8 @@ afterEach(async () => {
 });
 
 /** A bed whose first turn has played: the bed, and that turn. */
-async function played(answers: Parameters<typeof replying>[0][]) {
-  const b = await openTurnBed({ answers: answers.map((a) => replying(a)) });
+async function played() {
+  const b = await openTurnBed({ answers:[replying("The lamp turns."), {error:"The provider is down."}] });
   beds.push(b);
   b.host.send(CHAT, "I climb the stairs.");
   const first = await settledTurn(b, (await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).generationId!);
@@ -44,6 +44,9 @@ async function staged(b: TurnBed, message: string, type: "swipe" | "regenerate")
   const before = heard.some((c) => c.kind === "generation-started");
   teardown.resolve();
   const out = await going;
+  const attempt = await b.until("the halted swipe",async () => (await lane.halted(USER,CHAT))[0]);
+  expect(attempt.row.chat).toBe(CHAT);
+  expect(await lane.letGo(USER,CHAT,attempt.row.turn)).toBe(true);
   await settledTurn(b, out.generationId!);
   await lane.settled();
   lane.changed = changed;
@@ -63,15 +66,10 @@ async function set(b: TurnBed, key: string, value: JsonValue, level: "chat" | "g
 
 const lineOf = async (b: TurnBed, message: string) => (await b.page<RepliesReply>("GET", `/api/v1/chats/${CHAT}/replies?ids=${message}`)).body.replies;
 
-for (const type of ["swipe", "regenerate"] as const) {
-}
-
 test("a failed swipe taken away leaves RPE holding the reply as it shows again, its turn on the path and its line under it, as soon as the swipe's end is recorded", async () => {
-  const { b, first } = await played(["The lamp turns."]);
-  // The failed swipe is let go as soon as it ends, as it is where turns are not kept to go on with (resume.turns off; `resume.test.ts` keeps one).
-  await set(b, "resume.turns", false, "global");
+  const { b, first } = await played();
+  // Native resume.turns counts automatic attempts. Explicitly discard the interrupted swipe.
   await set(b, "lumiverse.reply.removeEmpty", true, "global");
-  await set(b, "limits.turn.calls", 0, "chat");
   await staged(b, first.message!, "swipe");
 
   const row = b.db.rows("SELECT swipes FROM messages WHERE id = ?", first.message!)[0]!;

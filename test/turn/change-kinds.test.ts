@@ -16,7 +16,8 @@ import { STORE_OPS } from "../../src/store/types";
 import { RPE_GUIDANCE } from "../../src/tree";
 import { changeSaid } from "../../src/turn/card-words";
 import { STORE_AREAS } from "../../src/turn/store-areas";
-import { EVERY_TYPE, everythingWorld, registeredTypes } from "../engine/every-type";
+import { coreEventTypes } from "../../src/engine/events";
+import { EVERY_TYPE, everythingWorld } from "../engine/every-type";
 import { openSet, type OpenSet, shippedTexts } from "../guidance/set";
 import { rig } from "../play/undo-rig";
 
@@ -42,8 +43,14 @@ function faults(said: readonly [string, string | undefined][]): string[] {
 
 describe("every kind of change, in words", () => {
   test("the engine's list of kinds is all here, one change of each", () => {
-    const reg = createRegistry(ALL_PACKS);
-    expect(registeredTypes(reg).filter((t) => !EVERY_TYPE.some((e) => e.type === t))).toEqual([]);
+    // Record through the real registry. Packs can spread its table and
+    // effect methods as well as register their event types.
+    const names:string[] = [];
+    const reg = createRegistry(ALL_PACKS.map(pack => ({ ...pack, register(core) {
+      pack.register({ ...core, event(def) { names.push(def.type); core.event(def); } });
+    } })));
+    names.push(...coreEventTypes(() => reg).map(d => d.type));
+    expect(names.filter((t) => !EVERY_TYPE.some((e) => e.type === t))).toEqual([]);
   });
 
   for (const template of Object.keys(STARTER_WORLDS)) {

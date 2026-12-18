@@ -13,8 +13,10 @@ import type { Turns } from "../lane";
 import { modelsApi } from "../rph/models-api";
 import { definitionsApi } from "../rph/definitions-api";
 import type { RphService } from "../rph/service";
-import { companyId, Offscreen, type Actor } from "./company";
-import { stretch } from "./turn-engine";
+import { companyId } from "./company";
+import { liveRun, pending } from "./session-state";
+import { nativeJobs } from "./jobs";
+import { turnSettings } from "../settings";
 import { checkTags } from "./turn-engine";
 import { activeStory } from "./story";
 
@@ -26,13 +28,8 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
   const { definitions, rules, external } = definitionsApi(app, env);
   const models = modelsApi(app);
   const jobs = env.store.jobs;
-  async function saveJob(user:string,job:JobView) {
-    await jobs.set({user},job);
-    changed({...job});
-  }
-  const controllers = new Map<string, AbortController>();
-  const work = new Set<Promise<void>>();
-  const offscreen = new Offscreen();
+  const queue = nativeJobs(app,env,host,mounted,changed,owns);
+  const { start, get, switches, observing } = queue;
 
   function owns(user: string) {
     return !!user && user === app.config.lumiverse.user && user === app.auth.owner;
@@ -60,83 +57,48 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     if (!row || activeStory(host, row.id)) throw new RouteError(409,"session_unavailable");
     return summary(await catalog.archiveSession(row.id, archived));
   }
+  const talks = new Map<string, { client:SessionClient; scope:RunScope; started:number }>();
+  const watching = new Map<string,Promise<void>>();
+  const workers = host.daemon.workers;
+  let closed = false;
+  function syncTalks() {
+    if (closed) return;
+    const state = workers.state();
+    for (const [id,talk] of talks) if (state[id]?.status !== "running") {
+      talks.delete(id);
+      void talk.client.close();
+    }
+    for (const [id,status] of Object.entries(state)) {
+      if (status.status !== "running" || watching.has(id) || talks.has(id)) continue;
+      watching.set(id,catalog.getSession(id).then(async row => {
+        if (closed || row?.kind !== "assistant" || row.archived || !owns(row.scope.user)) return;
+        const { user,chat } = row.scope;
+        const client = await openSessionClient(hostInstance,id);
+        if (closed || workers.state()[id]?.status !== "running") return client.close();
+        talks.set(id,{client,scope:chat ? {user,chat,session:id} : {user,session:id},started:status.startedAt ?? row.createdAt});
+      }).catch(error => app.log.warn("Could not observe live session.",{error:String(error)})).finally(() => watching.delete(id)));
+    }
+  }
+  const followed = workers.changes.follow({ advance: syncTalks, end() {} });
+  syncTalks();
   function running(user: string): RunView[] {
     if (!owns(user)) return [];
     const { runs } = mounted();
-    return runs.chatsGoing().flatMap(chat => runs.ofChat(user, chat).map(r => {
-      const started = r.started ?? r.received;
-      const actors = [r.lead, ...r.owed ?? []].filter((id): id is string => !!id);
-      return { run: r.id, scope: { user, chat, turn: r.turn, session: r.session }, started, what: "turn" as const,
-        held: false, generation: r.generation ?? r.id, agents: actors.map(id => ({ id, key: id, definition: id.split(":")[0] })),
-        sessions: actors.map(key => ({ key, agent: key, stretch: r.id, since: started, state: "working" as const })) };
-    }));
-  }
-  async function switches(user: string) {
-    const settings = await env.store.get({ user }, "jobs/switches");
-    return { off: isRecord(settings) && settings.off === true, held: isRecord(settings) && settings.held === true };
-  }
-  async function start(scope: { user: string; chat?: string; session?: string; turn?: string },
-    spec: JobStart, own?: () => void, previous?:JobView, check?:Extract<Awaited<ReturnType<typeof checkTags>>,{name:string}>): Promise<JobView | JobRefusal> {
-    const { user, chat } = scope;
-    const settings = await switches(user);
-    if (!owns(user) || settings.off || settings.held) return { refused: "off" };
-    if (chat) await mounted().place(user, chat);
-    const actor = (spec.plays ? "character:" + spec.plays : spec.agent) as Actor;
-    const source = { user, chat, session: scope.session ?? "none" };
-    const def = check ? check : await definitions.get(source, spec.agent);
-    if (!def || def.off) return { refused: "off" };
-    const { model, connection } = def.runsOn;
-    const systemPrompt = check ? check.systemPrompt : (await definitions.stack(source, spec.agent)).map(p => p.text).join("\n\n");
-    const id = previous?.id ?? crypto.randomUUID();
-    const session = companyId({ user, chat }, id);
-    const job: JobView = { ...spec, ...(check && connection && {check:{connection:connection.id}}), id, state: "queued", startedBy: "user", started: app.now(), usage: emptyUsage(),
-      scope: chat ? { user, chat, turn: scope.turn, session } : {user,session} };
-    if (previous) Object.assign(job,previous,{state:"queued",ended:undefined});
-    const bound = await env.jobBound?.(source, spec);
-    if (controllers.has(id)) return {refused:"state",id,state:"running",applies:["interrupted","failed","cancelled"]};
-    const control = new AbortController();
-    const signal = AbortSignal.any([control.signal, app.builds.stopping]);
-    own?.();
-    controllers.set(id, control);
-    try { await saveJob(user,job); }
-    catch (error) { controllers.delete(id); throw error; }
-    const done = offscreen.run(host, { user, chat }, { id, title: spec.brief, actor }, bound?.atOnce ?? Number.MAX_SAFE_INTEGER,
-      signal, async company => {
-        await company.seat(actor, { systemPrompt, ...(model && connection ? { model: { provider: connection.id, modelId: model } } : {}) });
-        job.state = "running";
-        await saveJob(user,job);
-        if (check) job.report = JSON.stringify(await check.play(company,id,signal));
-        else job.report = (await stretch(company, { actor, requestId: previous ? crypto.randomUUID() : id,
-          text: previous ? undefined : spec.brief, signal })).text;
-        job.state = "done";
-      }).catch(error => {
-        job.state = control.signal.aborted ? "cancelled" : signal.aborted ? "interrupted" : "failed";
-        job.report = error instanceof Error ? error.message : String(error);
-      }).finally(async () => {
-        controllers.delete(id);
-        job.ended = app.now();
-        await saveJob(user,job);
-      });
-    work.add(done);
-    void done.then(() => work.delete(done), error => {
-      work.delete(done);
-      app.log.error("Storing a completed job failed.", { error: String(error) });
+    const assistant = [...talks.values()].flatMap(({ client, scope, started }) => {
+      const snapshot = client.getSnapshot(), live = snapshot.view.docs["pi.live"] as { run?: {taskId:number} } | undefined;
+      if (!live?.run || scope.user !== user) return [];
+      const run = scope.session + "/" + live.run.taskId;
+      return [liveRun({ run, scope, started, generation:run, what:"talk" },["lead"],undefined,snapshot)];
     });
-    return { ...job };
+    return runs.chatsGoing().flatMap(chat => runs.ofChat(user, chat).map(r =>
+      liveRun({ run: r.id, scope: { user, chat, turn: r.turn, session: r.session }, started: r.started ?? r.received,
+        what: "turn", generation: r.generation ?? r.id }, [r.lead, ...r.owed ?? []].filter((id): id is string => !!id),
+        activeStory(host,r.session)?.company))).concat(queue.running(user),assistant);
   }
-  const get = (user: string, id: string) => jobs.get({ user }, id);
-  const again = async (user: string, id: string): Promise<JobView | JobRefusal> => {
-    const job = await get(user, id);
-    if (!job || controllers.has(id)) return { refused: "no-job", id };
-    return start(job.scope, { agent: job.agent, brief: job.brief, plays: job.plays, for: job.for });
-  };
-  async function resume(user:string,id:string,limits?:JobView["limits"]):Promise<JobView|JobRefusal> {
+  async function again(user: string, id: string): Promise<JobView | JobRefusal> {
     const job = await get(user,id);
-    if (!job) return {refused:"no-job",id};
-    const applies: JobView["state"][] = ["interrupted","cancelled","failed"];
-    if (!applies.includes(job.state) || !await inScope(job.scope)) return {refused:"state",id,state:job.state,applies};
-    return start(job.scope,{agent:job.agent,brief:job.brief,plays:job.plays,for:job.for},undefined,
-      {...job,limits:{...job.limits,...limits}});
+    if (!job || observing.has(id)) return { refused:"no-job",id };
+    return start(job.scope,{agent:job.agent,brief:job.brief,plays:job.plays,for:job.for});
   }
   function usage(user: string, query: string, args: (number | string)[]) {
     return app.db.query<Usage, (string | number)[]>(`SELECT count(*) AS calls, coalesce(sum(input),0) AS input,
@@ -144,38 +106,32 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       FROM call WHERE user=? AND ${query}`).get(user, ...args) ?? emptyUsage();
   }
   function story(user: string, chat: string) { return { user, chat, session: companyId({ user, chat }) }; }
-  const paused = new Set<string>();
   async function control(scope: Scope, actor: string, action: "pause" | "resume" | "stop") {
+    if (!owns(scope.user)) return false;
+    const company = activeStory(host,scope.session)?.company;
+    const current = company?.stretches.get(actor);
+    if (current) return current.control(action);
     return await visit(scope, async c => {
       const conversationId = c.getSnapshot().actors.find(a => a.id === actor)?.conversationId;
       if (!conversationId) return false;
-      const key = scope.session + "/" + actor;
+      const key = "standing/" + scope.session + "/" + conversationId;
       if (action === "resume") {
-        if (!paused.has(key)) return false;
+        if (!await env.store.get(scope,key)) return false;
         await c.continueRun({ conversationId });
-        paused.delete(key);
+        company?.held.delete(actor);
+        await env.store.set(scope,key,false);
         return true;
       }
       const stopped = await c.abort({ conversationId });
-      if (action === "pause" && stopped) paused.add(key);
-      else if (action === "stop") paused.delete(key);
+      if (stopped) {
+        if (action === "pause") company?.held.add(actor);
+        else company?.held.delete(actor);
+        await env.store.set(scope,key,action === "pause");
+      }
       return stopped;
     }) ?? false;
   }
-  async function controlJob(user: string, id: string, action: "pause" | "resume") {
-    const job = await get(user,id);
-    return !!job?.scope.chat && control({ ...job.scope, chat: job.scope.chat }, job.plays ? "character:"+job.plays : job.agent, action);
-  }
   const seats = sessionDatabases({files:app.paths.files, folders:(u,c) => mounted().chats.folders(u,c)});
-  async function hold(user: string, id: string, action: "pause" | "resume"): Promise<JobView | JobRefusal> {
-    const job = await get(user,id);
-    if (!job) return {refused:"no-job",id};
-    const state = action === "pause" ? "running" : "held";
-    if (job.state !== state || !await controlJob(user,id,action)) return {refused:"state",id,state:job.state,applies:[state]};
-    job.state = action === "pause" ? "held" : "running";
-    await jobs.set({user},job);
-    return job;
-  }
   const sessions = {
     async earlier(user: string, chat: string) {
       if (!owns(user)) return [];
@@ -183,14 +139,17 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       return Promise.all(ids.map(async session => {
         const path = await seats.earlier({user,chat,session});
         const db = Bun.file(path);
-        return { session, path, bytes: db.size, sessions:[session], keys:[], state:{carried:db.lastModified} };
+        // The catalog indexes earlier databases in place. They are
+        // still sources of record, even after a successful registration.
+        return { session, path, bytes: db.size, sessions:[session], keys:[], state:{ uncarried:{
+          code:"seat_uncarried" as const, cause:"No independent copy of this session has been recorded." } } };
       }));
     },
     async forget(scope: Scope, how?: {plan:true}) {
       const { session } = scope;
       const row = await inScope(scope);
       if (!row) return { session, refused:"none" as const, earlier:[] };
-      if (activeStory(host,session) || controllers.has(row.scope.job ?? "")) return {
+      if (activeStory(host,session) || observing.has(row.scope.job ?? "")) return {
         session, refused:"working" as const, sessions:[session], jobs:row.scope.job ? [row.scope.job] : [] };
       const {dbPath,meta} = await catalog.location(session);
       if (meta.legacy || dbPath !== join(host.dataDir,"sessions",session,"session.sqlite"))
@@ -205,7 +164,10 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         jobs:row.scope.job ? [row.scope.job] : [], folders:[], files:[dbPath], unattributed:[], earlier:[]};
     },
     async copyStore(owner: {user:string;chat?:string;session?:string;earlier?:true}, to: string) {
-      const path = owner.earlier ? await seats.earlier(owner) : await seats.file(owner);
+      if (!owns(owner.user)) return { copied:false };
+      const row = owner.earlier ? undefined : owner.session ? await inScope({ ...owner,session:owner.session })
+        : owner.chat ? await inScope(story(owner.user,owner.chat)) : undefined;
+      const path = owner.earlier ? await seats.earlier(owner) : row ? (await catalog.location(row.id)).dbPath : await seats.file(owner);
       return { copied: owns(owner.user) && await Bun.file(path).exists() && await app.workers.run("sessionStore",{path,to}) };
     },
     async compactStore(user:string,chat:string) {
@@ -214,7 +176,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       do {
         const rows: SessionSummary[] = await catalog.listSessions({limit:app.config.live.boardReadRows,before});
         for (const row of rows) if (owns(user) && row.scope.user === user && row.scope.chat === chat) {
-          if (activeStory(host,row.id) || controllers.has(row.scope.job ?? "")) return {
+          if (activeStory(host,row.id) || observing.has(row.scope.job ?? "")) return {
             refused:"working" as const,sessions:[row.id],jobs:row.scope.job ? [row.scope.job] : [] };
           const loc = await catalog.location(row.id);
           if (!loc.meta.legacy && await Bun.file(loc.dbPath).exists()) paths.set(row.id,loc.dbPath);
@@ -239,20 +201,41 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       const limit = page?.limit ?? app.config.live.boardReadRows;
       const from = page?.after ? await inScope({ user, chat, session: page.after }) : undefined;
       if (!owns(user) || page?.after && !from) return { sessions: [] };
-      const rows = await catalog.listSessions({ limit: limit + 1, before: from });
+      const rows = await catalog.listSessions({ scope: { user,chat }, limit: limit + 1, before: from });
       const items = rows.slice(0, limit).filter(row => row.scope.user === user && row.scope.chat === chat).map(summary);
       return { sessions: items, next: rows.length > limit ? rows[limit - 1].id : undefined };
     },
     async standing(user: string, chat: string): Promise<StandingView[]> {
       const scope = story(user, chat);
-      return await visit(scope, async client => client.getSnapshot().actors.filter(a => a.id !== "lead").map(a => ({
-        key: a.id, definition: a.id.split(":")[0], session: scope.session, plays: a.id.split(":")[1],
-        waiting: { words: 0, payloads: 0 },
-        state: paused.has(scope.session + "/" + a.id) ? "paused" as const : running(user).some(r => r.scope.chat === chat && r.agents.some(agent => agent.id === a.id)) ? "working" as const : "idle" as const,
-        stretches: app.db.query<{ n: number }, [string, string, string]>(
+      return await visit(scope, async client => {
+        const snapshot = client.getSnapshot(), live = running(user).filter(r => r.scope.session === scope.session).flatMap(r => r.sessions);
+        const observing = activeStory(host,scope.session)?.conversations;
+        const held = new Set(app.db.query<{key:string},string[]>(
+          "SELECT key FROM kv WHERE user=? AND key>=? AND key<? AND value='true'"
+        ).all(user,"standing/" + scope.session + "/","standing/" + scope.session + "/\uffff").map(r => r.key));
+        const counts = app.db.query<{ n: number }, [string,string,string]>(
           "SELECT count(*) AS n FROM turn_ledger_piece p JOIN turn_ledger l USING(user,turn) WHERE user=? AND l.chat=? AND agent=?"
-        ).get(user, chat, a.id)!.n,
-      }))) ?? [];
+        );
+        return Promise.all(snapshot.actors.filter(a => a.id !== "lead").map(async (a): Promise<StandingView> => {
+          const gates = pending(snapshot,a.conversationId);
+          const current = observing?.get(a.id);
+          const child = current ?? await client.openChild(a.conversationId);
+          try {
+            const docs = child.getSnapshot().view.docs;
+            const items = (docs["pi.inbox"] as {items:{mode:string}[]}|undefined)?.items ?? [];
+            const writes = items.filter(i => i.mode === "write").length;
+            const waiting = gates.pendingApprovals.length || gates.pendingQuestions.length;
+            const paused = held.has("standing/" + scope.session + "/" + a.conversationId);
+            return {
+              key:a.id, definition:a.id.split(":")[0], session:scope.session, plays:a.id.split(":")[1],
+              waiting:{words:items.length-writes+gates.pendingQuestions.length,payloads:writes+gates.pendingApprovals.length},
+              state:live.find(s => s.key === a.id)?.state ??
+                (paused ? "paused" : waiting ? "waiting" : docs["pi.live"]?.run ? "working" : "idle"),
+              stretches:counts.get(user,chat,a.id)!.n,
+            };
+          } finally { if (!current) await child.close(); }
+        }));
+      }) ?? [];
     },
     async holding(user: string, chat: string, actor: string): Promise<StandingWindowView | undefined> {
       return visit(story(user, chat), async client => {
@@ -325,52 +308,24 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       list: ({ user, ...filter }: { user: string; chat?: string; limit?: number; states?: JobView["state"][]; cursor?: string }) =>
         jobs.list({ user }, { ...filter, limit: filter.limit ?? app.config.live.boardReadRows }),
       get, start, again, switches,
-      hold: (u:string,id:string) => hold(u,id,"pause"),
-      letGo: (u:string,id:string) => hold(u,id,"resume"),
-      async answer(user:string,id:string,answer:import("../../app/host-contracts").JobAnswer):Promise<JobView|JobRefusal> {
-        const job = await get(user,id);
-        if (!job) return {refused:"no-job",id};
-        if (!job.asks || job.state !== "asking") return {refused:"state",id,state:job.state,applies:["asking"]};
-        if (answer.go === "end") controllers.get(id)?.abort();
-        else {
-          job.limits = {...job.limits,askAt:answer.askAt};
-          await controlJob(user,id,"resume");
-        }
-        job.state = answer.go === "end" ? "done" : "running";
-        delete job.asks;
-        await jobs.set({user},job);
-        return job;
-      },
+      hold: (u:string,id:string) => queue.hold(u,id,"pause"),
+      letGo: (u:string,id:string) => queue.hold(u,id,"resume"),
+      answer: queue.answer,
+      recover: (user:string) => queue.dispatch(user,true),
       async tagCheck(user:string,connection:string):Promise<JobView|JobRefusal> {
         const check = await checkTags(mounted(),user,connection);
         if (check.refused) return check;
         return start({user},{agent:"author",brief:check.name},undefined,undefined,check);
       },
-      resume: (user:string,id:string,options?:{more?: JobView["limits"]})=>resume(user,id,options?.more),
-      carryOn: resume,
-      async resumable(user: string, id: string) {
-        const job = await get(user, id);
-        if (!job) return { refused: "no-job" as const, id };
-        const applies: JobView["state"][] = ["interrupted", "cancelled", "failed"];
-        if (!applies.includes(job.state)) return { refused: "state" as const, id, state: job.state, applies };
-        return { points: [], whole: !!await inScope(job.scope) };
-      },
+      resume: queue.resume, resumable: queue.resumable,
+      carryOn: (user:string,id:string,more?:JobView["limits"]) => queue.resume(user,id,{more}),
       async setSwitches(user: string, patch: { held?: boolean; off?: boolean }) {
         const state = { ...await switches(user), ...patch };
         await env.store.set({ user }, "jobs/switches", state);
+        if (!state.held && !state.off) await queue.dispatch(user);
         return state;
       },
-      async dayCount({ user }: { user: string; chat?: string; session?: string }) {
-        const window = new Date(app.now()).setHours(0, 0, 0, 0);
-        return { window, count: app.db.query<{ n: number }, [string, number]>(
-          "SELECT count(*) AS n FROM job WHERE user=? AND started>=?").get(user, window)!.n, max: null };
-      },
-      async cancel(user: string, id: string) {
-        const job = await get(user, id);
-        if (!job || !controllers.has(id)) return { refused: "missing" as const };
-        controllers.get(id)!.abort();
-        return job;
-      },
+      dayCount: queue.dayCount, cancel: queue.cancel,
       async tagChecks(user: string) {
         const { jobs: current } = await jobs.list({ user }, { states: ["done"], limit: app.config.live.boardReadRows });
         return current.flatMap((job: JobView) => {
@@ -382,11 +337,17 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     },
     live: {
       running,
+      assistant: async (scope:RunScope) => {
+        const row = await inScope(scope);
+        return row?.kind === "assistant" && !row.archived;
+      },
+      pending: (v: RunView) => pending(v.what === "talk" ? talks.get(v.scope.session)?.client.getSnapshot() : (v.what === "job" ? observing.get(v.run)?.company :
+        activeStory(host,v.scope.session)?.company)?.session.getSnapshot()),
       pauseSession: (u: string,h: string,a: string) => control(story(u,h),a,"pause"),
       letGoSession: (u: string,h: string,a: string) => control(story(u,h),a,"resume"),
       stopSession: (u: string,h: string,a: string) => control(story(u,h),a,"stop"),
-      pause: (user: string,id: string) => controlJob(user,id,"pause"),
-      letGo: (user: string,id: string) => controlJob(user,id,"resume"),
+      pause: (user: string,id: string) => queue.hold(user,id,"pause").then(v => !("refused" in v)),
+      letGo: (user: string,id: string) => queue.hold(user,id,"resume").then(v => !("refused" in v)),
       async stopTurn(user: string, chat: string, turn: string) {
         if (mounted().runs.running(user, turn)?.chat !== chat) return false;
         return mounted().lane.stop(user, turn);
@@ -394,9 +355,9 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       async waiting(user: string, chat?: string) {
         return running(user).filter(r => chat === undefined || r.scope.chat === chat).flatMap(r => (r.waits ?? []).flatMap(w =>
           "agent" in w && w.reason.on !== "player" && w.reason.on !== "join" && !w.ended
-            ? [{ ...w, wait: w.reason }] : []));
+            ? [{ run:r.run, scope:r.scope, what:r.what, agent:w.agent, since:w.since, wait:w.reason }] : []));
       },
-      async tell(user: string, chat: string, target: string, text: string, opts?: { wake?: boolean; purpose?: string; urgent?: boolean }) {
+      async tell(user: string, chat: string, target: string, text: string, opts?: { wake?: boolean; purpose?: string; urgent?: boolean; whenBusy?: "steer"|"followUp"; requestId?: string }) {
         const scope = story(user, chat);
         return await visit(scope, async client => {
           const actor = client.getSnapshot().actors.find(a => a.id === target.replace(/^@/, ""));
@@ -406,7 +367,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
             try { await room.addMember({ actorId: "lead" });
               await room.postMessage({ actorId: "lead", text, to: actor.id, wake: false });
             } finally { await room.close(); }
-          } else await client.submit({ conversationId: actor.conversationId, text, whenBusy: "steer" });
+          } else await client.submit({ conversationId: actor.conversationId, text, whenBusy: opts?.whenBusy ?? "steer", requestId: opts?.requestId });
           return opts?.wake === false ? "inbox" as const : "woken" as const;
         }) ?? false;
       },
@@ -444,12 +405,18 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
                 AND created>l.created) AS end FROM turn_ledger l WHERE l.user=? AND l.chat=? AND l.turn=?`
             ).get(scope.user,scope.chat,scope.turn) : null;
             const prefix = scope.turn + "/";
-            return { ...room, name: room.id, lock: null, inside: client.getSnapshot().rooms
+            const owner = room.members[0], snapshot = client.getSnapshot();
+            const conversationId = snapshot.actors.find(a => a.id === owner)?.conversationId;
+            const artifacts = conversationId && await client.listArtifacts({conversationId,limit:app.config.live.boardReadRows});
+            const locked = new Set(artifacts ? artifacts.items.filter(item => item.locked).map(item => item.id) : []);
+            // Every member can update a room part. Nonmembers can only see the public room.
+            const readers = snapshot.actors.filter(a => !room.members.includes(a.id)).map(a => a.id);
+            return { ...room, name: room.id, lock: locked.has(id) ? id : null, inside: client.getSnapshot().rooms
               .filter(child => publicRoom(child) && child.id.startsWith(id + "/")).map(child => child.id),
-              members: { owner: room.members[0] ?? "", writers: room.members.slice(1), readers: [] as string[] },
+              members: { owner: owner ?? "", writers: room.members.slice(1), readers },
               parts: Object.entries(room.parts).filter(([name]) => id !== "reply" || !scope.turn || name.startsWith(prefix))
                 .map(([name, text], order) => ({ name: name.startsWith(prefix) ? name.slice(prefix.length) : name, text, order,
-                  lock: undefined, versions: [{ version: room.revision, text, reason: undefined as string | undefined, turn: scope.turn ?? "" }] })),
+                  lock: locked.has(id+"/"+name) ? id+"/"+name : undefined, versions: [{ version: room.revision, text, reason: undefined as string | undefined, turn: scope.turn ?? "" }] })),
               conversation: lines.filter(l => !scope.turn || bounds && l.at >= bounds.start && (!bounds.end || l.at < bounds.end))
                 .map(l => ({ ...l, id: String(l.id), from: l.actorId, turn: scope.turn ?? "" })) };
           } finally { await handle.close(); }
@@ -458,19 +425,28 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     },
     usage: {
       day: async (user: string, kind?: string) => usage(user, "started >= ?" + (kind === "jobs" ? " AND job IS NOT NULL" : ""),
-        [new Date(app.now()).setHours(0, 0, 0, 0)]),
+        [app.now() - 24 * 60 * 60 * 1000]),
       async run(user:string,run:string) {
         const agents = app.db.query<{id:string;definition:string},string[]>(
           "SELECT DISTINCT agent AS id,definition FROM call WHERE user=? AND run=?").all(user,run);
         return {run,total:usage(user,"run=?",[run]),agents:agents.map(agent=>({agent,usage:usage(user,"run=? AND agent=?",[run,agent.id])}))};
       },
       async window(scope:Scope, agent:string) {
-        const held = await sessions.holding(scope.user,scope.chat,agent);
-        const def = held && await definitions.get(scope,agent.split(":")[0]);
-        if (!held || !def?.runsOn.connection) return;
-        const limits = await models.limits(scope.user,def.runsOn.connection.id);
-        const window = limits.contextWindow?.tokens;
-        if (window) return {used:held.tokens,window,reserve:0};
+        const inventory = await visit(scope,async client => {
+          const actor = client.getSnapshot().actors.find(a => a.id === agent);
+          if (!actor) return;
+          const child = await client.openChild(actor.conversationId);
+          try { return child.getSnapshot().contextInventory; }
+          finally { await child.close(); }
+        });
+        if (!inventory) return;
+        let window = inventory.capacity;
+        if (!window) {
+          const connection = (await definitions.get(scope,agent.split(":")[0]))?.runsOn.connection;
+          if (connection) window = (await models.limits(scope.user,connection.id)).contextWindow?.tokens;
+        }
+        if (window) return { used:inventory.tokens ?? inventory.items.reduce((n,i) => n+(i.tokens ?? 0),0),
+          window,reserve:(await turnSettings(env.files,scope,app.log)).reserve };
       },
     },
     parts: {
@@ -484,16 +460,20 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         const guide = loadGuidance(mounted().files, scope);
         const part = await (kind === "tool" ? guide.tool(name) : guide.part(name));
         if (part?.format !== "template") return { fields: [], missing: [], problems: [{ message: "No template for this part." }] };
-        const rendered = part.render({ text: text ?? "" });
-        return { ...rendered, fields: part.render({}).missing, problems: [] };
+        const saved = await env.store.get(scope, ["fields",scope.chat,kind,name].join("/"));
+        const rendered = part.render({ ...(isRecord(saved) && saved), ...(text !== undefined && {text}) });
+        const problems = (await definitions.problems(scope)).filter(p => p.path.includes(name)).map(p => ({ message:p.reason }));
+        return { ...rendered, fields: part.render({}).missing, problems };
       },
     },
     async resumable(scope: Scope) {
       return (await mounted().lane.halted(scope.user, scope.chat, scope.turn)).find(h => h.row.session === scope.session)?.resumable;
     },
     async close() {
-      for (const controller of controllers.values()) controller.abort();
-      await Promise.allSettled(work);
+      closed = true;
+      (await followed).detach();
+      await Promise.allSettled(watching.values());
+      await Promise.allSettled([queue.close(), ...[...talks.values()].map(t => t.client.close())]);
     },
   };
 }

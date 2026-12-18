@@ -46,7 +46,7 @@ test("a read of a chat RPE does not hold answers as an untouched chat reads, and
       ...(sends ? { body: "{}" } : {}),
     });
     // An untouched chat's seed is its own: the one RPE draws when it takes the chat on, and the chat's id where it holds none.
-    return { status: res.status, body: (await res.text()).replaceAll(chat, "<chat>").replace(/"seed":"[^"]*"/g, '"seed":"…"') };
+    return { status: res.status, body: (await res.text()).replaceAll(chat, "<chat>").replace(/"asOf":"[^"]*"/g, '"asOf":"…"').replace(/"seed":"[^"]*"/g, '"seed":"…"') };
   };
 
   const reads = b.app.routes.list().filter((r) => r.path.startsWith("/api/v1/chats/:chat/") && !r.takesChat && !r.raw);

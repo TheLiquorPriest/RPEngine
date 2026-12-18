@@ -1,4 +1,5 @@
 // PLAN §§1–3. Serialize admission, bind saved swipes and drain or recover work.
+import { checkpoints } from "./session-state";
 import { branchCompany } from "./company";
 import { playStory } from "./turn-engine";
 
@@ -54,6 +55,7 @@ export type GoOnAnswer =
   | { refused: "point"; call: number }
   | { refused: "not-started"; words: string };
 interface GoOnAsk {
+  lead: string;
   turn: string;
   run: string;
   session: string;
@@ -155,7 +157,30 @@ export class Intake implements TurnPlayer, ChatChanges {
       await this.settled();
       const { resuming } = await this.#askFor(user, chat, generation, signal);
       if (resuming) this.#asks.delete(user + "\0" + chat);
-      await playStory({ ...this.d.mounted(), admitted: ready.resolve, reads, tagged, out, signal, stopping: this.#stop.signal,
+      const store = this.d.store.user(user);
+      // A missing end notification can be recovered only from a matching
+      // saved reply. Never adopt an unrelated message from the same chat.
+      if (!resuming && store.chat(chat)) {
+        const lost = this.d.runs.unsettled(user,chat).filter(r => r.generation && r.finished && r.reply);
+        if (lost.length) {
+          const path = await reads.path(chat);
+          for (const r of lost) {
+            const candidates = path?.filter(m => m.role === "assistant" &&
+              (r.target ? m.id === r.target : !store.swipes(chat,m.id).length && m.shown.hash === textHash(r.base + r.reply)));
+            if (candidates?.length !== 1) continue;
+            const [saved] = await reads.messagesById(chat,[candidates[0].id]);
+            if (saved && joinOf(shownText(saved),r.base,r.reply) !== null)
+              await this.#ended(user,{ kind:"generation-ended",chat,generation:r.generation!,message:saved.id });
+          }
+        }
+      }
+      if (!resuming && store.chat(chat) && store.editsHeard(chat)) {
+        const heard = store.heardCount(chat), steps = await reads.path(chat);
+        const { kind,target } = tagged.tag;
+        if (steps) await this.compare(user,chat,steps,kind === "new" ? target.message : null,
+          kind === "swipe" || kind === "regenerate" ? target.message : null,heard);
+      }
+      await playStory({ ...this.d.mounted(), now: () => this.d.clock.now(), admitted: ready.resolve, reads, tagged, out, signal, stopping: this.#stop.signal,
         resume: resuming ?? undefined });
       const early = this.#early.get(generation);
       if (early) await this.#ended(user, early);
@@ -396,6 +421,11 @@ export class Intake implements TurnPlayer, ChatChanges {
       if (store.turn(turn)?.status === "open") store.dropTurn(turn);
       this.d.halted.drop(db, user, turn);
     }, "letting go of a halted turn");
+    const run = this.d.runs.record(user,turn);
+    if (run && run.id === row.run && run.target && run.reply === "" && run.kind !== "continue" &&
+        this.d.store.user(user).turn(turn)?.status === "dropped") {
+      if (await this.d.removeEmptyReply(user,chat,run.target,run.swipe)) await this.#atRest(user,chat);
+    }
     TURN_HALTED_KIND.publish(this.d.live, chat, { turn, gone: true });
     return true;
   }
@@ -404,23 +434,26 @@ export class Intake implements TurnPlayer, ChatChanges {
     const out: { row: HaltedRow; resumable: ResumableTurn }[] = [];
     for (const row of rows) {
       if (this.d.runs.running(user, row.turn) !== undefined) continue;
-        const rec = this.d.runs.record(user, row.turn);
-        out.push({
-          row,
-          resumable: {
-            scope: { user, chat, session: row.session, turn: row.turn },
-            cause: row.cause,
-            at: row.at,
-            calls: rec?.usage?.calls ?? 0,
-            usage: rec?.usage ?? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-            ms: rec !== null && rec.ended !== null && rec.started !== null ? Math.max(0, rec.ended - rec.started) : 0,
-            shown: "",
-            lead: { definition: "author", connection: "", model: "" },
-            points: [],
-            whole: true,
-            parked: false,
-          },
-        });
+      const { turns } = this.d.mounted();
+      const rec = this.d.runs.record(user,row.turn);
+      if (!rec || rec.id !== row.run || rec.chat !== chat || rec.session !== row.session) continue;
+      const scope = { user,chat,session:row.session,turn:row.turn };
+      const info = Object.fromEntries(turns.app.db.query<{ key:string; value:string },string[]>(
+        "SELECT key,value FROM turn_ledger_meta WHERE user=? AND turn=? AND kind='lead'").all(user,row.turn).map(m => [m.key,m.value]));
+      const definition = info.actor ?? rec.lead ?? (await turnSettings(turns.files,scope,turns.app.log)).lead;
+      const start = info.start && JSON.parse(info.start);
+      const data = await turns.harness.visit(scope,c => checkpoints(c,definition,turns.app.config.live.boardReadRows,start?.after,start?.conversationId));
+      const settings = !data?.model && await turns.harness.definitions.get(scope,definition);
+      const fallback = settings ? settings.runsOn : undefined;
+      out.push({ row, resumable: {
+        scope, cause:row.cause, at:row.at, calls:rec.usage?.calls ?? 0,
+        usage:rec.usage ?? { calls:0,input:0,cacheRead:0,cacheWrite:0,output:0 },
+        ms:rec.ended !== null && rec.started !== null ? Math.max(0,rec.ended-rec.started) : 0,
+        shown:rec.saved ?? rec.reply,
+        lead:{ definition, connection:data?.model?.provider ?? fallback?.connection?.id ?? "",
+          model:data?.model?.modelId ?? fallback?.model ?? "" },
+        points:data?.points ?? [], whole:data?.whole ?? false, parked:data?.parked ?? false,
+      } });
     }
     return out;
   }
@@ -448,7 +481,7 @@ export class Intake implements TurnPlayer, ChatChanges {
     const shown = keep ? "keep" : "drop";
     if (this.isStopping) return await stopping();
     const started = this.d.startGeneration(user, chat, { type: as === "new" ? "normal" : as, message: message?.id ?? null, connection: run?.lvConnection ?? null });
-    const ask: GoOnAsk = { turn, run: row.run, session: row.session, options: { ...resumeOptions, shown }, ...(say !== undefined ? { say: say } : {}), as, message: message?.id ?? null, base: keep && text !== null ? text : "", started: started.then((id) => id, () => null) };
+    const ask: GoOnAsk = { lead:resumable.lead.definition, turn, run: row.run, session: row.session, options: { ...resumeOptions, shown }, ...(say !== undefined ? { say: say } : {}), as, message: message?.id ?? null, base: keep && text !== null ? text : "", started: started.then((id) => id, () => null) };
     this.#asks.set(key, ask);
     try {
       return { started: { generation: await started, as, shown } };
@@ -542,7 +575,8 @@ export class Intake implements TurnPlayer, ChatChanges {
     const saved = message === null || reads === null ? undefined : (await reads.messagesById(change.chat, [message]))[0];
     const written = saved === undefined ? undefined : writtenOf(run, saved);
     if (written === null) return;
-    if (this.isStopping || (run.kind !== "resume" && this.d.halted.of(user, run.turn))) return;
+    if (this.isStopping) return;
+    if (this.d.halted.of(user, run.turn) && (!written || written.text === run.base)) return;
     if (!saved || !written || (cut && written.text === run.base)) {
       await this.d.writes.run(db => {
         if (this.isStopping) return;
@@ -552,18 +586,35 @@ export class Intake implements TurnPlayer, ChatChanges {
       this.stateChanged(run.chat);
       return;
     }
-    const joined = run.kind === "resume" && run.base !== "" ? joinOf(written.text, run.base, run.reply) : null;
+    const joined = (run.kind === "resume" || run.kind === "continue") && run.base !== "" ? joinOf(written.text, run.base, run.reply) : null;
     const record = settle(joined !== null ? { saved: null, base: run.base + joined } : { saved: written.text === run.base + run.reply ? null : written.text });
     await this.d.writes.run((db) => {
-      store.tieTurn(run.turn, { message: saved.id, hash: textHash(written.text), date: written.date, status: cut ? "cut" : "done" });
+      if (run.kind === "continue" && joined !== null) {
+        const previous = store.path(run.chat).findLast(e => e.message === saved.id && e.hash === textHash(run.base))?.turn;
+        if (previous && previous !== run.turn && store.turn(run.turn)?.status === "open") {
+          record.held = run.turn;
+          store.joinTurn(run.turn, previous);
+          this.d.runs.join(db, record, previous);
+        }
+      }
+      store.tieTurn(record.turn, { message: saved.id, hash: textHash(written.text), date: written.date, status: cut ? "cut" : "done" });
       this.d.runs.put(db, record);
-      this.d.halted.drop(db, user, run.turn);
+      if (!cut) this.d.halted.drop(db, user, run.turn);
       if (record.saved !== null) this.d.marks.set(db, user, [run.turn], "saved-otherwise", this.d.clock.now());
     }, "tying a turn to its saved message");
     this.stateChanged(run.chat);
-    if (run.kind === "resume") TURN_HALTED_KIND.publish(this.d.live, run.chat, { turn: run.turn, gone: true });
+    if (!cut && run.kind === "resume") TURN_HALTED_KIND.publish(this.d.live, run.chat, { turn: run.turn, gone: true });
     if (!this.isStopping) {
       const { buildFurther } = this.d.mounted().turns;
+      if (!cut) {
+        const hide = async () => {
+          await held?.over;
+          if (this.isStopping) return;
+          this.d.tidy(user);
+          await this.d.hide.afterTurn(user, run.chat, run.turn);
+        };
+        this.track(hide());
+      }
       await buildFurther.releaseHeld(user, run.chat, run.turn);
       if (!cut && !this.isStopping) await buildFurther.maybeAutoBuildFurther(user, run.chat, run.turn);
     }

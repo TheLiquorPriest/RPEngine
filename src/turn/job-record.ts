@@ -4,7 +4,7 @@ import { type CallAuth, type Infer, jobView, problemsOf, RouteError, runScope, s
 import { SERVER_SETTING_DEFS } from "../app/config";
 import { isRecord } from "../shared/json";
 import { digest, EvidenceError, requireEvidence, same } from "./evidence/scope";
-import { livePress, ownerPage, ownerScope } from "./rooms/board-compat";
+import { livePress, ownerPage, ownerScope } from "./auth-scope";
 import type { JobRoutesDeps } from "./job-routes";
 
 const id = shape.text({ blank: false });

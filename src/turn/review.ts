@@ -8,7 +8,7 @@ import { type Infer, route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
 import { JoinedTurnError, LANES, type Report, type UserStore } from "../store";
 import { RPE_GUIDANCE } from "../tree";
-import { authenticated } from "./rooms/board-compat";
+import { authenticated } from "./auth-scope";
 import { relaySteer, type SteerContext } from "./rooms/controls";
 import { pressShape, receiptShape } from "./rooms/controls";
 import { answerOf, jobQuestions, type ApprovalRow } from "./approvals";

@@ -3,6 +3,7 @@
 import type { CommandReceipt } from "../../app/host-contracts";
 import { effort, type Exactly, type Holds, type Infer, route, RouteError, shape } from "../../app";
 import type { SteerPress, SteerReply } from "../../shared/steer";
+import { configure, signal } from "./session-state";
 import type { Turns } from "../lane";
 
 const id = shape.text({ blank: false });
@@ -53,7 +54,7 @@ export function steerRoutes(turns: Turns) {
     }),
     route({
       ...post, path: "/api/v1/chats/:chat/say", takesChat: false, does: "Sends words to the selected session or window.",
-      body: shape.object({ press, to: id, text: id, urgent: opt(flag), wake: opt(flag) }),
+      body: shape.object({ press, to: id, text: id, urgent: opt(flag), wake: opt(flag), whenBusy: opt(shape.oneOf("steer","followUp")) }),
       handle: call => {
         const { press, ...words } = call.body;
         return ops.page(call, { kind: "tell", chat: call.params.chat, ...words }, press);
@@ -106,7 +107,7 @@ export function steerRoutes(turns: Turns) {
     }),
     route({
       ...post, path: "/api/v1/runs/:run/agents/:agent/answer", does: "Answers one open player question.",
-      body: shape.object({ press, question: id, call: id, text: shape.text() }),
+      body: shape.object({ press, question: id, call: id, text: shape.text(), approved: opt(flag) }),
       handle: call => {
         const { press, ...answer } = call.body;
         return ops.page(call, { kind: "answer", ...call.params, ...answer }, press);
@@ -119,20 +120,20 @@ import type { CallAuth } from "../../app";
 import type { JobView, Ref } from "../../shared/api";
 import type { ApprovalAnswer, JobAnswer, RunOnChange } from "../../app/host-contracts";
 import { digest, same } from "../evidence/scope";
-import { authenticated, livePress, turnAttempt, ownerScope } from "./board-compat";
+import { authenticated, livePress, turnAttempt, ownerScope } from "../auth-scope";
 import { jobPoint } from "../job-record";
 export type SteerAction =
   | { kind: "pauseTurn" | "letGoTurn"; chat: string; turn: string }
   | { kind: "sayTurn"; chat: string; turn: string; text: string }
-  | { kind: "tell"; chat: string; to: string; text: string; urgent?: boolean; wake?: boolean }
+  | { kind: "tell" | "steer" | "followUp"; chat: string; to: string; text: string; whenBusy?: "steer"|"followUp"; urgent?: boolean; wake?: boolean }
   | { kind: "pauseSession" | "letGoSession" | "stopSession"; chat: string; key: string }
   | { kind: "pauseLane" | "letGoLane" | "stopLane"; chat: string; lane: string }
   | { kind: "pause" | "letGo" | "stopTurn"; run: string }
   | { kind: "stopTalk"; run: string; session: string }
-  | { kind: "stopStretch"; run: string; key: string }
+  | { kind: "stopStretch" | "stop"; run: string; key: string }
   | { kind: "retry"; run: string; agent: string }
   | { kind: "runOn"; run: string; agent: string; on: RunOnChange }
-  | { kind: "answer"; run: string; agent: string; question: string; call: string; text: string }
+  | { kind: "answer"; run: string; agent: string; question: string; call: string; text: string; approved?: boolean }
   | { kind: "approval"; id: string; answer: ApprovalAnswer } & ({ chat: string } | { job: string })
   | { kind: "cancelJob" | "holdJob" | "pauseJob" | "letGoJob"; job: string; run?: string }
   | { kind: "sayJob"; job: string; text: string }
@@ -181,31 +182,36 @@ export function steerOps(turns: Turns) {
     }
     const job = "job" in a ? jobPoint(turns.store, user, a.job, app.config.live.boardReadBytes) : undefined;
     const run = ("run" in a && a.run) || p?.run || ("turn" in a && runs.running(user, a.turn)?.id);
-    const view = harness.live.running(user).find(r => r.run === run);
+    const view = harness.live.running(user).find(r => r.run === (run || job?.job.id));
+    if (job && view) check(view.what === "job" && view.run === job.job.id && same(job.job.scope,view.scope));
     const held = view && turnAttempt(runs, view);
     const chat = "chat" in a ? a.chat : view?.scope.chat ?? job?.job.scope.chat;
-    if (chat) check(turns.store.user(user).chat(chat)?.deleted === null, "forbidden");
+    if (chat) check(turns.store.user(user).chat(chat)?.deleted == null, "forbidden");
+    if (!view && !job && !p && (a.kind === "pauseTurn" || a.kind === "letGoTurn" ||
+      a.kind === "pauseSession" || a.kind === "letGoSession" || a.kind === "stopSession"))
+      throw new RouteError(404, "missing");
     if (view) check(view.scope.chat === chat && (!("turn" in a) || view.scope.turn === a.turn));
     const scope = job && ownerScope(job.job.scope);
     const observed = view ? livePress(view, call.auth ? held : undefined) : job && scope && {
-      chat: chat ?? null, turn: job.job.scope.turn, run: job.job.target?.run, generation: job.job.target?.generation ?? scope.generation,
+      chat: chat ?? null, turn: job.job.scope.turn, run: job.job.target?.run ?? undefined, generation: job.job.target?.generation ?? scope.generation,
       epoch: scope.path.epoch, rev: job.job.target?.rev ?? job.stamp, attempt: job.job.target?.generation ?? scope.generation };
     const target = "job" in a ? a.job : "id" in a ? a.id : "turn" in a ? a.turn : "key" in a ? a.key :
       "to" in a ? a.to : "lane" in a ? a.lane : a.run;
     const validate = () => {
       current(call);
       if (job) check(job.current());
-      if (view) check(same(view, harness.live.running(user).find(r => r.run === run)));
+      if (view) check(same(view, harness.live.running(user).find(r => r.run === view.run)));
       if (p) {
         check(observed && p.chat === observed.chat && p.turn === observed.turn && p.run === observed.run
           && p.generation === observed.generation && p.rev === observed.rev && p.epoch === observed.epoch && p.attempt === observed.attempt);
         if (p.sessionIncarnation) check(view?.sessions.some(s => s.stretch === p.sessionIncarnation &&
-          (!("key" in a) || s.key === a.key) && (a.kind !== "tell" || s.key === a.to.replace(/^@/, ""))));
+          (!("key" in a) || s.key === a.key) && (!("to" in a) || s.key === a.to.replace(/^@/, ""))));
       }
       if (a.kind === "stopTurn") check(held && held.turn === p?.confirmTurn && runs.running(user, held.turn) === held);
     };
     const requested = a.kind === "sayJob" || a.kind === "sayTurn" ? "say" : a.kind === "holdJob" ? "pauseJob"
-      : a.kind === "stopStretch" ? "stopSession" : a.kind;
+      : a.kind === "stopStretch" || a.kind === "stop" ? "stopSession"
+      : a.kind === "steer" || a.kind === "followUp" ? "tell" : a.kind;
     const receipt: CommandReceipt = { requested, target, op, argsDigest, observed: observed?.rev ?? argsDigest,
       generation: observed?.generation ?? op, state: "uncertain", affected: [], survivors: [] };
     const reply: SteerReply = { receipt };
@@ -222,24 +228,92 @@ export function steerOps(turns: Turns) {
         reply.done = !("refused" in await harness.jobs[a.kind === "letGoJob" ? "letGo" : "hold"](user,a.job)); break;
       case "pauseSession": case "letGoSession": case "stopSession":
         reply.done = await harness.live[a.kind](user,a.chat,a.key); break;
-      case "stopStretch": reply.done = !!held && await harness.live.stopSession(user,held.chat,a.key); break;
+      case "stop": case "stopStretch":
+        check(view && view.sessions.some(s => s.key === a.key));
+        reply.done = view.what === "job" ? !("refused" in await harness.jobs.cancel(user,view.run))
+          : !!held && await harness.live.stopSession(user,held.chat,a.key); break;
+      case "pauseLane": case "letGoLane": case "stopLane": {
+        const exact = view?.sessions.filter(s => s.key === a.lane);
+        const matches = exact?.length ? exact : view?.sessions.filter(s => s.agentLane === a.lane);
+        if (view) check(matches?.length === 1 && view.what === "turn");
+        const session = matches?.[0];
+        reply.done = await harness.live[a.kind === "pauseLane" ? "pauseSession" : a.kind === "letGoLane" ? "letGoSession" : "stopSession"](
+          user,a.chat,session?.key ?? a.lane);
+        break;
+      }
+      case "stopTalk": {
+        check(view?.what === "talk" && view.scope.session === a.session && await harness.live.assistant(view.scope));
+        reply.done = !!await harness.visit(view.scope, async c => {
+          validate();
+          const live = c.getSnapshot().view.docs["pi.live"] as {run?:{taskId:number}} | undefined;
+          return !!live?.run && a.run === a.session + "/" + live.run.taskId && c.abort({});
+        });
+        break;
+      }
+      case "answerJob":
+        reply.done = reply.answered = !("refused" in await harness.jobs.answer(user,a.job,a.answer,a.question,a.questionRev));
+        break;
+      case "answer": case "retry": case "runOn": {
+        check(view && view.agents.some(agent => agent.id === a.agent));
+        reply.done = !!await harness.visit(view.scope, async client => {
+          validate();
+          if (a.kind === "answer") {
+            const ask = view.asking?.find(q => q.agent.id === a.agent && q.id === a.question && q.call === a.call);
+            check(ask);
+            return signal(client,a.agent,a.question,a.call,a.text,a.approved);
+          }
+          const conversationId = client.getSnapshot().actors.find(actor => actor.id === a.agent)?.conversationId;
+          check(conversationId);
+          if (a.kind === "runOn") await configure(client,conversationId,a.on);
+          validate();
+          return !!await client.continueRun({ conversationId,requestId:op });
+        });
+        if (a.kind === "answer") reply.answered = reply.done;
+        break;
+      }
+      case "sayJob": {
+        check(job && view && a.text.trim());
+        reply.done = !!await harness.visit(job.job.scope, async c => {
+          validate();
+          const conversationId = c.getSnapshot().actors.find(actor => actor.id === view.agents[0]?.id)?.conversationId;
+          return !!conversationId && !!await c.submit({ conversationId,text:a.text,whenBusy:"steer",requestId:op });
+        });
+        break;
+      }
       case "pauseTurn": case "letGoTurn": case "pause": case "letGo":
-        reply.done = !!held?.lead && await harness.live[a.kind.startsWith("pause") ? "pauseSession" : "letGoSession"](user,held.chat,held.lead); break;
+        reply.done = view?.what === "job" ? await harness.live[a.kind.startsWith("pause") ? "pause" : "letGo"](user,view.run) : !!held?.lead && await harness.live[a.kind.startsWith("pause") ? "pauseSession" : "letGoSession"](user,held.chat,held.lead); break;
       case "cancelJob": reply.done = !("refused" in await harness.jobs.cancel(user, a.job)); break;
-      case "sayTurn": case "tell": {
-        const actor = a.kind === "tell" ? a.to : held?.lead;
+      case "sayTurn": case "steer": case "followUp": case "tell": {
+        const actor = "to" in a ? a.to : held?.lead;
         check(actor && a.text.trim(), "invalid");
-        reply.done = !!await harness.live.tell(user, a.chat, actor, a.text, a.kind === "tell" ? a : undefined);
+        const whenBusy = a.kind === "followUp" ? "followUp" : "whenBusy" in a ? a.whenBusy : "steer";
+        if (view?.what === "talk" || view?.what === "job") {
+          reply.done = !!await harness.visit(view.scope, async client => {
+            validate();
+            const id = actor.replace(/^@/,"");
+            const target = client.getSnapshot().actors.find(item => item.id === id);
+            check(target && view.agents.some(agent => agent.id === id));
+            return !!await client.submit({conversationId:target.conversationId,text:a.text,whenBusy,requestId:op});
+          });
+        } else reply.done = !!await harness.live.tell(user, a.chat, actor, a.text, { ...a, requestId:op, whenBusy });
         if (reply.done) reply.became = a.kind === "tell" && a.wake === false ? "inbox" : "woken";
         break;
       }
       case "approval": {
+        const approval = view && harness.live.pending(view).pendingApprovals.find(g => g.key === a.id);
+        if (approval) {
+          check(p && view && ("job" in a ? view.what === "job" && view.run === a.job : view.what !== "job"));
+          reply.done = reply.answered = !!await harness.visit(view.scope, async c => {
+            validate();
+            return c.answerApproval({key:approval.key, taskId:approval.taskId, digest:approval.digest, approved:a.answer.go});
+          });
+          break;
+        }
         const answer = await turns.approvals.answer(user, a.id, a.answer);
         reply.done = reply.answered = answer.ok;
         reply.settled = !answer.ok && answer.why === "settled";
         break;
       }
-      default: reply.done = false;
     }
     receipt.state = reply.done ? "effective" : "refused";
     if (reply.done) { receipt.affected.push(target); receipt.effectiveAt = app.now(); }
@@ -257,9 +331,11 @@ export function steerOps(turns: Turns) {
       const job: JobView | undefined = result.done ? await harness.jobs.get(call.user, action.job) : undefined;
       return { ...result, job };
     },
-    async assistant(user: string, mandate: Ref, action: SteerAction, press: SteerPress): Promise<SteerReply> {
-      // A reference on its own carries no owner authority.
-      throw new RouteError(403, "forbidden");
+    async assistant(user: string, mandate: Ref, action: SteerAction, press: SteerPress, caller?:AbortSignal): Promise<SteerReply> {
+      const scope = mandate.part && turns.receipts.scopeOf(user,mandate.part);
+      check(scope && (scope.chat ?? null) === press.chat && same(mandate,{ ...ownerScope(scope).grant,part:scope.session })
+        && await harness.live.assistant(scope), "forbidden");
+      return execute({ user,signal:caller ? AbortSignal.any([caller,app.builds.stopping]) : app.builds.stopping },action,press);
     },
     receipt(call: SteerCall, op: string) {
       current(call);

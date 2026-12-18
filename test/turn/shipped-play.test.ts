@@ -107,7 +107,7 @@ test("asking on the next message interrupts the owed stretch, and Stop ends its 
   } finally { await b.close(); }
 }, 60000);
 
-test("a graceful restart leaves a resumable turn and Go on reopens the worker", async () => {
+for (const fork of [false,true]) test("Go on after restart " + (fork ? "forks at the selected Pi entry" : "continues the interrupted conversation"), async () => {
   const answers: TurnBedOptions["answers"] = [park("author")];
   const b = await openTurnBed({ answers });
   try {
@@ -115,15 +115,28 @@ test("a graceful restart leaves a resumable turn and Go on reopens the worker", 
     b.host.send(CHAT, "I wait.");
     const before = generate(b).catch(() => null);
     const { turn } = await working(b, "author");
+    await b.until("a durable lead entry", () => b.turns.harness.visit({user:USER,chat:CHAT,session:b.turns.runs.record(USER,turn)!.session},
+      async c => {
+        const actor = c.getSnapshot().actors.find(a => a.id === "author")!;
+        const entries = await c.entries({conversationId:actor.conversationId,limit:10});
+        return entries.items.some(e => e.model?.some(m => m.role === "assistant"));
+      }));
     answers.splice(0, answers.length, ...draft("The fog lifts."), { actor: "author", text: "Closed." });
     await b.restart();
     await before;
     const halted = await b.page("GET", path + "/halted");
     expect(halted.body).toMatchObject({ halted: [{ turn, cause: "restart" }] });
-    const go = await b.page<{ started?: { generation: string } }>("POST", path + "/turns/" + turn + "/go-on", {});
+    const [saved] = await b.turns.lane.halted(USER,CHAT,turn);
+    expect(saved.resumable.lead.definition).toBe("author");
+    expect(saved.resumable.points.some(p => p.tools.includes("listen"))).toBe(true);
+    const actor = () => b.turns.harness.visit(saved.resumable.scope, async c => c.getSnapshot().actors.find(a => a.id === "author")!.conversationId);
+    const prior = await actor();
+    const go = await b.page<{ started?: { generation: string } }>("POST", path + "/turns/" + turn + "/go-on",
+      fork ? {from:saved.resumable.points[0].call} : {});
     expect(go.body.started).toBeDefined();
     const resumed = await settledTurn(b, go.body.started!.generation);
     expect(resumed.id).toBe(turn);
+    expect((await actor()) !== prior).toBe(fork);
     expect(resumed.hash).toBe(textHash("The fog lifts."));
     expect(JSON.stringify(b.logged)).not.toContain("Session is closed");
   } finally { await b.close(); }

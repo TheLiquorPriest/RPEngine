@@ -3,7 +3,7 @@
 import type { HostToolCall, HostToolResult, HostToolSpec, JsonObject } from "rp-harness/contracts";
 import { loadGuidance } from "../../app/guidance";
 import { addUsage, emptyUsage } from "../../shared/usage-sum";
-import type { UsageCost } from "../../app/host-contracts";
+import { callUsage, keepCall } from "./session-state";
 import type { Turns } from "../lane";
 import type { Run } from "../runs";
 import { traceKey } from "../usage";
@@ -13,6 +13,7 @@ import { charactersOf, chatLine, CastRecord } from "../../cast/record";
 import { groupsOn } from "../../cast/ensemble";
 import { castAt } from "../../cast/path";
 import { COMPANY, type Actor, type Company, type Seat } from "./company";
+import { configure } from "./session-state";
 import { obligations, stretch } from "./turn-engine";
 
 type Action = "workflow" | "write_reply" | "reply_edit" | "reply_release";
@@ -46,6 +47,7 @@ export async function storySpecs(turns: Turns, scope: { user: string; chat: stri
 
 export class Story {
   readonly actors = new Map<string, number>();
+  readonly conversations = new Map<string, import("rp-harness/client").SessionClient>();
   readonly points = new Map<string, { conversationId: number; entryId: number }>();
   readonly parts = new Map<string, string>();
   readonly scope;
@@ -66,7 +68,7 @@ export class Story {
     this.definitions = definitionsApi(turns.app, turns.env).definitions;
   }
 
-  async start(lead: Actor, asked?: string, resume = false) {
+  async start(lead: Actor, asked?: string, resume?: { options:import("../../app/host-contracts").ResumeOptions; say?:string }) {
     const { company, signal, scope, host } = this;
     const definitions = await this.definitions.list(scope);
     const seats = new Map<Actor, Seat>();
@@ -87,11 +89,26 @@ export class Story {
       const seat = { systemPrompt: await stacks.get(key),
         ...(connection && model ? { model: { provider: connection.id, modelId: model } } : {}) };
       seats.set(id, seat);
+      if (def.lane) company.lanes.set(id,def.lane);
       if (id === lead && def.writer && COMPANY.some(a => a === def.writer)) this.writer = def.writer as Actor;
     }));
     if (!seats.has(lead)) throw new Error("missing_turn_lead");
     signal.throwIfAborted();
     for (const [id, seat] of seats) this.actors.set(id, (await company.seat(id, seat)).conversationId);
+    const entryId = resume?.options.from;
+    if (entryId !== undefined) {
+      const fork = await company.fork(lead,{ conversationId:this.actors.get(lead)!,entryId });
+      this.actors.set(lead,fork.conversationId);
+    }
+    const conversationId = this.actors.get(lead)!;
+    if (resume) await configure(company.session, conversationId, resume.options);
+    const child = await company.session.openChild(conversationId);
+    try {
+      const after = child.getSnapshot().view.entries.at(-1)?.id ?? 0;
+      await this.turns.writes.run(db => db.run(
+        "INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'lead','start',?)",
+        [user,turn,JSON.stringify({conversationId,after})]), "keeping the lead conversation boundary");
+    } finally { await child.close(); }
     await company.stage("stage", COMPANY.filter(id => seats.has(id)));
     await company.draft("outline", [lead]);
     if (!resume) this.priorOutline = await company.room("outline",async r=>({...r.getSnapshot().room.parts}));
@@ -102,6 +119,14 @@ export class Story {
         for (const [key,text] of Object.entries(room.getSnapshot().room.parts))
           if (key.startsWith(turn+"/")) this.parts.set(key.slice(turn.length+1),text);
       });
+      if (resume.options.shown === "keep") {
+        let shown = "";
+        for (const part of this.parts.values()) {
+          shown += (shown ? "\n\n" : "") + part;
+          if (!this.run.base.startsWith(shown)) break;
+          this.sent++;
+        }
+      }
     }
     await company.draft("reply", this.writer ? [lead, this.writer] : [lead]);
     const map = playing.get(host) ?? new Map<string, Story>();
@@ -123,7 +148,7 @@ export class Story {
       }
       const leadPrompt = selectedText ? `${this.prompt}\n\n${selectedText}` : this.prompt;
       const answer = await stretch(company, { actor: lead, requestId: this.run.id, signal,
-        text: resume ? undefined : leadPrompt, reasoning: this.reasoning });
+        text: resume && !resume.say ? undefined : leadPrompt, reasoning: this.reasoning });
       done = true;
       return answer;
     } finally {
@@ -218,7 +243,7 @@ async function observePieces(story: Story) {
   const { company, run, signal, turns } = story;
   const { user, turn, chat, id } = run;
   const busy = new Set<string>();
-  const children = new Map<string, import("rp-harness/client").SessionClient>();
+  const children = story.conversations;
   let changed = Promise.withResolvers<void>();
   const detach: (()=>void)[] = [];
   let writes = Promise.resolve();
@@ -252,23 +277,7 @@ async function observePieces(story: Story) {
       const now = turns.app.now();
       const recordedCalls = assistantMessages.map(msg => {
         callIndex += 1;
-        const u = msg.usage;
-        const cacheRead = u?.cacheRead ?? 0;
-        const cacheWrite = u?.cacheWrite ?? 0;
-        const input = (u?.input ?? 0) + cacheRead + cacheWrite;
-        const output = u?.output ?? 0;
-        const rawCost = u?.cost;
-        const cost: UsageCost | null = rawCost && (rawCost.total > 0 || rawCost.totalFromProvider)
-          ? {
-              input: rawCost.input,
-              output: rawCost.output,
-              cacheRead: rawCost.cacheRead,
-              cacheWrite: rawCost.cacheWrite,
-              total: rawCost.total,
-              ...(rawCost.totalFromProvider ? { totalFromProvider: true } : {}),
-            }
-          : null;
-        const cutShort = msg.stopReason === "length" || msg.stopReason === "aborted" ? 1 : 0;
+        const { input,cacheRead,cacheWrite,output,cost,cutShort } = callUsage(msg);
         run.usage ??= emptyUsage();
         addUsage(run.usage, {
           calls: 1,
@@ -278,7 +287,7 @@ async function observePieces(story: Story) {
           output,
           ...(cost ? { cost } : {}),
         });
-        return { call: callIndex, input, cacheRead, cacheWrite, output, cost, cutShort, at: msg.timestamp || now };
+        return { call: callIndex, input, cacheRead, cacheWrite, output, cost, cutShort, at: msg.timestamp || now, msg };
       });
       let state: "working" | "stopped" | "failed" | "done" | undefined;
       let error: string | undefined;
@@ -298,6 +307,7 @@ async function observePieces(story: Story) {
         if (recordedCalls.length) {
           const scopeCol = traceKey(db);
           for (const rec of recordedCalls) {
+            keepCall(db,{user,chat,turn,run:id,actor},rec.msg,rec.call,now);
             db.run(
               `INSERT OR REPLACE INTO turn_ledger_call(user,turn,run,agent,call,calls,input,cache_read,cache_write,output,reasoning,image_output,cost,estimated,cut_short,ms,at${scopeCol.column})
                 VALUES(?,?,?,?,?,1,?,?,?,?,NULL,NULL,?,NULL,?,0,?${scopeCol.slot})`,

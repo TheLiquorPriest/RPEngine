@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { PaneCatalog } from "../shared/panes";
-import { ownerPage, ownerScope } from "./rooms/board-compat";
+import { ownerPage, ownerScope } from "./auth-scope";
 import type { Turns } from "./lane";
 import { turnSettings } from "./settings";
 import { scenesOfOffThread } from "./stage";

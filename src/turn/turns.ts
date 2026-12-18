@@ -234,7 +234,8 @@ export class TurnLane extends Intake {
       await q.turn;
       const u = this.d.store.user(user);
       if (this.isStopping || this.d.runs.ofChat(user,chat).length) return refused(REVISE_LINES.running);
-      if (u.turn(source)?.chat !== chat || !u.line(chat).some(row => row.turn === source)) return refused(REVISE_LINES.offPath);
+      if (u.turn(source)?.chat !== chat) return refused(REVISE_LINES.noTurn);
+      if (!u.line(chat).some(row => row.turn === source)) return refused(REVISE_LINES.offPath);
       const old = this.d.runs.record(user,source);
       if (!old) return refused(REVISE_LINES.noTurn);
       const session = companyId({user,chat}), settings = await turnSettings(this.d.files,{user,chat,session},this.d.log);
@@ -249,6 +250,9 @@ export class TurnLane extends Intake {
         if (this.isStopping || this.d.runs.ofChat(user,chat).length) throw new Error("turn_busy");
         const turn = asked === undefined ? source : u.reviseTurn(source).id;
         if (asked !== undefined) {
+          db.run("INSERT INTO turn_prompt (user,turn,chat,preset,layout,lore,cut,received,summarized,speaker,persona,prompt) " +
+            "SELECT user,?,chat,preset,layout,lore,cut,?,summarized,speaker,persona,prompt FROM turn_prompt WHERE user=? AND turn=?",
+            [turn,now,user,source]);
           keepRevision(db,user,{id:revision,chat,turn,revises:source,asked,created:now});
           turns.ledger.beginTurn(db,{user,chat,turn,session,message:{kind:"revise",id:null,text:asked,received:now,
             speaker:null,whole:false,target:old.target,swipe:null,workflow:null,feedback:null}});
@@ -285,9 +289,13 @@ export class TurnLane extends Intake {
           try { await this.d.writes.run(db => this.d.runs.put(db,run),"finishing a turn from the page"); }
           finally { over.resolve(); }
         }
-        if (asked !== undefined) await this.#landRevision(user,chat,revision,run.finished
+        if (asked !== undefined) try {
+          await this.#landRevision(user,chat,revision,run.finished
           ? {from:"end",text:run.reply,told:[],how:settings.reviseReply}
           : {from:"end",failed:run.error?.detail ?? run.status,told:[]});
+        } catch (error) {
+          await this.#keepRevision(user,revision,"failed",{error:words(error)});
+        }
       })());
       return {revision,run:id};
     } finally { q.done(); }

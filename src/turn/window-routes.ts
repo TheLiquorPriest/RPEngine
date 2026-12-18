@@ -2,7 +2,7 @@
 import { type CallAuth, route, RouteError, shape } from "../app";
 import type { SessionClient } from "rp-harness/client";
 import type { Turns } from "./lane";
-import { authenticated, ownerScope } from "./rooms/board-compat";
+import { authenticated, ownerScope } from "./auth-scope";
 import type { PaneLocation, PaneRange } from "../shared/panes";
 import { isRecord } from "../shared/json";
 import type { PaneSelection, PaneWindow, PaneWindowPage, PaneWindowRow } from "../shared/panes";
@@ -78,12 +78,13 @@ export function windowRoutes(turns: Turns) {
     const ctx = address(turns, call, { ...call.query, chat });
     const room = await turns.harness.windows.read({ user: call.auth.user, chat, session, turn }, name);
     if (!room) throw new RouteError(404, "missing");
-    const revision = digest([session, name, room.revision, room.messageCount, room.members]);
+    const revision = digest([session, name, room.revision, room.messageCount, room.members, room.lock, room.parts.map(p => p.lock)]);
     if (at && at !== revision) throw new RouteError(409, "stale");
     const header = { name, revision, scope: ctx.scope, generation: ctx.generation, life: "chat" as const };
     const detail = (kind: string, id: string, text: string) => ({ space: ctx.scope.space, kind, id, rev: revision, digest: digest(text) });
     const fields: PaneWindowRow[] = [
       ...[room.members.owner, ...room.members.writers].filter(Boolean).map((who,i) => ({ section: "members" as const, who, as: i ? "writer" as const : "owner" as const })),
+      ...room.members.readers.map(who => ({ section:"members" as const,who,as:"reader" as const })),
       ...room.parts.map(p => ({ section: "parts" as const, name: p.name, order: p.order, version: room.revision, detail: detail("window-part",p.name,p.text) })),
       ...room.conversation.map(m => ({ section: "speech" as const, id: String(m.id), from: m.from, at: m.at, turn: turn ?? "", detail: detail("window-speech",String(m.id),m.text) })),
       ...room.inside.map(name => ({ section: "children" as const, name })),

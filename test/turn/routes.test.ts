@@ -31,6 +31,22 @@ const SUMMARY_FIELDS: Record<keyof TurnList["turns"][number], true> = { id: true
 const DETAIL_FIELDS: Record<keyof TurnDetail, true> = { ...SUMMARY_FIELDS, chat: true, intent: true, reply: true, emptyReply: true, error: true, trace: true, lore: true, runs: true, prompt: true, asked: true, record: true, found: true, todos: true, changes: true, unsettled: true, told: true, carried: true, card: true, quests: true, threads: true, pictures: true, wholeFiles: true, enginePermission: true, promises: true };
 const fields = (shape: object): string[] => Object.keys(shape).sort();
 
+// Pi keeps native conversations in the catalog. Exercise older on-disk
+// turn folders with an actual earlier-format transcript beside a real run.
+async function earlierFolder(b:TurnBed,turn:string,actor="author") {
+  const {session,id:run,received:at} = b.turns.runs.record(USER,turn)!;
+  const scope = {user:USER,chat:CHAT,turn,session};
+  const disk = (await b.turns.files.turnDisk(scope))!;
+  const rows = ["run_started","agent_started","agent_ended"].map((kind,i) => JSON.stringify({
+    scope, run, agent:{id:actor,definition:actor}, seq:i+1, at:at+i, event: i === 0 ?
+      {kind,run:"turn",lead:actor} : i === 1 ? {kind,definition:actor,connection:"test",model:"script",session,given:[]} :
+      {kind,status:"done",usage:{calls:1,input:1,output:2,cacheRead:0,cacheWrite:0}},
+  })).join("\n");
+  await Bun.write(join(disk,"turn.json"),JSON.stringify(scope));
+  await Bun.write(join(disk,"trace.jsonl"),rows);
+  await Bun.write(join(disk,"transcripts",actor+".jsonl"),rows);
+}
+
 describe("the Turn page's routes", () => {
   test("each route's reply is what its declaration takes, checked at run time, and each answer holds exactly its fields", async () => {
     const b = await openTurnBed({ answers: [replying("The lamp turns."), replying("Wren nods."), replying("Wren points at the sea.")] });
@@ -53,13 +69,16 @@ describe("the Turn page's routes", () => {
     expect(fields(first.body)).toEqual(["more", "turns"]);
     expect(first.body.turns.map(fields)).toEqual([fields(SUMMARY_FIELDS).filter((k) => k !== "preBuildUsage"), fields(SUMMARY_FIELDS).filter((k) => k !== "preBuildUsage")]);
     expect(first.body).toMatchObject({ more: true, turns: [{ id: played[0] }, { id: played[1] }] });
-    // Each turn's kept calls weighed for its line, by the shipped weights: the scripted model caches nothing, so a token sent counts 1 and one written 5. It started no job.
-    for (const row of first.body.turns) expect(row.weighted).toEqual({ runs: row.usage.input + 5 * row.usage.output, jobs: {} });
+    // Native Pi reports cache hits separately, including on scripted calls.
+    for (const {usage:u,weighted} of first.body.turns) expect(weighted).toEqual({
+      runs:Math.round(u.input - u.cacheRead - u.cacheWrite + .1*u.cacheRead + 1.25*u.cacheWrite + 5*u.output),jobs:{},
+    });
     expect(first.body.turns[0]?.usage.calls).toBeGreaterThan(0);
     const rest = await b.page<TurnList>("GET", `/api/v1/chats/${CHAT}/turns?limit=2&before=${played[1]}`);
     expect(rest.body.more).toBe(false);
     expect(rest.body.turns.map((t) => t.id)).toEqual([played[2]]);
 
+    await earlierFolder(b,played[0]!);
     // One turn, its trace whole and from a record on.
     const detail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${played[0]}`);
     expect(replyProblems(b.app, "GET /api/v1/chats/:chat/turns/:turn", detail.body)).toEqual([]);
@@ -139,6 +158,7 @@ describe("a turn's runs, its folder, and the world", () => {
     const b = await openTurnBed({ answers: [replying("The lamp turns.")] });
     beds.push(b);
     const turn = await played(b, "I climb the stairs.");
+    await earlierFolder(b,turn);
 
     const listing = await b.page<{ files: TurnFileEntry[] }>("GET", `/api/v1/chats/${CHAT}/turns/${turn}/files`);
     expect(listing.status).toBe(200);
@@ -171,6 +191,7 @@ describe("a turn's runs, its folder, and the world", () => {
     const b = await openTurnBed({ answers: [replying("The lamp turns.")] });
     beds.push(b);
     const turn = await played(b, "I climb the stairs.");
+    await earlierFolder(b,turn);
     const run = b.turns.runs.record(USER, turn)!;
     const disk = (await b.turns.files.turnDisk({ user: USER, chat: CHAT, session: run.session, turn }))!;
     // A tool call's kept result is being written: the file that stays, and the temporary file beside it that the write renames to its name.
@@ -211,6 +232,7 @@ describe("a turn's runs, its folder, and the world", () => {
     const b = await openTurnBed({ earlierBuild: true, answers: [replying("The lamp turns.")] });
     beds.push(b);
     const turn = await played(b, "I climb the stairs.");
+    await earlierFolder(b,turn);
     await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
     await b.restart();
     const whole = (await b.page<Detail>("GET", `/api/v1/chats/${CHAT}/turns/${turn}`)).body.trace;
@@ -256,6 +278,7 @@ describe("a turn's runs, its folder, and the world", () => {
     const piece = ledger.body.pieces[0];
     expect(piece).toBeDefined();
     if (piece === undefined) return;
+    await earlierFolder(b,turn.id,piece.agent);
 
     // 1. pieceTrace passes `piece.run` to `turns.trace.records(scope, piece.run)` rather than reading all runs of the turn.
     const recordRuns: (string | undefined)[] = [];
