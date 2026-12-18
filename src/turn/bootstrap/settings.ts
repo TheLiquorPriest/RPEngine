@@ -7,7 +7,8 @@
 // farther one's, through the one reader of the config levels, as the turn lane reads its own and RPH
 // reads `jobs.run.*`.
 
-import type { FilesPort, Log, Scope } from "rp-harness/contract";
+import type { FilesPort, Log } from "rp-harness/contracts";
+import type { Scope } from "../../app/host-contracts";
 import { portTexts, readConfig } from "../../app/config-read";
 import type { Setting } from "../../app/setting-list";
 

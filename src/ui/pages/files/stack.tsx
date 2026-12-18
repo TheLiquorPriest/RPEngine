@@ -2,7 +2,7 @@
 // given, in order, each with the file it comes from and where it sits, and "Apply now", which starts the open
 // session's opening block afresh so a change holds now.
 
-import type { StackLeft } from "rp-harness/contract";
+type StackLeft = NonNullable<import("../../../shared/api").StackPartRow["left"]>;
 import type { StackReply } from "../../../shared/api";
 import { Banner, Button, Disclosure, Pre, Section } from "../../../frontend/components";
 import { LEVEL_WORDS } from "../../words";

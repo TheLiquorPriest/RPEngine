@@ -93,8 +93,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   },
   {
     name: "connection",
-    words: "list | add | remove <name or id>",
-    summary: "RPE's model connections: list them, add one (its key is asked for, never given on the line), or remove one; RPE must be running",
+    words: "list | add | default | test | models | remove <name or id>",
+    summary: "RPE's model connections: list them, add one (its key is asked for, never given on the line), choose the default, test one, list its models or remove it. RPE must be running",
     options: [
       { name: "name", takes: "<name>", about: "the new connection's name; needed by add" },
       { name: "provider", takes: "<provider>", about: "the new connection's provider; needed by add" },

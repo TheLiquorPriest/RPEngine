@@ -4,8 +4,9 @@
 // of no chat, is answered by the kit. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
-import type { Answer } from "rp-harness/testing/rig";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
+import type { Answer } from "../turn/bed";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
@@ -15,7 +16,7 @@ afterEach(async () => {
 });
 
 /** An answer that makes one call, after an intent record where one is given. */
-const calling = (call: string, args: JsonObject, intent: string): Answer => ({ pieces: [{ text: `<intent>${intent}</intent>` }, { call, args }] });
+const calling = (name: string, args: JsonObject, text: string): Answer => ({ text, calls: [{ name, args }] });
 
 /** A bed whose first turn opens a scene, so that the scene's session opens after it, and whose second turn plays in that session. */
 async function sceneBed(): Promise<TurnBed> {

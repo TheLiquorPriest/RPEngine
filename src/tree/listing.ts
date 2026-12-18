@@ -4,7 +4,8 @@
 // the other levels' (`entryAt`) and, where RPH was asked, RPH's standing of it (`withStanding`).
 
 import { join } from "node:path";
-import type { Layer, LayerLevel } from "rp-harness/contract";
+import type { Layer } from "../shared/host-contracts";
+import type { LayerLevel } from "rp-harness/contracts";
 import { RouteError } from "../app";
 import { readText } from "../app/disk";
 import { entryAt, kindAt, type ListingContext, type TreeFileEntry } from "./catalog";

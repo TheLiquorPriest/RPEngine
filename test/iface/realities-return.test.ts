@@ -4,7 +4,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import type { HostTool, JsonObject, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";

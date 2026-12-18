@@ -1,191 +1,111 @@
-// Live §5.4. A location selects a reader. The independent page grant
-// and current observations determine which controls can be offered.
-import { useLayoutEffect, useState } from "preact/hooks";
-import { Button } from "../../../frontend/components";
-import type { PaneCatalog } from "../../../shared/panes";
-import type { Pane } from "../../board/mobile/navigation";
-import { Library } from "../../board/panes/library";
-import { Scene } from "../../board/panes/scene";
+// 4.1.1 PLAN §§2B, 4. One story session and one actor selection across
+// the gathering. A saved-turn link opens review, never today's controls.
+import { useEffect, useState } from "preact/hooks";
+import { useCatalogSnapshot, useSessionSnapshot } from "rp-harness/ui";
+import type { ActorSummary, CatalogClient, SessionClient, SessionSummary } from "rp-harness/client";
 import { useApp } from "../../app";
-import { Column } from "../../board/column";
-import { one } from "../../board/command-menu";
-import { commandWords } from "../../board/command-words";
-import { sessionFocus } from "../../board/desktop-focus";
-import { brief, words } from "../../board/desktop-words";
-import { words as events } from "../../board/feed-words";
-import { Layouts, observeSelection, type BoardSelection } from "../../board/layouts";
-import { idleBoard, type TalkLocation } from "../../board/watch";
-import { MobileStatus } from "../../board/mobile/navigation";
-import type { BoardTarget } from "../../board/model";
-import { useReaderBoard } from "../../board/reader";
-import { noteLine } from "../../board/rows";
-import { settings } from "../../board/runs-on";
-import { when } from "../../words";
-import { FailureLines } from "./failures";
+import { useConversation, useRpeDaemon } from "../../rph/use-rpe-daemon";
+import { RphChatDesk } from "../../rph/desk";
+import { errorWords } from "../../words";
+import { Stage, actorName } from "../../live/stage";
+import { Outline, Sidecar } from "../../live/outline";
+import { Review } from "../../live/review";
+import { onChatChange } from "../../live/chat-refresh";
 
-type Data = ReturnType<typeof useReaderBoard>;
+const modes = ["Campfire Stage", "Tabletop", "Outline & Draft", "Sidecar", "Turn Review"] as const;
+type Mode = typeof modes[number];
 
-function Agent({ data, target, cursor }: { data: Data; target?: BoardTarget; cursor: BoardSelection | null }) {
-  const app = useApp();
-  if (!target) return <p class="rpe-meta">{words.pick}</p>;
-  const row = data.board.rows.find(r => r.id === cursor?.id);
-  const session = "heads" in target ? target : undefined;
-  const head = "run" in target ? target : row?.head ?? one(session?.heads.filter(h => !cursor?.head || h.id === cursor.head) ?? []);
-  if (!head) return <p class="rpe-meta">{commandWords.missing}</p>;
-  const { chat, session: id } = head.scope;
-  const turn = head.turn ?? head.scope.turn;
-  const agent = session && one(head.agents?.filter(a => session.key ? a.key === session.key :
-    session.agents.some(member => member.id === a.id)) ?? []);
-  const job = head.what === "job" ? head.run : agent?.job;
-  const position = session && sessionFocus(data.steer, session, head, row);
-  const model = position && data.steer.menu.model(position.focus);
-  return <section class="lre-stack">
-    <strong>{brief(head.run)} · {brief(head.generation)}</strong>
-    {agent && <span>{brief(agent.id)} · {brief(agent.definition)}{agent.plays && " · " + brief(agent.plays)}</span>}
-    {model?.current && <span>{commandWords.current} · {brief(settings(model.current))}</span>}
-    {row && <div class="rpe-line">{when(row.at)} · {brief(noteLine(row))}
-      {row.gist && <p class="rpe-line">{brief(row.gist, 512)}</p>}</div>}
-    <div class="rpe-live-links">
-      {agent?.definition && <Button size="sm" onClick={() => app.go({ page: "agents", chat, at: [agent.definition] })}>
-        {commandWords.definition}</Button>}
-      {chat && turn && <Button size="sm" onClick={() => app.go({ page: "turns", chat, at: [turn] })}>{events.turn}</Button>}
-      {chat && <Button size="sm" onClick={() => app.go({ page: "sessions", chat, at: [id] })}>{events.session}</Button>}
-      {job && <Button size="sm" onClick={() => app.go({ page: "jobs", chat: chat ?? null, at: [job] })}>{events.job}</Button>}
-    </div>
-  </section>;
-}
+type Selection = { chosen?: string; select(id: string): void };
 
-interface Place {
-  chat: string | null;
-  turn?: string;
-  talk?: TalkLocation;
-  anchor: readonly string[];
-}
-
-type InspectorProps = {
-  data: Data;
-  target?: BoardTarget;
-  cursor: BoardSelection | null;
-  layout: "wide" | "split" | "mobile";
-  pane: Exclude<Pane, "agent" | "waiting">;
-};
-
-function Inspector({ data, target, cursor, layout, pane }: InspectorProps) {
-  const { client } = useApp();
-  const { page, chat, signal } = data.steer.source;
-  const head = target && "run" in target ? target : target && "heads" in target
-    ? one(target.heads.filter(h => !cursor?.head || h.id === cursor.head))
-    : data.board.heads.find(h => cursor?.head === h.id);
-  const turn = head?.turn ?? head?.scope.turn ?? page?.scope.turn;
-  const access = page?.access;
-  const key = JSON.stringify([access, chat, turn, page?.scope.space, page?.scope.epoch, page?.scope.branch]);
-  const [result, set] = useState<{ key: string; reader: AbortSignal; catalog?: PaneCatalog }>();
-  useLayoutEffect(() => {
-    if (!chat || !turn || !signal || signal.aborted || !access) return;
-    const cancel = new AbortController();
-    const stop = AbortSignal.any([signal, cancel.signal]);
-    void client.call("GET /api/v1/chats/:chat/panes", { chat }, { query: { turn }, signal: stop })
-      .then(catalog => {
-        if (stop.aborted) return;
-        if (!("location" in catalog)) return set({ key, reader: signal });
-        const loc = catalog.location;
-        const current = loc.chat === chat && loc.turn === turn && loc.space === page.scope.space
-          && loc.branch === page.scope.branch && loc.epoch === page.scope.epoch;
-        set({ key, reader: signal, catalog: current ? catalog : undefined });
-      }, () => { if (!stop.aborted) set({ key, reader: signal }); });
-    return () => cancel.abort();
-  }, [client, key, signal]);
-  if (!access || signal?.aborted || !signal || data.stale || data.problem) return <p role="status">{events.stale}</p>;
-  if (!turn || !chat) {
-    if (head && !turn && pane === "library")
-      return <Library layout={layout} call={client.call} access={access} stale={false} pane="artifacts"
-        location={{ ...head.path, session: head.scope.session, generation: head.generation, chat: head.scope.chat }}/>;
-    return <p role="status">{words.pick}</p>;
-  }
-  if (result?.key !== key || result.reader !== signal) return <p role="status">{words.reading}</p>;
-  const catalog = result.catalog;
-  if (!catalog) return <p role="status">{words.noPane}</p>;
-  const { location, scene, windows, work } = catalog;
-  const revision = JSON.stringify([page.asOf, head?.scanned, data.board.rows.at(-1)?.id]);
-  if (pane === "campfire" || pane === "tabletop") {
-    if (!scene) return <p role="status">{words.noPane}</p>;
-    return <Scene key={pane} chat={chat} path={scene} layout={layout} access={access} until={data.expires}
-      stale={data.stale} revision={revision} initial={{ view: pane }}/>;
-  }
-  const run = one(data.model.runs.filter(r => r.scope?.chat === chat && r.scope.turn === turn &&
-    r.scope.session === location.session && (!head || r.run === head.run)));
-  return <Library layout={layout} location={location} access={access} stale={data.stale} call={client.call}
-    pane={pane === "library" ? "artifacts" : pane === "reply" ? "reply" : "window"} windows={windows} work={work}
-    invalidation={revision} run={run} selection={pane === "outline" && windows.length ? { name: windows[0] } : undefined}/>;
-}
-
-function Work({ chat, turn, talk, anchor }: Place) {
-  const app = useApp();
-  const data = useReaderBoard({ chat, turn, talk });
-  const { steer, board, problem } = data;
-  const [selected, select] = useState<{ owner: Data["steer"]; cursor: BoardSelection | null }>();
-  const cursor = selected?.owner === steer ? selected.cursor : null;
-  const focus = (next: BoardSelection | null) => select({ owner: steer, cursor: next });
-  const [dismissed, dismiss] = useState<Set<number>>(new Set());
-  useLayoutEffect(() => {
-    select(undefined);
-    dismiss(new Set());
-  }, [steer]);
-  const base = talk ? ["talk", talk.session, talk.run, talk.generation] : turn ? ["turn", turn] : [];
-  const [, run, generation, session, , seq] = anchor;
-  const head = run && one(board.heads.filter(h => h.run === run && h.generation === generation && h.scope.session === session));
-  const item = head && (seq ? one(board.rows.filter(r => r.head === head && String(r.seq) === seq)) : head);
-  const unavailable = problem !== null && !steer.source.signal || steer.problem === commandWords.access;
-  const goTurn = (id: string) => app.go({ page: "turns", chat, at: [id] });
+function Company({ session, chat, mode, direct, revision, chosen, select }: Selection & {
+  session: SessionClient; chat: string; mode: Mode; direct: boolean; revision: number;
+}) {
+  const snapshot = useSessionSnapshot(session);
+  const actors = snapshot.actors.filter(actor => actor.id !== "lead");
+  const actor = actors.find(a => a.id === (chosen ?? "director")) ?? (!chosen ? actors[0] : undefined);
+  const author = actors.find(a => a.id === "author");
+  const director = actors.find(a => a.id === "director");
+  if (snapshot.status !== "live") return <p role="status">The company is {snapshot.status}.</p>;
   return <>
-    <nav class="rpe-live-links" aria-label={words.live}>
-      <strong class={turn ? undefined : "rpe-live-repeat"}>{words.live}{turn && " · " + brief(turn)}</strong>
-      {talk && !run && <Button size="sm" onClick={() => app.go({ page: "assistant", chat, at: [talk.session] })}>
-        {commandWords.back}</Button>}
-      {(turn || run) && <Button size="sm" onClick={() => app.go({ page: "live", chat, at: run ? base : [] })}>
-        {run ? commandWords.back : words.all}</Button>}
-      {chat && (turn ? <Button size="sm" variant="ghost" onClick={() => goTurn(turn)}>{events.turn}</Button>
-        : <span class="rpe-live-repeat"><Button size="sm" variant="ghost" onClick={() => app.go({ page: "turns", chat })}>{words.turns}</Button></span>)}
-      {chat && <Button size="sm" variant="ghost" onClick={() => app.go({ page: "sessions", chat })}>{words.sessions}</Button>}
-      <Button size="sm" variant="ghost" onClick={() => app.go({ page: "jobs", chat })}>{words.jobs}</Button>
-      {(unavailable || steer.stale && !data.loading && (data.stale || problem || !idleBoard(steer.source.page))) && <Button size="sm" onClick={() => app.go({ page: "runtime", chat })}>
-        {words.runtime}</Button>}
-      {head && item ? <Button size="sm" disabled={data.loading || data.stale || !!steer.panel}
-        onClick={() => focus(observeSelection(data, item.id, head.id))}>
-        {events.inspect} · {brief(head.run)}{seq && " · " + brief(seq)}</Button>
-        : run && !data.loading && !unavailable && <span role="status">{events.unavailable}</span>}
-    </nav>
-    {chat && <FailureLines failures={data.failures.filter(f => !dismissed.has(f.seq))} onOpenTurn={goTurn}
-      onDismiss={seq => dismiss(new Set(data.failures.filter(f => f.seq === seq || dismissed.has(f.seq)).map(f => f.seq)))}/>}
-    {unavailable ? <div class="rpe-live-links">
-      <span role="alert">{brief(problem ?? commandWords.access, 512)}</span>
-      <Button onClick={data.reopen ?? data.refresh}>{words.refresh}</Button>
-    </div> : <MobileStatus.Provider value={{ pane: !cursor && (run || talk || !chat) ? "operators" : undefined, requireTarget: !!run }}>
-      <Layouts data={chat ? { ...data, failures: [] } : data} selection={cursor} focus={focus}
-        column={props => <Column {...props} reader={steer.source}/>}
-        inspect={row => app.go({ page: "live", chat,
-          at: [...base, "run", row.run, row.generation, row.scope.session, "event", String(row.seq)] })}
-        panes={(layout, pane, target) => pane === "agent" ? <Agent data={data} cursor={cursor} target={target}/>
-          : <Inspector data={data} cursor={cursor} target={target} layout={layout} pane={pane}/>}/>
-    </MobileStatus.Provider>}
+    {mode !== "Outline & Draft" && <div class="g-roster" role="group" aria-label="View as">
+      <small>View as</small>
+      {actors.map(a => <button key={a.id} aria-pressed={actor === a} onClick={() => select(a.id)}>{actorName(a)}</button>)}
+    </div>}
+    {mode === "Outline & Draft" ? <Outline session={session} snapshot={snapshot} author={author} /> :
+      !actor ? <p role="status">Waiting for the company.</p> :
+      <Scene key={JSON.stringify([actor.id, actor.conversationId])} {...{ actor, session, chat, direct, mode, revision }}
+        director={director} author={author} />}
+  </>;
+}
+
+function Scene({ actor, session, chat, direct, mode, revision, director, author }: {
+  actor: ActorSummary; session: SessionClient; chat: string; direct: boolean; mode: Mode;
+  revision: number; director?: ActorSummary; author?: ActorSummary;
+}) {
+  if (mode === "Sidecar") return <Sidecar {...{ actor, session, chat, direct }} />;
+  return <Stage {...{ actor, session, chat, revision, director, author }} table={mode === "Tabletop"} />;
+}
+
+function Gathering({ catalog, chat, direct, mode, revision, chosen, select }: Selection & {
+  catalog: CatalogClient; chat: string; direct: boolean; mode: Mode; revision: number;
+}) {
+  const { client } = useApp();
+  const { sessions, status } = useCatalogSnapshot(catalog);
+  const [result, set] = useState<{ catalog: CatalogClient; id?: string; user?: string; error?: string }>();
+  const current = result?.catalog === catalog ? result : undefined;
+  const opened = useConversation(catalog, current?.id);
+  useEffect(() => {
+    if (status !== "live") return;
+    const request = new AbortController();
+    const { signal } = request;
+    async function find() {
+      const user = current?.user ?? (await client.call("GET /api/v1/status/session", {}, { signal })).user;
+      const valid = (row: SessionSummary) => row.kind === "story" && !row.archived &&
+        row.scope.user === user && row.scope.chat === chat;
+      const row = sessions.find(valid) ?? (await client.rawJson<{ sessions: SessionSummary[] }>("GET",
+        "/api/v1/rph/sessions?" + new URLSearchParams({ kind: "story", chat, archived: "false", limit: "1" }), undefined, signal)).sessions.find(valid);
+      if (!signal.aborted) set({ catalog, user, id: row?.id });
+    }
+    void find().catch(error => { if (!signal.aborted) set({ catalog, error: errorWords(error) }); });
+    return () => request.abort();
+  }, [catalog, client, chat, sessions, status]);
+  const error = current?.error || opened?.error;
+  if (error) return <p role="alert">{error}</p>;
+  if (status !== "live") return <p role="status">Company connection · {status}</p>;
+  if (current && !current.id) return <p>The stage opens when this chat starts a story turn.</p>;
+  if (!opened?.client) return <p role="status">Opening the company…</p>;
+  return <Company key={current?.id} {...{ session: opened.client, chat, direct, revision, mode, chosen, select }} />;
+}
+
+function Live({ chat, turn }: { chat: string; turn?: string }) {
+  const { client, go } = useApp();
+  const daemon = useRpeDaemon(client);
+  const [chosen, select] = useState<string>();
+  const [mode, choose] = useState<Mode>(turn ? "Turn Review" : modes[0]);
+  const [revision, refresh] = useState(0);
+  useEffect(() => onChatChange(client, chat, () => refresh(n => n + 1)), [client, chat]);
+  return <>
+    <header class="g-head">
+      <h1>Live</h1>
+      <nav aria-label="Gathering">{modes.map(label => <button key={label} aria-pressed={mode === label}
+        onClick={() => choose(label)}>{label}</button>)}</nav>
+      <small>{daemon.catalog ? daemon.direct ? "Direct" : "Relay" : "Connecting"}</small>
+    </header>
+    {daemon.problem && <p role="alert">{daemon.problem} <button onClick={daemon.retry}>Retry</button></p>}
+    {mode === "Turn Review" ? <Review chat={chat} turn={turn} revision={revision} /> :
+      daemon.catalog && <Gathering {...{ chat, mode, revision, chosen, select }} direct={daemon.direct} catalog={daemon.catalog} />}
+    <footer>{(["turns", "sessions", "jobs"] as const).map(page =>
+      <button onClick={() => go({ page, chat })}>{page[0].toUpperCase() + page.slice(1)}</button>)}</footer>
   </>;
 }
 
 export function LivePage({ chat, at = [] }: { chat: string | null; at?: readonly string[] }) {
-  const app = useApp();
-  const scoped = at[0] === "turn";
-  const turn = scoped ? at[1] : undefined;
-  const talk = at[0] === "talk" ? { session: at[1], run: at[2], generation: at[3] } : undefined;
-  const anchor = talk ? at.slice(4) : scoped ? at.slice(2) : at;
-  const valid = (!talk || chat === null && at.length >= 4 && (!anchor.length ||
-    anchor[1] === talk.run && anchor[2] === talk.generation && anchor[3] === talk.session)) &&
-    (chat === null || !!chat.trim()) && (!scoped || !!chat && !!turn) && at.every(s => s.trim()) &&
-    (!anchor.length || anchor[0] === "run" && (anchor.length === 4 ||
-      anchor.length === 6 && anchor[4] === "event" && /^\d+$/.test(anchor[5])));
-  return <div class="lre-stack rpe-page" data-page="live">
-    {valid ? <Work key={JSON.stringify([chat, turn, talk])} chat={chat} turn={turn} talk={talk} anchor={anchor}/> : <>
-      <span role="alert">{events.unavailable}</span>
-      <Button onClick={() => app.go({ page: "live", chat })}>{words.live}</Button>
-    </>}
+  const { go } = useApp();
+  const turn = at[0] === "turn" ? at[1] : undefined;
+  return <div class="rpe-page gathering" data-page="live">
+    {at[0] === "talk" && at[1] ? <RphChatDesk chat={chat} kindFilter="assistant" scopeFilter={chat ? "chat" : "none"}
+      initialSessionId={at[1]} evidence /> : chat ? <Live key={JSON.stringify([chat, turn])} {...{ chat, turn }} /> :
+      <><h1>Live</h1><p>Open a chat to join its company.</p>
+        <button onClick={() => go({ page: "jobs", chat: null })}>Global jobs</button></>}
   </div>;
 }

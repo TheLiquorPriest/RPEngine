@@ -7,7 +7,7 @@
 // page does, in the same words of refusal. RPE writes the user's lore only on his word: each writing tool's text says he is asked first. Words:
 // `.tools/<tool>.md`, `.tools/lore_pages.md`, `.prompts/lore_pages-answers.md`.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { BuildLoreOps } from "../../build/lore/routes";
 import { oneOf, type Reply, TEXT, WHOLE } from "../../iface/kit";
 import type { LoreIndexOps } from "../../lore/index-routes";

@@ -10,7 +10,7 @@ import { Button } from "../frontend/components";
 import type { ConnectionShown, Effort, GoOnAsk, GoOnReply, HaltedTurn, ResumePoint, TurnMore } from "../shared/api";
 import { replyOf, type RpeClient } from "./client";
 import { EffortSelect, effortsForModel, ModelPicker, type ModelPickerModel } from "./model-picker";
-import { replyErrorWords } from "./trace-view";
+import { replyErrorWords } from "./live/turn-words";
 import { clock, counted, duration, errorWords, limitCount, limitName, num } from "./words";
 
 /** The line that heads the offer: why the turn stopped before it finished. */

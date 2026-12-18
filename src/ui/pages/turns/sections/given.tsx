@@ -1,6 +1,6 @@
 import type { RunShown, TurnReply } from "../../../../shared/api";
 import { Button } from "../../../../frontend/components";
-import type { RunNode } from "../../../live-model";
+import type { RunNode } from "../../../live/types";
 import { EachRun } from "../parts";
 import { Folder } from "../folder";
 import { LoreMapRows, NAMED_PARTS, PromptBySlice } from "../prompt-parts";

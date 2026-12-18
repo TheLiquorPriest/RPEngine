@@ -5,7 +5,7 @@
 // when asked.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { WorldDoc } from "../../src/shared/world";
 import { dataOf, rig, texts, world, wordsFromFiles } from "./rig";
 

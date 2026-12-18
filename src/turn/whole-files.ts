@@ -6,7 +6,8 @@
 // Isolated in its own file to keep edits in `turns.ts` / `lane.ts` surgical alongside parallel work.
 
 import type { Database } from "bun:sqlite";
-import type { ListedDefinition } from "rp-harness/contract";
+import type {  } from "../app/host-contracts";
+type ListedDefinition = Awaited<ReturnType<import("./lane").PlacingHarness["definitions"]["list"]>>[number];
 import { liveKind, shape } from "../app";
 import { isRecord } from "../shared/json";
 import { isWholeFileDefinitionPath, sortWholeFileNames } from "../shared/moves";

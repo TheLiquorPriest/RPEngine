@@ -72,6 +72,9 @@ function layout(db: Database, inspect = false): Layout {
       `SELECT count(*) AS n FROM sqlite_schema WHERE (type='table' AND name IN ('${tables.join("','")}'))
         OR (type='trigger' AND name IN ('${triggers.join("','")}')) OR (type='index' AND name IN ('${indexes.join("','")}'))`,
     ).get()?.n;
+    // Fresh stores skip retired Work and Talk DDL. Existing tables still
+    // participate in the integrity check and backup inventory.
+    if (n === 0 && [36, 40, 43].includes(step.version) && recorded?.has(step.version)) continue;
     if (n === 0 && !recorded?.has(step.version)) {
       ended = true;
       continue;
@@ -97,7 +100,7 @@ function layout(db: Database, inspect = false): Layout {
     `SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('${inventory.join("','")}')`,
   ).get()?.n;
   const issued = recorded && db.query("SELECT 1 FROM migration WHERE area='retention' AND version=1").get();
-  if (issued || found) {
+  if (found) {
     // The creator uses a separate area starting at Harness 39. Either area
     // may still be waiting for its last migration on the first joined open.
     if (!result.tables.includes("trace_projection") || !issued || found !== inventory.length) result.state = "partial";

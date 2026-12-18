@@ -5,7 +5,7 @@
 // first, none is lost: a field given replaces the one before, and a run is kept by its own id, a continue's beside the
 // first, never over it. Retention orders turn folders by when the record says the turn was received (`retention.ts`).
 
-import type { JsonValue, Scope } from "rp-harness/contract";
+import type { JsonValue, Scope } from "rp-harness/contracts";
 import { isRecord } from "../shared/json";
 import type { TreeFiles } from "./files";
 

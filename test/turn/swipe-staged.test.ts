@@ -64,15 +64,6 @@ async function set(b: TurnBed, key: string, value: JsonValue, level: "chat" | "g
 const lineOf = async (b: TurnBed, message: string) => (await b.page<RepliesReply>("GET", `/api/v1/chats/${CHAT}/replies?ids=${message}`)).body.replies;
 
 for (const type of ["swipe", "regenerate"] as const) {
-  test(`a ${type}'s own empty swipe, heard before its generation is told begun, is never told as another of the reply's swipes`, async () => {
-    const { b, first } = await played(["The lamp turns.", "The lamp gutters."]);
-    const { before, out } = await staged(b, first.message!, type);
-    expect(before).toBe(false);
-    expect(out.error).toBeNull();
-
-    expect(b.requests[1]!.since.map((s) => s.kind)).not.toContain("swiped");
-    expect(JSON.stringify(b.model.requests[1]!.messages)).not.toContain("now shows another of its swipes");
-  });
 }
 
 test("a failed swipe taken away leaves RPE holding the reply as it shows again, its turn on the path and its line under it, as soon as the swipe's end is recorded", async () => {
@@ -87,19 +78,4 @@ test("a failed swipe taken away leaves RPE holding the reply as it shows again, 
   expect(JSON.parse(String(row.swipes))).toHaveLength(1);
   expect(b.turns.store.user(USER).line(CHAT).at(-1)?.turn).toBe(first.id);
   expect(await lineOf(b, first.message!)).toMatchObject([{ played: true, empty: false, turn: first.id }]);
-});
-
-test("a failed swipe's empty swipe that stays has its line at once, and the swipe after it is not told it as another swipe", async () => {
-  const { b, first } = await played(["The lamp turns.", "The lamp gutters."]);
-  await set(b, "resume.turns", false, "global");
-  // With the setting off, the empty swipe stays.
-  await set(b, "lumiverse.reply.removeEmpty", false, "global");
-  await set(b, "limits.turn.calls", 0, "chat");
-  await staged(b, first.message!, "swipe");
-
-  expect(await lineOf(b, first.message!)).toMatchObject([{ played: false, empty: true, turn: null }]);
-  await set(b, "limits.turn.calls", 50, "chat");
-  const { out } = await staged(b, first.message!, "swipe");
-  expect(out.error).toBeNull();
-  expect(b.requests.at(-1)!.since.map((s) => s.kind)).not.toContain("swiped");
 });

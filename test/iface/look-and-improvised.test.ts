@@ -12,7 +12,8 @@
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import type { AgentRef, ChatHit, HostTool, JsonObject, LoreEntry, LoreHit, Scope, ToolCtx } from "rp-harness/contract";
+import type { AgentRef, ChatHit, HostTool, LoreEntry, LoreHit, ToolCtx } from "../../src/shared/host-contracts";
+import type { JsonObject, Scope } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { castTools } from "../../src/cast/index";
 import { CAST_STORE_AREA } from "../../src/cast/fold";
@@ -43,8 +44,8 @@ interface FourSourceRig {
   writes: WriteQueue;
   turnId: string;
   tools: Map<string, HostTool>;
-  call(toolName: string, args: JsonObject, agent?: AgentRef): Promise<import("rp-harness/contract").ToolResult>;
-  lanesOf(toolName: string, args: JsonObject, agent?: AgentRef): Promise<readonly import("rp-harness/contract").CallLane[]>;
+  call(toolName: string, args: JsonObject, agent?: AgentRef): Promise<import("../../src/shared/host-contracts").ToolResult>;
+  lanesOf(toolName: string, args: JsonObject, agent?: AgentRef): Promise<readonly import("../../src/shared/host-contracts").CallLane[]>;
 }
 
 /** Sets up store + engineTools + storyTools + castTools all wired to `createNearLook` over all four sources. */

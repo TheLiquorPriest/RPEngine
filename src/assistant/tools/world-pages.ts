@@ -6,7 +6,7 @@
 // page shows them as they are. Words:
 // `.tools/<tool>.md`, `.tools/world_pages.md`, `.prompts/world_pages-answers.md`.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { systemsAt } from "../../iface/systems";
 import type { Reply } from "../../iface/kit";
 import { TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";

@@ -4,7 +4,7 @@
 
 import { Database } from "bun:sqlite";
 import { resolve } from "node:path";
-import type { JsonValue, Log } from "rp-harness/contract";
+import type { JsonValue, Log } from "rp-harness/contracts";
 import { LiveHub, WriteQueue } from "../../src/app";
 import type { Migration } from "../../src/app/migrations";
 import { BUILD_MIGRATIONS } from "../../src/build/schema";

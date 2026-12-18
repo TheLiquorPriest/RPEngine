@@ -24,7 +24,7 @@ import type { Arrival, SwapFacts } from "./recovery/unit-install";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
-import type { JsonValue, Log } from "rp-harness/contract";
+import type { JsonValue, Log } from "rp-harness/contracts";
 import type { BuildRead } from "../shared/build-identity";
 import { BuildEvidence, unavailable } from "./build-identity";
 import { selection, type BuildSlots } from "./build-identity-wire";

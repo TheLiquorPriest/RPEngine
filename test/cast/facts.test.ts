@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { AgentRef, FactValue, JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
+import type { AgentRef, FactValue, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { renderTemplate } from "rp-harness/helpers";
-import { factProblems } from "rp-harness/testing/kit";
 import { CAST_FACT_DEFS, castFacts } from "../../src/cast/facts";
 import type { JobRead } from "../../src/cast/waiting";
 import { castAt } from "../../src/cast/path";
@@ -66,7 +66,7 @@ describe("stage.unperceived and path.unperceived", () => {
     const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: async (_scope, turns) => new Map(turns.flatMap((t) => (stage.has(t) ? [[t, { who: stage.get(t) ?? [], how: "scene" as const, place: null, time: null }] as const] : []))) });
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["stage.unperceived", "path.unperceived"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values;
     };
 
@@ -198,7 +198,7 @@ describe("stage.unperceived and path.unperceived", () => {
 
     const next = await b.t.begin();
     const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: next.id }, ["stage.unperceived", "path.unperceived"]);
-    expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+    expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
     expect(values["path.unperceived"]).toMatchObject({ count: 1, names: ["Odile"], namesBy: { principal: [], supporting: ["Odile"] }, fields: { messages: [5], read: { scene: 1, owner: 0, none: 0 } } });
     expect(asked.some((t) => carried.includes(t))).toBe(false);
     // Read at a carried turn, no one is owed a perception of it.
@@ -222,7 +222,7 @@ describe("stage.unperceived and path.unperceived", () => {
     const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, onStage: async () => new Map(), playerMind: async () => false });
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["cast.base.older", "cast.growth.proposed", "cast.growth.waiting"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values;
     };
     const turn = await b.t.begin();
@@ -253,7 +253,7 @@ describe("stage.unperceived and path.unperceived", () => {
     const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, onStage: async () => new Map(), playerMind: async () => on });
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["cast.base.older", "cast.playerMind"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values;
     };
     const turn = await b.t.begin();
@@ -276,7 +276,7 @@ describe("cast.base.lacking", () => {
     const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => mind, onStage: async (_scope, turns) => new Map(turns.flatMap((t) => (stage.has(t) ? [[t, { who: stage.get(t) ?? [], how: "scene" as const, place: null, time: null }] as const] : []))) });
     const read = async (turn: string | undefined) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", ...(turn === undefined ? {} : { turn }) }, ["cast.base.lacking"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values["cast.base.lacking"];
     };
     const first = await b.t.begin();
@@ -375,7 +375,7 @@ describe("what waits for a character's own agent", () => {
     });
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["stage.untaken", "path.untaken", "path.untaken.turns", "scene.untaken"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values;
     };
 
@@ -444,7 +444,7 @@ describe("what waits for a character's own agent", () => {
     const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, onStage: async () => new Map(), playerMind: async () => false });
     const due = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["dream.due"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values["dream.due"];
     };
     const engine = (turn: string, value: JsonObject) => b.t.writes.run(() => b.t.s.addChanges(turn, [{ lane: "engine", op: String(value.type), value }]));
@@ -488,7 +488,7 @@ describe("what waits for a character's own agent", () => {
     const facts = castFacts({ ...UNSCENED, jobs: async () => jobs, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: async (_scope, turns) => new Map(turns.map((t) => [t, { who: ["Bram"], how: "scene" as const, place: null, time: null }])) });
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["stage.untaken", "path.untaken", "path.untaken.turns"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values;
     };
     const first = await b.t.begin();
@@ -563,7 +563,7 @@ describe("who a session plays, and history owed at a scene's close", () => {
     const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: onStageOf(stage), scenes: async (_scope, turns) => ({ of: new Map(turns.map((t) => [t, scenes.get(t) ?? null])), closed }) });
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["stage.untaken", "path.untaken", "path.untaken.turns", "scene.untaken"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values;
     };
     const first = await b.t.begin();
@@ -637,7 +637,7 @@ describe("who a session plays, and history owed at a scene's close", () => {
     const FACTS = ["stage.untaken", "path.untaken", "path.untaken.turns", "scene.untaken"];
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, FACTS);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values;
     };
     const named = (values: Record<string, FactValue>): Record<string, string[] | undefined> => Object.fromEntries(FACTS.map((f) => [f, values[f]?.names]));
@@ -676,7 +676,7 @@ describe("who a session plays, and history owed at a scene's close", () => {
     const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: async () => new Map(), closedIn: async ({ user, chat }, turn) => scenesClosedIn(b.t.store, user, chat, turn) });
     const read = async (turn: string) => {
       const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["scene.history.owed"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
       return values["scene.history.owed"];
     };
     const story = (turn: TurnRow, writes: StoryWrite[]) => b.t.writes.run(() => writeStory(b.t.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, writes));

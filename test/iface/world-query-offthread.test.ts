@@ -7,7 +7,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FilesPort, JsonObject, Scope, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject, Scope } from "rp-harness/contracts";
+import type { ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { Workers } from "../../src/app/workers/pool";
 import { readLimits } from "../../src/app/workers/reads";
@@ -45,6 +46,15 @@ function threadOn(file: string): { path: string; jobs: FoldJob[]; run(brief: Sto
     },
   };
 }
+
+// These tests exercise the actual callable surface returned by engineTools.
+function assertRunnable(tool: unknown): asserts tool is { run(args: JsonObject, ctx: ToolCtx): Promise<ToolResult> } {
+  if (!tool || typeof tool !== "object" || !("run" in tool) || typeof tool.run !== "function") {
+    throw new Error("Expected a runnable world tool");
+  }
+}
+
+type FilesPort = Parameters<typeof compiledSpot>[0]["files"] & Parameters<typeof loadGuidance>[0];
 
 /** Minimal read-only FilesPort backed by shipped RPE guidance for `compiledSpot`. */
 function shippedFilesPort(): FilesPort {
@@ -128,6 +138,7 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     );
     const callTool = async (name: string, args: JsonObject, turnId: string) => {
       const tool = tools.get(name)!;
+      assertRunnable(tool);
       const ctx: ToolCtx = {
         scope: { user: USER, chat: CHAT, session: "s-1", turn: turnId },
         agent: { id: "gm-1", definition: "gm" },
@@ -217,7 +228,9 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
     const resQuests = await callWq({ at: "quests" });
     expect(resQuests.error).toBeFalsy();
     expect(resQuests.content.map((c) => (c.type === "text" ? c.text : "")).join("\n")).toContain("The sealed letter");
-    expect(away.jobs.length).toBeGreaterThan(0);
+    // Unlike historical place evidence, current quest status is materialized.
+    expect(s.projections.native(CHAT, headTurn.id)).toBe(true);
+    expect(away.jobs).toHaveLength(0);
     expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
 
     const binding = LORE_MIGRATIONS.find((m) => m.version === 10)!;
@@ -233,6 +246,7 @@ test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quest
       },
       reads: { workers, store, files: filesPort }, store: s, env: store.env, writes,
       files: shippedTexts(), search: stateScan, ...PORTS, due: timeDue(store) })).find((tool) => tool.name === "world_query")!;
+    assertRunnable(workerTool);
     const query = (args: JsonObject) => workerTool.run(args, { scope, agent: { id: "gm-1", definition: "gm" }, run: "run-1",
       callId: "read", signal: new AbortController().signal, onUpdate() {} });
     store.dropCaches();
@@ -350,6 +364,7 @@ test("compiledSpot and WORLD_QUERY fold 12+ distinct historical fact turns (> st
     );
     const callTool = async (name: string, args: JsonObject, turnId: string) => {
       const tool = tools.get(name)!;
+      assertRunnable(tool);
       const ctx: ToolCtx = {
         scope: { user: USER, chat: CHAT, session: "s-1", turn: turnId },
         agent: { id: "gm-1", definition: "gm" },
@@ -468,6 +483,7 @@ test("a held question rechecks the actual trial, reality, authorization and gene
       },
     });
     const tool = tools.find((t) => t.name === "world_query")!;
+    assertRunnable(tool);
     const ctx: ToolCtx = { scope, agent: { id: "a", definition: "gm" }, signal: new AbortController().signal, run: "r", callId: "c", onUpdate() {} };
     const named = { at: "bram", reality: "r2", depth: "full" };
     const args = { ...named, trial: "test" };

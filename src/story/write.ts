@@ -14,7 +14,8 @@
 // not written again: the answer names that item and says it stands. Its receipt (plan §5.2) is each
 // operation's number, its op and the id it wrote under.
 
-import type { AgentRef, CallLane, JsonObject, JsonValue } from "rp-harness/contract";
+import type { AgentRef, CallLane } from "../shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
 import { NUMBER, OBJECT, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { classifyStoryOp, improviseBoxFlags, summarizeNear } from "../iface/improvise";

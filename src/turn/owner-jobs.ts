@@ -9,7 +9,7 @@
 // is taken back with the whole edit, the store recording the changes reversing it at the chat's head,
 // citing what they undo; nothing recorded is taken away.
 
-import type { JobView } from "rp-harness/contract";
+import type { JobView } from "../app/host-contracts";
 import { route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
 import { isRecord } from "../shared/json";
@@ -136,13 +136,13 @@ export function ownerJobOps(turns: Turns) {
     /** What a job recorded, change by change, with what undid each and what an Undo of it would do now, beside the gap checks, consents and rules the job was told. */
     async changes(user: string, id: string) {
       const job = await jobOf(user, id);
-      const limits = await turns.talks.limits(job.scope);
+      const limits = await turns.receipts.limits(job.scope);
       const words = await playAnswers(RPE_GUIDANCE);
       const candidatesAtRead = candidates(user, job, limits);
       if (!candidatesAtRead) throw new RouteError(503, "unavailable");
       const { db } = turns.store;
       const s = turns.store.user(user);
-      const { rows, units, deferred } = turns.talks.jobUnits(user, candidatesAtRead, limits);
+      const { rows, units, deferred } = turns.receipts.jobUnits(user, candidatesAtRead, limits);
       if (deferred.size) throw new RouteError(503, "unavailable");
       const tools = new Map<number, string>();
       const changes = candidatesAtRead.map(id => {
@@ -176,7 +176,7 @@ export function ownerJobOps(turns: Turns) {
       }
       if (previews.size) {
         requireEvidence([...stamps].every(([chat, stamp]) => s.undoStamp(chat) === stamp), "stale");
-        const current = turns.talks.jobUnits(user, ids, limits);
+        const current = turns.receipts.jobUnits(user, ids, limits);
         requireEvidence(JSON.stringify(candidates(user, job, limits)) === JSON.stringify(ids) && ids.every(id =>
           JSON.stringify(units.get(id)) === JSON.stringify(current.units.get(id))), "stale");
       }
@@ -238,15 +238,15 @@ export function ownerJobOps(turns: Turns) {
       const job = await jobOf(user, id);
       const changeId = Number(change);
       if (!Number.isSafeInteger(changeId) || !belongs(user, job, changeId)) throw new RouteError(404, `Job ${job.id} recorded no change ${change}.`);
-      return await undoAnswer(await turns.talks.undoAll(user, [changeId], (member) => belongs(user, job, member), await turns.talks.limits(job.scope), signal, { kind: "job", job: job.id, scope: job.scope }));
+      return await undoAnswer(await turns.receipts.undoAll(user, [changeId], (member) => belongs(user, job, member), await turns.receipts.limits(job.scope), signal, { kind: "job", job: job.id, scope: job.scope }));
     },
     /** Undoes all a job recorded that is not taken back yet, the newest first, as the user's own, by the same road, one whole group at a time. */
     async undoAll(user: string, id: string, signal?: AbortSignal) {
       const job = await jobOf(user, id);
-      const limits = await turns.talks.limits(job.scope);
+      const limits = await turns.receipts.limits(job.scope);
       const ids = candidates(user, job, limits);
       if (!ids) return await undoAnswer({ changes: [], left: [{ code: "not_reversible" }] });
-      return await undoAnswer(await turns.talks.undoAll(user, ids.reverse(), (member) => belongs(user, job, member), limits, signal, { kind: "job", job: job.id, scope: job.scope }));
+      return await undoAnswer(await turns.receipts.undoAll(user, ids.reverse(), (member) => belongs(user, job, member), limits, signal, { kind: "job", job: job.id, scope: job.scope }));
     },
   };
 }

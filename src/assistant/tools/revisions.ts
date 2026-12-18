@@ -7,7 +7,7 @@
 // `revision_drop` the Author reaches), so a definition's `out_of_reach:` of this one leaves that in reach (plan §7 point 28).
 // Words: `.tools/<tool>.md`, `.tools/revisions.md`, `.prompts/revisions-answers.md`.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import type { Reply } from "../../iface/kit";
 import { TEXT, YES_NO } from "../../iface/kit";
 import type { CorrectionPreview } from "../../turn/correction-preview";

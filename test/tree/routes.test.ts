@@ -11,9 +11,8 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
-import { createHarness } from "rp-harness";
-import type { FileProblem, Harness, RuleView, SessionView } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import { definitionReads } from "../../src/turn/rph/definitions-api";
+import type { FileProblem, RuleView, SessionView } from "../../src/shared/host-contracts";
 import { NO_SESSION } from "../../src/turn";
 import type { App, RunningServer } from "../../src/app";
 import type { FileVersionsReply, VersionedFilesReply } from "../../src/shared/api";
@@ -80,7 +79,7 @@ describe("the Files page's routes", () => {
   /** What a test sets as found wrong in the files, as the listing and a write's answer say it; null: as RPH finds it. */
   let flagged: FileProblem[] | null = null;
   /** RPH's harness over the bed's files. */
-  let harness: Harness;
+  let harness: ReturnType<typeof definitionReads>;
   const scopeOf = (chat: string | null) => ({ user: OWNER, chat: chat ?? NO_CHAT, session: NO_SESSION });
 
   const call = async <T>(method: string, path: string, body?: unknown, headers: Record<string, string> = page): Promise<{ status: number; body: T }> => {
@@ -111,12 +110,7 @@ describe("the Files page's routes", () => {
             suggestions = new TreeSuggestions({ db: a.db, writes: a.writes, now: a.now });
             const chats = new TreeChats(a.db, a.writes, a.paths.files);
             port = treeFiles({ files: a.paths.files, user: OWNER, chats, turnFolder: async () => null, writes: a.writes, now: a.now });
-            // RPH's own reading of the files: its harness over the tree's file port, with a folder host for what the files do not give.
-            await mkdir(join(a.paths.root, "rph-host", "host"), { recursive: true });
-            await writeFile(join(a.paths.root, "rph-host", "host", "facts.json"), JSON.stringify({ defs: [], values: {} }));
-            const host = await createFolderHost({ dir: join(a.paths.root, "rph-host"), user: OWNER });
-            // The folder host keeps no tools of a no-chat scope's; the bed has no tools to list.
-            harness = createHarness({ ...host, files: port, tools: { ...host.tools, all: async () => [] } });
+            harness = definitionReads({ files: port, tools: { all: async () => [] } }, async () => ({ default: null, connections: [] }));
             const stack = (_user: string, chat: string | null, agent: string) => harness.definitions.stack(scopeOf(chat), agent);
             const apply = async (_user: string, chat: string) => {
               if (open === null) return { session: null };

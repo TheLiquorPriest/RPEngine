@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import type { AgentRef, FileOp } from "rp-harness/contract";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { FileOp } from "rp-harness/contracts";
+import { KIT_SEED } from "./fixtures";
 import { CHATS_FOLDER, NOTES_FOLDER, TreeNotes } from "../../src/tree/index";
 import { KIT_NAMES, type LaidTree, layTree } from "./fixtures";
 

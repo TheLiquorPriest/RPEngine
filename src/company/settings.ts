@@ -6,7 +6,8 @@
 // the one reader of the config levels, as every area reads its own. Code reads the dials and lays them out for the gm lane; what is
 // played, and when, is the gm's to decide by its guidance.
 
-import type { FilesPort, Log, Scope } from "rp-harness/contract";
+import type { FilesPort, Log } from "rp-harness/contracts";
+import type { Scope } from "../app/host-contracts";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { OFFSCREEN_MODES, type OffscreenMode } from "../cast/record";

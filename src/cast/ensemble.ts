@@ -5,7 +5,8 @@
 // reading, as everything of the cast is, so a group follows the path as the session it names does.
 
 import { createHash } from "node:crypto";
-import type { AgentRef, Scope } from "rp-harness/contract";
+import type { AgentRef } from "../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
 import type { Store } from "../store";

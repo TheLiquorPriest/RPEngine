@@ -6,7 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { ENGINE_TOOLS, Lines, SHIPPED_GUIDANCE } from "../../src/iface/index";
 import { splitFile } from "../../src/iface/texts";
 import { readPart, renderView } from "../../src/store/words";

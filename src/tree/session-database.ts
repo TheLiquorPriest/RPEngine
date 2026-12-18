@@ -11,7 +11,7 @@
 
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { DurablePort } from "rp-harness/contract";
+import type { DurablePort } from "../shared/host-contracts";
 import { isMissing } from "../app/disk";
 import type { ChatFolders } from "./chats";
 import { CHATS_FOLDER, id8, JOBS_FOLDER, SESSIONS_FOLDER } from "./layout";
@@ -47,16 +47,18 @@ export interface SessionDatabaseDeps {
 export function sessionDatabases(deps: SessionDatabaseDeps): DurablePort {
   return {
     async file(owner) {
-      if ("chat" in owner) {
+      if (owner.chat !== undefined) {
         const folders = deps.folders(owner.user, owner.chat);
         if (folders === null) return join(deps.files, CHATS_FOLDER, NOT_PLACED, id8(owner.chat), SESSION_DATABASE);
         return join(deps.files, CHATS_FOLDER, folders.character, folders.chat, SESSION_DATABASE);
       }
+      if (!owner.session) throw new Error("Missing session id");
       const session = safeId("session", owner.session);
       return join(deps.files, JOBS_FOLDER, SESSIONS_FOLDER, session, SESSION_DATABASE);
     },
 
     async earlier(owner) {
+      if (!owner.session) throw new Error("Missing session id");
       const session = safeId("session", owner.session);
       if (owner.chat === undefined) return join(deps.files, JOBS_FOLDER, SESSIONS_FOLDER, session, SESSION_DATABASE);
       const folders = deps.folders(owner.user, owner.chat);

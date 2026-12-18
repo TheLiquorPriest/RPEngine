@@ -5,7 +5,7 @@
 // the lore index has not been built yet), (3) story record, and (4) chat history. Wired by
 // `src/turn/lane.ts` into `engineTools`, `storyTools`, and `castTools` via `NearLookPort`.
 
-import type { ChatHit, ChatQuery, LoreEntry, LorePort, Scope } from "rp-harness/contract";
+import type { ChatHit, ChatQuery, LoreEntry, LorePort, Scope } from "../app/host-contracts";
 import { CastRecord, charactersOf, chatLine } from "../cast/record";
 import { castAt } from "../cast/path";
 import { isGone, kindIs, placeOfEntity } from "../engine/scope";
@@ -104,7 +104,7 @@ function foldedStateOf(store: Store, ask: NearAsk): StoreState | null {
   const u = store.user(ask.scope.user);
   if (u.chat(ask.scope.chat) === null) return null;
   const turn = ask.scope.turn;
-  const job = ask.agent.job ?? null;
+  const job = (ask.agent as import("../shared/api").AgentRef).job ?? null;
   if (turn !== undefined && u.turn(turn)?.chat === ask.scope.chat) {
     return u.stateFor(turn, job).state;
   }
@@ -172,7 +172,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
           }
         }
         if (NEAR_CAST_OPS.has(ask.kind)) {
-          const castRec = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null));
+          const castRec = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), (agent as import("../shared/api").AgentRef).job ?? null));
           const queryTokens = nearTokens([ask.name, ask.words ?? ""].join(" "));
           for (const c of chars) {
             if (!namesNear(ask.name, c.name, nearDistance)) continue;

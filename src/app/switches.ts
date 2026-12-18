@@ -16,7 +16,7 @@
 
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import type { Switchable, SwitchesPort } from "rp-harness/contract";
+import type { Switchable, SwitchesPort } from "./host-contracts";
 import { LIMIT_DEFAULTS } from "./config";
 import type { WriteQueue } from "./database";
 

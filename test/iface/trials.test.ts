@@ -12,7 +12,8 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, HostTool, JsonObject, JsonValue, ToolCtx } from "rp-harness/contract";
+import type { AgentRef, HostTool, ToolCtx } from "../../src/shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { TrialProducer, TrialTransition } from "../../src/iface/trials";
 import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
@@ -740,7 +741,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     expect(texts(offTime).join("\n")).toContain("offstage");
 
     // (f) Release the reply -> "left-open" is automatically dropped!
-    await b.turns.ledger.onReleased(scope, { length: 5, form: "tags", by: gm });
+    b.turns.ledger.captureReleaseWatermark(scope.user, scope.turn!);
     await b.turns.ledger.settled();
 
     const ledger1 = await b.turns.ledger.read(BED_USER, BED_CHAT, turn1.id);

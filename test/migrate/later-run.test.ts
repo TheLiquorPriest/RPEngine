@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ConnectionsDoc, StoredConnection } from "rp-harness/contract";
+import type { ConnectionsDoc, StoredConnection } from "../../src/app/connections";
 import { dataPaths } from "../../src/app/config";
 import { modelsPort } from "../../src/app/connections";
 import { SecretsFile } from "../../src/app/secrets";

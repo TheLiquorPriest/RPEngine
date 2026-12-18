@@ -4,7 +4,7 @@
 // The provider is a stand-in on a local port this test makes; every name and key is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { ModelLimits } from "rp-harness/contract";
+import type { ModelLimits } from "../../src/shared/host-contracts";
 import { type ConnectionShown, type ConnectionsShown, type ConnectionTested, connectionRoutes } from "../../src/app";
 import { openTurnBed, type TurnBed } from "../turn/bed";
 import { bearer, makeBed, makeKey, NO_TAG_CHECKS, testModelLayer } from "./helpers";

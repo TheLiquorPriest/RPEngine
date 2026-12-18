@@ -13,7 +13,7 @@
 // What the extension says back (it took the registration, or refused it and why, and what it is
 // missing) is logged once each time it changes, and kept for RPE's pages.
 
-import type { Clock, HistoryRange } from "rp-harness/contract";
+import type { Clock, HistoryRange } from "../../shared/host-contracts";
 import { AuthRefused, bearerOf, LIVE_USER, rawRoute, route, RouteError, shape, type App, type Area } from "../../app";
 import type { LumiverseAccounts } from "../../app/accounts";
 import type { SettingsReader } from "../../app/config-read";

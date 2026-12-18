@@ -6,7 +6,7 @@ import type { BoardKey, BoardPath, BoardRead } from "../../../shared/board";
 import type { Activity } from "../../../shared/turn-activity";
 import type { HaltedTurn, LiveEvent, TurnReply } from "../../../shared/api";
 import { sourceId } from "../../board/read";
-import { endedWords } from "../../trace-view";
+import { endedWords } from "../../live/turn-words";
 
 /** Keep only the oldest wait's summary and count on the line. */
 interface Waiting {

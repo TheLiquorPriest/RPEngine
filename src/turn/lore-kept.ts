@@ -14,7 +14,8 @@
 // prompt part `.prompts/activated-lore.md` from the fields `sceneFields` gives.
 
 import { createHash } from "node:crypto";
-import type { JsonObject, TraceRecord } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { TraceRecord } from "../app/host-contracts";
 import type { Fields } from "../app/guidance";
 import { isRecord } from "../shared/json";
 

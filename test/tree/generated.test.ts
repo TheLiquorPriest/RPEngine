@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PromptMap, RawLayout } from "rp-harness/contract";
+import type { PromptMap, RawLayout } from "../../src/shared/host-contracts";
 import { GeneratedFiles, promptMapFields } from "../../src/tree/generated";
 import { CHATS_FOLDER } from "../../src/tree/index";
 import { type LaidTree, layTree } from "./fixtures";

@@ -4,8 +4,7 @@ import { type CallAuth, type Infer, jobView, problemsOf, RouteError, runScope, s
 import { SERVER_SETTING_DEFS } from "../app/config";
 import { isRecord } from "../shared/json";
 import { digest, EvidenceError, requireEvidence, same } from "./evidence/scope";
-import { livePress, ownerPage, ownerScope } from "./authority/owner";
-import { jobFailure } from "./job-failure";
+import { livePress, ownerPage, ownerScope } from "./rooms/board-compat";
 import type { JobRoutesDeps } from "./job-routes";
 
 const id = shape.text({ blank: false });
@@ -77,13 +76,11 @@ export function jobPoint(store: JobRoutesDeps["turns"]["store"], user: string, i
 export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { auth: CallAuth; user: string; signal: AbortSignal },
   id: string, query: Selection): Promise<Reply> {
   const { user, auth, signal } = call;
-  const { authority, store } = turns;
+  const { store } = turns;
   try {
     signal.throwIfAborted();
-    const owner = authority?.current();
-    requireEvidence(auth.user === user && (!authority || auth.credential && owner?.user === user), "forbidden");
-    const limits = authority?.jobReadLimits();
-    const bytes = limits ? limits.bytes : shared().value(SERVER_SETTING_DEFS.boardReadBytes);
+    requireEvidence(auth.user === user, "forbidden");
+    const bytes = shared().value(SERVER_SETTING_DEFS.boardReadBytes);
     requireEvidence(typeof bytes === "number" && bytes > 0 && Number.isSafeInteger(bytes), "unavailable");
     const bounded = (reply: Reply) => {
       if (Buffer.byteLength(JSON.stringify(reply)) > bytes) throw new RouteError(413, "oversize");
@@ -92,10 +89,10 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
     const input = Buffer.byteLength(JSON.stringify([id, query]));
     if (input > bytes) throw new RouteError(413, "oversize");
 
-    const point = jobPoint(store, user, id, Math.min(bytes, limits?.documentBytes ?? bytes));
+    const point = jobPoint(store, user, id, bytes);
     const { job, size, current } = point;
     const { session, chat, turn } = job.scope;
-    if (!authority) {
+    {
       ownerPage(turns.app, auth, user, signal);
       const active = checked(job, query);
       if (!active) return bounded({ job, observation: null, lastCallError: null });
@@ -107,38 +104,6 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
       return bounded({ job, observation: { job: id, scope: job.scope,
         press: { ...press, attempt: press.attempt ?? press.generation } }, lastCallError: null });
     }
-    requireEvidence(owner, "forbidden");
-    const result = await authority.read(auth, {
-      kind: "run", operation: "run-heads", depth: "summary", id, run: id, session, turn, chat: chat ?? null,
-      generation: owner.generation,
-    }, signal, async scope => {
-      requireEvidence(scope.user === user && scope.session === session && Object.hasOwn(scope, "chat")
-        && scope.chat === chat && scope.turn === turn && scope.path.turn === turn && scope.generation === owner.generation, "stale");
-      const active = checked(job, query);
-      if (job.state === "failed") {
-        // A missing trace cannot invalidate an independently authorized job.
-        const reply = Buffer.byteLength(JSON.stringify({ job, observation: null, lastCallError: "" }));
-        const remaining = bytes - input - 2 * size - reply;
-        try {
-          return { diagnostic: await jobFailure(turns, authority, auth, signal, scope, job, remaining) };
-        } catch {
-          signal.throwIfAborted();
-          return;
-        }
-      }
-      const { target } = job;
-      const { attempt, epoch } = scope.path;
-      if (!active || !authority.steering || !target || target.generation !== scope.generation || !attempt) return;
-      const pin = turns.env.owner?.live?.activation(scope, { kind: "job", id, generation: target.generation });
-      if (!pin) return;
-      return { pin, observation: { job: id, scope: job.scope,
-        press: { generation: target.generation, rev: target.rev, chat: chat ?? null, epoch, attempt,
-          ...(turn && { turn }), ...(target.run && { run: target.run }) } } };
-    });
-    signal.throwIfAborted();
-    requireEvidence(current() && same(owner, authority.current())
-      && !result?.pin?.signal.aborted, "stale");
-    return bounded({ job, observation: result?.observation ?? null, lastCallError: result?.diagnostic?.() ?? null });
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof RouteError) throw error;

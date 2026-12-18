@@ -7,7 +7,7 @@
 // layout is switched off.
 
 import { loadGuidance } from "../app/guidance";
-import type { Scope } from "rp-harness/contract";
+import type { Scope } from "../app/host-contracts";
 import type { JsonObject } from "../shared/json";
 import type { Store } from "../store";
 import { allSpans, itemView, storyClock } from "../story/kit";

@@ -4,7 +4,7 @@
 // time/duration is stripped from the returned structured data. When called by the Assistant or when
 // `turn.figuresToAgents` is on, figures are kept intact.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { NO_CHAT } from "../tree";
 import { turnSettings } from "../turn/settings";
 import type { AssistantCall } from "./kit";

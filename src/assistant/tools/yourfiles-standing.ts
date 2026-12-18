@@ -3,7 +3,8 @@
 // now", and the agents' suggestions answered as the Files page answers them. Each calls the service the page's routes call
 // (`src/tree/service.ts`). Words: `.tools/<tool>.md`, `.tools/yourfiles.md`, `.prompts/yourfiles-answers.md`.
 
-import type { AgentWay, JsonObject, RunAs } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { AgentWay, RunAs } from "../../app/host-contracts";
 import { AGENT_WAYS } from "../../agents/inspect";
 import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import type { TreeSuggestion } from "../../tree/suggestions";

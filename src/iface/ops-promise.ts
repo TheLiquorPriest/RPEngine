@@ -11,7 +11,7 @@
 // - `promises`: lists outstanding Promises oldest first, with filters (`at`, `for`, `turn`, `trial`),
 //   who stands in or on each now, whether a delivery was begun, and the `deliver` call JSON.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
 import { hasOwn, isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";

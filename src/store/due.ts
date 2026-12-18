@@ -105,8 +105,13 @@ function crossing(ctx: ReadContext, who: string, need: string, line: number, fro
  * Everything but the schedules' slots that falls due in `(from, to]`: futures, arrivals, needs, endings, fading; each with the levels
  * it concerns (a part of the tree lists it where one of them is in that part; none named, only a list of the whole world does).
  */
-function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeView, from: number, to: number): { entry: DueEntry; refs: (string | null)[] }[] {
+export const projectedDue = new WeakMap<StoreState, (from: number, to: number, slots: boolean) => ReturnType<typeof otherDue> | undefined>();
+
+export function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeView, from: number, to: number, finite = false): { entry: DueEntry; refs: (string | null)[] }[] {
+  const indexed = finite ? undefined : projectedDue.get(state)?.(from, to, false);
+  if (indexed) return indexed;
   const world = ctx.world;
+  const until = finite ? Infinity : to;
   /** The tree ref words name: an id, or a name of someone or a place. */
   const refOf = (words: string): string | null => {
     const said = words.trim().toLowerCase();
@@ -119,7 +124,7 @@ function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeV
   };
   const out: { entry: DueEntry; refs: (string | null)[] }[] = [];
   for (const f of futuresOf(store, state)) {
-    if (!(f.due > from && f.due <= to)) continue;
+    if (!(f.due > from && f.due <= until)) continue;
     const refs = f.who.map(refOf);
     const where = f.place === null ? null : refOf(f.place);
     const who = refs.flatMap((r) => (r !== null && r.startsWith("entity:") ? [r.slice("entity:".length)] : []));
@@ -127,7 +132,7 @@ function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeV
   }
   // A principal out of view whose recorded intention has a time in the span: who, from where, and where it means to be. Nothing is applied: what it did meanwhile is the Author's to say.
   for (const a of awayOf(store, state)) {
-    if (!(a.until > from && a.until <= to)) continue;
+    if (!(a.until > from && a.until <= until)) continue;
     const to_ = a.nameRefs.find((r) => r.startsWith("place:")) ?? null;
     const comes = a.ref !== null ? [a.ref] : [];
     const what: JsonValue = { character: a.name ?? a.character, ...(a.placeRef !== null ? { from: a.placeRef } : a.whereabouts !== null ? { from: a.whereabouts } : {}), ...(to_ !== null ? { to: to_ } : {}), ...(a.intention !== null ? { intention: a.intention } : {}) };
@@ -138,7 +143,7 @@ function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeV
     const ref = `entity:${id}`;
     // An effect recorded with an end (a loan, a grant, a permission), ending in the span.
     for (const r of e.relations) {
-      if (typeof r.until === "number" && r.until > from && r.until <= to) out.push({ entry: { at: r.until, kind: "ending", who: [id], what: { relation: r.type, to: r.to } }, refs: [ref, `entity:${r.to}`] });
+      if (typeof r.until === "number" && r.until > from && r.until <= until) out.push({ entry: { at: r.until, kind: "ending", who: [id], what: { relation: r.type, to: r.to } }, refs: [ref, `entity:${r.to}`] });
     }
     // A need that rises with time, crossing the line it alerts at: the POV's, and anyone whose need was recorded.
     if (id === world.pov || isRecord(e.fields.needs)) {
@@ -158,7 +163,7 @@ function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeV
   }
   // Open orders whose due time falls in the span (4.74): listed so the Author/Clerk knows they have arrived.
   for (const o of openOrdersOf(state.world)) {
-    if (!(o.due > from && o.due <= to)) continue;
+    if (!(o.due > from && o.due <= until)) continue;
     const fromRef = o.from !== "" ? refOf(o.from) : null;
     const who = [o.who, ...(fromRef !== null && fromRef.startsWith("entity:") ? [fromRef.slice("entity:".length)] : [])];
     const what: JsonValue = { id: o.id, what: o.what, qty: o.qty, from: o.from, amount: formatMoney(o.cents, world.currency), paid: o.paid };
@@ -168,7 +173,7 @@ function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeV
 }
 
 /** What time brings due over the store's states: what the world state and the engine's tools take as `due`. */
-export function timeDue(store: Store): DueSource {
+export function timeDue(store: Store, slotsOnly = false): DueSource {
   return {
     due(state, span, at, most, except = []) {
       const doc = store.env.worlds(state.world.revision);
@@ -208,14 +213,21 @@ export function timeDue(store: Store): DueSource {
         }
         return slots[slot] ?? null;
       };
-      const { starts, more } = slotStarts(chatWorld(ctx), chatSchedulesIn(ctx), span.from, span.to, most, (schedule, slot) => entryOf(schedule, slot) !== null);
+      const indexed = !slotsOnly && at === null && !except.length && projectedDue.get(state)?.(span.from, span.to, true);
       const slots: DueEntry[] = [];
-      for (const i of starts) {
-        const entry = entryOf(i.schedule, i.slot);
-        if (entry !== null) slots.push({ at: i.at, ...entry });
+      let more: number | null = 0;
+      if (indexed) {
+        for (const row of indexed) slots.push(row.entry);
+      } else {
+        const page = slotStarts(chatWorld(ctx), chatSchedulesIn(ctx), span.from, span.to, most, (schedule, slot) => entryOf(schedule, slot) !== null);
+        more = page.more;
+        for (const i of page.starts) {
+          const entry = entryOf(i.schedule, i.slot);
+          if (entry !== null) slots.push({ at: i.at, ...entry });
+        }
       }
       // The rest of what falls due, each kind kept to the part asked about.
-      const others = otherDue(store, ctx, state, view, span.from, span.to)
+      const others = slotsOnly ? [] : otherDue(store, ctx, state, view, span.from, span.to)
         .filter((o) => (root === null || o.refs.some((r) => r !== null && inside(r))) && !o.refs.some((r) => r !== null && listedElsewhere(r)))
         .map((o) => o.entry)
         .sort((a, b) => a.at - b.at);

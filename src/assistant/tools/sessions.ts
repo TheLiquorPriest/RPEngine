@@ -3,7 +3,8 @@
 // for and one undone. The tools call the page's own functions (`sessionOps`), so a close is the user's own change in the story record,
 // placed after the chat's newest turn, exactly as the page's close is.
 
-import type { Carry, JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
+import type { Carry } from "../../app/host-contracts";
 import { oneOf, TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
 import { resolveStandingSession } from "../../turn/housekeeping";
 import { sessionOps } from "../../turn/session-routes";

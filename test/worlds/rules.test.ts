@@ -3,7 +3,8 @@
 // Every world and chat here is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import { type EngineDeps, engineTools, shippedTexts, stateScan } from "../../src/iface/index";
 import { presetAdjudication } from "../../src/shared/adjudication";
 import { D20_COLUMNS, d20Schema } from "../../src/shared/d20";

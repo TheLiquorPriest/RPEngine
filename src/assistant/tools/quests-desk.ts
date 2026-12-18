@@ -5,7 +5,7 @@
 // in the story's own words of refusal. The quests' stages are the Author's to move (a talk of a chat finds the world tools with tool_search); the
 // page has no write. Words: `.tools/<tool>.md`, `.tools/quests_desk.md`, `.prompts/quests_desk-answers.md`.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { type Reply, TEXT, WHOLE } from "../../iface/kit";
 import type { QuestsOps } from "../../quests/routes";
 import type { AssistantCall, AssistantFamily } from "../kit";

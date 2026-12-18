@@ -5,7 +5,8 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { TemplatePart } from "../../src/app/guidance";
-import type { AgentRef, JsonObject } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { CAST_START_DEFAULTS } from "../../src/cast/kit";
 import { type CastViewInput, type CastViewName, castViews } from "../../src/cast/views";
 import type { WorldDoc } from "../../src/shared/world";

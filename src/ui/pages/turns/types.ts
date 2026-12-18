@@ -3,7 +3,7 @@
 import type { ComponentChildren } from "preact";
 import type { FolderEntry, RequestReply, StageTurn, TurnLoreRow, TurnReply, TurnUseReply } from "../../../shared/api";
 import type { ReviewShown } from "./review";
-import type { RunNode } from "../../live-model";
+import type { RunNode } from "../../live/types";
 import type { NoticeLines } from "../../notice-words";
 
 /** A model call's request as the harness kept it and rebuilt it: every message as it was sent, and each tool declared with the file its words came from. */

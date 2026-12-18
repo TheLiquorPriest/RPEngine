@@ -32,7 +32,7 @@
 //                              player character's place that are in one
 // A scope naming a past turn reads every one of them as that turn would have (C-10): its line, its changes, its runs.
 
-import type { AgentRef, FactDef, FactsPort, FactValue, Scope } from "rp-harness/contract";
+import type { AgentRef, FactDef, FactsPort, FactValue, Scope } from "../app/host-contracts";
 import { worldAt } from "../cast/secrets";
 import { TIMELAPSE_ACTION } from "../engine/turn";
 import { own } from "../engine/pack-kit";

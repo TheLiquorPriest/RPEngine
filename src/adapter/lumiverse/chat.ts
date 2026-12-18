@@ -18,7 +18,8 @@
 // the hits' texts are read from Lumiverse; hits come oldest first. After the words' hits, and within the limit, come the messages nearest the query in meaning (`how: "meaning"`), where an
 // embedding connection is set.
 
-import type { ChatHit, ChatInfo, ChatMessage, ChatPort, ChatQuery, ChatRole, HistoryRange, Scope } from "rp-harness/contract";
+import type { ChatHit, ChatInfo, ChatMessage, ChatPort, ChatQuery, ChatRole, HistoryRange } from "../../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import type { IndexFeed } from "./index-feed";
 import type { LumiverseReads } from "./reads";

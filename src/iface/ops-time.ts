@@ -11,7 +11,7 @@
 // sets the clock as well (`settingClock`); until something has, a chat with no world keeps a date
 // nobody chose, so an answer gives a time as how long it is from now, never as that date.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { calendarOf, clockOfSeconds, clockOfStamp, clockPlus, clockSeconds, formatClock, placeOffset } from "../engine/calendar";
 import { own } from "../engine/pack-kit";
 import { authorLines } from "../engine/player-events";

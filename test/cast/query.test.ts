@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { castAt } from "../../src/cast/path";
 import { castingItemId, type CastWrite, charactersOf } from "../../src/cast/record";
 import { type Bench, CHAT, dataOf, openBench, texts, USER, wordsFromFiles } from "./rig";

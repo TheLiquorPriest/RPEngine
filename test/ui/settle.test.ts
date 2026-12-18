@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import type { TurnReply } from "../../src/shared/api";
-import { applyRead, EMPTY_LIVE, runsOf } from "../../src/ui/live-model";
+import { applyRead, EMPTY_HISTORY, runsOf } from "../../src/ui/live/types";
 import { RpeError } from "../../src/ui/client";
 import { NO_FOLDER, NO_SETTLE, newestOnPath, type SettleShown, settleNow, TurnsView, type TurnsViewProps, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
 import { askingClient, settle } from "./asking";
@@ -27,7 +27,7 @@ function turnPage(turn: TurnReply, over: Partial<TurnViewProps> = {}) {
   const pressed: unknown[] = [];
   const props: TurnViewProps = {
     turn,
-    runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id),
+    runs: runsOf(applyRead(EMPTY_HISTORY, turn), turn.id),
     problem: null,
     now: turn.timings.ended ?? 0,
     folder: NO_FOLDER,

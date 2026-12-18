@@ -14,7 +14,8 @@
 // every area one `SettingsReader` over the tree's levels (`src/tree/settings.ts`).
 
 import { readFileSync } from "node:fs";
-import type { FilesPort, JsonValue, LayerLevel, Log, Scope, UserScope } from "rp-harness/contract";
+import type { FilesPort, JsonValue, LayerLevel, Log, UserScope } from "rp-harness/contracts";
+import type { Scope } from "./host-contracts";
 import { readText } from "./disk";
 import { type Declared, decidesAt, isMapping, isNamedPart, type Mapping, mergedConfig, type Names, namesSet, type NumberSettings, pathOf, type SettingRead, takenValue } from "./setting-list";
 import { yamlMapping } from "./yaml";

@@ -7,10 +7,11 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, relative, sep } from "node:path";
 import { loadGuidance, type Guidance } from "../../src/app/guidance";
-import { createHarness, type Harness } from "rp-harness";
+import { definitionReads } from "../../src/turn/rph/definitions-api";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
-import type { DefinitionKeySource, DefinitionPartView, FactDef, FactValue, LayerLevel, RunAs, Scope } from "rp-harness/contract";
-import { createFolderHost, type FolderHost } from "rp-harness/hosts/folder";
+import type { DefinitionKeySource, DefinitionPartView, FactDef, FactValue, RunAs } from "../../src/shared/host-contracts";
+import type { LayerLevel, Scope } from "rp-harness/contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { shippedPlaces } from "../../src/tree/shipped";
 
 /** RPE's own shipped folder. */
@@ -87,8 +88,6 @@ export interface LoaderGuidance extends Guidance {
 }
 
 export interface OpenSet {
-  host: FolderHost;
-  harness: Harness;
   scope: Scope;
   /** The guidance of the chat, as RPH loads it now. */
   guidance(): LoaderGuidance;
@@ -122,19 +121,17 @@ export async function openSet(texts: ReadonlyMap<string, string>, options: SetOp
     writeFileSync(at, text, "utf8");
   };
   mkdirSync(levelDir(dir, "chat"), { recursive: true });
-  // RPH's folder host reads a shipped level's workflows from `.workflows/`; RPE's shipped level keeps them in `workflows/` (`SHIPPED_FOLDERS`).
-  for (const [path, text] of texts) put("shipped", path.startsWith("workflows/") ? `.${path}` : path, text);
+  for (const [path, text] of texts) put("shipped", path, text);
   mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
   writeFileSync(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: CHARACTER }));
   const facts = (values: Record<string, FactValue>): void => writeFileSync(join(dir, "host", "facts.json"), JSON.stringify({ defs: options.defs ?? [], values: { [CHAT]: values } }));
   facts({});
-  const host = await createFolderHost({ dir, user: USER });
-  // RPH's harness over the same host gives what the loader's own reading of the set gives besides the parts: the problems it finds, the rules in force, each definition and each agent's stack.
-  const harness = createHarness(host);
+  const files = guidanceFiles(dir, USER, CHARACTER);
+  const harness = definitionReads({ files, tools: { all: async () => [] } }, async () => ({ default: null, connections: [] }));
   // Bare FolderHost registers no RPE host tools; tool/family name checks against RPE's full registry run on the composed TurnBed in shipped.test.ts and purposes.test.ts.
   const UNKNOWN_HOST_TOOL = /and there is no (?:tool|family of tools) of that name\. It is left out\.$/;
   const guidance = (): LoaderGuidance => ({
-    ...loadGuidance(host.files, SCOPE),
+    ...loadGuidance(files, SCOPE),
     problems: async () => (await harness.problems(SCOPE)).filter((p) => !UNKNOWN_HOST_TOOL.test(p.message)).map((p) => ({ path: p.path, message: p.message })),
     rules: async () => (await harness.rules.list(SCOPE)).map((r) => ({ name: r.name, path: r.path, inForce: r.inForce, ...(r.why === undefined ? {} : { why: r.why }) })),
     definition: async (name, run) => {
@@ -159,14 +156,11 @@ export async function openSet(texts: ReadonlyMap<string, string>, options: SetOp
     stack: async (agent, opts) => ({ entries: await harness.definitions.stack(SCOPE, agent, opts) }),
   });
   return {
-    host,
-    harness,
     scope: SCOPE,
     guidance,
     put,
     facts,
     close: async () => {
-      await host.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };

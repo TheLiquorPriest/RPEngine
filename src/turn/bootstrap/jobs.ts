@@ -15,7 +15,8 @@
 // store beside RPH's own record of its jobs; their records are read a page at a time from RPE's one job
 // table.
 
-import type { AgentRef, JobRefusal, JobState, JobView, JsonValue, Scope, Usage } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
+import type { AgentRef, JobRefusal, JobState, JobView, Scope, Usage } from "../../app/host-contracts";
 import { portTexts, readConfig } from "../../app/config-read";
 import { loadGuidance } from "../../app/guidance";
 import { harnessSettings } from "../../app/setting-list";

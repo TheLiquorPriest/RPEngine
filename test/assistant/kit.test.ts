@@ -3,7 +3,9 @@
 // receipt is data and the call's details. Every name is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, LayerLevel, RunScope, ToolResult } from "rp-harness/contract";
+import type { JsonObject, LayerLevel } from "rp-harness/contracts";
+import type { RunScope } from "../../src/shared/host-contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import type { App } from "../../src/app";
 import { type AssistantDeps, type AssistantFamily, familyTools, receipt, TALK_SESSION } from "../../src/assistant/kit";
 import { ASSISTANT_DEFAULTS } from "../../src/assistant/settings";

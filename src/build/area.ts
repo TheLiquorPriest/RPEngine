@@ -3,7 +3,8 @@
 // (`src/worlds/area.ts`): Build takes the world service it hands out and writes no world file of its own. Its model jobs run as RPH jobs of no
 // chat (`jobs/model.ts`): what their agents are given by name and the tools they hold are this area's fills.
 
-import type { FilesPort, JobsApi, JobView, RunScope } from "rp-harness/contract";
+import type { FilesPort, RunScope } from "rp-harness/contracts";
+import type { JobsApi, JobView } from "../shared/host-contracts";
 import type { Area } from "../app";
 import type { WorldDoc } from "../shared/world";
 import type { Store } from "../store";

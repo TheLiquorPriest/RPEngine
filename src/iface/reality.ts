@@ -6,7 +6,8 @@
 // that character stands in, present or left there marked away. Of any other it is told nothing, not even that it is there. Who it plays
 // is the world's person the cast binds the character to, by that person's id: another of the same name elsewhere is someone else.
 
-import type { AgentRef, Scope } from "rp-harness/contract";
+import type { AgentRef } from "../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import type { EntityId, RevisionId } from "../shared/ids";
 import { ENSEMBLE_DEFINITION } from "../shared/cast-group";
 import type { WorldDoc } from "../shared/world";
@@ -40,7 +41,7 @@ export type BoundPerson = (scope: Scope, plays: string) => string | null;
 /** What `reachable` reads of a call: its scope, whom its agent plays, the cast's binding of that character, and the worlds. */
 export interface Reacher {
   scope: Scope;
-  agent: Pick<AgentRef, "plays">;
+  agent: Partial<AgentRef> & { plays?: string };
   deps: { person?: BoundPerson; env: { worlds: (revision: RevisionId) => WorldDoc | undefined } };
 }
 

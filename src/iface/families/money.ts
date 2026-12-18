@@ -5,7 +5,7 @@
 // gift past what is held, an account closed with money on it, credit its lending rules turn down)
 // is applied all the same and reported.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { CLASS_TRAITS, FINANCE_EVENTS, isAccountClass, isCredit, ROLE_RIGHTS } from "../../shared/finance";
 import { isRecord } from "../../shared/json";
 import type { LedgerEvent, PostingLine } from "../../shared/ledger";

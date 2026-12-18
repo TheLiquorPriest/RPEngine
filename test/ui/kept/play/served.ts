@@ -7,7 +7,8 @@
 // Every chat, world and user here is invented.
 
 import { expect } from "bun:test";
-import type { HostTool, JsonObject, ToolCtx } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { HostTool, ToolCtx } from "../../../../src/app/host-contracts";
 import { LiveHub, RouteError } from "../../../../src/app";
 import { chatsRoutes, jobsRoutes, worldsRoutes } from "../../../../src/build";
 import { engineTools, shippedTexts, stateScan } from "../../../../src/iface/index";
@@ -124,9 +125,9 @@ export function servedRpe(): ServedRpe {
     async apply(chat, turn, operations) {
       const s = bed.store.user(USER);
       const tools = new Map((await engineTools({ store: s, env: bed.store.env, writes: bed.writes, files: shippedTexts(), search: stateScan, ...PORTS })).map((t) => [t.name, t]));
-      const tool = tools.get("world_apply") as HostTool;
-      const call: ToolCtx = { scope: { user: USER, chat, session: "session-1", turn }, agent: { id: "author-1", definition: "author" }, run: turn, callId: `call-${++asked}`, signal: new AbortController().signal, right: "yes", onUpdate: () => undefined };
-      const out = await tool.run(asHarnessPasses(tool, { operations }), call);
+      const tool = tools.get("world_apply") as unknown as HostTool;
+      const call: ToolCtx = { scope: { user: USER, chat, session: "session-1", turn }, agent: { id: "author-1", definition: "author" }, run: turn, callId: `call-${++asked}`, signal: new AbortController().signal, right: "yes" };
+      const out = await tool.run(asHarnessPasses(tool as Parameters<typeof asHarnessPasses>[0], { operations }), call);
       expect(out.error).toBeUndefined();
     },
     async tie(turn) {

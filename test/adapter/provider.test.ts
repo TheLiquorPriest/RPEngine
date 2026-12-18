@@ -5,7 +5,7 @@
 // Lumiverse reads it (`test/standin/steps.ts`).
 
 import { afterEach, describe, expect, test } from "bun:test";
-import type { PassRequest, PassSink } from "rp-harness/contract";
+import type { PassRequest, PassSink } from "../../src/shared/host-contracts";
 import { modelsEndpoint, providerEndpoint, type ProviderDeps, type TurnPlayer } from "../../src/adapter/lumiverse/provider";
 import { TAG_FIELD, textHash, type Tag } from "../../src/adapter/lumiverse/wire";
 import { FakeClock } from "../standin/clock";

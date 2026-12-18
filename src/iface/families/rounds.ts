@@ -5,7 +5,7 @@
 // who acts more than once in a round, one who acts out of the order, a blow at someone beyond the map's reach.
 // Where the fight is on a grid that counts rounds, the clock moves by those rounds, in seconds.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import type { LedgerEvent } from "../../shared/ledger";
 import { mapSettingsOf } from "../../shared/maps";

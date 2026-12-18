@@ -5,7 +5,7 @@
 // and heading; docs_read reads a document, or one section of it by heading, a page at a time. Both are local: nothing is read from the
 // network, and where Lumiverse's folder is not set the answer says so. Every tool here only reads.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { oneOf, type Reply, TEXT, WHOLE } from "../../iface/kit";
 import { rank, termsOf } from "../../shared/docs-rank";
 import type { AssistantCall, AssistantFamily } from "../kit";

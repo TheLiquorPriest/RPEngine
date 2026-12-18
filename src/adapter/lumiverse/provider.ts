@@ -11,7 +11,7 @@
 // reply to the response as the turn goes, streamed or whole as the request asked; a reply asked for
 // whole is given the hold, so its turn ends before Lumiverse's ten minutes.
 
-import type { Clock, PassError, PassRequest, PassSink, PromptRole, Usage as PassUsage } from "rp-harness/contract";
+import type { Clock, PassError, PassRequest, PassSink, PromptRole, Usage as PassUsage } from "../../shared/host-contracts";
 import { isRecord, type JsonObject } from "../../shared/json";
 import type { HistoryWindow, TurnStarts } from "./answer";
 import type { HeardGenerations } from "./heard";
@@ -19,7 +19,7 @@ import type { Feedback, FeedbackFor } from "./feedback";
 import type { LoreCheck } from "./lore-check";
 import { rawLayout } from "./layout";
 import type { HintFor } from "./hint";
-import type { RawLayout } from "rp-harness/contract";
+import type { RawLayout } from "../../shared/host-contracts";
 import { receive, Refused, type Cut, type ModelRooms, type PromptReads } from "./receipt";
 import { streamedReply, wholeReply, type ReplyStream, type Usage } from "./stream";
 import { readTag, TAG_FIELD, type Role, type Tag, type TagLore } from "./wire";

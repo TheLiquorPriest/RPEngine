@@ -9,21 +9,17 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { statSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OAuthCredential, ProviderAuthInteraction, ProviderStreams } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import { YAML } from "bun";
-import { createHarness } from "rp-harness";
-import type { ConnectionsDoc, ModelChoice, SecretsDoc } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
-import { createTestHarness } from "rp-harness/testing/rig";
+import { modelsApi } from "../../src/turn/rph/models-api";
 import type { App, ConnectionShown, ConnectionsShown, RunningServer } from "../../src/app";
 import type { SignInStart, SignInState } from "../../src/shared/api";
 import { connectionRoutes, prepareDataFolder } from "../../src/app";
 import { walk } from "../../src/app/archive";
-import { bearer, type Bed, makeBed, makeKey, NO_TAG_CHECKS, OWNER, storedKey, testModelLayer } from "./helpers";
+import { bearer, type Bed, makeBed, makeKey, NO_TAG_CHECKS, OWNER } from "./helpers";
 
 const KEY = "sk-invented-key-0123456789abcdef";
 const HEADER_VALUE = "proxy-secret-value-fedcba9876543210";
@@ -35,8 +31,8 @@ const FLOOR = { id: "floor", name: "Floor model", provider: "deepseek", auth: "k
 const LOCAL = { id: "local", name: "Local server", provider: "openai-compatible", auth: "none", baseUrl: "http://127.0.0.1:1234/v1", reported: { "local-model": { maxTokens: 4096 } } };
 const SIGNINS = { anthropic: { type: "oauth", access: "invented-access", refresh: "invented-refresh", expires: 1 } };
 // As the layer gives them (RPH `src/model/book.ts`): a connection's headers by name alone, their values with the secrets by the connection's id. The contract's document types do not say so yet.
-const DOC = { v: 1, default: "floor", connections: [{ ...FLOOR, headers: ["X-Proxy-Token", "X-Dropped"] }, LOCAL] } as unknown as ConnectionsDoc;
-const SECRETS = { v: 1, keys: { floor: KEY }, headers: { floor: { "X-Proxy-Token": HEADER_VALUE } }, signins: SIGNINS } as unknown as SecretsDoc;
+const DOC = { v: 1, default: "floor", connections: [{ ...FLOOR, headers: ["X-Proxy-Token", "X-Dropped"] }, LOCAL] };
+const SECRETS = { v: 1, keys: { floor: KEY }, headers: { floor: { "X-Proxy-Token": HEADER_VALUE } }, signins: SIGNINS };
 
 /** Every file of the tree agents see, as text. */
 async function treeText(app: App): Promise<string> {
@@ -46,7 +42,7 @@ async function treeText(app: App): Promise<string> {
 
 /** The connection routes as the composition mounts them: over a layer, for the user the app's config names. */
 function routesOf(app: App) {
-  return connectionRoutes(testModelLayer(app.models), NO_TAG_CHECKS, () => app.config.lumiverse.user ?? "", app.log);
+  return connectionRoutes(modelsApi(app), NO_TAG_CHECKS, () => app.config.lumiverse.user ?? "", app.log);
 }
 
 describe("connections", () => {
@@ -106,29 +102,18 @@ describe("connections", () => {
   });
 
   test("a connection saved for one user is not listed for another, and its key is not given for another", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "rpe-connections-"));
-    // A host serves one user, so each user's layer stands on its own host; both are over RPE's one port.
-    const host = await createFolderHost({ dir: join(dir, "owner"), user: OWNER });
-    const otherHost = await createFolderHost({ dir: join(dir, "other"), user: OTHER });
-    try {
-      // RPH's own model layer over RPE's port; nothing here calls a provider.
-      const fetch = (async () => Response.json({}, { status: 401 })) as unknown as typeof globalThis.fetch;
-      const layer = createHarness({ ...host, models: app.models }, { fetch }).models;
-      const otherLayer = createHarness({ ...otherHost, models: app.models }, { fetch }).models;
-      const mine = await layer.save(OWNER, { name: "Floor model", provider: "deepseek", auth: "key", model: "deepseek-v4-flash" }, KEY);
-      expect((await otherLayer.list(OTHER)).connections).toEqual([]);
-      expect(await storedKey(app.models)(OTHER, mine.id)).toBeNull();
-      const theirs = await otherLayer.save(OTHER, { name: "Local server", provider: "openai-compatible", auth: "none", baseUrl: "http://127.0.0.1:1234/v1" });
-      expect([(await layer.list(OWNER)).connections.map((c) => c.id), (await otherLayer.list(OTHER)).connections.map((c) => c.id)]).toEqual([[mine.id], [theirs.id]]);
-      expect([await storedKey(app.models)(OWNER, mine.id), await storedKey(app.models)(OTHER, mine.id)]).toEqual([KEY, null]);
-      // Each one's document stands under his own name in the global config.
-      const global = YAML.parse(await readFile(app.paths.globalConfig, "utf8")) as { models: Record<string, ConnectionsDoc> };
-      expect(Object.fromEntries(Object.entries(global.models).map(([user, doc]) => [user, doc.connections.map((c) => c.id)]))).toEqual({ [OWNER]: [mine.id], [OTHER]: [theirs.id] });
-    } finally {
-      await host.close();
-      await otherHost.close();
-      await rm(dir, { recursive: true, force: true });
-    }
+    const layer = modelsApi(app), otherLayer = modelsApi(app);
+    const storedKey = async (user: string, id: string) =>
+      (await app.models.loadSecrets({ user }) as typeof SECRETS | null)?.keys[id as keyof typeof SECRETS.keys] ?? null;
+    const mine = await layer.save(OWNER, { name: "Floor model", provider: "deepseek", auth: "key", model: "deepseek-v4-flash" }, KEY);
+    expect((await otherLayer.list(OTHER)).connections).toEqual([]);
+    expect(await storedKey(OTHER, mine.id)).toBeNull();
+    const theirs = await otherLayer.save(OTHER, { name: "Local server", provider: "openai-compatible", auth: "none", baseUrl: "http://127.0.0.1:1234/v1" });
+    expect([(await layer.list(OWNER)).connections.map((c) => c.id), (await otherLayer.list(OTHER)).connections.map((c) => c.id)]).toEqual([[mine.id], [theirs.id]]);
+    expect([await storedKey(OWNER, mine.id), await storedKey(OTHER, mine.id)]).toEqual([KEY, null]);
+    // Each one's document stands under his own name in the global config.
+    const global = YAML.parse(await readFile(app.paths.globalConfig, "utf8")) as { models: Record<string, typeof DOC> };
+    expect(Object.fromEntries(Object.entries(global.models).map(([user, doc]) => [user, doc.connections.map((c) => c.id)]))).toEqual({ [OWNER]: [mine.id], [OTHER]: [theirs.id] });
   });
 
   test("today's documents, which name no user, stand under the install's user after the first start, and nothing is left outside him", async () => {
@@ -183,8 +168,8 @@ describe("connections", () => {
 
     test("every connection route acts for the owner, and a call made in another user's scope finds none of his connections", async () => {
       // Another user's connection and key, kept under his own name.
-      await app.models.saveConnections({ user: OTHER }, { v: 1, default: "theirs", connections: [{ id: "theirs", name: "Their server", provider: "openai-compatible", auth: "key", baseUrl: "http://127.0.0.1:1234/v1" }] } as unknown as ConnectionsDoc);
-      await app.models.saveSecrets({ user: OTHER }, { v: 1, keys: { theirs: "sk-theirs-invented-0000" } } as unknown as SecretsDoc);
+      await app.models.saveConnections({ user: OTHER }, { v: 1, default: "theirs", connections: [{ id: "theirs", name: "Their server", provider: "openai-compatible", auth: "key", baseUrl: "http://127.0.0.1:1234/v1" }] });
+      await app.models.saveSecrets({ user: OTHER }, { v: 1, keys: { theirs: "sk-theirs-invented-0000" } });
       const theirs = async () => [await app.models.loadConnections({ user: OTHER }), await app.models.loadSecrets({ user: OTHER })];
       const before = await theirs();
       const body = (connection: unknown) => JSON.stringify({ connection });
@@ -247,9 +232,7 @@ function scriptedOAuthProvider(id: string, name: string, login: (interaction: Pr
 
 describe("provider offers, provider settings, and sign-in routes over RPH's model layer", () => {
   test("lists all offered providers in harness order, saves a provider with ProviderOffer.settings when complete and refuses when missing, and completes device-code (paste: null), paste-code and paste-address sign-in flows", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "rpe-providers-"));
     const bed = await makeBed();
-    const host = await createFolderHost({ dir: join(dir, "host"), user: OWNER });
     const deviceGrants: { resolve(): void; reject(reason: unknown): void }[] = [];
     const receivedPastes: Record<string, string[]> = { anthropic: [], openai: [] };
     const DEVICE_ACCESS = "invented-device-access-secret-9911";
@@ -280,16 +263,15 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
       }),
     ];
 
-    let harness: ReturnType<typeof createTestHarness> | undefined;
+    let layer: ReturnType<typeof modelsApi> | undefined;
     try {
       const app = await bed.open({
         areas: [
           {
             name: "connections",
             mount: (a) => {
-              const fetchStub = (async () => Response.json({}, { status: 401 })) as unknown as typeof globalThis.fetch;
-              harness = createTestHarness({ ...host, models: a.models }, { fetch: fetchStub, providers });
-              a.routes.add("connections", connectionRoutes(harness.models, NO_TAG_CHECKS, () => a.config.lumiverse.user ?? "", a.log));
+              layer = modelsApi(a, providers);
+              a.routes.add("connections", connectionRoutes(layer, NO_TAG_CHECKS, () => a.config.lumiverse.user ?? "", a.log));
             },
           },
         ],
@@ -311,7 +293,7 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
       };
 
       // 1. All offered providers returned in exact harness order.
-      const harnessList = await harness!.models.list(OWNER);
+      const harnessList = await layer!.list(OWNER);
       const listed = await call<ConnectionsShown>("GET", "/api/v1/connections");
       expect(listed.status).toBe(200);
       expect(listed.body.providers).toEqual(harnessList.providers);
@@ -433,18 +415,13 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
         expect(secretsFile).toContain(secret);
       }
     } finally {
-      await harness?.close();
       await bed.remove();
-      await host.close();
-      await rm(dir, { recursive: true, force: true });
     }
   });
 
   test("POST /api/v1/connections/models for openai-codex (signin) and openai (signin) includes gpt-6.3-astra with xhigh effort", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "rpe-catalog-models-"));
     const bed = await makeBed();
-    const host = await createFolderHost({ dir: join(dir, "host"), user: OWNER });
-    let harness: ReturnType<typeof createHarness> | undefined;
+    let layer: ReturnType<typeof modelsApi> | undefined;
     let server: RunningServer | undefined;
     try {
       const app = await bed.open({
@@ -452,9 +429,8 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
           {
             name: "connections",
             mount: (a) => {
-              const fetchStub = (async () => Response.json({}, { status: 401 })) as unknown as typeof globalThis.fetch;
-              harness = createHarness({ ...host, models: a.models }, { fetch: fetchStub });
-              a.routes.add("connections", connectionRoutes(harness.models, NO_TAG_CHECKS, () => a.config.lumiverse.user ?? "", a.log));
+              layer = modelsApi(a);
+              a.routes.add("connections", connectionRoutes(layer, NO_TAG_CHECKS, () => a.config.lumiverse.user ?? "", a.log));
             },
           },
         ],
@@ -477,7 +453,7 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
         expect(astra?.efforts).toContain("xhigh");
         expect(astra).toMatchObject({ maxReply: 128_000, maxReplySource: "catalog" });
 
-        const saved = await harness!.models.save(OWNER, {
+        const saved = await layer!.save(OWNER, {
           name: provider, provider, auth: "signin", model: "gpt-6.3-astra",
           limits: { "gpt-6.3-astra": { maxTokens: 12_345 } },
         });
@@ -487,17 +463,14 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
           await fetch(`${base}/models`, { method: "POST", headers, body: JSON.stringify({ provider, connection: saved.id, auth: "signin" }) }),
         ]) {
           expect(response.status).toBe(200);
-          const reply: { models: ModelChoice[] } = await response.json();
+          const reply: { models: { id: string; maxReplySource?: string }[] } = await response.json();
           expect(reply.models.find((m) => m.id === "gpt-6.3-astra")).toMatchObject({ maxReply: 12_345, maxReplySource: "override" });
           expect(reply.models.some((m) => m.id !== "gpt-6.3-astra" && m.maxReplySource === "catalog")).toBe(true);
         }
       }
     } finally {
       await server?.stop();
-      await harness?.close();
       await bed.remove();
-      await host.close();
-      await rm(dir, { recursive: true, force: true });
     }
   });
 });

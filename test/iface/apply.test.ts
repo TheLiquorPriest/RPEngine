@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../../src/app/database";
 import { Workers } from "../../src/app/workers/pool";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { AreaCtx } from "../../src/iface/kit";
 import { playedWorld } from "../../src/engine/places-in-play";
 import { gridMoves, mapLines, shippedTexts } from "../../src/iface/index";

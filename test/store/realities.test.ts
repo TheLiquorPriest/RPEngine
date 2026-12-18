@@ -84,12 +84,14 @@ describe("a chat of one reality", () => {
     for (const index of ["change_invalid_undo", "change_broken_unit", "change_tap", "change_group", "change_undo", "change_owner_ord", "turn_created", "chat_created"]) db.run(`DROP INDEX ${index}`);
     db.run("ALTER TABLE change DROP COLUMN reality");
     db.run("DROP TABLE IF EXISTS trial");
+    for (const name of ["entity","cast","relation","story","due","mark"]) db.run(`DROP TABLE store_proj_${name}`);
+    db.run("DROP TABLE store_search_word");
     db.run("PRAGMA user_version = 17");
     const tables = ["chat", "turn", "path_node", "change", "snapshot", "snapshot_part", "job", "session"];
     const dump = (): Record<string, unknown[]> => Object.fromEntries(tables.map((t) => [t, db.query(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
     const before = dump();
     expect((before.snapshot ?? []).length).toBeGreaterThan(0);
-    expect(migrateStore(db)).toBe(22);
+    expect(migrateStore(db)).toBe(23);
     const after = dump();
     for (const t of tables) expect(after[t]?.length).toBe(before[t]?.length);
     expect(after.change).toEqual((before.change ?? []).map((row) => ({ ...(row as object), reality: null })));
@@ -111,6 +113,11 @@ describe("realities", () => {
     expect(opened?.value).toMatchObject({ id: "r2", name: "Through the door" });
     const state = ts.s.headState("c").state;
     const mirror = ts.worlds.get(ts.mirror.revision) as WorldDoc;
+    const q = ts.s.projections;
+    expect(q.isCurrent("c", t2.node, "r2")).toBe(true);
+    expect(q.getEntity("c", POV, { reality: "r2" })).toBeNull();
+    expect(q.getEntity("c", POV, { reality: FIRST_REALITY })?.doc).toEqual(state.world.entities[POV]!);
+    expect(q.getEntity("c", "bram", { reality: "r2" })?.doc).toEqual(slice(state, "r2").world.entities.bram!);
     expect(hashJson(slice(state, "r2").world)).toBe(hashJson(initialState(mirror, ts.mirror.revision, registry())));
     expect(realitiesOf(state).map((r) => [r.id, r.name, r.world.id, r.scene])).toEqual([
       [FIRST_REALITY, "The Hollow Vale", "world-thornbury", true],

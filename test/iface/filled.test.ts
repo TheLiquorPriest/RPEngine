@@ -6,7 +6,7 @@
 // world keeps no accounts for is taken to start from; each leaves the books as today's engine does.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { LedgerEvent } from "../../src/shared/ledger";
 import { EXTERNAL_ACCOUNT_PREFIX } from "../../src/engine/events";
 import { optionalService } from "../../src/engine/pack-kit";

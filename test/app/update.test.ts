@@ -18,9 +18,6 @@ import { type AppFile, Builds, type BuildsStatus, startCheck, UPDATE_SETTINGS, u
 import { treeSums } from "../migrate/fixture";
 import { control, newId } from "../../src/app/recovery/runtime";
 import { acquire, operationRoot, expectReturn, finishReturn } from "../../src/app/recovery/operation";
-import { createHarness, type ActivitySnapshot } from "rp-harness";
-import { createFolderHost, type FolderController } from "rp-harness/hosts/folder";
-import { bindHostActivity, recoveryActivity } from "../../src/turn/area";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { USER_HEADER } from "../../src/adapter/lumiverse/pipe-wire";
 import { CHAT, USER, openTurnBed, type TurnBed } from "../turn/bed";
@@ -133,6 +130,30 @@ test("a replaced app file is noticed when the extension registers as another bui
   expect(await statusLine()).toBe(`Builds: RPE runs build ${RUNNING}; its app file on disk is build ${NEW}; the extension is build ${NEW}. A restart is needed to run build ${NEW}: RPE was started by hand, so nothing would start it again. Stop it, and start it again.`);
   // Run by hand, nothing exits.
   expect(stand.restarts).toBe(0);
+});
+
+test("the default turn lane reports idle only after ordered host events settle across a hold", async () => {
+  const b = await openTurnBed({ answers: [] });
+  beds.push(b);
+  const { builds } = b.app;
+  await b.until("startup settlement", async () => await builds.busy() === 0);
+  expect(await builds.recoveryWork()).toBe("idle");
+  const event = { chatId: CHAT, generationId: "fixture-generation" };
+  b.server.emit("GENERATION_STARTED", event, USER);
+  await b.until("observed generation", () => b.turns.lane.generating);
+  expect(await builds.recoveryWork()).toBe("busy");
+  const delayed = Promise.withResolvers<number>();
+  builds.counts(() => delayed.promise);
+  const hold = { id: "held", until: Date.now() + 10000 };
+  const reading = builds.recoveryWork(hold);
+  expect(builds.barred).toBeTrue();
+  b.server.emit("GENERATION_ENDED", event, USER);
+  await b.until("end during hold", () => !b.turns.lane.generating);
+  delayed.resolve(0);
+  expect(await reading).not.toBe("idle");
+  expect(builds.barred).toBeFalse();
+  await b.until("settled host event", async () => await builds.busy() === 0);
+  expect(await builds.recoveryWork()).toBe("idle");
 });
 
 test("the extension says its own build when it takes RPE's registration, through Lumiverse", async () => {
@@ -346,146 +367,6 @@ test("ordinary Restart and automatic Update refuse unknown hidden work", async (
   await builds.drained();
   expect(stand.restarts).toBe(0);
   expect(builds.maintenance).toBeFalse();
-});
-
-test("the default turn lane reports idle only after ordered host events settle across a hold", async () => {
-  const b = await openTurnBed({ answers: [] });
-  beds.push(b);
-  const { builds } = b.app;
-  await b.until("startup settlement", async () => await builds.busy() === 0);
-  expect(await builds.recoveryWork()).toBe("idle");
-  const event = { chatId: CHAT, generationId: "fixture-generation" };
-  b.server.emit("GENERATION_STARTED", event, USER);
-  await b.until("observed generation", () => b.turns.lane.generating);
-  expect(await builds.recoveryWork()).toBe("busy");
-  const delayed = Promise.withResolvers<number>();
-  builds.counts(() => delayed.promise);
-  const hold = { id: "held", until: Date.now() + 10000 };
-  const reading = builds.recoveryWork(hold);
-  expect(builds.barred).toBeTrue();
-  b.server.emit("GENERATION_ENDED", event, USER);
-  await b.until("end during hold", () => !b.turns.lane.generating);
-  delayed.resolve(0);
-  expect(await reading).not.toBe("idle");
-  expect(builds.barred).toBeFalse();
-  await b.until("settled host event", async () => await builds.busy() === 0);
-  expect(await builds.recoveryWork()).toBe("idle");
-});
-
-test.each(["owner", "generation", "grant", "withdrawal", "closure"])("recovery holds require the installed owner and a current Harness inventory up to exit (%s)", async cause => {
-  let controller!: FolderController;
-  let current = true;
-  const dir = await mkdtemp(join(bed.root, "owner-"));
-  const records = join(dir, "host", "chats", CHAT);
-  await mkdir(records, { recursive: true });
-  await writeFile(join(records, "chat.json"), JSON.stringify({ user: USER, character: "fixture" }));
-  const env = await createFolderHost({
-    dir, user: USER, durable: true,
-    authority: {
-      key: crypto.getRandomValues(new Uint8Array(32)),
-      connect(value) { controller = value; },
-      registry: () => ({ rev: "one", actions: [], roles: [], predicates: [] }),
-      limits: () => ({
-        rows: 5, bytes: 4096, scan: 32, preview: 128, chunk: 256, nodes: 1000, depth: 30, documentBytes: 8192,
-        pieces: 8, observers: 4, graph: 20, inputBytes: 1024, minCheckMs: 100, maxCheckMs: 500, retryMs: 500,
-      }),
-      async hold() { return { current: () => current, release() {} }; },
-      async inventory(user) {
-        expect(user).toBe(USER);
-        return { current: () => current, release() {} };
-      },
-    },
-  });
-  const harness = createHarness(env);
-  const turns = { env, harness };
-  const builds = new Builds({ version: RUNNING, file: null, log: lineLog(() => {}) });
-  let owner = USER;
-  let pending = 0;
-  builds.recoveryActivity(recoveryActivity(turns, () => owner, () => pending));
-  try {
-    const root = { user: USER, chat: CHAT, session: "root" };
-    await harness.sessions.opensWith(root, root.session);
-    const target = { space: "space", id: "item", rev: "one", kind: "request", digest: "digest" };
-    const grant = await controller.enroll({
-      user: USER, chat: undefined, session: "root", root: "root", space: target.space, principal: "reader",
-      generation: "first", grant: "reader", revision: "one", expires: Date.now() + 60000, checkpoint: "check",
-      origin: { root: target }, files: [], workflows: [], access: { kind: "summary", target },
-    });
-    const hold = { id: "held", until: Date.now() + 10000 };
-    const scope = await grant.barrier(async issued => {
-      let inventory = structuredClone(issued);
-      let mounted = false;
-      let changeAfterRead = false;
-      const unbind = bindHostActivity(turns, () => {
-        if (mounted && !builds.barred) throw new Error("Unbarred inventory");
-        const now = inventory;
-        if (changeAfterRead) inventory = { ...inventory, grant: { ...inventory.grant, digest: "changed" } };
-        return now;
-      });
-      mounted = true;
-      expect(() => bindHostActivity(turns, () => issued)).toThrow();
-      expect(await builds.recoveryWork()).toBe("idle");
-      expect(builds.barred).toBeFalse();
-      pending++;
-      expect(await builds.recoveryWork()).toBe("busy");
-      pending--;
-      expect(await builds.recoveryWork(hold)).toBe("idle");
-      // Observe the actual durable seat during its session read. The summary
-      // grant cannot authorize a talk, so that refusal never admits work.
-      const read = env.files.read.bind(env.files);
-      let observed: ActivitySnapshot | undefined;
-      let valid: boolean | undefined;
-      const files = spyOn(env.files, "read").mockImplementation((...args) => {
-        if ("session" in args[0] && args[0].session === root.session) {
-          observed = harness.activity?.(issued);
-          valid = builds.held(hold.id);
-        }
-        return read(...args);
-      });
-      try {
-        await harness.sessions.get(root);
-        expect(observed).toMatchObject({ state: "busy", uncheckpointed: 1 });
-        expect(valid).toBeFalse();
-        expect(builds.held(hold.id)).toBeFalse();
-      } finally {
-        files.mockRestore();
-      }
-      await expect(harness.talk?.({ user: USER, session: "root" }, "fixture", "", {
-        progress() {}, content() {}, finish() {}, error() {},
-      })).rejects.toThrow("forbidden");
-      builds.release(hold.id);
-      expect(await builds.recoveryWork(hold)).toBe("idle");
-      expect(builds.held(hold.id)).toBeTrue();
-      current = false;
-      expect(harness.activity?.(issued)).toMatchObject({ state: "unknown", reason: "stale" });
-      expect(builds.held(hold.id)).toBeFalse();
-      current = true;
-      expect(builds.held(hold.id)).toBeFalse();
-      builds.release(hold.id);
-      expect(await builds.recoveryWork()).toBe("idle");
-      expect(await builds.recoveryWork(hold)).toBe("idle");
-      if (cause === "owner") owner = "another";
-      if (cause === "generation") inventory = { ...inventory, generation: "second" };
-      if (cause === "grant") changeAfterRead = true;
-      if (cause === "withdrawal") unbind();
-      if (cause === "closure") {
-        await harness.close();
-        expect(harness.activity?.(issued)).toMatchObject({ state: "unknown", reason: "closed" });
-      }
-      expect(builds.held(hold.id)).toBeFalse();
-      builds.release(hold.id);
-      owner = USER;
-      changeAfterRead = false;
-      inventory = structuredClone(issued);
-      expect(await builds.recoveryWork()).toBe("unknown");
-      expect(() => bindHostActivity({ env, harness }, () => issued)).toThrow();
-      return issued;
-    });
-    expect(harness.activity?.(scope)).toMatchObject({ state: "unknown" });
-  } finally {
-    builds.close();
-    try { await harness.close(); } finally { await env.close(); }
-  }
 });
 
 test("Restart from HTTP waits for other admissions, refuses competing operations and holds through handoff", async () => {

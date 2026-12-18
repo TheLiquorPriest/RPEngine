@@ -20,7 +20,7 @@
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { isMainThread, parentPort, type Transferable, Worker, workerData } from "node:worker_threads";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { SHARED, SHARED_SHIPPED, type SharedName, type SharedValue, TASKS, type TaskInput, type TaskName, type TaskOutput } from "./tasks";
 
 /** What marks a thread as one of RPE's, in the data it is started with. */
@@ -260,7 +260,6 @@ export class Workers {
       transfer,
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       thread: null,
-      ...(task === "earlierTalk" && options.dispatched && { dispatched: options.dispatched }),
       resolve: done.resolve as (output: unknown) => void,
       reject: done.reject,
     };
@@ -465,7 +464,7 @@ export class Workers {
   }
 
   #failed(job: Job, error: unknown): void {
-    const privateRead = job.task === "chatRead" || job.task === "gmThings" || job.task === "earlierTalk" || job.task === "bookPage" || job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
+    const privateRead = job.task === "chatRead" || job.task === "gmThings" || job.task === "bookPage" || job.task === "loreRead" || job.task === "loreSearch" || job.task === "worldQuery" || job.task === "parseJson";
     this.#log.warn("a task failed on a worker thread", { workers: this.#name, task: job.task, error: privateRead ? "unavailable" : error instanceof Error ? error.message : String(error) });
     job.reject(error);
   }

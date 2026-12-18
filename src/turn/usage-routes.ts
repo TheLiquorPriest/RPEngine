@@ -11,7 +11,8 @@
 // weighed, never money.
 
 import type { Database } from "bun:sqlite";
-import type { JobView, Log, RunScope, TraceRecord, Usage } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { JobView, RunScope, TraceRecord, Usage } from "../app/host-contracts";
 import { agentOperation, callCache, effort, type Exactly, type Holds, type Infer, jobRow, partSpend, requestPart, requestPartKind, route, RouteError, sentItem, shape, usage, usageCost } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { JoinedTurnError } from "../store";

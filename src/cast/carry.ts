@@ -6,7 +6,7 @@
 // already, struck or not, is not carried again, so a second filing writes nothing twice; who holds a lore secret stays in the pack's
 // shape, untouched. Only where the person is certain (`mindsCarried`) is anything carried or closed. Nothing of the pack is deleted.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import type { Reply } from "../iface/kit";
 import type { Stamp } from "../iface/source";

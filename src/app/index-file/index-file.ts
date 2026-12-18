@@ -9,7 +9,7 @@
 // made new (`made`), which tells each lane that feeds it to feed it whole again. An area may add a table of
 // its own (`table`), made and written by the writer, keyed by user, id and revision, holding no text.
 
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { Workers, WorkersClosed } from "../workers/pool";
 import type { IndexAt, IndexDoc, IndexHit, IndexName, TableDef, TableRow } from "./thread";
 

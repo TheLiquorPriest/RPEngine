@@ -20,7 +20,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
-import type { ListedDefinition } from "rp-harness/contract";
+import type { ListedDefinition } from "../../src/shared/host-contracts";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { createRegistry } from "../../src/engine/registry-impl";
@@ -189,7 +189,7 @@ describe("whole-file definition split press, Bring all up to date, and first-mes
     expect(preview.summary).toContain("Split into its own files would carry:");
     expect(preview.summary).toContain("It would leave:");
     expect(preview.speaks).toEqual(["author", "keeper"]);
-    expect(preview.starts).toEqual(["gm-assistant"]);
+    expect(preview.starts).toEqual(["co-gm"]);
 
     const res = await splitWholeFile(splitDeps, USER, { chat: CHAT, path: "@global/.agents/gm.md", expect: preview.hash });
     expect(res.bodyKept).toBe(false);

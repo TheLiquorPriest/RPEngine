@@ -1,7 +1,8 @@
 // The producer authenticates the checkpoint and the chosen destination independently.
 // Only the connection installed at composition can turn a request into a writer.
 import type { Database } from "bun:sqlite";
-import type { EffectIntent, JsonObject, JsonValue, Receipt, Ref, RunScope, ToolAdmission, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { DeskResult as ToolResult, EffectIntent, Receipt, Ref, RunScope, ToolAdmission, ToolCtx } from "../app/host-contracts";
 import { isRecord } from "../shared/json";
 import type { ChangeRow, Report, Store } from "../store";
 import { TAP, type ChangeLimits, type ChangeUnit } from "../store/change-units";
@@ -134,7 +135,7 @@ export function deskAnswer(outcome: EffectOutcome): ToolResult {
   const answer = result.answer;
   requireEvidence(isRecord(answer) && Array.isArray(answer.content) && isRecord(answer.data) && isRecord(answer.details)
     && Object.keys(answer).every(k => ["content", "data", "details"].includes(k)), "unresolved");
-  const content = answer.content.map((part): ToolResult["content"][number] => {
+  const content = answer.content.map((part): NonNullable<ToolResult["content"]>[number] => {
     requireEvidence(isRecord(part) && part.type === "text" && typeof part.text === "string", "unresolved");
     return { type: "text", text: part.text };
   });

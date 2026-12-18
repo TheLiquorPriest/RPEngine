@@ -2,7 +2,7 @@
 // its name, id or ref gives its record whole, and a search by words finds the quests whose names, objectives and stages hold them.
 // The tools' own code asks here; nothing is recorded.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { readEngineSlice } from "../engine/engine-pack";
 import { evalExpr, scopeEnv, truthy } from "../engine/scope";
 import { currentStage, isTerminal } from "../engine/tracks";

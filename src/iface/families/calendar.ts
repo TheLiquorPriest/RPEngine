@@ -4,7 +4,7 @@
 // off. The calendar pack records them (`calendar.holiday`) and its views read them; the world's own
 // calendar is never edited.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { dateAt, holidayDay } from "../../engine/calendar";
 import { calendarIn, dateRuleOf, holidaysOf } from "../../engine/holidays";
 import type { DateRule, HolidayDef } from "../../shared/world";

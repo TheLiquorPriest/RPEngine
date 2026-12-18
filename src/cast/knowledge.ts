@@ -3,7 +3,7 @@
 // those notes will carry, marked carried; and the lore secrets it holds, as the pack keeps who holds them. Asked for a character, it
 // answers "does she know?" by words or by a secret's id; asked across the cast, who knows a thing. Reads only; it judges nothing.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import { factText, trackedHoldings } from "../packs/minds/core/knowledge";
 import { readSlice } from "../packs/minds/core/state";

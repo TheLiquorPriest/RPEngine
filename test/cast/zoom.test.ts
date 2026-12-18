@@ -8,7 +8,8 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { TemplatePart } from "../../src/app/guidance";
-import type { AgentRef, JsonObject, ToolResult } from "rp-harness/contract";
+import type { AgentRef, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import type { CastDeps } from "../../src/cast/index";
 import { charactersOf, type CastWrite } from "../../src/cast/record";
 import { type CastViewInput, type CastViewName, castViews, type Layout } from "../../src/cast/views";

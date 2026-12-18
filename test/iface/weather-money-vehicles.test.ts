@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { expand, textOf as vnodeText } from "../ui/vnodes";
 import { bookFindingsOf, journalOf, orderOf, outsidePayersOf, wrongAccountChargesOf } from "../../src/packs/economy/core/journal";
 import { balance } from "../../src/packs/economy/core/model";

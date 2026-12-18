@@ -9,7 +9,7 @@
 // nearest the shipped file as it is now holds what the updates brought, and nothing waits for it, unless an update since he wrote it
 // added lines his copy lacks: then the text he wrote against is its base, and a merge brings them in.
 
-import type { LayerLevel } from "rp-harness/contract";
+import type { LayerLevel } from "rp-harness/contracts";
 import { type DefaultUpdateText, diffOf, type DiffLine, type FileWritten, linesOf, updatesSince } from "./defaults";
 import { merge, type MergeConflict, type Merged, type MergeMarks, plainText } from "./merge";
 

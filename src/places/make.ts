@@ -5,7 +5,7 @@
 // every write: a lore entry cited, or an invention with its gap check and consent, else marked so or unsourced; nothing is refused for
 // it. A place of that name already in the same place is told of in a report, never taken for it, and so is one past the chat's number.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { PLACE_KINDS, type PlaceKind } from "../shared/things";

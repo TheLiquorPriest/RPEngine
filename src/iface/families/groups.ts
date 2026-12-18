@@ -4,7 +4,7 @@
 // which the orgs pack compiles to the packs' own effects. Names in it are found as the call says
 // them. A change that is so already (a member admitted twice) changes nothing and the answer says so.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { hasOwn, isRecord } from "../../shared/json";
 import { ORG_POWERS, type OrgPower } from "../../shared/org";
 import { ORG_OP_DOS, ORG_OP_SLOTS, type OrgOp, type OrgOpDo, parseOrgOp } from "../../shared/org-ops";

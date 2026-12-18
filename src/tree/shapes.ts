@@ -2,7 +2,8 @@
 // held to the tree's own types, so that the pages' types and the API reference say what a page sends and
 // is sent, and a change to one stops this compiling until the declaration says the same.
 
-import type { CompactView, FileKind, GuidanceKind, PartPreview, RuleView, StackPart } from "rp-harness/contract";
+import type { CompactView, FileKind, PartPreview, RuleView, StackPart } from "../shared/host-contracts";
+import type { GuidanceKind } from "rp-harness/contracts";
 import { agentRef, type Exactly, type Holds, hookEvent, type Infer, layerLevel, seatUnkept, shape } from "../app";
 import type { TreeFileEntry, TreeFileProblem } from "./catalog";
 import type { DiffLine } from "./defaults";

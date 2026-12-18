@@ -3,7 +3,8 @@
 // have worked. Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { playedWorld } from "../../src/engine/places-in-play";
 import { horizonOf } from "../../src/store";
 import { dataOf, rig, texts, wordsFromFiles } from "./rig";

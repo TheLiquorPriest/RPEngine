@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { questSliceOf } from "../../src/quests";
 import { holdersOf } from "../../src/quests/holders";
 import { STORY_OPS } from "../../src/story/fold";

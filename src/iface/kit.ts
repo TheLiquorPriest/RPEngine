@@ -9,7 +9,8 @@ import type { QuestHolder } from "../quests/holders";
 import type { QuestsSettings } from "../quests/settings";
 import type { PlaceSourcesReader } from "../places/sources";
 import type { Database } from "bun:sqlite";
-import type { AgentRef, ApprovalsPort, CallLane, CallPermission, HostTool, JsonObject, JsonSchema, JsonValue, LoreEntry, RunScope, Scope, ToolContent, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
+import type { AgentRef, ApprovalsPort, CallLane, CallPermission, HostTool, LoreEntry, ToolContent, ToolCtx, ToolResult, ToolTier } from "../shared/host-contracts";
+import type { JsonObject, JsonSchema, JsonValue, RunScope, Scope } from "rp-harness/contracts";
 import type { NumberSettings, Setting } from "../app/setting-list";
 import type { MapConfig } from "../shared/map-config";
 import type { GridMoves, MapView } from "./map/ports";
@@ -849,7 +850,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
         }
         if (spec.tier !== "write" || area.receipts === undefined) return reply.result();
         try {
-          return await receiptOf(reply, lines, area.receipts, { scope: ctx.folders?.chat !== undefined ? ctx.folders : scope, callId: ctx.callId, tool: spec.name, agent: ctx.agent });
+          return await receiptOf(reply, lines, area.receipts, { scope: ctx.folders?.chat !== undefined ? { ...ctx.folders, chat: ctx.folders.chat } : scope, callId: ctx.callId, tool: spec.name, agent: ctx.agent });
         } catch (error) {
           area.failed?.({ op: spec.name, error, turn: ctx.scope.turn ?? "", change: null });
           return reply.result();

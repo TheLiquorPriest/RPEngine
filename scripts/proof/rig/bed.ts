@@ -24,7 +24,7 @@ import { ADMIN, installRpe } from "../../../test/standin/install";
 import { StandInDb } from "../../../test/standin/db";
 import { LumiverseServer } from "../../../test/standin/http";
 import { type ChatMessage, StandIn } from "../../../test/standin/lumiverse";
-import type { ModelSource } from "rp-harness/testing/rig";
+import type { Answer } from "./scripts";
 import { SCRIPTED_MODEL } from "./scripts";
 
 /** The invented names of the rig's one player and the chat the rig starts with. */
@@ -43,7 +43,7 @@ export const RIG_CHAT_NAME = "The lighthouse";
 
 export interface RigBedOptions {
   /** What RPE's agents run on: the rig's scripts, in the model layer's place. */
-  models: ModelSource;
+  models: Answer[];
   /** The folder of the built web pages RPE serves at `/ui/`. */
   ui: string;
   /** The user's own `RPE-global.yml`, over the shipped one (a play that lays user-layer guidance says so by it). */

@@ -1,8 +1,8 @@
 // Parts of the Turn page that sections share: which run a part is of, and a part drawn once for each run of the turn.
 
 import type { RequestShown as AskedLine, RunShown } from "../../../shared/api";
-import type { RunNode } from "../../live-model";
-import { runTitle, TURN_KIND_WORDS } from "../../trace-view";
+import type { RunNode } from "../../live/types";
+import { runTitle, TURN_KIND_WORDS } from "../../live/turn-words";
 import { viewOf } from "../../turn-model";
 import type { ComponentChildren } from "preact";
 

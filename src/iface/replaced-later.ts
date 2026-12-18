@@ -5,7 +5,7 @@
 // `replaced_later` line from the area's answers file and is recorded on the writer turn's ledger
 // (`TurnLedgerStore.recordOverwrittenLater`) so the Turn page shows "Written over a later turn".
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { calendarOf, formatClock } from "../engine/calendar";
 import { own } from "../engine/pack-kit";
 import { playedWorld } from "../engine/places-in-play";

@@ -8,7 +8,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { ToolResult } from "rp-harness/contract";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { buildFixture, CHAT } from "../migrate/fixture";
 import { openTurnBed, playsWorld, type TurnBed, USER } from "../turn/bed";

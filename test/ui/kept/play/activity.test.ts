@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LimitHit, LiveEvent, RunOutcome, TurnReply } from "../../../../src/shared/api";
 import { chatState } from "../../../../src/ui/kept/play/source";
-import { whyEnded } from "../../../../src/ui/trace-view";
+import { whyEnded } from "../../../../src/ui/live/turn-words";
 import { elapsedText, runningWords } from "../../../../src/frontend/play/activity";
 import { CALLS } from "../../../../src/ui/kept/calls";
 import { foldRun, NO_RUN, runOfTurn } from "../../../../src/ui/kept/play/activity";

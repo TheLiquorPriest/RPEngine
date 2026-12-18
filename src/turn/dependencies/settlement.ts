@@ -4,12 +4,16 @@
 import type { Database } from "bun:sqlite";
 import type { LinesPart } from "../../app/guidance";
 import {
-  NextMessageGate, type ActiveOwed, type GateProgress, type NextMessageChoice, type NextMessageDeps,
+  type ActiveOwed, type NextMessageChoice,
   type NextMessageOutcome, type NextMessagePending,
 } from "../next-message";
 import type { OnNextMessage } from "../settings";
 import { requireChoice, same } from "./proof";
 
+type GateProgress = { progress(text:string): void };
+type NextMessageDeps = Pick<import("../turns").TurnLaneDeps,"clock"|"log"|"writes"|"ledger"> & {
+  changed?(chat:string): void; saveSetting?(user:string,chat:string,choice:NextMessageChoice): Promise<void>;
+};
 export type SettlementTarget = {
   user: string; chat: string; turn: string; session: string; input: string; epoch: string; revision: string;
 };
@@ -42,24 +46,24 @@ type Pending = {
 
 function key(user: string, chat: string) { return JSON.stringify([user, chat]); }
 
-export class ContinuityGate extends NextMessageGate {
+export class ContinuityGate  {
   private readonly open = new Map<string, Pending>();
   private closed = false;
 
   constructor(private readonly deps: NextMessageDeps, private readonly port: SettlementPort) {
-    super(deps);
+
   }
 
-  override pending(user: string, chat: string) {
+  pending(user: string, chat: string) {
     const w = this.open.get(key(user, chat));
     return w && !w.cancelled ? structuredClone(w.chip) : null;
   }
 
-  override notify(user: string, chat: string): void {
+  notify(user: string, chat: string): void {
     this.open.get(key(user, chat))?.wake.resolve();
   }
 
-  override async answer(user: string, chat: string, choice: NextMessageChoice, remember = false) {
+  async answer(user: string, chat: string, choice: NextMessageChoice, remember = false) {
     const w = this.open.get(key(user, chat));
     if (!w || w.cancelled || w.choice || (w.chip.state === "waiting" && choice === "wait")) {
       return { answered: false, state: "none" as const };
@@ -73,7 +77,7 @@ export class ContinuityGate extends NextMessageGate {
     return { answered: true, state: "answered" as const };
   }
 
-  override async activeOwed(user: string, chat: string, lead: string | null): Promise<ActiveOwed> {
+  async activeOwed(user: string, chat: string, lead: string | null): Promise<ActiveOwed> {
     const target = this.port.current(user, chat, lead);
     if (target) return this.snapshot(target, user, chat);
     return { active: false, owedJobs: [], authorCloseTurns: [], takeInRuns: [], what: [], behind: 0, turns: [] };
@@ -98,7 +102,7 @@ export class ContinuityGate extends NextMessageGate {
     return state.active || !this.recover(target) ? state : { ...state, active: true };
   }
 
-  override async gate(user: string, chat: string, options: { mode: OnNextMessage; lead: string | null },
+  async gate(user: string, chat: string, options: { mode: OnNextMessage; lead: string | null },
     notices: LinesPart | undefined, out: GateProgress, signal: AbortSignal): Promise<NextMessageOutcome | null> {
     if (this.closed || signal.aborted) return null;
     const id = key(user, chat);
@@ -132,7 +136,7 @@ export class ContinuityGate extends NextMessageGate {
           || next.input !== target.input)) return null;
         const state = next && this.snapshot(next, user, chat);
         if (!next || !state?.active) {
-          await this.deps.ledger.settled();
+          await this.deps.ledger?.settled();
           await this.deps.writes.run(() => undefined, "flushing committed settlement");
           if (waiting.cancelled || signal.aborted) return null;
           const fresh = this.port.current(user, chat, options.lead);
@@ -147,7 +151,7 @@ export class ContinuityGate extends NextMessageGate {
           requireChoice(hold.id && hold.reason === "settlement" && hold.user === user && hold.chat === chat
             && hold.input === next.input && hold.turn === next.turn && hold.session === next.session
             && hold.epoch === next.epoch && hold.revision === next.revision, "stale");
-          await this.deps.ledger.settled();
+          await this.deps.ledger?.settled();
           await this.deps.writes.run(db => {
             requireChoice(db.inTransaction && !waiting.cancelled && !this.closed && !signal.aborted
               && same(next, this.port.current(user, chat, options.lead)) && same(hold, this.recover(next))
@@ -177,13 +181,13 @@ export class ContinuityGate extends NextMessageGate {
     }
   }
 
-  override close() {
+  close() {
     this.closed = true;
     for (const waiting of this.open.values()) {
       waiting.cancelled = true;
       waiting.wake.resolve();
     }
     this.open.clear();
-    super.close();
+
   }
 }

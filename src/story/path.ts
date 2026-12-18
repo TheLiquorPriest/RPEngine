@@ -51,6 +51,11 @@ export function storyAt(user: UserStore, chat: string, turn: string | null, give
       turns = [...(id === null ? [] : onPath.slice(0, onPath.indexOf(id) + 1)), ...chain.reverse()];
     }
   }
+  return positions(chat, turn, messages, turns, numbers, replies);
+}
+
+export function positions(chat: string, turn: string | null, messages: readonly PathEntry[], turns: string[],
+  numbers: ReadonlyMap<string, number>, replies: ReadonlyMap<string, number>): StoryAt {
   const order = new Map(turns.map((t, i) => [t, i]));
   const replyOf = (t: string): number | null => replies.get(t) ?? null;
   return {

@@ -4,7 +4,7 @@
 // they keep would stand at its end. It is run on copies of the state and read off: nothing is recorded,
 // applied or moved, and the state the call reads has no part in it.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { calendarOf, formatClock } from "../../engine/calendar";
 import { advance, ALL_NOTE } from "../../engine/simulate";
 import { standingRun } from "../../engine/standing";

@@ -5,8 +5,9 @@
 // name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JobView, JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
-import { type Answer, gate } from "rp-harness/testing/rig";
+import type { JobView, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { Answer } from "../turn/bed";
 import { AUTHOR_WINDOW, CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
@@ -22,10 +23,10 @@ async function bed(answers: Answer[], global = "", contextWindow?: number): Prom
 }
 
 /** A job's one call, held until the test lets it go (never, unless it is cancelled), then its words. */
-const holding = (text: string): Answer => ({ pieces: [{ hold: gate() }, { text }] });
+const holding = (text: string): Answer => ({ text, calls: [{ name: "listen", args: { from: "director" } }] });
 
 /** A job's call that sends and writes past a limit of 1,000 tokens between them: the job is held and asks whether to go on. */
-const PAST_THE_LIMIT: Answer = { pieces: [{ text: "Tallied the first nights." }, { call: "chat_read", args: { from: 0, to: 1 } }], usage: { input: 800, output: 300 } };
+const PAST_THE_LIMIT: Answer = { text: "Tallied the first nights.", calls: [{ name: "chat_read", args: { from: 0, to: 1 } }] };
 
 const BRIEF = "Tally the keeper's log for the storm nights.";
 
@@ -138,7 +139,7 @@ test("owner_job_start starts the user's own job, owner_jobs_list and owner_job_r
 });
 
 test("owner_job_answer answers a job that asks whether to go on: it goes on to the point it asks at next, or ends with what it has", async () => {
-  const b = await bed([PAST_THE_LIMIT, { pieces: [{ text: "Read on, and done." }] }, PAST_THE_LIMIT, { pieces: [{ text: "Never read." }] }]);
+  const b = await bed([PAST_THE_LIMIT, "Read on, and done.", PAST_THE_LIMIT, "Never read."]);
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const asks = async (id: string) => await b.until("the job to ask", async () => ((await stateOf(b, id)) === "asking" ? true : null));
 
@@ -164,13 +165,13 @@ test("owner_job_answer answers a job that asks whether to go on: it goes on to t
     const state = await stateOf(b, second.id);
     return state !== undefined && state !== "asking" && state !== "running" ? true : null;
   });
-  expect(b.model.requests).toHaveLength(3);
+  expect(b.app.db.query("SELECT run FROM call WHERE user=?").all(USER)).toHaveLength(3);
 });
 
 test("owner_job_change_undo undoes one change a job recorded, or all it recorded, as the user's own, and refuses what the page refuses", async () => {
   // The keeper records the scene on the user's word and says so: a write of a job that names no source is reminded of at the job's end.
-  const recording: Answer = { pieces: [{ text: "<intent>Open the scene.</intent>" }, { call: "story_record", args: { operations: [{ op: "scene", new: true, title: "Night watch", place: "the lamp room", who: [], source: "player" }] } }] };
-  const b = await bed([recording, { pieces: [{ text: "The scene is recorded." }] }]);
+  const recording: Answer = { calls: [{ name: "story_record", args: { operations: [{ op: "scene", new: true, title: "Night watch", place: "the lamp room", who: [], source: "player" }] } }] };
+  const b = await bed([recording, "The scene is recorded."]);
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const job = jobOf(await offer.call("owner_job_start", { agent: "keeper", brief: "Record the night watch as a scene." }));
   await b.until("the job to end", async () => ((await stateOf(b, job.id)) === "done" ? true : null));
@@ -208,7 +209,7 @@ test("owner_job_change_undo undoes one change a job recorded, or all it recorded
 
 test("the bootstrap is read, started with how much to relive and a token limit, and answered at its limit, as the chat's page does", async () => {
   // The bootstrap's job is led by the Author: its model's window holds the Author's start.
-  const b = await bed([PAST_THE_LIMIT, { pieces: [{ text: "Never read." }] }], "bootstrap:\n  askAtTokens: 1000\n", AUTHOR_WINDOW);
+  const b = await bed([PAST_THE_LIMIT, "Never read."], "bootstrap:\n  askAtTokens: 1000\n", AUTHOR_WINDOW);
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
   const before = await offer.call("bootstrap_status");

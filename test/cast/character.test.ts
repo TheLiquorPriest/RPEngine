@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BASE_TOOL_NAMES } from "rp-harness/testing/kit";
+
 import { TAKE_IN_VIEW } from "../../src/cast/take-in";
 import { CAST_VIEWS } from "../../src/cast/views";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
@@ -24,7 +24,7 @@ describe("the shipped character definition", () => {
       .filter(([name, reach]) => name !== "*" && reach !== "off")
       .map(([name]) => name);
     const b = await openBench();
-    expect(named.filter((name) => !b.tools.has(name) && !BASE_TOOL_NAMES.includes(name))).toEqual([]);
+    expect(named.filter((name) => !b.tools.has(name) && !["window", "window_write", "say", "listen", "task", "delegate", "tool_search", "tool_use", "skill_load", "todo", "file_read", "file_write", "file_find", "ask_author"].includes(name))).toEqual([]);
     // The character's own writes are the cast's, not RPH's.
     expect(["mind_set", "relate"].filter((name) => !b.tools.has(name))).toEqual([]);
   });

@@ -13,7 +13,8 @@
 // is the same. It is the omniscient side's: an agent that plays a character is given nothing of it. Its words are its prompt part's
 // (`.prompts/offscreen-due.md`); code lays out the fields and writes no word around them.
 
-import type { AgentRef, JobView, JsonObject, Log, Scope } from "rp-harness/contract";
+import type { JsonObject, Log } from "rp-harness/contracts";
+import type { AgentRef, JobView, Scope } from "../app/host-contracts";
 import type { PromptPart } from "../app/guidance";
 import { castClock } from "../cast/kit";
 import { castAt } from "../cast/path";
@@ -110,7 +111,7 @@ export async function offscreenView(deps: OffscreenDeps, scope: Scope, agent: Ag
   const layout = await deps.parts(scope).part(OFFSCREEN_PART);
   if (layout?.format !== "template") return null;
   const fields = await dueFields(deps, scope, agent.job ?? null);
-  deps.log.debug("The gm lane was given who is due off-screen.", { agent: agent.id, key: agent.key ?? null, people: Array.isArray(fields.places) ? fields.places.length : 0 });
+  deps.log.debug?.("The gm lane was given who is due off-screen.", { agent: agent.id, key: agent.key ?? null, people: Array.isArray(fields.places) ? fields.places.length : 0 });
   return layout.render(fields).text.trim();
 }
 

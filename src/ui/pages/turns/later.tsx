@@ -2,7 +2,7 @@
 // it writes nothing to the chat, how it ended, and its own time and spend (the turn's reply, its kind and its ending are the answering run's).
 
 import type { TurnRunRow } from "../../../shared/api";
-import { SETTLE_WHY, statusWords, TURN_KIND_WORDS, whyEnded } from "../../trace-view";
+import { SETTLE_WHY, statusWords, TURN_KIND_WORDS, whyEnded } from "../../live/turn-words";
 import { counted, duration, tokenWords, usageCostWords } from "../../words";
 
 /** One later run in a line: "Then a settle run (why): how it ended, its time, its calls and tokens; why it failed where it did." */

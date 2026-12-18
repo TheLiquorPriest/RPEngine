@@ -4,7 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { TemplatePart } from "../../src/app/guidance";
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { charactersOf } from "../../src/cast/record";
 import { writeStory } from "../../src/story/record";
 import { countedOn, stageAt } from "../../src/turn/stage";

@@ -5,7 +5,8 @@
 // 2. Byte-capped, single-entry-capped, TTL-evicted `READER_SOURCE_CACHE` in `src/iface/kit.ts`.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import type { JsonObject, ToolCtx } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolCtx } from "../../src/shared/host-contracts";
 import { clearReaderSourceCache, hostTool, READER_SOURCE_LIMITS, readerSourceCacheStats } from "../../src/iface/kit";
 import { Lines } from "../../src/iface/texts";
 import type { WorldDoc } from "../../src/shared/world";

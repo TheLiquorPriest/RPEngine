@@ -5,7 +5,8 @@
 // `knowledge`). Runs inside the `iface` zone so `iface`, `cast`, `story`, and `turn` share one
 // shape without violating zone boundaries.
 
-import type { AgentRef, JsonObject, JsonValue, Scope } from "rp-harness/contract";
+import type { AgentRef } from "../shared/host-contracts";
+import type { JsonObject, JsonValue, Scope } from "rp-harness/contracts";
 import { placeAliases } from "../engine/place-names";
 import { playerKnows } from "../engine/player-events";
 import { isGone, kindDef, placeOfEntity } from "../engine/scope";

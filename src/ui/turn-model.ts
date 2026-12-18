@@ -5,7 +5,7 @@
 // has said since.
 
 import type { TurnReply, RunShown, TurnMoments } from "../shared/api";
-import { addUsage, type RunNode, runTotals } from "./live-model";
+import { addUsage, type RunNode, runTotals } from "./live/types";
 
 /** The turn's view of a run the page holds the records of: the run the read names by RPH's id for it (RPE's own id before its first record), none for a run it does not list (a job the turn started). */
 export function viewOf(views: readonly RunShown[], run: RunNode): RunShown | undefined {

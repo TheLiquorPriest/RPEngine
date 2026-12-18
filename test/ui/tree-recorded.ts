@@ -3,7 +3,7 @@
 // the shipped one, the agents' open suggestions, and what the tree takes. For the pages' tests and the
 // preview. Every name, path, text and size here is made up.
 
-import type { LayerLevel } from "rp-harness/contract";
+import type { LayerLevel } from "rp-harness/contracts";
 import type { StackReply, DiffRow, NotesReply, TreeDiffReply, TreeFileRow, StorageReply, SuggestionShown } from "../../src/shared/api";
 import { AUTHOR, CHAT, GM, T0 } from "./recorded";
 

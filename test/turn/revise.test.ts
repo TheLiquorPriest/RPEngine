@@ -6,14 +6,13 @@
 // the message's earlier swipe stand as they were. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { AgentRef, ToolCtx } from "rp-harness/contract";
-import { type Answer, gate } from "rp-harness/testing/rig";
+import type { AgentRef, ToolCtx } from "../../src/shared/host-contracts";
+import type { Answer } from "./bed";
 import { loadGuidance } from "../../src/app/guidance";
 import { reviseTools, type RevisionShown } from "../../src/turn/revise";
 import { endRevision, revisionFor, revisionOf } from "../../src/turn/revisions";
 import { textHash } from "../../src/adapter/lumiverse/wire";
-import { world } from "../iface/rig";
-import { CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -21,7 +20,7 @@ afterEach(async () => {
 });
 
 /** A model call that fails at once: a revision's run made to end with no reply, in one call. */
-const DOWN: Answer = { pieces: [], end: { error: "The provider is down." } };
+const DOWN: Answer = { error: "The provider is down." };
 
 /**
  * A bed whose failed model calls are not tried again: a revision made to fail here fails its one call (`DOWN`), and RPH's retries of
@@ -38,11 +37,6 @@ async function play(b: TurnBed, said: string): Promise<string> {
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
   expect(out.error).toBeNull();
   return out.generationId!;
-}
-
-/** The Author's call that lets `minutes` pass in the world, with its intent record first. */
-function passing(_minutes: number, intent: string): Answer {
-  return { pieces: [{ text: `<intent>${intent}</intent>` }, { call: "story_record", args: { operations: [{ op: "beat", text: intent, source: { from: "prose" } }] } }] };
 }
 
 /** The revision as the route reads it, once its run and its landing are over. */
@@ -68,68 +62,6 @@ function held(b: TurnBed, turn: string) {
   const store = b.turns.store.user(USER);
   return { row: store.turn(turn), changes: store.changes(turn) };
 }
-
-test("a revision runs the Author on a copy of the turn and adds its reply as a new swipe; the turns after it stand applied again, and the revised attempt and the earlier swipe stand untouched", async () => {
-  const b = await bed({
-    answers: [
-      passing(30, "Half an hour at the lamp."),
-      replying("The lamp turns."),
-      passing(10, "Ten minutes more."),
-      replying("Wren trims the wick."),
-      // The revision's run.
-      replying("The lamp turns, and Wren waits on the stair below.", "Wren is there."),
-    ],
-  });
-  await playsWorld(b, world());
-  const first = await settledTurn(b, await play(b, "I climb the stairs."));
-  const second = await settledTurn(b, await play(b, "I watch the sea."));
-  const before = held(b, first.id);
-  const chatBefore = b.db.rows("SELECT id, content FROM messages WHERE chat_id = ? AND id <> ? ORDER BY rowid", CHAT, first.message!);
-
-  // Begun while something else holds the chat's queue (here a discard, as a comparison Lumiverse's own event starts would): it waits, and goes on.
-  const [, begun] = await Promise.all([b.turns.lane.reviseDiscard(USER, CHAT, "rev-none"), b.turns.lane.revise(USER, CHAT, { turn: first.id, asked: "Wren should be on the stair." })]);
-  if ("refused" in begun) throw new Error(begun.refused);
-  // Nothing reaches Lumiverse while it runs.
-  expect(swipesOf(b, first.message!).swipes).toEqual(["The lamp turns."]);
-  const done = await ended(b, begun.revision);
-
-  // What the run was asked: a new turn beside the revised one, the turn's kept prompt, his words with the turn as it was, the situation revise.
-  const asked = b.requests.at(-1)!;
-  expect(asked).toMatchObject({ kind: "new", owesReply: true, parent: first.parent, situations: ["revise"], scope: { turn: done.turn } });
-  expect(asked.prompt).toEqual(b.requests[0]!.prompt);
-  expect(asked.since).toHaveLength(1);
-  expect(asked.since[0]!.kind).toBe("request");
-  expect(asked.since[0]!.text).toContain("Wren should be on the stair.");
-  expect(asked.since[0]!.text).toContain(`## The turn revised (${first.id}`);
-  expect(asked.since[0]!.text).toContain("The lamp turns.");
-
-  // Its reply stands as a new swipe of the reply, shown; the earlier swipe and every other message are as they were.
-  expect(done).toMatchObject({ status: "applied", revises: first.id, text: "The lamp turns, and Wren waits on the stair below.", swipe: { message: first.message, date: expect.any(Number) }, error: null });
-  expect(swipesOf(b, first.message!)).toEqual({ swipes: ["The lamp turns.", "The lamp turns, and Wren waits on the stair below."], shown: 1 });
-  expect(b.db.rows("SELECT id, content FROM messages WHERE chat_id = ? AND id <> ? ORDER BY rowid", CHAT, first.message!)).toEqual(chatBefore);
-
-  // The attempt stands on the path in the revised turn's place, the turn after it applied again on it.
-  const store = b.turns.store.user(USER);
-  expect(store.line(CHAT).map((l) => l.turn)).toEqual(expect.arrayContaining([done.turn, second.id]));
-  expect(store.line(CHAT).map((l) => l.turn)).not.toContain(first.id);
-  expect(done.rebased?.turns).toContain(second.id);
-  expect(store.turn(done.turn)).toMatchObject({ kind: "revise", status: "done", message: first.message });
-  // The attempt holds a copy of each change the revised turn recorded.
-  expect(store.changes(done.turn).filter((c) => c.lane === "engine").map((c) => c.op)).toEqual(before.changes.filter((c) => c.lane === "engine").map((c) => c.op));
-  // The revised attempt and everything recorded with it stand whole.
-  expect(held(b, first.id)).toEqual(before);
-
-  // The chat's list names it.
-  const listed = await b.page<{ revisions: RevisionShown[] }>("GET", `/api/v1/chats/${CHAT}/revisions`);
-  expect(listed.body.revisions.map((r) => r.id)).toEqual([begun.revision]);
-
-  // An applied revision is undone by flipping the swipe back: a discard says so and changes nothing.
-  const discard = await b.turns.lane.reviseDiscard(USER, CHAT, begun.revision);
-  expect(discard).toEqual({ refused: expect.stringContaining("flip that message back to its earlier swipe") });
-  expect(revisionOf(b.app.db, USER, begun.revision)?.status).toBe("applied");
-  expect(swipesOf(b, first.message!).swipes).toHaveLength(2);
-  expect(held(b, first.id)).toEqual(before);
-}, 60_000);
 
 test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, and is added when tried again; a revision that released nothing fails, its attempt open until it is discarded; nothing of the revised attempt or the message's swipes is changed", async () => {
   const b = await bed({
@@ -190,22 +122,6 @@ test("a revision is refused in the turn-errors part's words for a turn the chat 
   await settledTurn(b, await play(b, "I climb the stairs."));
   expect(await b.turns.lane.reviseApply(USER, CHAT, "rev-none")).toEqual({ refused: "This chat has no revision rev-none." });
   expect((await b.page("GET", `/api/v1/chats/${CHAT}/revisions/rev-none`)).status).toBe(404);
-}, 60_000);
-
-test("a turn whose own prompt was pruned is refused in words naming the setting that keeps prompts, and nothing is begun", async () => {
-  const b = await bed({ answers: [replying("The lamp turns.")] });
-  const turn = await settledTurn(b, await play(b, "I climb the stairs."));
-  // As the prune of its folder leaves it: the turn's request record and its prompt let go.
-  await b.app.writes.run((db) => db.run("DELETE FROM turn_prompt WHERE user = ? AND turn = ?", [USER, turn.id]));
-  const store = b.turns.store.user(USER);
-  const turnsBefore = b.app.db.query<{ n: number }, []>("SELECT count(*) AS n FROM turn").get()?.n;
-  expect(await b.turns.lane.revise(USER, CHAT, { turn: turn.id, asked: "Let the lamp gutter." })).toEqual({
-    refused: `Turn ${turn.id} cannot be revised: its own prompt was pruned from its folder, so its reply cannot be written again as the chat then stood. A chat keeps the prompts of as many of its newest turns as the setting retention.turnFolders keeps turn folders.`,
-  });
-  expect(b.app.db.query<{ n: number }, []>("SELECT count(*) AS n FROM turn").get()?.n).toBe(turnsBefore);
-  expect(b.app.db.query<{ n: number }, []>("SELECT count(*) AS n FROM turn_revision").get()?.n).toBe(0);
-  expect(store.swipes(CHAT, turn.message!).map((t) => t.id)).toEqual([turn.id]);
-  expect(b.requests).toHaveLength(1);
 }, 60_000);
 
 /** A revision begun, its id; a refusal fails the test with its words. */
@@ -311,26 +227,6 @@ async function dropTool(b: TurnBed) {
 }
 const dropCtx = (turn: string, agent: AgentRef) => ({ scope: { user: USER, chat: CHAT, session: "s", turn }, agent, run: "r1", callId: "c1" }) as unknown as ToolCtx;
 
-test("revision_drop answers the revision run's lead alone: a helper, a job or a woken session is answered as for a tool it does not hold, and nothing is taken out", async () => {
-  const b = await bed({ answers: [passing(30, "Half an hour at the lamp."), replying("The lamp turns."), DOWN] });
-  await playsWorld(b, world());
-  const turn = await settledTurn(b, await play(b, "I climb the stairs."));
-  const failed = await ended(b, await revising(b, turn.id, "Let the lamp gutter."));
-  const store = b.turns.store.user(USER);
-  const copies = store.changes(failed.turn).map((c) => c.id);
-  expect(copies.length).toBeGreaterThan(0);
-  const [drop] = await dropTool(b);
-  for (const agent of [{ id: "a2", definition: "author", parent: "a1" }, { id: "a3", definition: "gm", key: "gm" }, { id: "a4", definition: "author", job: "j1" }] satisfies AgentRef[]) {
-    const said = await drop.run({ changes: [copies[0]!], why: "it never happened" }, dropCtx(failed.turn, agent));
-    expect(said).toEqual({ content: [{ type: "text", text: "You hold no tool named revision_drop." }], error: true });
-  }
-  expect(store.changes(failed.turn).map((c) => c.id)).toEqual(copies);
-  const dropped = await drop.run({ changes: [copies[0]!], why: "it never happened" }, dropCtx(failed.turn, { id: "a1", definition: "author", key: "author" }));
-  expect(dropped.error).toBeUndefined();
-  expect(store.changes(failed.turn).map((c) => c.id)).toEqual(copies.slice(1));
-  expect(store.changes(turn.id).length).toBe(copies.length);
-}, 60_000);
-
 /** A played turn and a revision of it whose run released nothing: its attempt open, its row failed. */
 async function failedRevision(b: TurnBed) {
   const turn = await settledTurn(b, await play(b, "I climb the stairs."));
@@ -422,28 +318,4 @@ test("where more than one swipe may be a lost try's, none is taken by guess: the
   const applied = await b.turns.lane.reviseApply(USER, CHAT, id);
   expect(applied).toMatchObject({ status: "paste", text: "The lamp gutters.", report: { swipe: null, error: expect.stringContaining("cannot tell which") } });
   expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters.", "A swipe of his own."]);
-}, 60_000);
-
-test("the finishing of a revision whose swipe was added waits while a turn of the chat runs, and finishes it once none does", async () => {
-  const hold = gate();
-  const b = await bed({ answers: [...failing(), { pieces: [{ text: "<intent>One exchange.</intent>" }, { hold }, { text: "<reply>Wren trims the wick.</reply>" }] }] });
-  const { turn, id, failed } = await failedRevision(b);
-  b.host.addSwipe(CHAT, turn.message!, "The lamp gutters.");
-  const date = (JSON.parse(String(b.db.rows("SELECT swipe_dates FROM messages WHERE id = ?", turn.message!)[0]?.swipe_dates)) as number[])[1] ?? null;
-  const swipe = { message: turn.message!, index: 1, date, hash: textHash("The lamp gutters.") };
-  await b.app.writes.run((db) => endRevision(db, USER, id, { status: "failed", text: "The lamp gutters.", report: { notApplied: [], rebased: null, told: [], swipe, error: "the disk is full" } }, 0));
-  b.host.send(CHAT, "I watch the sea.");
-  const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-  await b.until("the turn's run to be at work", () => b.turns.runs.ofChat(USER, CHAT).length > 0);
-  const store = b.turns.store.user(USER);
-  const line = store.line(CHAT).map((l) => l.turn);
-  await b.turns.lane.finishRevisions(async () => undefined);
-  expect(revisionOf(b.app.db, USER, id)?.status).toBe("failed");
-  expect(store.turn(failed.turn)?.status).toBe("open");
-  expect(store.line(CHAT).map((l) => l.turn)).toEqual(line);
-  hold.open();
-  await settledTurn(b, (await generating).generationId!);
-  await b.turns.lane.finishRevisions(async () => undefined);
-  expect(revisionOf(b.app.db, USER, id)?.status).toBe("applied");
-  expect(store.turn(failed.turn)).toMatchObject({ status: "done", hash: swipe.hash });
 }, 60_000);

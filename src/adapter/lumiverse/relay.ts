@@ -13,7 +13,7 @@
 // hub. A split list is charged to the same budget until its final part.
 
 import { LIVE_JOBS, LIVE_USER, LiveBudget, type Following } from "../../app/live";
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../shared/host-contracts";
 import { isRecord } from "../../shared/json";
 import { readToRpe, type LiveAsk, type LiveFrame, type MissingPermission, type Registration } from "./pipe-wire";
 import type { LumiverseSocket } from "./socket";

@@ -6,7 +6,7 @@
 // the item whole; code writes no summary of its own. Asked a `question` (§7.4), its answer goes to a
 // reader, which answers the question from it (`hostTool`).
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { oneOf, QUESTION, type Reply, TEXT, YES_NO } from "../iface/kit";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, namesOf, nearIds, placeRefOf, recordOr, type StoryCall, storyClock, type StoryToolSpec, treeOf } from "./kit";

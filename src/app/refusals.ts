@@ -3,7 +3,7 @@
 // the rest from that address over the next `auth.refusedSignInSeconds` are counted and told as one line with their number, so a flood of
 // refusals is two lines and not a line each.
 
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 
 /** What was refused: a token RPE does not accept, or a Lumiverse account's sign-in. */
 export type RefusedBy = "token" | "account";

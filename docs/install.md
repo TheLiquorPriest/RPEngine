@@ -205,15 +205,13 @@ rpe connection remove deepseek
 
 ### A model that does not keep to the reply's tags
 
-By default a reply and the Author's intent record are marked with tags in the Author's message (`reply.form`: `tags`). Some models do not keep to the tags. For such a model, the form is `two-step`: the reply is the plain text of a message of its own. The Connections page can find out: **Check the tags** plays a number of simple turns on a connection (`reply.check.turns`) and gives it the tag form only if enough come back in their tags (`reply.check.kept`). Or set the form for the connection yourself, in the global settings file `files/RPE-global.yml` in RPE's data folder:
+By default a reply and the Author's intent record follow the connection's automatic form (`reply.form`: `auto`). Some models work better with `two-step`, where the reply is the plain text of a message of its own, or `tags`, where the reply and intent record are marked with tags. You can test a connection from the Connections page with **Check the tags**, or set the form for the connection yourself in the global settings file `files/RPE-global.yml` in RPE's data folder:
 
 ```yaml
 connections:
   deepseek:
     reply:
       form: two-step
-reply:
-  streamAnyway: [deepseek]
 ```
 
 `connections.<connection>.reply.form` is set per connection, by its name or its id. See [Settings](settings.md).

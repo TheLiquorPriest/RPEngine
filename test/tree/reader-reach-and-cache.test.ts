@@ -1,11 +1,13 @@
 // Regression tests for WS2/WS4 tree, reader reach, bounded keptAnswerFile, long-line grep,
 // guidance/tree read caching, and Assistant familyTools filtering. Every name and text is invented.
 
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { AgentRef, FileRead, FilesPort, FileWatcher, Layer, Scope } from "rp-harness/contract";
+import type { AgentRef, Layer } from "../../src/shared/host-contracts";
+import type { FileRead, FilesPort, FileWatcher, Scope } from "rp-harness/contracts";
 import { hostDisk, type HostDisk, machineEnv, type NodeWatchOptions } from "rp-harness/helpers";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
@@ -132,7 +134,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
         `${turnDir}cache/results/call-ada-1.rescued.md`,
       ]);
       // Strict isolation: Ada's reads do not prefix another agent's or company head's files.
-      const reaches = (places: { reads?: string[] }, path: string) => (places.reads ?? []).some((p) => path.startsWith(p));
+      const reaches = (places: { reads?: readonly string[] }, path: string) => (places.reads ?? []).some((p) => path.startsWith(p));
       expect(reaches(adaPlaces, `${turnDir}cache/given/character-character-c-ada.doc.md`)).toBe(true);
       expect(reaches(adaPlaces, `${turnDir}queries/character-character-c-ada.call-ada-1.self_read.md`)).toBe(true);
       expect(reaches(adaPlaces, `${turnDir}cache/results/call-ada-1.rescued.md`)).toBe(true);
@@ -293,7 +295,6 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
 
   test("partial @shipped watches do not suppress stat validation for @shipped/moves or unwatched @shipped subfolders", async () => {
     const s = await setup({ watch: { mode: "native" } });
-    const bgCtx = { abortSignal: undefined, telemetry: undefined as never, value: () => undefined, toString: () => "[Context BACKGROUND]" } as Parameters<FileWatcher["stop"]>[0];
     let watcher: FileWatcher | null = null;
     try {
       const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: "t-1" };
@@ -328,7 +329,7 @@ describe("WS2/WS4 tree reach, keptAnswerFile, long-line grep, and caching", () =
       expect(afterList.status).toBe("found");
       if (afterList.status === "found") expect(afterList.hits.map((h) => h.path)).toEqual(["@shipped/.tools/sample_tool.md", "@shipped/.tools/second_tool.md"]);
     } finally {
-      if (watcher !== null) await watcher.stop(bgCtx);
+      if (watcher !== null) await watcher.stop?.(BACKGROUND_CONTEXT);
       await s.close();
     }
   });

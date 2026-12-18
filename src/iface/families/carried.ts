@@ -3,7 +3,7 @@
 // they name, word for word, as the Turn page shows them. Read-only: nothing is changed. A part is read in slices of
 // `engine.carriedChars`, the rest from where the answer stops (`from`). A turn joined to another is told, never followed.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { TEXT, type ToolSpec } from "../kit";
 import { textArg } from "../ops";
 import { nearestOf, saysUnreadable } from "../reading";

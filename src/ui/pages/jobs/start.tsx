@@ -10,7 +10,6 @@ import { useApp } from "../../app";
 import { Banner, Button, Section } from "../../../frontend/components";
 import { useJobRead, useJobRequest } from "./requests";
 import { counted } from "../../words";
-import { JobFollow } from "./follow";
 
 /** The limits a job may be given of its own: each by the key the route takes it under, and as its field is labelled. */
 export const LIMIT_FIELDS = [
@@ -48,7 +47,6 @@ export function StartSection(props: { chat: string | null; onStarted(job: JobVie
   const [busy, setBusy] = useState(false);
   const request = useJobRequest();
   const [problem, setProblem] = useState<string | null>(null);
-  const [started, setStarted] = useState<JobView | null>(null);
   if (chat === null) {
     return (
       <Section id="start" title="Start a job">
@@ -69,7 +67,6 @@ export function StartSection(props: { chat: string | null; onStarted(job: JobVie
       (answer) => {
         setBusy(false);
         if (!answer?.job || answer.job.agent !== definition || answer.job.scope.chat !== chat) return setProblem("uncertain");
-        setStarted(answer.job);
         props.onStarted(answer.job);
       },
       words => {
@@ -153,12 +150,6 @@ export function StartSection(props: { chat: string | null; onStarted(job: JobVie
           Start it
         </Button>
       </div>
-      {started === null ? null : (
-        <div class="lre-stack" data-started>
-          <JobFollow job={{ id: started.id, chat, view: started }} what="Your job" />
-          <p class="rpe-meta">What it records is yours, placed before the next turn that begins after it ends.</p>
-        </div>
-      )}
       {problem === null ? null : (
         <Banner tone="neg" icon="alert" title="Not started">
           <span data-problem>{problem}</span>

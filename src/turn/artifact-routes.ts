@@ -5,12 +5,35 @@ import { isRecord } from "../shared/json";
 import type { PaneAttestations, PaneBindings, PaneCheck, PaneDefinition, PaneDiff, PaneReceipt,
   PaneResolution, PaneResult, PaneRevisions } from "../shared/panes";
 import { nonblank } from "./evidence/journal";
-import { requireEvidence, same } from "./evidence/scope";
-import { artifact, get, id, location, opt, page, pane, range, rangeReply, reference, span, unavailable } from "./panes/access";
-import type { PaneBinding, PanePorts } from "./panes/binding";
-import { command, commandBody, rebind, rebindBody } from "./panes/commands";
-import { attestation, bindingRow, check, receipt, resolution, revision, selected } from "./panes/project";
-
+import { address, get, id, location, opt, rangeReply, span } from "./window-routes";
+import { digest } from "./evidence/scope";
+import { RouteError, type CallAuth } from "../app";
+import type { PaneBindingRow, PaneRevision, PaneLocation } from "../shared/panes";
+import type { SessionClient } from "rp-harness/client";
+import type { Turns } from "./lane";
+const ref = shape.object({ space: id, kind: id, id, rev: id, part: opt, digest: id });
+const parts = shape.list(shape.object({ key: id, value: shape.json(), sources: shape.list(ref) }));
+const version = { op: id, definition: ref, expectedRev: id, aclRev: id };
+const workflow = { workflow: ref, contractDigest: id };
+const prior = { op: id, expectedRev: shape.nullable(id), ...workflow, comparison: ref };
+export const commandBody = shape.union(
+  shape.object({ kind: shape.literal("create"), op: id, definition: ref, expectedRev: shape.literal(null), parts }),
+  shape.object({ kind: shape.literal("revise"), ...version, parts }),
+  shape.object({ kind: shape.literal("amend"), ...version, lock: ref, reasonRef: ref, parts, relock: shape.optional(shape.yesNo()) }),
+  shape.object({ kind: shape.literal("lock"), ...version, parts: shape.list(ref) }),
+  shape.object({ kind: shape.literal("sign"), ...version, decision: shape.oneOf("approve", "decline") }),
+  shape.object({ kind: shape.literal("share"), ...version, recipient: id,
+    rights: shape.list(shape.oneOf("read", "write", "lock", "sign", "interpret", "share", "bind")) }),
+  shape.object({ kind: shape.literal("bind"), ...version, ...workflow, assignment: id, attempt: id, piece: opt,
+    bindingRev: id, use: id, artifact: ref }),
+);
+export const rebindBody = shape.union(
+  shape.object({ state: shape.literal("empty"), ...prior, proof: ref }),
+  shape.object({ state: shape.literal("declared"), ...prior, requirements: shape.list(shape.union(
+    shape.object({ state: shape.literal("pending"), use: id }),
+    shape.object({ state: shape.literal("bound"), use: id, artifact: ref }),
+  )) }),
+);
 const where = { ...location, chat: opt };
 const workQuery = { ...where, attempt: id, piece: opt };
 const post = { ...get, method: "POST" } as const;
@@ -36,157 +59,189 @@ const result = shape.carried<PaneResult>("PaneResult", "../panes", "An artifact 
   "an operation result", (v): v is PaneResult => isRecord(v) && observed.holds(v.receipt)
     && (v.ok === true ? isRecord(v.revision) || nonblank(v.bindingRev) : v.ok === false && Array.isArray(v.checks)));
 
-export function artifactRoutes(ports: Pick<PanePorts, "artifacts" | "contracts">, binding?: PaneBinding) {
+type Item = Awaited<ReturnType<SessionClient["listArtifacts"]>>["items"][number];
+const schema: PaneDefinition = { version: 1, storage: "document", fields: { text: "text" } };
+export function artifactRoutes(turns: Turns) {
+  function reader(call: { auth: CallAuth; signal: AbortSignal; query: PaneLocation }) {
+    const { user } = call.auth, { session, turn } = call.query;
+    const ctx = address(turns, call, call.query);
+    const ref = (kind: string, id: string, rev: string) => ({ space: ctx.scope.space, kind, id, rev, digest: digest([session,kind,id,rev]) });
+    const revision = ({ id, kind, revision, locked }: Item): PaneRevision => ({
+      artifact: id, rev: String(revision), definition: ref("definition",kind,"1"), author: "author", at: 0,
+      aclRev: ctx.generation, parts: [{ ...ref("part",id,String(revision)), part: "text" }],
+      contentDigest: digest([session,id,revision]), origin: null, state: locked ? "locked" : "draft",
+    });
+    const visit = <T>(fn: (c: SessionClient, conversationId?: number) => Promise<T>) => ctx.visit(async c => {
+      const conversation = c.getSnapshot().actors.find(a => a.id === "author");
+      return fn(c, conversation?.conversationId);
+    });
+    async function read(id: string, rev?: string, includeHistory = false) {
+      const item = await visit((c,conversationId) => c.readArtifact({ id, conversationId,
+        revision: rev === undefined ? undefined : Number(rev), includeHistory, historyLimit: ctx.limit }));
+      if (!item) throw new RouteError(404, "missing");
+      return item;
+    }
+    async function list() {
+      const result = await visit((c,conversationId) => c.listArtifacts({ conversationId, limit: ctx.limit }));
+      if (turn && result.turnId && result.turnId !== turn) throw new RouteError(409, "stale");
+      return result;
+    }
+    const key = (op: string) => "artifact/" + digest([session,turn ?? null,op]);
+    const receipt = async (op: string) => {
+      const row = await turns.env.store.get({ user }, key(op));
+      if (!isRecord(row) || !observed.holds(row.receipt)) throw new RouteError(404,"missing");
+      const value = row.receipt as unknown as PaneReceipt;
+      return value;
+    };
+    return { ...ctx, revision, visit, read, list, ref, key, receipt };
+  }
   const root = "/api/v1/artifacts";
   const revPath = "/api/v1/artifacts/:id/revisions/:rev";
   const workPath = "/api/v1/work/:assignment/contracts";
   return [
     route({
       ...get, path: root, query: { ...where, cursor: opt }, reply: revisions, does: "List visible artifact heads.",
-      handle(call) {
-        const { cursor } = call.query;
-        return pane(binding, call, call.query, { action: "list", cursor }, async ctx => {
-          const q = { scan: ctx.rows, limit: ctx.rows, bytes: ctx.bytes };
-          const p = await artifact(ctx, "list", [q], () => ports.artifacts?.list(ctx.scope, { ...q, cursor, signal: ctx.signal }) ?? unavailable());
-          requireEvidence(p.unavailable || nonblank(p.asOf), "stale");
-          return page(ctx, p, r => revision(ctx, r), cursor);
-        });
+      async handle(call) {
+        const r = reader(call);
+        const list = await r.list();
+        return r.page(list.items.map(r.revision), digest(list), call.query.cursor);
       },
     }),
     route({
       ...get, path: "/api/v1/artifacts/:id/history", query: { ...where, cursor: opt }, reply: revisions,
       does: "Read a page of immutable revisions of one artifact.",
-      handle(call) {
-        const { id } = call.params;
-        const { cursor } = call.query;
-        return pane(binding, call, call.query, { action: "history", id, cursor }, async ctx => {
-          const q = { scan: ctx.rows, limit: ctx.rows, bytes: ctx.bytes };
-          const p = await artifact(ctx, "history", [id, q], () =>
-            ports.artifacts?.history(ctx.scope, id, { ...q, cursor, signal: ctx.signal }) ?? unavailable());
-          requireEvidence(p.unavailable || nonblank(p.asOf), "stale");
-          return page(ctx, p, r => revision(ctx, r, id), cursor);
-        });
+      async handle(call) {
+        const r = reader(call);
+        const item = await r.read(call.params.id, undefined, true);
+        const rows = (item.history ?? []).map(h => r.revision({ ...item, revision: h.revision, locked: false }));
+        if (!rows.some(row => row.rev === String(item.revision))) rows.push(r.revision(item));
+        return r.page(rows, String(item.revision), call.query.cursor);
       },
     }),
     route({
       ...get, path: revPath, query: { ...where, part: id, ...span }, reply: rangeReply,
       does: "Read a range from one part at its selected revision.",
-      handle(call) {
+      async handle(call) {
+        const r = reader(call);
         const { id, rev } = call.params;
-        const { part, from, to, cursor } = call.query;
-        return pane(binding, call, call.query, { action: "read", id, rev, part, range: { from, to, cursor } }, async ctx => {
-          const q = { scan: ctx.rows, bytes: ctx.bytes, from, to };
-          const p = await artifact(ctx, "read", [id, rev, part, q], () =>
-            ports.artifacts?.read(ctx.scope, id, rev, part, { ...q, cursor, signal: ctx.signal }) ?? unavailable());
-          return range(ctx, p, rev, part, call.query);
-        });
+        if (call.query.part !== "text") throw new RouteError(404, "missing");
+        return r.range(call.query, rev, "text", (await r.read(id, rev)).text);
       },
     }),
     route({
       ...get, path: `${revPath}/schema`, query: where, reply: definition, does: "Interpret a revision under its stored definition.",
-      handle(call) {
-        const { id, rev } = call.params;
-        return pane(binding, call, call.query, { action: "definitionAt", id, rev }, ctx =>
-          artifact(ctx, "definitionAt", [id, rev], () => ports.artifacts?.definitionAt(ctx.scope, id, rev) ?? unavailable()));
+      async handle(call) {
+        const r = reader(call);
+        await r.read(call.params.id, call.params.rev);
+        return schema;
       },
     }),
     route({
       ...get, path: `${revPath}/compare`, query: { ...where, compare: id, cursor: opt }, reply: diff,
       does: "Compare changed parts with another selected revision.",
-      handle(call) {
+      async handle(call) {
+        const r = reader(call);
         const { id, rev } = call.params;
-        const { compare, cursor } = call.query;
-        return pane(binding, call, call.query, { action: "diff", id, rev, compare, cursor }, async ctx => {
-          const q = { scan: ctx.rows, limit: ctx.rows, bytes: ctx.bytes, at: rev };
-          const p = await artifact(ctx, "diff", [id, rev, compare, q], () =>
-            ports.artifacts?.diff(ctx.scope, id, rev, compare, { ...q, cursor, signal: ctx.signal }) ?? unavailable());
-          requireEvidence(p.unavailable || p.asOf === rev, "stale");
-          return page(ctx, p, ({ key, from, to }) => {
-            requireEvidence((from || to) && (!from || from.part === key) && (!to || to.part === key), "stale");
-            return { key, from: from && reference(from, ctx.scope.path.space), to: to && reference(to, ctx.scope.path.space) };
-          }, cursor);
-        });
+        const a = await r.read(id, rev), b = await r.read(id, call.query.compare);
+        return r.page(a.text === b.text ? [] : [{ key: "text", from: r.revision(a).parts[0], to: r.revision(b).parts[0] }], rev);
       },
     }),
     route({
       ...get, path: `${revPath}/attestations`, query: { ...where, digest: id, cursor: opt }, reply: attestations,
       does: "Read the locks, approvals and declines recorded for this exact content.",
-      handle(call) {
+      async handle(call) {
+        const r = reader(call);
         const { id, rev } = call.params;
-        const { space, digest, cursor } = call.query;
-        const ref = { space, kind: "artifact", id, rev, digest };
-        return pane(binding, call, call.query, { action: "attestations", artifact: ref, cursor }, async ctx => {
-          const q = { scan: ctx.rows, limit: ctx.rows, bytes: ctx.bytes, at: rev };
-          const p = await artifact(ctx, "attestations", [ref, q], () =>
-            ports.artifacts?.attestations(ctx.scope, ref, { ...q, cursor, signal: ctx.signal }) ?? unavailable());
-          requireEvidence(p.unavailable || p.asOf === rev, "stale");
-          return page(ctx, p, a => attestation(ctx, a, ref), cursor);
-        });
+        const row = r.revision(await r.read(id,rev));
+        return r.page(row.state === "locked" ? [{ ref: r.ref("lock",id,rev), artifact: r.ref("artifact",id,rev),
+          definition: row.definition, by: row.author, role: "owner", kind: "lock" as const, at: row.at }] : [], rev);
       },
     }),
     route({
       ...get, path: "/api/v1/artifacts/definitions/:id", query: { ...where, kind: id, rev: id, digest: id, part: opt },
       reply: resolved, does: "Resolve the selected effective source and its reusable definitions.",
-      handle(call) {
-        const { space, kind, rev, digest, part } = call.query;
-        const source = { space, kind, id: call.params.id, rev, digest, part };
-        return pane(binding, call, call.query, { action: "resolve", source }, async ctx =>
-          resolution(ctx, source, await artifact(ctx, "resolve", [source], () => ports.contracts?.resolve(ctx.scope, source) ?? unavailable())));
+      async handle(call) {
+        const r = reader(call);
+        const source = r.ref("definition",call.params.id,"1");
+        if (call.query.digest !== source.digest || !(await r.list()).items.some(item => item.kind === source.id))
+          return { status: "unresolved" as const };
+        return { status: "resolved" as const, source, digest: source.digest, uses: [], definitions: [{ ref: source, origin: source, definition: schema }] };
       },
     }),
     route({
       ...get, path: workPath, query: { ...workQuery, at: opt, cursor: opt }, reply: bindings,
       does: "Read current or historical requirements for a specific assignment attempt.",
-      handle(call) {
-        const { attempt, piece, at, cursor } = call.query;
-        const key = { ...call.params, attempt, piece };
-        return pane(binding, call, call.query, { action: "bindings", work: key, at, cursor }, async ctx => {
-          const work = selected(ctx, key);
-          const q = { scan: ctx.rows, limit: ctx.rows, bytes: ctx.bytes, at };
-          const p = await artifact(ctx, "bindings", [work, q], () =>
-            ports.contracts?.bindings(ctx.scope, work, { ...q, cursor, signal: ctx.signal }) ?? unavailable());
-          requireEvidence(p.unavailable || (p.bindingRev === null ? !at && !p.asOf && !p.items.length && !p.gaps.length && !p.more
-            : nonblank(p.bindingRev) && p.asOf === p.bindingRev && (!at || at === p.bindingRev)), "stale");
-          return { ...page(ctx, p, b => bindingRow(ctx, b, work, p.bindingRev), cursor), bindingRev: p.bindingRev };
+      async handle(call) {
+        const r = reader(call);
+        const list = await r.list(), rev = digest(list.obligations);
+        if (call.query.at && call.query.at !== rev) throw new RouteError(409, "stale");
+        const work = { assignment: call.params.assignment, attempt: call.query.attempt };
+        const items = list.obligations.filter(o => o.active).map((o): PaneBindingRow => {
+          const use = { id: o.id, definition: o.kind, role: "author", scope: "turn", fresh: "current" as const,
+            before: o.before ?? [], when: o.when, require: o.mustLock ? "locked" as const : "present" as const };
+          const base = { work, id: o.id, rev, use, workflow: r.ref("workflow",list.workflow ?? "",rev), contractDigest: rev };
+          return o.currentRevision === undefined ? { ...base, state: "pending" } :
+            { ...base, state: "bound", artifact: r.ref("artifact",o.id,String(o.currentRevision)) };
         });
+        return { ...r.page(items,rev,call.query.cursor), bindingRev: rev };
       },
     }),
     route({
       ...get, path: `${workPath}/check`, query: { ...workQuery, action: id, bindingRev: id }, reply: checked,
       does: "Inspect a protected action without changing the work.",
-      handle(call) {
-        const { attempt, piece, action, bindingRev } = call.query;
-        const key = { ...call.params, attempt, piece };
-        return pane(binding, call, call.query, { action: "check", work: key, operation: action, bindingRev }, async ctx => {
-          const work = selected(ctx, key);
-          const c = await artifact(ctx, "check", [work, action, bindingRev], () =>
-            ports.contracts?.check(ctx.scope, work, action, bindingRev) ?? unavailable(), ctx.hold.role);
-          requireEvidence(c.bindingRev === bindingRev && c.action === action && same(c.work, work), "stale");
-          return check(ctx, c);
-        });
+      async handle(call) {
+        const r = reader(call);
+        const list = await r.list(), { action, bindingRev } = call.query;
+        const missing = list.obligations.filter(o => o.active && !o.satisfied && (!o.before?.length || o.before.includes(action)))
+          .map(o => ({ field: o.id, code: "missing", remedy: o.mustLock ? "lock" : "create" }));
+        const status: PaneCheck["status"] = bindingRev !== digest(list.obligations) ? "stale" : missing.length ? "missing" : "satisfied";
+        return { action, bindingRev, expected: [], owner: "author", fixers: [], source: null, missing, status, checkedAt: turns.app.now() };
       },
     }),
     route({
       ...post, path: "/api/v1/artifacts/:id/commands", query: where, body: commandBody, reply: result,
       does: "Apply one authorized change to a draft, revision, decision, membership or binding.",
-      handle: call => pane(binding, call, call.query, { action: "command", id: call.params.id, command: call.body },
-        ctx => command(ctx, ports.artifacts, call.params.id, call.body)),
+      async handle(call) {
+        const r = reader(call);
+        const { user } = call.auth, { id } = call.params, cmd = call.body;
+        const key = r.key(cmd.op);
+        const prior = await turns.env.store.get({ user },key);
+        if (prior !== undefined) throw new RouteError(409,"conflict");
+        if (cmd.kind === "bind" || cmd.kind === "share" || cmd.kind === "sign" || cmd.definition.space !== r.scope.space ||
+          cmd.kind !== "create" && cmd.aclRev !== r.generation) throw new RouteError(403, "forbidden");
+        const text = cmd.kind === "lock" ? undefined : cmd.parts[0]?.value;
+        if (cmd.kind !== "lock" && (cmd.parts.length !== 1 || cmd.parts[0].key !== "text" || typeof text !== "string"))
+          throw new RouteError(400, "invalid_part");
+        const receipt: PaneReceipt = { op: cmd.op, index: 0, state: "pending" };
+        await turns.env.store.update({ user },key,old => {
+          if (old !== undefined) throw new RouteError(409,"conflict");
+          return { receipt: { ...receipt } };
+        });
+        const item = await r.visit((c,conversationId) => c.mutateArtifact({ conversationId, id, action: cmd.kind,
+          kind: cmd.definition.id, revision: cmd.expectedRev === null ? undefined : Number(cmd.expectedRev),
+          text: typeof text === "string" ? text : undefined, reason: cmd.kind === "amend" ? cmd.reasonRef.id : undefined }));
+        receipt.state = item.ok ? "committed" : "conflict";
+        await turns.env.store.set({ user },key,{ receipt: { ...receipt } });
+        return item.ok && item.item ? { ok: true as const, receipt, revision: r.revision(item.item), affected: [] }
+          : { ok: false as const, receipt, status: "conflict" as const, checks: [] };
+      },
     }),
     route({
       ...post, path: workPath, query: workQuery, body: rebindBody, reply: result,
       does: "Replace the entire reviewed binding selection at the expected revision.",
-      handle(call) {
-        const { attempt, piece } = call.query;
-        const work = { ...call.params, attempt, piece };
-        return pane(binding, call, call.query, { action: "rebind", work, selection: call.body },
-          ctx => rebind(ctx, ports.contracts, work, call.body));
+      async handle(call) {
+        const r = reader(call);
+        await r.list();
+        throw new RouteError(409,"workflow_owned");
       },
     }),
     route({
       ...get, path: "/api/v1/artifacts/receipts/:op", query: where, reply: observed,
       does: "Read an existing operation state without repeating the change.",
-      handle: call => pane(binding, call, call.query, { action: "receipt", op: call.params.op },
-        async ctx => receipt(ctx, call.params.op, ctx.hold.receipt)),
+      async handle(call) {
+        const r = reader(call);
+        return r.receipt(call.params.op);
+      },
     }),
   ] as const;
 }

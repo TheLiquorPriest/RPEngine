@@ -7,7 +7,7 @@
 // from the store and the chat's files alone; nothing is written. They hold everything, secrets included, so they answer the owner's
 // World page alone, behind its gate, as the tree does.
 
-import type { Scope } from "rp-harness/contract";
+import type { Scope } from "../app/host-contracts";
 import { type Infer, jobRow, route, RouteError, shape } from "../app";
 import { portTexts, readConfig } from "../app/config-read";
 import { loadGuidance } from "../app/guidance";

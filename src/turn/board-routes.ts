@@ -1,15 +1,10 @@
 // §5.3. Page access only. The board enumerates candidates at a host cut,
 // then asks Stock for one authorized run and generation at a time.
-import { type CallAuth, route, RouteError, shape } from "../app";
+import { route, RouteError, shape } from "../app";
 import type { BoardRange, BoardRead } from "../shared/board";
 import { isRecord } from "../shared/json";
-import { JoinedTurnError } from "../store";
-import { type BoardBinding, type BoardSelection } from "./board/binding";
-import { exact } from "./board/inventory";
-import { boardPage } from "./board/page";
-import { BoardReader, type BoardSources, type Range, size } from "./board/read";
-import { EvidenceError, requireEvidence } from "./evidence/scope";
-
+import { readBoard, boardField, boardReader } from "./rooms/board-compat";
+import type { Turns } from "./lane";
 const text = shape.text({ blank: false });
 const positive = shape.whole({ least: 1 });
 const offset = shape.whole({ least: 0 });
@@ -33,62 +28,10 @@ const range = shape.carried<BoardRange>("BoardRange", "../board", "One authorize
   "a field range", (v): v is BoardRange => isRecord(v) && typeof v.run === "string" && isRecord(v.scope)
     && typeof v.generation === "string" && Array.isArray(v.missing) && typeof v.from === "number" && typeof v.to === "number");
 
-interface PageQuery {
-  from?: number;
-  agent?: string;
-  seqs?: string;
-  cursor?: string;
-}
-
-export function boardRoutes(sources: BoardSources, binding?: BoardBinding) {
-  const execute = async <T extends BoardRead | BoardRange>(
-    auth: CallAuth, signal: AbortSignal, q: BoardSelection, query: PageQuery | Range, read: (reader: BoardReader) => Promise<T>,
-  ): Promise<T> => {
-    if (!binding) throw new RouteError(503, "unavailable");
-    const { boardReadRows: rows, boardReadBytes: bytes, traceShownChars: chars } = binding.limits;
-    if (![rows, bytes, chars].every(Number.isSafeInteger) || rows < 1 || bytes < 1 || chars < 0) throw new RouteError(503, "unavailable");
-    if (size([q, query]) > bytes) throw new RouteError(413, "oversize");
-    try {
-      signal.throwIfAborted();
-      requireEvidence(q.run === undefined || q.run && q.session && (q.chat !== null || q.turn === undefined));
-      const pin = await binding.snapshot(auth, q, signal);
-      requireEvidence(pin.asOf && pin.path.space && pin.path.branch && pin.path.epoch && (!q.turn || q.turn === pin.turn), "stale");
-      const reader = new BoardReader(sources, binding, pin, auth, signal);
-      reader.check();
-      const answer = await read(reader);
-      reader.check();
-      requireEvidence(pin.settled?.() ?? true, "stale");
-      if (size(answer) > bytes) throw new RouteError(413, "oversize");
-      return answer;
-    } catch (error) {
-      signal.throwIfAborted();
-      if (error instanceof RouteError || error instanceof JoinedTurnError) throw error;
-      if (error instanceof EvidenceError) {
-        const code = error.code;
-        throw new RouteError(code === "invalid" ? 400 : code === "forbidden" ? 403 : code === "stale" ? 409 : 503, code);
-      }
-      throw new RouteError(503, "unavailable");
-    }
-  };
-
-  const page = (auth: CallAuth, signal: AbortSignal, q: BoardSelection, query: PageQuery) =>
-    execute(auth, signal, q, query, async reader => {
-      const { cursor, agent } = query;
-      const seqs = query.seqs?.split(",").map(s => /^[1-9]\d*$/.test(s) ? Number(s) : NaN);
-      if (seqs) {
-        requireEvidence(seqs.length <= reader.binding.limits.boardReadRows && seqs.every(n => Number.isSafeInteger(n) && n < Number.MAX_SAFE_INTEGER));
-        seqs.sort((a, b) => a - b);
-      }
-      const from = seqs?.[0] ?? query.from ?? 1;
-      requireEvidence(Number.isSafeInteger(from));
-      return boardPage(reader, q, { from, seqs, agent }, cursor);
-    });
-
+export function boardRoutes(turns: Turns) {
+  const page = readBoard(turns), field = boardField(turns);
   const selection = (run: string, { chat, session, turn, generation }: { chat?: string; session: string; turn?: string; generation?: string }) =>
     ({ run, chat: chat ?? null, session, turn, generation });
-  const field = (auth: CallAuth, signal: AbortSignal, q: BoardSelection, query: Range) =>
-    execute(auth, signal, q, query, reader => reader.range(exact(auth.user, q), query));
-
   return [
     route({
       method: "GET", path: "/api/v1/chats/:chat/board", access: "page", group: "live", joined: true,
@@ -131,28 +74,7 @@ export function boardRoutes(sources: BoardSources, binding?: BoardBinding) {
       does: "Whose the page's credential is, where the board can be read and when access ends.",
       query: { chat: optional, turn, session: optional, run: optional, generation: optional }, reply: reader,
       async handle({ auth, signal, query }) {
-        if (!binding?.reader) throw new RouteError(503, "unavailable");
-        const { boardReadRows: rows, boardReadBytes: bytes } = binding.limits;
-        if (![rows, bytes].every(n => Number.isSafeInteger(n) && n > 0)) throw new RouteError(503, "unavailable");
-        if (size(query) > bytes) throw new RouteError(413, "oversize");
-        const { chat, turn, run, session, generation } = query;
-        if (turn && !chat || (run === undefined ? session !== undefined || generation !== undefined : !session || !generation))
-          throw new RouteError(400, "invalid");
-        try {
-          signal.throwIfAborted();
-          const grant = await binding.reader(auth, { chat: chat ?? null, turn, session, run, generation }, signal);
-          signal.throwIfAborted();
-          requireEvidence(grant.current(), "stale");
-          if (size(grant.value) > bytes) throw new RouteError(413, "oversize");
-          return grant.value;
-        } catch (error) {
-          signal.throwIfAborted();
-          if (error instanceof RouteError) throw error;
-          if (error instanceof JoinedTurnError || error instanceof EvidenceError && error.code === "stale")
-            throw new RouteError(409, "stale");
-          if (error instanceof EvidenceError && error.code === "forbidden") throw new RouteError(403, "forbidden");
-          throw new RouteError(503, "unavailable");
-        }
+        return boardReader(turns, auth, signal, query);
       },
     }),
   ] as const;

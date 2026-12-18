@@ -3,7 +3,8 @@
 // clock moves on the world's own records alone, and none of it happens. Invented world.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import type { WorldDoc } from "../../src/shared/world";
 import { familyRig } from "./families/kit";
 import { dataOf, rig, type Rig, world as invented, wordsFromFiles } from "./rig";

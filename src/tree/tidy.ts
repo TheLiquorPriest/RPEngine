@@ -5,7 +5,7 @@
 // the Storage page; the chats it took from are measured again at their next read. Off as shipped, and every
 // setting it follows keeps all as shipped, so nothing is removed by itself unless he set both.
 
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { type PruneDeps, type PruneItem, planPrune } from "./prune";
 import { keepSettingsOf } from "./settings";
 

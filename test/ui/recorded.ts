@@ -4,7 +4,7 @@
 // rules, and the character agent playing Moira), a rule fires on the GM's roll, and the reply streams to
 // the chat before the Author's closing calls. Every name, id and number here is made up.
 
-import type { AgentRef, TraceDelta, TraceEvent, TraceRecord, Usage } from "rp-harness/contract";
+import type { AgentRef, TraceDelta, TraceEvent, TraceRecord, Usage } from "../../src/shared/api";
 import type { ChatsReply, LevelNode, LevelReflection, LiveEvent, ReplyPiece, RunScope, RunShown, Scope, TurnReply, TurnRow, TurnsReply, WorldReply } from "../../src/shared/api";
 import type { ValuesShown } from "../../src/ui/pages/world";
 

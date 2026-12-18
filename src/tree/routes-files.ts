@@ -16,7 +16,7 @@
 // The page's shape asked for switching off at `/api/v1/files/*/off`; the route table takes a `*` only as
 // a path's last part, so it is `/api/v1/files-off/*`, and the difference is `/api/v1/files-diff/*`.
 
-import type { AgentWay, RunAs } from "rp-harness/contract";
+import type { AgentWay, RunAs } from "../shared/host-contracts";
 import { route, RouteError, rawRoute, shape } from "../app";
 import { namesInForce } from "./catalog";
 import { chatOf, type RouteKit, viewPathOf } from "./route-kit";

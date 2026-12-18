@@ -3,7 +3,8 @@
 // a sum; and a write's answer shows what the packs keep apart (an account's status, a fight, a routine, classes and tags).
 
 import { describe, expect, test } from "bun:test";
-import type { HostTool, JsonObject, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { asHarnessPasses } from "../story/rig";
 import { dataOf, rig, texts, wordsFromFiles } from "./rig";
 

@@ -4,7 +4,7 @@
 // release or an intent to its own run: never by the turn's id taken for a run's.
 
 import { describe, expect, test } from "bun:test";
-import type { TraceDelta, TraceRecord } from "rp-harness/contract";
+import type { TraceDelta, TraceRecord } from "../../../src/shared/host-contracts";
 import { callsOf, deltasOfTurn, intentOf, releaseOf, replyCall, traceIntentMs } from "../../../scripts/proof/lib/turn";
 import { intentCrossCheck, measuredRows, replyCallPerToken, type FloorRun, type FloorTurn } from "../../../scripts/testbed/floor-measure";
 import { recordedRun } from "./recorded";

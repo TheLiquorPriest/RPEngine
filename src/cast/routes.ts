@@ -28,13 +28,15 @@
 // words of every refusal are lines of `.prompts/cast-answers.md`, as the chat has them.
 
 import { createHash } from "node:crypto";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { type FormProblem, route, RouteError, shape } from "../app";
 import { gameSide } from "./game";
 import { IFACE_DEFAULTS, type Writes, Reply } from "../iface/kit";
 import { type Fields, type GuidanceFiles, textOf } from "../iface/texts";
 import type { LedgerEvent } from "../shared/ledger";
-import { JoinedTurnError, type Store, type UserStore } from "../store";
+import { calendarOf, formatClock, formatDay, placeOffset } from "../engine/calendar";
+import { placeOfEntity } from "../engine/scope";
+import { clockRecorded, JoinedTurnError, type Store, type StoreState, type UserStore } from "../store";
 import { IMPORTED_KIND } from "./carried";
 import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import type { OnStage, StageRead } from "./facts";
@@ -205,13 +207,26 @@ export interface Reading {
   user: string;
   s: UserStore;
   chats: string[];
+  state?: StoreState;
   record: CastRecord;
   clock: CastClock | null;
   imported(turn: string): boolean;
 }
 
+/** The desk uses the projected clock and POV location from this same reading. */
+function deskClock(store: Store, state: StoreState): CastClock | null {
+  const doc = store.env.worlds(state.world.revision);
+  if (!doc) return null;
+  const world = store.env.registry.context(doc, state.world).world;
+  const calendar = calendarOf(world);
+  const place = placeOfEntity(state.world, world.pov);
+  const time = (format: typeof formatClock) => (at: number) =>
+    clockRecorded(state) ? format(calendar, at, placeOffset(world, at, place)) : null;
+  return { now: state.world.clock, text: time(formatClock), day: time(formatDay) };
+}
+
 /** The cast at `turn` of the chat (null: its newest); a chat the user's store does not hold reads as an untouched one. */
-export function readingAt(store: Store, user: string, chat: string, turn: string | null): Reading {
+export function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState): Reading {
   const s = store.user(user);
   const known = new Map<string, boolean>();
   return {
@@ -219,8 +234,9 @@ export function readingAt(store: Store, user: string, chat: string, turn: string
     user,
     s,
     chats: chatLine(s, chat),
-    record: CastRecord.read(store, user, castAt(s, chat, turn)),
-    clock: castClock(store, user, chat, turn),
+    ...(state && { state }),
+    record: CastRecord.read(store, user, castAt(s, chat, turn), null, state),
+    clock: state ? deskClock(store, state) : castClock(store, user, chat, turn),
     imported(t) {
       let was = known.get(t);
       if (was === undefined) known.set(t, (was = s.turn(t)?.imported === true));
@@ -531,12 +547,13 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
   const standing = new Map(memoriesNow(r.record, character.id, r.clock?.now ?? null, settings).map((m) => [m.item.id, m]));
   const versions = baseHistory(db, r.user, character.id, chat);
   const newest = new Map(versions.map((v) => [v.part, v.version]));
+  const game = gameSide(r.store, r.user, chat, r.record.at.turn, character, r.state);
   const [member] = membersOf(r, [character], await sizedBy(deps, r.user, chat), await jobsAtReading(deps, r));
   const base = [...baseOf(db, r.user, character.id, chat).values()].sort((a, b) => BASE_PARTS.indexOf(a.part) - BASE_PARTS.indexOf(b.part));
   const away = r.record.items.get(awayItemId(character.id));
   // The older minds pack's notes of a character are one of its carried files, shown with the names and dates the world gives them at the reading's point.
   const carried = all("mind").filter((i) => i.fields.kind === IMPORTED_KIND);
-  const ctx = carried.some((i) => isRecord(i.fields.minds)) ? worldAt(r.store, r.user, r.record.at.turn, null, chat) : null;
+  const ctx = carried.some((i) => isRecord(i.fields.minds)) ? worldAt(r.store, r.user, r.record.at.turn, null, chat, r.state) : null;
   return {
     listed: ask.size,
     character: member as CastMemberShown,
@@ -552,7 +569,7 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
     },
     castings: (r.record.items.get(castingItemId(character.id))?.rows ?? []).map((row) => writeShown(r, row)),
     away: away === undefined || away.dropped ? null : entryShown(r, away),
-    game: gameSide(r.store, r.user, chat, r.record.at.turn, character),
+    game,
     growth: list("growth", all("growth"), (i) => entryShown(r, i)),
     mind: list(
       "mind",
@@ -656,17 +673,27 @@ export function castOps(deps: CastRoutesDeps) {
     list: (user: string, chat: string, turn: string | undefined) =>
       inWords(deps, user, chat, async (): Promise<CastList> => {
         const at = asked(deps.store, user, chat, turn);
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, at));
+        if (at === null) await deps.store.projections.backfillChat(user, chat);
+        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, at,
+          at === null ? deps.store.projections.state(user, chat) : undefined));
         return { chat, turn: at, characters: membersOf(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await jobsAtReading(deps, r)) };
       }),
     /** Everything on one character's record, by kind; each list bounded by cast.queryItems, read further back with `part` and `skip`. */
     character: (user: string, chat: string, who: string, ask: { turn?: string | undefined; part?: CharacterList | undefined; skip?: number | undefined }) =>
       inWords(deps, user, chat, async (): Promise<CastCharacter> => {
         const turn = asked(deps.store, user, chat, ask.turn);
-        const r = await deps.store.afar(() => readingAt(deps.store, user, chat, turn));
-        const character = findCharacter(deps.store.db, user, r.chats, who);
-        if (character === null) throw new Refused(404, "no_character", { who });
         const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
+        const s = deps.store.user(user);
+        if (turn === null) await s.projections.backfillChat(chat);
+        const character = findCharacter(deps.store.db, user, chatLine(s, chat), who);
+        if (character === null) throw new Refused(404, "no_character", { who });
+        const r = await deps.store.afar(() => {
+          const one = readingAt(deps.store, user, chat, turn, turn === null ? s.projections.state(chat, character.id) : undefined);
+          // An ensemble's membership depends on all the other castings.
+          if (one.state && castingInForce(one.record, character)?.group != null)
+            return readingAt(deps.store, user, chat, turn, s.projections.state(chat));
+          return one;
+        });
         return { chat, turn, ...(await characterShown(deps, r, character, settings, { part: ask.part ?? null, skip: ask.skip ?? 0, size: settings.queryItems })) };
       }),
     reword: (user: string, chat: string, who: string, body: CastRewordAsk, origin: EditOrigin = { surface: "cast" }) =>

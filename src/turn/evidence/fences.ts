@@ -3,8 +3,8 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type {
-  AcceptedPart, Span, ContractFences, ContractsPort, EffectIntent, Fence, FenceDecision, TrustedScope,
-} from "rp-harness/contract";
+  AcceptedPart, Span, ContractFences, EffectIntent, Fence, FenceDecision, TrustedScope,
+} from "../../app/host-contracts";
 import { Journal, checkDecision, checksFor, nonblank, type Entry, type Request } from "./journal";
 import { digest, EvidenceError, requireEvidence, same } from "./scope";
 
@@ -16,7 +16,7 @@ function matches(fence: Fence, pin: Fence): boolean {
     && same({ ...fence, pinned: [] }, { ...pin, pinned: [] });
 }
 
-export class Participants extends Journal implements ContractsPort {
+export class Participants extends Journal implements ContractFences {
   #peer?: ContractFences;
 
   connect(harness: ContractFences): void {

@@ -4,7 +4,7 @@
 // a source are not flagged unsettled, while reported and unapplied writes remain unsettled.
 
 import { describe, expect, test } from "bun:test";
-import type { AgentRef } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
 import { KNOWLEDGE_BY, KNOWLEDGE_LANE } from "../../src/lore";
 import { MINDS_EVENTS } from "../../src/shared/minds";
 import { turnFacts } from "../../src/turn/facts";

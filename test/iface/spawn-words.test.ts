@@ -3,7 +3,8 @@
 // Where code puts it, no call said, so that spawn stands as assumed. Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { HostTool, JsonObject } from "rp-harness/contract";
+import type { HostTool } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { asHarnessPasses } from "../story/rig";
 import { type Rig, rig, texts, wordsFromFiles } from "./rig";
 

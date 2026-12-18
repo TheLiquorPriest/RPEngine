@@ -5,7 +5,7 @@
 // what the agent did next; and a rule run against a past turn, which writes nothing. Each mirrors RPH's own type. RPH's hooks are
 // listed by the switches route until RPH gives a reader of them.
 
-import type { ListedFact, RuleTest } from "rp-harness/contract";
+import type { ListedFact, RuleTest } from "../app/host-contracts";
 import { type Exactly, type Holds, type Infer, route, RouteError, ruleFiring, shape } from "../app";
 import { JoinedTurnError } from "../store";
 import { NO_CHAT } from "../tree/layout";

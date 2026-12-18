@@ -8,7 +8,7 @@ import { h } from "preact";
 import type { RevisionShown, TurnsReply, TurnRow } from "../../src/shared/api";
 import type { Route } from "../../src/ui/app";
 import type { RpeClient } from "../../src/ui/client";
-import { applyLive, applyRead, EMPTY_LIVE, runOf, runsOf } from "../../src/ui/live-model";
+import { applyRecord, applyRead, EMPTY_HISTORY, runOf, runsOf } from "../../src/ui/live/types";
 import { ChatsView } from "../../src/ui/pages/chats";
 import { type FolderShown, NO_FOLDER, readFolder, readTurns, TURN_SECTIONS, TurnsView, TurnView, type TurnsRead, type TurnViewProps } from "../../src/ui/pages/turns";
 import { siteStorage } from "../../src/ui/ui-settings";
@@ -32,7 +32,7 @@ function turnView(over: Partial<TurnViewProps> = {}): { text: string; tree: unkn
   const turn = over.turn ?? turnAt();
   const props: TurnViewProps = {
     turn,
-    runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id),
+    runs: runsOf(applyRead(EMPTY_HISTORY, turn), turn.id),
     problem: null,
     now: turn.timings.ended ?? 0,
     folder: NO_FOLDER,
@@ -208,13 +208,13 @@ describe("the Turn page", () => {
   test("while it runs, the page shows what the live road has said since the turn was read", () => {
     const read = turnAt(20);
     expect(read.status).toBe("running");
-    const heard = RECORDED.slice(20).reduce(applyLive, applyRead(EMPTY_LIVE, read));
+    const heard = RECORDED.slice(20).reduce((model, event) => event.kind === "trace" ? applyRecord(model, event.data) : model, applyRead(EMPTY_HISTORY, read));
     const shown = liveTurn(read, runOf(heard, RUN_FIRST));
     expect(shown.status).toBe("released");
     expect(shown.usage).toEqual(TOTAL);
     expect(shown.timings.released).toBe(RECORDS.find((r) => r.event.kind === "released")?.at as number);
     expect(shown.timings.ended).toBe(RECORDS.at(-1)?.at as number);
-    const midway = liveTurn(read, runOf(RECORDED.slice(20, 54).reduce(applyLive, applyRead(EMPTY_LIVE, read)), RUN_FIRST));
+    const midway = liveTurn(read, runOf(RECORDED.slice(20, 54).reduce((model, event) => event.kind === "trace" ? applyRecord(model, event.data) : model, applyRead(EMPTY_HISTORY, read)), RUN_FIRST));
     expect(midway.status).toBe("running");
     expect(midway.usage.calls).toBe(4);
     expect(turnView({ turn: shown }).text).toContain("Reply released");

@@ -9,7 +9,6 @@
 // and, since the lanes import the application, which starts these threads, would close an import cycle
 // through this file.
 
-import type { LoreEntry } from "rp-harness/contract";
 import type { WorldQueryInput, WorldQueryOutput } from "../../iface/world-query";
 import type { Packet, ReadResult } from "./reads";
 import { historyTexts, type HistoryTexts, installHistoryTexts } from "../../iface/history-lines";
@@ -47,6 +46,17 @@ async function loreSnapshot<I extends LoreReadInput, T>(packet: Packet<I>,
 }
 
 export const TASKS = {
+  sessionStore: async ({ path, to }: { path: string; to?: string }) => {
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(path, { readonly: !!to });
+    try {
+      if (to) db.run("VACUUM INTO ?", [to]);
+      else { db.run("PRAGMA wal_checkpoint(TRUNCATE)"); db.run("VACUUM"); }
+      return true;
+    } finally { db.close(); }
+  },
+  prepareLegacy: async (input: { path: string; dataDir: string }) =>
+    (await import("../../turn/rph/carry-forward")).prepareSeat(input.path, input.dataDir),
   turnTotals: (listed: { name: string; bytes: number; folder: boolean }[]) => {
     const totals = new Map<string, number>();
     for (const file of listed) if (!file.folder) {
@@ -95,9 +105,7 @@ export const TASKS = {
     ]);
     return projectAway(input, STORE_AREAS, (store, head) => projectParts(store, head, input));
   },
-  earlierTalk: async (input: import("../../turn/earlier-observation").Observation) =>
-    (await import("../../turn/earlier-observation")).observe(input),
-  loreRead: async (packet: Packet<LoreReadInput>): Promise<ReadResult<LoreEntry[]>> =>
+  loreRead: async (packet: Packet<LoreReadInput>) =>
     loreSnapshot(packet, (await import("../../lore/port")).projectLore),
   loreSearch: async (packet: Packet<LoreSearchInput>): Promise<ReadResult<SearchOutput>> =>
     loreSnapshot(packet, (await import("../../lore/port")).projectSearch),

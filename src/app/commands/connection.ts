@@ -1,10 +1,10 @@
 // `rpe connection`: the model connections, through the running server's API.
 
-import type { ConnectionInput, Effort } from "rp-harness/contract";
+import type { Effort } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import type { CliIO } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
-import type { ConnectionShown, ConnectionsShown } from "../connections";
+import type { ConnectionInput, ConnectionShown, ConnectionsShown, ConnectionTested } from "../connections";
 import { type Flags, UsageError } from "./args";
 import { serverUrl } from "./running";
 import { runLine } from "./run-line";
@@ -71,19 +71,32 @@ export async function connectionCommand(words: readonly string[], flags: Flags, 
     io.out(`Added ${saved.name} (${saved.id}).`);
     return 0;
   }
-  if (sub === "remove" && words.length === 2) {
+  if (sub && ["remove", "default", "test", "models"].includes(sub) && words.length === 2) {
     const which = words[1] ?? "";
-    const removed = await withServer(paths, config, io, async (api) => {
+    return await withServer(paths, config, io, async (api) => {
       const list = await replyOf<ConnectionsShown>(await api("GET", "/api/v1/connections"));
       const matches = list.connections.filter((c) => c.id === which || c.name === which);
       const chosen = matches[0];
       if (chosen === undefined) throw new Error(`No connection is called "${which}".`);
       if (matches.length > 1) throw new Error(`More than one connection is called "${which}": give its id (${matches.map((c) => c.id).join(", ")}).`);
-      await replyOf<undefined>(await api("DELETE", `/api/v1/connections/${encodeURIComponent(chosen.id)}`));
-      return chosen;
+      const path = "/api/v1/connections/" + encodeURIComponent(chosen.id);
+      if (sub === "test") {
+        const result = await replyOf<ConnectionTested>(await api("POST", path + "/test"));
+        io.out(result.ok ? `${result.model} answered in ${result.ms} ms.` : result.error);
+        return result.ok ? 0 : 1;
+      }
+      if (sub === "models") {
+        const result = await replyOf<{ models: { id: string; name: string }[] }>(await api("GET", path + "/models"));
+        for (const model of result.models) io.out(`${model.id}  ${model.name}`);
+      } else if (sub === "default") {
+        await replyOf<void>(await api("PUT", path + "/default"));
+        io.out(`Made ${chosen.name} the default.`);
+      } else {
+        await replyOf<void>(await api("DELETE", path));
+        io.out(`Removed ${chosen.name} (${chosen.id}).`);
+      }
+      return 0;
     });
-    io.out(`Removed ${removed.name} (${removed.id}).`);
-    return 0;
   }
-  throw new UsageError("rpe connection takes list, add or remove <name or id>.");
+  throw new UsageError("rpe connection takes list, add, or default, test, models or remove with a name or id.");
 }

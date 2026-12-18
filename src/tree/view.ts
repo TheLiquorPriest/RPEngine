@@ -13,7 +13,8 @@
 // writers' queue (`fileKey`).
 
 import { basename, dirname, join } from "node:path";
-import type { AgentRef, FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, TraceRecord, Writer } from "rp-harness/contract";
+import type { AgentRef, FileKind, Layer, TraceRecord } from "../shared/host-contracts";
+import type { LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, Writer } from "rp-harness/contracts";
 import { FileError, type FileInfo, type HostDisk, type Looked, sameFile } from "rp-harness/helpers";
 import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, ENSEMBLES_WORKSPACE, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 import { defaultDisk, BG_CONTEXT } from "./ranged";

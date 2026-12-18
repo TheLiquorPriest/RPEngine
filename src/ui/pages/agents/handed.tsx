@@ -7,7 +7,7 @@
 // the files pinned for it; and for a lead whose session in this chat is open, what that session still sends, with Apply now. A prompt
 // part or a tool's description among them is written as his own, for this chat or for every chat, starting from the text in force.
 
-import type { ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import type { Handed, LayerLevel, RegisteredTool, StackPartKind, StackReply } from "../../../shared/api";
 import { overMark, toolMark } from "../../../shared/tool-mark";

@@ -18,7 +18,8 @@
 // is new and lays its fields out, and writes no word around them. These are the omniscient side's: an agent that plays a character
 // is given none of them.
 
-import type { AgentRef, AttachMoment, ChatMessage, ChatPort, JsonObject, JsonValue, Log, Scope } from "rp-harness/contract";
+import type { JsonObject, JsonValue, Log } from "rp-harness/contracts";
+import type { AgentRef, AttachMoment, ChatMessage, ChatPort, Scope } from "../app/host-contracts";
 import type { PromptPart, TemplatePart } from "../app/guidance";
 import { isSinceView, SINCE_VIEWS } from "../cast/since";
 import { newestWithin } from "../cast/zoom";
@@ -381,6 +382,6 @@ export async function sinceView(deps: SinceDeps, scope: Scope, agent: AgentRef, 
     w = await deps.store.afar(() => windowOf(deps.store, scope, moment));
     text = port === null ? null : await chatSince({ deps, scope, w, sizes, layout }, port);
   }
-  deps.log.debug("A head was given what changed since it last worked.", { view: ref, agent: agent.id, key: agent.key ?? null, from: w.from, turns: w.turns.length });
+  deps.log.debug?.("A head was given what changed since it last worked.", { view: ref, agent: agent.id, key: agent.key ?? null, from: w.from, turns: w.turns.length });
   return text;
 }

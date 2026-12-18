@@ -52,9 +52,9 @@ export function secretFact(said: string): FactId | null {
  * holding; for a job's call, with the job's own changes so far on top (`stateFor`), so a job sees what it recorded. Null when the chat
  * plays no world the store can read.
  */
-export function worldAt(store: Store, user: string, turn: string | null, job: string | null = null, chat = ""): ReadContext | null {
+export function worldAt(store: Store, user: string, turn: string | null, job: string | null = null, chat = "", projected?: import("../store").StoreState): ReadContext | null {
   const u = store.user(user);
-  const state = (turn === null ? u.headFor(chat, job) : u.stateFor(turn, job)).state.world;
+  const state = projected?.world ?? (turn === null ? u.headFor(chat, job) : u.stateFor(turn, job)).state.world;
   const doc = store.env.worlds(state.revision);
   return doc === undefined ? null : store.env.registry.context(doc, state);
 }

@@ -5,11 +5,12 @@
 // session is in the address (`sessions/<id>`). What each carries, its compactions, Close and Compact now are in `open.tsx`.
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { RphChatDesk } from "../../rph/desk";
+import { useState } from "preact/hooks";
 import type { HousekeepingPreviewReply, HousekeepingReply, SessionShown, StandingSessionSummary, StoryItemRow } from "../../../shared/api";
-import { sessionDisplayName } from "../../../shared/session-name";
+import { sessionDisplayName, standingRoleOf } from "../../../shared/session-name";
 import { useApp } from "../../app";
-import { Badge, Disclosure, Empty, PageHeader } from "../../../frontend/components";
+import { Badge, Button, Disclosure, Empty, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
@@ -84,7 +85,9 @@ export interface SessionsViewProps {
   onOpen(id: string | null): void;
   onOpenCharacter?(characterId: string): void;
   onStandingChanged?(): void;
-  /** The open session, drawn. */
+  /** The selected conversation above the session controls. */
+  studio?: ComponentChildren;
+  onMore?(): void;
   children?: ComponentChildren;
   /** Below the sessions: the session measurement (`measurement.tsx`), whichever session is open. */
   measurement?: ComponentChildren;
@@ -112,6 +115,7 @@ export function SessionsView(props: SessionsViewProps) {
         subtitle="What the Author remembers between turns, scene by scene."
         {...(props.openId === null ? {} : { onBack: () => props.onOpen(null), backLabel: "all sessions" })}
       />
+      {props.studio}
       {props.problem === null ? null : <p class="rpe-line" data-sessions-problem>{props.problem}</p>}
       {props.housekeeping === undefined ? null : <HousekeepingView {...props.housekeeping} />}
       {props.standing === undefined || props.standing.length === 0 || props.chat === undefined ? null : (
@@ -166,6 +170,7 @@ export function SessionsView(props: SessionsViewProps) {
               ))}
             </>
           )}
+          {props.onMore && <Button busy={props.loading} onClick={props.onMore}>More sessions</Button>}
           {props.loading ? <p class="lre-muted rpe-line">Reading the sessions…</p> : null}
         </div>
         {props.openId === null ? null : <div class="lre-stack rpe-open-session">{props.children}</div>}
@@ -187,11 +192,8 @@ function ChatSessions(props: { chat: string; at: readonly string[] | undefined }
   const titleChars = useUiSetting("titleChars");
   const list = usePaged((cursor) => app.client.call("GET /api/v1/chats/:chat/sessions", { chat }, { query: { limit: perPage, ...(cursor === undefined ? {} : { cursor }) } }), [chat]);
   const standingRead = useRead(() => app.client.call("GET /api/v1/chats/:chat/sessions/standing", { chat }).then(replyOf), [chat, standingTick]);
+  const definitions = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: { chat } }), [chat]);
   const hkPreviewRead = useRead(() => app.client.call("GET /api/v1/chats/:chat/sessions/housekeeping", { chat }).then(replyOf), [chat, standingTick]);
-  // The route lists in the order opened; the newest are shown first, so the list is read to its end.
-  useEffect(() => {
-    if (list.more && !list.loading && list.problem === null) list.older();
-  }, [list.more, list.loading, list.problem, list.items.length]);
   const story = useRead(() => app.client.call("GET /api/v1/chats/:chat/story", { chat }).then((answer) => replyOf(answer)), [chat]);
   const scenes: SceneNames = new Map((story.value?.timeline.scene.items ?? []).flatMap((item) => {
     const name = words(item, titleChars);
@@ -216,7 +218,14 @@ function ChatSessions(props: { chat: string; at: readonly string[] | undefined }
         },
       );
   };
-  const openId = props.at?.[0] ?? null;
+  const key = props.at?.[0] === "actor" ? props.at[1] : undefined;
+  const standing = standingRead.value?.sessions.find(row => row.key === key);
+  const lanes = definitions.value?.agents.filter(agent => agent.standing && !agent.off
+    && standingRoleOf({ definition: agent.name }) !== "person"
+    && !standingRead.value?.sessions.some(row => row.definition === agent.name));
+  const openId = key ? standing?.session || null : props.at?.[0] ?? null;
+  const actor = standing ? { key: standing.key, definition: standing.definition, name: sessionDisplayName(standing) }
+    : key && props.at?.[2] && standingRead.value ? { key, definition: props.at[2], name: sessionDisplayName({ key }) } : undefined;
   const items = list.items.map((s) => changed.get(s.id) ?? s);
   const open = openId === null ? null : (items.find((s) => s.id === openId) ?? null);
   const go = (id: string | null): void => app.go({ page: "sessions", chat, at: id === null ? [] : [id] });
@@ -224,19 +233,29 @@ function ChatSessions(props: { chat: string; at: readonly string[] | undefined }
     <SessionsView
       chat={chat}
       sessions={items}
+      onMore={list.more ? list.older : undefined}
+      studio={openId || actor ? <RphChatDesk key={openId ?? key} chat={chat} scopeFilter="chat"
+        kindFilter={actor ? "standing" : "all"} actor={actor} initialSessionId={openId ?? undefined}
+        badges={actor?.name} onSelect={id => { if (id) { setStandingTick(n => n + 1); go(id); } }} />
+        : standingRead.value && lanes?.length ? <div class="lre-inline rpe-wrap">
+          {lanes.map(lane => <Button key={lane.name} onClick={() =>
+            app.go({ page: "sessions", chat, at: ["actor", lane.name, lane.name] })}>
+            Open {sessionDisplayName({ definition: lane.name })} in Studio
+          </Button>)}
+        </div> : null}
       standing={standingRead.value?.sessions}
       housekeeping={hkPreviewRead.value == null ? undefined : { preview: hkPreviewRead.value, busy: hkBusy, result: hkResult, problem: hkProblem, onRun: runHousekeeping }}
       scenes={scenes}
       openId={openId}
       loading={list.loading}
-      problem={list.problem}
+      problem={list.problem ?? standingRead.problem}
       onOpen={go}
       onOpenCharacter={(characterId) => app.go({ page: "cast", chat, at: [characterId] })}
       onStandingChanged={() => setStandingTick((n) => n + 1)}
       measurement={<MeasurementSection chat={chat} />}
     >
       {open === null ? (
-        <p class="lre-muted rpe-line">{list.loading || list.more ? "Reading the sessions…" : "That session is not on this chat."}</p>
+        <p class="lre-muted rpe-line">{list.loading ? "Reading the sessions…" : "Session details are outside this page."}</p>
       ) : (
         <SessionOpen
           key={open.id}

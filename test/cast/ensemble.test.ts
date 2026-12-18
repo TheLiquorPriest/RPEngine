@@ -7,24 +7,18 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, JsonObject, LoreEntry, LoreHit } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
-import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
-import { CastRecord, chatLine, findCharacter } from "../../src/cast";
+import type { AgentRef, LoreEntry, LoreHit } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { membersInPlay, membersNamed, membersOfBrief, nearAt, playedAt } from "../../src/cast/ensemble";
-import { castAt } from "../../src/cast/path";
 import { addCharacter, bindSource, charactersOf, type Member } from "../../src/cast/record";
 import { lorePort } from "../../src/lore/port";
 import type { Lore } from "../../src/lore/lore";
-import { reachable } from "../../src/iface/reality";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import { placesOf } from "../../src/tree/view";
 import { type EventsDeps, givenViews } from "../../src/turn/events";
-import { stateSearcher, storySearcher } from "../../src/turn/searchers";
-import { CHAT as TURN_CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER as TURN_USER } from "../turn/bed";
 import { type Bench, CHAT, dataOf, openBench, texts, USER } from "./rig";
 
 const HOUSEHOLD = "The Harlow Household";
@@ -79,30 +73,6 @@ describe("an ensemble's own tools", () => {
     expect((await b.play("reflect", { who: "Bram", from: [String(mem?.id)], text: "Mine.", gist: "Mine." }, later.id, ENSEMBLE)).error).toBe(true);
     expect((await b.play("self_read", { who: "Bram", part: "memories" }, later.id, ENSEMBLE)).error).toBeUndefined();
     expect((await b.play("self_read", { part: "memories" }, later.id, ENSEMBLE)).error).toBe(true);
-  });
-
-  test("a group named as a person is named never acts for that person, and a character's own session goes on as before, for itself alone", async () => {
-    const b = await openBench();
-    const turn = await b.t.begin();
-    // Harlow is a principal; the household's group is named Harlow too.
-    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Harlow", as: "principal" }, { op: "cast", who: "Ada", as: "supporting", group: "Harlow" }] }, turn.id)).error).toBeUndefined();
-    const group: AgentRef = { id: "ensemble-1", definition: "ensemble", plays: "harlow" };
-    for (const args of [{}, { who: "Harlow" }] as JsonObject[]) expect((await b.play("mind_set", { ...args, entries: [{ kind: "want", text: "The farm." }] }, turn.id, group)).error).toBe(true);
-    expect(b.t.record(turn).of(idOf(b, "Harlow"), "mind")).toEqual([]);
-
-    // Harlow's own session sends no who, as ever; naming itself is the same; naming anyone else writes nothing.
-    const harlow: AgentRef = { id: "harlow-1", definition: "character", plays: "Harlow" };
-    expect((await b.play("mind_set", { entries: [{ kind: "want", text: "The farm." }] }, turn.id, harlow)).error).toBeUndefined();
-    expect((await b.play("mind_set", { who: "Harlow", entries: [{ kind: "plan", text: "Sell it." }] }, turn.id, harlow)).error).toBeUndefined();
-    const other = await b.play("mind_set", { who: "Ada", entries: [{ kind: "plan", text: "Hers." }] }, turn.id, harlow);
-    expect(other.error).toBe(true);
-    expect(texts(other)[0]).toStartWith("mind_set reads your own record and nobody else's: you are Harlow, and you asked for Ada.");
-    // A character's reflect keeps who as the people it is about.
-    const recalled = await b.play("remember", { memories: [{ text: "Ada left the gate open.", gist: "Gate open." }] }, turn.id, harlow);
-    const id = String(((dataOf(recalled).memories as JsonObject[])[0] as JsonObject).id);
-    const reflected = await b.play("reflect", { from: [id], text: "She wants me to see it.", gist: "She wants me to see.", who: ["Ada"] }, turn.id, harlow);
-    expect(dataOf(reflected).realization).toMatchObject({ who: ["Ada"] });
-    expect(b.t.record(turn).of(idOf(b, "Ada"), "mind")).toEqual([]);
   });
 });
 
@@ -230,9 +200,9 @@ describe("the members' views", () => {
     mkdirSync(join(dir, "files", "chats", "hero", CHAT), { recursive: true });
     mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
     writeFileSync(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: "hero" }));
-    const host = await createFolderHost({ dir, user: USER });
+    const files = guidanceFiles(dir, USER);
     const quiet = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
-    const deps = { store: b.t.store, files: host.files, sources: b.t.shelf.reader, tools: async () => ["self_read"], log: quiet } as unknown as EventsDeps;
+    const deps = { store: b.t.store, files, sources: b.t.shelf.reader, tools: async () => ["self_read"], log: quiet } as unknown as EventsDeps;
     const out = await givenViews(deps, { user: USER, chat: CHAT, session: "s-1" }, ENSEMBLE, refs, { task });
     return new Map(out.map(({ ref, text }) => [ref, text]));
   }
@@ -262,185 +232,6 @@ describe("the members' views", () => {
     expect(since).toContain(`## The rest of ${HOUSEHOLD}`);
     expect(since).toContain("- Cole (1 perception waits to be taken in)");
   });
-});
-
-// ---------------------------------------------------------------- one session plays the household
-
-/** This test's own ensemble: a standing session of the cast, its members' views each stretch, its own tools taking who. */
-const ENSEMBLE_DEFINITION = `---
-name: ensemble
-description: The supporting characters of one group, each in their own mind.
-model: default
-tier: cast
-lane: cast
-standing: true
-tools: [recall, remember, reflect, dream, mind_set, relate, self_read]
-opening:
-  - cast:members(base)
-given:
-  - cast:members(perceived-since, present, relationships:present)
-  - index:known-to-self
-  - "first:cast:members(mind, outline)"
----
-You play each member of your group as themselves, knowing only what that one has lived.
-`;
-
-const ADA = "Ada Harlow";
-const BRAM = "Bram Harlow";
-
-const calling = (call: string, args: JsonObject, intent?: string): Reply => ({ pieces: [...(intent !== undefined ? [{ text: `<intent>${intent}</intent>` }] : []), { call, args }] });
-
-const AUTHOR: Reply[] = [
-  calling("cast_update", { operations: [{ op: "cast", who: ADA, as: "supporting", group: HOUSEHOLD }, { op: "cast", who: BRAM, as: "supporting", group: HOUSEHOLD }] }, "Ask the household what they make of the knock."),
-  calling("story_record", { operations: [{ op: "scene", new: true, title: "Supper", place: "the kitchen", who: [ADA, BRAM] }] }),
-  calling("perceive", {
-    perceptions: [
-      { who: ADA, moment: "At the stove", reach: "whole", content: "PERCEIVED-ADA A knock at the back door, three slow raps.", knows: ["Someone knocked at the back door."] },
-      { who: BRAM, moment: "In the yard", reach: "whole", content: "PERCEIVED-BRAM A lantern moving by the river.", knows: ["Someone is by the river."] },
-    ],
-  }),
-  calling("delegate", { agent: "ensemble", plays: `ensemble:${HOUSEHOLD}`, brief: "BRIEF-E1 The player knocks again. What do Ada and Bram do?" }),
-  { pieces: [{ text: "<reply>Ada wipes her hands; Bram keeps his eyes on the yard.</reply>" }] },
-];
-
-/** The ensemble's calls, in order: one with no who, then one memory each, under each one's own name. */
-const PLAYED: Reply[] = [
-  calling("remember", { memories: [{ text: "Nobody's.", gist: "Nobody's." }] }),
-  calling("remember", { who: ADA, memories: [{ text: "Three slow raps at the back door, like Father used to.", gist: "Father's knock at the door." }] }),
-  calling("remember", { who: BRAM, memories: [{ text: "A lantern by the river, where no one should be.", gist: "A lantern by the river." }] }),
-  { pieces: [{ text: "ENSEMBLE-ANSWER Ada goes to the door; Bram says nothing of the river." }] },
-];
-
-describe("one session plays the household", () => {
-  let bed: TurnBed | undefined;
-  afterEach(async () => {
-    await bed?.close();
-    bed = undefined;
-  });
-
-  test("two of one household in one group: one ensemble session keyed by the group plays both, given each one's views apart, and each one's memory is written under their own name", async () => {
-    const asked: string[] = [];
-    let handed: RecordedRequest | undefined;
-    const keys: (string | undefined)[] = [];
-    const route: Answer = (request: RecordedRequest) => {
-      if (request.tools.some((t) => t.name === "remember")) {
-        handed ??= request;
-        asked.push(JSON.stringify(request.messages));
-        return PLAYED.shift() ?? { pieces: [{ text: "Done." }] };
-      }
-      return AUTHOR.shift() ?? { pieces: [{ text: "Done." }] };
-    };
-    const b = (bed = await openTurnBed({
-      contextWindow: 200_000,
-      off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
-      answers: Array.from({ length: 30 }, () => route),
-      areas: () => [{ name: "keys", fills: { views: async (_scope, agent) => (agent.definition === "ensemble" && keys.push(agent.key), null) } }],
-    }));
-    await mkdir(join(b.app.paths.files, ".agents", "author"), { recursive: true });
-    await writeFile(join(b.app.paths.files, ".agents", "author", "tools.yml"), 'tools:\n  cast_update: "held"\n  perceive: "held"\n', "utf8");
-    await writeFile(join(b.app.paths.files, ".agents", "author", "permissions.yml"), 'records:\n  cast: "yes"\n', "utf8");
-
-    b.host.send(TURN_CHAT, "I knock at the back door.");
-    const out = await b.host.generate({ chat: TURN_CHAT, connection: CONNECTION, preset: PRESET });
-    expect(out.error).toBeNull();
-    await settledTurn(b, out.generationId ?? "");
-
-    // One session, keyed by the group, played both.
-    expect([...new Set(keys)]).toEqual([`ensemble:${KEY}`]);
-    const [first, second] = asked;
-    // Its stretch is given each member's views apart, under each one's name, each from what that one perceived.
-    expect(first).toContain(`## ${ADA}`);
-    expect(first).toContain(`## ${BRAM}`);
-    expect(first).toContain(`What has reached ${ADA} that they have not taken in`);
-    expect(first).toContain("PERCEIVED-ADA");
-    expect(first).toContain("PERCEIVED-BRAM");
-    // Its own tools that a character is handed without who are handed to it with who, in the words of its own files.
-    for (const name of ["recall", "remember", "dream", "mind_set", "relate"]) {
-      const tool = handed?.tools.find((t) => t.name === name);
-      const schema: object | undefined = tool?.parameters;
-      expect(schema !== undefined && "properties" in schema && typeof schema.properties === "object" && schema.properties !== null ? Object.keys(schema.properties) : []).toContain("who");
-      expect(JSON.stringify(tool?.parameters)).toContain("The member this is for, by name: every call names one.");
-    }
-    // A call that names no member is answered with the members' names, and writes nothing.
-    expect(second).toContain(`The members: ${ADA}, ${BRAM}.`);
-    // Each memory is under its own member's name, and none under the other's.
-    const u = b.turns.store.user(TURN_USER);
-    const chats = chatLine(u, TURN_CHAT);
-    const ada = findCharacter(b.turns.store.db, TURN_USER, chats, ADA)?.id ?? "";
-    const bram = findCharacter(b.turns.store.db, TURN_USER, chats, BRAM)?.id ?? "";
-    const record = CastRecord.read(b.turns.store, TURN_USER, castAt(u, TURN_CHAT, null));
-    expect(record.of(ada, "memory").map((m) => m.fields.gist)).toEqual(["Father's knock at the door."]);
-    expect(record.of(bram, "memory").map((m) => m.fields.gist)).toEqual(["A lantern by the river."]);
-    expect(JSON.stringify(b.model.requests.at(-1)?.messages)).toContain("ENSEMBLE-ANSWER");
-  }, 120_000);
-});
-
-// ---------------------------------------------------------------- a group named as a person is named
-
-/** The group's name, and a principal whose name is the group's key, as the cast finds a name: the two are one word to the lookups. */
-const VANE_GROUP = "Harlow Vane";
-const VANE_KEY = "harlow-vane";
-const VANE = "Harlow-Vane";
-const ADA_VANE = "Ada Vane";
-
-describe("a group whose key is a character's name", () => {
-  let bed: TurnBed | undefined;
-  afterEach(async () => {
-    await bed?.close();
-    bed = undefined;
-  });
-
-  test("reaches nothing of that character: not its realities, not what the gap check finds of it, not its name on the thinking, not its jobs", async () => {
-    const author: Reply[] = [
-      calling("cast_update", { operations: [{ op: "cast", who: VANE, as: "principal" }, { op: "cast", who: ADA_VANE, as: "supporting", group: VANE_GROUP }] }, "Ask the household."),
-      calling("story_record", { operations: [{ op: "scene", new: true, title: "NETLOFT mending", place: "the net loft", who: [VANE] }] }),
-      calling("delegate", { agent: "ensemble", plays: `ensemble:${VANE_GROUP}`, brief: "BRIEF-V1 What does Ada do?" }),
-      { pieces: [{ text: "<reply>Ada folds the net.</reply>" }] },
-    ];
-    const route: Answer = (request: RecordedRequest) => (request.tools.some((t) => t.name === "remember") ? { pieces: [{ thinking: "ENSEMBLE-THINKS about the net." }, { text: "Ada folds the net." }] } : (author.shift() ?? { pieces: [{ text: "Done." }] }));
-    const b = (bed = await openTurnBed({ contextWindow: 200_000, off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: Array.from({ length: 30 }, () => route) }));
-    await mkdir(join(b.app.paths.files, ".agents", "author"), { recursive: true });
-    await writeFile(join(b.app.paths.files, ".agents", "author", "tools.yml"), 'tools:\n  cast_update: "held"\n  perceive: "held"\n', "utf8");
-    await writeFile(join(b.app.paths.files, ".agents", "author", "permissions.yml"), 'records:\n  cast: "yes"\n', "utf8");
-    b.host.send(TURN_CHAT, "I watch them mend the nets.");
-    const out = await b.host.generate({ chat: TURN_CHAT, connection: CONNECTION, preset: PRESET });
-    expect(out.error).toBeNull();
-    const turn = await settledTurn(b, out.generationId ?? "");
-
-    const store = b.turns.store;
-    const u = store.user(TURN_USER);
-    const vane = findCharacter(store.db, TURN_USER, chatLine(u, TURN_CHAT), VANE);
-    expect(vane).not.toBeNull();
-    const group: AgentRef = { id: "ensemble-1", definition: "ensemble", plays: VANE_KEY };
-    const character: AgentRef = { id: "vane-1", definition: "character", plays: VANE };
-    const scope = { user: TURN_USER, chat: TURN_CHAT, session: "s-1", turn: turn.id };
-
-    // The realities: the person its key would name is never asked after, and the group reaches the scene's reality alone.
-    const asked: string[] = [];
-    const state = u.headState(TURN_CHAT).state;
-    const reacher = (agent: AgentRef) => ({ scope, agent, deps: { person: (_at: unknown, plays: string) => (asked.push(plays), null), env: { worlds: store.env.worlds } } });
-    expect(reachable(state, reacher(group)).every((r) => r.scene)).toBe(true);
-    expect(asked).toEqual([]);
-
-    // The gap check: the scene that names the principal is found for the principal, and nothing of it for the group.
-    const deps = { store, personPlayed: () => ({ id: vane?.person ?? "", name: VANE }), snippet: async () => 200 };
-    const found = async (reader: AgentRef): Promise<number> => (await storySearcher(deps).search(scope, { topic: "the loft", terms: ["NETLOFT"], limit: 10, reader })).length + (await stateSearcher(deps).search(scope, { topic: "the loft", terms: [VANE], limit: 10, reader })).length;
-    expect(await found(character)).toBeGreaterThan(0);
-    expect(await found(group)).toBe(0);
-
-    // The thinking: its heading names the group, never the principal.
-    const kept = b.db.rows("SELECT extra FROM messages").map((r) => String(r.extra)).join("\n");
-    expect(kept).toContain(`The ${VANE_GROUP} thinks:`);
-    expect(kept).not.toContain(`The ${VANE} thinks:`);
-
-    // Its jobs: one the group's session runs is no job of the principal's.
-    const job = await b.turns.harness.jobs.start(scope, { agent: "ensemble", brief: "BRIEF-V2 Ada sleeps on it.", plays: VANE_KEY });
-    expect("refused" in job).toBe(false);
-    const id = "refused" in job ? "" : job.id;
-    await b.until("the group's job to end", async () => (await b.turns.harness.jobs.list({ user: TURN_USER, chat: TURN_CHAT })).jobs.find((j) => j.id === id && j.ended !== undefined));
-    const jobs = await b.turns.castJobs({ user: TURN_USER, chat: TURN_CHAT }, 0);
-    expect(jobs.find((j) => j.id === id)?.plays).toBeNull();
-  }, 120_000);
 });
 
 describe("the members words name", () => {

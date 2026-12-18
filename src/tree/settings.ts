@@ -10,7 +10,7 @@
 
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { type ConfigRead, diskTextsNow, type LevelFile, type LevelText, readConfig, type SettingsReader } from "../app/config-read";
 import { readText } from "../app/disk";
 import type { Declared, NumberSettings, Setting } from "../app/setting-list";

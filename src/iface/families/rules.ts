@@ -3,7 +3,7 @@
 // one of the rules' tables the same way. The work is `src/worlds/rules.ts`, which the World page's press shares; each answers in the lines
 // of the answers' file named `rules_<code>`. The writes are the engine lane's, so the user's setting for that lane asks first.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import { RulesRefused, addRow, applyRules, type RulesDeps } from "../../worlds/rules";
 import { type Call, OBJECT, type Reply, TEXT, TEXTS, type ToolSpec } from "../kit";

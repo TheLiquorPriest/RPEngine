@@ -26,7 +26,7 @@
 // `liveSocket.maxChatIdChars` is refused.
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
-import type { JobQuestionTarget, JobRefusal, JobTarget, RunView, RunWait, SessionAtWork, StockTraceRecord, StreamPiece, TraceDelta, TracePort, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
+import type { JobQuestionTarget, JobRefusal, JobTarget, RunView, RunWait, SessionAtWork, StreamPiece, TraceDelta, TraceRecord, WaitOn, WaitView } from "./host-contracts";
 import { CONFIG_DEFAULTS } from "./config";
 import { isRecord, type JsonObject, type JsonValue } from "../shared/json";
 import { type AnyShape, type CallAuth, type Exactly, type Holds, type Infer, type Mutually, problemsOf, rawRoute, shape } from "./routes";
@@ -823,6 +823,14 @@ const traceDelta = shape.named(
   shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N, key: opt(T),
     scope: opt(runScope), path: opt(scopeRef), generation: opt(T), attempt: opt(N), fromSeq: opt(N), toSeq: opt(N), textAt: opt(N), thinkingAt: opt(N) }),
 );
+export type StockTraceRecord = TraceRecord & Pick<StreamPiece,"generation" | "attempt" | "path">;
+export interface TracePort {
+  event(record: TraceRecord): void;
+  delta(delta: TraceDelta): void;
+  flush(): Promise<void>;
+  record?(item: StockTraceRecord): void;
+  stream?(item: StreamPiece): void;
+}
 type WireTrace = Omit<TraceRecord, "event"> & { event: StockTraceRecord["event"] | TraceRecord["event"] }
   & Partial<Omit<StockTraceRecord, keyof TraceRecord | "sources">>;
 type TraceMirrored = Holds<Mutually<Infer<typeof traceRecord>, WireTrace>>;
@@ -1585,6 +1593,7 @@ export interface LiveSocketData {
   ends: Timer | undefined;
   catchUp: ReturnType<typeof setImmediate> | undefined;
   counted: boolean;
+  chord?: import("./routes").ChordSocketHandlers;
 }
 
 /** Fixed: the longest delay a timer takes; a later end is looked at again then. */
@@ -1662,6 +1671,15 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
     idleTimeout: options.idleSeconds,
     sendPings: true,
     open(ws) {
+      if (ws.data.chord) {
+        if (!holding(ws)) return;
+        ws.data.chord.onOpen((bytes) => {
+          try { ws.send(bytes); } catch { /* closed */ }
+        }, () => {
+          try { ws.close(); } catch { /* closed */ }
+        });
+        return;
+      }
       if (open >= options.sockets) {
         ws.close(TOO_MANY_SOCKETS, `RPE has ${open} live sockets open, the most it keeps (the setting liveSocket.atOnce): close another page's first.`);
         return;
@@ -1673,6 +1691,15 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
     },
     message(ws, message) {
       if (!holding(ws)) return;
+      if (ws.data.chord) {
+        const bytes = typeof message === "string"
+          ? new TextEncoder().encode(message)
+          : message instanceof Uint8Array
+            ? message
+            : new Uint8Array(message as ArrayBuffer);
+        ws.data.chord.onMessage(bytes);
+        return;
+      }
       let asked: unknown;
       try {
         asked = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
@@ -1749,6 +1776,12 @@ export function liveSockets(hub: LiveHub, options: LiveSocketOptions): WebSocket
       });
     },
     close(ws) {
+      if (ws.data.chord) {
+        clearTimeout(ws.data.ends);
+        ws.data.ends = undefined;
+        ws.data.chord.onClose();
+        return;
+      }
       if (ws.data.counted) {
         ws.data.counted = false;
         open--;

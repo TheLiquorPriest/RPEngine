@@ -2,7 +2,8 @@
 // that source on its change, and an improvised (or legacy invented) source is recorded as improvised without gap-check/consent marks. Every name is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { shippedTexts } from "../../src/iface/texts";
 import { storyTools } from "../../src/story/index";
 import { CHAT, openTable, USER } from "./rig";

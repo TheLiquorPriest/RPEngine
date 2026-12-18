@@ -9,7 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { type CastCharacter, type CastEdited, type CastList, type CastPerceptionWritten, castRoutes, type CastRoutesDeps, type CastStruck, type JobRead, type PerceptionRecord } from "../../src/cast/index";
 import { addCharacter, type CastWrite, pinCasting } from "../../src/cast/record";
 import type { BookReader } from "../../src/cast/secrets";

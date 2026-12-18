@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentRef, ApprovalAnswer, ApprovalAsk, HostTool, JsonObject, LanePermission, ToolResult } from "rp-harness/contract";
+import type { AgentRef, ApprovalAnswer, ApprovalAsk, HostTool, LanePermission, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { castTools, type CastDeps } from "../../src/cast/index";
 import { charactersOf, pinCasting } from "../../src/cast/record";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";

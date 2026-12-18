@@ -6,7 +6,8 @@
 // job's to judge, and the page shows the counts as they are. One that cannot be read is given as a code
 // the skill words, never as the words of what failed, which go to the log alone.
 
-import type { ChatPort, FilesPort, Log, Scope } from "rp-harness/contract";
+import type { FilesPort, Log } from "rp-harness/contracts";
+import type { ChatPort, Scope } from "../../app/host-contracts";
 import { type Character, castNow, type CastNow } from "../../cast";
 import type { LoreIndex } from "../../lore";
 import { clockRecorded, scenePlaceOf, type Store, type TreeView } from "../../store";

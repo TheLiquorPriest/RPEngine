@@ -6,7 +6,7 @@
 // the people it knows and the places it can see; of the story record, the beats, scenes and chapters it is named in. Code matches
 // words and compares vectors; it never judges what they mean.
 
-import type { GapQuery, Scope, SearchHit, Searcher } from "rp-harness/contract";
+import type { GapQuery, Scope, SearchHit, Searcher } from "../app/host-contracts";
 import { placeAliases } from "../engine/place-names";
 import { playerKnows } from "../engine/player-events";
 import { isGone, kindDef } from "../engine/scope";
@@ -122,7 +122,7 @@ export function stateSearcher(deps: SearchersDeps): Searcher {
   return {
     name: "state",
     async search(scope, query) {
-      const state = stateAt(deps.store, scope, query.reader.job ?? null);
+      const state = stateAt(deps.store, scope, (query.reader as import("../shared/api").AgentRef).job ?? null);
       if (state === null) return [];
       const env = deps.store.env;
       const most = await deps.snippet(scope);
@@ -174,7 +174,7 @@ export function storySearcher(deps: SearchersDeps): Searcher {
   return {
     name: "story",
     async search(scope, query) {
-      const state = stateAt(deps.store, scope, query.reader.job ?? null);
+      const state = stateAt(deps.store, scope, (query.reader as import("../shared/api").AgentRef).job ?? null);
       if (state === null) return [];
       const slice = storySliceOf(state);
       const most = await deps.snippet(scope);

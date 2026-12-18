@@ -1,7 +1,8 @@
 // The engine's read workers (§4.1, §6.8). Release preparation admission before the
 // worker's read-only transaction or a nested read. Neither a world nor a live database crosses the message port.
 import { deserialize, serialize } from "bun:jsc";
-import type { FilesPort, Scope } from "rp-harness/contract";
+import type { FilesPort } from "rp-harness/contracts";
+import type { Scope } from "../host-contracts";
 import { SETTINGS } from "rp-harness/helpers";
 import type { Store, StoreOptions, STORE_DEFAULTS } from "../../store/store";
 import { CONFIG_DEFAULTS } from "../config";

@@ -4,7 +4,7 @@
 // RPE's `rules` family (the tabletop rule set) is another thing and is not touched. A rule or `hooks.yml` is written through the user's
 // own files (`yourfiles`), as the Files page writes it.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { JoinedTurnError } from "../../store";
 import { TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { rulesReads } from "../../turn/rules-routes";

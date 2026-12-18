@@ -3,7 +3,7 @@
 // newest `service.logLines`; the log itself goes on to wherever it was going (standard error, in the server). Never a secret: a field
 // that is named like one is kept as hidden, and so is a text in any field that looks like a key or a token RPE made.
 
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import type { JsonValue } from "../shared/json";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -71,7 +71,7 @@ export class ServiceLog {
     const say =
       (level: LogLevel) =>
       (message: string, fields?: Record<string, JsonValue>): void => {
-        inner[level](message, fields);
+        inner[level]?.(message, fields);
         const seen = fields === undefined ? {} : (hidden(fields, null) as Record<string, JsonValue>);
         this.#lines.push({ at: now(), level, message: message.replace(SECRET_TEXT, HIDDEN), area: idOf(seen, "area"), chat: idOf(seen, "chat"), turn: idOf(seen, "turn"), job: idOf(seen, "job"), fields: seen });
         if (this.#lines.length > this.#kept) this.#lines.splice(this.#pinned, this.#lines.length - this.#kept);

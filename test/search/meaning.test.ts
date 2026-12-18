@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Embedded } from "rp-harness/contract";
+import type { Embedded } from "../../src/shared/host-contracts";
 import { lineLog } from "../../src/app";
 import { IndexFile } from "../../src/app/index-file/index-file";
 import { Workers } from "../../src/app/workers/pool";

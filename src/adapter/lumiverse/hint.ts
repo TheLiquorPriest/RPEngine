@@ -8,7 +8,7 @@
 // parts by place, the dry run goes on beside the turn, and its names are kept for the next turn and for the prompt's mapping job, which reads that
 // turn's layout named by them (`named`). A dry run's macros are not committed, so a random macro may read differently in it (`generate.service.ts:1131`).
 
-import type { RawLayout } from "rp-harness/contract";
+import type { RawLayout } from "../../shared/host-contracts";
 import { isRecord } from "../../shared/json";
 import { presetMarkers, readBlocksHint, type BlocksHint, withBlocks } from "./layout";
 import { readBodyMessages } from "./overlay";

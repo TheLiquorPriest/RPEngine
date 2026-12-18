@@ -8,7 +8,9 @@
 
 import type { JsonObject, JsonValue } from "../shared/json";
 import { hasOwn, isRecord } from "../shared/json";
-import type { AreaOp, AreaOutcome, AreaPart, Source, StoreArea, StoreState } from "../store";
+import { StoryRecord } from "./record";
+import { positions } from "./path";
+import type { PathEntry, AreaOp, AreaOutcome, AreaPart, Source, StoreArea, StoreState } from "../store";
 
 /** The parts of the record, as the plan names them (§8.1). */
 export const STORY_PARTS = ["premise", "chapter", "scene", "beat", "thread", "arc", "player", "future", "canon", "retcon", "record"] as const;
@@ -336,6 +338,37 @@ export function openThreadsOf(slice: Readonly<StorySlice>): { id: string; who: s
 }
 
 const READS: NonNullable<StoreArea["reads"]> = {
+  // Use the same path and current-item rules as the desk. Store only the
+  // message numbers this particular item and its writes can actually name.
+  desk(slice, args) {
+    const messages = args.messages as unknown as PathEntry[];
+    const line = args.line as unknown as { turn: string; at: number }[];
+    const at = positions(String(args.chat), null, messages, line.map(l => l.turn),
+      new Map(messages.map((m,i) => [m.message,i])), new Map(line.map(l => [l.turn,l.at])));
+    const record = new StoryRecord(at, asSlice(slice));
+    const spans = new Map([...record.spans("chapter"), ...record.spans("scene")]);
+    const rows: JsonObject = Object.create(null);
+    for (const item of record.items.values()) {
+      const span = item.part === "beat" ? record.beatSpan(item)
+        : item.part === "scene" || item.part === "chapter" ? spans.get(item.id) ??
+          { from: record.startOf(item), to: record.numberOf(item.fields.last) } : null;
+      const numbers: JsonObject = Object.create(null);
+      const replies: JsonObject = Object.create(null);
+      for (const row of item.rows) {
+        replies[row.turn] = at.replyOf(row.turn);
+        for (const key of ["first", "last", "message"]) {
+          const ref = row.value[key];
+          if (typeof ref === "string") numbers[ref] = at.number(ref);
+        }
+      }
+      rows[item.id] = { span: span && { ...span }, numbers, replies };
+    }
+    const open = (kind: "scene" | "chapter") => {
+      const top = record.current(kind);
+      return top?.closedBy === null ? top.id : null;
+    };
+    return { rows, scene: open("scene"), chapter: open("chapter") };
+  },
   /** The horizon: `[{ at, depth }]`. */
   horizon: (slice) => horizonOf(asSlice(slice)) as unknown as JsonValue,
   /** The scene the chat is in: `{ scene, place, who }`, null when none is open. */

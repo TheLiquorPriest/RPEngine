@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { harnessSettings, takenValue, takesWords } from "../../../src/app/setting-list";
+import { takenValue, takesWords } from "../../../src/app/setting-list";
 import { backWrites, cellWrite, SET_MODES } from "../../../src/ui/pages/agents/skills";
 import type { JsonValue, SettingView } from "../../../src/shared/api";
 import { SettingControl } from "../../../src/ui/pages/settings/controls";
@@ -40,6 +40,8 @@ const SKILLS: SettingView = {
   advice: [],
   passed: null,
 };
+
+const def = { key: "agents.tidewatch.skills", takes: { type: "choices" as const, values: MODES }, default: null, orNone: true as const, none: "as its definition says", levels: ["global" as const], perConnection: false, name: "Skills", about: "", effect: "turn" as const };
 
 describe("a setting of choices", () => {
   test("shows each name with its choice, adds a row and saves the mapping whole; a row left without a choice keeps Save off", async () => {
@@ -75,7 +77,6 @@ describe("a setting of choices", () => {
   });
 
   test("what it takes is said in RPE's words, and a mapping with a value it does not take is refused by RPH's check", () => {
-    const def = { key: "agents.tidewatch.skills", takes: { type: "choices" as const, values: MODES }, default: null, orNone: true as const, none: "as its definition says", levels: ["global" as const], perConnection: false, name: "Skills", about: "", effect: "turn" as const };
     expect(takesWords(def)).toBe("a mapping of names, each to one of off, listed, brief, always, when, or ~ for as its definition says");
     expect(takenValue(def, { tides: "always" }, def.key, true)).toEqual({ ok: true, value: { tides: "always" } });
     const refused = takenValue(def, { tides: "sometimes" }, def.key, true);
@@ -83,10 +84,7 @@ describe("a setting of choices", () => {
     expect(refused.ok ? "" : refused.why).toContain("tides");
   });
 
-  test("the Agents page's skills grid writes the same shape the control writes, and every value it writes is taken by the registry's own setting", () => {
-    const def = harnessSettings().find((s) => s.key === "agents.<definition>.skills");
-    if (def === undefined) throw new Error("RPH gives no agents.<definition>.skills");
-    expect(def.takes).toEqual({ type: "choices", values: MODES });
+  test("the Agents page's skills grid writes the same shape the control writes, and each value passes the choices check", () => {
     for (const mode of SET_MODES) {
       const { value } = cellWrite(SKILLS, "global", "harbour-lore", mode);
       expect(value).toEqual({ "*": "listed", tides: "always", "harbour-lore": mode });

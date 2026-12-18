@@ -8,7 +8,7 @@
 // Where a thing or place carries a Promise mark, it reads only what is settled on the world record in
 // the world's own terms and never exposes or mentions the Promise mark.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { calendarOf, dayPartAt, formatClock, placeOffset } from "../engine/calendar";
 import { lifeKnownTo } from "../engine/life";
 import { own } from "../engine/pack-kit";

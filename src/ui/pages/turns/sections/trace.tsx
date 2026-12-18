@@ -1,4 +1,4 @@
-import { AgentTree } from "../../../trace-view";
+import { AgentTree } from "../history";
 import { EachRun } from "../parts";
 import type { TurnSection } from "../types";
 

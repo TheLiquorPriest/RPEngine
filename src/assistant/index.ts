@@ -3,7 +3,9 @@
 // and beside the no-chat hook's for a talk of no chat. The families are the files of `tools/`, listed in `tools/list.ts`; how to write
 // one is in `kit.ts`. Its settings are registered by `area.ts`.
 
-import type { FilesPort, HostTool, RunScope } from "rp-harness/contract";
+import type { HostTool } from "../app/host-contracts";
+import type { FilesPort } from "rp-harness/contracts";
+import type { RunScope } from "../app/host-contracts";
 import { portTexts, readConfig } from "../app/config-read";
 import type { NumberSettings } from "../app/setting-list";
 import { IFACE_SETTING_DEFS } from "../iface/kit";

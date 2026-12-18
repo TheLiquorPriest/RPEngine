@@ -2,7 +2,7 @@
 // read from holds, and only there. Every name is invented.
 
 import { describe, expect, test } from "bun:test";
-import type { FactValue } from "rp-harness/contract";
+import type { FactValue } from "../../src/shared/host-contracts";
 import type { StoryAt } from "../../src/story/path";
 import { type StoryItem, StoryRecord } from "../../src/story/record";
 import { SITUATION_FACTS, type SituationReads, situationsOf } from "../../src/turn/situations";

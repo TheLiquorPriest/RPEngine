@@ -4,7 +4,8 @@
 // turn's prompt notices and front, newest first. The tools call the page's own functions (`promptOps`), so an edit is made, and refused in
 // RPH's words, exactly as the page does it. The map itself is read with the `prompt` tool every agent has.
 
-import type { JsonValue, PromptMapEdit, SliceKind } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
+import type { PromptMapEdit, SliceKind } from "../../app/host-contracts";
 import { oneOf, TEXT, TEXTS, WHOLE } from "../../iface/kit";
 import { promptOps } from "../../turn/prompt-routes";
 import { JoinedTurnError } from "../../store";

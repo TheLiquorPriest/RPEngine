@@ -3,7 +3,8 @@
 // (`offscreen.ts`), the settings they are read by, and his presence at a chat (`presence.ts`): with `offscreen.whileAway` off, the
 // chat's off-screen scenes are held while no page follows it. The company's further means are added here beside them.
 
-import type { ChatPort, FilesPort, JobsApi, JobView, LiveApi, Log } from "rp-harness/contract";
+import type { FilesPort, Log } from "rp-harness/contracts";
+import type { ChatPort, JobsApi, JobView, LiveApi } from "../app/host-contracts";
 import type { Area } from "../app";
 import { loadGuidance } from "../app/guidance";
 import { LIVE_JOBS } from "../app/live";

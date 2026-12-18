@@ -10,7 +10,7 @@
 // for a bearer (`app.ts:208`; Better Auth checks origins only for requests that carry a cookie), and
 // never follows a redirect, which would drop the bearer.
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../shared/host-contracts";
 import { isRecord } from "../../shared/json";
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;

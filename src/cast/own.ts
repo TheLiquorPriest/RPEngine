@@ -11,7 +11,7 @@
 // cannot be read at all (an id that is none of theirs, a new entry with no kind or no text, a
 // relationship toward no one) is answered whole, and nothing is written.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { classifyCastOp, improviseBoxFlags } from "../iface/improvise";

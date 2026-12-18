@@ -4,7 +4,7 @@
 // harness's jobs and runs are invented here, as the contract names them. Every name here is invented.
 
 import { describe, expect, test } from "bun:test";
-import type { JobRefusal, JobView } from "rp-harness/contract";
+import type { JobRefusal, JobView } from "../../src/shared/host-contracts";
 import { gatherLiveKinds, LIVE_JOBS, LiveHub } from "../../src/app/live";
 import { Presence, type PresenceDeps } from "../../src/company/presence";
 import { isRecord } from "../../src/shared/json";

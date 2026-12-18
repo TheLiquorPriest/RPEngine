@@ -3,7 +3,8 @@
 // reads, and concurrent `/api/v1/status` responsiveness in the invented in-process rig. Every name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import type { ApiRoutes } from "../../src/shared/api";
 import { ENGINE_VERSION } from "../../src/shared/world";
 import { STORE_OPS } from "../../src/store/types";

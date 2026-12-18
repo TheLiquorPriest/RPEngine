@@ -7,7 +7,7 @@
 // what its doer may do (`EffectContext.ruled`). Left without an outcome, an action of one outcome takes it and an action with a check
 // has its check rolled by the world's rules. The action's own time is given in the answer, never passed: that is `pass_time`'s.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../shared/json";
 import { parseMoneyInput } from "../shared/money";
 import type { EntityId } from "../shared/ids";

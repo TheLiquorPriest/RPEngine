@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadGuidance, type TemplatePart } from "../../src/app/guidance";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import { guidanceFiles } from "../tree/fixtures";
 import { type StoryBrief, storyBrief, storyRecordParts } from "../../src/story/index";
 import { storyClock } from "../../src/story/kit";
 import { keyedItemId } from "../../src/story/record";
@@ -23,8 +23,8 @@ beforeAll(async () => {
   mkdirSync(join(dir, "files", "chats", "hero", "c1"), { recursive: true });
   mkdirSync(join(dir, "host", "chats", "c1"), { recursive: true });
   writeFileSync(join(dir, "host", "chats", "c1", "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: "u1" });
-  const guidance = loadGuidance(host.files, { user: "u1", chat: "c1", session: "s1" });
+  const files = guidanceFiles(dir, "u1");
+  const guidance = loadGuidance(files, { user: "u1", chat: "c1", session: "s1" });
   for (const name of ["story-brief", "story-so-far"]) {
     const part = await guidance.part(name);
     if (part?.format !== "template") throw new Error(`The shipped ${name} part did not load as a template.`);

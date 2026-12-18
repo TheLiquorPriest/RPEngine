@@ -11,7 +11,8 @@
 // which stays with the turn so that a turn is tried once, whatever becomes of the runs after it.
 
 import type { Database } from "bun:sqlite";
-import type { HaltCause, Harness, JobRefusal, JobResumeOptions, JobView, ReplySink, ResumableTurn, ResumeOptions, ResumePoint, Scope, TurnOutcome, TurnRequest } from "rp-harness/contract";
+import type { HaltCause, JobRefusal, JobResumeOptions, JobView, ResumableTurn, ResumePoint, Scope } from "../app/host-contracts";
+type Harness = import("./lane").PlacingHarness;
 import type { Writes } from "./kv";
 import type { HaltedShown } from "./shapes";
 
@@ -20,7 +21,6 @@ export interface ResumeSeam {
   /** The newest run of the scope's session that can be gone on with; none where nothing can. A read. */
   resumable(scope: Scope): Promise<ResumableTurn | undefined>;
   /** Plays the request as going on with its turn's last run (`TurnRequest.resume`). */
-  answer(request: TurnRequest, resume: ResumeOptions, sink: ReplySink, signal: AbortSignal): Promise<TurnOutcome>;
   /** Goes on with a job that was interrupted, failed or was cancelled. */
   jobResume(user: string, id: string, options: JobResumeOptions): Promise<JobView | JobRefusal>;
   /** What of a job can be gone on with: its points, and whether its work is whole. */
@@ -31,7 +31,6 @@ export interface ResumeSeam {
 export function harnessResumes(harness: () => Harness): ResumeSeam {
   return {
     resumable: (scope) => harness().resumable(scope),
-    answer: (request, resume, sink, signal) => harness().answer({ ...request, resume }, sink, signal),
     jobResume: (user, id, options) => harness().jobs.resume(user, id, options),
     jobResumable: (user, id) => harness().jobs.resumable(user, id),
   };

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import { KIT_SEED } from "./fixtures";
 import { pruneChat, retentionOf, TREE_DEFAULTS } from "../../src/tree/index";
 import { type LaidTree, layTree } from "./fixtures";
 

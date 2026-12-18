@@ -4,7 +4,8 @@
 // job is started, answered, cancelled, started again and its changes undone exactly as the page does it, as the user's own act and
 // tied to no turn. RPH's own `job_start` and `job_*` tools reach only the jobs an agent started; these are the user's.
 
-import type { Effort, JsonObject, JsonValue, JobLimits } from "rp-harness/contract";
+import type { Effort, JsonObject, JsonValue } from "rp-harness/contracts";
+import type { JobLimits } from "../../app/host-contracts";
 import { TEXT, TEXTS, WHOLE, YES_NO, oneOf } from "../../iface/kit";
 import type { BootstrapJobs } from "../../turn/bootstrap";
 import { jobOps } from "../../turn/job-routes";

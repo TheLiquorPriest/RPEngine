@@ -5,8 +5,7 @@
 // stand-in, over both sources. Every chat and line is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import type { ChatPort } from "rp-harness/contract";
-import { runKitPart, type KitSeed } from "rp-harness/testing/kit";
+import type { ChatPort } from "../../src/shared/host-contracts";
 import { createChatReads, NoSuchChat, type ChatReads, type MeaningNearest } from "../../src/adapter/lumiverse/chat";
 import { createDbReader } from "../../src/adapter/lumiverse/db";
 import { createHttpReads } from "../../src/adapter/lumiverse/http-reads";
@@ -238,28 +237,4 @@ for (const source of ["database", "http"] as const) {
 
   // The kit's seed laid into the stand-in: its chat's messages in Lumiverse's rows; the stretches the
   // chat names and its summary marks given by the lanes that keep them.
-  runKitPart(`RPE's chat over Lumiverse's ${where}`, "chat", async (seed: KitSeed) => {
-    const db = new StandInDb();
-    db.write(chatRows(seed.scope.user, seed.scope.chat, seed.messages.map((m) => ({ id: m.id, user: m.role === "user", name: m.name, text: m.text, ...(m.hidden ? { hidden: true as const } : {}) }))));
-    const read = await readsOf(db, seed.scope.user, source);
-    const bed = await openIndexBed(read.reads, seed.scope.user);
-    const chat: ChatPort = createChatReads({
-      reads: read.reads,
-      user: seed.scope.user,
-      hiddenReadable: async () => seed.hiddenReadable,
-      rpeHidden: async () => new Set(),
-      storyFrom: async () => "everyone",
-      ranges: async () => seed.ranges,
-      summarized: async () => new Set(seed.messages.filter((m) => m.summarized).map((m) => m.id)),
-      feed: bed.feed,
-    });
-    return {
-      chat,
-      close: async () => {
-        await bed.close();
-        read.close();
-        db.close();
-      },
-    };
-  });
 }

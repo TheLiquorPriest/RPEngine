@@ -2,7 +2,8 @@
 // requirement that does not hold is said and the action is carried out all the same. Every name here is invented.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import type { WorldDoc } from "../../src/shared/world";
 import { needValue } from "../../src/packs/castlife/core/index";
 import { fightsOf } from "../../src/packs/combat/core/model";

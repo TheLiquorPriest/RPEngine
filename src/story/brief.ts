@@ -9,7 +9,7 @@
 // The record's parts for the story so far: the summaries written for chapters and scenes and every
 // beat, each with the messages it stands for, in the shape `src/story/sofar` takes.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { PathEntry, Store } from "../store";
 import { coverageOf } from "./cover";
 import { allSpans, itemView, namesOf, storyClock } from "./kit";

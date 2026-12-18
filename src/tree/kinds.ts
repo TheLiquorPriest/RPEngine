@@ -9,7 +9,7 @@
 import type { Database } from "bun:sqlite";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { LayerLevel } from "rp-harness/contract";
+import type { LayerLevel } from "rp-harness/contracts";
 import { listBackups } from "../app/backups-route";
 import type { TreeChats } from "./chats";
 import { walk } from "./files";

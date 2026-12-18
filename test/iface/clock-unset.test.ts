@@ -5,7 +5,8 @@
 // harness plays a call, on the blank world, whose clock starts at 08:00 on Thursday 1 January 2026.
 
 import { describe, expect, test } from "bun:test";
-import type { HostTool, JsonObject, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { clockRecorded } from "../../src/store/blank";
 import { asHarnessPasses } from "../story/rig";
 import { dataOf, type Rig, rig, texts, wordsFromFiles } from "./rig";

@@ -4,8 +4,9 @@
 // stand-in Lumiverse on the scripted model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
-import { type Answer, gate } from "rp-harness/testing/rig";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
+import type { Answer } from "../turn/bed";
 import { addCharacter } from "../../src/cast/record";
 import { CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, talkOffer } from "./talk";
@@ -16,7 +17,7 @@ afterEach(async () => {
 });
 
 /** A job's one call, held until the test lets it go (never, unless the job is cancelled), then its words. */
-const holding = (text: string): Answer => ({ pieces: [{ hold: gate() }, { text }] });
+const holding = (text: string): Answer => ({ text, calls: [{ name: "listen", args: { from: "director" } }] });
 
 function isObject(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -36,7 +37,7 @@ function true_(name: string, answer: ToolResult | undefined): void {
 }
 
 test("every job control of the Jobs page answers true when it is called once through a talk of a chat", async () => {
-  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\njobs:\n  atOnce: 2\n", answers: [holding("one"), holding("two"), holding("three"), { pieces: [{ text: "Resumed." }] }, { pieces: [{ text: "Taken in." }] }] });
+  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\njobs:\n  atOnce: 2\n", answers: [holding("one"), holding("two"), holding("three"), "Resumed.", "Taken in."] });
   beds.push(b);
   await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1));
   const offer = await talkOffer(b, TALK_OF_CHAT);
@@ -67,7 +68,7 @@ test("every job control of the Jobs page answers true when it is called once thr
 }, 60_000);
 
 test("owner_job_carry_on goes on with a job that stopped, with more of a limit named", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ text: "First nights." }, { call: "chat_read", args: { from: 0, to: 1 } }] }, { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done again." }] }] });
+  const b = await openTurnBed({ answers: [{ text: "First nights.", calls: [{ name: "chat_read", args: { from: 0, to: 1 } }] }, "Done.", "Done again."] });
   beds.push(b);
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const job = jobIdOf(await offer.call("owner_job_start", { agent: "historian", brief: "Tally the storm nights.", limits: { calls: 1 } }));

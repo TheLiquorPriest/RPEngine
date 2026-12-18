@@ -16,7 +16,8 @@
 import type { Database } from "bun:sqlite";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { CarriedKey, FileProblem, JsonValue, LayerLevel, RunAs, RunsOnCompared, RunsOnResolved, RunSource, Scope, UnreadKey, UserScope } from "rp-harness/contract";
+import type { CarriedKey, JsonValue, LayerLevel, Scope, UserScope } from "rp-harness/contracts";
+import type { FileProblem, RunAs, RunsOnCompared, RunsOnResolved, RunSource, UnreadKey } from "../shared/host-contracts";
 import { movesOf as readMoved } from "rp-harness/helpers";
 import { isMissing, readText } from "../app/disk";
 import { valuesAt, withKeyAt } from "../app/yaml";
@@ -439,6 +440,7 @@ export interface CarryScopeDeps {
 export interface CarryResult {
   carried: number;
   files: string[];
+  masked?: boolean;
 }
 
 /**
@@ -641,7 +643,8 @@ export async function carryScope(deps: CarryScopeDeps, user: string, scope: Scop
   }
 
   await recordCarriedKeys(deps.writes, user, loc, carriedToRecord, deps.now());
-  return { carried: carriedToRecord.length, files: writtenFiles };
+  const masked = unread.some(item => item.key[0] === "agents" && item.key.length === 2 && item.value === null);
+  return { carried: carriedToRecord.length, files: writtenFiles, ...(masked ? { masked } : {}) };
 }
 
 /**
@@ -668,7 +671,7 @@ export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats;
     const res = await carryScope(deps, user, scope, loc);
     carried += res.carried;
     scopes++;
-    if (res.carried > 0 || res.files.length > 0) {
+    if (res.carried > 0 || res.files.length > 0 || res.masked) {
       const [compared, userLaid] = await Promise.all([deps.harness.definitions.compareAll(scope), collectUserLaid(deps.files, loc, scope)]);
       diffs += await saveCarryReport(deps.writes, user, null, deps.now(), compared.compared, compared.differing, userLaid);
     }
@@ -684,7 +687,7 @@ export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats;
     const res = await carryScope(deps, user, scope, loc);
     carried += res.carried;
     scopes++;
-    if (res.carried > 0 || res.files.length > 0) {
+    if (res.carried > 0 || res.files.length > 0 || res.masked) {
       const [compared, userLaid] = await Promise.all([deps.harness.definitions.compareAll(scope), collectUserLaid(deps.files, loc, scope)]);
       diffs += await saveCarryReport(deps.writes, user, c.chat, deps.now(), compared.compared, compared.differing, userLaid);
     }

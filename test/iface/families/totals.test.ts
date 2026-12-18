@@ -1,7 +1,8 @@
 // time_totals: thirty days on a person with a wage and rent give the sums by category and month, and change nothing.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../../src/shared/host-contracts";
 import { occurrences } from "../../../src/packs/economy/core/flows";
 import { balance } from "../../../src/packs/economy/core/model";
 import { hashJson } from "../../../src/shared/hash";

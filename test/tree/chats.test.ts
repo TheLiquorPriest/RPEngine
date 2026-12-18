@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import { KIT_SEED } from "./fixtures";
 import { type LaidTree, layTree } from "./fixtures";
 
 const user = KIT_SEED.scope.user;

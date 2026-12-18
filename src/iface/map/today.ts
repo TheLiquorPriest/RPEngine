@@ -8,7 +8,7 @@
 // taken out with `map_lay`'s `remove`. Only what does not exist is refused, with what does; a
 // call that leaves the map as it stands says so.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { LedgerEvent } from "../../shared/ledger";
 import { mapSettingsOf, TRAVEL_MODES } from "../../shared/maps";
 import type { MapDoc, MapLinkDef, MapPlaceDef, MapSettings } from "../../shared/world";

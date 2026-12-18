@@ -4,7 +4,7 @@
 // is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { dataOf, rig, texts, wordsFromFiles } from "./rig";
 
 const SRC = { from: "prose", message: "m-15" };

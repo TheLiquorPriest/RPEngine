@@ -23,10 +23,10 @@
 // reads every level exactly as RPH reads it, and every value of a shape RPH declares is checked by
 // RPH's one check (`checkSettingValue`).
 
-import type { JsonValue, SettingDef, SettingTakes } from "rp-harness/contract";
+import type { JsonValue, SettingDef, SettingTakes } from "rp-harness/contracts";
 import { checkSettingValue, SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 
-export type { SettingAdvice, SettingDef, SettingTakes } from "rp-harness/contract";
+export type { SettingAdvice, SettingDef, SettingTakes } from "rp-harness/contracts";
 export { mergedConfig } from "rp-harness/helpers";
 
 /** Where a per-connection setting's key names the connection, by its name or its id. */

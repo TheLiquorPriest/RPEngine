@@ -8,7 +8,8 @@
 // Read as a definition (`as`), a part is worded as RPH words that definition's agents, by the rule RPH exports for a host
 // (`ownName`, `wordingOf`, `mergedLineSet`): this reader finds the files, and the rule is RPH's alone.
 
-import type { FilesPort, GuidanceKind, JsonObject, JsonValue, Layer, LayerLevel, Scope, UserScope } from "rp-harness/contract";
+import type { FilesPort, GuidanceKind, JsonObject, JsonValue, Layer, LayerLevel, UserScope } from "rp-harness/contracts";
+import type { Scope } from "./host-contracts";
 import { mergedLineSet, ownName, renderTemplate, wordingOf } from "rp-harness/helpers";
 
 /** A value a template is filled with. */
@@ -142,7 +143,7 @@ function offKey(entry: string, layers: readonly Layer[]): string {
   const slash = s.indexOf("/");
   if (slash <= 0) return s;
   const folder = s.slice(0, slash);
-  const kind = KINDS.find((k) => k === folder || layers.some((l) => l.folders[k]?.replace(/\/+$/, "") === folder));
+  const kind = KINDS.find((k) => k === folder || layers.some((l) => l.folders?.[k]?.replace(/\/+$/, "") === folder));
   return kind === undefined ? s : `${kind}/${s.slice(slash + 1)}`;
 }
 
@@ -158,7 +159,7 @@ export function loadGuidance(files: Pick<FilesPort, "layers" | "read"> & Partial
     }
     return made;
   };
-  const levels = (): Promise<Layer[]> => (layers ??= files.layers(scope));
+  const levels = (): Promise<Layer[]> => (layers ??= Promise.resolve(files.layers(scope)).then(all => [...all]));
   /** What the levels' config files switch off, as RPH keys it. */
   const switchedOff = (): Promise<Set<string>> =>
     (off ??= (async () => {
@@ -184,7 +185,7 @@ export function loadGuidance(files: Pick<FilesPort, "layers" | "read"> & Partial
   const layerIndex = (layer: Layer, kind: "prompts" | "tools" | "skills"): Promise<Set<string> | null> =>
     once(`index:${layer.level}:${kind}`, async () => {
       if (files.find === undefined) return null;
-      const folder = layer.folders[kind]?.replace(/\/+$/, "");
+      const folder = layer.folders?.[kind]?.replace(/\/+$/, "");
       if (folder === undefined) return new Set<string>();
       const found = await files.find(scope, { by: "list", path: `${layer.mount}${folder}`, depth: 2, limit: Number.POSITIVE_INFINITY });
       if (found.status !== "found" || found.stopped?.limit !== undefined) return null;
@@ -200,7 +201,7 @@ export function loadGuidance(files: Pick<FilesPort, "layers" | "read"> & Partial
       if ((await switchedOff()).has(`${kind}/${name}`)) return undefined;
       const depth = name.split("/").length + (kind === "skills" ? 1 : 0);
       for (const layer of [...(await levels())].reverse()) {
-        const folder = layer.folders[kind]?.replace(/\/+$/, "");
+        const folder = layer.folders?.[kind]?.replace(/\/+$/, "");
         if (folder === undefined) continue;
         const path = `${layer.mount}${folder}/${name}${kind === "skills" ? "/SKILL.md" : ".md"}`;
         if (depth <= 2) {

@@ -5,7 +5,7 @@
 // built: which of the chat's realities the call reads and writes, the scene's where it names none.
 // A tool that acts on the chat's own world (`ToolSpec.ownWorld`) takes none.
 
-import type { HostTool } from "rp-harness/contract";
+import type { HostTool } from "../shared/host-contracts";
 import { WorkersBusy } from "../app/workers/pool";
 import { ReadRefused } from "../app/workers/reads";
 import { JoinedTurnError } from "../store/types";

@@ -12,7 +12,8 @@
 // hidden ones after it) is out of the prompt. Code decides nothing with these: the rule that names
 // one says what matters.
 
-import type { FactDef, FactValue, Scope } from "rp-harness/contract";
+import type { FactDef, FactValue } from "../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import type { Store } from "../store";
 import { storyCoverage } from "./cover";
 import { promptStart, windowStart, type WindowSettings, withRpeMarks } from "./window/index";

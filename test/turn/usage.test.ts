@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, Usage } from "rp-harness/contract";
+import type { AgentRef, Usage } from "../../src/shared/host-contracts";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { meterOf } from "../../src/play/panel-reads";

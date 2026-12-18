@@ -14,7 +14,8 @@
 // its definition's (`.agents/indexer.md`); nothing here starts one.
 
 import type { Fields, Guidance, LinesPart } from "../app/guidance";
-import type { AgentRef, HostTool, JsonObject, JsonSchema, JsonValue, Log, ToolContent, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { AgentRef, HostTool, ToolContent, ToolCtx, ToolResult } from "../shared/host-contracts";
+import type { JsonObject, JsonSchema, JsonValue, Log } from "rp-harness/contracts";
 import { JoinedTurnError, type Lane } from "../store";
 import type { IndexedEntry, LoreBinding, LoreIndex, LoreIndexInput, LoreNamedFields, LorePlan } from "./indexing";
 import type { HeldSecret } from "./secrets/character";

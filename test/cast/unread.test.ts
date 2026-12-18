@@ -3,7 +3,8 @@
 // coerced by pi, then run). Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { AgentRef, JsonObject } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { type Bench, dataOf, openBench, texts, wordsFromFiles } from "./rig";
 
 const BRAM: AgentRef = { id: "bram-1", definition: "character", plays: "Bram" };

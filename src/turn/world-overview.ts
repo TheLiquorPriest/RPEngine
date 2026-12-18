@@ -7,7 +7,8 @@
 // the page's read keeps no rendered values and gives no drawn layer to any session.
 
 import type { Guidance } from "../app/guidance";
-import type { FilesPort, Log, Scope } from "rp-harness/contract";
+import type { FilesPort, Log } from "rp-harness/contracts";
+import type { Scope } from "../app/host-contracts";
 import { foldInputsOnto, mapView, mapWording } from "../iface";
 import { type DueSource, type HeadRead, type Part, readPart, scenePlaceOf, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock } from "../store";
 import { own } from "../engine/pack-kit";

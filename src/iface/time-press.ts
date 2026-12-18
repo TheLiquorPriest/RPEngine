@@ -10,7 +10,7 @@
 // a class: an arrival (`arrival`), a need reaching its line (`needs`) and a change in the weather (`weather`). Run by the engine's whole step
 // (`world`), the engine raises its own interrupts as it goes too, and stops at the first of a class set to stop; a press may ask for it.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { clockPlus, MINUTES_PER_DAY } from "../engine/calendar";
 import { interruptPolicy } from "../engine/simulate";
 import { TIMELAPSE_ACTION } from "../engine/turn";

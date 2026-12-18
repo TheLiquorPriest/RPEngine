@@ -10,7 +10,7 @@
 // it. It lives with the turn rather than in `src/play/` as PlanChatUI-3 names it: the turn's marks are the turn lane's, which the
 // panels' zone may not import.
 
-import type { ReplyError } from "rp-harness/contract";
+import type { ReplyError } from "../app/host-contracts";
 import { textHash } from "../adapter/lumiverse/wire";
 import { type Infer, route, shape, WritesClosed } from "../app";
 import { type LinesPart, loadGuidance } from "../app/guidance";

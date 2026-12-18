@@ -23,10 +23,44 @@
 
 import type { Database } from "bun:sqlite";
 import { expiryFilter } from "../app/retained";
-import type { AgentOperation, CallCache, Effort, Log, PartSpend, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
+import type { Effort, Log } from "rp-harness/contracts";
+import type { AgentOperation, CallCache, PartSpend, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage, UsageCost } from "../app/host-contracts";
 import { addUsage, emptyUsage } from "../shared/usage-sum";
 import type { Writes } from "./kv";
-import { projected, projectionFailed, traceKey, traceSelection } from "./trace-projection";
+const migrated = new WeakSet<Database>();
+export function scopedTraces(db: Database): boolean {
+  if (migrated.has(db)) return true;
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trace_projection'").get()) return false;
+  migrated.add(db);
+  return true;
+}
+
+const unfiltered = { column: "", slot: "", where: "", args: [] };
+
+/** A historic write on an upgraded store always targets the empty scope. */
+export function traceKey(db: Database, partition?: string) {
+  if (partition === undefined && !scopedTraces(db)) return unfiltered;
+  return { column: ", trace_scope", slot: ", ?", where: " AND trace_scope = ?", args: [partition ?? ""] };
+}
+
+/** Never join two generations by a raw run, including across calls and sent rows. */
+export function traceSelection(db: Database, user: string, turns: string, partition?: string) {
+  if (partition !== undefined) return traceKey(db, partition);
+  if (scopedTraces(db) && db.query(`
+    WITH selected AS (SELECT value FROM json_each(?1)), sources AS (
+      SELECT run, trace_scope FROM call WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM agent_sent WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM turn_ledger_piece WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM turn_ledger_call WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM turn_ledger_speech WHERE user = ?2 AND turn IN selected
+    )
+    SELECT 1 FROM sources GROUP BY run HAVING min(trace_scope) <> max(trace_scope) LIMIT 1`).get(turns, user)) {
+    throw new Error("ambiguous");
+  }
+  return unfiltered;
+}
+
+
 
 /** One model call as its row keeps it. */
 export interface CallRow {
@@ -744,12 +778,11 @@ export class CallRows {
     try {
       const rows = this.#live.take(record, identity);
       if (rows === null) return;
-      const done = projected(this.writes.run((into) => put(into, rows, partition ? "IGNORE" : "REPLACE", partition),
-        "keeping a model call's row")).catch(lost);
+      const done = this.writes.run((into) => put(into, rows, partition ? "IGNORE" : "REPLACE", partition),
+        "keeping a model call's row").catch(lost);
       this.#pending.add(done);
       void done.finally(() => this.#pending.delete(done));
     } catch (error) {
-      projectionFailed();
       lost(error);
     }
   }

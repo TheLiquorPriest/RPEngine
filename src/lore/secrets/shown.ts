@@ -5,7 +5,7 @@
 // reader's text, which fails closed.
 
 import type { LinesPart } from "../../app/guidance";
-import type { LoreSecret } from "rp-harness/contract";
+import type { LoreSecret } from "../../shared/host-contracts";
 import { bookLoreId } from "../../secrecy/book-lore";
 import { bookLoreFieldsOf, loreIsSecret } from "../../shared/lore";
 import { hasSecretMarks, renderSecretMarks, unreadableMarks, wholeEntrySecret } from "../../shared/secret-marks";

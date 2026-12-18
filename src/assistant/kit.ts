@@ -27,7 +27,15 @@
 //     the lane offers a talk of a chat and a talk of no chat, and calls a tool there by its name as RPH would; read its answer, its
 //     receipt (`details.receipt`) and what it changed (`test/assistant/chats.test.ts`).
 
-import type { AgentRef, HostTool, JsonObject, JsonSchema, JsonValue, LayerLevel, RunScope, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
+import type { JsonObject, JsonSchema, JsonValue, LayerLevel } from "rp-harness/contracts";
+import type { AgentRef, RunScope } from "../app/host-contracts";
+type ToolTier = "read" | "write";
+type ToolCtx = Parameters<import("../turn/desk-effects").DeskEffects["call"]>[0] & { hostDesk?: import("../turn/desk-effects").DeskWrite };
+type ToolResult = ReturnType<Reply["result"]>;
+type HostTool = {
+  name: string; family: string; tier: ToolTier; description: string; parameters: JsonSchema; dataSchema: JsonSchema;
+  run(args: JsonValue, ctx: ToolCtx): Promise<ToolResult>;
+};
 import type { App, AssistantServices } from "../app";
 import { described, OBJECT, oneOf, Reply, TEXT } from "../iface/kit";
 import { type GuidanceFiles, Lines, toolText, type ToolText } from "../iface/texts";
@@ -190,15 +198,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
         if (desk) {
           if (!chat || (named !== undefined && named !== chat)) return call.reply().line("unavailable").fail().result();
           const turns = made.deps.turns();
-          if (turns.authority) {
-            if (!turns.authority.desk) return call.reply().line("unavailable").fail().result();
-            return await turns.authority.desk(ctx, spec.name, given, async execution => {
-              call.desk = turns.talks.desk.call(ctx, spec.name, chat, given, execution);
-              const result = (await spec.run(own, call, { run: ctx.run, admission: ctx.admission })).result();
-              return execution.receipt ? { ...result, receipts: [execution.receipt] } : result;
-            });
-          }
-          call.desk = turns.talks.desk.call(ctx, spec.name, chat, given);
+          call.desk = ctx.hostDesk ?? turns.receipts.desk.call(ctx, spec.name, chat, given);
         }
         return (await spec.run(spec.at === undefined ? given : own, call, { run: ctx.run, admission: ctx.admission })).result();
       } catch (error) {

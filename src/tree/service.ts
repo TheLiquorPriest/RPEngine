@@ -6,7 +6,8 @@
 
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { LayerLevel, RuleView, RunAs } from "rp-harness/contract";
+import type { LayerLevel } from "rp-harness/contracts";
+import type { RuleView, RunAs } from "../shared/host-contracts";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
 import { valuesAt } from "../app/yaml";

@@ -1,6 +1,6 @@
 // Only the request commitment, the accepted part and the adapter's own save.
 // None of these establishes which prompt detail reached a particular witness.
-import type { AgentRef, EvidenceEdge, ProducerLeadSession, Ref, TrustedRunScope, WorkRef } from "rp-harness/contract";
+import type { AgentRef, EvidenceEdge, ProducerLeadSession, Ref, TrustedRunScope, WorkRef } from "../../app/host-contracts";
 import type { App } from "../../app";
 import { EvidenceService, type RevisionRecord } from "../evidence";
 import { digest, encode, EvidenceError, requireEvidence, same, slot } from "./scope";

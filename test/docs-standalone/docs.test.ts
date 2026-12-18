@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { configFacts, renderSettingsDoc, settingsRegistry } from "../../scripts/settings/generate";
 import { runCli } from "../../src/app/cli";
 import { isNamedPart } from "../../src/app/setting-list";
@@ -305,22 +305,17 @@ describe("the standalone docs", () => {
       "lore.index.entriesPerCall": ["Lore indexing, entries per call", 20],
       "limits.turn.calls": ["Calls in a turn across all agents", null],
       "limits.previousRunSeconds": ["Wait for the previous turn's run", null],
-      "reply.heldSentences": ["Reply held back when a rule that interrupts covers it", 1],
-      "rules.judge": ["The model that answers a `question:` rule", null],
-      "reply.form": ["How a connection marks its reply", "tags"],
+      "reply.form": ["How a connection marks its reply", "auto"],
       "reply.lastText": ["When the Author ends with no reply", false],
-      "progress.silenceSeconds": ["Thinking block in the chat", 60],
+      "progress.silenceSeconds": ["Thinking block in the chat", 15],
       // Build 3.2.2.1 gave the row two more: how often the thinking is gathered for the chat's block, and how much of it the block is given.
       "reply.thinkingEveryMs": ["Thinking block in the chat", 250],
       "reply.thinkingChars": ["Thinking block in the chat", null],
-      "reply.tailSentences": ["Sentences shown again to an agent that goes on after a rule stopped it", 3],
-      "calls.retries": ["A model call that failed", 2],
-      "calls.silentAfterSeconds": ["A model's answer that goes silent", 300],
-      "reply.leadSampling": ["The Author's sampling", "own"],
+      "calls.retries": ["A model call that failed", 3],
+      "calls.silentAfterSeconds": ["A model's answer that goes silent", 120],
       "sessions.carry": ["How context is carried in a session", "continuing"],
       "compaction.reserveTokens": ["Compaction starts", 16_384],
-      "compaction.keepTurns": ["Compaction starts", 3],
-      "compaction.recordsTokens": ["Carried records before folding (records mode)", 6000],
+      "compaction.keepTurns": ["Compaction starts", 6],
       "cast.comesToMindTokens": ["What comes to mind", 2000],
       "cast.topOfMind": ["Top of mind", 9],
       "cast.shortTermDays": ["Short-term memory", 3],

@@ -5,7 +5,7 @@
 // made it; legacy `invented` reads as `improvised`. What cannot be read of them is left out and
 // said, never refused.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { improviseBoxFlags } from "../iface/improvise";
 import type { Reply } from "../iface/kit";
 import { emitImprovisedLine, type Provenance, provenanceLeniently, type Stamp, stampOf } from "../iface/source";

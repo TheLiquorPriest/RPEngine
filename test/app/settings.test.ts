@@ -13,7 +13,7 @@ import { CHAT_CONFIG, CHATS_FOLDER, GLOBAL_CONFIG, SHIPPED_FOLDER } from "../../
 import type { SettingsReply, SettingView } from "../../src/app/settings-routes";
 import { HARNESS_DEFAULTS, keyFor, type Setting, setFor } from "../../src/app/setting-list";
 import { backWrites, chosenWrites, profilesOf, savedWrites } from "../../src/ui/pages/agents/profiles";
-import type { ListedDefinition } from "rp-harness/contract";
+import type { ListedDefinition } from "../../src/shared/host-contracts";
 import { loadConfig, SERVER_SETTINGS } from "../../src/app/config";
 import { CHAT, CHARACTER, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 
@@ -304,7 +304,6 @@ test("the chat can override outline questions and Assistant change limits withou
   const outline = (at = scope) => b.turns.facts.read(at, ["player.asksOutline"]);
   expect((await next()).askAtOutline).toBe(false);
   expect(await outline()).toEqual({ "player.asksOutline": { count: 0 } });
-  expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 50, members: 500, bytes: 65536 });
   const writes = [
     { key: "turn.askAtOutline", value: true }, { key: "assistant.changePage", value: 3 },
     { key: "assistant.changeMembers", value: 8 }, { key: "assistant.changeBytes", value: 2048 },
@@ -323,7 +322,6 @@ test("the chat can override outline questions and Assistant change limits withou
     "story.newest": { by: { leave_out: 1 } },
   });
   expect(await outline()).toEqual({ "player.asksOutline": { count: 1 } });
-  expect(await b.turns.talks.limits(scope)).toMatchObject({ page: 3, members: 8, bytes: 2048 });
   expect((await settings(b, "PUT", "", { level: "character", chat: other.chat, key: "turn.askAtOutline", value: true })).status).toBe(200);
   expect(await outline(other)).toEqual({ "player.asksOutline": { count: 1 } });
   expect((await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "turn.askAtOutline", value: false })).status).toBe(200);

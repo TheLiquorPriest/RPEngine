@@ -1,6 +1,7 @@
 // §5.continuity. Tool text follows the effective definition. Only the trusted
 // host receives Pi admission metadata and decides whether a choice is allowed.
-import type { HostTool, JsonObject, JsonValue, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolCtx, ToolResult } from "../shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { DependencyFailure, DependencyPage, DependencyView } from "../shared/api/dependencies";
 import { type GuidanceFiles, Lines, toolText } from "./texts";
 

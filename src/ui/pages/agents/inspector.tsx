@@ -247,7 +247,7 @@ export function AgentInspectorView(props: AgentInspectorProps) {
     );
   };
 
-  const draw = drawRightOf(agent);
+  const draw = drawRightOf({ sources: agent.sources });
 
   return (
     <div class="lre-stack" data-agent-inspector={agent.name} data-scenario={scenarioId || "general"}>

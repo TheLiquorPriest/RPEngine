@@ -19,7 +19,9 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import type { AgentRef, AttachMoment, FilesPort, JsonObject, Scope } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { FilesPort, JsonObject } from "rp-harness/contracts";
+import type { AttachMoment, Scope } from "../../src/shared/host-contracts";
 import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
 import { placesMade } from "../../src/engine/places-in-play";
@@ -566,7 +568,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
       store,
       runs,
       files: guidanceFiles(),
-      windows: () => ({ read: async () => undefined }),
+      windows: () => ({ read: async () => undefined, list: async () => [] }),
       live: () => ({ waiting: async () => [], running: () => [] }),
       now: () => 1_700_000_000_000,
       log: NO_LOG,
@@ -693,7 +695,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
       store,
       runs,
       files: neverFiles,
-      windows: () => ({ read: async () => undefined }),
+      windows: () => ({ read: async () => undefined, list: async () => [] }),
       live: () => ({ waiting: async () => [], running: () => [] }),
       now: () => 1_700_000_000_000,
       log: NO_LOG,
@@ -794,7 +796,7 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
       store,
       runs,
       files: confirmFiles,
-      windows: () => ({ read: async () => undefined }),
+      windows: () => ({ read: async () => undefined, list: async () => [] }),
       live: () => ({ waiting: async () => [], running: () => [] }),
       now: () => 1_700_000_000_500,
       log: NO_LOG,

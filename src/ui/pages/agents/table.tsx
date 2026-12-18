@@ -8,7 +8,7 @@
 // 2.11), its tools marked where what is held of them against `tools.fixedTokens` passes it (`toolMark`: the list less the tools that
 // write the reply).
 
-import type { ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import { Fragment } from "preact";
 import { useContext, useState } from "preact/hooks";
 import { Badge, Banner, Button, SearchField, Section } from "../../../frontend/components";
@@ -259,7 +259,7 @@ export function AgentsTable(props: AgentsTableProps) {
                   {tier.lanes.length === 1 && lane.name === null ? null : <GroupHead group={lane} depth="lane" chosen={chosen} onChoose={choose} />}
                   {lane.agents.map((a) => {
                     const waits = props.waits(a.path);
-                    const draw = drawRightOf(a);
+                    const draw = drawRightOf({ sources: a.sources });
                     const wholeSplit = props.splitsByPath?.get(a.path);
                     const restriction = wholeSplit === undefined ? null : wholeFileRestrictionWords(wholeSplit);
                     return (

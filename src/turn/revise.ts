@@ -15,8 +15,10 @@
 //
 // Code decides nothing of the story here: what no longer happened is the reviser's to say, and every word a model reads is in a file.
 
+import type { HostTool, DeskResult as ToolResult } from "../app/host-contracts";
 import type { Database } from "bun:sqlite";
-import type { AgentRef, HostTool, JsonObject, JsonValue, RunScope, Scope, StretchView, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { AgentRef, RunScope, Scope, StretchView, ToolCtx } from "../app/host-contracts";
 import type { Fields, Guidance, LinesPart, PromptPart, TemplatePart } from "../app/guidance";
 import { chatLine, findCharacter } from "../cast";
 import { described } from "../iface/kit";
@@ -69,7 +71,7 @@ export interface RevisionViewDeps {
   /** A turn's reply as saved, by its run; null for a turn RPE kept none of. */
   reply(user: string, turn: string): string | null;
   /** The stretches recorded under a turn, session by session (`SessionsApi.stretches`). */
-  stretches(user: string, chat: string, turn: string): Promise<StretchView[]>;
+  stretches(user: string, chat: string, turn: string): Promise<Pick<StretchView, "key">[]>;
 }
 
 const template = (part: PromptPart | undefined): TemplatePart | undefined => (part?.format === "template" ? part : undefined);

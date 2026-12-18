@@ -12,7 +12,7 @@
 
 import { readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { JsonValue, LayerLevel } from "rp-harness/contract";
+import type { JsonValue, LayerLevel } from "rp-harness/contracts";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
 import type { FolderSettingEntry, FolderSettingsRead, FolderSettingsStore, FolderSettingWrite } from "../app/settings-routes";

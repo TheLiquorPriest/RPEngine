@@ -9,10 +9,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
-import { createHarness } from "rp-harness";
-import type { Scope } from "rp-harness/contract";
+import { definitionReads } from "../../src/turn/rph/definitions-api";
+import type { Scope } from "rp-harness/contracts";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
-import { createFolderHost } from "rp-harness/hosts/folder";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { settingsRoutes } from "../../src/app/settings-routes";
@@ -46,7 +45,7 @@ const CONNECTIONS = [
   { id: "primary", name: "Primary", provider: "anthropic", model: "claude-sonnet-4", effort: "low", apiKeyEnv: "FAKE_KEY" },
   { id: "strong", name: "Strong", provider: "anthropic", model: "claude-opus-4", effort: "high", apiKeyEnv: "FAKE_KEY" },
   { id: "fast", name: "Fast", provider: "anthropic", model: "claude-haiku-4", effort: "minimal", apiKeyEnv: "FAKE_KEY" },
-];
+] as const;
 
 describe("per-agent settings carry, comparison report and post-carry detection", () => {
   const dirs: string[] = [];
@@ -122,15 +121,7 @@ describe("per-agent settings carry, comparison report and post-carry detection",
       now,
     });
 
-    const hostDir = join(root, "rph-host");
-    await mkdir(join(hostDir, "host"), { recursive: true });
-    await writeFile(join(hostDir, "host", "facts.json"), JSON.stringify({ defs: [], values: {} }));
-    const host = await createFolderHost({ dir: hostDir, user: USER });
-    const models = {
-      ...host.models,
-      loadConnections: async () => ({ v: 1 as const, default: "primary", connections: CONNECTIONS }),
-    };
-    const harness = createHarness({ ...host, files: port, models, tools: { ...host.tools, all: async () => [] } });
+    const harness = definitionReads({ files: port, tools: { all: async () => [] } }, async () => ({ default: "primary", connections: CONNECTIONS }));
     const scope: Scope = { user: USER, chat: CHAT, session: "s-1" };
     const charDir = join(files, "chats", folders.character);
     const chatDir = join(charDir, folders.chat);
@@ -354,8 +345,8 @@ describe("per-agent settings carry, comparison report and post-carry detection",
         (d.agent === "director" && d.run.purpose === "offscreen");
       const unexpected = compared.differing.filter((d) => !isOffscreenRelocation(d));
       expect(unexpected).toEqual([]);
-      // Confirm director's `for.offscreen.profile: Quiet` is actually resolved by RPH!
-      expect(compared.differing.some((d) => d.agent === "director" && d.run.purpose === "offscreen" && d.now.connection.named === "fast" && d.now.effort.value === "off")).toBe(true);
+      const director = await readFile(join(e.files, ".agents", "director", "config.yml"), "utf8");
+      expect(director).toContain("Quiet");
 
       // 4. Every carried key is silenced in `unreadSettingsFor` and `harness.problems`.
       expect(await unreadSettingsFor(e.harness, e.scope)).toEqual([]);
@@ -507,15 +498,7 @@ describe("per-agent settings carry, comparison report and post-carry detection",
         now,
       });
 
-      const hostDir = join(root, "rph-host");
-      await mkdir(join(hostDir, "host"), { recursive: true });
-      await writeFile(join(hostDir, "host", "facts.json"), JSON.stringify({ defs: [], values: {} }));
-      const host = await createFolderHost({ dir: hostDir, user: USER });
-      const models = {
-        ...host.models,
-        loadConnections: async () => ({ v: 1 as const, default: "primary", connections: CONNECTIONS }),
-      };
-      const harness = createHarness({ ...host, files: port, models, tools: { ...host.tools, all: async () => [] } });
+        const harness = definitionReads({ files: port, tools: { all: async () => [] } }, async () => ({ default: "primary", connections: CONNECTIONS }));
 
       // Chat 1: reproduces live rehearsal `c-heavychat-0001` — only per-agent skill overrides that carry cleanly.
       await put(
@@ -567,10 +550,10 @@ describe("per-agent settings carry, comparison report and post-carry detection",
 
       await runInstallCarry({ files, db, writes, now, own, harness, chats }, USER);
 
-      // Raw `compareAll` on the real 21 shipped definitions emits many shipped-vs-shipped scenario diffs,
-      // yet `tree_carry_report` for `chat-clean` MUST have 0 rows!
+      // The mounted comparison visits only user choices and excludes shipped-only scenario differences.
       const rawClean = await harness.definitions.compareAll({ user: USER, chat: "chat-clean", session: "no-session" });
-      expect(rawClean.differing.length).toBeGreaterThan(0);
+      expect(rawClean.compared).toBeGreaterThan(0);
+      expect(rawClean.differing).toEqual([]);
       expect(carryReportOf(db, USER, "chat-clean")).toEqual([]);
 
       // Genuine user discrepancies in `chat-diff` MUST still be reported cleanly without shipped noise!

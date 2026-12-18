@@ -6,7 +6,7 @@
 // and limits as settings, what it is handed part by part, what it is given, and its whole form, saved as his own file at a level. Skills
 // (`agents/~skills`): how each skill stands before each agent, changed in place or for a row, a column or the agents chosen at once.
 
-import type { ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import type { FileUpdate, WholeFileSplitPreview } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";

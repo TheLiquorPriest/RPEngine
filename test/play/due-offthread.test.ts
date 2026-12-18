@@ -9,7 +9,8 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, Scope } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import { dataPaths, lineLog, LiveHub, openApp, WriteQueue } from "../../src/app";
 import { compose } from "../../src/app/compose";
 import { configOf, prepareDataFolder } from "../../src/app/config";
@@ -260,7 +261,8 @@ describe("PlayService.due and turnDue", () => {
     expect(cold.items.length).toBeGreaterThan(0);
     const marcus = cold.items.find((item) => item.words.startsWith("Marcus Delgado is due at "));
     expect(marcus?.changes).toHaveLength(2);
-    expect(f.jobs.length).toBeGreaterThan(0);
+    expect(f.store.projections.turnDue(USER, CHAT, turns[5]!.id, 50)).toBeDefined();
+    expect(f.jobs).toHaveLength(0);
     expect(f.counts().settingsCalls).toBe(1);
     expect(guardWarnings(f.logs)).toEqual([]);
 
@@ -606,7 +608,9 @@ describe("guarded play views, quests, journal, GM/things/map/own readers and wri
     f.store.dropCaches();
     f.resetCounts();
     expect(await gmThings.list(USER, CHAT)).toBeDefined();
-    expect(f.jobs.length).toBeGreaterThan(0);
+    // Dropping JS folds no longer forces a worker to replay a materialized head.
+    expect(f.store.user(USER).projections.isCurrent(CHAT)).toBe(true);
+    expect(f.jobs.every(job => "project" in job && job.project)).toBe(true);
     expect(guardWarnings(f.logs)).toEqual([]);
 
     f.store.dropCaches();

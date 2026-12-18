@@ -15,7 +15,8 @@
 // entry stands against the turn before is the turn lane's to say (`turn/lore-kept.ts`).
 
 import type { Fields, LinesPart } from "../app/guidance";
-import type { ActivatedLore, JsonObject } from "rp-harness/contract";
+import type { ActivatedLore } from "../shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import type { LoreBinding, LoreNamedFields } from "./indexing";
 import type { OverlayNote } from "./overlays";
 import { listField, loreLine, namedFields } from "./tools";

@@ -1,7 +1,7 @@
 // §5.continuity. Pi owns joins, timers and restart. This adapter reattaches
 // one passive observation to a claimed checkpoint, then reads the current
 // gate again. A wake never submits a request or marks work complete.
-import type { Interruption, Join, WorkEvent } from "rp-harness/contract";
+import type { Interruption, Join, WorkEvent } from "../../app/host-contracts";
 import type { DependencyTarget } from "../../shared/api/dependencies";
 import { type DependencyGate, SceneDependencies } from "../dependencies";
 import { dependencyDigest, requireChoice } from "./proof";

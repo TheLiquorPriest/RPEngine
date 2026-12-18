@@ -8,7 +8,8 @@
 // finds the files naming is what the list shows: a thing whose file is gone leaves the list, and its switch stays in the registry, there
 // again, as it was set, when a file names it again.
 
-import type { ExternalApi, ExternalEntry, Log, Scope } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { ExternalApi, ExternalEntry, Scope } from "./host-contracts";
 import { type NamedNow, namedKey } from "./switches";
 
 /** A file of the user's that landed through RPE's Files routes, as the tree's `written` hook tells it. */

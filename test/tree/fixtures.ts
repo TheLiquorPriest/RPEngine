@@ -6,12 +6,35 @@
 import type { Database } from "bun:sqlite";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { LayerLevel, Scope } from "rp-harness/contract";
+import type { LayerLevel, Scope } from "rp-harness/contracts";
 import type { ExecutionEnv, HostDisk } from "rp-harness/helpers";
-import type { KitFile, KitSeed } from "rp-harness/testing/kit";
+import type { CarriedKey } from "rp-harness/contracts";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { carriedKeysFor, CHATS_FOLDER, type ChatFolders, layShipped, recordCarriedKeys, SHIPPED_FOLDER, TREE_MIGRATIONS, TreeChats, type TreeFiles, treeFiles, turnFolderName } from "../../src/tree/index";
+
+interface KitFile { level: LayerLevel; path: string; text: string }
+interface KitSeed { scope: Scope; files: KitFile[]; carried?: CarriedKey[] }
+export const KIT_SEED = {
+  scope: { user: "kit-user", chat: "kit-chat", session: "kit-session", turn: "kitturn1" },
+  files: [
+    { level: "shipped", path: "TURN.md", text: "The shipped turn guidance.\n" },
+    { level: "shipped", path: ".agents/narrator.md", text: "---\ndescription: Narrator\n---\nTell the story.\n" },
+    { level: "global", path: "ALL-AGENTS.md", text: "The global instructions.\n" },
+    { level: "character", path: "AGENTS.md", text: "The character instructions.\n" },
+    { level: "chat", path: "WORLD.md", text: "The drowned bell.\n" },
+    { level: "chat", path: "persistent-workspace/story/threads.md", text: "An open thread.\n" },
+  ],
+} satisfies KitSeed;
+
+/** A read-only guidance fixture mounted through the same tree port as the server. */
+export function guidanceFiles(dir: string, user: string, character = "hero"): TreeFiles {
+  return treeFiles({
+    files: join(dir, "files"), user, turnFolder: async () => null, now: () => 0,
+    chats: { folders: (_, chat) => ({ character, chat }), grew: async () => { throw new Error("Unexpected write"); } },
+    writes: { run: async () => { throw new Error("Unexpected write"); } },
+  });
+}
 
 /** The invented names the seed's chat and its character are placed under. */
 export const KIT_NAMES = { character: { id: "kit-wren", name: "Wren Alder" }, chat: { name: "The Drowned Bell" } } as const;

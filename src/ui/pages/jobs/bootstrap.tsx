@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { JobView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Section } from "../../../frontend/components";
-import { onChatChange } from "../../live-watch";
+import { onChatChange } from "../../live/chat-refresh";
 import { useJobRead } from "./requests";
 import { type AnswerWord, type BootstrapReader, type BootstrapShown, BootstrapView, NO_BOOTSTRAP, QuestionView, readBootstrap } from "../bootstrap";
 
@@ -29,7 +29,7 @@ function ChatBootstrap(props: { chat: string }) {
       reader.current = null;
     };
   }, [chat]);
-  return <BootstrapView shown={shown} onStart={(choice) => reader.current?.start(choice)} onAnswer={(job, word) => reader.current?.answer(job, word)} onOlder={() => reader.current?.older()} onJobEnded={() => reader.current?.refresh()} />;
+  return <BootstrapView shown={shown} onStart={(choice) => reader.current?.start(choice)} onAnswer={(job, word) => reader.current?.answer(job, word)} onOlder={() => reader.current?.older()} />;
 }
 
 /** The bootstrap of the chat open, or of any chat he picks. */

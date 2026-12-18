@@ -2,7 +2,7 @@
 // improvised writes (`4.01.md` §7.1, `4.01-means.md` §3.9, task 4.67 (b)–(c)). Lives in `iface`
 // so `iface`, `story`, `cast`, and `turn` share one contract without violating zone boundaries.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { IMPROVISE_DEFAULTS, type ImproviseBox, type ImproviseBoxes, type ImproviseKind } from "../shared/improvise";
 import type { Lane } from "../store/types";
 import type { NearResult } from "./near";

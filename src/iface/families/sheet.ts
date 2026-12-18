@@ -2,7 +2,7 @@
 // each part comes from, so no agent need make one up. The sheet is the pack's (`sheetOf`), the one Play shows the player; this tool
 // reads it with each name as the tools say one. It changes nothing; its answer is data.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { isOn, rulesOf } from "../../packs/d20/core/model";
 import { sheetOf } from "../../packs/d20/core/sheet";
 import { TEXT, type ToolSpec } from "../kit";

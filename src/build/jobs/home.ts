@@ -5,7 +5,7 @@
 // (the extension stopped while it ran), with what it had proposed by then.
 
 import type { Database } from "bun:sqlite";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import type { WriteQueue } from "../../app";
 import type { UserId, WorldId } from "../../shared/ids";
 import type { JsonObject } from "../../shared/json";

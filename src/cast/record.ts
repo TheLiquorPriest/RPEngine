@@ -19,7 +19,7 @@
 // everything for every casting.
 
 import type { Database } from "bun:sqlite";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { Stamp } from "../iface/source";
 import type { ChangeInput, Source, Store, UserStore } from "../store";
 import { carriedItemId, IMPORTED_KIND, MINDS_FILE, type MindsCarried, mindsCarried } from "./carried";
@@ -155,6 +155,16 @@ export function characterTarget(characters: readonly Character[], said: string):
   return found;
 }
 
+// The identity table lives outside the fold. Invalidate the line that can
+// see this identity inside the very same write, including inherited sheets.
+function changedMember(db: Database, user: string, id: string) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='store_proj_mark'").get()) return;
+  db.query(`WITH RECURSIVE line(chat) AS (
+    SELECT chat FROM character WHERE user=?1 AND id=?2
+    UNION SELECT c.id FROM chat c JOIN line l ON c.source_chat=l.chat WHERE c.user=?1)
+    UPDATE store_proj_mark SET fingerprint='' WHERE user=?1 AND chat IN line`).run(user,id);
+}
+
 /** A new character of `chat`, inside the caller's write. Its id is given from its row. `person` is the world's person it is, where that is known. */
 export function addCharacter(db: Database, user: string, chat: string, name: string, now: number, person: string | null = null): Character {
   const n = Number(
@@ -162,12 +172,14 @@ export function addCharacter(db: Database, user: string, chat: string, name: str
   );
   const id = `c-${n}`;
   db.run("UPDATE character SET id = ? WHERE n = ?", [id, n]);
+  changedMember(db, user, id);
   return { id, chat, name: name.trim(), pinned: null, person, created: now };
 }
 
 /** The world's person a character is, by its entity's id (null takes the reference away), inside the caller's write. */
 export function setPerson(db: Database, user: string, character: string, person: string | null): void {
   db.run("UPDATE character SET person = ? WHERE user = ? AND id = ?", [person, user, character]);
+  changedMember(db, user, character);
 }
 
 /**
@@ -186,6 +198,7 @@ export function pinCasting(db: Database, user: string, character: string, castin
 /** A character given another name, inside the caller's write: the migration names a person as the world now names it. The caller keeps the name free in the character's chat. */
 export function renameCharacter(db: Database, user: string, character: string, name: string): void {
   db.run("UPDATE character SET name = ?, name_key = ? WHERE user = ? AND id = ?", [name.trim(), nameKey(name), user, character]);
+  changedMember(db, user, character);
 }
 
 // ---------------------------------------------------------------- the sheet's settings
@@ -502,9 +515,9 @@ export class CastRecord {
    * The record at `at`, from the store's held state: at the chat's head, or at a turn with its own writes (and, for `job`, what that
    * job wrote so far, at once; another job's take effect where the store places them, §10.9). Never reads or parses a stored change.
    */
-  static read(store: Store, user: string, at: CastAt, job: string | null = null): CastRecord {
+  static read(store: Store, user: string, at: CastAt, job: string | null = null, projected?: import("../store").StoreState): CastRecord {
     const u = store.user(user);
-    const folded = at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
+    const folded = projected ? { state: projected } : at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
     const world = folded.state.world;
     return new CastRecord(at, sliceOf(folded.state.areas), mindsOf(store.db, user, chatLine(u, at.chat), world, store.env.worlds(world.revision) !== undefined));
   }

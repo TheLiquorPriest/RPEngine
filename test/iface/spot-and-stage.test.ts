@@ -14,7 +14,9 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import type { AgentRef, AttachMoment, FilesPort, JsonObject, Scope } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { FilesPort, JsonObject } from "rp-harness/contracts";
+import type { AttachMoment, Scope } from "../../src/shared/host-contracts";
 import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
 import { gridOf } from "../../src/shared/grid";
@@ -488,7 +490,7 @@ describe("4.68 (a) & (g): givenViews for world:spot(<beat>) and GM world:due wit
       store,
       runs: { ofTurn: () => [] } as unknown as EventsDeps["runs"],
       files: guidanceFiles(),
-      windows: () => ({ read: async () => undefined }),
+      windows: () => ({ read: async () => undefined, list: async () => [] }),
       live: () => ({ waiting: async () => [], running: () => [] }),
       now: () => 1000,
       log: NO_LOG,

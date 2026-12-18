@@ -4,7 +4,7 @@
 // someone's day read. Each runs today's Cast life and weather (`packs/castlife`, `packs/weather`).
 // Taking someone off a schedule they do not follow changes nothing and the answer says so.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import type { FixOp } from "../../shared/ledger";
 import { ROUTINE_AWARENESS, ROUTINE_MODES, ROUTINE_ROLES, SKIP_LIVES } from "../../shared/routines";

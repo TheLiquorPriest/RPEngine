@@ -7,7 +7,8 @@
 
 import { createHash } from "node:crypto";
 import { dirname, join, relative, sep } from "node:path";
-import type { AgentRef, ByteSpan, CarriedKey, FileBytesRead, FileChange, FileHit, FileOp, FileQuery, FileRead, FilesPort, FileWatcher, FindStopped, Found, LayerLevel, Moved, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, WatchTarget, Writer, Written } from "rp-harness/contract";
+import type { AgentRef } from "../shared/host-contracts";
+import type { ByteSpan, CarriedKey, FileBytesRead, FileChange, FileHit, FileOp, FileQuery, FileRead, FilesPort, FileWatcher, FindStopped, Found, LayerLevel, Moved, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, WatchTarget, Writer, Written } from "rp-harness/contracts";
 import { type ExecutionEnv, FileError, type FileInfo, hostDisk, type HostDisk, machineEnv, movesOf as readMoved, sameFile } from "rp-harness/helpers";
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
 import { type LevelText, readConfig } from "../app/config-read";
@@ -55,7 +56,7 @@ export interface TreeFilesDeps {
   files: string;
   /** The one user this RPE serves; a scope of anyone else's is refused. */
   user: string;
-  chats: TreeChats;
+  chats: Pick<TreeChats, "folders" | "grew">;
   /** Places a chat not placed yet (`chatPlacer`), so a write at its levels has their folders; absent where RPE cannot (a test's own tree), and a write there is refused as outside. */
   place?(user: string, chat: string): Promise<unknown>;
   /** The folder name of the scope's turn (`turnFolderName`); null for a turn RPE does not know. */
@@ -101,6 +102,8 @@ export interface TreeFilesDeps {
 
 /** RPE's file port, and where a chat's turn folder is on disk for the parts of RPE that write it. */
 export interface TreeFiles extends FilesPort {
+  readBytes: NonNullable<FilesPort["readBytes"]>;
+  moved: NonNullable<FilesPort["moved"]>;
   /** Where the port does its work on the disk: Pi's environment (`disk.env`) and what is done there through it. */
   readonly disk: HostDisk;
   /** Lists, globs, or greps files in the view, optionally respecting an abort signal for traversal bounds. */

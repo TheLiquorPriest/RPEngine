@@ -3,7 +3,7 @@
 // is applied as nothing and reported.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { WorldDoc } from "../../../src/shared/world";
 import { TIME_TOOLS } from "../../../src/iface/families/time";
 import { dataOf, saidNotReported } from "../rig";

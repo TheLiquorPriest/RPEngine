@@ -6,7 +6,7 @@
 // says so and where the feedback stands, if he typed any: the Author is given the whole prompt either way. Lumiverse names the system case "Regen Feedback" in the breakdown it stores
 // with the saved reply (`GENERATION_BREAKDOWN_READY`, `events.ts`), which confirms or corrects what was found, or completes it.
 
-import type { RawLayout, RawPart } from "rp-harness/contract";
+import type { RawLayout, RawPart } from "../../shared/host-contracts";
 import { isRecord } from "../../shared/json";
 import type { LaidMessage } from "./overlay";
 import type { LumiverseReads } from "./reads";

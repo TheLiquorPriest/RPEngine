@@ -1,27 +1,25 @@
 // Job controls and receipts (build 5, §5.1 and §5.7). A press keeps its operation ID through reconnects.
-import type { CardQuestion, JobRow, JobView } from "../../../shared/api";
+import type { JobRow, JobView } from "../../../shared/api";
 import { isRecord } from "../../../shared/json";
 import type { SteerPress, SteerReply } from "../../../shared/steer";
 import { changeJob, type JobSwitch } from "../../board/command-client";
-import type { BoardHead } from "../../board/model";
 import type { RpeClient } from "../../client";
-import { jobTarget, matches, type JobObservation } from "../../job-watch";
+import { jobTarget, matches, type JobObservation } from "./record";
 import { uuidV4 } from "../../uuid";
 
-type Action = JobSwitch | "word" | "on" | "end";
+type Action = JobSwitch | "on" | "end";
 type Receipt = SteerReply["receipt"];
 type Observed = Omit<SteerPress, "op">;
 
 const requested: Record<Action, Receipt["requested"]> = {
   cancel: "cancelJob", pause: "pauseJob", hold: "pauseJob", release: "letGoJob",
-  word: "say", on: "answerJob", end: "answerJob",
+  on: "answerJob", end: "answerJob",
 };
 
-/** The registered questions read owns the helper selection. */
+/** The selected record owns the target of each domain press. */
 export interface JobControls {
   signal?: AbortSignal;
   observation(row: JobRow): { job: string; scope: JobRow["scope"]; press: Observed } | undefined;
-  approval?(job: JobView, question: CardQuestion, selection?: unknown): { id: string; call: string; press: Observed } | undefined;
   change(action: JobSwitch, id: string, press: SteerPress, signal: AbortSignal): Promise<{ job: JobView } | SteerReply & { job?: JobView }>;
   receipt(op: string, signal: AbortSignal): Promise<Pick<SteerReply, "receipt">>;
 }
@@ -41,18 +39,6 @@ export function jobControls(client: Pick<RpeClient, "call">, job: JobView, obser
   return {
     signal: owner?.signal,
     observation: observed,
-    approval(view, question, selection) {
-      const pin = observed(view)?.press;
-      if (!pin?.run || pin.run !== view.id || !pin.attempt || question.state !== "waiting" || question.answer !== null
-        || !isRecord(selection) || selection.id !== question.id || !question.id.trim()
-        || typeof selection.call !== "string" || !selection.call.trim() || !isRecord(selection.press)) return;
-      const { generation, epoch, attempt, run, turn, chat, rev, sessionIncarnation } = selection.press;
-      if (chat !== null && typeof chat !== "string" || turn !== undefined && typeof turn !== "string"
-        || generation !== pin.generation || epoch !== pin.epoch || attempt !== pin.attempt || run !== pin.run
-        || chat !== pin.chat || turn !== pin.turn || typeof rev !== "string" || !rev.trim()
-        || sessionIncarnation !== undefined && (typeof sessionIncarnation !== "string" || !sessionIncarnation.trim())) return;
-      return { id: selection.id, call: selection.call, press: { generation, epoch, attempt, run, turn, chat, rev, sessionIncarnation } };
-    },
     change(action, id, press, signal) {
       const pin = observed(job)?.press;
       if (id !== job.id || !pin || pin.rev !== press.rev || pin.generation !== press.generation
@@ -68,15 +54,6 @@ export function observedJob(row: JobRow, controls?: JobControls): Observed | und
   if (controls?.signal?.aborted) return;
   const selected = controls?.observation(row);
   if (selected?.job === row.id && matches(row, selected.scope)) return selected.press;
-}
-
-export function jobObservation(job: JobView, head: BoardHead | undefined, action: Action, controls: JobControls): Observed | undefined {
-  const pin = observedJob(job, controls);
-  if (!pin || action !== "word") return pin;
-  if (!head?.active || head.what !== "job" || !head.liveRev || pin.run !== head.run || !matches(job, head.scope)
-    || pin.generation !== head.generation || head.path.epoch !== pin.epoch || head.path.attempt !== pin.attempt
-    || head.path.turn !== job.scope.turn) return;
-  return { ...pin, rev: head.liveRev };
 }
 
 function questionOf(job: JobView, press: SteerPress) {
@@ -102,27 +79,23 @@ export function jobPress(job: JobView, action: Action, observed?: Observed): Job
   const target = jobTarget(job);
   if (!target && (action !== "cancel" || "target" in job)) return;
   if (job.ended !== undefined || (action === "hold" && job.state !== "queued") || (action === "release" && job.state !== "held")
-    || action === "pause" && job.state !== "running" || action === "word" && job.state !== "running" && job.state !== "asking"
+    || action === "pause" && job.state !== "running"
     || (action === "on" || action === "end") && job.state !== "asking") return;
   if (!observed || !observed.rev.trim() || !observed.generation.trim() || !observed.epoch.trim() || !observed.attempt?.trim()
     || (job.scope.chat ?? null) !== observed.chat || job.scope.turn !== observed.turn
     || (job.state === "queued" || job.state === "held" ? observed.run !== undefined : observed.run !== job.id)
     || target && (target.generation !== observed.generation || target.run !== (observed.run ?? null)
-      || action !== "word" && target.rev !== observed.rev)) return;
+      || target.rev !== observed.rev)) return;
   const press = { ...observed, op: uuidV4() };
   if ((action === "on" || action === "end") && !questionOf(job, press)) return;
   return { job, action, press };
 }
 
-export async function issueJob(client: Pick<RpeClient, "call">, pending: JobPress, text: string, signal: AbortSignal, controls?: JobControls, askAt?: number) {
+export async function issueJob(client: Pick<RpeClient, "call">, pending: JobPress, signal: AbortSignal, controls?: JobControls, askAt?: number) {
   const { job, action, press } = pending;
   const params = { job: job.id };
   const options = { signal, singleAttempt: true };
   signal.throwIfAborted();
-  if (action === "word") {
-    const body = { text, press };
-    return client.call("POST /api/v1/jobs/:job/word", params, { ...options, body });
-  }
   if (action === "on" || action === "end") {
     const question = questionOf(job, press);
     if (!question) throw Error("stale");
@@ -155,10 +128,7 @@ export function outcome(pending: Pending, command: Receipt["requested"], target:
 }
 
 export function jobReceipt(pending: JobPress, answer: unknown): string | null {
-  const { action, job, press } = pending;
-  const target = action === "word" ? press.run : job.id;
-  if (!target) return "uncertain";
-  return outcome(pending, requested[action], target, answer);
+  return outcome(pending, requested[pending.action], pending.job.id, answer);
 }
 
 export function jobOutcome(pending: JobPress, answer: unknown): string | null {

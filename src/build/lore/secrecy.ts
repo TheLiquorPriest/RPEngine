@@ -26,7 +26,7 @@
 // user's steps run one at a time. A book's undo copy keeps every move of it, oldest first.
 
 import type { Database } from "bun:sqlite";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import type { WriteQueue } from "../../app";
 import { hashParts } from "../../shared/hash";
 import type { UserId } from "../../shared/ids";

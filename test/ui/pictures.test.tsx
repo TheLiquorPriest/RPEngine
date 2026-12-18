@@ -4,19 +4,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { DrawFailure, ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../src/shared/api";
+type DrawFailure = Parameters<typeof drawFailureWords>[0];
 import type { ConnectionShown, ProviderOffer, TraceRecord, TurnReply } from "../../src/shared/api";
 import { drawFailureCodeWords, drawFailureWords, drawRightOf } from "../../src/shared/picture-failures";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import type { RpeClient } from "../../src/ui/client";
-import { applyRead, EMPTY_LIVE, runsOf } from "../../src/ui/live-model";
+import { applyRead, EMPTY_HISTORY, runsOf } from "../../src/ui/live/types";
 import { AgentOpen } from "../../src/ui/pages/agents/open";
 import { AgentsTable } from "../../src/ui/pages/agents/table";
 import { PicturesSection } from "../../src/ui/pages/connections/pictures";
 import { TurnView } from "../../src/ui/pages/turns";
 import { NO_FOLDER } from "../../src/ui/pages/turns/types";
 import { createStore } from "../../src/ui/store";
-import { AgentTree } from "../../src/ui/trace-view";
+import { AgentTree } from "../../src/ui/pages/turns/history";
 import { turnAt } from "./recorded";
 import { openPage, PageEvent, type Page, type PageElement } from "./kept/dom";
 import { expand, textOf } from "./vnodes";
@@ -50,7 +51,7 @@ function fakeUiApp(overrides: {
   const client = {
     call: overrides.call ?? defaultCall,
     raw: async () => "",
-    rawBytes: overrides.rawBytes ?? (async () => ({ bytes: PNG_1X1, contentType: "image/png" })),
+    rawJson: async () => { throw Error("Unexpected request"); }, rphTransport: async () => { throw Error("Unexpected connection"); }, rawBytes: overrides.rawBytes ?? (async () => ({ bytes: PNG_1X1, contentType: "image/png" })),
   } as unknown as RpeClient;
   return {
     shell: "drawer",
@@ -198,7 +199,7 @@ describe("Connections PicturesSection", () => {
   });
 });
 
-function makeAgent(name: string, draw?: "no" | "yes" | "reply"): ListedDefinition {
+function makeAgent(name: string, draw?: "no" | "yes" | "reply"): Required<Pick<ListedDefinition, "sources">> & ListedDefinition {
   return {
     name,
     description: `${name} agent`,
@@ -299,7 +300,7 @@ describe("Trace and Turn page picture views", () => {
       { seq: 102, run: authorRecord.run, at: base.timings.received + 300, agent: agentRef, scope: authorRecord.scope, event: { kind: "picture_failed", callId: "c2", connection: "ArtConn", model: "painter-hd", failure: "no_key", tries: 1, retries: 0, retried: false } },
     ];
     const trace: TraceRecord[] = [...base.trace.slice(0, -1), ...extra, base.trace.at(-1)!].map((r, i) => ({ ...r, seq: i + 1 }));
-    const run = runsOf(applyRead(EMPTY_LIVE, { ...base, trace }), base.id)[0]!;
+    const run = runsOf(applyRead(EMPTY_HISTORY, { ...base, trace }), base.id)[0]!;
     const out = textOf(expand(h(AgentTree, { run, now: base.timings.ended ?? 0 })));
     expect(out).toContain("Drew 1 picture on ArtConn · painter-hd");
     expect(out).toContain("Sunset fox");
@@ -329,7 +330,7 @@ describe("Trace and Turn page picture views", () => {
         return { bytes: PNG_1X1, contentType: "image/png" };
       },
     });
-    const runs = runsOf(applyRead(EMPTY_LIVE, turn), turn.id);
+    const runs = runsOf(applyRead(EMPTY_HISTORY, turn), turn.id);
     const root = domPage.document.createElement("div");
     await act(async () => {
       render(

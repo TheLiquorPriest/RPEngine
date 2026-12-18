@@ -7,7 +7,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import type { Server } from "bun";
-import type { RunScope, WebQuery } from "rp-harness/contract";
+import type { RunScope, WebQuery } from "../../src/shared/host-contracts";
 import { type App, connectionRoutes, type RunningServer } from "../../src/app";
 import { readConfig } from "../../src/app/config-read";
 import { Lines, shippedTexts } from "../../src/iface/texts";

@@ -2,7 +2,7 @@
 // an outline of what it holds to read further into, or, where the call names where to begin, its JSON text from there, a piece at a time.
 // What fits is the engine's own `engine.worldChars`, which the call's settings carry.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { Reply } from "../iface/kit";
 import type { Fields } from "../iface/texts";
 import { isRecord } from "../shared/json";

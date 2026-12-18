@@ -10,7 +10,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import type { ShownMessage, TurnRow } from "../../src/store";
 import { type StoryAnswer, type StoryItemShown, type StoryCorrected, type StoryCoverageAnswer, type StoryTimelinePage, storyRoutes, type StoryRoutesDeps, type StorySettings, type StoryStruck } from "../../src/story/index";

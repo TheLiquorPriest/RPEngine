@@ -3,7 +3,7 @@
 // (one event filed under the wrong agent fails). All turns are made up.
 
 import { describe, expect, test } from "bun:test";
-import type { ToolCallView, TraceDelta, TraceEvent, TraceRecord } from "rp-harness/contract";
+import type { ToolCallView, TraceDelta, TraceEvent, TraceRecord } from "../../../../src/shared/host-contracts";
 import { crossing, formCount, samplingArm, samplingTurn, samplingVerdict, tagsOf, tagsTurn, twoStepTurn, type AtOnce, type ReplyTags } from "../../../../scripts/proof/lib/phase0";
 
 const TAGS: ReplyTags = { reply: "reply", intent: "intent", intentFile: "scratch/intent.md" };

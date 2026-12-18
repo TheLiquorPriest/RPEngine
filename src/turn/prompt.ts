@@ -7,7 +7,8 @@
 
 import type { Database } from "bun:sqlite";
 import { expiryFilter } from "../app/retained";
-import type { AgentRef, LocatedSlices, Log, PromptMap, PromptPort, RawLayout, Scope } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { AgentRef, LocatedSlices, PromptMap, PromptPort, RawLayout, Scope } from "../app/host-contracts";
 import type { ActivatedEntry, LoreReceipt, LoreTurns } from "../lore";
 import { isRecord } from "../shared/json";
 import type { Writes } from "./kv";

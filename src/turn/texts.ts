@@ -3,7 +3,8 @@
 // world state's map in the briefing; what of a part could not be read is logged as it is read.
 
 import { loadGuidance } from "../app/guidance";
-import type { FilesPort, Log, Scope, UserScope } from "rp-harness/contract";
+import type { FilesPort, Log, UserScope } from "rp-harness/contracts";
+import type { Scope } from "../app/host-contracts";
 import { type GuidanceFiles, Lines, toolText } from "../iface";
 import { splitFile } from "../iface/texts";
 

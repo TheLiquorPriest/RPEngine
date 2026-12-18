@@ -1,0 +1,436 @@
+// Wave A1 integration tests for embedded RPH 2.1.1 daemon, prebuilt worker bundle,
+// authenticated HTTP/MCP endpoints, hostTools V8 IPC, and Direct + Relay Chord transport parity.
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { connectRphDaemon, type Link } from "rp-harness/client";
+import { HostGuidanceContract, HostModelsContract, HostToolsContract } from "rp-harness/contracts";
+import { lineLog, openApp } from "../../src/app";
+import { configOf, dataPaths } from "../../src/app/config";
+import { compose } from "../../src/app/compose";
+import { createRphService } from "../../src/turn/rph/service";
+import { connectRpeDaemon } from "../../src/ui/rph/relay-link";
+import type { LiveUpdate, Road } from "../../src/ui/roads";
+
+const OWNER = "rph-test-owner";
+
+function createMemoryLinkPair(): [Link, Link] {
+  const listenersA = new Set<(bytes: Uint8Array) => void>();
+  const listenersB = new Set<(bytes: Uint8Array) => void>();
+  const closeA = new Set<() => void>();
+  const closeB = new Set<() => void>();
+  let closed = false;
+  const closeBoth = () => {
+    if (closed) return;
+    closed = true;
+    for (const fn of [...closeA]) fn();
+    for (const fn of [...closeB]) fn();
+    listenersA.clear();
+    listenersB.clear();
+    closeA.clear();
+    closeB.clear();
+  };
+  const a: Link = {
+    send(bytes) {
+      if (closed) return;
+      queueMicrotask(() => {
+        if (closed) return;
+        for (const fn of [...listenersB]) fn(bytes);
+      });
+    },
+    onMessage(fn) {
+      listenersA.add(fn);
+      return () => { listenersA.delete(fn); };
+    },
+    close: closeBoth,
+    onClose(fn) {
+      closeA.add(fn);
+      return () => { closeA.delete(fn); };
+    },
+  };
+  const b: Link = {
+    send(bytes) {
+      if (closed) return;
+      queueMicrotask(() => {
+        if (closed) return;
+        for (const fn of [...listenersA]) fn(bytes);
+      });
+    },
+    onMessage(fn) {
+      listenersB.add(fn);
+      return () => { listenersB.delete(fn); };
+    },
+    close: closeBoth,
+    onClose(fn) {
+      closeB.add(fn);
+      return () => { closeB.delete(fn); };
+    },
+  };
+  return [a, b];
+}
+
+function tempDataDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+async function openComposedApp(dataDir: string) {
+  const composed = compose({
+    fetch: async () => new Response("{}", { status: 200 }),
+    open: (() => ({ send() {}, close() {} })) as never,
+    sleep: async () => {},
+  });
+  const app = await openApp({
+    paths: dataPaths(join(dataDir, "data")),
+    config: configOf({ port: 0, lumiverse: { url: "http://127.0.0.1:9", user: OWNER } }, {}, "rph-daemon-test"),
+    version: "test",
+    areas: composed.areas,
+    ui: null,
+    log: lineLog(() => {}),
+  });
+  const server = await app.start();
+  const baseUrl = server.loopback;
+  const token = (await app.auth.makeKey("web")).key;
+  return { app, server, composed, baseUrl, token };
+}
+
+/** Builds a Relay Road backed by RPE's real HTTP /api/v1/* + LiveHub subscription. */
+function makeRelayRoad(app: Awaited<ReturnType<typeof openComposedApp>>["app"], baseUrl: string): Pick<Road, "kind" | "request" | "follow" | "unfollow" | "onLive"> {
+  const listeners = new Set<(update: LiveUpdate) => void>();
+  const subscriptions = new Map<string, () => void>();
+
+  return {
+    kind: "relay",
+    async request(method, path, body, token) {
+      const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const res = await fetch(`${baseUrl}${path}`, { method, headers, ...(body !== undefined ? { body } : {}) });
+      return { status: res.status, text: await res.text() };
+    },
+    async follow(chat) {
+      if (subscriptions.has(chat)) return;
+      const following = app.live.follow(chat, {
+        take: (_batch, text) => {
+          const update = JSON.parse(text) as LiveUpdate;
+          for (const fn of [...listeners]) fn(update);
+          return true;
+        },
+      });
+      subscriptions.set(chat, () => following.stop());
+    },
+    async unfollow(chat) {
+      const off = subscriptions.get(chat);
+      if (off) {
+        subscriptions.delete(chat);
+        off();
+      }
+    },
+    onLive(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
+function makeDirectRoad(): Pick<Road, "kind" | "request" | "follow" | "unfollow" | "onLive"> {
+  return {
+    kind: "direct",
+    async request() {
+      throw new Error("Unused in direct WS test");
+    },
+    async follow() {},
+    async unfollow() {},
+    onLive() {
+      return () => {};
+    },
+  };
+}
+
+describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
+  test("default compose mounts RPH daemon, enforces page_token auth, serves sessions/MCP, and achieves Direct WS + Relay Link parity", async () => {
+    const dir = tempDataDir("rpe-rph-daemon-");
+    const { app, server, composed, baseUrl, token } = await openComposedApp(dir);
+    try {
+      const svc = composed.rph();
+      expect(svc).not.toBeNull();
+      expect(svc!.workerMode).toBe("prebuilt");
+      expect(svc!.workerBundlePath).toContain("rph-worker.js");
+
+      // 1. Auth enforcement: unauthenticated requests rejected with 401
+      expect((await fetch(`${baseUrl}/api/v1/rph/health`)).status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/v1/rph/sessions?chat=none`)).status).toBe(401);
+      expect((await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}" })).status).toBe(401);
+      expect((await fetch(`${baseUrl}/chord`)).status).toBe(401);
+
+      const authHeaders = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+      // 2. Authenticated health & sessions filtering (?chat=none vs ?chat=<id>)
+      const healthRes = await fetch(`${baseUrl}/api/v1/rph/health`, { headers: authHeaders });
+      expect(healthRes.status).toBe(200);
+      const health = (await healthRes.json()) as { ok: boolean; workerMode: string; activeWorkers: number };
+      expect(health.ok).toBe(true);
+      expect(health.workerMode).toBe("prebuilt");
+
+      const rootCreate = await fetch(`${baseUrl}/api/v1/rph/sessions`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ kind: "assistant", title: "Root Assistant" }),
+      });
+      expect(rootCreate.status).toBe(200);
+      const rootCreated = (await rootCreate.json()) as { id: string; scope: Record<string, string> };
+
+      const chatCreate = await fetch(`${baseUrl}/api/v1/rph/sessions`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ kind: "story", title: "Chat A Story", scope: { chat: "chat-a" } }),
+      });
+      expect(chatCreate.status).toBe(200);
+      const chatCreated = (await chatCreate.json()) as { id: string; scope: Record<string, string> };
+
+      const noneList = (await (await fetch(`${baseUrl}/api/v1/rph/sessions?chat=none`, { headers: authHeaders })).json()) as {
+        sessions: Array<{ id: string }>;
+      };
+      expect(noneList.sessions.map((s) => s.id)).toContain(rootCreated.id);
+      expect(noneList.sessions.map((s) => s.id)).not.toContain(chatCreated.id);
+
+      const chatList = (await (await fetch(`${baseUrl}/api/v1/rph/sessions?chat=chat-a`, { headers: authHeaders })).json()) as {
+        sessions: Array<{ id: string }>;
+      };
+      expect(chatList.sessions.map((s) => s.id)).toEqual([chatCreated.id]);
+
+      // 3. Streamable HTTP /mcp with RPE domain actions
+      const mcpHeaders = {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      };
+      const initRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: mcpHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "rpe-test", version: "1.0.0" } },
+        }),
+      });
+      expect(initRes.status).toBe(200);
+      const mcpSessionId = initRes.headers.get("mcp-session-id");
+      expect(mcpSessionId).toBeTruthy();
+
+      const sessionMcpHeaders = {
+        ...mcpHeaders,
+        "Mcp-Session-Id": mcpSessionId!,
+        "MCP-Protocol-Version": "2025-11-25",
+      };
+      const notifRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: sessionMcpHeaders,
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      });
+      expect(notifRes.status).toBe(202);
+
+      const callStatusRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: sessionMcpHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "rph_call", arguments: { action: "rpe.status", arguments: {} } },
+        }),
+      });
+      expect(callStatusRes.status).toBe(200);
+      const statusPayload = (await callStatusRes.json()) as { result: { content: Array<{ text: string }> } };
+      const parsedStatus = JSON.parse(statusPayload.result.content[0]!.text) as { name: string; rph: { ok: boolean } };
+      expect(parsedStatus.name).toBe("rpe");
+      expect(parsedStatus.rph.ok).toBe(true);
+
+      const callSessionsRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: sessionMcpHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "rph_call", arguments: { action: "rpe.sessions_list", arguments: { chat: "chat-a" } } },
+        }),
+      });
+      expect(callSessionsRes.status).toBe(200);
+      const sessionsPayload = (await callSessionsRes.json()) as { result: { content: Array<{ text: string }> } };
+      const parsedSessions = JSON.parse(sessionsPayload.result.content[0]!.text) as { sessions: Array<{ id: string }> };
+      expect(parsedSessions.sessions.map((s) => s.id)).toEqual([chatCreated.id]);
+
+      // 4. Direct /chord WebSocket transport
+      const directCatalog = await connectRpeDaemon({
+        road: makeDirectRoad(),
+        baseUrl: `${baseUrl}/chord`,
+        getToken: () => token,
+        reconnect: false,
+      });
+      try {
+        const listed = await directCatalog.listSessions({});
+        expect(listed.map((s) => s.id)).toContain(rootCreated.id);
+        expect(listed.map((s) => s.id)).toContain(chatCreated.id);
+
+        const opened = await directCatalog.openSession(rootCreated.id);
+        try {
+          const ping = await opened.ping({});
+          expect(ping.id).toBe(rootCreated.id);
+        } finally {
+          await opened.close();
+        }
+      } finally {
+        await directCatalog.close();
+      }
+
+      // 5. Via-Lumiverse Relay Chord Link transport parity
+      const relayRoad = makeRelayRoad(app, baseUrl);
+      const relayCatalog = await connectRpeDaemon({
+        road: relayRoad,
+        getToken: () => token,
+        reconnect: false,
+      });
+      try {
+        const listed = await relayCatalog.listSessions({});
+        expect(listed.map((s) => s.id)).toContain(rootCreated.id);
+        expect(listed.map((s) => s.id)).toContain(chatCreated.id);
+
+        const createdOverRelay = await relayCatalog.createSession({
+          kind: "chat",
+          title: "Created Over Relay",
+          scope: { user: OWNER, chat: "chat-relay" },
+        });
+        expect(createdOverRelay.title).toBe("Created Over Relay");
+
+        const openedOverRelay = await relayCatalog.openSession(createdOverRelay.id);
+        try {
+          const ping = await openedOverRelay.ping({});
+          expect(ping.id).toBe(createdOverRelay.id);
+        } finally {
+          await openedOverRelay.close();
+        }
+      } finally {
+        await relayCatalog.close();
+      }
+    } finally {
+      await server.stop();
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test.each(["prebuilt", "plugins"] as const)(
+    "hostTools IPC executes inside %s session worker and stores receipt",
+    async (mode) => {
+      const dir = tempDataDir(`rpe-rph-ipc-${mode}-`);
+      const app = await openApp({
+        paths: dataPaths(join(dir, "data")),
+        config: configOf({ port: 0, lumiverse: { url: "http://127.0.0.1:9", user: OWNER } }, {}, "rph-ipc-test"),
+        version: "test",
+        areas: [],
+        ui: null,
+        log: lineLog(() => {}),
+      });
+      const invocations: Array<{ tool: string; args: Record<string, unknown> }> = [];
+      const service = await createRphService({
+        app,
+        dataDir: join(dir, `rph-${mode}`),
+        workerMode: mode,
+        faux: [`Acknowledged from ${mode} worker.`],
+        resolveChatFolders: () => ({ character: "char-ipc", chat: "chat-ipc-folder" }),
+      });
+      service.setHostTools({
+        async definitions() {
+          return [
+            {
+              name: "rpe_world_ping",
+              description: "Test RPE host tool executed over Chord V8 IPC.",
+              inputSchema: {
+                type: "object",
+                properties: { topic: { type: "string" } },
+                required: ["topic"],
+              },
+            },
+          ];
+        },
+        async invoke(call) {
+          invocations.push({ tool: call.tool, args: call.args });
+          return {
+            text: `pong:${String(call.args.topic ?? "")}`,
+            receipt: { changeId: 42, mode },
+          };
+        },
+      });
+      const catalog = await connectRphDaemon({
+        reconnect: false,
+        openLink() {
+          const [clientLink, serverLink] = createMemoryLinkPair();
+          service.daemon.acceptLink(serverLink, { kind: "owner" });
+          return clientLink;
+        },
+      });
+      try {
+        const created = await catalog.createSession({
+          kind: "chat",
+          title: `IPC ${mode}`,
+          scope: { user: OWNER, chat: "chat-ipc" },
+        });
+        const session = await catalog.openSession(created.id);
+        try {
+          const ping = await session.ping({});
+          expect(ping.id).toBe(created.id);
+          const sub = await session.submit({ text: `Hello ${mode} worker.` });
+          expect(sub.id).toBeGreaterThan(0);
+        } finally {
+          await session.close();
+        }
+
+        // Verify HostTools / HostModels / HostGuidance Chord facets served by RphService
+        const toolsFacet = await service.daemon.hostInstance.get(HostToolsContract, {}, BACKGROUND_CONTEXT);
+        const modelsFacet = await service.daemon.hostInstance.get(HostModelsContract, {}, BACKGROUND_CONTEXT);
+        const guidanceFacet = await service.daemon.hostInstance.get(HostGuidanceContract, {}, BACKGROUND_CONTEXT);
+        try {
+          const defs = await toolsFacet.definitions({ sessionId: created.id, scope: { user: OWNER, chat: "chat-ipc" } }, BACKGROUND_CONTEXT);
+          expect(defs.map((d) => d.name)).toEqual(["rpe_world_ping"]);
+
+          const result = await toolsFacet.invoke(
+            {
+              sessionId: created.id,
+              conversationId: 1,
+              actorId: "lead",
+              callId: "call-1",
+              tool: "rpe_world_ping",
+              args: { topic: `from-${mode}` },
+            },
+            BACKGROUND_CONTEXT,
+          );
+          expect(result.text).toBe(`pong:from-${mode}`);
+          expect(result.receipt).toEqual({ changeId: 42, mode });
+          expect(invocations).toEqual([{ tool: "rpe_world_ping", args: { topic: `from-${mode}` } }]);
+
+          const providers = await modelsFacet.listProviders({ sessionId: created.id }, BACKGROUND_CONTEXT);
+          expect(Array.isArray(providers)).toBe(true);
+
+          const roots = await guidanceFacet.roots({ sessionId: created.id, scope: { user: OWNER, chat: "chat-ipc" } }, BACKGROUND_CONTEXT);
+          expect(roots.shipped).toBeTruthy();
+          expect(roots.world).toContain("char-ipc");
+          expect(roots.chat).toContain("chat-ipc-folder");
+        } finally {
+          toolsFacet.release();
+          modelsFacet.release();
+          guidanceFacet.release();
+        }
+      } finally {
+        await catalog.close();
+        await service.close();
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});

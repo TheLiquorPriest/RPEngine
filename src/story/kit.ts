@@ -5,7 +5,7 @@
 // made with the engine's own answer builder, so both lanes answer in one shape.
 
 import type { Database } from "bun:sqlite";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { calendarOf, formatClock, placeOffset } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
 import { writtenTime } from "../engine/time";

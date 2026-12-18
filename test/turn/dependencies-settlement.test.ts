@@ -14,7 +14,7 @@ test("next input can wait or go on without releasing another pause or stopping u
   const now = () => 13;
   const files = treeFiles({ files: dir, user: USER, chats: new TreeChats(db, writes, dir), writes, now, turnFolder: async () => null });
   const ledger = new TurnLedgerStore({ db, writes, store, runs: new Runs(db, writes), files, now, log,
-    windows: () => ({ read: async () => undefined }), live: () => ({ waiting: async () => [], running: () => [] }) });
+    windows: () => ({ read: async () => undefined, list: async () => [] }), live: () => ({ waiting: async () => [], running: () => [] }) });
   const target = { user: USER, chat, session: f.cut.scope.session, turn: "first", input: "correction", epoch: "first", revision: "1" };
   await f.later();
   await writes.run(into => {
@@ -59,8 +59,8 @@ test("next input can wait or go on without releasing another pause or stopping u
     },
   };
   const forbidden = (): never => { throw Error("unscoped"); };
-  const gate = new ContinuityGate({ ledger, store, log, writes, clock: { now, setTimeout: forbidden, clearTimeout: forbidden },
-    live: forbidden, jobs: forbidden, saveSetting: async (_, __, value) => { saved.push(value); } }, port);
+  const gate = new ContinuityGate({ ledger, log, writes, clock: { now, setTimeout: forbidden, clearTimeout: forbidden },
+    saveSetting: async (_, __, value) => { saved.push(value); } }, port);
   const open = (mode: "ask" | "wait" | "go on") => gate.gate(USER, chat, { mode, lead: "lead" }, undefined, { progress() {} }, signal);
   const asking = open("ask");
   expect(gate.pending(USER, chat)?.state).toBe("asking");

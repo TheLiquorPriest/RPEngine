@@ -1,0 +1,345 @@
+// PLAN §§1–3, W5. Observe only the Pi submission this caller owns. The
+// worker runs the workflow, tools and retries. A released draft and a model's
+// private final message are different outputs.
+import type { SessionClient, SessionSnapshot } from "rp-harness/client";
+import { isRecord } from "../../shared/json";
+import type { Actor, Company } from "./company";
+
+type Workflow = Parameters<SessionClient["setWorkflow"]>[0];
+type Obligation = NonNullable<Workflow["required"]>[number];
+type Live = {
+  run?: { inputs: number[]; taskId: number };
+  runFailure?: { inputs: number[]; reason: string; detail?: string };
+  generation?: { message?: { content: { type: string; text?: string; thinking?: string }[] } };
+};
+
+function condition(when: unknown): Obligation["when"] {
+  if (when === undefined) return;
+  if (isRecord(when)) {
+    const { field, op, value } = when;
+    if (typeof field === "string" && (op === "gt" || op === "gte" || op === "eq" || op === "lt" || op === "lte") &&
+        (typeof value === "string" || typeof value === "number" || typeof value === "boolean")) return { field, op, value };
+  }
+  throw new Error("invalid_contract_condition");
+}
+
+export function obligations(header: Record<string, unknown>): Obligation[] {
+  if (header.contracts === undefined) return [];
+  if (!isRecord(header.contracts) || !Array.isArray(header.contracts.uses)) throw new Error("invalid_contracts");
+  return header.contracts.uses.map(use => {
+    if (!isRecord(use) || typeof use.id !== "string" || typeof use.definition !== "string" ||
+        (use.before !== undefined && (!Array.isArray(use.before) || !use.before.every(name => typeof name === "string"))))
+      throw new Error("invalid_contract_use");
+    return { id: use.id, kind: use.definition, mustLock: use.require === "locked",
+      before: use.before, when: condition(use.when) };
+  });
+}
+
+export type Stretch = {
+  actor: Actor;
+  requestId: string;
+  text?: string;
+  signal: AbortSignal;
+  workflow?: Workflow;
+  reasoning?: (text: string) => void;
+  admitted?: (receipt: { id: number; conversationId: number }) => Promise<void>;
+};
+
+export async function stretch(company: Company, ask: Stretch) {
+  ask.signal.throwIfAborted();
+  const client = await company.conversation(ask.actor);
+  try {
+    if (ask.workflow) await client.setWorkflow(ask.workflow);
+    return await follow(client, ask);
+  } finally { await client.close(); }
+}
+
+async function follow(client: SessionClient, ask: Stretch) {
+  const { signal, requestId } = ask;
+  let cursor = Number(client.getSnapshot().view.entries.at(-1)?.id ?? 0);
+  let receipt: number | undefined;
+  let task: number | undefined;
+  let thinking = "";
+  let answer: { text: string; entryId: number } | undefined;
+  let failed: string | undefined;
+  let stopped: Promise<boolean> | undefined;
+  const result = Promise.withResolvers<{ text: string; entryId: number }>();
+  function abort() {
+    if (receipt !== undefined) stopped ??= client.abort({ submissionId: receipt });
+    result.reject(signal.reason);
+  }
+  function reason(text: string) {
+    if (text && text !== thinking) ask.reasoning?.(text.startsWith(thinking) ? text.slice(thinking.length) : text);
+    thinking = text;
+  }
+  function inspect(snapshot: SessionSnapshot) {
+    if (receipt === undefined || signal.aborted) return;
+    if (snapshot.status === "failed") return result.reject(new Error("story_worker_disconnected"));
+    const live = (snapshot.view.docs["pi.live"] ?? {}) as Live;
+    if (live.runFailure?.inputs.includes(receipt))
+      return result.reject(new Error(live.runFailure.detail || live.runFailure.reason));
+    if (live.run?.inputs.includes(receipt)) task = live.run.taskId;
+    for (const entry of snapshot.view.entries) {
+      if (entry.id <= cursor) continue;
+      cursor = entry.id;
+      if (entry.kind !== "pi.assistant" || (task !== undefined && entry.byTaskId !== task)) continue;
+      const message = entry.model?.find(m => m.role === "assistant");
+      if (!message) continue;
+      reason(message.content.map(b => b.type === "thinking" ? b.thinking : "").join(""));
+      thinking = "";
+      if (message.stopReason === "error" || message.stopReason === "aborted") {
+        failed = message.errorMessage || message.stopReason;
+        continue;
+      }
+      failed = undefined;
+      if (!message.content.some(b => b.type === "toolCall"))
+        answer = { entryId: entry.id, text: message.content.map(b => b.type === "text" ? b.text : "").join("") };
+    }
+    if (live.run && live.run.taskId === task) {
+      const blocks = live.generation?.message?.content;
+      if (blocks) reason(blocks.map(b => b.type === "thinking" ? b.thinking : "").join(""));
+    } else if (answer) result.resolve(answer);
+    else if (failed && !live.run) result.reject(new Error(failed));
+  }
+  const observe = () => {
+    try { inspect(client.getSnapshot()); }
+    catch (error) { result.reject(error); }
+  };
+  const detach = client.subscribe(observe);
+  try {
+    signal.throwIfAborted();
+    const submission = await (ask.text === undefined ? client.continueRun({ requestId }) :
+      client.submit({ requestId, text: ask.text, whenBusy: "reject", onAbort: "withdraw" }));
+    receipt = submission.id;
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    else observe();
+    const [answer] = await Promise.all([result.promise, ask.admitted?.(submission)]);
+    return { ...answer, ...submission };
+  } catch (error) {
+    if (receipt !== undefined && !stopped) stopped = client.abort({ submissionId: receipt });
+    throw error;
+  } finally {
+    detach();
+    signal.removeEventListener("abort", abort);
+    await stopped;
+  }
+}
+
+import type { TaggedTurn } from "../../adapter/lumiverse/provider";
+import type { ReplyStream } from "../../adapter/lumiverse/stream";
+import type { Turns } from "../lane";
+import type { RphService } from "../rph/service";
+import { generationStart, seenOf } from "../start";
+import { type Run } from "../runs";
+import { prefillOf, promptOf, summarizedOf, textOf } from "../request";
+import { globalConfig, turnSettings } from "../settings";
+import { COMPANY, companyId, openCompany } from "./company";
+import { Story } from "./story";
+
+type Input = { turns: Turns; host: RphService; tagged: TaggedTurn; out: ReplyStream; signal: AbortSignal;
+  stopping: AbortSignal; reads: import("../../adapter/lumiverse/reads").LumiverseReads;
+  admitted(): void; resume?: { turn: string; base: string; say?: string } };
+
+export async function playStory({ turns, host, tagged, reads, out, signal, stopping, admitted, resume }: Input) {
+  const { tag } = tagged, { user, chat, generation, kind } = tag;
+  const { app, store, writes, runs, ledger } = turns;
+  const received = app.now();
+  const session = companyId(tag);
+  const scope = { user, chat, session };
+  const preparing = AbortSignal.any([signal, stopping]);
+  preparing.throwIfAborted();
+  await turns.place(user, chat);
+  const settings = await turnSettings(turns.files, scope, app.log);
+  const lead = COMPANY.find(id => id === settings.lead);
+  if (!lead) throw new Error("missing_turn_lead");
+  if (!resume) await turns.nextMessage.gate(user, chat, settings.onNextMessage, preparing);
+  await Promise.all(runs.ofChat(user, chat).map(r => r.over));
+  preparing.throwIfAborted();
+  const steps = await reads.path(chat);
+  if (!steps) throw new Error("missing_chat");
+  const userStore = store.user(user);
+  const start = resume ? null : await store.afar(() => generationStart(userStore, chat, seenOf(steps), tag));
+  const target = kind === "impersonate" ? null : tag.target.message;
+  const { messages, left } = promptOf(tagged.prompt, false);
+  const prompt = messages.map(textOf).join("\n\n");
+  const lastUser = messages.findLast(m => m.role === "user");
+  const base = resume ? resume.base : kind === "continue" && target ?
+    (await reads.messagesById(chat, [target]))[0]?.text ?? "" : prefillOf(tagged, messages) ?? "";
+  const over = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  const running = AbortSignal.any([stop.signal, stopping]);
+  const abort = () => stop.abort(signal.reason);
+  const run = await writes.run(db => {
+    preparing.throwIfAborted();
+    const begun = start ? userStore.beginTurn({ chat, kind, generation, on: start.node }) : userStore.turn(resume!.turn);
+    if (!begun || begun.chat !== chat || begun.status === "dropped") throw new Error("turn_missing");
+    const turn = begun.id;
+    const id = crypto.randomUUID();
+    const run: Run = {
+      ...scope, id, turn, generation, target, lead, kind: resume ? "resume" : kind, traceRun: id,
+      swipe: target === null && kind !== "continue" ? null : tag.target.swipe,
+      status: "running", received, started: app.now(), firstWord: null, released: null, finished: null,
+      ended: null, intent: null, thinking: [], withoutIntent: false, intake: null, wait: null, folder: null,
+      usage: null, lookups: { searches: 0, reads: 0 }, reply: "", progress: [], error: null, stoppedBy: null,
+      lastText: false, notGiven: left, base, saved: null, settled: null, held: null, mark: null, intentRecord: null,
+      lvConnection: tag.connection, stop, over: over.promise, firstCall: null, leadCall: { failed: null, open: null },
+    };
+    if (!resume) {
+      turns.prompts.keep(db, { user, turn, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })),
+        lore: tagged.lore, cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
+      ledger.beginTurn(db, { ...scope, turn, message: { text: lastUser ? textOf(lastUser) : null,
+        id: null, kind, whole: tagged.whole === true, speaker: tag.speaker.name ?? tag.speaker.id, target, swipe: run.swipe,
+        workflow: null, feedback: tagged.feedback?.found === "separated" ? tagged.feedback.text : null, received } });
+    }
+    runs.put(db, run);
+    runs.hold(run);
+    return run;
+  }, "admitting a company turn", preparing);
+  signal.addEventListener("abort", abort, { once: true });
+  let company: Company | undefined;
+  const release = async (text: string, end: boolean) => {
+    running.throwIfAborted();
+    run.firstWord ??= app.now();
+    run.released ??= run.firstWord;
+    run.reply += text;
+    if (end) {
+      run.finished = app.now();
+      ledger.captureReleaseWatermark(user,run.turn,run.finished);
+      const points = await Promise.all((company?.session.getSnapshot().actors ?? [])
+        .filter(a => !["author","narrator","referee","lead"].includes(a.id)).map(async a => {
+          const child = await company!.session.openChild(a.conversationId);
+          try { return {actor:a.id,conversationId:a.conversationId,entryId:child.getSnapshot().view.entries.at(-1)?.id}; }
+          finally { await child.close(); }
+        }));
+      await writes.run(db => {
+        for (const point of points) if (point.entryId) db.run(
+          "INSERT OR IGNORE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'release_point',?,?)",
+          [user,run.turn,point.actor,JSON.stringify(point)]);
+      }, "keeping pre-release standing points",running);
+    }
+    await writes.run(db => {
+      runs.put(db, run);
+      db.run("UPDATE turn_ledger SET released_at=? WHERE user=? AND turn=?", [run.released, user, run.turn]);
+    }, "recording the released draft", running);
+    running.throwIfAborted();
+    out.content(text);
+    if (end) {
+      signal.removeEventListener("abort", abort);
+      out.finish();
+      admitted();
+    }
+  };
+  try {
+    if (signal.aborted) abort();
+    running.throwIfAborted();
+    company = await openCompany(host, scope);
+    if (start) {
+      const fork = await turns.env.store.get({user}, "fork/" + chat);
+      const parent = start.at?.turn;
+      if (fork || kind === "swipe" || kind === "regenerate") {
+        const points = parent ? app.db.query<{ key: Actor; value: string }, [string,string]>(
+          "SELECT key,value FROM turn_ledger_meta WHERE user=? AND turn=? AND kind='company'").all(user,parent) : [];
+        await company.branch(new Map(points.map(p => [p.key,JSON.parse(p.value)])));
+        if (fork) await turns.env.store.delete({user},"fork/" + chat);
+      }
+      const correction = await turns.env.store.get({user},"correct/" + chat);
+      const edge = tagged.cut.trimmed?.to.index ?? (tagged.cut.keep ? tagged.cut.keep.index - 1 : -1);
+      const edited = correction ? start.messages.find(m => m.id === correction)?.index ?? 0 : Infinity;
+      const before = start.messages.findLast(m => m.turn && m.index < edited)?.turn;
+      const cut = start.messages.findLast(m => m.turn && m.index <= edge);
+      if (correction || cut) {
+        for (const { id, conversationId } of company.session.getSnapshot().actors) {
+          if (id === "lead") continue;
+          const actor = id as Actor, child = await company.session.openChild(conversationId);
+          try {
+            const { items } = child.getSnapshot().contextInventory;
+            const point = (turn?:string|null) => {
+              if (!turn) return 0;
+              const row = app.db.query<{value:string},string[]>(
+                "SELECT value FROM turn_ledger_meta WHERE user=? AND turn=? AND key=? AND kind='company'").get(user,turn,actor);
+              return row ? Number(JSON.parse(row.value).entryId) : 0;
+            };
+            const low = correction ? point(before) : Infinity, high = point(cut?.turn);
+            const affected = items.filter(i => i.entryId <= high || i.entryId > low);
+            const entryIds = affected.filter(i => !i.omitted).map(i=>i.entryId);
+            if (entryIds.length) await company.prepare([], [{ actor, operation: { action: "let_go", entryIds } }]);
+            if (affected.length) await company.prepare([{actor,entryIds:affected.map(i=>i.entryId)}], []);
+          } finally { await child.close(); }
+        }
+        await turns.env.store.update({user},"correct/" + chat, v => v === correction ? undefined : v);
+      }
+    }
+    const pending = await store.afar(() => ledger.owedOnPath(user,chat,run.turn));
+    const input = pending.length ? JSON.stringify({prompt,owed:pending}) : prompt;
+    const story = new Story(turns, host, company, run, running, resume?.say ?? input, release);
+    story.reasoning = text => { if (run.finished === null) out.reasoning(text); };
+    const answer = await story.start(lead, undefined, !!resume && !resume.say);
+    if (run.finished === null && settings.lastText && answer.text) {
+      run.lastText = true;
+      await release(answer.text, true);
+    }
+    await writes.run(db => {
+      for (const [actor,point] of story.points) db.run("INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'company',?,?)",
+        [user, run.turn, actor, JSON.stringify(point)]);
+      turns.halted.drop(db, user, run.turn);
+    }, "keeping the standing conversation fork point");
+    run.status = run.finished !== null ? "released" : "no-reply";
+    if (run.finished === null) out.error(await import("../turns").then(m => m.turnErrorWords(turns.files, scope, "no_reply")));
+  } catch (error) {
+    run.status = running.aborted ? "stopped" : "failed";
+    const detail = error instanceof Error ? error.message : String(error);
+    run.error = { code: "failed", detail };
+    if (run.finished === null && !running.aborted) out.error(detail);
+    if (run.finished !== null && !running.aborted) await writes.run(db => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'owed_failed',?,?)",
+        [user, run.turn, run.id, detail]);
+    }, "keeping a passive owed failure");
+  } finally {
+    signal.removeEventListener("abort", abort);
+    run.ended = app.now();
+    try {
+      await writes.run(db => {
+        runs.put(db, run);
+        if (stopping.aborted && run.finished === null)
+          turns.halted.put(db, { ...scope, turn: run.turn, run: run.id, message: run.target, cause: "restart", at: app.now() });
+      }, "finishing a company turn");
+    } finally {
+      try { await company?.close(); }
+      finally { admitted(); over.resolve(); }
+    }
+  }
+}
+
+// The owner's explicit connection check runs the guidance examples as a job.
+// The reply contract owns both tag names. Never infer success from prose.
+export async function checkTags(turns:Turns,user:string,connection:string) {
+  const row = await turns.harness.models.get(user,connection);
+  if (!row?.model) return {refused:"connection" as const,connection};
+  const {loadGuidance} = await import("../../app/guidance");
+  const guide = loadGuidance(turns.files,{user,session:"none"});
+  const [script,contract] = await Promise.all([guide.part("tag-check"),guide.part("reply-contract")]);
+  const prompts = script?.format === "lines" ? script.names.filter(n=>n!=="ask").map(n=>script.line(n)).filter(Boolean) : [];
+  if (!prompts.length || script?.format !== "lines") return {refused:"part" as const,part:"tag-check" as const};
+  const tags = contract?.header.tags;
+  if (contract?.format !== "template" || !isRecord(tags) || typeof tags.intent !== "string" || typeof tags.reply !== "string")
+    return {refused:"part" as const,part:"reply-contract" as const};
+  const config = globalConfig(turns.app.paths.files,turns.app.log);
+  const number = (key:string,value:number) => Number(config.value({key,default:value,takes:{type:"whole",least:1},perConnection:false}));
+  const tried = number("reply.check.turns",30), needed = number("reply.check.kept",28);
+  const names = [tags.intent,tags.reply], model = row.model;
+  return {
+    name:row.name,off:false,runsOn:{model,connection:row},
+    systemPrompt:contract.render({form:{tags:true}}).text,
+    async play(company:Company,job:string,signal:AbortSignal) {
+      let kept = 0;
+      for (let i=0;i<tried;i++) {
+        const text = [script.line("ask"),prompts[i%prompts.length]].filter(Boolean).join("\n");
+        const reply = await stretch(company,{actor:"author",requestId:job+"/"+i,text,signal});
+        if (names.every(tag=>reply.text.split("<"+tag+">")[1]?.split("</"+tag+">").length === 2 &&
+          reply.text.split("<"+tag+">")[1].split("</"+tag+">")[0].trim())) kept++;
+      }
+      return {connection,name:row.name,model,tried,kept,needed,form:kept>=needed?"tags":"two-step",set:false,at:turns.app.now(),job};
+    },
+  };
+}

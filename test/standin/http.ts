@@ -10,7 +10,7 @@
 // its `sendToFrontend` reaches the socket of the session it names.
 
 import { createHash } from "node:crypto";
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../src/shared/host-contracts";
 import { isRecord } from "../../src/shared/json";
 import type { OpenSocket, Socket, SocketEvents } from "../../src/adapter/lumiverse/socket";
 import type { PageChannel } from "../../src/ext/page";

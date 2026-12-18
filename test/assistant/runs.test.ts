@@ -2,16 +2,18 @@
 // approval_answer, and each calls what the Live page and a turn's card call: the runs at work with the questions waiting for the user's
 // word, a turn's run held, let go, spoken to and stopped, and the user's yes or no to a question a lane set to Confirm is waiting on. A
 // turn that is not running, a question already answered and one that was never asked are told as they are. Played through the stand-in
-// Lumiverse on the scripted model, a run held at its model call by a gate. Every name is invented.
+// Lumiverse on the scripted model, a run held while reading its workflow. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
-import { gate } from "rp-harness/testing/rig";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
 const beds: TurnBed[] = [];
+const releases: (() => void)[] = [];
 afterEach(async () => {
+  for (const release of releases.splice(0)) release();
   for (const b of beds.splice(0)) await b.close();
 });
 
@@ -32,20 +34,35 @@ function receiptOf(answer: ToolResult | undefined): unknown {
   return typeof details === "object" && details !== null && "receipt" in details ? details.receipt : undefined;
 }
 
-/** A bed whose chat has a turn at its model call, held by a gate until `release` opens it and the reply is out: the turn's id. */
+/** Hold the real workflow read until the controls have acted on this turn. */
 async function atWork() {
-  const hold = gate();
-  const b = await openTurnBed({ answers: [{ pieces: [{ hold }, { text: "<intent>Light the lamp.</intent>" }, { text: "<reply>The lamp turns.</reply>" }] }, replying("The light holds.")] });
+  const b = await openTurnBed({ answers: [replying("The light holds.")] });
+  const hold = Promise.withResolvers<void>();
+  const files = b.turns.env.files;
+  const read = files.read;
+  let waiting = false;
+  files.read = async (scope, path, ...options) => {
+    if (path.endsWith("/workflows/ruling.md")) {
+      waiting = true;
+      await hold.promise;
+    }
+    return read.call(files, scope, path, ...options);
+  };
+  const release = () => {
+    files.read = read;
+    hold.resolve();
+  };
+  releases.push(release);
   beds.push(b);
   b.host.send(CHAT, "I light the lamp.");
   // The reply streams to the chat as it is written, so the generation answers only when the run has written it.
   const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-  const turn = await b.until("the turn's run to be at its model call", () => (b.model.requests.length >= 1 ? (b.turns.harness.live.running(USER).find((r) => r.scope.chat === CHAT)?.scope.turn ?? null) : null));
+  const turn = await b.until("the workflow read", () => waiting && b.turns.harness.live.running(USER).find(r => r.scope.chat === CHAT)?.scope.turn);
   return {
     b,
     turn,
     release: async () => {
-      hold.open();
+      release();
       return await generating;
     },
   };
@@ -118,7 +135,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
 
 test("the Assistant answers only the selected open player call, including an explicit Go on", async () => {
   const b = await openTurnBed({ answers: [
-    { pieces: [{ call: "say", id: "question", args: { to: "@player", text: "Shall I go on?", wait: true } }] },
+    { actor: "author", calls: [{ name: "say", id: "question", args: { to: "@player", text: "Shall I go on?", wait: true } }] },
     replying("The light holds."),
   ] });
   beds.push(b);

@@ -4,7 +4,7 @@
 // once, and records the roll with what it was for. Their answers are the store's data and lines of
 // the answers' file.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
 import { readLimits, ReadRefused } from "../app/workers/reads";
 import { hashParts } from "../shared/hash";
@@ -32,6 +32,7 @@ import { baseOf, deliverCallFor, isPlaceFactPart, livePromiseOf, PLACE_FACT_PART
 import { queryQuestsResult, searchedQuests } from "../quests/query";
 import { clockText, listDue, timeFrom } from "./ops-time";
 import { missed, missedData, severalText, unknownFields } from "./ops";
+import { projectedSearch } from "./search";
 import { type Found, isFound, nearestOf, Reading, type ReadingCall, saysUnreadable, type Unreadable } from "./reading";
 import { textOf } from "./texts";
 import { commit, Draft } from "./writing";
@@ -49,8 +50,14 @@ export function readingOr(call: Call, reply: Reply): Reading | null {
   return null;
 }
 
+const jobOf = (call: ReadingCall) => call.agent.job;
+
 /** Like `readingOr`, running any cold fold off RPE's main thread when `call.deps.offThread` is provided. */
 export async function readingOrOffThread(call: Call, reply: Reply): Promise<Reading | null> {
+  if ((call.tool === "world_search" || call.tool === "world_query") && call.scope.turn === undefined &&
+      call.deps.store.id === call.scope.user && !jobOf(call) && !call.trial) {
+    await call.deps.store.projections.backfillChat(call.scope.chat);
+  }
   const r = await runOffThread(call.deps, () => Reading.of(call));
   if (r instanceof Reading) return r;
   saysUnreadable(reply, r);
@@ -578,7 +585,9 @@ export const WORLD_SEARCH: ToolSpec = {
 export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search" | "offThread"> }, reading: Reading, words: string, kind: SearchKind | undefined, limit: number, signal?: AbortSignal) {
   let count: number | undefined;
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
-  const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit, signal, count: n => { count = n; } });
+  signal?.throwIfAborted();
+  const fromState = kind === "quest" ? [] : projectedSearch(call, reading, words, stateKind, limit, n => { count = n; })
+    ?? await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit, signal, count: n => { count = n; } });
   const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words)) : [];
   return { found: [...fromState, ...fromQuests.slice(0, Math.max(0, limit - fromState.length))], total: (count ?? fromState.length) + fromQuests.length };
 }
@@ -601,7 +610,7 @@ function layerRoll(call: Call, reading: Reading, who: Found, purpose: string, ki
   const type = `d20.${kind}`;
   // Drawn from the turn, who rolls and how many of the layer's rolls the turn has recorded for them, as any roll is.
   const before = turn === null ? 0 : call.deps.store.changes(turn.id).filter((c) => c.op === type && isRecord(c.value) && isRecord(c.value.data) && c.value.data.who === who.id).length;
-  const rng = createRng(turn === null ? hashParts("rpe.roll", type, call.agent.job ?? call.scope.session, call.callId, who.id) : hashParts("rpe.roll", type, turn.id, who.id, String(before)));
+  const rng = createRng(turn === null ? hashParts("rpe.roll", type, jobOf(call) ?? call.scope.session, call.callId, who.id) : hashParts("rpe.roll", type, turn.id, who.id, String(before)));
   const draft = new Draft(reading, call);
   const effect = reading.registry.effects.get(type);
   const params: Record<string, string | number> = kind === "check" ? { skill: said, ...(against !== null ? { difficulty: against } : {}), ...(target !== null ? { vs: target.id } : {}) } : { save: said, ...(against !== null ? { difficulty: against } : {}) };
@@ -638,7 +647,7 @@ function drawRoll(call: Call, reading: Reading, who: Found, purpose: string, by:
   const reply = call.reply();
   const turn = reading.turn;
   // A roll is drawn from the turn, who rolls and how many rolls the turn has recorded for them; a call of no turn, from its job or session and the call: no wording moves it.
-  const rng = createRng(turn === null ? hashParts("rpe.roll", call.agent.job ?? call.scope.session, call.callId, who.id) : hashParts("rpe.roll", turn.id, who.id, String(rollsBefore(call, turn.id, who.id))));
+  const rng = createRng(turn === null ? hashParts("rpe.roll", jobOf(call) ?? call.scope.session, call.callId, who.id) : hashParts("rpe.roll", turn.id, who.id, String(rollsBefore(call, turn.id, who.id))));
   const data: JsonObject = { actor: who.id, for: purpose, ...(target !== null ? { target: target.id } : {}) };
   if ("dice" in by) {
     let rolled;

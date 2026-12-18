@@ -13,7 +13,7 @@
 // is written, and the answer names what was left out. A call one of whose memories cannot be read at
 // all is answered whole, and nothing is written.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import { NUMBER, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { improviseBoxFlags } from "../iface/improvise";

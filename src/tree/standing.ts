@@ -5,7 +5,7 @@
 // its definitions and their stacks, what it found wrong with a file that runs or calls out); this asks
 // it and hands the answer to the listing, so the page shows a file as RPH will find it.
 
-import type { DefinitionView, ExternalEntry, FileProblem, RuleView, StackPart, SwitchState } from "rp-harness/contract";
+import type { DefinitionView, ExternalEntry, FileProblem, RuleView, StackPart, SwitchState } from "../shared/host-contracts";
 import type { TreeFileEntry, TreeFileProblem } from "./catalog";
 
 /** What the tree reads of RPH's own listing of the files in force for a chat's view (or, with no chat, the shipped and global levels). */

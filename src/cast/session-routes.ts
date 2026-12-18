@@ -5,7 +5,7 @@
 // settings are the sheet's (`sheet-routes.ts`) and the casting's, each written through its own route. A write here is his own change
 // of no turn: a config file's key, which no swipe touches. The words of every refusal are lines of `.prompts/cast-answers.md`.
 
-import type { DefinitionView, StandingView } from "rp-harness/contract";
+import type { DefinitionView, StandingView } from "../shared/host-contracts";
 import { type Infer, route, type SettingsService, shape } from "../app";
 import { castingInForce, findCharacter, sheetSettings } from "./record";
 import { type CastRoutesDeps, editTarget, formWords, inWords, readingAt, Refused } from "./routes";

@@ -3,7 +3,8 @@
 // move's reason is the stage it leaves. Every name here is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import type { WorldDoc } from "../../src/shared/world";
 import { recordOf } from "../../src/quests/journal";
 import { questSliceOf, questViews } from "../../src/quests/record";

@@ -1,5 +1,5 @@
-import { releasedPartsWords, replyPartWords } from "../../../trace-view";
-import type { RunNode } from "../../../live-model";
+import { releasedPartsWords, replyPartWords } from "../../../live/turn-words";
+import type { RunNode } from "../../../live/types";
 import { EachRun } from "../parts";
 import type { TurnSection } from "../types";
 

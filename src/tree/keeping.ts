@@ -8,7 +8,7 @@
 
 import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { EarlierStore, SeatUnkept, SessionView, StandingView } from "rp-harness/contract";
+import type { EarlierStore, SeatUnkept, SessionView, StandingView } from "../shared/host-contracts";
 import { isSessionDatabase, SESSION_DATABASE } from "./session-database";
 import { isStandingSession, SESSIONS_FOLDER, TURNS_FOLDER, WINDOWS_FOLDER } from "./layout";
 

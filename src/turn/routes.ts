@@ -15,7 +15,7 @@
 // route is a page's: it answers only for the user this RPE belongs to. A route that is handed a turn's
 // id answers a turn joined to another (a continue's held turn) as a fact: the turn it joined (`joined`).
 
-import type { AgentRef, Scope, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
+import type { AgentRef, Scope, TraceRecord, Usage, UsageCost } from "../app/host-contracts";
 import type { StopTurnOptions } from "./waits";
 import { type Infer, jobRow, lineLog, WriteQueue, rawRoute, route, RouteError, shape } from "../app";
 import { ConfigRead } from "../app/config-read";
@@ -43,13 +43,12 @@ import { CallRows, type UsageWeights } from "./usage";
 import { givenRoutes } from "./given-routes";
 import { artifactRoutes } from "./artifact-routes";
 import { windowRoutes } from "./window-routes";
-import { ownerPanes } from "./panes/owner";
+
 import { sceneRoutes } from "./scene-routes";
-import { paneCatalog, readOwnerScene } from "./scene-events/owner";
+import { paneCatalog, readOwnerScene } from "./scene-routes";
 import { boardRoutes } from "./board-routes";
-import type { BoardBinding } from "./board/binding";
-import { steerOps } from "./steer";
-import { queryPress, receiptShape, turnPressQuery } from "./steer-routes";
+import { steerOps } from "./rooms/controls";
+import { queryPress, receiptShape, turnPressQuery } from "./rooms/controls";
 import { liveRoutes } from "./live-routes";
 import { rulesRoutes } from "./rules-routes";
 import { promptRoutes } from "./prompt-routes";
@@ -58,7 +57,6 @@ import type { AskedLine, FeedbackSettled } from "./requests";
 import { reviewRoutes } from "./review";
 import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
-import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
 import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, improvisedActionAsk, improvisedActionReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, objectionActionAsk, objectionActionReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, strikeFaultReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, understudySeenReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
 import { turnWholeFiles } from "./whole-files";
@@ -73,7 +71,6 @@ export const WORLD_VIEW = { at: "world", depth: 1, values: "own" } as const sati
 const NO_USAGE: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
 export interface TurnRoutesDeps {
-  board?: BoardBinding;
   turns: Turns;
   /** A chat's name in Lumiverse; null when it cannot be read. */
   chatName(chat: string): Promise<string | null>;
@@ -661,7 +658,11 @@ export function turnOps(deps: TurnRoutesDeps) {
         .map((hit) => ({ name: hit.path.slice(folder.length).replace(/\/$/, ""), bytes: hit.bytes ?? 0, folder: hit.type === "folder" }));
       const files: TurnFileEntry[] = turns.app ? await turns.app.workers.run("turnTotals", listed)
         : (await import("../app/workers/tasks")).TASKS.turnTotals(listed);
-      return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
+      const stopped = found.status === "found" ? found.stopped : undefined;
+      if (!stopped) return { files };
+      const { large, cut, ...rest } = stopped;
+      return { files, stopped: { ...rest, large: typeof large === "number" ? { files: large, bytes: 0 } : large,
+        cut: typeof cut === "number" ? { lines: cut, chars: 0 } : cut } };
     },
     /** Stops a turn going on now (or, with `{ only: "owed" }`, only its post-reply owed pieces); says whether anything was stopped. */
     async stop(user: string, chat: string, turn: string, options?: StopTurnOptions) {
@@ -757,7 +758,7 @@ export function turnOps(deps: TurnRoutesDeps) {
       const inTurn = places.turn !== undefined && matched.path.startsWith(`${places.turn}output/`);
       const inSession = places.session !== undefined && matched.path.startsWith(places.session);
       if (!inTurn && !inSession) throw new RouteError(404, `Turn ${turn} has no kept picture ${sub}.`);
-      const read = await turns.files.readBytes(scope, matched.path);
+      const read = await turns.files.readBytes!(scope, matched.path);
       if (read.status !== "bytes") throw new RouteError(404, `Turn ${turn}'s kept picture ${sub} is missing from storage.`);
       const mimeType = safePictureMime(read.data, matched.mimeType);
       if (mimeType === null) throw new RouteError(415, "That file is not a supported picture.");
@@ -771,7 +772,7 @@ export type TurnOps = ReturnType<typeof turnOps>;
 
 export function turnRoutes(deps: TurnRoutesDeps) {
   const { turns } = deps;
-  const panes = turns.panes ?? (!turns.authority && turns.app ? ownerPanes(turns) : undefined);
+
   const ops = turnOps(deps);
   const { notJoined, turnOf, read: turnRead } = ops;
 
@@ -941,7 +942,6 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         const press = queryPress(observation, chat, turn);
         if (!press) {
           // An unobserved whole-turn Stop would cancel the adapter before the registered owner could refuse it.
-          if (turns.authority && only !== "owed") throw new RouteError(409, "stale");
           return ops.stop(user, chat, turn, only === undefined && atNextRequest === undefined ? undefined : call.query);
         }
         if (only !== undefined || atNextRequest !== undefined || !press.run?.trim() || !press.attempt?.trim() ||
@@ -1145,12 +1145,11 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...requestRoutes(turns),
     ...promptRoutes(turns),
     ...stateRoutes(turns),
-    ...talkRoutes(turns),
     ...worldRoutes(turns),
     ...givenRoutes(turns),
-    ...boardRoutes({ db: turns.store.db, trace: turns.trace, watches: turns.harness.watches, evidence: turns.harness.evidence }, deps.board),
-    ...windowRoutes(turns.harness, panes),
-    ...artifactRoutes(turns.harness, panes),
+    ...boardRoutes(turns),
+    ...windowRoutes(turns),
+    ...artifactRoutes(turns),
     paneCatalog(turns),
     ...sceneRoutes(readOwnerScene(turns)),
     ...liveRoutes(turns),

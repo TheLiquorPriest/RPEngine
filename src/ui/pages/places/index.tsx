@@ -7,7 +7,7 @@ import type { PlaceRow } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { replyOf } from "../../client";
-import { onChatChange } from "../../live-watch";
+import { onChatChange } from "../../live/chat-refresh";
 import type { PageEntry } from "../../page-entry";
 import { usePaged } from "../../reading";
 import { useUiSetting } from "../../ui-settings";

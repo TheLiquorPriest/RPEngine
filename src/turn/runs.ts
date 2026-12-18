@@ -7,7 +7,7 @@
 // own, kept beside the earlier ones, and the turn as the pages show it is its latest run.
 
 import type { Database } from "bun:sqlite";
-import type { CallFailureKind, LimitHit, ReplyError, RunOutcome, RunStatus, TraceRecord, TurnKind, Usage, UsageCost } from "rp-harness/contract";
+import type { CallFailureKind, LimitHit, ReplyError, RunOutcome, RunStatus, TraceRecord, TurnKind, Usage, UsageCost } from "../app/host-contracts";
 import type { Writes } from "./kv";
 
 /** Picks the richer of two usage summaries for the same run, preserving `cost` when a standing-lead `outcome.usage` omits it while `run_ended` carried it. */
@@ -206,6 +206,7 @@ export interface LeadCall {
 
 /** A run going on now: its record, what stops it, and when it is over. */
 export interface Run extends RunRecord {
+  owed?: Set<string>;
   readonly stop: AbortController;
   /** Resolves when the lead's run is over. */
   readonly over: Promise<void>;

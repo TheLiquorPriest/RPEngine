@@ -151,7 +151,7 @@ describe("the Connections page", () => {
     const form = view({ list: { ...LIST, connections: [withTwo, SIGNED] }, action: { kind: "form", id: "c-flash" } });
     const values: Record<string, { value: string }> = { contextWindow: { value: "64000" }, maxTokens: { value: "" } };
     const model = elements(form.tree).find((e) => e.type === "input" && e.props.name === "model");
-    const type = (value: string): void => (model?.props.onInput as (event: unknown) => void)({ currentTarget: { value, form: { elements: { namedItem: (name: string) => values[name] } } } });
+    const type = (value: string): void => ((model?.props.onInput ?? model?.props.oninput) as (event: unknown) => void)({ currentTarget: { value, form: { elements: { namedItem: (name: string) => values[name] } } } });
     type("deepseek-v4-pro");
     expect([values.contextWindow?.value, values.maxTokens?.value]).toEqual(["", "16000"]);
     type("some-other-model");
@@ -236,7 +236,7 @@ describe("the Connections page", () => {
         .map((e) => ({ value: e.props.value, label: textOf(e.props.children), selected: e.props.selected === true }));
     expect(optionsOf(adding.tree, "provider").map((o) => o.value)).toEqual(["zeta", "cloudflare-ai-gateway", "azure", "openai-codex", "alpha-classifier"]);
     const search = elements(adding.tree).find((e) => e.type === "input" && e.props.name === "providerSearch");
-    (search?.props.onInput as (event: unknown) => void)({ currentTarget: { value: "codex" } });
+    ((search?.props.onInput ?? search?.props.oninput) as (event: unknown) => void)({ currentTarget: { value: "codex" } });
     expect(adding.asked).toEqual([{ kind: "form", id: null, providerQuery: "codex", provider: "openai-codex", auth: "signin" }]);
 
     // Filtered form shows only matching providers in harness order, with count; unmatched search shows empty note and disables Save.

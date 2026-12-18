@@ -141,6 +141,13 @@ export interface RpeClient {
   call<K extends RouteKey>(key: K, params: ParamsOf<K>, options?: CallOptions<K>): Promise<Answer<K>>;
   /** A read of a route that answers bytes, not JSON (a file's download), as the text of its body; RPE's refusal is thrown as `call` throws it. `path` is the whole of it, query included. */
   raw(path: string, signal?: AbortSignal): Promise<string>;
+  /** Authenticated calls for the embedded daemon, including routes awaiting API generation. */
+  rawJson<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T>;
+  rphTransport(): Promise<{
+    road: Pick<Road, "kind" | "request" | "follow" | "unfollow" | "onLive">;
+    baseUrl?: string;
+    getToken(): string;
+  }>;
   /** A read of a binary route (e.g., a kept picture), returning raw bytes and optional content-type; RPE's refusal is thrown as `call` throws it. */
   rawBytes(path: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string | null }>;
   /** Follows a chat's live events; the returned function stops. */
@@ -383,7 +390,7 @@ export function createClient(connector: Connector): RpeClient {
         if (update.missed || update.events.some(e => e.kind === "state" || e.kind === "requests" || e.kind === "job"))
           boards.delete(update.chat);
         else for (const event of update.events) {
-          if (event.chat !== update.chat || event.kind === "reply" || event.kind === "talk") continue;
+          if (event.chat !== update.chat || event.kind === "reply") continue;
           held.bytes += encoder.encode(JSON.stringify(event)).length;
           if (held.events.length >= boardRows || held.bytes > filePieceBytes) {
             boards.delete(update.chat);
@@ -781,6 +788,21 @@ export function createClient(connector: Connector): RpeClient {
         mine.then(done, done);
       }
       return readAnswer(await reading, asked) as Answer<typeof key>;
+    },
+    async rphTransport() {
+      const connection = await connect();
+      if (closed || connection.road !== road) throw new RpeError(0, "The connection changed.");
+      const active = connection.state;
+      return {
+        road: connection.road,
+        ...(active.phase === "direct" && { baseUrl: new URL("/chord", active.address).href }),
+        getToken: () => connection.credential.token(),
+      };
+    },
+    async rawJson<T>(method: string, path: string, body?: unknown, signal?: AbortSignal) {
+      if (!path.startsWith("/api/v1/")) throw new Error("Expected an RPE API path.");
+      const answer = await answered(method, path, body === undefined ? undefined : JSON.stringify(body), { signal });
+      return readAnswer(answer, { key: method + " " + path, method, path }) as T;
     },
     async raw(path, signal) {
       const answer = await answered("GET", path, undefined, { signal });

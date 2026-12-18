@@ -20,14 +20,14 @@
 // logged; and tested with one small call, whose answer never carries the key: RPH's model layer
 // takes every secret out of a provider's words, and nothing here does it again.
 
-import type { ConnectionInput, ConnectionList, ConnectionTest, ConnectionView, DrawFailure, Drawn, JobsApi, Log, ModelChoice, ModelLimits, ModelPreviewAsk, ModelsApi, ModelsPort, SignInProvider, SignInStart, SignInState, TagCheck, UserScope } from "rp-harness/contract";
-import { drawFailureWords } from "../shared/picture-failures";
+import type { Log, UserScope } from "rp-harness/contracts";
+import { drawFailureCodeWords, drawFailureWords } from "../shared/picture-failures";
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { DataPaths } from "./config";
 import { OneAtATime, oneFileAtATime, readText, writeWhole } from "./disk";
 import { jobRefusal, jobView } from "./live";
-import { type Exactly, type Holds, type Infer, route, RouteError, shape } from "./routes";
+import { type Infer, route, RouteError, shape } from "./routes";
 import type { SecretsFile } from "./secrets";
 import { withTopLevelKey, yamlMapping } from "./yaml";
 
@@ -130,7 +130,7 @@ export function modelsPort(paths: DataPaths, secrets: SecretsFile, owner: () => 
         oneFileAtATime(paths.globalConfig, async () => {
           const text = (await readText(paths.globalConfig)) ?? "";
           const held = connectionsIn(text, paths, owner());
-          await writeWhole(paths.globalConfig, withTopLevelKey(text, MODELS_KEY, { ...held, [user]: doc }, paths.globalConfig));
+          await writeWhole(paths.globalConfig, withTopLevelKey(text, MODELS_KEY, { ...held, [user]: doc as JsonValue }, paths.globalConfig));
           // A save of the layer's has moved the user's earlier values, into its secrets (which it saves first) or, where it could not, into this document.
           const { [user]: moved, ...others } = await earlierHeaders();
           if (moved !== undefined) await secrets.write(EARLIER_HEADERS_PART, Object.keys(others).length === 0 ? null : others);
@@ -149,15 +149,54 @@ export function modelsPort(paths: DataPaths, secrets: SecretsFile, owner: () => 
   };
 }
 
-/** What the routes need of the model layer: `harness.models`. */
-export type ConnectionsApi = Pick<ModelsApi, "list" | "save" | "remove" | "setDefault" | "test" | "limits" | "signIn" | "models" | "draw">;
-/** RPH's tag checks (C-20): one started as a job on the owner's press, and the newest record of each connection's. */
-export type TagChecks = Pick<JobsApi, "tagCheck" | "tagChecks">;
+export interface ModelsPort {
+  loadConnections(scope: UserScope): Promise<unknown>;
+  saveConnections(scope: UserScope, doc: { v: number; default: string | null; connections: object[] }): Promise<void>;
+  loadSecrets(scope: UserScope): Promise<unknown>;
+  saveSecrets(scope: UserScope, doc: unknown): Promise<void>;
+}
 
-// What the routes take and answer. A connection is the model layer's (`rp-harness/contract`): each of its
-// types the routes carry is declared field by field here, so the pages' types and the reference say what a
-// page sends and is sent, and each is held to RPH's own type, so a change to it in RPH stops this compiling
-// until the declaration says the same.
+export type ConnectionInput = Infer<typeof connectionInput>;
+export type ConnectionList = Infer<typeof connectionList>;
+export type ConnectionView = Infer<typeof connectionView>;
+export type StoredConnection = Omit<ConnectionView, "headers" | "default" | "key" | "signedIn"> & { headers?: string[] };
+export type ConnectionsDoc = { v: 1; default: string | null; connections: StoredConnection[] };
+export type SignInToken = { type: "oauth"; access: string; refresh: string; expires: number };
+export type SecretsDoc = { v: 1; keys: Record<string, string>; signins: Record<string, SignInToken>;
+  device?: string; headers?: Record<string, Record<string, string>>; places?: Record<string, string> };
+export type ModelLimits = Infer<typeof limits>;
+export type SignInStart = Infer<typeof signInStart>;
+type ConnectionTest = Infer<typeof connectionTest>;
+type ModelPreviewAsk = Infer<typeof connectionModelsAsk>;
+type SignInState = Infer<typeof signInState>;
+type SignInProvider = string;
+type TagCheck = Infer<typeof tagCheck>;
+type Drawn = { status: "none" } | { status: "failed"; failure: { code: Infer<typeof drawFailureCode> } | import("../shared/host-contracts").DrawFailure }
+  | { status: "drawn"; connection: string; model: string; pictures: { mimeType: string; data: Uint8Array }[] };
+
+export interface ConnectionsApi {
+  list(user: string): Promise<ConnectionList>;
+  save(user: string, input: ConnectionInput, key?: string | null): Promise<ConnectionView>;
+  remove(user: string, id: string): Promise<void>;
+  setDefault(user: string, id: string): Promise<void>;
+  test(user: string, id: string, signal?: AbortSignal): Promise<ConnectionTest>;
+  limits(user: string, id: string, model?: string): Promise<ModelLimits>;
+  models(user: string, ref: string | null | ModelPreviewAsk, of?: ModelListPurpose): Promise<ModelChoice[]>;
+  draw(user: string, ask: { prompt: string }, signal?: AbortSignal): Promise<Drawn>;
+  signIn(user: string): {
+    state(provider: string): Promise<SignInState>;
+    start(provider: string): Promise<SignInStart>;
+    finish(flow: string, code: string): Promise<SignInState>;
+    cancel(flow: string): Promise<void>;
+    out(provider: string): Promise<void>;
+  };
+}
+
+export interface TagChecks {
+  tagCheck(user: string, id: string): Promise<Infer<typeof jobView> | Infer<typeof jobRefusal>>;
+  tagChecks(user: string): Promise<TagCheck[]>;
+}
+
 const T = shape.text();
 const N = shape.number();
 const opt = shape.optional;
@@ -250,14 +289,9 @@ const connectionInput = shape.named(
     limits: opt(shape.nullable(shape.record(limitsEntry)), "The user's limits for its models, by model id; null clears them."),
   }),
 );
-// The layer's own types, held to these declarations.
+// Shared route and storage views.
 const connectionList = shape.object({ connections: shape.list(connectionView), ...providers });
 const connectionTest = shape.union(shape.object(tested.ok), shape.object(tested.failed));
-type ViewMirrored = Holds<Exactly<Infer<typeof connectionView>, ConnectionView>>;
-type ListMirrored = Holds<Exactly<Infer<typeof connectionList>, ConnectionList>>;
-type TestMirrored = Holds<Exactly<Infer<typeof connectionTest>, ConnectionTest>>;
-type LimitsMirrored = Holds<Exactly<Infer<typeof limits>, ModelLimits>>;
-type InputMirrored = Holds<Exactly<Infer<typeof connectionInput>, ConnectionInput>>;
 
 const limitsProblem = opt(shape.nullable(T), "Why its model's limits could not be read; null where they were read, each of them known or not.");
 const tagCheck = shape.named(
@@ -265,7 +299,6 @@ const tagCheck = shape.named(
   "A tag check's record for a connection: the simple turns it played on it, how many came back with the reply and the intent record each in its tags, against the count the tag form needs, the model that answered, the reply form that set for the connection (his global config's, his to change after; not set where the file could not be written), when it ended and the job that ran it.",
   shape.object({ connection: T, name: T, model: T, tried: N, kept: N, needed: N, form: shape.oneOf("tags", "two-step"), set: shape.yesNo(), at: N, job: T }),
 );
-type TagCheckMirrored = Holds<Exactly<Infer<typeof tagCheck>, TagCheck>>;
 const connectionShown = shape.named(
   "ConnectionShown",
   "A connection as the routes show it: whether a key is set and nothing of the key; its model's limits as RPH uses them, null where nobody knows them; why they could not be read, where they could not; and its newest tag check, whether it keeps the reply's tags and the reply form it got.",
@@ -305,7 +338,6 @@ const modelChoice = shape.named("ModelChoice", "One model offered by a connectio
   maxReply: opt(N, "Effective longest reply in output tokens."),
   maxReplySource: opt(shape.oneOf("override", "provider", "catalog")),
 }));
-type ModelChoiceMirrored = Holds<Exactly<Omit<Infer<typeof modelChoice>, "efforts">, Omit<ModelChoice, "efforts">>>;
 
 const connectionModelsReply = shape.named(
   "ConnectionModelsReply",
@@ -329,6 +361,7 @@ const connectionModelsAsk = shape.named(
 
 type ModelListPurpose = Infer<typeof modelListPurpose>;
 type ModelChoiceShown = Infer<typeof modelChoice>;
+type ModelChoice = Omit<ModelChoiceShown, "efforts"> & { efforts?: Readonly<NonNullable<ModelChoiceShown["efforts"]>> };
 
 /** Keep only the public picker fields and give the route its own efforts array. */
 async function listModels(api: ConnectionsApi, user: string, connection: string | null | ModelPreviewAsk, of?: ModelListPurpose): Promise<ModelChoiceShown[]> {
@@ -366,7 +399,6 @@ const drawFailureCode = shape.oneOf(
   "no_picture",
   "stopped",
 );
-type DrawFailureCodeMirrored = Holds<Exactly<Infer<typeof drawFailureCode>, DrawFailure["code"]>>;
 
 const pictureTestAsk = shape.object({ prompt: opt(T, "The prompt to test picture drawing with; a short default when left out.") });
 const pictureTestReply = shape.named(
@@ -382,7 +414,7 @@ const pictureTestReply = shape.named(
 /** Formats `ModelsApi.draw` output into `PictureTestReply`. */
 function pictureTestOf(result: Drawn): Infer<typeof pictureTestReply> {
   if (result.status === "none") return { ok: false, status: "none", error: "Choose both a connection and a model for pictures before testing." };
-  if (result.status === "failed") return { ok: false, status: "failed", code: result.failure.code, error: drawFailureWords(result.failure) };
+  if (result.status === "failed") return { ok: false, status: "failed", code: result.failure.code, error: "connection" in result.failure ? drawFailureWords(result.failure) : drawFailureCodeWords(result.failure.code) };
   const firstMime = result.pictures[0]?.mimeType;
   return { ok: true, status: "drawn", connection: result.connection, model: result.model, count: result.pictures.length, ...(firstMime === undefined ? {} : { mimeType: firstMime }) };
 }
@@ -434,8 +466,6 @@ const signInState = shape.named(
   "Where a provider's sign-in stands: signed in or not, until when its token holds (RPH renews it when a call needs it), the flow open for it, and why its last flow ended without signing in.",
   shape.object({ provider: T, signedIn: shape.yesNo(), until: shape.nullable(N), flow: shape.nullable(T), ended: shape.nullable(T) }),
 );
-type StartMirrored = Holds<Exactly<Infer<typeof signInStart>, SignInStart>>;
-type StateMirrored = Holds<Exactly<Infer<typeof signInState>, SignInState>>;
 
 /** The provider a connection signs in to; refused for a connection that does not sign in, or whose provider has no sign-in. */
 async function signInProvider(api: ConnectionsApi, user: string, id: string): Promise<SignInProvider> {
@@ -576,6 +606,7 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
     }),
     route({ method: "DELETE", path: "/api/v1/connections/:id", access: "page", group: "connections", does: "Removes a connection, and its key.", reply: shape.nothing(), handle: ({ params }) => service.remove(params.id) }),
     route({ method: "PUT", path: "/api/v1/connections/:id/default", access: "page", group: "connections", does: "Makes a connection the default.", reply: shape.nothing(), handle: ({ params }) => service.setDefault(params.id) }),
+    route({ method: "POST", path: "/api/v1/connections/:id/default", access: "page", group: "connections", does: "Makes a connection the default.", reply: shape.nothing(), handle: ({ params }) => service.setDefault(params.id) }),
     route({
       method: "GET",
       path: "/api/v1/connections/:id/models",

@@ -8,7 +8,7 @@
 // cast's facts, the Cast page and the press that starts a take-in count it alike. Code decides nothing about what should be done with it.
 
 import type { Database } from "bun:sqlite";
-import type { JobState } from "rp-harness/contract";
+import type { JobState } from "../shared/host-contracts";
 import { fileName, importedFiles, isFiled } from "./imported";
 import type { CastClock } from "./kit";
 import { type CastAt } from "./path";

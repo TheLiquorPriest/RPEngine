@@ -2,7 +2,7 @@
 // code RPH can report, magic-byte MIME verification for kept pictures served to pages, and how an
 // agent's `draw` right is read from its definition and worded. Pure code, sandboxed cleanly.
 
-import type { CallFailureKind, DefinitionKeySource, DrawFailure, ListedDefinition } from "rp-harness/contract";
+import type { CallFailureKind, DefinitionKeySource, DrawFailure, ListedDefinition } from "./host-contracts";
 
 /** MIME types RPE allows when serving kept pictures (never active content such as SVG). */
 export const ALLOWED_PICTURE_MIMES: Readonly<Record<string, true>> = {

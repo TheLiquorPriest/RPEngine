@@ -3,7 +3,7 @@
 // outcome sets reads as set (an engine event named like the story area's operations is the engine's).
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { paramCandidates } from "../../src/engine/resolve";
 import { dataOf, registry, rig, texts } from "./rig";

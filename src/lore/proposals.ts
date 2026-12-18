@@ -12,7 +12,8 @@
 // proposals and the writes' record (`lore_proposal`, `lore_write_log`), and gives the Lore page its lists, a page at a time.
 
 import type { Database } from "bun:sqlite";
-import type { AgentRef, JsonObject, Scope, Suggestion } from "rp-harness/contract";
+import type { AgentRef, Suggestion } from "../shared/host-contracts";
+import type { JsonObject, Scope } from "rp-harness/contracts";
 import { bookEntryId, type EntryNumbers, loreRefOf, type LoreWrites } from "./ids";
 import type { LoreBookEntry, LoreBooks } from "./sources";
 

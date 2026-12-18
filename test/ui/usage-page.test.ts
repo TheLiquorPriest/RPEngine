@@ -20,7 +20,7 @@ import { PageFor, routeFor } from "../../src/ui/frame";
 import { PAGES } from "../../src/ui/page-list";
 import { NO_FOLDER, TURN_SECTIONS, TurnsView, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
 import { changeWords, type TokensCounted, tokensLine } from "../../src/ui/pages/usage/words";
-import { applyRead, EMPTY_LIVE, runsOf } from "../../src/ui/live-model";
+import { applyRead, EMPTY_HISTORY, runsOf } from "../../src/ui/live/types";
 import { answered, AUTHOR, before, calling, CHAT, ended, JOB, jobRecord, recorder, RUN, SCOPE, spent, started, T0, TURN, turnRecords, type UsagePages, usagePages } from "../turn/usage-rig";
 import { settle } from "./asking";
 import { openPage, type Page, PageEvent, type PageElement } from "./kept/dom";
@@ -277,7 +277,7 @@ function ferryTurn(use: TurnUseReply): TurnReply {
 
 function turnView(turn: TurnReply, over: Partial<TurnViewProps>): { text: string; tree: unknown } {
   const none = (): void => undefined;
-  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, folder: NO_FOLDER, onBack: none, onLive: none, onRead: none, onOpenFile: none, onOpenRequest: none, onCloseFile: none, ...over };
+  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_HISTORY, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, folder: NO_FOLDER, onBack: none, onLive: none, onRead: none, onOpenFile: none, onOpenRequest: none, onCloseFile: none, ...over };
   const tree = expand(h(TurnView, props));
   return { text: textOf(tree).replace(/\s+/g, " "), tree };
 }

@@ -14,7 +14,8 @@
 
 import { readdir, rmdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { JsonValue, Layer, LayerLevel } from "rp-harness/contract";
+import type { JsonValue, LayerLevel } from "rp-harness/contracts";
+import type { Layer } from "../shared/host-contracts";
 import { movesOf as readMoved, type Moves } from "rp-harness/helpers";
 import { isMissing, readText } from "../app/disk";
 import { valuesAt, withKeyAt } from "../app/yaml";

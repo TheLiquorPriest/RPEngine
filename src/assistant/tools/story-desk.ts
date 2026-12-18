@@ -7,7 +7,7 @@
 // which the story area and the Lumiverse adapter give once their routes are made, so each does what the page does, in the story's own words of
 // refusal. Words: `.tools/<tool>.md`, `.tools/story_desk.md`, `.prompts/story_desk-answers.md`.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { ChatWindow } from "../../adapter/lumiverse/window-view";
 import { OBJECT, oneOf, type Reply, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { isRecord } from "../../shared/json";

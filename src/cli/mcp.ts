@@ -2,7 +2,7 @@
 // side by side and each is answered when it is done, one whole line at a time; one world's writes
 // still go one by one (KitContext.serialize). The tools come from whichever agent kit the host has
 // loaded now (DESIGN §23): when it swaps one in, the client is told the tool list changed. Protocol
-// types, versions, error codes and JSON-RPC message parsing come from `pi-mcp` via `rp-harness/pi`;
+// types, versions, error codes and JSON-RPC message parsing come from `pi-mcp` via `rp-harness/mcp`;
 // this file keeps the stdio framing and server dispatch.
 
 import {
@@ -22,7 +22,7 @@ import {
   type ListToolsResult,
   type Tool,
   type ToolAnnotations,
-} from "rp-harness/pi";
+} from "rp-harness/mcp";
 import type { JsonObject } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { AgentKit, KitContext } from "./kit-api";

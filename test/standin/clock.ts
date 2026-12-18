@@ -2,7 +2,7 @@
 // order they are due, and every promise their callbacks start settles before the next one fires. So a
 // twelve-minute silence or a minute of a busy turn runs in milliseconds, and in order.
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../src/shared/host-contracts";
 
 interface Timer {
   id: number;

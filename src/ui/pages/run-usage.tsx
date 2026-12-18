@@ -4,7 +4,7 @@
 // read from a run's own trace records; a run that still runs moves as its records come, and one that ended shows its last reading.
 
 import type { ConnectionShown } from "../../shared/api";
-import type { AgentNode, RunNode } from "../live-model";
+import type { AgentNode, RunNode } from "../live/types";
 import { counted, num } from "../words";
 
 /** What an agent's last answered call held of its model's window. */

@@ -83,6 +83,8 @@ export function moveStoryRows(db: Database): void {
   // The states held before knew no story: they are made again when next wanted. The starting states a migration set are refreshed.
   if (!hasTable(db, "snapshot")) return;
   db.run("DELETE FROM snapshot WHERE kind = 'cache'");
+  if (db.query("SELECT 1 FROM sqlite_master WHERE name='store_proj_mark'").get())
+    db.run("UPDATE store_proj_mark SET fingerprint=''");
   refreshStoryBases(db);
 }
 

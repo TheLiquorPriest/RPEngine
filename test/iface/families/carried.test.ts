@@ -1,7 +1,7 @@
 // turn_carried: what the earlier build recorded on a migrated turn is read, part by part, word for word, and a turn joined to another is told. Every name is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { CarriedRecord } from "../../../src/iface/kit";
 import { CHAT, dataOf, rig, texts, USER } from "../rig";
 

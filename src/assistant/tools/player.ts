@@ -5,7 +5,7 @@
 // own act. The Assistant never writes the story's reply and never speaks as the player in words of its own: an action put in the chat goes
 // in as the line the page puts there (the action's own label), or as the words the user gave, and the Author writes what follows.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { OBJECT, oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import type { Reply } from "../../iface/kit";
 import type { PlayService, TapAnswer, TapAsk } from "../../play/service";

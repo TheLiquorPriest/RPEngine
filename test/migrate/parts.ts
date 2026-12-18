@@ -4,7 +4,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import { guidanceFiles } from "../tree/fixtures";
 import { type LinesPart, loadGuidance, type TemplatePart } from "../../src/app/guidance";
 
 const PROMPTS = resolve(import.meta.dir, "../../guidance/.prompts");
@@ -23,8 +23,8 @@ export async function shippedParts(names: readonly string[]): Promise<ShippedPar
   mkdirSync(join(dir, "files", "chats", "hero", "c1"), { recursive: true });
   mkdirSync(join(dir, "host", "chats", "c1"), { recursive: true });
   writeFileSync(join(dir, "host", "chats", "c1", "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: "u1" });
-  const guidance = loadGuidance(host.files, { user: "u1", chat: "c1", session: "s1" });
+  const files = guidanceFiles(dir, "u1");
+  const guidance = loadGuidance(files, { user: "u1", chat: "c1", session: "s1" });
   const parts = new Map(await Promise.all(names.map(async (name) => [name, await guidance.part(name)] as const)));
   return {
     template(name) {

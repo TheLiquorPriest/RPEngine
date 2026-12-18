@@ -5,7 +5,7 @@
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import type { LiveHub } from "../../../src/app";
 import { Migrations, migrate } from "../../../src/app/migrations";
 import { type HideDoor, HistoryHide } from "../../../src/story/hide";

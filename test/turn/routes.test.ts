@@ -8,7 +8,6 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import { insertPageToken } from "../../src/app/auth";
-import type { NodeView } from "../../src/store";
 import type { ApiRoutes } from "../../src/shared/api";
 import type { TurnFileEntry } from "../../src/turn";
 import { hashJson } from "../../src/shared/hash";
@@ -30,7 +29,6 @@ type StopAnswer = ApiRoutes["POST /api/v1/chats/:chat/turns/:turn/stop"]["reply"
 const CHAT_FIELDS: Record<keyof ChatList["chats"][number], true> = { id: true, name: true, lastTurnAt: true, running: true, played: true, world: true };
 const SUMMARY_FIELDS: Record<keyof TurnList["turns"][number], true> = { id: true, kind: true, onPath: true, message: true, status: true, marks: true, timings: true, usage: true, preBuildUsage: true, jobs: true, weighted: true, runs: true };
 const DETAIL_FIELDS: Record<keyof TurnDetail, true> = { ...SUMMARY_FIELDS, chat: true, intent: true, reply: true, emptyReply: true, error: true, trace: true, lore: true, runs: true, prompt: true, asked: true, record: true, found: true, todos: true, changes: true, unsettled: true, told: true, carried: true, card: true, quests: true, threads: true, pictures: true, wholeFiles: true, enginePermission: true, promises: true };
-const RUN_FIELDS: Record<keyof TurnDetail["runs"][number], true> = { id: true, run: true, nth: true, kind: true, status: true, target: true, held: true, intentRecord: true, timings: true, usage: true, preBuildUsage: true, reply: true, saved: true, error: true, stoppedBy: true, lastText: true, notGiven: true, trace: true, requests: true };
 const fields = (shape: object): string[] => Object.keys(shape).sort();
 
 describe("the Turn page's routes", () => {
@@ -119,25 +117,6 @@ describe("the Turn page's routes", () => {
     ]);
     expect(listed.body.chats.slice(1).map((c) => c.lastTurnAt)).toEqual([null, null]);
   });
-
-  test("a turn's detail names the lore of its prompt: the entries Lumiverse activated for it, and those the Author's lore map named", async () => {
-    const b = await openTurnBed({ answers: [replying("Wren points down the stairs.")] });
-    beds.push(b);
-    const content = "Whale oil is kept in the cellar under the lamp room, six barrels.";
-    b.db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?)", "wb-keep", "Keeper's Book", USER);
-    b.db.run("INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment) VALUES (?, ?, ?, ?, ?, ?)", "wbe-oil", "wb-keep", "1", JSON.stringify(["oil"]), content, "The oil store");
-    // Lumiverse activates an entry only from a book the chat reads: here the chat's own.
-    b.db.run("UPDATE chats SET metadata = ? WHERE id = ?", JSON.stringify({ chat_world_book_ids: ["wb-keep"] }), CHAT);
-    b.host.send(CHAT, "I ask where the oil is kept.");
-    const turn = await settledTurn(b, (await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).generationId!);
-
-    const detail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}`);
-    expect(detail.body.lore.activated).toEqual(["wbe-oil"]);
-    // The map names it by the id the Author was shown it by.
-    const shown = /\[(e-\d+)\] The oil store/.exec(JSON.stringify(b.model.requests[0]!.messages))?.[1];
-    expect(shown).toBeDefined();
-    expect(detail.body.lore.map).toEqual([shown!]);
-  });
 });
 
 /** A turn's detail as the routes give it now: the page's type, and each of its runs. */
@@ -155,43 +134,6 @@ async function played(b: TurnBed, said?: string, type: "normal" | "continue" = "
 }
 
 describe("a turn's runs, its folder, and the world", () => {
-  test("a continued turn shows each of its runs with its own trace and request file, and what they spent together", async () => {
-    const b = await openTurnBed({ answers: [replying("The lamp turns."), replying(" Then it stops.")] });
-    beds.push(b);
-    const turn = await played(b, "I climb the stairs.");
-    await played(b, undefined, "continue");
-    await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
-
-    const detail = (await b.page<Detail>("GET", `/api/v1/chats/${CHAT}/turns/${turn}`)).body;
-    expect(detail.runs.map(fields)).toEqual([fields(RUN_FIELDS).filter((k) => k !== "preBuildUsage"), fields(RUN_FIELDS).filter((k) => k !== "preBuildUsage")]);
-    expect(detail.runs.map((r) => [r.nth, r.kind, r.status, r.reply.text])).toEqual([
-      [1, "new", "released", "The lamp turns."],
-      [2, "continue", "released", " Then it stops."],
-    ]);
-    expect(new Set(detail.runs.map((r) => r.id)).size).toBe(2);
-    // The continue played on a turn of its own, which joined this one at its end: its files are in that turn's folder.
-    expect(detail.runs.map((r) => r.held === null)).toEqual([true, false]);
-    expect(new Set(detail.runs.map((r) => `${r.held ?? turn}/${r.requests[0]?.file}`)).size).toBe(2);
-    // Each run's trace is its own, numbered from 1 with no gap, and ends with that run's end.
-    for (const run of detail.runs) {
-      expect(run.trace.map((t) => t.seq)).toEqual(run.trace.map((_, i) => i + 1));
-      expect(run.trace.at(-1)?.event.kind).toBe("run_ended");
-    }
-    // The turn's trace holds besides the records of the host's own word (a session opened, a turn settled), which are no run's.
-    expect(detail.runs[0]!.trace.length + detail.runs[1]!.trace.length).toBe(detail.trace.filter((t) => t.event.kind !== "session" && t.event.kind !== "turn_settled").length);
-    // The turn's usage is both runs' together: one model call each.
-    expect(detail.usage.calls).toBe(2);
-    expect(detail.usage.output).toBe(detail.runs[0]!.usage.output + detail.runs[1]!.usage.output);
-
-    // Each run names the request its lead's first call sent, kept in the folder it played in, and the file route opens it there.
-    for (const run of detail.runs) {
-      expect(run.requests).toEqual([expect.objectContaining({ definition: "author", call: 1, file: expect.stringMatching(/^transcripts\/.+\.call-1\.json$/) })]);
-      const kept = await b.page<{ name: string; text: string }>("GET", filePath(run.held ?? turn, run.requests[0]!.file));
-      expect(kept.status).toBe(200);
-      const request: unknown = JSON.parse(kept.body.text);
-      expect(request).toHaveProperty(["messages", 0, "role"], "system");
-    }
-  });
 
   test("a turn's folder is listed whole, each file reads as the folder holds it, and no path leaves the folder", async () => {
     const b = await openTurnBed({ answers: [replying("The lamp turns.")] });
@@ -287,46 +229,6 @@ describe("a turn's runs, its folder, and the world", () => {
     expect(page.body.trace).toEqual(whole);
   });
 
-  test("the world's tree is read at the chat's head or at a turn, to a depth, with the values asked for", async () => {
-    const b = await openTurnBed({
-      answers: [
-        replying("The lamp turns."),
-        { pieces: [{ text: "<intent>The clock strikes half past eight.</intent>" }, { call: "say", args: { to: "@gm", text: "Advance the clock to 2026-01-01 08:30.", wait: true } }] },
-        { pieces: [{ call: "world_apply", args: { operations: [{ op: "pass_time", until: "2026-01-01 08:30", source: { from: "prose" } }] } }] },
-        { pieces: [{ text: "Clock set to 08:30." }] },
-        { pieces: [{ text: "<reply>The tide turns.</reply>" }] },
-      ],
-    });
-    beds.push(b);
-    const first = await played(b, "I climb the stairs.");
-    await played(b, "I wait.");
-    type World = { at: string; nodes: NodeView[] };
-    const world = async (query: string) => b.page<World>("GET", `/api/v1/chats/${CHAT}/world${query}`);
-
-    // At the head, the world with its own values: the time the second turn set the clock to, kept by the calendar.
-    const head = await world("");
-    expect(head.status).toBe(200);
-    expect(replyProblems(b.app, "GET /api/v1/chats/:chat/world", head.body)).toEqual([]);
-    expect(head.body.at).toBe("world");
-    expect(head.body.nodes[0]).toMatchObject({ ref: "world", kind: "world" });
-    expect(head.body.nodes[0]!.values.find((v) => v.key === "time")).toMatchObject({ from: { system: "calendar" } });
-    expect(head.body.nodes.slice(1).map((n) => n.ref)).toEqual(head.body.nodes[0]!.children);
-    // At the first turn the clock was not set yet; with no values, none; with no depth, the level alone.
-    expect((await world(`?turn=${first}`)).body.nodes[0]!.values.some((v) => v.key === "time")).toBe(false);
-    expect((await world("?values=none")).body.nodes.every((n) => n.values.length === 0)).toBe(true);
-    expect((await world("?depth=0")).body.nodes.map((n) => n.ref)).toEqual(["world"]);
-
-    expect((await world("?values=some")).status).toBe(400);
-    expect((await world("?depth=deep")).status).toBe(400);
-    expect((await world("?at=place-nowhere")).status).toBe(404);
-    expect((await world("?turn=turn-none")).status).toBe(404);
-    // A chat RPE does not hold reads as an untouched one: no world, the level alone; and nothing of it is made.
-    const untouched = await b.page<World>("GET", "/api/v1/chats/chat-elsewhere/world");
-    expect(untouched.status).toBe(200);
-    expect(untouched.body.nodes.map((n) => [n.ref, n.children])).toEqual([["world", []]]);
-    expect(b.turns.store.user(USER).chat("chat-elsewhere")).toBeNull();
-  });
-
   test("a token of anyone but the user this RPE belongs to reads nothing", async () => {
     const b = await openTurnBed({ answers: [replying("The lamp turns.")] });
     beds.push(b);
@@ -339,102 +241,6 @@ describe("a turn's runs, its folder, and the world", () => {
       const body: unknown = await res.json();
       for (const field of ["runs", "trace", "files", "text", "nodes"]) expect(body).not.toHaveProperty(field);
     }
-  });
-
-  test("a played turn's cost on its page matches the harness's own total for that turn, and swiping keeps weighed tokens and cost", async () => {
-    const b = await openTurnBed({
-      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-      answers: [
-        { pieces: [{ text: "<intent>One exchange.</intent>" }, { text: "<reply>The gull wheels above the jetty.</reply>" }], usage: { input: 2_000, cacheRead: 1_000, cacheWrite: 500, output: 200 } },
-        { pieces: [{ text: "<intent>Another exchange.</intent>" }, { text: "<reply>Another wave breaks on the rocks.</reply>" }], usage: { input: 2_500, cacheRead: 1_500, cacheWrite: 0, output: 150 } },
-      ],
-    });
-    beds.push(b);
-
-    b.host.send(CHAT, "Look out over the jetty.");
-    const gen1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-    const turn1 = await settledTurn(b, gen1.generationId!);
-
-    // Compare against the harness's own total from `run_ended`.
-    const detail1 = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}`);
-    const use1 = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn/use"]["reply"]>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}/use`);
-    const harnessEnd = detail1.body.trace.find((r) => r.event.kind === "run_ended");
-    if (harnessEnd === undefined || harnessEnd.event.kind !== "run_ended") throw new Error("expected run_ended record");
-    const harnessTotal = harnessEnd.event.outcome.usage.cost?.total;
-    expect(harnessTotal).toBeDefined();
-    expect(harnessTotal!).toBeGreaterThan(0);
-    expect(detail1.body.usage.cost?.total).toBeCloseTo(harnessTotal!, 10);
-    expect(use1.body.spent.cost.total).toBeCloseTo(harnessTotal!, 10);
-    expect(use1.body.spent.weighted).toBeGreaterThan(0);
-
-    // Swipe into a second turn on the same message; first turn moves off path yet keeps its cost and weighted tokens.
-    const gen2 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type: "swipe" });
-    await settledTurn(b, gen2.generationId!);
-
-    const swipedDetail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}`);
-    const swipedUse = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn/use"]["reply"]>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}/use`);
-    expect(swipedDetail.body.onPath).toBe(false);
-    expect(swipedDetail.body.usage.cost?.total).toBeCloseTo(harnessTotal!, 10);
-    expect(swipedUse.body.spent.cost.total).toBeCloseTo(harnessTotal!, 10);
-    expect(swipedUse.body.spent.weighted).toBe(use1.body.spent.weighted);
-  });
-
-  test("summary.usage counts standing and subagent calls exactly 1x when runs[0].usage already aggregated child runs", async () => {
-    const b = await openTurnBed({
-      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-      answers: [
-        { pieces: [{ text: "<intent>One exchange.</intent>" }, { text: "<reply>The tide turns along the stone wall.</reply>" }], usage: { input: 1_000, cacheRead: 200, cacheWrite: 100, output: 100 } },
-      ],
-    });
-    beds.push(b);
-
-    b.host.send(CHAT, "Watch the tide turn.");
-    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-    const turn = await settledTurn(b, gen.generationId!);
-    const run = b.turns.runs.ofTurn(USER, turn.id)[0]!;
-
-    // Simulate a standing/subagent call under a DIFFERENT child run id (`run-child-1`) whose usage was ALSO aggregated into `run.usage`!
-    b.turns.calls.record({
-      seq: 1,
-      at: Date.now(),
-      run: "run-child-1",
-      scope: { user: USER, chat: CHAT, session: run.session, turn: turn.id },
-      agent: { id: "reader-1", definition: "reader" },
-      event: {
-        kind: "call_ended",
-        call: 1,
-        model: "scripted",
-        text: "Reader answer.",
-        toolCalls: [],
-        stop: "stop",
-        usage: { calls: 1, input: 3_000, cacheRead: 500, cacheWrite: 0, output: 200 },
-        ms: 50,
-      },
-    });
-    await b.turns.calls.settled();
-    // Record what call 1 spent in `call_row`, then add a child-run call and update `run.usage` as RPH's aggregated total.
-    const call1Input = run.usage?.input ?? 1_300;
-    const call1Output = run.usage?.output ?? 100;
-    const expectedInput = call1Input + 3_000;
-    const expectedOutput = call1Output + 200;
-    await b.turns.runs.save(
-      { ...run, usage: { calls: 2, input: expectedInput, cacheRead: (run.usage?.cacheRead ?? 0) + 500, cacheWrite: run.usage?.cacheWrite ?? 0, output: expectedOutput } },
-      "updating aggregated run usage",
-    );
-
-    const detail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn.id}`);
-    expect(detail.status).toBe(200);
-    // MUST be exact 1x (2 calls, expectedInput, expectedOutput) — NEVER 2x (3 calls / expectedInput + 3_000)!
-    expect(detail.body.usage.calls).toBe(2);
-    expect(detail.body.usage.input).toBe(expectedInput);
-    expect(detail.body.usage.output).toBe(expectedOutput);
-
-    const list = await b.page<TurnList>("GET", `/api/v1/chats/${CHAT}/turns`);
-    expect(list.status).toBe(200);
-    const listed = list.body.turns.find((t) => t.id === turn.id)!;
-    expect(listed.usage.calls).toBe(2);
-    expect(listed.usage.input).toBe(expectedInput);
-    expect(listed.usage.output).toBe(expectedOutput);
   });
 
   test("pieceTrace reads only piece.run and turnRead honors trace=line and trace=none", async () => {

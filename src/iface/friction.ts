@@ -4,7 +4,7 @@
 // Within reach of every head, referee, and keeper (no `right` and no `lane`), and listed on
 // the Turn page under "The engine's faults", where the user may strike any line.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { TEXT, type ToolSpec } from "./kit";
 
 function nonBlank(value: unknown): string {

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import type { Scope } from "rp-harness/contract";
+import type { Scope } from "rp-harness/contracts";
 import { pack, type ReadBrief, readMark, ReadRefused, type ReadResult } from "../app/workers/reads";
 import { createRegistry } from "../engine/registry-impl";
 import { ALL_PACKS } from "../packs/index";

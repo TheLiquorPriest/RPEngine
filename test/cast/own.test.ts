@@ -4,7 +4,8 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { TemplatePart } from "../../src/app/guidance";
-import type { AgentRef, JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
+import type { AgentRef, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { charactersOf } from "../../src/cast/record";
 import { type CastViewInput, type CastViewName, castViews } from "../../src/cast/views";
 import { type Bench, CHAT, dataOf, openBench, shippedLayouts, texts, tokensOf, USER, wordsFromFiles } from "./rig";

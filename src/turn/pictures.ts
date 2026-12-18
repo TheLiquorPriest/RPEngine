@@ -2,7 +2,8 @@
 // from trace records and `turn_told`, resolving safe authenticated serving routes, and verifying
 // kept files via `FilesPort.readBytes` without exposing arbitrary files.
 
-import type { AgentRef, FilesPort, PictureKept, Release, Scope, TraceRecord } from "rp-harness/contract";
+import type { FilesPort } from "rp-harness/contracts";
+import type { AgentRef, PictureKept, Release, Scope, TraceRecord } from "../app/host-contracts";
 import { isRecord } from "../shared/json";
 import { safePictureMime } from "../shared/picture-failures";
 
@@ -210,7 +211,7 @@ export async function collectTurnPictures(options: {
   if (verifyFiles && files !== undefined && kept.length > 0) {
     await Promise.all(
       kept.map(async (pic) => {
-        const read = await files.readBytes(pic.scope, pic.path).catch(() => null);
+        const read = await files.readBytes!(pic.scope, pic.path).catch(() => null);
         if (read === null || read.status !== "bytes") {
           pic.missing = true;
           lost.push({

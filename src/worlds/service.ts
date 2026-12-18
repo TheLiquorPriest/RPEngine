@@ -6,7 +6,7 @@
 //
 // The service never decides what is worth writing and never writes by itself: it answers the call it is given.
 
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import type { WriteQueue } from "../app";
 import { calendarOf } from "../engine/calendar";
 import { lintWorld, previewSheet } from "../engine/authoring";

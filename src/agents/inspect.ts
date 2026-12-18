@@ -16,7 +16,8 @@
 
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentWay, DefinitionKeySource, HostTool, JsonValue, LayerLevel, ListedDefinition } from "rp-harness/contract";
+import type { AgentWay, DefinitionKeySource, HostTool, ListedDefinition } from "../shared/host-contracts";
+import type { JsonValue, LayerLevel } from "rp-harness/contracts";
 import { movesOf as readMoved, type Moves } from "rp-harness/helpers";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";

@@ -36,7 +36,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Effort } from "rp-harness/contract";
+import type { Effort } from "rp-harness/contracts";
 import { isRecord } from "../../src/shared/json";
 import type { BookDesign, LoreHow, PlannedEntry } from "../proof/lib/lore";
 import { guard, type TestbedEnv } from "./lib/env";

@@ -7,7 +7,8 @@
 // at each search (§4.2, Y29); the text read is let go when the search is answered. A hit's `ref` reads it in full: a databank hit names its
 // document, a memory hit its entity, arc or consolidation.
 
-import type { SearchHit, StoreInfo, StoreItem, StoresPort, StoresQuery, Scope } from "rp-harness/contract";
+import type { SearchHit, StoreInfo, StoreItem, StoresPort, StoresQuery } from "../../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import type { LumiverseReads } from "./reads";
 import { LumiverseError, type LumiverseSession } from "./session";

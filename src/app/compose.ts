@@ -15,9 +15,8 @@
 // install's database holds them at this build's version whether or not a migration ever ran there. The
 // turn lane reads no migration: what one carried of a chat is handed to it from here.
 
-import { mountEarlierReader } from "../turn/earlier";
-import type { HostTool } from "rp-harness/contract";
-import type { Clock, CreateHarnessOptions } from "rp-harness";
+import type { HostTool, ChatPort, RunScope } from "./host-contracts";
+import type { Clock } from "../shared/host-contracts";
 import { lumiverseAccounts } from "../adapter/lumiverse/accounts";
 import { doorArea } from "../adapter/lumiverse/area";
 import { loreBooks } from "../adapter/lumiverse/books";
@@ -45,16 +44,12 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
-import { isRecord } from "../shared/json";
-import { SIGN_IN_PART } from "./command-routes";
 import { retainedBackup } from "./retained";
-import { installedAssistant } from "../turn/authority/service";
-import { retentionArea, type RetentionAuthority, type RetentionConnect } from "../turn/retention-install";
-import { admitBackup, backupOwner } from "../turn/retention";
 import { carryMovedNames, carryReportOf, carryScope, FileVersions, folderSettingsStore, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, readMovedNames, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
 import { turnArea } from "../turn/area";
+import { rphArea, type RphService } from "../turn/rph/area";
 import { globalConfig } from "../turn/settings";
 import { castLayouts } from "../turn/turns";
 import { bootstrapArea } from "../turn/bootstrap/area";
@@ -68,15 +63,13 @@ import type { SettingsReader } from "./config-read";
 import { type LevelFound, writeSetting } from "./settings-routes";
 
 export interface ComposeOptions {
-  /** Authenticated storage and operation owners, installed before the lane opens. */
-  retention?: RetentionConnect | Pick<RetentionAuthority, "work">;
   /** Lumiverse's network as the door reaches it: the machine's when absent. */
   fetch?: AdapterDeps["fetch"];
   open?: AdapterDeps["open"];
   sleep?: AdapterDeps["sleep"];
   clock?: Clock;
   /** Tests only: the models agents run on, in place of the model layer's, and RPH's ids. */
-  harness?: Pick<CreateHarnessOptions, "models" | "ids">;
+  harness?: { models?: unknown; ids?: unknown };
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions, so each session is kept in its file. */
   seat?: false;
   /** Tests only: skip resuming jobs on the internal harness at startup. */
@@ -91,33 +84,10 @@ export interface Composition {
   readonly door: LumiverseDoor;
   /** The turn lane and the harness, once mounted; null before. */
   turns(): Turns | null;
+  /** Embedded RPH 2.1.1 daemon service, once mounted; null before. */
+  rph(): RphService | null;
   /** The one reader of the config levels every area is handed, once the app is open. */
   readonly settings: SettingsReader;
-}
-
-async function checkInstallation(at: App, stop: AbortSignal, request: AdapterDeps["fetch"], clock: Clock) {
-  // Recheck a remote selection at the door, only when requested.
-  const { url, user } = at.config.lumiverse;
-  const { secrets } = at;
-  if (!url || !user || at.auth.owner !== user) throw new Error("forbidden");
-  const base = new URL(url);
-  if (base.origin !== url || !(base.protocol === "https:" ||
-    base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname))) throw new Error("forbidden");
-  const signal = AbortSignal.any([stop, at.builds.stopping, AbortSignal.timeout(at.config.commandLine.signInMs)]);
-  const current = () => !signal.aborted && secrets === at.secrets && at.config.lumiverse.url === url &&
-    at.config.lumiverse.user === user && at.auth.owner === user;
-  const saved = await secrets.read(SIGN_IN_PART);
-  if (!current() || !isRecord(saved) || saved.user !== user || typeof saved.username !== "string" ||
-    typeof saved.savedAt !== "number" || typeof saved.token !== "string" || !saved.token) throw new Error("forbidden");
-  const accounts = lumiverseAccounts({ base: () => url, clock,
-    fetch: (address, init) => request(address, { ...init, signal }) });
-  const found = await accounts.check(saved.token);
-  if (found.user !== user || !current()) throw new Error("forbidden");
-  return { current, async unchanged() {
-    const now = await secrets.read(SIGN_IN_PART);
-    return current() && isRecord(now) && now.user === user && now.token === saved.token &&
-      now.username === saved.username && now.savedAt === saved.savedAt;
-  } };
 }
 
 export function compose(options: ComposeOptions = {}): Composition {
@@ -130,9 +100,6 @@ export function compose(options: ComposeOptions = {}): Composition {
   const reader = treeReader({ files: () => app().paths.files, folders: (user, chat) => made().chats.folders(user, chat), log: () => app().log, known: () => app().settings });
   const request: AdapterDeps["fetch"] = options.fetch ?? ((url, init) => fetch(url, init));
   const clock = options.clock ?? MACHINE_CLOCK;
-  const retention = typeof options.retention === "object"
-    ? installedAssistant(() => turn.turns(), options.retention.work)
-    : options.retention;
   const door = doorArea({
     fetch: request,
     open: options.open ?? bunSocket,
@@ -140,8 +107,13 @@ export function compose(options: ComposeOptions = {}): Composition {
     sleep: options.sleep ?? ((ms) => Bun.sleep(ms)),
     settings: reader,
   });
+  const rph = rphArea({
+    faux: Array.isArray(options.harness?.models) ? options.harness.models : undefined,
+    resolveChatFolders: (user, chat) => turn.turns()?.chats.folders(user, chat) ?? null,
+  });
   const turn = turnArea({
-    lumiverse: door.lumiverse,
+    lumiverse: door.lumiverse as Parameters<typeof turnArea>[0]["lumiverse"],
+    rph: () => rph.service(),
     migrated: (app, store) => ({ part: MIGRATED_PART, notice: MIGRATED_NOTICE, fields: (user, chat) => migratedChat({ db: app.db, store, user, chat }) }),
     // The earlier engine's record of a carried turn, as the migration kept it, for the engine's tools: the turn lane may not import the migration.
     carried: (app) => ({ record: (user, turn) => oldRecord(app.db, user, turn) }),
@@ -214,7 +186,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     // RPH's jobs and files, for Build's model jobs run as jobs of no chat (C-23).
     rph: { jobs: made().harness.jobs, files: made().files, onJob: made().onJob },
     // Which runs the Assistant's families reach (a thread, a job he started himself), as the turn lane decides it.
-    reaches: (scope) => made().reaches(scope),
+    reaches: (scope) => made().reaches(scope as RunScope),
     // His books for Build's lore: read as the lore reads them, an entry's fields written through the lore's one recorded writer, and a chat's messages as Lumiverse holds them.
     lore: {
       books,
@@ -300,8 +272,6 @@ export function compose(options: ComposeOptions = {}): Composition {
   const sessionsOf = harness.sessions;
   // The root session a store of the tree is the database of, for the install's user.
   const storeOf = (path: string) => {
-    const admitted = backupOwner(app(), path);
-    if (admitted !== undefined) return admitted;
     const owner = app().config.lumiverse.user ?? "";
     return storeOwner(path, owner, made().chats.placed(owner));
   };
@@ -339,22 +309,6 @@ export function compose(options: ComposeOptions = {}): Composition {
     appArea({
       opened: (at) => {
         opened = at;
-        if (!retention && options.seat !== false) mountEarlierReader(at, async (chat, signal) => {
-          const host = door.lumiverse(), lane = made(), user = at.auth.owner;
-          if (!host || !user || lane.writes !== at.writes) throw Error("unavailable");
-          const account = await checkInstallation(at, signal, request, clock);
-          if (chat !== null) {
-            const selected = await host.reads.chat(chat);
-            if (!selected || selected.id !== chat || selected.user !== user) throw Error("forbidden");
-          }
-          const current = () => {
-            const session = host.session.state();
-            return account.current() && session.state === "signed-in" && session.user === user &&
-              at === app() && lane === made() && host === door.lumiverse();
-          };
-          if (!await account.unchanged() || !current()) throw Error("unavailable");
-          return current;
-        });
       },
       // What the files name that runs a command or calls out is listed as waiting when RPE starts.
       listing,
@@ -381,7 +335,6 @@ export function compose(options: ComposeOptions = {}): Composition {
       // Every session's store in a backup the app makes, copied through RPH: through the connection that holds it open where one does.
       stores: {
         retained: () => retainedBackup(app().db, app().auth.owner),
-        admit: () => admitBackup(app()),
         owns: (path) => storeOf(path) !== null,
         copy: async (path, to) => {
           const owner = storeOf(path);
@@ -478,44 +431,7 @@ export function compose(options: ComposeOptions = {}): Composition {
         if (isHistoryFile(saved.path)) await installLines();
       },
     })),
-    ...(retention ? [retentionArea((at, stop) => retention(at, stop, {
-      // Startup has no network dependency. Individual remote operations
-      // still verify the selected account and chat at the door.
-      async check() {
-        const user = at.auth.owner;
-        const current = () => !!user && at.auth.owner === user && at.config.lumiverse.user === user
-          && !stop.aborted && !at.builds.stopping.aborted && at === app();
-        return { current, unchanged: async () => current() };
-      },
-      async chat(id, signal) {
-        const lane = made(), host = door.lumiverse(), user = at.auth.owner;
-        if (!host || !user || lane.writes !== at.writes) throw new Error("unavailable");
-        const account = await checkInstallation(at, AbortSignal.any([stop, signal]), request, clock);
-        const selected = await host.reads.chat(id);
-        if (!selected || selected.id !== id || selected.user !== user) throw new Error("forbidden");
-        const current = () => {
-          const session = host.session.state();
-          return account.current() && session.state === "signed-in" && session.user === user &&
-            at === app() && lane === made() && host === door.lumiverse();
-        };
-        if (!current()) throw new Error("forbidden");
-        // The sign-in check has its own deadline. A played turn instead
-        // follows the lifetime of the selected account and socket.
-        const identity = host.session.state();
-        const attached = () => {
-          const now = host.session.state();
-          return !stop.aborted && !at.builds.stopping.aborted && identity.state === "signed-in"
-            && now.state === "signed-in" && now.signedInAt === identity.signedInAt && now.user === user
-            && host.events.open && at.auth.owner === user && at.config.lumiverse.user === user
-            && at === app() && lane === made() && host === door.lumiverse();
-        };
-        return { current, attached, async place() {
-          if (!current()) throw new Error("forbidden");
-          await lane.place(user, id);
-          if (!current()) throw new Error("stale");
-        } };
-      },
-    }))] : []),
+    rph.area,
     turn.area,
     // Carry renamed definition names and per-agent settings from config files into agent folders and profile folders once at install, and record the comparison report.
     {
@@ -626,7 +542,7 @@ export function compose(options: ComposeOptions = {}): Composition {
         const run = made().runs.reply(user, turn);
         return run === null || run.released === null ? null : { text: run.saved ?? run.base + run.reply, at: run.released };
       },
-      chat: () => door.lumiverse()?.chat ?? null,
+      chat: () => door.lumiverse()?.chat as ChatPort | undefined ?? null,
       // The chat's off-screen scenes, for the gm's view of who is due and for holding them while he is away.
       jobs: () => made().harness.jobs,
       runs: () => made().harness.live,
@@ -668,5 +584,5 @@ export function compose(options: ComposeOptions = {}): Composition {
     door.area,
   ];
 
-  return { areas, door, turns: turn.turns, settings: reader };
+  return { areas, door, turns: turn.turns, rph: rph.service, settings: reader };
 }

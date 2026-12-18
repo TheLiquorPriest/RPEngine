@@ -19,7 +19,7 @@
 // connection left as RPE has it keeps RPE's, and one taken from today's takes today's whole.
 
 import { stat } from "node:fs/promises";
-import type { ConnectionsDoc, ModelsPort, SecretsDoc, SignInToken, StoredConnection } from "rp-harness/contract";
+import type { ConnectionsDoc, ModelsPort, SecretsDoc, SignInToken, StoredConnection } from "../app/connections";
 import { placeOf as rphPlaceOf } from "rp-harness/helpers";
 import { hashJson } from "../shared/hash";
 import { isRecord } from "../shared/json";

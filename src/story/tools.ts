@@ -2,7 +2,7 @@
 // `story_query` and `story_record`, each with its words from its file. The list depends on no turn,
 // so it holds for a session; each call reads its user, chat and turn from its scope.
 
-import type { HostTool } from "rp-harness/contract";
+import type { HostTool } from "../shared/host-contracts";
 import { areaTools } from "../iface/kit";
 import { type StoryDeps, storyLines, type StoryToolSpec, storyWords } from "./kit";
 import { STORY_QUERY } from "./query";

@@ -6,7 +6,7 @@
 // frame lost on the way), and RPE's start again, are passed on as a reset: the page reads afresh. What
 // the hub itself dropped for a page that fell behind, each batch says (`missed`).
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../shared/host-contracts";
 import { readToPage, type MissingPermission, type PipeResponse, type StartFacts, type ToPage } from "../adapter/lumiverse/pipe-wire";
 
 /** The frontend's channel to the extension's backend (`ctx.sendToBackend`, `ctx.onBackendMessage`). */

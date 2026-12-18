@@ -4,7 +4,8 @@
 // own words. Played through the stand-in Lumiverse over a chat that plays a starter world. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { writeStory } from "../../src/story/record";
 import { CHAT, CONNECTION, openTurnBed, PRESET, playsWorld, replying, settledTurn, type TurnBed, USER } from "../turn/bed";

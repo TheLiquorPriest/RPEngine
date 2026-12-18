@@ -8,7 +8,7 @@ import { sectionListSource, sectionModules } from "../../scripts/ui/pages";
 import type { HaltedTurn, TurnReply } from "../../src/shared/api";
 import type { RpeClient } from "../../src/ui/client";
 import { HaltedOffer } from "../../src/ui/halted";
-import { applyRead, EMPTY_LIVE, type RunNode, runsOf } from "../../src/ui/live-model";
+import { applyRead, EMPTY_HISTORY, type RunNode, runsOf } from "../../src/ui/live/types";
 import { parseNoticeLines } from "../../src/ui/notice-words";
 import { NO_FOLDER, readCarried, readTurns, TurnsView, type TurnsViewProps, TURN_SECTIONS, turnKindWords, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
 import { turnRunTitle } from "../../src/ui/pages/turns/parts";
@@ -17,7 +17,7 @@ import { AUTHOR, CHAT, EARLIER, earlierTurn, T0, turnAt } from "./recorded";
 import { expand, textOf } from "./vnodes";
 
 function view(turn: TurnReply, over: Partial<TurnViewProps> = {}): string {
-  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, folder: NO_FOLDER, onBack: () => undefined, onLive: () => undefined, onRead: () => undefined, onOpenFile: () => undefined, onOpenRequest: () => undefined, onCloseFile: () => undefined, ...over };
+  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_HISTORY, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, folder: NO_FOLDER, onBack: () => undefined, onLive: () => undefined, onRead: () => undefined, onOpenFile: () => undefined, onOpenRequest: () => undefined, onCloseFile: () => undefined, ...over };
   return textOf(expand(h(TurnView, props)));
 }
 

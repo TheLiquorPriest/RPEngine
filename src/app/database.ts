@@ -7,6 +7,7 @@
 // Outside a queued write the connection takes no writes at all (SQLite's `query_only`), so a write
 // made around the queue fails where it is made rather than colliding with one made through it.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Database } from "bun:sqlite";
 import { chmodSync } from "node:fs";
 import { barred, FoldAway, FoldAwayFailed, unasked, writeQueued } from "../store/away";
@@ -87,6 +88,14 @@ interface Job {
  * retry. A callback must keep all its effects inside the transaction until the last fold succeeds.
  */
 export class WriteQueue {
+  // Capture a tool's writes when they are submitted, before unrelated requests
+  // can join the queue. A failed or retried transaction rolls its links back too.
+  private readonly tracking = new AsyncLocalStorage<(db: Database, ids: number[]) => void>();
+
+  trackChanges<T>(record: (db: Database, ids: number[]) => void, work: () => Promise<T>): Promise<T> {
+    return this.tracking.run(record, work);
+  }
+
   private jobs: (Job | undefined)[] = [];
   private head = 0;
   private draining = false;
@@ -120,7 +129,15 @@ export class WriteQueue {
     // The work that queues it is not made again after a worker's fold (`awayAgain`): it would queue it twice.
     writeQueued();
     const done = Promise.withResolvers<T>();
-    const job: Job = { write, label, resolve: done.resolve as (value: unknown) => void, reject: done.reject, tries: 0 };
+    const record = this.tracking.getStore();
+    const tracked = (db: Database) => {
+      const before = db.query<{ id: number }, []>("SELECT coalesce(max(id),0) AS id FROM change").get()!.id;
+      const value = write(db);
+      const ids = db.query<{ id: number }, [number]>("SELECT id FROM change WHERE id>? ORDER BY id").all(before);
+      if (ids.length) record!(db, ids.map(row => row.id));
+      return value;
+    };
+    const job: Job = { write: record ? tracked : write, label, resolve: done.resolve as (value: unknown) => void, reject: done.reject, tries: 0 };
     if (signal) {
       const abort = () => {
         if (this.holding === job) this.resume(job, { error: signal.reason });
@@ -134,7 +151,7 @@ export class WriteQueue {
     if (!this.draining) {
       this.draining = true;
       // The queue's turns are its own, outside whatever work queued the first write (`unasked`).
-      queueMicrotask(() => unasked(() => this.drain()));
+      this.tracking.exit(() => queueMicrotask(() => unasked(() => this.drain())));
     }
     return done.promise;
   }
@@ -287,6 +304,6 @@ export class WriteQueue {
       job.release?.();
       job.reject(failed ? failed.error : new WritesClosed());
     }
-    queueMicrotask(() => unasked(() => this.drain()));
+    this.tracking.exit(() => queueMicrotask(() => unasked(() => this.drain())));
   }
 }

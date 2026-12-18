@@ -11,7 +11,7 @@ import type { FoldDifference, MigrationChatShown, MigrationItemShown, MigrationR
 import { useApp } from "../app";
 import { Badge, Banner, Button, Disclosure, PageHeader, Pre, Row, Section } from "../../frontend/components";
 import type { RpeClient } from "../client";
-import { jobEnded } from "../job-watch";
+import { jobEnded } from "./jobs/record";
 import type { PageEntry } from "../page-entry";
 import { type PagedReading, usePaged, useRead } from "../reading";
 import { bytesWords, counted, errorWords } from "../words";

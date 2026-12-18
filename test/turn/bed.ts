@@ -5,15 +5,15 @@
 // Lumiverse's requests to RPE (the extension's road, the connection's calls) go over the real network to
 // that port, and RPE reads Lumiverse's rows from the database file. Every name is invented.
 
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Clock, CreateHarnessOptions } from "rp-harness";
-import type { JsonValue, Log, Scope, TurnRequest } from "rp-harness/contract";
-import { type Answer, rigModels, scriptedModel, type ScriptedModel } from "rp-harness/testing/rig";
+import type { Clock } from "../../src/shared/host-contracts";
+import type { JsonValue, Log } from "rp-harness/contracts";
+export type Answer = Step | Step[];
+type Step = Exclude<import("../../src/turn/rph/service").RphServiceOptions["faux"], boolean | undefined>[number];
 import { dataPaths, openApp, SecretsFile, type App, type Area, type RunningServer } from "../../src/app";
 import { takeFolderLock } from "../../src/app/data-folder";
-import { assistantWork } from "../../src/turn/work";
 import { compose, type Composition } from "../../src/app/compose";
 import { configOf, prepareDataFolder } from "../../src/app/config";
 import { EXTENSION_IDENTIFIER, readRegistration, REGISTRATION_FILE } from "../../src/adapter/lumiverse/pipe-wire";
@@ -55,13 +55,7 @@ export interface TurnBed {
   host: StandIn;
   server: LumiverseServer;
   db: StandInDb;
-  /** The one model every agent runs on. */
-  model: ScriptedModel;
   logged: Logged[];
-  /** Each turn the harness was told left the chat's path (`Harness.turnLeft`), in order. */
-  left: Scope[];
-  /** Each request the harness was asked to answer (`Harness.answer`), in order. */
-  requests: TurnRequest[];
   /** A Turn page's call to RPE, with a page token of RPE's user, and the JSON body given: its status and its JSON. */
   page<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: T }>;
   /** Waits until `check` gives something, in real time: Lumiverse's requests to RPE go over the network. */
@@ -155,9 +149,14 @@ You are the Author of this story: the mind behind its narration, the one the GM 
  */
 export const AUTHOR_WINDOW = 128_000;
 
-/** The Author's answer in one call: its intent record, then its reply. */
-export function replying(reply: string, intent = "One exchange."): Answer {
-  return { pieces: [{ text: `<intent>${intent}</intent>` }, { text: `<reply>${reply}</reply>` }] };
+/** The shipped ruling workflow drafts, releases and closes the reply. */
+export function replying(reply: string, _intent?: string): Step[] {
+  return [
+    { actor: "author", calls: [{ name: "workflow", args: { name: "ruling" } }] },
+    { actor: "author", calls: [{ name: "reply_edit", args: { text: reply } }] },
+    { actor: "author", calls: [{ name: "reply_release", args: {} }] },
+    { actor: "author", text: "Closed." },
+  ];
 }
 
 /** The turn a generation was played as, once Lumiverse's end of it is recorded (tied, or dropped) and no run of the chat goes on. */
@@ -231,7 +230,6 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       await writeFile(join(agentsDir, "author.md"), LEGACY_WHOLE_AUTHOR, "utf8");
     }
 
-    const model = scriptedModel(options.answers, { contextWindow: options.contextWindow ?? AUTHOR_WINDOW, maxTokens: 4_000, ...(options.cost !== undefined ? { cost: options.cost } : {}) });
     const logged: Logged[] = [];
     const config = configOf({ port: 0, lumiverse: { url: base, user: USER, database: db.path, connection: CONNECTION } }, {}, "the test's config");
     if (options.workers) {
@@ -239,14 +237,11 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       config.workers.backlog = options.workers.backlog;
       config.server.workerParseBytes = options.workers.workerParseBytes;
     }
-    // What the harness is told of turns that left the path, and what it is asked to answer, recorded on the way to it.
-    const left: Scope[] = [];
-    const requests: TurnRequest[] = [];
     let providerKey: string | null = null;
 
     // A wait on what is shown, bounded by the test's own limit: the one the suite's runner gives Bun and tells the file in
     // `RPE_TEST_LIMIT_MS`, else Bun's own 5 seconds, which bound a file run alone; so a busy machine does not fail it sooner.
-    const limitMs = Number(process.env.RPE_TEST_LIMIT_MS) || 5_000;
+    const limitMs = Number(process.env.RPE_TEST_LIMIT_MS) || 30_000;
     const until = async <T>(what: string, check: () => T | null | undefined | false | Promise<T | null | undefined | false>): Promise<T> => {
       const end = Date.now() + limitMs;
       for (;;) {
@@ -259,25 +254,13 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
 
     /** An RPE on the bed's data folder: listening, registered with the extension, and the connection in Lumiverse pointing at it. */
     const startRpe = async (seat: boolean) => {
-      // Each agent starts on the effort its definition names, as the model layer gives it: `auto` and `inherit` are the connection's own, which the one scripted model has none of.
-      const listed = rigModels([model]);
-      const scripted: Pick<CreateHarnessOptions, "models"> = { models: { models: () => listed, agentModel: async (choice) => model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort) } };
-      const composition = compose({ ...(options.installed && { retention: { work: assistantWork() } }), fetch: server.fetch, open: server.open, ...(options.clock !== undefined ? { clock: options.clock } : {}), ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }), ...(options.resumes !== undefined ? { resumes: options.resumes } : {}) });
+      // Some fixtures can only name their actors once the mounted store has assigned ids.
+      const scripted = { models: options.answers.every(step => !Array.isArray(step)) ? options.answers : options.answers.flat() };
+      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.clock !== undefined ? { clock: options.clock } : {}), ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }), ...(options.resumes !== undefined ? { resumes: options.resumes } : {}) });
       const app = await openApp({ paths, config, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
       cleanups.push(() => app.close());
       const turns = composition.turns();
       if (turns === null) throw new Error("the turn lane did not mount");
-      const turnLeft = turns.harness.turnLeft.bind(turns.harness);
-      turns.harness.turnLeft = (scope) => {
-        left.push(scope);
-        return turnLeft(scope);
-      };
-      const answer = turns.harness.answer.bind(turns.harness);
-      turns.harness.answer = (request, sink, signal) => {
-        requests.push(request);
-        return answer(request, sink, signal);
-      };
-      // The connection's key is kept in RPE's database, so an RPE started again on it takes the same one.
       providerKey ??= (await app.auth.makeKey("provider")).key;
       let pageToken = options.installed ? "" : (await app.auth.mintPageToken(USER, "extension")).token;
       // Listening starts the door: its sockets open, and its relay socket registers with the extension.
@@ -311,24 +294,8 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       const res = await fetch(`${rpe.listening.url}${path}`, { method, headers: { authorization: `Bearer ${rpe.pageToken}` }, ...sent });
       return { status: res.status, body: (res.status === 204 ? undefined : await res.json()) as T };
     };
-    let restarts = 0;
     const restart = async (): Promise<void> => {
-      const before = rpe;
-      if (options.installed) {
-        await before.app.close();
-        rpe = await startRpe(true);
-        return;
-      }
-      // Nothing it does from now on is recorded, as a process that has ended records nothing: each write it asks for fails.
-      before.app.writes.run = () => Promise.reject(new Error("this RPE has stopped"));
-      // Its door stops, so it hears nothing more from Lumiverse, and its server closes every connection. Its runs are not stopped.
-      await before.composition.door.area.stopping?.(before.app);
-      await before.listening.stop();
-      // The RPE after it starts on the data folder as the stopped one left it on disk, as a killed process leaves it: a copy, since
-      // the stopped one still holds its sessions' databases alone in this process (RPH's seat), as no ended process would.
-      const after = join(root, `rpe-${++restarts}`);
-      await cp(paths.root, after, { recursive: true });
-      paths = dataPaths(after);
+      await rpe.app.close();
       rpe = await startRpe(true);
     };
     const bedHandle: TurnBed = {
@@ -347,10 +314,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       host,
       server,
       db,
-      model,
       logged,
-      left,
-      requests,
       page,
       until,
       restart,

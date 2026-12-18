@@ -21,7 +21,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentRef, JsonObject, ToolResult } from "rp-harness/contract";
+import type { AgentRef, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { splitFile } from "../../src/app/guidance";
 import { renderTemplate } from "rp-harness/helpers";
 import { CAST_STORE_AREA, CAST_VIEWS, castFacts, castTools, castViews, type CastDeps, type CastViewName } from "../../src/cast";
@@ -58,7 +59,7 @@ function shippedLayout(relPath: string): { render(fields: Readonly<Record<string
   const { body } = splitFile(raw, relPath);
   return {
     render(fields) {
-      const done = renderTemplate(body, fields as Record<string, import("rp-harness/contract").JsonValue>, { path: relPath });
+      const done = renderTemplate(body, fields as Record<string, import("rp-harness/contracts").JsonValue>, { path: relPath });
       return { text: done.text ?? "" };
     },
   };

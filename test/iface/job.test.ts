@@ -3,7 +3,8 @@
 // other reading, do not see them until the job ends. Every name is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import { CHAT, dataOf, rig, USER } from "./rig";
 
 test("a job's agent reads back what its job recorded; the turn's own agent does not", async () => {

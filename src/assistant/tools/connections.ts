@@ -4,7 +4,8 @@
 // writes or says a key or a sign-in's token: a connection is listed with whether a key is set, and a key or a sign-in is the
 // user's to give on the Connections page, which the tools' words say.
 
-import type { DefinitionRun, JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
+import type { DefinitionRun } from "../../app/host-contracts";
 import { type ConnectionShown, type ConnectionsService, connectionsService } from "../../app";
 import { TEXT } from "../../iface/kit";
 import { NO_CHAT } from "../../tree";

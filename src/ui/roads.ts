@@ -4,7 +4,7 @@
 // coalesced on the way. Both have one shape, so no page knows which carries it; the client picks one
 // (client.ts) and the page says which.
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "rp-harness/contracts";
 import { type ApiRoutes, type LiveBatch, type LiveEvent, LIVE_PATH, LIVE_PROTOCOL, LIVE_TOKEN_ENDED, type MissingPermissionShown, TOKEN_PROTOCOL_PREFIX } from "../shared/api";
 import { isRecord } from "../shared/json";
 import { KEY_ID_LENGTH, newNonce, PROOF_PATH, proofOf, sha256Hex } from "../shared/page-proof";
@@ -74,7 +74,10 @@ export interface SocketHandle {
 /** Opens a socket that offers `protocols`; may throw when the browser refuses it outright. */
 export type SocketOpener = (url: string, protocols: string[], handlers: SocketHandlers) => SocketHandle;
 
-export type Timers = Pick<Clock, "now" | "setTimeout" | "clearTimeout">;
+export interface Timers extends Clock {
+  setTimeout(run: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
 
 export interface RoadDeps {
   fetch: Fetcher;

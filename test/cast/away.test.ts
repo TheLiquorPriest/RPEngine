@@ -3,7 +3,7 @@
 // made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { CAST_STORE_AREA, sliceOf } from "../../src/cast/fold";
 import { awayItemId, charactersOf, renameCharacter } from "../../src/cast/record";
 import { castViews } from "../../src/cast/views";

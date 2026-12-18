@@ -4,7 +4,7 @@
 // that is not one of the choices) stops the whole call before anything is recorded; anything else
 // is applied, and what does not add up is reported.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { Lane, StoreState } from "../store/types";
 import type { ItemOpOptions } from "../engine/thing-ops";
 import type { Rejection } from "../engine/registry";

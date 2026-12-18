@@ -5,7 +5,7 @@
 // read at all answers the whole call, and nothing is written. An ensemble's agent plays a group, never a
 // character (`ensemble.ts`): each call of its acts for the one member it names (`who`).
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
 import type { Reply } from "../iface/kit";
 import { textOf } from "../iface/texts";

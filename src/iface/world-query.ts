@@ -1,6 +1,6 @@
 // world_query (§6.8) uses the same tool and rendering on a read-only store. The host resolves
 // ledger aliases and live book revisions outside SQLite. A second pass must see the same sources.
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { admitted, checked, checkBytes, pack, type ReadBrief, ReadRefused, type ToolReads } from "../app/workers/reads";
 import type { EntryNow, PlaceSourcesReader } from "../places/sources";
 import { hashJson } from "../shared/hash";
@@ -8,7 +8,7 @@ import { timeDue } from "../store/due";
 import type { Store } from "../store/store";
 import { attachItemAdvice, itemAdvice } from "./apply";
 import { isItemReviewer, reviewHead } from "./ops-things";
-import { Reading } from "./reading";
+import { Reading, type ReadingCall } from "./reading";
 import { reachable, realityNamed } from "./reality";
 import { spotsOf, WORLD_QUERY } from "./fixed";
 import { ANSWERS_PART, type Call, type EngineDeps, Reply } from "./kit";
@@ -17,7 +17,7 @@ import { gridMoves, MAP_ANSWERS, mapView, mapWording } from "./map";
 import { stateScan } from "./search";
 import { answerWords, TREE_PART, withReality, workerRead } from "./tools";
 
-type Context = Pick<Call, "scope" | "agent" | "settings" | "wakingWindow" | "trial" | "callId" | "tool">;
+type Context = Pick<Call, "scope" | "agent" | "settings" | "wakingWindow" | "trial" | "callId" | "tool"> & Pick<ReadingCall, "agent">;
 type Options = Pick<EngineDeps, "mapSettings" | "worldState" | "dueAhead" | "places" | "quests">;
 
 export interface WorldQueryInput {
@@ -44,11 +44,13 @@ export type WorldQueryOutput = { entries: string[] } | {
 };
 
 export async function queryAway(reads: ToolReads, args: JsonObject, call: Call, after?: { ids: number[]; reality: string; reply: Reply }, familyTool?: string): Promise<Reply> {
-  const { scope, agent, settings, wakingWindow, trial, callId, tool, deps } = call;
+  const { scope, settings, wakingWindow, trial, callId, tool, deps } = call;
+  const agent: ReadingCall["agent"] = call.agent;
   const name = typeof trial === "string" ? trial : trial === undefined ? wakingWindow : undefined;
   const version = { ...(name && { trial: name }), ...(agent.job && { job: agent.job }) };
   const result = await admitted(reads, scope, call.signal, async (brief, signal) => {
     if (deps.store.id !== scope.user) throw new ReadRefused("stale");
+    if (scope.turn === undefined && !agent.job && !name) await deps.store.projections.backfillChat(scope.chat);
     const person = () => agent.plays && args.reality ? deps.person?.(scope, agent.plays) ?? null : null;
     const bound = person();
     checkBytes(args, brief.limits);

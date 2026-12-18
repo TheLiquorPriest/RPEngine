@@ -7,7 +7,7 @@
 // scene or a chapter runs from the message it names, or from the first message its opening turn answered, to the message it names,
 // or its closing turn's reply, and never past the start of the next one.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { emptyQuests, type QuestSlice, questSliceOf } from "../quests/record";
 import type { Stamp } from "../iface/source";
 import type { ChangeInput, Source, Store } from "../store";
@@ -116,6 +116,7 @@ export class StoryRecord {
     known.sort((a, b) => (a.from ?? Number.POSITIVE_INFINITY) - (b.from ?? Number.POSITIVE_INFINITY) || a.made - b.made);
     const last = this.at.messages.length - 1;
     const out = new Map<string, Span>();
+    let beyond = 0;
     known.forEach(({ item, from }, i) => {
       if (from === null) {
         out.set(item.id, { from: null, to: null });
@@ -126,7 +127,9 @@ export class StoryRecord {
         return;
       }
       // One placed by the messages it names may start where this one does; the next to start later bounds it.
-      const next = known.slice(i + 1).find((k) => k.from !== null && k.from > from)?.from ?? null;
+      beyond = Math.max(i + 1, beyond);
+      while (beyond < known.length && known[beyond]?.from === from) beyond++;
+      const next = known[beyond]?.from ?? null;
       const stop = item.closedBy === null ? last : (this.at.replyOf(item.closedBy) ?? last);
       out.set(item.id, { from, to: next === null ? stop : Math.min(stop, next - 1) });
     });

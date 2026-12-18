@@ -16,10 +16,12 @@
 // was sent, which a kept request points into.
 
 import type { Fields, Guidance, LinesPart, TemplatePart } from "../app/guidance";
-import type { JsonValue, LiveApi, PromptMessage, RawLayout, Scope, TurnRequest } from "rp-harness/contract";
+import type { JsonValue, PromptMessage } from "rp-harness/contracts";
+import type { RawLayout, Scope } from "../app/host-contracts";
+
 import type { TaggedTurn } from "../adapter/lumiverse/provider";
 import type { CastView } from "../cast";
-import type { ActivatedLore } from "rp-harness/contract";
+import type { ActivatedLore } from "../app/host-contracts";
 import { mergeTurnRecord, TURN_RECORD, type TreeFiles } from "../tree";
 
 /** The files, by their names in the turn's folder. */
@@ -88,11 +90,6 @@ export interface FolderDeps {
   files: TreeFiles;
 }
 
-export interface AlongsideDeps extends FolderDeps {
-  /** The harness's live view, which tells when the lead's first model call of the turn goes out. */
-  live: Pick<LiveApi, "subscribe">;
-}
-
 /**
  * An entry that activated for the turn's prompt, as the turn's lore file lists it (plan 3.2 §6.2): by the lore map's id, with the size
  * of its text as the prompt carried it (none where it was not found there) and the file of the session's cache that holds its text as
@@ -111,7 +108,7 @@ export interface FolderAsk {
   tagged: TaggedTurn;
   /** The prompt as RPH takes it, in the order of the request's layout. */
   messages: readonly PromptMessage[];
-  request: TurnRequest;
+  request: { parent?: string | null; leftOut?: import("../app/host-contracts").HistoryRange[]; briefing: { name?: string; text: string }[] };
   /** The ids of the entries the lore map named in the Author's briefing, as the map writes them. */
   loreMap: readonly string[];
   /** Rendered lore-map text when `request.briefing` omits `lore-map` (standing folder leads). */
@@ -218,24 +215,4 @@ export async function writeTurnFolder(d: FolderDeps, ask: FolderAsk): Promise<st
   }
   if (failed.size > 0) throw new Error([...failed].join(" "));
   return [...written, `${folder}${TURN_FILES.turn}`];
-}
-
-/**
- * Writes the turn's folder alongside the Author (plan §10.1 step 6; §4.7: "files written after the call starts, not before"): once
- * the lead's first model call of the turn has gone out, as the harness's live view tells it, or once `ended` resolves where the run
- * ends with none. Nothing of the folder is read or written before then. `began` is told the moment its writing begins. The
- * subscription is made before this gives way, so a caller that starts the run after calling it misses no call.
- */
-export async function writeAlongside(d: AlongsideDeps, ask: FolderAsk, ended: Promise<void>, began: () => void): Promise<string[]> {
-  const first = Promise.withResolvers<void>();
-  const stop = d.live.subscribe({ user: ask.scope.user, chat: ask.scope.chat }, (item) => {
-    if (item.type === "event" && item.record.event.kind === "call_started" && item.record.parent === undefined && item.record.scope.turn === ask.scope.turn) first.resolve();
-  });
-  try {
-    await Promise.race([first.promise, ended]);
-  } finally {
-    stop();
-  }
-  began();
-  return await writeTurnFolder(d, ask);
 }

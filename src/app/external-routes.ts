@@ -5,7 +5,8 @@
 // complete without a machine loopback listener. Tokens and client secrets stay in RPH's secrets
 // document (`SecretsFile`) and never reach a response, page view, log line, or file tree.
 
-import type { ExternalApi, ExternalEntry, Log, Scope, ServerSignInStart, ServerSignInState } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { ExternalApi, ExternalEntry, Scope, ServerSignInStart, ServerSignInState } from "./host-contracts";
 import { EXTERNAL_SIGNIN_CALLBACK_PATH } from "../shared/external";
 import { layerLevel } from "./live";
 import { type Exactly, type Holds, type Infer, rawRoute, route, RouteError, shape } from "./routes";

@@ -1,7 +1,7 @@
 // A setting the command line keeps in the user's own `RPE-global.yml` (`rpe up --memory`).
 
 import { mkdir } from "node:fs/promises";
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import type { DataPaths } from "../config";
 import { oneFileAtATime, readText, writeWhole } from "../disk";
 import { withKeyAt } from "../yaml";

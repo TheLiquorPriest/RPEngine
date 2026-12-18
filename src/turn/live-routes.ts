@@ -1,8 +1,8 @@
 // §5.1 and §14. Live reads, standing sessions and the .13 controls. Each
 // mutation enters the same owner service as the generation-pinned routes.
-import { relaySteer, type SteerContext } from "./steer";
-import { pressQuery, pressShape, queryPress, receiptShape, steerRoutes, turnPressQuery } from "./steer-routes";
-import type { RunView, SessionAtWork, StandingView, WaitView } from "rp-harness/contract";
+import { relaySteer, type SteerContext } from "./rooms/controls";
+import { pressQuery, pressShape, queryPress, receiptShape, steerRoutes, turnPressQuery } from "./rooms/controls";
+import type { RunView, SessionAtWork, StandingView, WaitView } from "../app/host-contracts";
 import { type Exactly, type Holds, type Infer, liveKind, liveWatchSummaryShape, route, RouteError, runViewShape, runWaitShape, seatUnkept, shape, taskGraphNodeShape, usage, waitViewShape } from "../app";
 import { JoinedTurnError } from "../store";
 import type { Turns } from "./lane";

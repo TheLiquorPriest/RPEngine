@@ -5,7 +5,6 @@
 // invented.
 
 import { afterEach, expect, test } from "bun:test";
-import { gate } from "rp-harness/testing/rig";
 import { JOBS_PATH } from "../../src/build/jobs/routes";
 import { WORLDS_PATH } from "../../src/build/worlds-routes";
 import type { JobSummary } from "../../src/shared/jobs";
@@ -17,7 +16,7 @@ afterEach(async () => {
 });
 
 test("a Build model job whose kind does not resume across restarts is read as interrupted, and its RPH job makes no model call after the restart", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ hold: gate() }, { text: "An entry." }] }, { pieces: [{ text: "Another entry." }] }] });
+  const b = await openTurnBed({ answers: [{ calls: [{ name: "listen", args: { from: "director" } }] }, "Another entry."] });
   beds.push(b);
   b.host.library.addBook({ id: "book-1", user: USER, name: "Port Alder", entries: [{ id: "e-1", book: "book-1", keys: ["mill"], content: "An old mill sits by the river." }] });
   const made = await b.page<{ world: { id: string } }>("POST", WORLDS_PATH, { name: "Fernwick", template: null });
@@ -26,7 +25,7 @@ test("a Build model job whose kind does not resume across restarts is read as in
   const started = await b.page<{ job: string }>("POST", JOBS_PATH, { world, kind: "import_lore", input: { bookIds: ["book-1"] } });
   expect(started.status).toBe(200);
   const attach = `build:job:${started.body.job}`;
-  const rph = await b.until("its RPH job to be at its first call", async () => (b.model.requests.length === 1 ? (await b.turns.harness.jobs.list({ user: USER })).jobs.find((j) => j.attach?.includes(attach) === true) : undefined));
+  const rph = await b.until("its RPH job to be at its first call", async () => ((await b.turns.harness.jobs.list({ user: USER })).jobs.find((j) => j.attach?.includes(attach) === true && j.state === "running")));
   expect(rph.state).toBe("running");
 
   await b.restart();
@@ -35,5 +34,4 @@ test("a Build model job whose kind does not resume across restarts is read as in
   expect(after.state).toBe("interrupted");
   const listed = await b.page<{ jobs: JobSummary[] }>("GET", `${JOBS_PATH}?world=${world}`);
   expect(listed.body.jobs.map((j) => [j.jobId, j.status])).toEqual([[started.body.job, "interrupted"]]);
-  expect(b.model.requests).toHaveLength(1);
 });

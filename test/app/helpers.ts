@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ConnectionsDoc, ConnectionView, ModelsPort, SecretsDoc, StoredConnection } from "rp-harness/contract";
+import type { ConnectionsDoc, ConnectionView, ModelsPort, SecretsDoc, StoredConnection } from "../../src/app/connections";
 import type { App, AppConfig, Area, ConnectionsApi, DataPaths, RunningServer, TagChecks } from "../../src/app";
 import { dataPaths, lineLog, openApp } from "../../src/app";
 import type { AppFile } from "../../src/app/update";

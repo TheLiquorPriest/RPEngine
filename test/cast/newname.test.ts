@@ -2,7 +2,7 @@
 // it had not cast. Played as the harness plays a call. Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { castAt } from "../../src/cast/path";
 import { addCharacter, CastRecord, charactersOf } from "../../src/cast/record";
 import { CHAT, dataOf, openBench, texts, USER, wordsFromFiles } from "./rig";

@@ -1,16 +1,16 @@
 // A page that started a job follows it (plan §13.5): while it runs the page says so where it started it, with what it has spent so far; when
 // it ends the page is told once, to read its own data again, and says how the job ended (done, failed with its reason, stopped, at a limit)
-// with the way to the job's page kept. One piece for every place a page starts a job; what it hears is `job-watch.ts`'s.
+// with the way to the job's page kept. One piece for every place a page starts a job; changes arrive through the jobs channel.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { JobRow, JobState } from "../../../shared/api";
 import { Button } from "../../../frontend/components";
 import { useApp } from "../../app";
-import { type JobRef, jobEnded, jobTarget, type JobWatched, watchJob } from "../../job-watch";
+import { type JobRef, jobEnded, jobTarget, type JobWatched, subscribeJob } from "./record";
 import { counted, limitCount, limitName, tokenWords, usageCostWords } from "../../words";
 import { logAt } from "../runtime/logs";
 
-export type { JobRef } from "../../job-watch";
+export type { JobRef } from "./record";
 
 /** Follows `ref`, null while none is started; `onEnded` is told once, with the job's row as it ended (also for a job already ended when first heard of). */
 export function useJobFollow(ref: JobRef | null, onEnded?: (job: JobRow) => void): JobWatched | null {
@@ -25,7 +25,7 @@ export function useJobFollow(ref: JobRef | null, onEnded?: (job: JobRow) => void
     setWatched(null);
     if (ref === null) return;
     told.current = null;
-    return watchJob(app.client, ref, (next) => {
+    return subscribeJob(app.client, ref, (next) => {
       setWatched({ selection, next });
       if (next.job !== null && jobEnded(next.job.state) && told.current !== ref.id) {
         told.current = ref.id;

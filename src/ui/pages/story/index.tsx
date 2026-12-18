@@ -12,7 +12,7 @@ import type { StoryItemRow, StoryItems, StoryPartName, StoryReply, StoryStrikeRe
 import { useApp } from "../../app";
 import { Banner, PageHeader, Row, Section } from "../../../frontend/components";
 import { replyOf, type RpeClient } from "../../client";
-import { onChatChange } from "../../live-watch";
+import { onChatChange } from "../../live/chat-refresh";
 import type { PageEntry } from "../../page-entry";
 import type { CorrectAsk, StrikeAsk } from "../../records";
 import { errorWords } from "../../words";
@@ -297,11 +297,6 @@ export function StoryPage(props: { chat: string }) {
         onStart: (choice) => starter.current?.start(choice),
         onAnswer: (job, word) => starter.current?.answer(job, word),
         onOlder: () => starter.current?.older(),
-        onJobEnded: () => {
-          reader.current?.refresh();
-          starter.current?.refresh();
-          setStamp((n) => n + 1);
-        },
       }}
       before={
         <>

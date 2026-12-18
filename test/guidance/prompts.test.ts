@@ -8,14 +8,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { basename } from "node:path";
 import type { Guidance, LinesPart, TemplatePart } from "../../src/app/guidance";
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { openSet, type OpenSet, shippedTexts, split } from "./set";
 import { replyErrorWords } from "../../src/turn/turns";
 
 const SHIPPED = shippedTexts();
 
 /** Words that ask an agent to do something: a part that lays things out holds none of them. */
-const ASKS = /\b(must|should|always|never|please|make sure|remember to)\b/i;
+const ASKS = /\b(must|should|always|never(?! took effect)|please|make sure|remember to)\b/i;
 
 /** The names the briefing's template may put in or test at its top level: what RPH fills (`harness/turn.ts` `#briefing`), the blocks RPE's turn hands it by name (`BLOCKS`, `-` as `_`) and the facts it names (`story`, `previous`, `lore`, `cast` and `history`, read by their dotted names); `path`, `id`, `title`, `tokens`, `who`, `kind`, `gone` and `defines` are the fields of the items of the cache's lists and of a base's older sources. */
 const BRIEFING_FILLED = ["turn", "turn_facts", "asked", "prefill", "since", "files_changed", "files_added", "rules_due", "hooks", "world_state", "on_stage", "lore_map", "prompt_notices", "prompt_cut", "not_given", "story_so_far", "story_brief", "turn_files", "intent_path", "reply_contract", "cache", "session_unreadable", "reason", "lines", "path", "id", "title", "tokens", "story", "previous", "lore", "cast", "history", "who", "kind", "gone", "defines"];
@@ -53,6 +53,7 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   revise_asked: { turn: "t-4", message: 7, words: "Let Wren refuse the lantern.", revised: "\n\n## The turn revised (t-4)", lived: "\n\n## Who lived turn t-4" },
   saved_differs: { message: 4, released: "Wren waved.", saved: "Wren waved twice." },
   cut_short: { message: 4 },
+  tried_again: { kind: "timeout" },
   progress_missing: { time: 540000 },
   pictures_not_taken: { count: 2, messages: "3, 5" },
   parts_not_carried: { count: 1, messages: "4" },

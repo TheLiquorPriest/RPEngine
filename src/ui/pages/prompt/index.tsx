@@ -13,7 +13,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { TurnId } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
-import { onChatChange } from "../../live-watch";
+import { onChatChange } from "../../live/chat-refresh";
 import { type NoticeLines, useNoticeLines } from "../../notice-words";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";

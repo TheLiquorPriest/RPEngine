@@ -2,7 +2,8 @@
 // refuse what they refuse, and the writes are the engine lane's. Every name is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolCtx, ToolResult } from "../../../src/shared/host-contracts";
 import { engineTools } from "../../../src/iface/index";
 import { WorldService } from "../../../src/worlds/service";
 import { CHAT, dataOf, rig, texts, USER } from "../rig";

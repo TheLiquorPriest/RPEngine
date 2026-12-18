@@ -5,7 +5,7 @@
 // editing are RPH's (`promptMap.show`, `promptMap.edit`): nothing here touches the stored map, and each
 // edit is kept as his. A refusal is RPH's, in the words of `.prompts/prompt-map.md`.
 
-import type { PromptMapEdit, RawLayout, Scope } from "rp-harness/contract";
+import type { PromptMapEdit, RawLayout, Scope } from "../app/host-contracts";
 import { type PageSizes, route, RouteError, shape } from "../app";
 import { PLAYER } from "../play/owner-edits";
 import { isRecord } from "../shared/json";
@@ -65,9 +65,28 @@ export function promptOps(turns: Turns) {
     return { user, chat, session: run.session, turn };
   };
 
+  const prompt = async (scope:Scope & {turn:string}) => {
+    const carried = turns.prompts.carried(scope.user,scope.turn);
+    if (!carried) return;
+    const located = turns.prompts.located(scope.user,scope.turn);
+    const map = await turns.prompts.map(scope);
+    const part = ({message,start,end}:{message:number;start:number;end:number}) => {
+      const content = carried.prompt?.[message]?.content;
+      const text = typeof content === "string" ? content : content?.flatMap(b => isRecord(b) && typeof b.text === "string" ? [b.text] : []).join("") ?? "";
+      return text.slice(start,end);
+    };
+    const slices = located?.slices.map(slice => {
+      const match = map?.slices.find(m=>m.marker===slice.marker);
+      return {...slice,...match,text:slice.at.map(part).join("")};
+    }) ?? [];
+    const unclaimed = located?.unclaimed ?? carried.layout.messages.map(({length},message)=>({message,start:0,end:length}));
+    return { turn:scope.turn, preset:carried.layout.preset, mapped:!!map, slices,
+      notices:located?.notices ?? [{kind:"unmapped" as const}], front:located?.front ?? {length:0},
+      unclaimed:unclaimed.map(p=>({...p,text:part(p)})) };
+  };
   /** The map as found in the turn's prompt, with what RPE kept of its request beside it. */
   const shown = async (scope: Scope & { turn: string }) => {
-    const map = await turns.harness.promptMap.show(scope);
+    const map = await prompt(scope);
     if (map === undefined) throw new RouteError(404, `RPE no longer keeps the prompt of turn ${scope.turn}.`);
     const carried = turns.prompts.carried(scope.user, map.turn);
     return {
@@ -94,8 +113,24 @@ export function promptOps(turns: Turns) {
     /** One of the user's edits to the map as found in a turn's prompt, kept as theirs for every chat on the preset; the map as found again. A refusal is RPH's, in the words of `.prompts/prompt-map.md`. */
     async edit(user: string, chat: string, turn: string | undefined, body: PromptMapEdit) {
       const scope = scopeOf(user, chat, turn);
-      const edited = await turns.harness.promptMap.edit(scope, body, { id: PLAYER, definition: PLAYER });
-      if (edited.status === "refused") throw new RouteError(400, edited.words);
+      const map = await turns.prompts.map(scope);
+      if (!map) throw new RouteError(409,"unmapped");
+      const names = body.edit === "merge" ? body.markers : [body.marker];
+      const selected = map.slices.filter(s=>names.includes(s.marker));
+      const first = selected[0];
+      if (!first || selected.length !== names.length) throw new RouteError(409,"missing_marker");
+      first.edited = true;
+      switch (body.edit) {
+        case "line": first.line = body.line; break;
+        case "rename": first.marker = body.to; break;
+        case "kind": first.kind = body.to; break;
+        case "merge":
+          first.marker = body.as;
+          map.slices = map.slices.filter(s=>s === first || !selected.includes(s)); break;
+        case "split": map.slices.splice(map.slices.indexOf(first)+1,0,{...first,marker:body.second,find:{signature:body.at}}); break;
+      }
+      if (new Set(map.slices.map(s=>s.marker)).size !== map.slices.length) throw new RouteError(409,"duplicate_marker");
+      await turns.prompts.saveMap(scope,map,{id:PLAYER,definition:PLAYER});
       return shown(scope);
     },
     /** A history page's sizes: the turn list's own settings for the chat. */

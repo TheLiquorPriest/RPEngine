@@ -5,7 +5,7 @@
 // in force; a name in the `off:` list is in force nowhere. Every chat is served the same tree, with what
 // an invented migration put under `imported/` at the user's level, which RPH loads by no name.
 
-import type { LayerLevel } from "rp-harness/contract";
+import type { LayerLevel } from "rp-harness/contracts";
 import type { DiffRow, TreeDiffReply, TreeFileRow, StorageReply, SuggestionShown } from "../../../src/shared/api";
 import { FILES, NOTES, STACKS, STORAGE, SUGGESTIONS, TEXTS, TURN_DIFF } from "../../../test/ui/tree-recorded";
 

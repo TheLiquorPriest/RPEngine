@@ -4,7 +4,7 @@
 // back, unless other knowledge still gives it. Every name, book and word here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { CAST_DEFAULTS } from "../../src/cast/kit";
 import type { BookReader } from "../../src/cast/secrets";
 import { knowersOf } from "../../src/packs/minds/core/knowledge";

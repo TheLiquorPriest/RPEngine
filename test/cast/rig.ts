@@ -8,8 +8,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadGuidance, type TemplatePart } from "../../src/app/guidance";
-import type { AgentRef, HostTool, JsonObject, ToolResult } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import type { AgentRef, HostTool, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { WriteQueue } from "../../src/app/database";
 import { CAST_STORE_AREA, castTools, type CastDeps } from "../../src/cast/index";
 import { STORY_STORE_AREA } from "../../src/story";
@@ -242,8 +243,8 @@ export async function shippedLayouts(): Promise<{ layouts: Partial<Record<CastVi
   mkdirSync(join(dir, "files", "chats", "hero", "c1"), { recursive: true });
   mkdirSync(join(dir, "host", "chats", "c1"), { recursive: true });
   writeFileSync(join(dir, "host", "chats", "c1", "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: "u1" });
-  const guidance = loadGuidance(host.files, { user: "u1", chat: "c1", session: "s1" });
+  const files = guidanceFiles(dir, "u1");
+  const guidance = loadGuidance(files, { user: "u1", chat: "c1", session: "s1" });
   const layouts: Partial<Record<CastViewName, TemplatePart>> = {};
   for (const [view, part] of Object.entries(CAST_VIEWS)) {
     const loaded = await guidance.part(part);

@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import type { FileQuery, Found } from "rp-harness/contract";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import type { FileQuery, Found } from "rp-harness/contracts";
+import { KIT_SEED } from "./fixtures";
 import { type LaidTree, layTree } from "./fixtures";
 
 const FOLDERS = 20;
@@ -40,7 +40,7 @@ afterAll(async () => {
   await rm(place, { recursive: true, force: true });
 });
 
-async function timed(label: string, query: FileQuery): Promise<Found> {
+async function timed(label: string, query: FileQuery): Promise<Extract<Found, { status: "found" }>> {
   const started = performance.now();
   const found = await tree.port.find(scope, query);
   const ms = performance.now() - started;

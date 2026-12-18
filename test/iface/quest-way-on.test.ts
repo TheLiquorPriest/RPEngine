@@ -3,7 +3,7 @@
 // name here is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { trackStanding } from "../../src/engine/tracks";
 import { playAnswers } from "../../src/play/service";
 import { worldState } from "../../src/store/world-state";

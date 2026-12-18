@@ -11,7 +11,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { YAML } from "bun";
-import type { GuidanceKind, LayerLevel, Moved } from "rp-harness/contract";
+import type { GuidanceKind, LayerLevel, Moved } from "rp-harness/contracts";
 import { isMissing } from "../app/disk";
 import type { MovedExtras } from "../shared/moves";
 import { kindAt } from "./catalog";

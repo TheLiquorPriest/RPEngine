@@ -4,7 +4,7 @@
 // and is attached to the character's record as one more carried file, `minds`, which is given whole to its agent until it is filed, as
 // the character's old mind files are. Nothing here judges what the notes say.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../shared/json";
 import { type FactKind, knowledgeTracked, parseFactId } from "../shared/minds";
 

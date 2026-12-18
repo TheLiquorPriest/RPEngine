@@ -2,7 +2,7 @@
 // a chat's six facts and its bootstrap jobs, a batch start, and the builds as RPE says they stand. Every
 // name and number here is made up.
 
-import type { JobView } from "rp-harness/contract";
+import type { JobView } from "../../src/shared/api";
 import type { BootstrapBatchReply, BootstrapChatReply, BuildsReply, BuildsStatus } from "../../src/shared/api";
 import { CHAT } from "./records-recorded";
 

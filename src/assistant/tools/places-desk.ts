@@ -7,7 +7,7 @@
 // walk (`map_view`, `map_lay`, `map_place`, `map_edit`), which a talk of a chat finds with tool_search. Words: `.tools/<tool>.md`,
 // `.tools/places_desk.md`, `.prompts/places_desk-answers.md`.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import type { PlacesOps } from "../../places/routes";
 import { type Reply, TEXT, WHOLE } from "../../iface/kit";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";

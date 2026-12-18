@@ -10,7 +10,8 @@
 // path the read is at, each with the turn it was written on), as the lore map and a character's known lore do.
 
 import { isDeepStrictEqual } from "node:util";
-import type { AgentRef, LoreEntry, LoreHit, LorePort, LoreQuery, Scope } from "rp-harness/contract";
+import type { AgentRef, LoreEntry, LoreHit, LorePort, LoreQuery } from "../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import { renderTemplate } from "rp-harness/helpers";
 import type { LinesPart } from "../app/guidance";
 import { admitted, beforeDisclosure, checked, checkBytes, checkRead, guardRead, pack, verifyRead, type BookFile, type ReadBrief, type ReadLimits, readLimits, ReadRefused, type ToolReads } from "../app/workers/reads";

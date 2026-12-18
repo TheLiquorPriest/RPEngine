@@ -12,7 +12,8 @@
 //   tools, tool/family sources, and tool/right disagreements.
 // - `agents_given`: what each agent is given by name across scenarios, with runs that fell to general keys.
 
-import type { AgentWay, JsonObject, JsonValue, RunAs } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { AgentWay, RunAs } from "../../app/host-contracts";
 import type { AgentsReads } from "../../agents/routes";
 import { AGENT_WAYS, normalizeYamlFile } from "../../agents/inspect";
 import { NUMBER, OBJECT, oneOf, TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
@@ -326,7 +327,7 @@ export const family: AssistantFamily = {
                 scenarioGiven: listedScenario.map((a) => ({
                   name: a.name,
                   given: a.given,
-                  sources: (a.sources ?? []).filter((s) => s.key.startsWith("given.") || s.key.startsWith("opening.") || s.key.startsWith("pins.")),
+                  sources: (a.sources ?? []).filter((s: { key: string }) => s.key.startsWith("given.") || s.key.startsWith("opening.") || s.key.startsWith("pins.")),
                 })),
               }
             : {}),

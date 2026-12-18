@@ -8,7 +8,9 @@
 //   `build-further` job until that turn's reply goes out.
 
 import type { Database } from "bun:sqlite";
-import type { Harness, JobRefusal, JobStart, JobView, Log, Scope } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { JobRefusal, JobStart, JobView, Scope } from "../app/host-contracts";
+type Harness = import("./lane").PlacingHarness;
 import { RouteError } from "../app";
 import { loadGuidance } from "../app/guidance";
 import { own } from "../engine/pack-kit";
@@ -818,22 +820,6 @@ export class BuildFurtherService {
     const mode = settings.worldState.buildFurther;
     if (mode === "asked") return [];
 
-    const played = await this.#playedPlaces(user, chat, turn);
-    if (played.length === 0) return [];
-
-    const existing = new Map<string, string>();
-    try {
-      for (const r of this.d.db
-        .query<{ place_ref: string; status: string }, [string, string]>(
-          "SELECT place_ref, status FROM world_build_further WHERE user = ? AND chat = ?",
-        )
-        .all(user, chat)) {
-        existing.set(r.place_ref, r.status);
-      }
-    } catch {
-      return [];
-    }
-
     let courseText = "";
     if (mode === "weighed") {
       const notebook = await this.d.harness().windows.read(scope, "author/notebook").catch(() => undefined);
@@ -842,6 +828,9 @@ export class BuildFurtherService {
       if (courseText.trim() === "") return [];
     }
 
+    const played = await this.#playedPlaces(user, chat, turn);
+    if (played.length === 0) return [];
+    const existing = this.d.db.query("SELECT 1 FROM world_build_further WHERE user = ? AND chat = ? AND place_ref = ?");
     const namesByRef =
       mode === "weighed"
         ? await this.d.store.offThread(() => {
@@ -851,7 +840,7 @@ export class BuildFurtherService {
         : null;
     const results: BuildFurtherStartResult[] = [];
     for (const ref of played) {
-      if (existing.has(ref)) continue;
+      if (existing.get(user, chat, ref)) continue;
       if (mode === "weighed") {
         const id = ref.slice("place:".length).toLowerCase();
         const name = (namesByRef?.get(ref) ?? id).toLowerCase();

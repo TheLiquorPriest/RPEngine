@@ -10,7 +10,8 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, FilesPort, JsonObject, Scope, ToolCtx } from "rp-harness/contract";
+import type { AgentRef, ToolCtx } from "../../src/shared/host-contracts";
+import type { FilesPort, JsonObject, Scope } from "rp-harness/contracts";
 import { lineLog } from "../../src/app";
 import { WriteQueue } from "../../src/app/database";
 import { Workers } from "../../src/app/workers/pool";
@@ -654,7 +655,7 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
         store: h.store,
         runs: new Runs(h.db, h.writes),
         files,
-        windows: () => ({ read: async () => undefined }),
+        windows: () => ({ read: async () => undefined, list: async () => [] }),
         live: () => ({ waiting: async () => [], running: () => [] }),
         now: () => 50_000,
         log: NO_LOG,
@@ -768,7 +769,7 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
         store: h.store,
         runs: new Runs(h.db, h.writes),
         files,
-        windows: () => ({ read: async () => undefined }),
+        windows: () => ({ read: async () => undefined, list: async () => [] }),
         live: () => ({ waiting: async () => [], running: () => [] }),
         now: () => 50_000,
         log: NO_LOG,
@@ -776,15 +777,7 @@ describe("WS4 (Part C): off-thread folds with 0 main-thread guardLong fallbacks"
       h.store.dropCaches();
       h.jobs.length = 0;
       h.logs.length = 0;
-      ledger.record({
-        seq: 1,
-        run: "run-spoke",
-        at: 50_100,
-        scope,
-        agent: { id: "char-1", definition: "character", key: "character:bram", plays: "Bram" },
-        event: { kind: "spoke", to: "keeper", text: "I would not have left the hearth so soon.", wait: false, wake: false, urgent: false },
-      });
-      await ledger.settled();
+      await ledger.read(scope.user, scope.chat, scope.turn!);
       expect(guardWarnings(h.logs)).toEqual([]);
 
       // 3. Cold `givenViews` -> `castNamed` -> `castText` -> `stageAt`.

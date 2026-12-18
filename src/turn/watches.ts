@@ -1,42 +1,24 @@
-// Helpers for reading current watch snapshots (`watchLive`, `watchTaskGraph`) on demand so pages opening
-// late or after an RPE restart see waiting calls, generation retries, helpers at work, and parked state
-// straight from RPH's durable seats without duplicating watch lifecycle boilerplate across routes.
-
-import type { ConversationLiveState, ConversationTarget, TaskGraphSnapshot, WatchesApi, WatchSeatTarget } from "rp-harness/contract";
+// PLAN §3. The daemon owns both task state and the live Pi record.
+import type { SessionSnapshot } from "rp-harness/client";
+type Seat = { user: string; chat?: string; session?: string; run?: string };
+type Snapshot = (target: Seat) => Promise<SessionSnapshot | undefined>;
+type TaskGraphSnapshot = SessionSnapshot["taskGraph"];
+type ConversationLiveState = {
+  generation?: { attempt: number; retry?: { at: number; error: string } };
+  tools?: LiveWatchSummary["tools"]; nestedTools?: LiveWatchSummary["tools"];
+  runFailure?: LiveWatchSummary["failure"];
+};
+export async function readLiveDoc(snapshot: Snapshot, target: Seat) {
+  return (await snapshot(target))?.view.docs["pi.live"] as ConversationLiveState ?? null;
+}
+export async function readTaskGraph(snapshot: Snapshot, target: Seat) {
+  return (await snapshot(target))?.taskGraph ?? null;
+}
 import type { Infer } from "../app";
 import { liveWatchSummaryShape, taskGraphNodeShape } from "../app";
 
 export type LiveWatchSummary = Infer<typeof liveWatchSummaryShape>;
 export type TaskGraphNodeSummary = Infer<typeof taskGraphNodeShape>;
-
-/** Reads one `ConversationLiveState` snapshot via `WatchesApi.watchLive`, returning `null` if unavailable. */
-export async function readLiveDoc(watches: WatchesApi, target: ConversationTarget): Promise<ConversationLiveState | null> {
-  let snap: ConversationLiveState | null = null;
-  try {
-    const sub = await watches.watchLive(target, (live) => {
-      snap = live;
-    });
-    await sub.stop();
-  } catch {
-    return null;
-  }
-  return snap;
-}
-
-/** Reads one `TaskGraphSnapshot` via `WatchesApi.watchTaskGraph`, returning `null` if unavailable. */
-export async function readTaskGraph(watches: WatchesApi, target: WatchSeatTarget): Promise<TaskGraphSnapshot | null> {
-  let snap: TaskGraphSnapshot | null = null;
-  try {
-    const sub = await watches.watchTaskGraph(target, (graph) => {
-      snap = graph;
-    });
-    await sub.stop();
-  } catch {
-    return null;
-  }
-  return snap;
-}
-
 /** Condenses `ConversationLiveState` into a route-safe summary for Live, Turn, and Jobs pages. */
 export function summarizeLiveDoc(run: string, doc: ConversationLiveState | null): LiveWatchSummary | null {
   if (doc === null) return null;

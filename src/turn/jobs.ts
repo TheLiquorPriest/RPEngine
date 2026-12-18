@@ -5,7 +5,7 @@
 // §10.9); that turn is told how the job ended, and the store's record of when it ended places both alike.
 
 import type { Database } from "bun:sqlite";
-import type { JobState, JobView } from "rp-harness/contract";
+import type { JobState, JobView } from "../app/host-contracts";
 import { type Infer, jobRow, liveKind, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { PAGE_SETTINGS } from "../app/page-settings";

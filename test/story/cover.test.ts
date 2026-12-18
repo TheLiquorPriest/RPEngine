@@ -3,8 +3,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Guidance, loadGuidance } from "../../src/app/guidance";
-import type { FactValue } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import type { FactValue } from "../../src/shared/host-contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { STORY_FACT_DEFS, storyCoverage, storyFacts } from "../../src/story/index";
 import { historyWindow, WINDOW_DEFAULTS, type WindowSettings } from "../../src/story/window/index";
 import { CHAT, openTable, type Table, USER } from "./rig";
@@ -25,8 +25,8 @@ beforeAll(async () => {
   mkdirSync(join(dir, "files", "chats", "hero", CHAT), { recursive: true });
   mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
   await Bun.write(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: USER });
-  guidance = loadGuidance(host.files, SCOPE);
+  const files = guidanceFiles(dir, USER);
+  guidance = loadGuidance(files, SCOPE);
 });
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

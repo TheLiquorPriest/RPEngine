@@ -1,7 +1,8 @@
 // §5.recovery and §5.contracts. Existing domain writers enter the same transaction
 // that records their links, typed result, originals, disposition and publication.
 import type { Database } from "bun:sqlite";
-import type { EffectIntent, JsonValue, Receipt, Ref } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
+import type { EffectIntent, Receipt, Ref } from "../app/host-contracts";
 import { Participants } from "./evidence/fences";
 import type { ChangeSet, Command, EffectOutcome, Entry, Request } from "./evidence/journal";
 import { digest, EvidenceError, ReadBudget, requireEvidence, same } from "./evidence/scope";

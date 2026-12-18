@@ -8,7 +8,8 @@
 // run the same way, as a call of one operation (`readOperation`, `runOperations`); it names its
 // lane, so RPH's gate asks the user's setting for it before it runs, and it is not asked again here.
 
-import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
+import type { CallLane } from "../shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { placeOfEntity } from "../engine/scope";
 import type { PathEvent } from "../engine/thing-gm";
 import { exactThingName, itemAdviceFits, tidyFindings } from "../engine/thing-tidy";

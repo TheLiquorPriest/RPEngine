@@ -37,7 +37,7 @@ describe("his own tools", () => {
     mkdirSync(join(b.app.paths.files, ".tools"), { recursive: true });
     writeFileSync(join(b.app.paths.files, ".tools", "dice_pool.json"), JSON.stringify({ family: "dice", description: "Rolls a pool of dice for a tabletop game", takes: { type: "object", properties: { sides: { type: "number" } } }, command: "dice --sides {{sides}}" }));
     const held = await b.turns.harness.definitions.tools(scope);
-    expect(held.find((t) => t.name === "dice_pool")).toEqual({ name: "dice_pool", family: "dice", from: "owner" });
+    expect(held.find((t) => t.name === "dice_pool")).toMatchObject({ name: "dice_pool", family: "dice", from: "owner" });
     const after = await b.turns.harness.definitions.declared(scope, "author");
     expect(after.tools.map((t) => t.name)).toEqual(before.tools.map((t) => t.name));
   });

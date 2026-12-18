@@ -7,7 +7,7 @@
 // standard not given. A place built by `stage` is never counted toward `placeCap`, and `stage` never
 // refuses for want of detail.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { hasOwn, isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { MAP_DEFAULTS } from "../shared/map-config";

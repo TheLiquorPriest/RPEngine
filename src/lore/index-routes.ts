@@ -7,7 +7,8 @@
 // through `lore_index_write`. Code never starts one itself (plan §13.5): this is his press, or the Assistant's lore_index_now on his word. The jobs are listed with the
 // chat's others by the jobs routes, the indexer's by its definition's name.
 
-import type { DefinitionsApi, JobRefusal, JobsApi, Scope } from "rp-harness/contract";
+import type { DefinitionsApi, JobRefusal, JobsApi } from "../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import { type Infer, RouteError, route, shape } from "../app";
 import { loreKindOf } from "../shared/lore-kinds";
 import { BINDING_BYS } from "./bindings";

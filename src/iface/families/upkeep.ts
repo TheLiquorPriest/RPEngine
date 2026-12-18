@@ -3,7 +3,7 @@
 // done are the call's, and a payment is made only when a payer is named, for the amount the call gives.
 // What the world's tables price the work at is given as data and never charged by code.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { own } from "../../engine/pack-kit";
 import { fuelCents, serviceCents } from "../../packs/vehicles/core";
 import { formatMoney } from "../../shared/world";

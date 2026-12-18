@@ -25,7 +25,6 @@ A route that pages takes `limit` and `cursor` in its query and answers `{ items,
 - [Sessions](#sessions)
 - [Jobs](#jobs)
 - [Agents](#agents)
-- [The Assistant's threads](#the-assistants-threads)
 - [Rules](#rules)
 - [Connections](#connections)
 - [Settings](#settings)
@@ -3079,6 +3078,58 @@ Asks one standing session to put itself in order (for: tidy), lets its earlier p
 | Reply | [`SessionTidyReply`](#sessiontidyreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
+### `GET /api/v1/rph/changes/:change`
+
+Show a change, its description and the other changes undone with it.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `change` |
+| Query | none |
+| Body | none |
+| Reply | `{ change: number; op: string; chat: string | null; words: string | null; with: number[]; undone: boolean }` |
+
+### `POST /api/v1/rph/changes/:change/undo`
+
+Undo a change and its atomic unit once.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `change` |
+| Query | none |
+| Body | none |
+| Reply | `{ undone: number[]; alreadyUndone: boolean; words: string | null }` |
+
+### `GET /api/v1/rph/sessions`
+
+List embedded RPH sessions, supporting ?chat=none for chatless sessions or ?chat=<id> for a specific chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`<br>`kind` (may be left out): `"chat" | "assistant" | "job" | "story" | "standing"`<br>`archived` (may be left out): `boolean`<br>`limit` (may be left out): `number` |
+| Body | none |
+| Reply | `{ sessions: ({ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number })[] }` |
+
+### `POST /api/v1/rph/sessions`
+
+Create a new session in RPE's embedded RPH catalog.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | `{ kind?: "chat" | "assistant" | "job" | "story" | "standing"; title?: string; scope?: { [key: string]: string } }` |
+| Reply | `{ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number }` |
+
 ### `GET /api/v1/sessions/measurements`
 
 The kept reports of the session measurement, newest received first, a page at a time: each with when it ran, the connection and model it ran on, the judging connection and whether its recommendation is written. One report whole is read by its id.
@@ -3771,151 +3822,6 @@ What each agent definition in force for a chat is given by name, each name's kin
 | Reply | [`GivenReply`](#givenreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
-## The Assistant's threads
-
-### `GET /api/v1/talks`
-
-Lists Assistant threads for this chat or for no chat, newest opening first. Stored conversations are indexed on demand. If only an opening is available, its owner can select it separately to inspect unverified local history.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | none |
-| Query | `chat`: `string`, A chat's id, or `none` for the threads of no chat<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
-| Body | none |
-| Reply | `{ items: (TalkShown | { kind: "earlier"; id: string; chat: string | null; opened: number; selection: string | null })[]; next: string | null }`, a page at a time |
-
-### `POST /api/v1/talks`
-
-Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message. Answers the thread at once; the agent's answer comes on the live socket as it is written.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
-| Params | none |
-| Query | none |
-| Body | [`TalkOpen`](#talkopen) |
-| Reply | [`TalkReply`](#talkreply) |
-
-### `GET /api/v1/talks/:talk`
-
-A thread and a page of its entries, oldest first.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `talk` |
-| Query | `changeEntry` (may be left out): `string`<br>`changeAfter` (may be left out): `number`<br>`before` (may be left out): `string`<br>`after` (may be left out): `string`<br>`limit` (may be left out): `number` |
-| Body | none |
-| Reply | [`TalkRead`](#talkread) |
-
-### `POST /api/v1/talks/:talk/changes/:change/undo`
-
-Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `talk`, `change` |
-| Query | none |
-| Body | none |
-| Reply | [`UndoReply`](#undoreply) |
-
-### `POST /api/v1/talks/:talk/close`
-
-Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `talk` |
-| Query | `op` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string` |
-| Body | none |
-| Reply | `{ talk: TalkShown; receipt?: CommandReceipt }` |
-
-### `GET /api/v1/talks/:talk/close/:op`
-
-Reads one control receipt without sending the command again.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `talk`, `op` |
-| Query | none |
-| Body | none |
-| Reply | `{ receipt: CommandReceipt }` |
-
-### `POST /api/v1/talks/:talk/earlier`
-
-Shows completed plain-text exchanges from an earlier local thread to its owner. The wording and completeness are unverified. Opening this view leaves the thread closed.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
-| Params | `talk` |
-| Query | none |
-| Body | `{ chat: string | null; selection: string; custody: true }` |
-| Reply | `{ kind: "unavailable" } | { kind: "unverified"; exchanges: { question: string; answer: string }[] }` |
-
-### `GET /api/v1/talks/:talk/entries/:entry/range`
-
-TalkEntryShown
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `talk`, `entry` |
-| Query | `field`: `"text" | "thinking" | "arguments" | "answer"`<br>`revision`: `string`<br>`generation`: `string`<br>`epoch`: `string`<br>`from`: `number`<br>`to`: `number`<br>`after` (may be left out): `string` |
-| Body | none |
-| Reply | `{ generation: string; epoch: string; revision: string; field: string; from: number; to: number; total?: number; text?: string; missing: { from: number; to: number }[]; unavailable?: string; next?: number; cursor?: string }` |
-
-### `POST /api/v1/talks/:talk/messages`
-
-Sends a message to one of his threads: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
-| Params | `talk` |
-| Query | none |
-| Body | [`TalkMessage`](#talkmessage) |
-| Reply | [`TalkReply`](#talkreply) |
-
-### `POST /api/v1/talks/:talk/stop`
-
-TalkStopped
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `talk` |
-| Query | `op` (may be left out): `string`<br>`run` (may be left out): `string`<br>`generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`epoch` (may be left out): `string` |
-| Body | none |
-| Reply | [`TalkStopped`](#talkstopped) |
-
-### `GET /api/v1/talks/:talk/work`
-
-The work of his Assistant and its helpers in this thread's current or latest recorded run, with the questions they asked.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `talk` |
-| Query | `after` (may be left out): `string`<br>`limit` (may be left out): `number` |
-| Body | none |
-| Reply | [`TalkWork`](#talkwork) |
-
 ## Rules
 
 ### `POST /api/v1/chats/:chat/rules/:name/test`
@@ -4030,6 +3936,19 @@ Changes a connection, whole: a field left out is cleared; its key stays when the
 ### `DELETE /api/v1/connections/:id`
 
 Removes a connection, and its key.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id` |
+| Query | none |
+| Body | none |
+| Reply | nothing (204) |
+
+### `POST /api/v1/connections/:id/default`
+
+Makes a connection the default.
 
 | | |
 |---|---|
@@ -5348,6 +5267,19 @@ Receives an MCP server OAuth 2.1 browser redirect, completes the sign-in with th
 | Params | none |
 | Answers | an HTML completion page stating whether signing in to the MCP server succeeded or why it did not, with no tokens or codes |
 
+### `GET /api/v1/rph/health`
+
+Health and worker status of RPE's embedded RPH 2.1.1 daemon.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | none |
+| Body | none |
+| Reply | `{ ok: boolean; version: string; pid: number; workerMode: "plugins" | "prebuilt"; uptimeMs: number; workers: { [key: string]: JsonValue } }` |
+
 ### `GET /api/v1/service`
 
 How RPE runs: under its service or by hand, since when, where it listens, its build, whether its service put the known-good copy back, and the memory it holds now against its service's limit.
@@ -5555,6 +5487,39 @@ Every thing that runs a command or calls out that the page's own user has listed
 | Query | none |
 | Body | none |
 | Reply | [`BuildsStatus`](#buildsstatus) |
+
+### `GET /mcp`
+
+RPH Streamable HTTP MCP GET endpoint.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Answers | 405 or MCP session stream response |
+
+### `POST /mcp`
+
+RPH Streamable HTTP MCP endpoint with RPE domain actions.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Answers | JSON-RPC 2.0 response or SSE stream per MCP specification |
+
+### `DELETE /mcp`
+
+Close an active Streamable HTTP MCP session.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Answers | 204 when closed, 404 when session is missing |
 
 ## The live socket
 
@@ -5922,6 +5887,19 @@ Reads one control receipt without sending the command again.
 | Body | none |
 | Reply | `{ receipt: CommandReceipt }` |
 
+### `POST /api/v1/rph/chord`
+
+Tunnel client-to-daemon Chord frames (open, send, close) when operating over Lumiverse's HTTP relay.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | `{ op: "open" | "send" | "close"; linkId: string; frame?: string }` |
+| Reply | `{ ok: boolean; linkId: string }` |
+
 ### `POST /api/v1/runs/:run/agents/:agent/answer`
 
 Answers one open player question.
@@ -6056,45 +6034,6 @@ Resolve comma-separated sequence numbers to immutable event and field references
 | Reply | [`BoardRead`](#boardread) |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
-### `GET /api/v1/work`
-
-Lists assignments for one session.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | none |
-| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`revision` (may be left out): `string` |
-| Body | none |
-| Reply | [`WorkPageView`](#workpageview) |
-
-### `GET /api/v1/work/:assignment`
-
-Reads the pieces of an assignment.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `assignment` |
-| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`revision` (may be left out): `string` |
-| Body | none |
-| Reply | [`WorkPageView`](#workpageview) |
-
-### `POST /api/v1/work/:assignment/commands`
-
-Addresses one work command or rejoins its receipt.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
-| Params | `assignment` |
-| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string` |
-| Body | [`WorkCommandPress`](#workcommandpress) |
-| Reply | [`WorkCommandDecision`](#workcommanddecision) |
-
 ### `GET /api/v1/work/:assignment/contracts`
 
 Read current or historical requirements for a specific assignment attempt.
@@ -6137,44 +6076,16 @@ Inspect a protected action without changing the work.
 | Reply | [`PaneCheck`](#panecheck) |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
-### `GET /api/v1/work/:assignment/details`
+### `GET /chord`
 
-Reads a section at its assignment and item revisions.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `assignment` |
-| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`revision`: `string`<br>`piece` (may be left out): `string`<br>`pieceRev` (may be left out): `string`<br>`join` (may be left out): `string`<br>`joinRev` (may be left out): `string`<br>`section`: `"joins" | "subscriptions" | "ready" | "pending" | "attempts" | "waits" | "partials" | "questions" | "effects" | "deliveries"` |
-| Body | none |
-| Reply | [`WorkPageView`](#workpageview) |
-
-### `GET /api/v1/work/:assignment/events`
-
-Reads ordered events for an assignment.
+Direct authenticated Chord WebSocket endpoint for rp-harness/client and rp-harness/ui.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
-| Params | `assignment` |
-| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`cursor` (may be left out): `string`<br>`limit` (may be left out): `number`<br>`after` (may be left out): `string`<br>`check` (may be left out): `boolean` |
-| Body | none |
-| Reply | [`WorkPageView`](#workpageview) |
-
-### `GET /api/v1/work/:assignment/pieces/:piece/result`
-
-Reads a range of one immutable result.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `assignment`, `piece` |
-| Query | `space`: `string`<br>`owner`: `string`<br>`session`: `string`<br>`chat` (may be left out): `string`<br>`revision`: `string`<br>`attempt`: `string`<br>`from`: `number`<br>`to`: `number`<br>`cursor` (may be left out): `string` |
-| Body | none |
-| Reply | `{ revision: string; from: number; to: number; text?: string; provisional: boolean; missing: { from: number; to: number }[]; next?: number; cursor?: string }` |
+| Params | none |
+| Answers | a binary WebSocket on protocol rpe.chord; 426 if not a WebSocket upgrade, 400 if subprotocols omit rpe.chord |
 
 ## The web UI
 
@@ -6201,12 +6112,12 @@ What a page following a chat on `/api/v1/live` is sent: each event is `{ chat, s
 | `released` | [`ReplyReleased`](#replyreleased) | A run's reply began to go out to the chat (its first text, or the harness's release, whichever came first), told at that moment while the run may go on. |
 | `state` | `Record<string, never>` | The chat's state changed, and a page reads it again. A newer one replaces one a page has not taken yet. |
 | `handler_failed` | `{ op: string; error: string; turn: string; change: number | null }` | An engine handler failed on a change of this chat, which is recorded as not applied: the operation, the handler's error, the turn and the change (null for one never kept). |
+| `rph.chord` | `{ linkId: string; frame?: string; closed?: boolean }` | A daemon-to-client Chord binary frame or link-close notice carried over Lumiverse's live relay. |
 | `requests` | `{ waiting: number }` | What waits in the chat, asked for beside the player's words, changed: how many requests wait now; a page reads them again. |
 | `folder` | `{ turn: string; path: string }` | A turn's folder gained or changed a file: the turn and the file's path; a page reads the folder again. |
 | `job` | `{ job: JobRow }` | One of his jobs changed: its row as a list shows it now; its whole is read by its id. |
 | `empty_reply` | `{ turn: string; message: string; off: boolean }` | A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it. |
 | `turn_halted` | `{ turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true }` | A turn of the chat stopped before it finished and its work can be gone on with, by its turn, the message its reply went to (null where Lumiverse kept none) and why it stopped; or such a turn was gone on with to its end or let go (`gone`). The line under its reply, the HUD and the drawer offer Resume while it stands. |
-| `talk` | `{ talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue }` | What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. |
 | `whole_files` | `{ waiting: boolean }` | Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build changed. |
 | `history_hide` | `{ state: "done" | "failed"; words?: string; hidden?: number; shown?: number }` | RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. |
 | `world` | [`WorldChanged`](#worldchanged) | A world of his changed: the page reads what it shows of that world again. |
@@ -10322,7 +10233,7 @@ export interface LiveBatch {
 One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it.
 
 ```ts
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "whole_files"; at: number; data: { waiting: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "rph.chord"; at: number; data: { linkId: string; frame?: string; closed?: boolean } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "whole_files"; at: number; data: { waiting: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 ```
 
 ### `LiveMessage`
@@ -14902,177 +14813,6 @@ What a level may set a setting to: one of RPH's shapes; a table of names, each t
 export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: true } | { type: "records"; fields: readonly { name: string; takes: SettingTakes; about: string }[] };
 ```
 
-### `TalkAsk`
-
-A question from an agent, timed from its first presentation. Only an exact question in the current work and still waiting in storage has an actionable approval.
-
-```ts
-export interface TalkAsk {
-  question: string | null;
-  agent: string;
-  callId: string;
-  tool: string;
-  lane: string;
-  since: number;
-  approval: string | null;
-  answer: { go: boolean } | null;
-}
-```
-
-### `TalkChangeWords`
-
-One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.
-
-```ts
-export interface TalkChangeWords {
-  change: number;
-  op: string;
-  words: string | null;
-  with: number[];
-  unitSize?: number;
-}
-```
-
-### `TalkEntryShown`
-
-One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.
-
-```ts
-export type TalkEntryShown = { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[]; changeState?: "uncertain" | "malformed" | "oversize" | "pending"; changeNext?: number };
-```
-
-### `TalkMessage`
-
-A message to a thread.
-
-```ts
-export interface TalkMessage {
-  message: string;
-  correction?: { id: string; rev: string; continuation?: { run: string; cursor: string } };
-}
-```
-
-### `TalkOpen`
-
-A new thread: the chat it is of (null: of no chat) and his first message.
-
-```ts
-export interface TalkOpen {
-  chat: string | null;
-  message: string;
-}
-```
-
-### `TalkRead`
-
-A thread and a page of its entries, oldest first. A recent page shows only words delivered during this service run. It cannot establish complete history or permission to act.
-
-```ts
-export interface TalkRead {
-  talk: TalkShown;
-  entries: TalkEntryShown[];
-  before: string | null;
-  source?: "recent";
-  pageGeneration?: string;
-  next?: string;
-  asOf?: string;
-  unavailable?: string;
-  gaps?: { from: string; to: string; reason: string }[];
-}
-```
-
-### `TalkReply`
-
-A thread as it stands.
-
-```ts
-export interface TalkReply {
-  talk: TalkShown;
-}
-```
-
-### `TalkShown`
-
-One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.
-
-```ts
-export interface TalkShown {
-  id: string;
-  chat: string | null;
-  agent: string;
-  opened: number;
-  last: number;
-  state: "open" | "closed";
-  run: string | null;
-  first: string;
-  generation?: string;
-  epoch?: string;
-  rev?: string;
-  firstSize?: number;
-  firstRevision?: string;
-  indexState?: string;
-  restartFailures?: number;
-  stoppable?: { run: string; generation: string; rev: string; epoch: string };
-}
-```
-
-### `TalkStopped`
-
-Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.
-
-```ts
-export interface TalkStopped {
-  stopped: boolean;
-  talk: TalkShown;
-  op: string;
-  state: string;
-  receipt: CommandReceipt;
-}
-```
-
-### `TalkWork`
-
-The current or latest recorded Assistant run, through seq inclusive. Null run means no record was found. Read again on reconnect.
-
-```ts
-export interface TalkWork {
-  run: string | null;
-  seq: number;
-  /** Server time in milliseconds when read, for elapsed waits. */
-  now?: number;
-  ended: boolean;
-  unavailable?: true;
-  reason?: string;
-  generation?: string;
-  high?: number;
-  next?: string;
-  asOf?: string;
-  gaps?: { from: number; to: number; reason: string }[];
-  agents: TalkWorker[];
-  asks: TalkAsk[];
-}
-```
-
-### `TalkWorker`
-
-One stint of an agent in the thread's latest work. A kept helper may be called again. Its own outcome, partial words, result and provider summary are independent of the parent reply. An absent outcome is not success.
-
-```ts
-export interface TalkWorker {
-  id: string;
-  stint: string;
-  name: string;
-  parent: { run: string; agent: string; call: string } | null;
-  status: "done" | "asked" | "limit" | "stopped" | "failed" | null;
-  model: { name: string; since: number } | null;
-  tools: { run: string; call: string; name: string; since: number }[];
-  summary: string | null;
-  partial: string | null;
-  result: string | null;
-  failure: string | null;
-}
-```
-
 ### `TapAsk`
 
 A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property").
@@ -16326,42 +16066,6 @@ How long a shared window lives: the turn, the scene, or the chat.
 export type WindowLife = "turn" | "scene" | "chat";
 ```
 
-### `WorkCommandDecision`
-
-The disposition of a work operation.
-
-```ts
-export interface WorkCommandDecision {
-  op: string;
-  state: "pending" | "staged" | "applied" | "committed" | "placed" | "declined" | "refused" | "conflict" | "uncertain" | "superseded" | "reversed" | "stale" | "cancelled" | "unavailable";
-  assignment?: string;
-  attempt?: string;
-  message?: string;
-  join?: string;
-  subscription?: string;
-  delivery?: "queued" | "admitted" | "sent" | "acknowledged" | "superseded" | "rejected" | "undeliverable";
-  survivors?: { assignment: string; piece?: string; attempt: string }[];
-}
-```
-
-### `WorkCommandPress`
-
-One authorized operation on an observed target.
-
-```ts
-export interface WorkCommandPress {
-  op: string;
-  action: "subscribe" | "unsubscribe" | "join" | "detach" | "transfer" | "steer" | "answer" | "cancel" | "resume" | "retry";
-  revision: string;
-  generation: string;
-  piece?: string;
-  attempt?: string;
-  submission?: string;
-  recipient?: string;
-  recipientGeneration?: string;
-}
-```
-
 ### `WorkflowView`
 
 A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them.
@@ -16376,20 +16080,6 @@ export interface WorkflowView {
   situations?: string[];
   phases: { name: string; line: string; skills?: string[] }[];
   header: { [key: string]: JsonValue };
-}
-```
-
-### `WorkPageView`
-
-One authorized page at its pinned revision.
-
-```ts
-export interface WorkPageView {
-  revision: string;
-  next?: string;
-  incomplete: boolean;
-  state?: string;
-  items: { id: string; revision?: string; state?: string; attempt?: string; generation?: string; submission?: string; piece?: string; slot?: number; at?: number; freshness?: string; result?: { revision: string; attempt: string; provisional: boolean }; partial?: { revision: string; attempt: string; provisional: boolean }; interrupt?: string; nextDue?: number }[];
 }
 ```
 

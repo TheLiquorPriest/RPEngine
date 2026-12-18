@@ -5,7 +5,7 @@
 // they refuse is what the engine would (a name a place beside it goes by, a place that is not empty, a way a map draws); what does not
 // add up is reported, and a place or way that is not there is answered with its near names.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { hashParts } from "../../shared/hash";
 import { hasOwn, safeKey } from "../../shared/json";
 import { TRAVEL_MODES } from "../../shared/maps";

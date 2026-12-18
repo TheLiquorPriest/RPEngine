@@ -123,8 +123,8 @@ function verifySource(root: string, repo: string, commit: string, tag: string, t
   if (read(installed, ".bun-tag").trim() !== "TheLiquorPriest-RPHarness-" + commit.slice(0, 7) ||
       pinProblems(root, repo, "after-publishing").length) throw new Error("rp-harness source");
   const pkg = JSON.parse(read(installed, "package.json"));
-  const path = join(installed, pkg.exports["./contract"]);
-  if (!expected.has(relative(installed, path)) || Bun.resolveSync("rp-harness/contract", import.meta.dir) !== path ||
+  const path = join(installed, pkg.exports["./contracts"]);
+  if (!expected.has(relative(installed, path)) || Bun.resolveSync("rp-harness/contracts", import.meta.dir) !== path ||
       Bun.resolveSync("rp-harness/package.json", import.meta.dir) !== join(installed, "package.json")) {
     throw new Error("rp-harness contract resolution");
   }
@@ -154,7 +154,7 @@ export async function packageIdentity(root: string, id: string, commit: string |
     throw new Error("Harness release provenance");
   }
   const installed = verifySource(root, release.repository, pin, h.tag, h.tagObject);
-  const contract = await import("rp-harness/contract");
+  const contract = await import("rp-harness/contracts");
   if (!("buildIdentity" in contract) || typeof contract.buildIdentity !== "function") throw new Error("rp-harness contract");
   const harness: unknown = contract.buildIdentity({ version: h.version, type: h.type, commit: pin, tag: h.tag, tagCommit: h.tagCommit });
   if (!isHarnessIdentity(harness) || harness.commit !== pin || harness.tag !== h.tag) throw new Error("rp-harness identity");

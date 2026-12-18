@@ -5,7 +5,7 @@
 // id at its place; a start that names a fight under way (by its id, or the place it is at) adds the fighters
 // named to it. A world rule that hears a fight's start, join or end is listed in the answer and not run.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { optionalService } from "../../engine/pack-kit";
 import type { ReadContext } from "../../engine/registry";
 import { rulesHearing } from "../../engine/rules";

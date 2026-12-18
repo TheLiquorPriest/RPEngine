@@ -2,7 +2,7 @@
 // odds for anyone, or why it cannot be tried, changing nothing. Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import type { WorldDoc } from "../../../src/shared/world";
 import { CHECK_TOOLS } from "../../../src/iface/families/checks";
 import { dataOf, texts } from "../rig";

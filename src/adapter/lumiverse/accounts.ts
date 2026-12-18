@@ -6,7 +6,7 @@
 // after at `GET /api/auth/get-session`, which answers null for one that has ended, and ended at `POST
 // /api/auth/sign-out`, which answers alike for one already ended.
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../shared/host-contracts";
 import { AccountRefused, type AccountSignedIn, type LumiverseAccounts } from "../../app/accounts";
 import { isRecord } from "../../shared/json";
 import { LumiverseError, LumiverseSession, type Fetch, type StoredSignIn } from "./session";

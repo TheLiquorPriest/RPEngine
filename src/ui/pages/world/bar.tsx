@@ -4,7 +4,7 @@
 
 import type { TurnRow } from "../../../shared/api";
 import { Button, Seg, type SegOption } from "../../../frontend/components";
-import { TURN_KIND_WORDS } from "../../trace-view";
+import { TURN_KIND_WORDS } from "../../live/turn-words";
 import { when } from "../../words";
 
 /** The views of the World page: what stands now, the world a sort at a time, the tree, the state as the Author was given it, and what changed between two turns. */

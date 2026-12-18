@@ -21,7 +21,7 @@ import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
 import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, SearchField, Section } from "../../frontend/components";
 import { isJoined, replyOf, type RpeClient } from "../client";
-import { onChatChange } from "../live-watch";
+import { onChatChange } from "../live/chat-refresh";
 import { EntryCard, type EntryCardProps, Fields, type StrikeAsk, writeWords } from "../records";
 import { counted, errorWords, num } from "../words";
 import type { PageEntry } from "../page-entry";

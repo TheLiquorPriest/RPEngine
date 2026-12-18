@@ -8,7 +8,8 @@
 
 import type { Database } from "bun:sqlite";
 import { expiryFilter } from "../app/retained";
-import type { JobPage, JobQuery, JobRecords, JobView, JsonValue, StorePort, UserScope } from "rp-harness/contract";
+import type { JsonValue, UserScope } from "rp-harness/contracts";
+import type { JobPage, JobQuery, JobRecords, JobView, StorePort } from "../app/host-contracts";
 
 /** How RPE's database takes a write: the application's write queue. */
 export interface Writes {

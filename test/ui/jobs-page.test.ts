@@ -20,10 +20,10 @@ describe("the jobs listed", () => {
 });
 
 describe("the job open follows its end", () => {
-  test("its run's end or a change of it on its chat's channel, RPE's word of it, or words dropped before a batch read it again; another run's records do not", () => {
+  test("only job changes and subscription gaps invalidate the record", () => {
     const traced = (run: string, kind: string): LiveEvent => ({ chat: "c1", seq: 5, kind: "trace", at: 0, data: { seq: 3, run, at: 0, scope: { user: "u", chat: "c1", session: "s" }, event: { kind } } }) as unknown as LiveEvent;
-    expect(jobHeard([traced("job-1", "run_ended")], null, "job-1")).toBe(true);
-    expect(jobHeard([traced("job-1", "job")], null, "job-1")).toBe(true);
+    expect(jobHeard([traced("job-1", "run_ended")], null, "job-1")).toBe(false);
+    expect(jobHeard([traced("job-1", "job")], null, "job-1")).toBe(false);
     expect(jobHeard([{ chat: "~jobs", seq: 2, kind: "job", at: 0, data: { job: job("job-1", "done") } } as unknown as LiveEvent], null, "job-1")).toBe(true);
     expect(jobHeard([traced("job-1", "call_started"), traced("job-2", "run_ended")], null, "job-1")).toBe(false);
     expect(jobHeard([], { from: 4, to: 9 }, "job-1")).toBe(true);
@@ -31,10 +31,10 @@ describe("the job open follows its end", () => {
 });
 
 describe("what he may do with a job where it stands", () => {
-  test("a waiting job is held or cancelled, a running one paused, spoken to or cancelled, one that asks answered, a failed or cancelled one started again or resumed, one stopped at a limit carried on", () => {
+  test("a waiting job is held or cancelled, a running one paused or cancelled, one that asks answered, a failed or cancelled one started again or resumed, one stopped at a limit carried on", () => {
     expect(controlsOf(job("a", "queued"))).toMatchObject({ cancel: true, hold: true, pause: false });
-    expect(controlsOf(job("a", "running"))).toMatchObject({ cancel: true, pause: true, word: true, hold: false });
-    expect(controlsOf(job("a", "asking"))).toMatchObject({ answer: true, word: true });
+    expect(controlsOf(job("a", "running"))).toMatchObject({ cancel: true, pause: true, hold: false });
+    expect(controlsOf(job("a", "asking"))).toMatchObject({ answer: true });
     expect(controlsOf(job("a", "held"))).toMatchObject({ release: true });
     expect(controlsOf(job("a", "failed"))).toMatchObject({ restart: true, resume: true, cancel: false, carryOn: false });
     expect(controlsOf(job("a", "cancelled"))).toMatchObject({ restart: true, resume: true });

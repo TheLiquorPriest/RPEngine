@@ -4,7 +4,7 @@
 // `promptMapFields` gives, for a learned map and for a prompt not mapped yet. Every name is invented.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import type { PromptMap, RawLayout } from "rp-harness/contract";
+import type { PromptMap, RawLayout } from "../../src/shared/host-contracts";
 import { promptMapFields } from "../../src/tree/generated";
 import { openSet, type OpenSet, shippedTexts } from "./set";
 

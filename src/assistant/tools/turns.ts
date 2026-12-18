@@ -4,7 +4,7 @@
 // agent, purpose, part, chat and day. The tools call the routes' own functions (`turnOps`, `usageOps`, `reviewOps`), so a turn is read and
 // a change undone exactly as the pages do it. Every figure is a count of tokens, weighed as the settings weigh them, never money.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import { TEXT, WHOLE } from "../../iface/kit";
 import { JoinedTurnError } from "../../store";
 import { reviewOps } from "../../turn/review";

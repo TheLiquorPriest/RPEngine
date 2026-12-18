@@ -30,7 +30,7 @@ import { openRig, REPLY_WORDS, type RigActs } from "../../../scripts/proof/rig/h
 import type { Delays } from "../../../scripts/proof/rig/scripts";
 import { releaseUi } from "../../../scripts/proof/rig/ui";
 import { measuredRows, median, type FloorRun, type Form, type Row } from "../../../scripts/testbed/floor-measure";
-import type { Answer, Piece, RecordedRequest, Reply } from "rp-harness/testing/rig";
+import { type Answer, ruling } from "../../../scripts/proof/rig/scripts";
 import { recordOf } from "./replay";
 
 const ROOT = resolve(import.meta.dir, "../../../scripts/proof");
@@ -67,37 +67,18 @@ const TWO_STEP: ArmsDelays = { plain: DELAYS.plain, rpe: { ...DELAYS.rpe, end: 8
 /** What the two-step run's figures are held to wrongly: RPE's first word 300 ms later and its message ending 300 ms later than it did. */
 const LATER: ArmsDelays = { plain: TWO_STEP.plain, rpe: { ...TWO_STEP.rpe, firstWord: TWO_STEP.rpe.firstWord + 300, end: TWO_STEP.rpe.end + 300 } };
 
-const THINKING_PIECES = ["The scene ", "asks for one beat."];
-const INTENT_PIECES = ["<intent>Turn one: the scene", " goes on,", " one beat.</intent>"];
-
-/** The Author's replies in the tag form: its thinking, the intent record in pieces, the reply's words with the tags on the first and last. */
 function tagAuthor(count: number): Answer[] {
-  return Array.from({ length: count }, (): Answer => ({
-    pieces: [
-      ...THINKING_PIECES.map((thinking): Piece => ({ thinking })),
-      ...INTENT_PIECES.map((text): Piece => ({ text })),
-      ...REPLY_WORDS.map((word, at): Piece => ({ text: `${at === 0 ? "<reply>" : ""}${word}${at === REPLY_WORDS.length - 1 ? "</reply>" : ""}` })),
-    ],
-  }));
+  return Array.from({ length: count }, () => ruling(REPLY_WORDS.join(""))).flat();
 }
 
-/** The intent file the Author's briefing names for the turn (`guidance/.prompts/briefing.md`, "This turn's intent file"). */
-const INTENT_PATH = /This turn's intent file: `([^`]+)`/;
-
-/** What a request says, every message's text whatever its parts. */
-function requestText(request: RecordedRequest): string {
-  return request.messages.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n");
-}
-
-/** The Author's replies in the two-step form, two calls to a turn: the first thinks and writes the record to the file its briefing names, the second thinks and writes the reply as its message. */
-function twoStepAuthor(turns: number): Answer[] {
-  const record = (request: RecordedRequest): Reply => {
-    const path = INTENT_PATH.exec(requestText(request))?.[1];
-    if (path === undefined) throw new Error("the Author's briefing names no intent file for this turn, so a two-step record cannot be written");
-    return { pieces: [...THINKING_PIECES.map((thinking): Piece => ({ thinking })), { call: "file_write", args: { path, op: "write", text: "The scene goes on, one beat." } }] };
-  };
-  const message: Reply = { pieces: [{ thinking: "The record is written." }, ...REPLY_WORDS.map((text): Piece => ({ text }))] };
-  return Array.from({ length: turns }).flatMap((): Answer[] => [record, message]);
+function twoStepAuthor(count: number): Answer[] {
+  return Array.from({ length: count }, () => [
+    { calls: [{ name: "workflow", args: { name: "line" } }] },
+    { calls: [{ name: "write_reply", args: { brief: "At the lamp." } }] },
+    { actor: "narrator", text: REPLY_WORDS.join("") },
+    { calls: [{ name: "reply_release", args: {} }] },
+    "Closed.",
+  ]).flat();
 }
 
 /** One figure the floor printed, what the delays say it is, and how far off it may be. */

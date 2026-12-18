@@ -4,7 +4,8 @@
 // cover it.
 
 import { describe, expect, test } from "bun:test";
-import type { HostTool, JsonObject } from "rp-harness/contract";
+import type { HostTool } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { EXTERNAL_ACCOUNT_PREFIX } from "../../src/engine/events";
 import { asHarnessPasses } from "../story/rig";
 import { dataOf, type Rig, rig, texts, wordsFromFiles } from "./rig";

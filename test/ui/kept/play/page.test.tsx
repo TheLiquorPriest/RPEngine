@@ -235,7 +235,7 @@ describe("the Play page", () => {
     const env: FrameEnv = {
       client: {
         ...rpe.client, state: createStore({ phase: "idle" }), missing: createStore(null), preparing: createStore(new Map()),
-        raw: async () => "", rawBytes: async () => ({ bytes: new Uint8Array(), contentType: null }),
+        raw: async () => "", rawJson: async () => { throw Error("Unexpected request"); }, rphTransport: async () => { throw Error("Unexpected connection"); }, rawBytes: async () => ({ bytes: new Uint8Array(), contentType: null }),
         connect() {}, reconnect() {}, close() {}, onReset: () => () => undefined,
       },
       host: { ...host, get ui(): never { throw new Error("unexpected float"); } },

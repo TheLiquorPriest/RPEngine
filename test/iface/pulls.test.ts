@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { HostTool, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolResult } from "../../src/shared/host-contracts";
 import { asHarnessPasses } from "../story/rig";
 import { Lines, SHIPPED_GUIDANCE } from "../../src/iface/index";
 import { rig, texts, wordsFromFiles } from "./rig";

@@ -184,6 +184,11 @@ export function drawerClient(client: RpeClient, visible: Readable<boolean>, rout
       if (!key.startsWith("GET ")) return client.call(key, params, options);
       return read(signal => client.call(key, params, { ...options, signal, surface: !options?.signal }), options?.signal);
     },
+    rphTransport: () => client.rphTransport(),
+    rawJson<T>(method: string, path: string, body?: unknown, owner?: AbortSignal) {
+      return method === "GET" ? read(signal => client.rawJson<T>(method, path, body, signal), owner)
+        : client.rawJson<T>(method, path, body, owner);
+    },
     raw: (path, owner) => read(signal => client.raw(path, signal), owner),
     rawBytes: (path, owner) => read(signal => client.rawBytes(path, signal), owner),
     follow(chat, listener) {

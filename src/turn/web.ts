@@ -9,7 +9,7 @@
 // whose words hold neither the address nor the key; the harness logs it. His press of Test on the Connections page makes one search for
 // the word "test" on the saved provider and answers in the words of `.prompts/connections-answers.md` (`web_works`, `web_fails`).
 
-import type { SearchHit, WebQuery, WebSearchCause, WebSearchPort } from "rp-harness/contract";
+import type { SearchHit, WebQuery, WebSearchCause, WebSearchPort } from "../app/host-contracts";
 import { SETTINGS } from "rp-harness/helpers";
 import { type App, route, RouteError, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";

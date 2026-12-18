@@ -14,7 +14,7 @@
 //   - how much of a backlog a start holds whole, and the outline of what it does not, laid out by its part within its size.
 // Code counts, sizes and picks by the record's own marks and order. It writes no word of its own, and judges nothing.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import { lifeKnownTo } from "../engine/life";
 import { fieldDef, isGone } from "../engine/scope";

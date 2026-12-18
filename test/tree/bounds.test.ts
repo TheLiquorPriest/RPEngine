@@ -9,8 +9,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { FileQuery, Found } from "rp-harness/contract";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import type { FileQuery, Found } from "rp-harness/contracts";
+import { KIT_SEED } from "./fixtures";
 import { type LaidTree, layTree } from "./fixtures";
 
 const scope = KIT_SEED.scope;
@@ -30,7 +30,7 @@ afterEach(async () => {
 const settings = (yaml: string): Promise<number> => Bun.write(join(tree.levelDir("global"), "RPE-global.yml"), yaml);
 const note = (name: string, text: string): Promise<number> => Bun.write(join(tree.levelDir("chat"), "persistent-workspace", "bounds", name), text);
 
-async function find(query: FileQuery): Promise<Found> {
+async function find(query: FileQuery): Promise<Extract<Found, { status: "found" }>> {
   const found = await tree.port.find(scope, query);
   if (found.status !== "found") throw new Error(`refused: ${found.reason}`);
   return found;

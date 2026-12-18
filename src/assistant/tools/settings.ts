@@ -2,7 +2,7 @@
 // tools call the page's own service (`SettingsService`: `settingsNow` and `writeSetting`), which the app area gives, so a setting
 // is read and written here exactly as the page reads and writes it, at the global level, a character's or a chat's.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { SettingsService, SettingView } from "../../app";
 import { NUMBER, OBJECT, TEXT, TEXTS, YES_NO } from "../../iface/kit";
 import type { AssistantFamily } from "../kit";

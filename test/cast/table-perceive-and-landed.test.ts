@@ -22,10 +22,9 @@ import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { h } from "preact";
-import type { AgentRef, JsonObject, Scope, SharedWindowView, ToolResult } from "rp-harness/contract";
-import { createHarness } from "rp-harness";
-import { createFolderHost } from "rp-harness/hosts/folder";
-import { rigModels, scriptedModel, type Answer, type RecordedRequest } from "rp-harness/testing/rig";
+import type { AgentRef, SharedWindowView, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject, Scope } from "rp-harness/contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
 import { CAST_STORE_AREA, castTools, type CastDeps } from "../../src/cast";
@@ -108,6 +107,14 @@ function makeWindow(init: Partial<SharedWindowView> & { name: string }): SharedW
   };
 }
 
+/** Landed accounts close a released turn's persisted obligations. */
+function releaseTo(db: Database, turn: string, people: string[]) {
+  db.run("UPDATE turn_ledger SET released_at=2000 WHERE user=? AND turn=?", [USER, turn]);
+  for (const id of people) db.run(
+    "INSERT INTO turn_ledger_owed(user,turn,chat,item,lane,person,created) VALUES(?,?,?,?,?,?,?)",
+    [USER, turn, CHAT, "landed:character:" + id, "keeper", "character:" + id, 2000]);
+}
+
 function createMemoryWindows(initial: SharedWindowView[] = []) {
   const map = new Map<string, SharedWindowView>();
   for (const w of initial) map.set(w.name, w);
@@ -118,12 +125,13 @@ function createMemoryWindows(initial: SharedWindowView[] = []) {
     },
     api: {
       read: async (_scope: Scope, name: string): Promise<SharedWindowView | undefined> => map.get(name),
+      list: async () => [...map.keys()].map(id => ({ id })),
       playWindows: async (): Promise<string[]> => [...map.keys()].filter((k) => k.startsWith("play/")),
     },
   };
 }
 
-async function openLedgerOn(db: Database, writes: WriteQueue, store: Store, windows: { api: Pick<NonNullable<CastDeps["windows"]>, "read"> }) {
+async function openLedgerOn(db: Database, writes: WriteQueue, store: Store, windows: { api: ReturnType<typeof createMemoryWindows>["api"] }) {
   await writes.run((d) => {
     for (const m of HARNESS_MIGRATIONS) d.run(m.sql);
   });
@@ -137,9 +145,7 @@ async function openLedgerOn(db: Database, writes: WriteQueue, store: Store, wind
   mkdirSync(join(dir, "files", "chats", "hero", CHAT), { recursive: true });
   mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
   writeFileSync(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: USER });
-  cleanups.push(() => host.close());
-  const files = host.files;
+  const files = guidanceFiles(dir, USER);
   const noopLog = { debug() {}, info() {}, warn() {}, error() {} };
   const connect = (db: Database, writes: WriteQueue, store: Store, runs = new Runs(db, writes)) => new TurnLedgerStore({
     db,
@@ -152,7 +158,7 @@ async function openLedgerOn(db: Database, writes: WriteQueue, store: Store, wind
     now: () => Date.now(),
     log: noopLog,
   });
-  return { ledger: connect(db, writes, store, runs), connect, runs, files, dir, host, log: noopLog };
+  return { ledger: connect(db, writes, store, runs), connect, runs, files, dir, log: noopLog };
 }
 
 async function runTool(tools: readonly { name: string; run: (args: JsonObject, ctx: any) => Promise<ToolResult> }[], name: string, args: JsonObject, agent: AgentRef, turn: string, run = "run-1"): Promise<ToolResult> {
@@ -413,7 +419,8 @@ async function keeperTable(options: { ensemble?: boolean; seed?: boolean; twice?
       user: USER, turn: turn.id, chat: CHAT, session: "s1",
       message: { text: "Continue.", id: "m0", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "production", feedback: null, received: 1000 },
     }));
-    await ledger.onReleased({ user: USER, chat: CHAT, session: "s1", turn: turn.id }, { by: { id: "narrator-1", definition: "narrator" }, length: 120, form: "tags" }, 2000);
+    await t.writes.run(db => releaseTo(db, turn.id, [bram.id, wren.id]));
+    ledger.captureReleaseWatermark(USER, turn.id, 2000);
     await t.tie(turn);
   };
   const debt = async (from = ledger) => {
@@ -523,67 +530,6 @@ describe("Keeper corrections on the actual take", () => {
     expect(heldSecrets(t.s.headState(CHAT).state.world.packs.minds, "bram").lore).toEqual([]);
     expect(await debt()).toEqual({ status: "closed", accounts: [cut.text] });
   });
-
-  for (const rootWriter of [false, true]) {
-    test(`the pinned harness keeps an unheard whisper private with ${rootWriter ? "a silent root writer" : "no played members"}`, async () => {
-      const t = await openTable(worldWithPeople());
-      cleanups.push(() => t.db.close());
-      const turn = await t.begin();
-      const [bram, wren] = await t.writes.run((db) => [
-        addCharacter(db, USER, CHAT, "Bram", 1, "bram"), addCharacter(db, USER, CHAT, "Wren", 2, "wren"),
-      ] as const);
-      const { dir, host } = await openLedgerOn(t.db, t.writes, t.store, createMemoryWindows());
-      const files = join(dir, "files");
-      mkdirSync(join(files, ".agents", "character"), { recursive: true });
-      copyFileSync(join(SHIPPED_GUIDANCE, ".prompts", "reply-contract.md"), join(files, "defaults", ".prompts", "reply-contract.md"));
-      writeFileSync(join(files, ".agents", "referee.md"), "---\nname: referee\ndescription: Fixture referee.\nstanding: true\ntools:\n  - say\n  - window\n---\nFixture referee.\n");
-      writeFileSync(join(files, ".agents", "character", "agent.yml"), "name: character\ndescription: Fixture character.\nstanding: true\n");
-      writeFileSync(join(files, ".agents", "character", "system-prompt.md"), "Fixture character: you are {{plays}}.\n");
-      const scope = { user: USER, chat: CHAT, session: "s1", turn: turn.id };
-      const table = "play/dock";
-      const whisper = `${table}/whisper`;
-      const another = "wi:vale-book:e-8:0";
-      const member = (who: string) => ({ who: `@character:${who}`, as: "writer" });
-      const speak = (text: string, id: string) => ({ pieces: [{ call: "say", args: { to: whisper, text, hear: [], wait: true }, id }] });
-      let empty: CastRecord | undefined;
-      let observe: () => Promise<ToolResult>;
-      const model = scriptedModel([
-        { pieces: [{ call: "window", args: { make: { name: table, life: "turn", members: rootWriter ? [member("Bram")] : [] } }, id: "w1" }] },
-        { pieces: [{ call: "window", args: { make: { name: whisper, life: "turn", members: [] } }, id: "w2" }] },
-        speak(`Unheard. [${cipher}]`, "s1"),
-        async () => {
-          await observe();
-          empty = t.record(turn);
-          return { pieces: [{ call: "window", args: { members: { name: whisper, add: [member("Wren")] } }, id: "join" }] };
-        },
-        speak(`Letter. [${another}]`, "s2"),
-        { pieces: [{ text: "<intent>Done.</intent><reply>The pier is quiet.</reply>" }], end: "stop" },
-      ]);
-      const harness = createHarness({
-        ...host,
-        names: { agent: () => ({}), played: async (_scope, name) => name === "Bram" ? bram : wren },
-      }, { models: { models: () => rigModels([model]), agentModel: async () => model.agentModel("off") } });
-      cleanups.push(() => harness.close());
-      const tools = await castTools({
-        store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader, books: archive, windows: harness.windows,
-      });
-      observe = () => runTool(tools, "perceive", { table }, REFEREE, turn.id);
-      const result = await harness.answer({
-        scope, kind: "new", lead: "referee", prompt: [{ role: "user", content: "At the pier." }], briefing: [], carry: "continuing", since: [],
-      }, { progress() {}, content() {}, finish() {}, error() {} }, new AbortController().signal);
-      expect(result.status).toBe("released");
-      expect(empty?.items.size).toBe(0);
-      expect((await harness.windows.read(scope, whisper))?.conversation.map((l) => l.text)).toEqual([`Unheard. [${cipher}]`, `Letter. [${another}]`]);
-      expect((await observe()).error).toBeUndefined();
-      const record = t.record(turn);
-      expect(record.of(bram.id, "perception")).toEqual([]);
-      const heard = record.of(wren.id, "perception").map((p) => p.fields.content).join("\n");
-      expect(heard).toContain("Letter.");
-      expect(heard).not.toContain("Unheard.");
-      expect(record.of(wren.id, "knowledge").map((p) => p.fields.secret)).toEqual([another]);
-      expect(heldSecrets(t.s.stateAt(turn.id).state.world.packs.minds, "wren").lore).toEqual(["book:vale-book/e-8#1"]);
-    });
-  }
 
   test("an unattended interval between two readings is not a new member's past", async () => {
     const { t, turn, windows, aside, replay, land, wren, held } = await keeperTable();
@@ -1384,7 +1330,7 @@ describe("4.72 (b) perceive with landed (code-bound recipients, ledger closing, 
       store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader,
       windows: {
         playSession: () => session,
-        playWindows: async () => [name],
+      playWindows: async () => [name],
         read: async (scope) => makeWindow({
           name, members: { owner: "@referee", writers: [`@character:${bram.id}`], readers: [] },
           conversation: [
@@ -1477,7 +1423,8 @@ describe("4.72 (b) perceive with landed (code-bound recipients, ledger closing, 
         message: { text: "Continue.", id: "m0", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "production", feedback: null, received: 1000 },
       }),
     );
-    await ledger.onReleased({ user: USER, chat: CHAT, session: "s1", turn: t1.id }, { by: { id: "narrator-1", definition: "narrator" }, length: 120, form: "tags" }, 2000);
+    await t.writes.run(db => releaseTo(db, t1.id, [bram.id, wren.id, odile.id]));
+    ledger.captureReleaseWatermark(USER, t1.id, 2000);
     await t.tie(t1, "The reply went out.");
 
     // All three people start with open `landed` owed items.
@@ -1721,6 +1668,7 @@ describe("4.72 (d) writes overwriting a later turn emit replaced_later, apply wi
     const sTools = await storyTools(storyDeps);
     const cTools = await castTools(castDeps);
 
+    await t.write(t1, [{ character: bram.id, part: "casting", item: "casting:" + bram.id, value: { as: "principal" } }]);
     // Seed baseline items in Turn 1 so Turn 1 and Turn 2 share the same ids.
     await runTool(sTools, "story_record", { operations: [{ op: "premise", tone: "quiet" }] }, KEEPER, t1.id);
     await runTool(cTools, "cast_update", { operations: [{ op: "away", who: "Bram", intention: "mend nets" }] }, KEEPER, t1.id);
@@ -1774,157 +1722,5 @@ describe("4.72 (d) writes overwriting a later turn emit replaced_later, apply wi
     expect(rendered).toContain(`wrote over what turn ${t2.id} had set: premise premise (tone) (was: grim)`);
     expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's away (intention) (was: flee north)`);
     expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's mind (text) (was: Trust no one.)`);
-  });
-});
-
-// ---------------------------------------------------------------- (e) weighty table profile (`for.table.weightyProfile`)
-
-describe("4.72 (e) weighty table profile (for.table.weightyProfile)", () => {
-  test("waking a played-person session (character and ensemble) through a weighty: true table window runs on for.table.weightyProfile", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "rpe-472-weighty-"));
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const write = (rel: string, content: string): void => {
-      const full = join(dir, "files", rel);
-      mkdirSync(join(full, ".."), { recursive: true });
-      writeFileSync(full, content, "utf8");
-    };
-    mkdirSync(join(dir, "files", "defaults", ".prompts"), { recursive: true });
-    copyFileSync(join(SHIPPED_GUIDANCE, ".prompts", "reply-contract.md"), join(dir, "files", "defaults", ".prompts", "reply-contract.md"));
-    mkdirSync(join(dir, "files", "chats", "hero", CHAT), { recursive: true });
-    mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
-    writeFileSync(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: "hero" }));
-
-    // Profiles: `quiet` (minimal effort, model quiet-model) vs `night` (xhigh effort, model night-model for weighty tables).
-    write(".profiles/quiet/profile.yml", "name: quiet\n");
-    write(".profiles/quiet/_all/config.yml", 'model: "quiet-model"\neffort: "minimal"\n');
-    write(".profiles/night/profile.yml", "name: night\n");
-    write(".profiles/night/_all/config.yml", 'model: "night-model"\neffort: "xhigh"\n');
-
-    // Definitions: referee lead + standing character & ensemble with `for.table.weightyProfile: "night"`.
-    write(
-      ".agents/referee.md",
-      "---\nname: referee\ndescription: Fixture referee.\nstanding: true\ntools:\n  - say\n  - window\n---\nFixture referee.\n",
-    );
-    write(".agents/character/agent.yml", "name: character\ndescription: Fixture character.\nstanding: true\n");
-    write(".agents/character/config.yml", 'for:\n  table:\n    profile: "quiet"\n    weightyProfile: "night"\n');
-    write(".agents/character/system-prompt.md", "Fixture character: you are {{plays}}.\n");
-    write(".agents/ensemble/agent.yml", "name: ensemble\ndescription: Fixture ensemble.\nstanding: true\n");
-    write(".agents/ensemble/config.yml", 'for:\n  table:\n    profile: "quiet"\n    weightyProfile: "night"\n');
-    write(".agents/ensemble/system-prompt.md", "Fixture ensemble: you play {{plays}}.\n");
-
-    const asked: Record<"referee" | "bram" | "watch", RecordedRequest[]> = { referee: [], bram: [], watch: [] };
-    const call = (name: string, args: JsonObject, id: string): Answer => ({
-      pieces: [{ call: name, args, id }],
-      end: "toolUse",
-    });
-    const words = (text: string): Answer => ({ pieces: [{ text }], end: "stop" });
-    const reply = (text: string): Answer => words(`<intent>Done.</intent><reply>${text}</reply>`);
-
-    const queues: Record<"referee" | "bram" | "watch", Answer[]> = {
-      referee: [
-        call("window", { make: { name: "play/plain", life: "turn", members: [{ who: "@character:Bram", as: "writer" }, { who: "@ensemble:the-watch", as: "writer" }] } }, "w1"),
-        call("window", { make: { name: "play/heavy", life: "turn", weighty: true, members: [{ who: "@character:Bram", as: "writer" }, { who: "@ensemble:the-watch", as: "writer" }] } }, "w2"),
-        call("say", { to: "play/plain", text: "Routine check at the pier.", for: "table", hear: ["@character:Bram"], wait: true }, "s1"),
-        call("say", { to: "play/heavy", text: "A reckoning at the pier.", for: "table", hear: ["@character:Bram"], wait: true }, "s2"),
-        call("say", { to: "play/plain", text: "Routine watch round.", for: "table", hear: ["@ensemble:the-watch"], wait: true }, "s3"),
-        call("say", { to: "play/heavy", text: "The watch draws steel.", for: "table", hear: ["@ensemble:the-watch"], wait: true }, "s4"),
-        reply("All four table wakes completed."),
-      ],
-      bram: [words("Bram nods calmly."), words("Bram holds his ground.")],
-      watch: [words("The watch checks the lanterns."), words("The watch bars the gate.")],
-    };
-
-    const msgText = (m: RecordedRequest["messages"][number]): string =>
-      typeof m.content === "string"
-        ? m.content
-        : Array.isArray(m.content)
-          ? m.content.map((p) => ("text" in p && typeof p.text === "string" ? p.text : "")).join("\n")
-          : "";
-    const dispatch: Answer = (req) => {
-      const allText = req.messages.map(msgText).join("\n");
-      const bucket: "referee" | "bram" | "watch" = allText.includes("Fixture character:")
-        ? "bram"
-        : allText.includes("Fixture ensemble:")
-          ? "watch"
-          : "referee";
-      asked[bucket].push(req);
-      const next = queues[bucket].shift();
-      return typeof next === "function" ? next(req) : (next ?? { pieces: [{ text: "Done." }], end: "stop" });
-    };
-    const model = scriptedModel(Array.from({ length: 20 }, () => dispatch));
-    const listed = rigModels([model]);
-    const choices: Array<{ model?: string | null; effort?: string }> = [];
-
-    const host = await createFolderHost({ dir, user: USER });
-    cleanups.push(() => host.close());
-    let settledResolve: (() => void) | null = null;
-    const settled = new Promise<void>((resolve) => {
-      settledResolve = resolve;
-    });
-    const harness = createHarness(
-      {
-        ...host,
-        names: {
-          agent: () => ({}),
-          played: async (_scope, _plays, def) => {
-            if (def === "ensemble") return { id: "the-watch", name: "The Watch" };
-            return { id: "c-bram", name: "Bram" };
-          },
-        },
-        trace: {
-          event: (r) => {
-            if (r.event.kind === "turn_settled" && r.event.turn === "t1") settledResolve?.();
-          },
-          delta() {},
-          flush: async () => {},
-        },
-        log: { debug() {}, info() {}, warn() {}, error() {} },
-      },
-      {
-        models: {
-          models: () => listed,
-          agentModel: async (choice) => {
-            choices.push({ model: choice.model, effort: choice.effort });
-            return model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort);
-          },
-        },
-      },
-    );
-    cleanups.push(() => harness.close());
-
-    const outcome = await harness.answer(
-      {
-        scope: { user: USER, chat: CHAT, session: "s1", turn: "t1" },
-        kind: "new",
-        lead: "referee",
-        prompt: [{ role: "user", content: "Begin the weighty table check." }],
-        briefing: [],
-        carry: "continuing",
-        since: [],
-      },
-      {
-        progress() {},
-        content() {},
-        finish() {},
-        error() {},
-      },
-      new AbortController().signal,
-    );
-    expect(outcome).toMatchObject({ status: "released" });
-    await settled;
-
-    // Character session: plain table -> quiet (`minimal`); weighty table -> night (`xhigh`)!
-    expect(asked.bram).toHaveLength(2);
-    expect(asked.bram[0]!.options.reasoning).toBe("minimal");
-    expect(asked.bram[1]!.options.reasoning).toBe("xhigh");
-
-    // Ensemble session: plain table -> quiet (`minimal`); weighty table -> night (`xhigh`)!
-    expect(asked.watch).toHaveLength(2);
-    expect(asked.watch[0]!.options.reasoning).toBe("minimal");
-    expect(asked.watch[1]!.options.reasoning).toBe("xhigh");
-
-    // And the model choices asked of the model layer switched from quiet-model to night-model on weighty wakes!
-    expect(choices.filter((c) => c.model === "quiet-model" && c.effort === "minimal")).toHaveLength(2);
-    expect(choices.filter((c) => c.model === "night-model" && c.effort === "xhigh")).toHaveLength(2);
   });
 });

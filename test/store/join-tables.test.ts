@@ -60,6 +60,14 @@ const FATES: Readonly<Record<string, Readonly<Record<string, Fate>>>> = {
   reply_reason: { user: "none", chat: "none", message: "none", why: "none" },
   // A node's stored reads (the Journal's notes, a reply's line) go in the write that makes its state another, as its snapshots do.
   turn_read: { user: "none", node: nodeIs("dropped"), kind: "none", fingerprint: "none", key: "none", value: "none" },
+  // A held open turn is never a projected head. Its changes join the extended head's rows.
+  store_proj_mark: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", fingerprint: "none", fold_mark: "none", source_mark: "none", scene: "none", clock: "none", revision: "none", context: "none", tree: "none", missed: "none", span: "none", story_meta: "none", native_turn: "none", other_refs: "none", entity_count: "none", relation_count: "none", cast_count: "none", story_count: "none", due_count: "none", updated_at: "none" },
+  store_proj_entity: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", id: "none", kind: "none", name: "none", holder: "none", place: "none", standing: "none", summary: "none", search_text: "none", category: "none", name_rank: "none", ord: "none", level: "none", provenance: "none", doc_json: "none" },
+  store_proj_relation: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", id: "none", kind: "none", from_id: "none", to_id: "none", label: "none", doc_json: "none" },
+  store_proj_cast: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", character_id: "none", name: "none", person_id: "none", standing: "none", location: "none", doc_json: "none" },
+  store_proj_story: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", item_id: "none", kind: "none", scene_id: "none", status: "none", ord: "none", desk_ord: "none", desk: "none", doc_json: "none" },
+  store_proj_due: { user: "none", chat: "none", node: nodeIs("never"), reality: "none", due_id: "none", kind: "none", at_time: "none", label: "none", entity_id: "none", phase: "none", doc_json: "none" },
+  store_search_word: { user: "none", chat: "none", reality: "none", word: "none", entity: "none", score: "none", name_rank: "none", matched: "none" },
   // Named trials opened on the held turn move with it onto the extended turn.
   trial: { id: "none", user: "none", turn: turnIs("moved"), chat: "none", name: "none", owner: "none", who: "none", status: "none", seed: "none", base_upto: "none", open_state: "none", base_state: "none", at_clock: "none", at_label: "none", beat: "none", purpose: "none", is_table: "none", calls: "none", changes: "none", draws: "none", kept_until: "none", created: "none", updated: "none" },
 };

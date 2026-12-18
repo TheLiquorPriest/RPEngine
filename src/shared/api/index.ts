@@ -2739,7 +2739,7 @@ export interface LiveBatch {
 }
 
 /** One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it. */
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "whole_files"; at: number; data: { waiting: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "rph.chord"; at: number; data: { linkId: string; frame?: string; closed?: boolean } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "whole_files"; at: number; data: { waiting: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 
 /** What the live socket sends a page: that following a chat (or a name) began, with the number of its last event then; its events in order, with the numbers of those the hub dropped before them for a page that fell behind; or why it did not take what the page sent. */
 export type LiveMessage = { type: "following"; chat: string; seq: number } | { type: "events"; chat: string; events: LiveEvent[]; missed?: LiveMissed } | { type: "refused"; message: string };
@@ -5748,122 +5748,6 @@ export interface TakenKeyAsk {
 /** What a level may set a setting to: one of RPH's shapes; a table of names, each to a value of `of` (with `whole`, such a value alone for every name); or a list of records, each holding every field. */
 export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: true } | { type: "records"; fields: readonly { name: string; takes: SettingTakes; about: string }[] };
 
-/** A question from an agent, timed from its first presentation. Only an exact question in the current work and still waiting in storage has an actionable approval. */
-export interface TalkAsk {
-  question: string | null;
-  agent: string;
-  callId: string;
-  tool: string;
-  lane: string;
-  since: number;
-  approval: string | null;
-  answer: { go: boolean } | null;
-}
-
-/** One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first. */
-export interface TalkChangeWords {
-  change: number;
-  op: string;
-  words: string | null;
-  with: number[];
-  unitSize?: number;
-}
-
-/** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words. */
-export type TalkEntryShown = { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { revision?: string; state?: string; placement?: string; partial?: boolean; sizes?: { text?: number; thinking?: number; arguments?: number; answer?: number }; kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[]; changeState?: "uncertain" | "malformed" | "oversize" | "pending"; changeNext?: number };
-
-/** A message to a thread. */
-export interface TalkMessage {
-  message: string;
-  correction?: { id: string; rev: string; continuation?: { run: string; cursor: string } };
-}
-
-/** A new thread: the chat it is of (null: of no chat) and his first message. */
-export interface TalkOpen {
-  chat: string | null;
-  message: string;
-}
-
-/** A thread and a page of its entries, oldest first. A recent page shows only words delivered during this service run. It cannot establish complete history or permission to act. */
-export interface TalkRead {
-  talk: TalkShown;
-  entries: TalkEntryShown[];
-  before: string | null;
-  source?: "recent";
-  pageGeneration?: string;
-  next?: string;
-  asOf?: string;
-  unavailable?: string;
-  gaps?: { from: string; to: string; reason: string }[];
-}
-
-/** A thread as it stands. */
-export interface TalkReply {
-  talk: TalkShown;
-}
-
-/** One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message. */
-export interface TalkShown {
-  id: string;
-  chat: string | null;
-  agent: string;
-  opened: number;
-  last: number;
-  state: "open" | "closed";
-  run: string | null;
-  first: string;
-  generation?: string;
-  epoch?: string;
-  rev?: string;
-  firstSize?: number;
-  firstRevision?: string;
-  indexState?: string;
-  restartFailures?: number;
-  stoppable?: { run: string; generation: string; rev: string; epoch: string };
-}
-
-/** Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands. */
-export interface TalkStopped {
-  stopped: boolean;
-  talk: TalkShown;
-  op: string;
-  state: string;
-  receipt: CommandReceipt;
-}
-
-/** The current or latest recorded Assistant run, through seq inclusive. Null run means no record was found. Read again on reconnect. */
-export interface TalkWork {
-  run: string | null;
-  seq: number;
-  /** Server time in milliseconds when read, for elapsed waits. */
-  now?: number;
-  ended: boolean;
-  unavailable?: true;
-  reason?: string;
-  generation?: string;
-  high?: number;
-  next?: string;
-  asOf?: string;
-  gaps?: { from: number; to: number; reason: string }[];
-  agents: TalkWorker[];
-  asks: TalkAsk[];
-}
-
-/** One stint of an agent in the thread's latest work. A kept helper may be called again. Its own outcome, partial words, result and provider summary are independent of the parent reply. An absent outcome is not success. */
-export interface TalkWorker {
-  id: string;
-  stint: string;
-  name: string;
-  parent: { run: string; agent: string; call: string } | null;
-  status: "done" | "asked" | "limit" | "stopped" | "failed" | null;
-  model: { name: string; since: number } | null;
-  tools: { run: string; call: string; name: string; since: number }[];
-  summary: string | null;
-  partial: string | null;
-  result: string | null;
-  failure: string | null;
-}
-
 /** A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property"). */
 export type TapAsk = { kind: "action"; action: string; params: { [key: string]: JsonValue }; source: string; text?: string; now?: boolean; tell?: boolean; reality?: string } | { kind: "fix"; fix: { hint: string } | { time: string } | { thing: JsonValue } | { things: JsonValue[]; label: string } | { entity: string; field: string; value: JsonValue }; tell?: boolean; reality?: string } | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean; reality?: string } | { kind: "ops"; ops: JsonValue[]; tell?: boolean; reality?: string };
 
@@ -6742,32 +6626,6 @@ export interface WindowKept {
 /** How long a shared window lives: the turn, the scene, or the chat. */
 export type WindowLife = "turn" | "scene" | "chat";
 
-/** The disposition of a work operation. */
-export interface WorkCommandDecision {
-  op: string;
-  state: "pending" | "staged" | "applied" | "committed" | "placed" | "declined" | "refused" | "conflict" | "uncertain" | "superseded" | "reversed" | "stale" | "cancelled" | "unavailable";
-  assignment?: string;
-  attempt?: string;
-  message?: string;
-  join?: string;
-  subscription?: string;
-  delivery?: "queued" | "admitted" | "sent" | "acknowledged" | "superseded" | "rejected" | "undeliverable";
-  survivors?: { assignment: string; piece?: string; attempt: string }[];
-}
-
-/** One authorized operation on an observed target. */
-export interface WorkCommandPress {
-  op: string;
-  action: "subscribe" | "unsubscribe" | "join" | "detach" | "transfer" | "steer" | "answer" | "cancel" | "resume" | "retry";
-  revision: string;
-  generation: string;
-  piece?: string;
-  attempt?: string;
-  submission?: string;
-  recipient?: string;
-  recipientGeneration?: string;
-}
-
 /** A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them. */
 export interface WorkflowView {
   name: string;
@@ -6778,15 +6636,6 @@ export interface WorkflowView {
   situations?: string[];
   phases: { name: string; line: string; skills?: string[] }[];
   header: { [key: string]: JsonValue };
-}
-
-/** One authorized page at its pinned revision. */
-export interface WorkPageView {
-  revision: string;
-  next?: string;
-  incomplete: boolean;
-  state?: string;
-  items: { id: string; revision?: string; state?: string; attempt?: string; generation?: string; submission?: string; piece?: string; slot?: number; at?: number; freshness?: string; result?: { revision: string; attempt: string; provisional: boolean }; partial?: { revision: string; attempt: string; provisional: boolean }; interrupt?: string; nextDue?: number }[];
 }
 
 /** The assignment and attempt that produced this work. */
@@ -9480,6 +9329,16 @@ export interface ApiRoutes {
     joined: false;
   };
   /** Makes a connection the default. */
+  "POST /api/v1/connections/:id/default": {
+    params: { id: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: void;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Makes a connection the default. */
   "PUT /api/v1/connections/:id/default": {
     params: { id: string };
     query: Record<string, never>;
@@ -10399,6 +10258,66 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Show a change, its description and the other changes undone with it. */
+  "GET /api/v1/rph/changes/:change": {
+    params: { change: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: { change: number; op: string; chat: string | null; words: string | null; with: number[]; undone: boolean };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Undo a change and its atomic unit once. */
+  "POST /api/v1/rph/changes/:change/undo": {
+    params: { change: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: { undone: number[]; alreadyUndone: boolean; words: string | null };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Tunnel client-to-daemon Chord frames (open, send, close) when operating over Lumiverse's HTTP relay. */
+  "POST /api/v1/rph/chord": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: { op: "open" | "send" | "close"; linkId: string; frame?: string };
+    reply: { ok: boolean; linkId: string };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Health and worker status of RPE's embedded RPH 2.1.1 daemon. */
+  "GET /api/v1/rph/health": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: undefined;
+    reply: { ok: boolean; version: string; pid: number; workerMode: "plugins" | "prebuilt"; uptimeMs: number; workers: { [key: string]: JsonValue } };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** List embedded RPH sessions, supporting ?chat=none for chatless sessions or ?chat=<id> for a specific chat. */
+  "GET /api/v1/rph/sessions": {
+    params: Record<string, never>;
+    query: { chat?: string; kind?: "chat" | "assistant" | "job" | "story" | "standing"; archived?: boolean; limit?: number };
+    body: undefined;
+    reply: { sessions: ({ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number })[] };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Create a new session in RPE's embedded RPH catalog. */
+  "POST /api/v1/rph/sessions": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: { kind?: "chat" | "assistant" | "job" | "story" | "standing"; title?: string; scope?: { [key: string]: string } };
+    reply: { id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number };
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** Every rule of a chat's stack, in force or not and why; with no chat, those of the shipped and global levels, as a new chat takes them. */
   "GET /api/v1/rules": {
     params: Record<string, never>;
@@ -10869,116 +10788,6 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Lists Assistant threads for this chat or for no chat, newest opening first. Stored conversations are indexed on demand. If only an opening is available, its owner can select it separately to inspect unverified local history. */
-  "GET /api/v1/talks": {
-    params: Record<string, never>;
-    query: { chat: string; limit?: number; cursor?: string };
-    body: undefined;
-    reply: { items: (TalkShown | { kind: "earlier"; id: string; chat: string | null; opened: number; selection: string | null })[]; next: string | null };
-    paged: true;
-    long: false;
-    joined: false;
-  };
-  /** Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message. Answers the thread at once; the agent's answer comes on the live socket as it is written. */
-  "POST /api/v1/talks": {
-    params: Record<string, never>;
-    query: Record<string, never>;
-    body: TalkOpen;
-    reply: TalkReply;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** A thread and a page of its entries, oldest first. */
-  "GET /api/v1/talks/:talk": {
-    params: { talk: string };
-    query: { changeEntry?: string; changeAfter?: number; before?: string; after?: string; limit?: number };
-    body: undefined;
-    reply: TalkRead;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words. */
-  "POST /api/v1/talks/:talk/changes/:change/undo": {
-    params: { talk: string; change: string };
-    query: Record<string, never>;
-    body: undefined;
-    reply: UndoReply;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on. */
-  "POST /api/v1/talks/:talk/close": {
-    params: { talk: string };
-    query: { op?: string; generation?: string; rev?: string; epoch?: string };
-    body: undefined;
-    reply: { talk: TalkShown; receipt?: CommandReceipt };
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Reads one control receipt without sending the command again. */
-  "GET /api/v1/talks/:talk/close/:op": {
-    params: { talk: string; op: string };
-    query: Record<string, never>;
-    body: undefined;
-    reply: { receipt: CommandReceipt };
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Shows completed plain-text exchanges from an earlier local thread to its owner. The wording and completeness are unverified. Opening this view leaves the thread closed. */
-  "POST /api/v1/talks/:talk/earlier": {
-    params: { talk: string };
-    query: Record<string, never>;
-    body: { chat: string | null; selection: string; custody: true };
-    reply: { kind: "unavailable" } | { kind: "unverified"; exchanges: { question: string; answer: string }[] };
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** TalkEntryShown */
-  "GET /api/v1/talks/:talk/entries/:entry/range": {
-    params: { talk: string; entry: string };
-    query: { field: "text" | "thinking" | "arguments" | "answer"; revision: string; generation: string; epoch: string; from: number; to: number; after?: string };
-    body: undefined;
-    reply: { generation: string; epoch: string; revision: string; field: string; from: number; to: number; total?: number; text?: string; missing: { from: number; to: number }[]; unavailable?: string; next?: number; cursor?: string };
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Sends a message to one of his threads: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket. */
-  "POST /api/v1/talks/:talk/messages": {
-    params: { talk: string };
-    query: Record<string, never>;
-    body: TalkMessage;
-    reply: TalkReply;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** TalkStopped */
-  "POST /api/v1/talks/:talk/stop": {
-    params: { talk: string };
-    query: { op?: string; run?: string; generation?: string; rev?: string; epoch?: string };
-    body: undefined;
-    reply: TalkStopped;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** The work of his Assistant and its helpers in this thread's current or latest recorded run, with the questions they asked. */
-  "GET /api/v1/talks/:talk/work": {
-    params: { talk: string };
-    query: { after?: string; limit?: number };
-    body: undefined;
-    reply: TalkWork;
-    paged: false;
-    long: false;
-    joined: false;
-  };
   /** "Update now": RPE restarts onto its new app file once no turn or job runs, whatever update.restart says, and answers where that stands. */
   "POST /api/v1/update": {
     params: Record<string, never>;
@@ -11007,36 +10816,6 @@ export interface ApiRoutes {
     reply: UsageReadInReply;
     paged: false;
     long: true;
-    joined: false;
-  };
-  /** Lists assignments for one session. */
-  "GET /api/v1/work": {
-    params: Record<string, never>;
-    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; revision?: string };
-    body: undefined;
-    reply: WorkPageView;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Reads the pieces of an assignment. */
-  "GET /api/v1/work/:assignment": {
-    params: { assignment: string };
-    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; revision?: string };
-    body: undefined;
-    reply: WorkPageView;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Addresses one work command or rejoins its receipt. */
-  "POST /api/v1/work/:assignment/commands": {
-    params: { assignment: string };
-    query: { space: string; owner: string; session: string; chat?: string };
-    body: WorkCommandPress;
-    reply: WorkCommandDecision;
-    paged: false;
-    long: false;
     joined: false;
   };
   /** Read current or historical requirements for a specific assignment attempt. */
@@ -11068,36 +10847,6 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: true;
-  };
-  /** Reads a section at its assignment and item revisions. */
-  "GET /api/v1/work/:assignment/details": {
-    params: { assignment: string };
-    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; revision: string; piece?: string; pieceRev?: string; join?: string; joinRev?: string; section: "joins" | "subscriptions" | "ready" | "pending" | "attempts" | "waits" | "partials" | "questions" | "effects" | "deliveries" };
-    body: undefined;
-    reply: WorkPageView;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Reads ordered events for an assignment. */
-  "GET /api/v1/work/:assignment/events": {
-    params: { assignment: string };
-    query: { space: string; owner: string; session: string; chat?: string; cursor?: string; limit?: number; after?: string; check?: boolean };
-    body: undefined;
-    reply: WorkPageView;
-    paged: false;
-    long: false;
-    joined: false;
-  };
-  /** Reads a range of one immutable result. */
-  "GET /api/v1/work/:assignment/pieces/:piece/result": {
-    params: { assignment: string; piece: string };
-    query: { space: string; owner: string; session: string; chat?: string; revision: string; attempt: string; from: number; to: number; cursor?: string };
-    body: undefined;
-    reply: { revision: string; from: number; to: number; text?: string; provisional: boolean; missing: { from: number; to: number }[]; next?: number; cursor?: string };
-    paged: false;
-    long: false;
-    joined: false;
   };
   /** His worlds, by name. */
   "GET /api/v1/worlds": {
@@ -11537,6 +11286,30 @@ export interface RawRoutes {
     answers: "a WebSocket on the protocol rpe.live; 426 when the request is not a socket's, 400 when it offers protocols and not rpe.live";
     joined: false;
   };
+  /** Direct authenticated Chord WebSocket endpoint for rp-harness/client and rp-harness/ui. */
+  "GET /chord": {
+    params: Record<string, never>;
+    answers: "a binary WebSocket on protocol rpe.chord; 426 if not a WebSocket upgrade, 400 if subprotocols omit rpe.chord";
+    joined: false;
+  };
+  /** RPH Streamable HTTP MCP GET endpoint. */
+  "GET /mcp": {
+    params: Record<string, never>;
+    answers: "405 or MCP session stream response";
+    joined: false;
+  };
+  /** RPH Streamable HTTP MCP endpoint with RPE domain actions. */
+  "POST /mcp": {
+    params: Record<string, never>;
+    answers: "JSON-RPC 2.0 response or SSE stream per MCP specification";
+    joined: false;
+  };
+  /** Close an active Streamable HTTP MCP session. */
+  "DELETE /mcp": {
+    params: Record<string, never>;
+    answers: "204 when closed, 404 when session is missing";
+    joined: false;
+  };
   /** The web app's files, to anyone who reaches RPE; what a page then does is held to its own token by the API. */
   "GET /ui/*": {
     params: { "*": string };
@@ -11571,6 +11344,8 @@ export interface LiveKinds {
   state: Record<string, never>;
   /** An engine handler failed on a change of this chat, which is recorded as not applied: the operation, the handler's error, the turn and the change (null for one never kept). */
   handler_failed: { op: string; error: string; turn: string; change: number | null };
+  /** A daemon-to-client Chord binary frame or link-close notice carried over Lumiverse's live relay. */
+  "rph.chord": { linkId: string; frame?: string; closed?: boolean };
   /** What waits in the chat, asked for beside the player's words, changed: how many requests wait now; a page reads them again. */
   requests: { waiting: number };
   /** A turn's folder gained or changed a file: the turn and the file's path; a page reads the folder again. */
@@ -11581,8 +11356,6 @@ export interface LiveKinds {
   empty_reply: { turn: string; message: string; off: boolean };
   /** A turn of the chat stopped before it finished and its work can be gone on with, by its turn, the message its reply went to (null where Lumiverse kept none) and why it stopped; or such a turn was gone on with to its end or let go (`gone`). The line under its reply, the HUD and the drawer offer Resume while it stands. */
   turn_halted: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true };
-  /** What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. */
-  talk: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue };
   /** Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build changed. */
   whole_files: { waiting: boolean };
   /** RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. */

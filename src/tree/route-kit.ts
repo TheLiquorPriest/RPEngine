@@ -3,7 +3,8 @@
 // path of the view, a chat, a level.
 
 import type { Database } from "bun:sqlite";
-import type { JsonObject, LayerLevel, PartPreview, RunAs, StackPart } from "rp-harness/contract";
+import type { JsonObject, LayerLevel } from "rp-harness/contracts";
+import type { PartPreview, RunAs, StackPart } from "../shared/host-contracts";
 import { RouteError } from "../app";
 import { entryAt, listingContext, type TreeFileEntry, treeListing } from "./catalog";
 import type { ChatFolders, TreeChats, TreeWrites } from "./chats";

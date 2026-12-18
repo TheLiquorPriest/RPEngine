@@ -14,7 +14,10 @@
 // Nothing here authors prose for a model: every sentence comes from `guidance/.prompts/turn-owed.md`
 // and `guidance/.prompts/turn-staged.md`.
 
-import type { AgentRef, AttachMoment, JsonObject, Log, Scope, SharedWindowView, WindowsApi } from "rp-harness/contract";
+import type { JsonObject, Log } from "rp-harness/contracts";
+import type { AgentRef, AttachMoment, Scope } from "../app/host-contracts";
+type WindowsApi = import("./lane").PlacingHarness["windows"];
+type SharedWindowView = NonNullable<Awaited<ReturnType<import("./lane").PlacingHarness["windows"]["read"]>>>;
 import { type Fields, type Guidance, loadGuidance } from "../app/guidance";
 import { calendarOf, formatClock } from "../engine/calendar";
 import { isRecord } from "../shared/json";

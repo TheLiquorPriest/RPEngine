@@ -3,7 +3,7 @@
 // reported.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { VEHICLE_TOOLS } from "../../../src/iface/families/vehicles";
 import { dataOf, type Rig } from "../rig";
 import { appliedInFull, descriptions, eachFoundByItsWords, familyRig, searchByWords, SRC, wordsFromFiles } from "./kit";

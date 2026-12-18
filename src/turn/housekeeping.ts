@@ -10,7 +10,7 @@
 // By each session: dispatches `for: "tidy"` with `housekeeping_person` (people) and `housekeeping` (heads/Author)
 // from `guidance/.prompts/company-jobs.md`, in order people -> heads -> Author.
 
-import type { HeldWindowItem, StandingView, StandingWindowView } from "rp-harness/contract";
+import type { HeldWindowItem, StandingView, StandingWindowView } from "../app/host-contracts";
 import { loadGuidance } from "../app/guidance";
 import { RouteError } from "../app";
 import { canonicalDefinitionName, housekeepingRoleRank, type StandingRole } from "../shared/session-name";

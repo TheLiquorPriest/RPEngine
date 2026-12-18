@@ -9,7 +9,7 @@ import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import { loadGuidance } from "../../src/app/guidance";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import { KIT_SEED } from "./fixtures";
 import { CHAT_DEFAULTS, RPE_GUIDANCE } from "../../src/tree/index";
 import { type LaidTree, layTree } from "./fixtures";
 

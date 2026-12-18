@@ -16,6 +16,7 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { companyId } from "../../src/turn/rooms/company";
 import type { TaggedTurn } from "../../src/adapter/lumiverse/provider";
 import type { ReplyStream } from "../../src/adapter/lumiverse/stream";
 import { textHash } from "../../src/adapter/lumiverse/wire";
@@ -183,7 +184,7 @@ const composition = compose({
   fetch: refuse("an HTTP call to Lumiverse"),
   open: refuse("a socket to Lumiverse"),
   // The model layer: no agent is given a model. The intake stops before the first call (below); reaching one stops the run.
-  harness: { models: { agentModel: refuse("a model") } },
+  harness: { models: [{ error: "Unexpected call during intake" }] },
 });
 const app = await timed("RPE opened over the copies", () => openApp({ paths, config, version: build, areas: composition.areas, ui: null, log }));
 if (app === undefined) process.exit(1);
@@ -344,10 +345,10 @@ class ProbeStop extends Error {
     this.name = "ProbeStop";
   }
 }
-turns.harness.answer = async () => {
-  stop.at = performance.now();
-  throw new ProbeStop();
-};
+const service = composition.rph();
+if (!service) throw new Error("Missing story service");
+const catalog = service.daemon.catalog;
+const storyId = companyId({ user: owner, chat });
 /**
  * A turn's intake played to the model's first call (its row is `whole`), then each step of it as the lane timed it (`RunRecord.intake`,
  * each row `steps` and the step's name) with the longest hold inside it, and what is left of it to the model's first call. The run kept.
@@ -356,10 +357,18 @@ async function intake(whole: string, steps: string, turn: TaggedTurn): Promise<{
   stop.at = null;
   const began = performance.now();
   await timed(whole, async () => {
+    const getSession = catalog.getSession;
+    catalog.getSession = async id => {
+      if (id !== storyId) return getSession.call(catalog, id);
+      stop.at = performance.now();
+      throw new ProbeStop();
+    };
     try {
       await turns.lane.play(turn, out, new AbortController().signal);
     } catch (error) {
       if (stop.at === null) throw error;
+    } finally {
+      catalog.getSession = getSession;
     }
     if (stop.at === null) throw new Error("the intake ended before the model's first call");
   });

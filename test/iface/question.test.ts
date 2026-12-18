@@ -4,7 +4,8 @@
 // the tool's own code never sees the question. Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ReaderSource, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ReaderSource, ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import { LOOK } from "../../src/cast/look";
 import { RECALL } from "../../src/cast/memories";
 import { CAST_QUERY } from "../../src/cast/query";

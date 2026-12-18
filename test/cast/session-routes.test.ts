@@ -8,7 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { StandingView } from "rp-harness/contract";
+import type { StandingView } from "../../src/shared/host-contracts";
 import { harnessSettings } from "../../src/app/setting-list";
 import { settingsService } from "../../src/app/settings-routes";
 import { castArea, type CastTakes } from "../../src/cast/area";
@@ -36,7 +36,10 @@ function pageOn(t: Table, views: StandingView[]) {
   const chat = join(dir, "RPE-chat.yml");
   writeFileSync(global, "profiles:\n  quick:\n    '*':\n      effort: low\n  deep:\n    '*':\n      effort: high\n");
   const configs = settingsService({
-    settings: [...harnessSettings(), ...CAST_SETTINGS],
+    settings: [...harnessSettings([
+      { key: "standing.<key>.profile", takes: { type: "text" }, perConnection: false, default: null, orNone: true },
+      { key: "profiles.<profile>.<selector>.effort", takes: { type: "text" }, levels: ["global"], perConnection: false, default: null },
+    ]), ...CAST_SETTINGS],
     levels: async () => [
       { level: "global", file: "RPE-global.yml", disk: global },
       { level: "chat", file: "RPE.yml", disk: chat },

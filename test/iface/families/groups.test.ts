@@ -2,7 +2,7 @@
 // changing nothing) and answers in full; a member admitted twice changes nothing and is reported.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { GROUP_TOOLS } from "../../../src/iface/families/groups";
 import { dataOf, saidNotReported } from "../rig";
 import { appliedInFull, descriptions, eachFoundByItsWords, familyRig, searchByWords, SRC, wordsFromFiles } from "./kit";

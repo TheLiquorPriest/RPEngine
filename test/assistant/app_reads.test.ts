@@ -3,7 +3,7 @@
 // (`session_measurements`, `session_measurement`). Each tool is called once through a talk of a chat, as RPH calls a host tool, and answers true. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { ToolResult } from "rp-harness/contract";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { WEB_PART } from "../../src/turn/web";
 import { openTurnBed, playsWorld, type TurnBed } from "../turn/bed";

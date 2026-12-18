@@ -6,7 +6,7 @@
 // a preview, so nothing is kept of the reading and a name nothing provides is listed as missing. RPH's own kinds are found by RPH at
 // the run: they are shown as its, never read or measured here.
 
-import type { AgentRef } from "rp-harness/contract";
+import type { AgentRef } from "../app/host-contracts";
 import { marksOff } from "rp-harness/helpers";
 import { type Infer, route, shape } from "../app";
 import type { Turns } from "./lane";

@@ -12,7 +12,7 @@
 //   base-older  the fact `cast.base.older` counts any at the turn
 //   growth      the fact `cast.growth.proposed` counts any at the turn
 
-import type { FactValue, Scope } from "rp-harness/contract";
+import type { FactValue, Scope } from "../app/host-contracts";
 import { groupChat } from "../adapter/lumiverse/books";
 import type { LumiverseReads } from "../adapter/lumiverse/reads";
 import type { LvChat } from "../adapter/lumiverse/rows";

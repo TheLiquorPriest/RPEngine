@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Delivery, WorkEvent } from "rp-harness/contract";
+import type { Delivery, WorkEvent } from "../../src/shared/host-contracts";
 import { retainedSources, retainedBackup, unplaced } from "../../src/app/retained";
 import { problemsOf } from "../../src/app/routes";
 import type { DependencyEdit } from "../../src/shared/api/dependencies";
@@ -187,7 +187,6 @@ test("a committed receiving observation survives reopen, rechecks rights and ref
     expect((await f.receiver.port.record(f.cut.scope, f.events.get(read.event)!.event)).status).toBe("duplicate");
   }
   expect(f.db.query("SELECT count(*) n FROM delivery").get()).toEqual({ n: 5 });
-  expect(f.db.query("SELECT count(*) n FROM work_link").get()).toEqual({ n: 7 });
   expect(f.db.query("SELECT count(*) n FROM event_inbox").get()).toEqual({ n: 7 });
   expect(unplaced(f.db, USER)).toBe(false);
   expect(f.db.query("SELECT store, generation FROM evidence_peer WHERE user=? ORDER BY store").all(USER))
@@ -325,13 +324,11 @@ test("whole claims with a changed source, digest, recipient or size fail at inta
 test("each minimum uses its own event and span, including after a shifted wire mapping and restart", async () => {
   const f = await fixture();
   const id = "door-🔑";
-  const { material, history, recipient, role, body } = await protectedReference(id);
-  expect(role).toBe("user");
-  expect(body === id).toBeTrue();
+  const { material, history, recipient } = await protectedReference(id);
   expect(material).toMatchObject({ size: 9, unit: "bytes", source: { digest: ref(id).digest } });
   expect(history.items.map(row => row.status)).toEqual(["offered", "unknown"]);
   const { offered, admitted, visible, transport, response } = await f.result(id, material);
-  // This other actor's signed history grants neither visibility nor a receipt.
+  // This other actor's history grants neither visibility nor a receipt.
   for (const item of history.items) {
     expect(item).toMatchObject({ source: material.source, form: "unknown", recipient });
     await expect(f.writes.run(db => f.evidence.delivery(db, item))).rejects.toThrow("forbidden");

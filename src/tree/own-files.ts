@@ -12,7 +12,7 @@
 import { cp, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { lstatSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import type { GuidanceKind, LayerLevel } from "rp-harness/contract";
+import type { GuidanceKind, LayerLevel } from "rp-harness/contracts";
 import { RouteError } from "../app";
 import { isMissing, oneFileAtATime, readText, writeWhole } from "../app/disk";
 import { LayoutRefused, valuesAt, withKeyAt } from "../app/yaml";

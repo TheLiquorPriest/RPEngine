@@ -7,7 +7,7 @@
 // world's ruleset whole, or one entry of a part, for an agent that was handed the ruleset by its
 // index (`ruleset:index`) and not whole.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import { parseMoneyInput } from "../../shared/money";
 import type { ActionDef, ParamDef } from "../../shared/world";

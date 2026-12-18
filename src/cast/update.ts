@@ -20,7 +20,8 @@
 // held is left out, and said.
 
 import type { Database } from "bun:sqlite";
-import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
+import type { CallLane } from "../shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
 import type { ReadContext } from "../engine/registry";
 import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";

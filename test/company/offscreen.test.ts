@@ -6,8 +6,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, JobView, Scope } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import type { AgentRef, JobView } from "../../src/shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { loadGuidance } from "../../src/app/guidance";
 import { charactersOf, setSheetSetting } from "../../src/cast/record";
 import { OFFSCREEN_PART, OFFSCREEN_VIEW, type OffscreenDeps, offscreenView } from "../../src/company/offscreen";
@@ -36,8 +37,8 @@ beforeAll(async () => {
   mkdirSync(join(dir, "files", "chats", "hero", "c1"), { recursive: true });
   mkdirSync(join(dir, "host", "chats", "c1"), { recursive: true });
   writeFileSync(join(dir, "host", "chats", "c1", "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: "u1" });
-  const guidance = loadGuidance(host.files, { user: "u1", chat: "c1", session: "s1" });
+  const files = guidanceFiles(dir, "u1");
+  const guidance = loadGuidance(files, { user: "u1", chat: "c1", session: "s1" });
   parts = () => guidance;
 });
 

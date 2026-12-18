@@ -16,9 +16,9 @@ import type {
 import { sessionDisplayName } from "../../../shared/session-name";
 import { Badge, Banner, Button, PageHeader, Section } from "../../../frontend/components";
 import { HaltedOffer, type HaltedOfferProps } from "../../halted";
-import { applyRecord, EMPTY_LIVE, runsOf } from "../../live-model";
+import { applyRecord, EMPTY_HISTORY, runsOf } from "../../live/types";
 import type { NoticeLines } from "../../notice-words";
-import { AgentTree } from "../../trace-view";
+import { AgentTree } from "./history";
 import { clock, counted, duration, num, usageCostWords, when } from "../../words";
 import type { SettleShown } from "./index";
 
@@ -257,7 +257,7 @@ function PieceTraceBody(props: { state: PieceTraceState | undefined; now: number
   if (records.length === 0) {
     return <p class="lre-muted rpe-line">No trace records kept for this piece.</p>;
   }
-  const model = records.reduce(applyRecord, EMPTY_LIVE);
+  const model = records.reduce(applyRecord, EMPTY_HISTORY);
   const runs = runsOf(model, records[0]?.scope.turn ?? "");
   return (
     <div class="lre-stack" data-piece-trace={state.data?.piece ?? ""}>

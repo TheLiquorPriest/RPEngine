@@ -9,8 +9,9 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import { loadGuidance } from "../../src/app/guidance";
-import type { AgentRef, Refused, Scope } from "rp-harness/contract";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { Refused, Scope } from "rp-harness/contracts";
+import { KIT_SEED } from "./fixtures";
 import { RPE_GUIDANCE } from "../../src/tree/index";
 import { type LaidTree, layTree } from "./fixtures";
 
@@ -59,7 +60,7 @@ test("the words the tools answer such a refusal with, from the shipped tree, nam
   const tools = await loadGuidance(tree.port, scope).part("tool-notices");
   if (tools?.format !== "lines") throw new Error("The shipped tree has no tool-notices part of lines.");
   const refusal = await refused("notes/plan.md", agent);
-  const words = tools.line(`refused_${refusal.reason}`, { path: refusal.path, writable: refusal.writable });
+  const words = tools.line(`refused_${refusal.reason}`, { path: refusal.path, writable: [...(refusal.writable ?? [])] });
   expect(words).toBeDefined();
   for (const folder of [notes, shared, own, ...turnFolders]) expect(words).toContain(folder);
 });

@@ -7,7 +7,7 @@
 // not add up. A read answers with the store's data. Every sentence of an answer is a line of the
 // answers' file; a tool's own words are its file in `.tools/`.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { EntityId } from "../../shared/ids";
 import type { FixOp } from "../../shared/ledger";
 import type { ItemOp } from "../../shared/things";

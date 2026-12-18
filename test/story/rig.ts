@@ -5,7 +5,8 @@
 
 import { Database } from "bun:sqlite";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import type { HostTool, JsonObject } from "rp-harness/contract";
+import type { HostTool } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { hashJson } from "../../src/shared/hash";
 import { CAST_MIGRATIONS } from "../../src/cast/schema";

@@ -5,7 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { HostTool, JsonObject, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { storyTools } from "../../src/story/index";
 import { asHarnessPasses, CHAT, openTable, type Table, USER } from "./rig";

@@ -5,8 +5,9 @@
 // in RPE's own words. Played through the stand-in Lumiverse on the scripted model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
-import type { Answer } from "rp-harness/testing/rig";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
+import type { Answer } from "../turn/bed";
 import type { RevisionShown } from "../../src/turn/revise";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, talkOffer } from "./talk";
@@ -17,7 +18,7 @@ afterEach(async () => {
 });
 
 /** A model call that fails at once: a revision's run made to end with no reply. */
-const DOWN: Answer = { pieces: [], end: { error: "The provider is down." } };
+const DOWN: Answer = { error: "The provider is down." };
 
 /** A bed whose failed model calls are not tried again, so a revision made to fail fails its one call. */
 async function bed(answers: Answer[]): Promise<TurnBed> {
@@ -134,5 +135,5 @@ test("a revision RPE refuses reaches the Assistant whole, in RPE's own words, an
   const none = await offer.call("turn_revision_read", { revision: "rev-none" });
   expect(linesOf(none)).toEqual(["RPE did not do it, and nothing was changed: This chat has no revision rev-none."]);
   expect(linesOf(await offer.call("turn_revision_read"))).toEqual([`The chat ${CHAT} has no revision of a past turn.`]);
-  expect(b.requests).toHaveLength(1);
+  expect(b.app.db.query("SELECT turn FROM turn_ledger WHERE user=?").all(USER)).toHaveLength(1);
 }, 60_000);

@@ -6,7 +6,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { hashJson } from "../../src/shared/hash";
 import type { ScheduleDef } from "../../src/shared/world";
 import { type DueItem, type DueList, IFACE_DEFAULTS, Lines, SHIPPED_GUIDANCE } from "../../src/iface/index";

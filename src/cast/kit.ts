@@ -5,7 +5,8 @@
 // plus those lines, made with the engine's own answer builder, so every lane answers in one shape.
 
 import type { Database } from "bun:sqlite";
-import type { ApprovalsPort, JsonObject, Scope, SharedWindowView } from "rp-harness/contract";
+import type { ApprovalsPort, SharedWindowView } from "../shared/host-contracts";
+import type { JsonObject, Scope } from "rp-harness/contracts";
 import type { ConfigRead } from "../app/config-read";
 import type { NumberSettings, Setting } from "../app/setting-list";
 import { calendarOf, formatClock, formatDay, placeOffset } from "../engine/calendar";

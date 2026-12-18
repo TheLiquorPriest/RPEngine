@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { knowersOf } from "../../src/packs/minds/core/knowledge";
 import { heldSecrets } from "../../src/shared/minds";
 import { type Bench, CHAT, dataOf, openBench, wordsFromFiles } from "./rig";

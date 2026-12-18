@@ -20,6 +20,7 @@ import { openQuests, questSliceOf, questViews } from "../quests/record";
 import type { TreeView } from "../store/view";
 import { applyChecked, type FoldEnv, type Item } from "../store/fold";
 import { JoinedTurnError, type ChangeInput, type RealityId, type StoreState, type TurnRow } from "../store/types";
+import { projected } from "../store/projections";
 import { sceneOf } from "../store/realities";
 import { reachable, realityState, realityText } from "./reality";
 import type { Call, EngineDeps, IfaceSettings, Reply } from "./kit";
@@ -98,7 +99,7 @@ const wordsOf = (s: string): string[] =>
 const POINTS: Readonly<Record<string, string>> = { world: "world", groups: "groups", elsewhere: "elsewhere" };
 
 /** What a reading needs of a call: its scope and agent, the answers' lines, the reality it names (none: the scene's), the store and what it folds with, and how near a near match is. A call of an engine tool fits it, and so does what another area makes to read the world by the same names. */
-export type ReadingCall = Pick<Call, "scope" | "agent" | "lines" | "reality" | "trial" | "wakingWindow"> & { deps: Pick<EngineDeps, "store" | "env" | "person">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
+export type ReadingCall = Pick<Call, "scope" | "lines" | "reality" | "trial" | "wakingWindow"> & { tool?: string; agent: Call["agent"] & { job?: string; plays?: string }; deps: Pick<EngineDeps, "store" | "env" | "person">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
 
 /** Folds an ordered list of `ChangeInput`s onto a cloned `StoreState` without touching SQLite. */
 export function foldInputsOnto(env: FoldEnv, base: StoreState, changes: readonly ChangeInput[], turnId: string): StoreState {
@@ -180,6 +181,11 @@ export class Reading {
       if (tableTrial !== null) return { state: foldInputsOnto(env, tableTrial.baseState, tableTrial.changes, turn.id), turn, fromTrial: true };
     }
     try {
+      if (!call.agent.job && (call.tool === "world_query" || call.tool === "world_search") &&
+          (!turn || store.projections.native(call.scope.chat, turn.id))) {
+        const state = store.projections.state(call.scope.chat);
+        if (state) return { state, turn };
+      }
       return { state: (turn ? store.stateFor(turn.id, call.agent.job ?? null) : store.headFor(call.scope.chat, call.agent.job ?? null)).state, turn };
     } catch (error) {
       if (error instanceof JoinedTurnError) return { missing: "joined", id: error.turn, into: error.joined };
@@ -256,7 +262,7 @@ export class Reading {
     const { store } = this.call.deps;
     const reality = this.call.reality;
     try {
-      if (this.fromTrial || reality !== undefined) this.tree ??= store.viewIn(this.state);
+      if (this.fromTrial || reality !== undefined || projected.has(this.whole)) this.tree ??= store.viewIn(this.state);
       else this.tree ??= this.turn ? store.viewFor(this.turn.id, this.call.agent.job ?? null) : store.viewHeadFor(this.call.scope.chat, this.call.agent.job ?? null);
     } catch (error) {
       if (error instanceof JoinedTurnError) throw new ScopeError({ missing: "joined", id: error.turn, into: error.joined });
@@ -333,11 +339,23 @@ export class Reading {
    */
   find(said: string, want: Want, gone = false, fits?: (id: string) => boolean): Found | Missed {
     const trimmed = said.trim();
-    const all = this.candidates(want, gone).filter((c) => fits === undefined || fits(c.id));
     const bare = trimmed.replace(/^(?:entity|place|track|quest):/, "");
     // A typed reference, or an exact world id excluded by the requested kind, cannot
     // turn into another record's name or alias after filtering the candidates.
     const qualified = bare !== trimmed;
+    if (want === "point" && projected.has(this.whole) && (!fits || fits(bare))) {
+      const exact: Found[] = [];
+      const add = (ref: string, name: string) => {
+        if (!qualified || ref === trimmed) exact.push({ id: bare, ref, name });
+      };
+      const entity = own(this.state.world.entities, bare);
+      if (entity && (gone || !isGone(this.state.world, bare))) add("entity:" + bare, entity.name);
+      const place = own(this.world.places, bare);
+      if (place) add("place:" + bare, place.name);
+      if (Object.hasOwn(POINTS, bare)) add(POINTS[bare]!, bare);
+      if (exact.length === 1) return exact[0]!;
+    }
+    const all = this.candidates(want, gone).filter((c) => fits === undefined || fits(c.id));
     const identity = (c: Candidate): boolean => qualified ? c.ref === trimmed : c.id === bare;
     const exact = all.filter(identity);
     if (exact.length === 1 && exact[0]) return this.found(exact[0]);

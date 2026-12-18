@@ -4,7 +4,7 @@
 // giver holds are applied and reported.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { MONEY_TOOLS } from "../../../src/iface/families/money";
 import { dataOf, texts } from "../rig";
 import { appliedInFull, descriptions, eachFoundByItsWords, familyRig, opOf, searchByWords, SRC, wordsFromFiles } from "./kit";

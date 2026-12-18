@@ -7,8 +7,9 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import type { TraceEvent, TraceRecord } from "../../src/shared/api";
-import { applyRecord, EMPTY_LIVE, runOf } from "../../src/ui/live-model";
-import { AgentTree, callFailedWords, callFallbackWords, replyErrorWords } from "../../src/ui/trace-view";
+import { applyRecord, EMPTY_HISTORY, runOf } from "../../src/ui/live/types";
+import { callFailedWords, callFallbackWords, replyErrorWords } from "../../src/ui/live/turn-words";
+import { AgentTree } from "../../src/ui/pages/turns/history";
 import { expand, textOf } from "./vnodes";
 
 const scope = { user: "u1", chat: "c1", session: "s1", turn: "t1" };
@@ -72,7 +73,7 @@ describe("a failed model call", () => {
       { kind: "call_started", call: 2, connection: "Spare", model: "m2", messages: 2, tools: 0 },
       { kind: "call_ended", call: 2, model: "m2", text: "The hall is dark.", toolCalls: [], stop: "stop", usage, ms: 700 },
     ];
-    const model = events.reduce((live, event, i) => applyRecord(live, record(i + 1, event)), EMPTY_LIVE);
+    const model = events.reduce((live, event, i) => applyRecord(live, record(i + 1, event)), EMPTY_HISTORY);
     const run = runOf(model, "r1");
     if (run === undefined) throw new Error("no run");
     const shown = textOf(expand(h(AgentTree, { run, now: 1_000 })));
@@ -91,7 +92,7 @@ describe("a failed model call", () => {
       { kind: "call_started", call: 2, connection: "Main", model: "m1", messages: 3, tools: 0 },
       { kind: "call_ended", call: 2, model: "m1", text: "Something moves.", toolCalls: [], stop: "stop", usage, ms: 700 },
     ];
-    const model = events.reduce((live, event, i) => applyRecord(live, record(i + 1, event)), EMPTY_LIVE);
+    const model = events.reduce((live, event, i) => applyRecord(live, record(i + 1, event)), EMPTY_HISTORY);
     const run = runOf(model, "r1");
     if (run === undefined) throw new Error("no run");
     const shown = textOf(expand(h(AgentTree, { run, now: 1_000 })));
@@ -105,7 +106,7 @@ describe("a failed model call", () => {
       { kind: "agent_started", definition: "author", connection: "Main", model: "m1", session: "s1", given: [] },
       { kind: "call_started", call: 1, connection: "Main", model: "m1", messages: 2, tools: 0 },
     ];
-    const model = events.reduce((live, event, i) => applyRecord(live, record(i + 1, event)), EMPTY_LIVE);
+    const model = events.reduce((live, event, i) => applyRecord(live, record(i + 1, event)), EMPTY_HISTORY);
     const run = runOf(model, "r1");
     if (run === undefined) throw new Error("no run");
     // Its record came at 30 ms; four minutes on, nothing of its answer has come.

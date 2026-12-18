@@ -19,7 +19,7 @@
 // renamed in Lumiverse keeps its folder.
 
 import { createHash } from "node:crypto";
-import type { GuidanceKind, LayerLevel } from "rp-harness/contract";
+import type { GuidanceKind, LayerLevel } from "rp-harness/contracts";
 import { GLOBAL_CONFIG_FILE, SHIPPED_FOLDER } from "../app/config";
 
 /** Where each level other than the chat's appears in the agents' view: the same in every host. */

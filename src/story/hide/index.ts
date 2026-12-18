@@ -16,7 +16,7 @@
 // whose call had no answer by what the path shows.
 
 import type { Database } from "bun:sqlite";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { type LiveHub, liveKind, shape } from "../../app";
 import type { Writes } from "../../iface/kit";
 import { type HidePlan, type HideSettings, hidePlan } from "./plan";

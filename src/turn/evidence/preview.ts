@@ -1,7 +1,7 @@
 // §5.continuity. Read-only adjacency pages. A child cursor walks one more hop
 // at the original cut. Neither omitted rows nor global sequence numbers go on the wire.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import type { EvidenceEdge, Ref } from "rp-harness/contract";
+import type { EvidenceEdge, Ref } from "../../app/host-contracts";
 import type { EvidenceService } from "../evidence";
 import { digest, encode, EvidenceError, ReadBudget, requireEvidence } from "./scope";
 

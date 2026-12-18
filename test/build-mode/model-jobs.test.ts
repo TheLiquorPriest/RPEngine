@@ -6,8 +6,10 @@ import { afterEach, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { AgentRef, JobsApi, JobStart, JobView, Scope, ToolResult, UserScope } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import type { AgentRef, JobsApi, JobView, ToolResult } from "../../src/shared/host-contracts";
+import type { JobStart, Scope } from "../../src/shared/host-contracts";
+import type { UserScope } from "rp-harness/contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { JobHome } from "../../src/build/jobs/home";
 import { JOB_LIMIT_DEFAULTS } from "../../src/build/jobs/limits";
 import { BUILD_GIVEN, ModelJobs, WORLD_PROPOSE } from "../../src/build/jobs/model";
@@ -28,7 +30,7 @@ async function refine(play: (propose: (agent: AgentRef, args: Record<string, unk
     mkdirSync(join(dir, "files", "defaults", `.${kind}`), { recursive: true });
     copyFileSync(join(GUIDANCE, `.${kind}`, `${name}.md`), join(dir, "files", "defaults", `.${kind}`, `${name}.md`));
   }
-  const files = (await createFolderHost({ dir, user: USER })).files;
+  const files = guidanceFiles(dir, USER);
   const bed = makeBed();
   const worlds = new WorldService({ store: bed.store, writes: bed.writes, log: bed.log });
   const made = await worlds.create(USER, "Fernwick", "fantasy_town");

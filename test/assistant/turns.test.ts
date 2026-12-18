@@ -5,8 +5,9 @@
 // invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
-import { type Answer } from "rp-harness/testing/rig";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
+import type { Answer } from "../turn/bed";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
@@ -16,7 +17,7 @@ afterEach(async () => {
 });
 
 /** An answer that makes one call, after an intent record. */
-const calling = (call: string, args: JsonObject, intent: string): Answer => ({ pieces: [{ text: `<intent>${intent}</intent>` }, { call, args }] });
+const calling = (name: string, args: JsonObject, text: string): Answer => ({ text, calls: [{ name, args }] });
 
 /** A bed whose first turn records a scene (a change of the story record) and whose later turns only reply. */
 async function bed(): Promise<TurnBed> {

@@ -3,7 +3,7 @@
 // events (`/api/v1/live`), of which only the model calls' streaming text is kept here, because the
 // trace keeps no record of when a call's text began. Address and token come from the environment.
 
-import type { TraceDelta } from "rp-harness/contract";
+import type { TraceDelta } from "../../../src/shared/host-contracts";
 import type { LiveBatch, TurnReply, TurnRow, TurnsReply } from "../../../src/shared/api";
 
 export class RpeApi {

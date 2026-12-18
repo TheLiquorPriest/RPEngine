@@ -9,7 +9,7 @@
 //   improvised entity, place, route, fact, quest, story item, overlay, or cast item from state).
 
 import type { Database } from "bun:sqlite";
-import type { Clock, JsonObject, JsonValue } from "rp-harness/contract";
+import type { Clock, JsonObject, JsonValue } from "rp-harness/contracts";
 import { writeCast, type RowPart } from "../cast/record";
 import { resolveEdit } from "../engine/edits";
 import { ENGINE_EVENTS } from "../engine/engine-pack";

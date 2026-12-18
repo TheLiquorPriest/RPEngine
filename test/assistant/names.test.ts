@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RunScope } from "rp-harness/contract";
+import type { RunScope } from "rp-harness/contracts";
 import { JOB_KIND_NAMES } from "../../src/build/jobs/routes";
 import { inventedWorld } from "../store/fixtures";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "../turn/bed";

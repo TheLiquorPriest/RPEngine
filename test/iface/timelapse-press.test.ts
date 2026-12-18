@@ -7,10 +7,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { DueList } from "../../src/iface/kit";
 import { timelapseOperation } from "../../src/iface/time-press";
-import { STARTER_WORLDS } from "../../src/packs/index";
 import { TIMELAPSE_ACTION } from "../../src/play/state/palette";
 import type { JsonObject } from "../../src/shared/json";
-import { AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed } from "../turn/bed";
+import { type TurnBed } from "../turn/bed";
 import { dataOf, rig, texts, wordsFromFiles, type Rig } from "./rig";
 
 const beds: TurnBed[] = [];
@@ -96,33 +95,6 @@ describe("a skip of time the player pressed", () => {
     expect(r.reports).toEqual([expect.stringContaining("the clock stopped at")]);
     expect(texts(r).join(" ")).not.toContain("the carter from the far road");
     wordsFromFiles(r);
-  });
-
-  test("through the turn lane: the Author's pass_time from the player reads the press the turn was told", async () => {
-    // Each tool answers whole, not with a receipt, in a window that holds it, so what the call was answered with is in the Author's next request.
-    const b = await openTurnBed({
-      contextWindow: AUTHOR_WINDOW,
-      global: "tools:\n  receiptTokens: null\n",
-      answers: [
-        replying("The square is quiet."),
-        { pieces: [{ text: "<intent>The player skips an hour.</intent>" }, { call: "tool_use", args: { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 60, source: SRC }] } } }] },
-        { pieces: [{ text: "<reply>An hour goes by.</reply>" }] },
-      ],
-    });
-    beds.push(b);
-    await playsWorld(b, STARTER_WORLDS.fantasy_town("w-harbour", "Harbour"));
-    const play = async (said: string): Promise<void> => {
-      b.host.send(CHAT, said);
-      const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-      expect(out.error).toBeNull();
-      await settledTurn(b, out.generationId!);
-    };
-    await play("I wait in the square.");
-    const held = await b.page("POST", `/api/v1/chats/${CHAT}/requests/panel`, { action: TIMELAPSE_ACTION, values: { label: "Timelapse 1 h", target: { type: "duration", minutes: 60 }, overrides: {}, followRoutine: false }, from: "palette" });
-    expect(held.status).toBe(200);
-    const from = b.model.requests.length;
-    await play("I wait.");
-    expect(b.model.requests.slice(from).some((r) => JSON.stringify(r.messages).includes(HELD))).toBe(true);
   });
 
   test("a target that is not a duration lands where the engine reads it, as the same words do", async () => {

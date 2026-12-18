@@ -1,7 +1,7 @@
 // Private lane adapter. All producer reads are indexed local observations
 // under held custody. No harness calls or lease acquisition inside a writer.
 import type { Database } from "bun:sqlite";
-import type { AgentRef, Delivery, EffectIntent, PieceSummary, ToolAdmission, WorkEvent } from "rp-harness/contract";
+import type { AgentRef, Delivery, EffectIntent, PieceSummary, ToolAdmission, WorkEvent } from "../../app/host-contracts";
 import type { CallAuth } from "../../app/routes";
 import type { DependencyCommand, DependencySelection, DependencyTarget } from "../../shared/api/dependencies";
 import { deepFreeze } from "../../shared/json";
@@ -9,7 +9,19 @@ import { SceneDependencies } from "../dependencies";
 import { dependencyRoutes, dependencyToolCall, type DependencyBindings } from "../dependency-routes";
 import type { EvidenceService, RevisionRecord } from "../evidence";
 import { slot } from "../evidence/scope";
-import type { DependencyWork, WorkBridge } from "../work";
+// Only the committed producer facts queried by the evidence reader.
+interface DependencyWork {
+  current(db: Database, op: "read"): { store: string; scope: DependencyCut["scope"]; reader: string; incarnation: string;
+    session: string; seat: { kind: string; run?: string }; origin: DependencyCut["work"] } | null;
+  producer(db: Database, store: string, position: string, event: WorkEvent): { event: WorkEvent; delivery: Delivery | null } | null;
+  visible(db: Database, op: "read" | "result", value: unknown): boolean;
+  result(db: Database, assignment: string, piece: string, attempt: string, rev: string): unknown;
+  target(db: Database, assignment: string, piece: string): { assignment: string; piece: string; revision: string; current: unknown } | null;
+}
+interface ProducerStatus {
+  matches(user: string, address: { owner: string; space: string; chat?: string; session: string }): boolean;
+  status(attempt: DependencyProof["attempt"]): { state: string; event: string; revision: string } | null;
+}
 import {
   dependencyDigest, requireChoice, same, selected, validRef,
   type DependencyAction, type DependencyBudget, type DependencyCut, type DependencyHost, type DependencyProof, type ReceivingRequest, type ReceivingStage,
@@ -46,7 +58,7 @@ export interface DependencyLease extends Pick<DependencyHost, "evidence" | "limi
   // Revalidate the original credential, executive right, participant, hold
   // and approved mandate, including the consuming beat and full checkpoint.
   current(db: Database): DependencyAuthority | undefined;
-  bridge: WorkBridge;
+  bridge: ProducerStatus;
   work: DependencyWork;
   piece(db: Database, assignment: string, piece: string, version: string): ProducerPiece | undefined;
   // The exact event for this minimum, even after a later wire observation.

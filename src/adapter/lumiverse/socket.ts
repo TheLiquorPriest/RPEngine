@@ -15,7 +15,7 @@
 // within 15 seconds for a dead connection (`frontend/src/ws/client.ts:27`, `:37`). When it closes it is
 // opened with a fresh ticket after bounded backoff. Lost sessions need
 // sign-in. A refused frontend session belongs to the relay alone.
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../shared/host-contracts";
 import { isRecord } from "../../shared/json";
 import { LumiverseError, type LumiverseSession } from "./session";
 

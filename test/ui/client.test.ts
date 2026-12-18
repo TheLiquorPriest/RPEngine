@@ -12,7 +12,6 @@ import { type ExtensionHeard, RoadLine, watchExtension } from "../../src/ui/fram
 import { proofOf, sha256Hex } from "../../src/shared/page-proof";
 import { drawerClient } from "../../src/ui/extension";
 import { createStore } from "../../src/ui/store";
-import { openDesk } from "../../src/ui/pages/assistant/desk";
 import { createUiSettings } from "../../src/ui/ui-settings";
 import type { FetchInit, RelayChannel, RoadDeps, SocketHandlers, StartAnswer, Timers } from "../../src/ui/roads";
 import { CHAT, RECORDED, turnListAt } from "./recorded";
@@ -1002,44 +1001,6 @@ describe("the page's settings in the drawer's client", () => {
     expect(opened).toEqual([]);
   });
 
-  for (const shared of [false, true]) {
-    test(`a new Assistant send survives the ${shared ? "queued shared" : "delayed first"} follow acknowledgement`, async () => {
-      const follow = Promise.withResolvers<void>();
-      const posted = Promise.withResolvers<void>();
-      const reply = Promise.withResolvers<void>();
-      const channel = new Channel((sent) => ({ status: 200, body: sent.method === "POST"
-        ? { talk: { id: "talk-1", chat: CHAT, agent: "assistant", opened: 1, last: 1, state: "open", run: null, first: "Next" } }
-        : { items: [], next: null } }));
-      const request = channel.request.bind(channel);
-      channel.request = async (sent) => {
-        if (sent.method === "POST") {
-          posted.resolve();
-          await reply.promise;
-        }
-        return request(sent);
-      };
-      channel.follow = () => follow.promise;
-      const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
-      if (shared) {
-        const prior = follower();
-        client.follow(CHAT, prior);
-        follow.resolve();
-        await prior.resets(1);
-      }
-      const opened: string[] = [];
-      const desk = openDesk(client, CHAT, () => {});
-      desk.start("Next", true, (id) => opened.push(id));
-      await posted.promise;
-      follow.resolve();
-      await settle();
-      reply.resolve();
-      await settle();
-      expect(opened).toEqual(["talk-1"]);
-      expect(channel.requests.filter((r) => r.method === "POST")).toHaveLength(1);
-      desk.dispose();
-    });
-  }
-
   test("recovery reconnect discards an outstanding Update and waits for the new follow", async () => {
     const pending = Promise.withResolvers<void>();
     const posted = Promise.withResolvers<void>();
@@ -1072,6 +1033,26 @@ describe("the page's settings in the drawer's client", () => {
     await settle();
     expect(client.subscriptions?.get()).toBe("attached");
     expect(dispatched).toBe(1);
+  });
+
+  test("the desk gets a proved direct endpoint and a live relay credential without repeating Undo", async () => {
+    const direct = track(createClient(extensionConnector(new Channel(() => ({ status: 200, body: {} })), browser(rpeStatus).deps)));
+    const socket = await direct.rphTransport();
+    expect(socket.road.kind).toBe("direct");
+    expect(socket.baseUrl).toBe(ADDRESS + "/chord");
+    const channel = new Channel(sent => sent.method === "POST"
+      ? { status: 401, body: { error: "refused" } } : { status: 200, body: { sessions: [] } });
+    const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
+    const transport = await client.rphTransport();
+    expect(transport.road.kind).toBe("relay");
+    expect(transport.baseUrl).toBeUndefined();
+    expect(transport.getToken()).toBe("rpp_page1");
+    await expect(client.rawJson("POST", "/api/v1/rph/changes/7/undo", {})).rejects.toMatchObject({ status: 401 });
+    expect(transport.getToken()).toBe("rpp_page2");
+    expect(await client.rawJson("GET", "/api/v1/rph/sessions?chat=none")).toEqual({ sessions: [] });
+    expect(channel.requests.map(r => [r.method, r.headers.authorization])).toEqual([
+      ["POST", "Bearer rpp_page1"], ["GET", "Bearer rpp_page2"],
+    ]);
   });
 
   test("a safe read can still fail over from direct to relay", async () => {
@@ -1139,7 +1120,7 @@ describe("the page's settings in the drawer's client", () => {
       let key: string | null = "one";
       const client = track(createClient(webConnector(ADDRESS, { get: () => key, set: (next) => { key = next; } }, deps)));
       const view = new AbortController();
-      const old = client.call("GET /api/v1/talks/:talk/work", { talk: "talk-1" }, { signal: view.signal }).catch((error) => error);
+      const old = client.call("GET /api/v1/chats/:chat/board", { chat: "chat-1" }, { signal: view.signal }).catch((error) => error);
       await started.promise;
       view.abort();
       key = "two";
@@ -1154,32 +1135,6 @@ describe("the page's settings in the drawer's client", () => {
     });
   }
 
-  test("a redraw interval coalesces Assistant resets and disposal stops deferred answers", async () => {
-    const timers = new ManualTimers();
-    // Service health has its own deferred answer alongside the two lists, detail and work.
-    const channel = new Channel(({ path }) => ({ status: 202, body: { answer: path.endsWith("/service") ? "health" : "pending" } }));
-    const client = track(createClient(extensionConnector(channel, browser(refused, "open", timers).deps)));
-    const desk = openDesk(client, CHAT, () => {}, { timers, redrawMs: () => 100 });
-    desk.open("talk-1");
-    await settle();
-    const detail = () => channel.requests.filter((r) => r.path.includes("/talks/talk-1")).length;
-    expect(detail()).toBe(2);
-    for (let i = 0; i < 100; i++) channel.send([], true);
-    await settle();
-    timers.advance(100);
-    await settle();
-    expect(detail()).toBe(4);
-    timers.advance(1000);
-    await settle();
-    expect(channel.requests.filter((r) => r.path.endsWith("/answers/pending"))).toHaveLength(4);
-    expect(channel.requests.filter((r) => r.path.endsWith("/answers/health"))).toHaveLength(1);
-    const before = channel.requests.length;
-    desk.dispose();
-    timers.advance(5000);
-    await settle();
-    expect(channel.requests).toHaveLength(before);
-  });
-
   test("a released slow request cannot hold a reopen or disconnect its replacement", async () => {
     const started = Promise.withResolvers<void>();
     const slow = Promise.withResolvers<{ status: number; text(): Promise<string> }>();
@@ -1190,17 +1145,17 @@ describe("the page's settings in the drawer's client", () => {
         started.resolve();
         return slow.promise;
       }
-      return json(200, { seq: 7 })();
+      return json(200, { revision: 7 })();
     });
     const client = track(createClient(extensionConnector(new Channel(() => { throw new Error("unexpected relay"); }), deps)));
     const release = new AbortController();
-    const key = "GET /api/v1/talks/:talk/work";
-    const old = client.call(key, { talk: "talk-1" }, { signal: release.signal }).catch((error) => error);
+    const key = "GET /api/v1/chats/:chat/board";
+    const old = client.call(key, { chat: "chat-1" }, { signal: release.signal }).catch((error) => error);
     await started.promise;
     release.abort();
     expect(await old).toMatchObject({ name: "AbortError" });
-    const fresh = await client.call(key, { talk: "talk-1" }, { signal: new AbortController().signal });
-    expect(fresh.seq).toBe(7);
+    const fresh = await client.call(key, { chat: "chat-1" }, { signal: new AbortController().signal });
+    expect(fresh).toMatchObject({ revision: 7 });
     slow.reject(new Error("old"));
     await settle();
     expect(reads).toBe(2);
@@ -1213,18 +1168,18 @@ describe("the page's settings in the drawer's client", () => {
       ? { status: 410, body: { error: "gone" } }
       : { status: 202, body: { answer: "gone" } });
     const client = track(createClient(extensionConnector(channel, browser(refused, "open", timers).deps)));
-    const answer = client.call("GET /api/v1/talks/:talk/work", { talk: "talk-1" }, { signal: new AbortController().signal }).catch((error) => error);
+    const answer = client.call("GET /api/v1/chats/:chat/board", { chat: "chat-1" }, { signal: new AbortController().signal }).catch((error) => error);
     await settle();
     timers.advance(1000);
     await settle();
     timers.advance(1000);
     await settle();
     expect(await answer).toMatchObject({ status: 410 });
-    expect(channel.requests.map((r) => r.path.split("/").at(-1))).toEqual(["work", "gone", "work", "gone"]);
+    expect(channel.requests.map((r) => r.path.split("/").at(-1))).toEqual(["board", "gone", "board", "gone"]);
 
     const { deps, fetched } = browser(async (url) => url.includes("/api/v1/status") ? rpeStatus(url) : refused());
     const direct = track(createClient(extensionConnector(channel, deps)));
-    await expect(direct.call("POST /api/v1/talks/:talk/stop", { talk: "talk-1" }, { singleAttempt: true })).rejects.toThrow();
+    await expect(direct.call("POST /api/v1/jobs/:job/cancel", { job: "job-1" }, { singleAttempt: true })).rejects.toThrow();
     expect(fetched.filter((r) => r.init.method === "POST")).toHaveLength(1);
     expect(channel.requests.some((r) => r.method === "POST")).toBe(false);
   });

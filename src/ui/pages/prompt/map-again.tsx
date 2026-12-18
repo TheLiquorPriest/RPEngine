@@ -6,7 +6,7 @@
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";
 import { Banner, Button } from "../../../frontend/components";
-import { jobEnded } from "../../job-watch";
+import { jobEnded } from "../jobs/record";
 import { errorWords } from "../../words";
 import { type JobRef, JobFollowLine, useJobFollow } from "../jobs/follow";
 

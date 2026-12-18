@@ -20,10 +20,10 @@ const FORBIDDEN_LEGACY = /^src\/(frontend|backend|worker)\/|^src\/packs\/[^/]+\/
 const FORBIDDEN_ZONES = new RegExp(`^src/(?:${NEW_ZONES.join("|")})/`);
 const CORE_FORBIDDEN_VALUES = /^(docs|schemas)\/|^src\/(engine|packs)\/|^src\/cli\/(tools|live|offline|texts|commands|agent-kit|local-engine)\.ts$/;
 
-/** Sole non-Node package edge permitted in the CLI source graph (Task 4.102). */
-const SOLE_EDGE = { from: "src/cli/mcp.ts", spec: "rp-harness/pi" } as const;
+/** Sole non-Node package edge permitted in the CLI source graph (`rp-harness/mcp`). */
+const SOLE_EDGE = { from: "src/cli/mcp.ts", spec: "rp-harness/mcp" } as const;
 
-/** Explicit `pi-mcp` protocol surface `src/cli/mcp.ts` may import from `rp-harness/pi` (Task 4.102). */
+/** Explicit `pi-mcp` protocol surface `src/cli/mcp.ts` may import from `rp-harness/mcp`. */
 const ALLOWED_MCP_PROTOCOL_EXPORTS = new Set([
   "isJsonRpcRequest", "JSON_RPC_ERROR_CODES", "McpError", "parseJsonRpcMessage", "SUPPORTED_PROTOCOL_VERSIONS",
   "CallToolResult", "InitializeParams", "InitializeResult", "JsonRpcErrorResponse", "JsonRpcId",
@@ -37,7 +37,7 @@ const ALLOWED_CORE_UNREAD: readonly { from: string; expr: string }[] = [
 ];
 
 const ALLOWED_CORE_META_NODE_MODULES = new Set([
-  "node_modules/rp-harness/src/pi.ts",
+  "node_modules/rp-harness/src/protocols/mcp/index.ts",
   "node_modules/@earendil-works/pi-mcp/dist/index.js",
   "node_modules/@earendil-works/pi-mcp/dist/protocol/jsonrpc.js",
   "node_modules/@earendil-works/pi-mcp/dist/protocol/types.js",
@@ -167,7 +167,7 @@ describe("the CLI bundles", () => {
   const core = reach(join(SRC, "cli/main.ts"));
   const kit = reach(join(SRC, "cli/agent-kit.ts"));
 
-  test("reach no frontend, pack UI, backend or standalone zone code; core has only the sole mcp.ts -> rp-harness/pi protocol edge beside node:, and kit has zero packages", () => {
+  test("reach no frontend, pack UI, backend or standalone zone code; core has only the sole mcp.ts -> rp-harness/mcp protocol edge beside node:, and kit has zero packages", () => {
     expect(graphViolations("core", core)).toEqual([]);
     expect(graphViolations("kit", kit)).toEqual([]);
   });
@@ -193,16 +193,16 @@ describe("the CLI bundles", () => {
         entry: join(SRC, "cli/main.ts"),
         planted: new Map([
           ["src/backend/planted.ts", "export const x = 1;"],
-          ["src/cli/serve.ts", `import { parseJsonRpcMessage } from "rp-harness/pi";\nimport { readFileSync } from "node:fs";\nimport { x } from "../backend/planted";\n${read("cli/serve.ts")}`],
-          ["src/cli/connection.ts", `import type { Tool } from "rp-harness/pi";\n${read("cli/connection.ts")}`],
-          ["src/cli/mcp.ts", `import { rankDocuments } from "rp-harness/pi";\nimport { McpClient } from "@earendil-works/pi-mcp";\nconst p = "rp-harness/pi"; void import(p);\n${read("cli/mcp.ts")}`],
+          ["src/cli/serve.ts", `import { parseJsonRpcMessage } from "rp-harness/mcp";\nimport { readFileSync } from "node:fs";\nimport { x } from "../backend/planted";\n${read("cli/serve.ts")}`],
+          ["src/cli/connection.ts", `import type { Tool } from "rp-harness/mcp";\n${read("cli/connection.ts")}`],
+          ["src/cli/mcp.ts", `import { rankDocuments } from "rp-harness/mcp";\nimport { McpClient } from "@earendil-works/pi-mcp";\nconst p = "rp-harness/mcp"; void import(p);\n${read("cli/mcp.ts")}`],
         ]),
         expected: [
-          "core: disallowed package edge src/cli/serve.ts -> rp-harness/pi",
-          "core: disallowed package edge src/cli/connection.ts -> rp-harness/pi",
+          "core: disallowed package edge src/cli/serve.ts -> rp-harness/mcp",
+          "core: disallowed package edge src/cli/connection.ts -> rp-harness/mcp",
           "core: unexpected node: import src/cli/serve.ts -> node:fs",
           "core: forbidden legacy file src/backend/planted.ts",
-          "core: non-protocol symbol rankDocuments on src/cli/mcp.ts -> rp-harness/pi",
+          "core: non-protocol symbol rankDocuments on src/cli/mcp.ts -> rp-harness/mcp",
           "core: disallowed package edge src/cli/mcp.ts -> @earendil-works/pi-mcp",
           expect.stringContaining("core: unread dynamic load src/cli/mcp.ts:"),
         ],

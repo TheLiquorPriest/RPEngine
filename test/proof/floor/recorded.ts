@@ -9,7 +9,8 @@
 // (600 ms) and releases at 1.7 s; the two-step form writes the record as a `file_write` begun at 1.0 s and
 // kept at 1.6 s, then the reply as a message of the second call, ended and released at 3.5 s.
 
-import type { Effort, ToolCallView, TraceDelta, TraceEvent, TraceRecord } from "rp-harness/contract";
+import type { Effort } from "rp-harness/contracts";
+import type { ToolCallView, TraceDelta, TraceEvent, TraceRecord } from "../../../src/shared/host-contracts";
 import type { FloorRun, FloorTurn, Form } from "../../../scripts/testbed/floor-measure";
 import type { RecordTimes } from "../../../scripts/proof/lib/turn";
 

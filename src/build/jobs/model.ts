@@ -12,7 +12,8 @@
 // to their RPH job and finish when it tells them; kinds tied to Lumiverse World Info books (`import_lore`, `propose_routines`) ask RPH
 // to mark them interrupted (`afterRestart: "interrupted"`).
 
-import type { AgentRef, FilesPort, HostTool, JobRefusal, JobsApi, JobState, JobView, Log, RunScope, ToolCtx, ToolResult, UserSessionScope } from "rp-harness/contract";
+import type { AgentRef, HostTool, JobRefusal, JobsApi, JobState, JobView, ToolCtx, ToolResult, UserSessionScope } from "../../shared/host-contracts";
+import type { FilesPort, Log, RunScope } from "rp-harness/contracts";
 import type { ViewHook } from "../../app";
 import { type LinesPart, loadGuidance, type PromptPart } from "../../app/guidance";
 import { WORLD_TOOLS } from "../../iface/families/world";

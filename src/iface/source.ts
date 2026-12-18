@@ -3,7 +3,8 @@
 // marks what the call improvised, with who made it; legacy `invented` is read as `improvised` via
 // `normalizeSourceKind`. Missing-source, missing-gap-check, and missing-consent marks are gone.
 
-import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
+import type { AgentRef } from "../shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { normalizeSourceKind } from "../shared/moves";
 import { type ChangeInput, PRECISIONS, SOURCES, STANDINGS, type Precision, type Source, type Standing } from "../store/types";
 import { oneOf, type Reply, TEXT } from "./kit";

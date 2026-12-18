@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, Scope } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import { Lore, type LoreBookEntry, type LoreBookWrites, type LoreEntryFields, LoreProposals, type LoreWorldWrites, type WorldEntryNow, worldEntryId } from "../../src/lore/index";
 import { ATLAS, CHAT, dbFile, type LoreDb, loreDb, Shelf, startingWorlds, Tags, USER } from "./fixtures";
 

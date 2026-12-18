@@ -1,14 +1,24 @@
-// §5.5. One decoded name per path segment. Membership, the actual window
-// identity and the row at the selected cut come from the authenticated lane.
-import type { TrustedChatScope, TrustedRunScope, WindowRow } from "rp-harness/contract";
-import { route, RouteError, shape } from "../app";
+// PLAN §3. Owner reads are scoped to the selected daemon session and revision.
+import { type CallAuth, route, RouteError, shape } from "../app";
+import type { SessionClient } from "rp-harness/client";
+import type { Turns } from "./lane";
+import { authenticated, ownerScope } from "./rooms/board-compat";
+import type { PaneLocation, PaneRange } from "../shared/panes";
 import { isRecord } from "../shared/json";
 import type { PaneSelection, PaneWindow, PaneWindowPage, PaneWindowRow } from "../shared/panes";
 import { nonblank } from "./evidence/journal";
-import { digest, requireEvidence, same } from "./evidence/scope";
-import { bound, type Context, get, id, location, opt, page, pane, range, rangeReply, reference, span, unavailable } from "./panes/access";
-import type { PaneBinding, PanePorts } from "./panes/binding";
-
+import { digest } from "./evidence/scope";
+export const id = shape.text({ blank: false });
+export const opt = shape.optional(id);
+export const location = {
+  session: id, generation: id, space: id, branch: id, epoch: id, reality: opt, scene: opt, input: opt, attempt: opt, take: opt, turn: shape.optional(shape.turnId()),
+};
+export const span = { from: shape.whole({ least: 0 }), to: shape.whole({ least: 0 }), cursor: opt };
+export const get = { method: "GET", access: "page", group: "live", joined: true } as const;
+export const rangeReply = shape.carried<PaneRange>("PaneRange", "../panes", "A field of an immutable revision at UTF-16 offsets.",
+  "a field range", (v): v is PaneRange => isRecord(v) && isRecord(v.scope) && typeof v.revision === "string"
+    && typeof v.from === "number" && typeof v.to === "number" && Array.isArray(v.missing)
+    && (v.next === undefined ? v.cursor === undefined : typeof v.cursor === "string"));
 const section = shape.oneOf("members", "parts", "locks", "history", "speech", "children");
 const head = shape.carried<PaneWindow>("PaneWindow", "../panes", "The current visible window revision.", "a window head",
   (v): v is PaneWindow => isRecord(v) && isRecord(v.scope) && nonblank(v.generation) && nonblank(v.name) && nonblank(v.revision)
@@ -17,105 +27,109 @@ const rows = shape.carried<PaneWindowPage>("PaneWindowPage", "../panes", "One se
   "a window page", (v): v is PaneWindowPage => isRecord(v) && isRecord(v.scope) && nonblank(v.name) && nonblank(v.revision)
     && v.asOf === v.revision && Array.isArray(v.items) && Array.isArray(v.gaps) && v.more === nonblank(v.next));
 
-function inChat(scope: TrustedRunScope): asserts scope is TrustedRunScope & TrustedChatScope {
-  requireEvidence(nonblank(scope.chat), "forbidden");
+type Request = { auth: CallAuth; signal: AbortSignal };
+export function address(turns: Turns, call: Request, query: PaneLocation) {
+  const { user } = call.auth;
+  const { session, turn, chat } = query;
+  if (!chat && turn) throw new RouteError(400, "chat_required");
+  const at = chat ? { user, session, turn, chat } : { user, session };
+  const { generation, path: scope } = ownerScope(at);
+  const check = () => {
+    call.signal.throwIfAborted();
+    if (!authenticated(turns.app, call.auth)) throw new RouteError(403, "forbidden");
+    if (generation !== query.generation || query.space !== scope.space || query.epoch !== scope.epoch ||
+      query.branch !== scope.branch || turn && !turns.runs.ofTurn(user, turn).some(r => r.session === session && r.chat === chat))
+      throw new RouteError(409, "stale");
+  };
+  check();
+  const position = { generation, scope };
+  const { boardReadRows: limit, boardReadBytes: bytes } = turns.app.config.live;
+  return {
+    ...position, limit,
+    async visit<T>(fn: (client: SessionClient) => Promise<T>) {
+      const result = await turns.harness.visit(at, fn);
+      check();
+      if (result === undefined) throw new RouteError(404, "missing");
+      if (Buffer.byteLength(JSON.stringify(result)) > bytes) throw new RouteError(413, "oversize");
+      return result;
+    },
+    page<T>(items: T[], asOf: string, cursor?: string) {
+      const from = Number(cursor ?? 0);
+      if (!Number.isSafeInteger(from) || from < 0 || from > items.length) throw new RouteError(409, "stale");
+      const end = Math.min(items.length, from + limit), more = end < items.length;
+      return { ...position, asOf, items: items.slice(from, end), gaps: [], oldest: items.length ? "1" : null,
+        high: String(items.length), through: String(end), more, ...(more && { next: String(end) }) };
+    },
+    range({ from, to }: { from: number; to: number }, revision: string, field: string, text: string) {
+      if (to < from || from > text.length) throw new RouteError(400, "invalid_range");
+      const end = Math.min(to, text.length, from + Math.floor(bytes / 8));
+      return { ...position, revision, field, from, to: end, total: text.length, text: text.slice(from, end), missing: [],
+        ...(end < Math.min(to, text.length) && { next: end, cursor: String(end) }) };
+    },
+  };
 }
 
-function windowAt(ctx: Context, name: string, revision?: string) {
-  const w = ctx.hold.window;
-  requireEvidence(w && w.name === name && [w.id, name, w.revision, w.membership, w.access].every(nonblank), "forbidden");
-  requireEvidence(revision === undefined || revision === w.revision, "stale");
-  return w;
-}
-
-function row(ctx: Context, w: string, section: WindowRow["section"], item: WindowRow): PaneWindowRow {
-  requireEvidence(section === item.section, "stale");
-  const space = ctx.scope.path.space;
-  if ("detail" in item) requireEvidence(item.detail.id === w && (item.section === "speech"
-    ? item.detail.kind === "window-speech" : item.detail.kind === "window-part"
-      && item.detail.part === (item.section === "parts" ? item.name : item.part)), "stale");
-  switch (item.section) {
-    case "members": return { section: item.section, who: item.who, as: item.as };
-    case "children": return { section: item.section, name: item.name };
-    case "locks": return { section: item.section, part: item.part, by: item.by, at: item.at };
-    case "parts": return { section: item.section, name: item.name, version: item.version, order: item.order, detail: reference(item.detail, space) };
-    case "speech": return { section: item.section, id: item.id, from: item.from, at: item.at, turn: item.turn, detail: reference(item.detail, space) };
-    case "history": return { section: item.section, part: item.part, version: item.version, by: item.by, at: item.at, turn: item.turn,
-      reasonRef: item.reasonRef && reference(item.reasonRef, space), detail: reference(item.detail, space) };
-  }
-}
-
-export function windowRoutes(ports: Pick<PanePorts, "windows" | "evidence">, binding?: PaneBinding) {
+export function windowRoutes(turns: Turns) {
   const path = "/api/v1/chats/:chat/windows/:window";
-  async function readHead(ctx: Context, name: string): Promise<PaneWindow> {
-    const { scope, bytes, rows: scan, signal } = ctx;
-    inChat(scope);
-    const w = windowAt(ctx, name);
-    const target = { space: scope.path.space, kind: "window-call", id: name, rev: scope.generation,
-      digest: digest(["head", name, { bytes, scan }]) };
-    const result = await bound(ctx, { kind: "detail", field: "head", target }, () =>
-      ports.windows.head?.(scope, name, { bytes, scan, signal }) ?? unavailable());
-    if ("unavailable" in result) unavailable(result.unavailable);
-    requireEvidence(result.name === name && result.revision === w.revision && result.generation === scope.generation
-      && same(result.scope, scope.path), "stale");
-    return { scope: scope.path, generation: result.generation, name, life: result.life, revision: result.revision };
+  type Args = Request & { params: { chat: string; window: string }; query: PaneLocation & { revision?: string } };
+  async function read(call: Args) {
+    const { chat, window: name } = call.params;
+    const { session, turn, revision: at } = call.query;
+    const ctx = address(turns, call, { ...call.query, chat });
+    const room = await turns.harness.windows.read({ user: call.auth.user, chat, session, turn }, name);
+    if (!room) throw new RouteError(404, "missing");
+    const revision = digest([session, name, room.revision, room.messageCount, room.members]);
+    if (at && at !== revision) throw new RouteError(409, "stale");
+    const header = { name, revision, scope: ctx.scope, generation: ctx.generation, life: "chat" as const };
+    const detail = (kind: string, id: string, text: string) => ({ space: ctx.scope.space, kind, id, rev: revision, digest: digest(text) });
+    const fields: PaneWindowRow[] = [
+      ...[room.members.owner, ...room.members.writers].filter(Boolean).map((who,i) => ({ section: "members" as const, who, as: i ? "writer" as const : "owner" as const })),
+      ...room.parts.map(p => ({ section: "parts" as const, name: p.name, order: p.order, version: room.revision, detail: detail("window-part",p.name,p.text) })),
+      ...room.conversation.map(m => ({ section: "speech" as const, id: String(m.id), from: m.from, at: m.at, turn: turn ?? "", detail: detail("window-speech",String(m.id),m.text) })),
+      ...room.inside.map(name => ({ section: "children" as const, name })),
+    ];
+    address(turns, call, { ...call.query, chat });
+    return { ctx, header, fields, room };
   }
   return [
     route({
       ...get, path, does: "Read the head or one section at an exact window revision.",
       query: { ...location, revision: opt, section: shape.optional(section), cursor: opt }, reply: shape.union(head, rows),
-      handle(call) {
-        const { chat, window: name } = call.params;
-        const { revision, section, cursor } = call.query;
-        if (!section && !revision && !cursor) return pane(binding, call, { ...call.query, chat }, { action: "window-head", name }, ctx => readHead(ctx, name));
-        if (!section || !revision) throw new RouteError(400, "invalid");
-        return pane(binding, call, { ...call.query, chat }, { action: "window-page", name, revision, section, cursor }, async ctx => {
-          const { scope, bytes, rows: scan, signal } = ctx;
-          inChat(scope);
-          const w = windowAt(ctx, name, revision);
-          const target = { space: scope.path.space, kind: "window-call", id: name, rev: scope.generation,
-            digest: digest(["page", name, revision, section, { bytes, scan, limit: scan, at: revision }]) };
-          const result = await bound(ctx, { kind: "detail", field: "page", target }, () =>
-            ports.windows.page?.(scope, name, revision, section, { bytes, scan, limit: scan, at: revision, cursor, signal }) ?? unavailable());
-          requireEvidence(result.name === name && result.revision === revision && result.asOf === revision, "stale");
-          return { ...page(ctx, result, item => row(ctx, w.id, section, item), cursor), name, revision, life: result.life };
-        });
+
+      async handle(call) {
+        const { ctx, header, fields } = await read(call);
+        return !call.query.section ? header : { ...header, ...ctx.page(fields.filter(f => f.section === call.query.section), header.revision, call.query.cursor) };
       },
     }),
     route({
       ...get, path: "/api/v1/chats/:chat/windows/:window/range", does: "Read part of a visible window field or conversation line.",
       query: { ...location, ...span, revision: id, id, kind: shape.oneOf("window-part", "window-speech"), rev: id, digest: id, part: opt },
+
       reply: rangeReply,
-      handle(call) {
-        const { chat, window: name } = call.params;
-        const { space, revision, id, kind, rev, digest: hash, part, from, to, cursor } = call.query;
-        const detail = { space, id, kind, rev, digest: hash, part };
-        return pane(binding, call, { ...call.query, chat }, { action: "window-range", name, revision, detail, range: { from, to, cursor } }, async ctx => {
-          const { scope, bytes, rows: scan, signal } = ctx;
-          inChat(scope);
-          const w = windowAt(ctx, name, revision);
-          requireEvidence(w.id === id && same(w.detail, detail) && (kind === "window-part" ? nonblank(part) : !part), "forbidden");
-          const result = await bound(ctx, { kind: "evidence", target: detail, action: "range" }, () =>
-            ports.evidence?.range(scope, detail, "text", { from, to, cursor, bytes, scan, signal }) ?? unavailable());
-          return range(ctx, result, rev, "text", call.query);
-        });
+      async handle(call) {
+        const { ctx, header, room } = await read(call);
+        const { id, kind, rev } = call.query;
+        const text = kind === "window-part" ? room.parts.find(p => p.name === id)?.text : room.conversation.find(m => String(m.id) === id)?.text;
+        if (text === undefined || rev !== header.revision || digest(text) !== call.query.digest) throw new RouteError(409, "stale");
+        return ctx.range(call.query, rev, id, text);
       },
     }),
     route({
       ...get, path: "/api/v1/chats/:chat/windows", does: "Read the head or one section at an exact window revision.",
       reply: shape.carried<PaneSelection>("PaneSelection", "../panes", "The current visible window revision.", "a window head",
         (v): v is PaneSelection => isRecord(v) && isRecord(v.location) && nonblank(v.name) && nonblank(v.revision)),
+
       async handle(call) {
-        const { chat } = call.params;
-        let selected;
-        try { selected = await binding?.locate?.(call.auth, chat, call.signal); }
-        catch { call.signal.throwIfAborted(); unavailable("forbidden"); }
-        if (!selected || selected.location.chat !== chat) unavailable("forbidden");
-        const { name, location } = selected;
-        return pane(binding, call, location, { action: "window-head", name }, async ctx => {
-          const { revision } = await readHead(ctx, name);
-          return { location, name, revision };
-        });
+        const { chat } = call.params, { user } = call.auth;
+        if (!authenticated(turns.app, call.auth)) throw new RouteError(403, "forbidden");
+        const run = turns.runs.ofChatKept(user, chat, 1)[0];
+        if (!run) throw new RouteError(404, "missing");
+        const { session, turn } = run, { path, generation } = ownerScope(run);
+        const location = { ...path, session, turn, generation, chat };
+        const name = (await turns.harness.windows.list({ user, chat, session, turn }))[0]?.id;
+        if (!name) throw new RouteError(404, "missing");
+        const { header } = await read({ ...call, params: { chat, window: name }, query: location });
+        return { name, location, revision: header.revision };
       },
     }),
   ] as const;

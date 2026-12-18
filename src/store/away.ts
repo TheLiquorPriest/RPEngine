@@ -53,7 +53,7 @@ export type FoldJob =
   | { user: string; node: string }
   | { user: string; revision: string }
   | { user: string; startOf: string; atNode?: string }
-  | { user: string; head: string; node: string | null; jobs: boolean }
+  | { user: string; head: string; node: string | null; jobs: boolean; project?: true }
   | { user: string; end: string; turn: string; nodes: readonly (readonly [key: string, prev: string | null, turn: string, depth: number])[] };
 
 /** Canonical key naming one `FoldJob` for coalescing and per-job refusal budgets. */
@@ -62,6 +62,7 @@ export function foldJobKey(job: FoldJob): string {
   if ("node" in job && !("head" in job)) return `node:${job.node}`;
   if ("revision" in job) return `rev:${job.revision}`;
   if ("startOf" in job) return job.atNode === undefined ? `start:${job.startOf}` : `start-node:${job.atNode}`;
+  if ("head" in job && job.project) return `project:${job.head}:${job.node ?? "~"}`;
   if ("head" in job) return `head:${job.head}:${job.node ?? "~"}:${job.jobs ? 1 : 0}`;
   return `path:${job.end}`;
 }
@@ -96,6 +97,7 @@ export type AwayStoreError =
 
 /** What a thread answers for one job. */
 export interface FoldDone {
+  rows?: ReturnType<typeof import("./projections/maintain").prepare>;
   projection?: ChangeResult;
   folds: AwayFold[];
   held: AwayHeld[];

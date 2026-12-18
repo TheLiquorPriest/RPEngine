@@ -3,6 +3,7 @@
 // and answers with what that fold held and found worth storing. It writes nothing: its connection reads alone, and each job is one
 // read transaction, so a fold sees the rows as they stood when it began however the writer goes on.
 
+import { prepare } from "./projections/maintain";
 import { Database } from "bun:sqlite";
 import { createRegistry } from "../engine/registry-impl";
 import { ALL_PACKS } from "../packs/index";
@@ -83,6 +84,10 @@ function storeFor(brief: StoreBrief, areas: readonly StoreArea[]): Open {
 export function foldAway(input: { brief: StoreBrief; job: FoldJob }, areas: readonly StoreArea[], idleCloseMs = IDLE_CLOSE_MS): FoldDone {
   return snapshot(input.brief, areas, idleCloseMs, ({ store, failures, logs }) => {
     try {
+      if ("project" in input.job && input.job.project) {
+        const rows = prepare(store, input.job.user, input.job.head);
+        return { rows, folds: [], held: [], failures: [...failures], logs: [...logs] };
+      }
       if ("changes" in input.job) {
         const projection = store.user(input.job.user).projectChanges(input.job.changes);
         return { projection, folds: [], held: [], failures: [...failures], logs: [...logs] };

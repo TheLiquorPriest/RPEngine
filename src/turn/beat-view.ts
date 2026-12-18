@@ -7,7 +7,9 @@
 // what lately reached them (`perceived-since`). Keys naming people with no cast record of their
 // own are listed under `uncast`. Never given to an agent that plays a person.
 
-import type { AgentRef, AttachMoment, FilesPort, JsonObject, Log, Scope, WindowsApi } from "rp-harness/contract";
+import type { FilesPort, JsonObject, Log } from "rp-harness/contracts";
+import type { AgentRef, AttachMoment, Scope } from "../app/host-contracts";
+import type { SharedWindowView } from "../shared/host-contracts";
 import { type Guidance, loadGuidance } from "../app/guidance";
 import { castViews, type CastViewName, type MemorySearch, type SourceReader } from "../cast";
 import { groupsOn } from "../cast/ensemble";
@@ -47,7 +49,7 @@ export interface BeatViewDeps {
   files: FilesPort;
   sources: SourceReader;
   search?: MemorySearch;
-  windows(): Pick<WindowsApi, "read">;
+  windows(): { read(scope: import("rp-harness/contracts").Scope, name: string): Promise<SharedWindowView | undefined> };
   log: Log;
 }
 

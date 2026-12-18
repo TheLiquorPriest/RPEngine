@@ -4,7 +4,7 @@
 // the store does not know. Every name is invented or the starter's.
 
 import { describe, expect, test } from "bun:test";
-import type { AgentRef } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
 import type { LedgerEvent } from "../../src/shared/ledger";
 import { turnFacts } from "../../src/turn/facts";
 import { CHAT, USER } from "../play/bed";

@@ -17,7 +17,7 @@
 // their answer says of it) and `deps.map = mapView(lines)` (the map in the world state and in
 // `world_query`).
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { EntityId, PlaceId } from "../shared/ids";
 import { hasOwn, isRecord } from "../shared/json";
 import { normalizePositionalArg } from "../shared/moves";

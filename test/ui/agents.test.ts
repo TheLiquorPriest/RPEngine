@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { h, render } from "preact";
 import { openPage } from "./kept/dom";
-import type { ListedDefinition, RegisteredTool } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition, RegisteredTool } from "../../src/shared/api";
 import type { AgentDetailReply, Handed } from "../../src/shared/api";
 import { beforeFirstTurnRows, BeforeFirstTurnSummary, sortedAgents, toolStanding } from "../../src/ui/pages/agents";
 import { ADD_OWN_WORDS_HINT, ADD_OWN_WORDS_TITLE, AgentWordsView, parseSingleKeyValue, REPLACE_OURS_HINT, REPLACE_OURS_TITLE } from "../../src/ui/pages/agents/form";

@@ -20,13 +20,14 @@
 // taps are not served: the stand-in answers them as RPE answers a route it does not have.
 
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
-import type { ConnectionView, ModelLimit, ProviderOffer, TraceDelta, TraceRecord } from "rp-harness/contract";
+import type { TurnLedgerReply, ModelLimit, ProviderOffer, TraceDelta, TraceRecord } from "../../../src/shared/api";
+type ConnectionView = Omit<ConnectionShown, "key" | "limitsInForce"> & { key: { set: boolean; waiting: boolean } | null };
 import type { ConnectionShown, ExtensionStatusReply, LiveEvent, ReplyPiece, RunShown, SaveConnection, TurnReply } from "../../../src/shared/api";
 import { addUsage, emptyUsage } from "../../../src/shared/usage-sum";
 import { CHATS, CONTINUED, earlierTurn, EARLIER, RECORDED, RUN, summaryOf, T0, turnOf, worldAt } from "../../../test/ui/recorded";
 import { READ_IN, turnUse, usageSpan, withUse } from "../../../test/ui/usage-recorded";
 import { migrationAnswer, migrationControl } from "./mock-migration";
-import { talksAnswer } from "./mock-talks";
+import { previewLink, rphAnswer } from "./mock-rph";
 import { playAnswer } from "./mock-play";
 import { recordsAnswer, recordsControl } from "./mock-records";
 import { settingsAnswer } from "./mock-settings";
@@ -50,6 +51,7 @@ interface Playing {
 
 export interface PreviewSocket {
   follows: Set<string>;
+  link?: ReturnType<typeof previewLink>;
 }
 
 const sockets = new Set<ServerWebSocket<PreviewSocket>>();
@@ -71,11 +73,11 @@ function publish(event: LiveEvent): void {
   for (const ws of sockets) if (ws.data.follows.has(event.chat)) ws.send(text);
 }
 
-/** Sends an event of the Assistant's threads (mock-talks.ts) on a channel, numbered as the hub numbers it. */
-function sendOn(channel: string, event: Omit<LiveEvent, "chat" | "seq" | "at">): void {
+/** Sends a relay event on a channel, numbered as the hub numbers it. */
+function sendOn(channel: string, event: unknown): void {
   const seq = (seqs.get(channel) ?? 0) + 1;
   seqs.set(channel, seq);
-  publish({ ...event, chat: channel, seq, at: Date.now() } as LiveEvent);
+  publish({ ...event as object, chat: channel, seq, at: Date.now() } as LiveEvent);
 }
 
 /** An event of a recording, as it is played for `chat` now: its chat, its run and its times moved on by `shift`. */
@@ -374,6 +376,12 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/api/v1/status") return answer(200, { name: "rpe", version: "preview" });
+  if (path === "/chord") {
+    const link = previewLink();
+    if (server.upgrade(request, { data: { follows: new Set<string>(), link }, headers: { "Sec-WebSocket-Protocol": "rpe.chord" } })) return;
+    link.close();
+    return answer(426, {});
+  }
   if (path === "/api/v1/live") {
     if (server.upgrade(request, { data: { follows: new Set<string>() }, headers: { "Sec-WebSocket-Protocol": "rpe.live" } })) return undefined;
     return answer(426, { error: "This is the live socket: open it as a WebSocket." });
@@ -382,7 +390,62 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
   if (!credential) return answer(401, { error: "This needs a page token or the web UI's token." });
   if (path === "/api/v1/status/extension") return answer(200, standing);
   if (path.startsWith("/api/v1/connections")) return connectionsAnswer(request, path);
-  if (path.startsWith("/api/v1/talks")) return talksAnswer(request, url, sendOn).then((got) => got ?? answer(404, { error: `RPE has no ${request.method} ${path}.` }));
+  if (path.startsWith("/api/v1/rph/")) return rphAnswer(request, url, sendOn);
+  if (path.endsWith("/board")) return answer(200, {
+    scope: { space: path.split("/")[4], branch: "main", epoch: "preview" }, epoch: "preview", asOf: "now",
+    access: "preview", activeComplete: true, waitingRev: null, watermarks: [], runs: [], rows: [], streamHeads: [], gaps: [], more: false,
+  });
+  if (path.endsWith("/perceptions")) return answer(200, { chat: path.split("/")[4], turns: [
+    { turn: "turn-31", people: [{ name: "Moira", perceptions: ["bell", "rope"] }, { name: "Ash", perceptions: ["bell"] }] },
+  ] });
+  if (path.endsWith("/places/quay")) return answer(200, {
+    id: "quay", name: "Calder Quay", features: { fixtures: [
+      { name: "Signal bell", at: [1, 1] }, { name: "Pier", at: [2, 1] }, { name: "Ferry berth", at: [3, 1] },
+    ] }, here: [
+      { kind: "person", name: "Moira", square: [2, 2], zone: "Pier" },
+      { kind: "person", name: "Ash", square: [1, 2], zone: "Bell tower" },
+    ],
+  });
+  if (path.endsWith("/ledger")) {
+    const [, , , , chat, , turn] = path.split("/").map(decodeURIComponent);
+    const detail = detailOf(chat!, turn!, 1);
+    if (!detail) return answer(404, { error: "No turn recorded." });
+    const writerWords = "The wind had changed. Moira ran a finger down the page and stopped at the line where the ink had bled into the binding.";
+    const releasedAt = detail.timings.released;
+    return answer(200, {
+      chat: chat!, turn: turn!, state: releasedAt ? "settled" : "open", releasedAt, usage: detail.usage,
+      message: { kind: detail.kind, text: "Ash asks Moira why the light went out.", workflow: "Scene",
+        id: detail.message, whole: false, target: null, swipe: null, speaker: "Ash", feedback: null, received: detail.timings.received },
+      outline: { window: "outline", locked: true, present: true, beats: [
+        { part: "bell", order: 1, firstLine: "Moira hears the second bell and opens the log.", mode: null,
+          weighty: false, people: ["Moira"], locked: true, version: 1, hour: null, spot: null },
+      ] },
+      trials: [{ name: "Read the tide", who: "GM", status: "kept", at: null, for: null, table: true,
+        draws: [{ op: "roll", what: "Observation", result: "17 against 14" }] }],
+      parts: [{ order: 1, part: "opening", beats: ["bell"], by: null, playedForUser: null,
+        releasedAt, writerWords, length: writerWords.length }],
+      wholeFiles: [], engineOff: false, pieces: [], said: [], saidToPeople: [], hours: [], spots: [],
+      owed: [], objections: [], promises: [], improvised: [], landedOtherwise: [], overwrittenLater: [], faults: [], names: {},
+    } satisfies TurnLedgerReply);
+  }
+  if (path.endsWith("/evidence")) return answer(200, { message: "Harbor notes", items: [
+    { type: "observation", id: "calder-quay", rev: "14" }, { type: "note", id: "harbor-log", rev: "7" },
+  ] });
+  if (path.endsWith("/sessions/standing")) return answer(200, { sessions: [
+    { key: "author", definition: "author", role: "author", displayName: "Author", session: "author",
+      state: "idle", atWork: false, tokens: 1920, tellTokens: null, largest: [], lastTidyAt: null, waiting: { words: 0, payloads: 0 } },
+  ] });
+  if (path.endsWith("/sessions/housekeeping")) return answer(200, {
+    totalSessions: 1, totalTokens: 1920, afterUpdate: false, askEstimate: { calls: 1, tokens: 1920 }, sessions: [],
+  });
+  if (path.endsWith("/sessions/measurements")) return answer(200, { items: [], next: null });
+  if (path.endsWith("/jobs/switches")) return answer(200, { off: false, held: false, limits: [] });
+  if (path.endsWith("/given")) return answer(200, { definitions: [], turn: null });
+  if (path.endsWith("/agents")) return answer(200, { chat: url.searchParams.get("chat"), agents: [] });
+  if (path.startsWith("/api/v1/jobs/") && (path.endsWith("/changes") || path.endsWith("/told"))) return answer(200, {
+    job: path.split("/")[4], changes: [], told: { gapChecks: [], consents: [], rules: [], attachments: [], dropped: [] },
+  });
+  if (path.endsWith("/sessions")) return answer(200, { items: [], next: null });
   if (path.startsWith("/api/v1/files") || path.startsWith("/api/v1/suggestions") || path.startsWith("/api/v1/storage")) return treeAnswer(request, url).then((got) => got ?? answer(404, { error: `RPE has no ${request.method} ${path}.` }));
   if (path === "/api/v1/settings") return settingsAnswer(request, url);
   if (path === "/api/v1/migration") return migrationAnswer(request);
@@ -451,9 +514,15 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
 /** The live socket's handlers: follow and unfollow a chat; following one with no turn playing plays the recorded turn for it. */
 export const rpeSockets: WebSocketHandler<PreviewSocket> = {
   open(ws) {
+    if (ws.data.link) {
+      ws.data.link.onMessage(frame => ws.send(frame));
+      ws.data.link.onClose(() => ws.close());
+      return;
+    }
     sockets.add(ws);
   },
   message(ws, message) {
+    if (ws.data.link) return ws.data.link.send(new Uint8Array(Buffer.from(message)));
     let asked: { op?: string; chat?: string };
     try {
       asked = JSON.parse(String(message));
@@ -470,9 +539,10 @@ export const rpeSockets: WebSocketHandler<PreviewSocket> = {
     if (asked.op !== "follow" || ws.data.follows.has(chat)) return;
     ws.data.follows.add(chat);
     ws.send(JSON.stringify({ type: "following", chat, seq: seqs.get(chat) ?? 0 }));
-    play(chat);
+    if (!chat.startsWith("rph-chord:")) play(chat);
   },
   close(ws) {
+    ws.data.link?.close();
     sockets.delete(ws);
   },
 };

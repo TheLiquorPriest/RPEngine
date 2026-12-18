@@ -1,0 +1,399 @@
+// Authenticated RPE routes for embedded RPH 2.1.1 (PLAN §1, 1.md W1):
+// - GET /api/v1/rph/health
+// - GET /api/v1/rph/sessions (?chat=none | ?chat=<id> | ?kind=... | ?archived=...)
+// - POST /api/v1/rph/sessions
+// - POST /api/v1/rph/chord (Via-Lumiverse Relay Chord tunnel -> RPH_CHORD_KIND LiveHub -> Relay)
+// - GET /chord (Direct WebSocket upgrade with Sec-WebSocket-Protocol: rpe.chord + rpe.token.<key>)
+// - POST/GET/DELETE /mcp (RPH Streamable HTTP MCP with RPE domain actions)
+import type { Link } from "rp-harness/client";
+import type { SessionSummary } from "rp-harness/contracts";
+import { liveKind, rawRoute, route, RouteError, shape, type LiveHub, type Route } from "../../app";
+import { undoRoutes } from "./undo-routes";
+import type { RphService } from "./service";
+
+export const RPH_HEALTH_PATH = "/api/v1/rph/health";
+export const RPH_SESSIONS_PATH = "/api/v1/rph/sessions";
+export const RPH_CHORD_RELAY_PATH = "/api/v1/rph/chord";
+export const RPH_CHORD_WS_PATH = "/chord";
+export const RPH_MCP_PATH = "/mcp";
+export const CHORD_PROTOCOL = "rpe.chord";
+export const CHORD_LIVE_PREFIX = "rph-chord:";
+
+const T = shape.text();
+const N = shape.number();
+const B = shape.yesNo();
+const opt = shape.optional;
+
+export const RPH_CHORD_KIND = liveKind("rph.chord", {
+  data: shape.object({
+    linkId: T,
+    frame: opt(T),
+    closed: opt(B),
+  }),
+  does: "A daemon-to-client Chord binary frame or link-close notice carried over Lumiverse's live relay.",
+});
+
+const sessionKindShape = shape.oneOf("chat", "assistant", "job", "story", "standing");
+const sessionSummaryShape = shape.object({
+  id: T,
+  kind: sessionKindShape,
+  title: shape.text(),
+  scope: shape.record(shape.text()),
+  archived: B,
+  createdAt: N,
+  updatedAt: N,
+  conversationId: opt(N),
+});
+
+interface RelayLinkState {
+  readonly linkId: string;
+  readonly user: string;
+  readonly messageListeners: Set<(bytes: Uint8Array) => void>;
+  readonly closeListeners: Set<() => void>;
+  closed: boolean;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+}
+
+function decodeBase64(text: string): Uint8Array {
+  const buf = Buffer.from(text, "base64");
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+function createWebSocketChordLink(): {
+  link: Link;
+  handlers: {
+    onOpen(send: (bytes: Uint8Array) => void, close: () => void): void;
+    onMessage(bytes: Uint8Array): void;
+    onClose(): void;
+  };
+} {
+  const messageListeners = new Set<(bytes: Uint8Array) => void>();
+  const closeListeners = new Set<() => void>();
+  let sendFn: ((bytes: Uint8Array) => void) | undefined;
+  let closeFn: (() => void) | undefined;
+  let pending: Uint8Array[] = [];
+  let closed = false;
+
+  const fireClose = () => {
+    if (closed) return;
+    closed = true;
+    pending = [];
+    for (const fn of [...closeListeners]) fn();
+    closeListeners.clear();
+    messageListeners.clear();
+  };
+
+  const link: Link = {
+    send(bytes) {
+      if (closed) return;
+      if (sendFn) sendFn(bytes);
+      else pending.push(bytes);
+    },
+    onMessage(listener) {
+      messageListeners.add(listener);
+      return () => { messageListeners.delete(listener); };
+    },
+    close() {
+      if (closed) return;
+      closeFn?.();
+      fireClose();
+    },
+    onClose(listener) {
+      if (closed) {
+        listener();
+        return () => {};
+      }
+      closeListeners.add(listener);
+      return () => { closeListeners.delete(listener); };
+    },
+  };
+
+  return {
+    link,
+    handlers: {
+      onOpen(send, close) {
+        if (closed) {
+          close();
+          return;
+        }
+        sendFn = send;
+        closeFn = close;
+        for (const frame of pending) send(frame);
+        pending = [];
+      },
+      onMessage(bytes) {
+        if (closed) return;
+        for (const fn of [...messageListeners]) fn(bytes);
+      },
+      onClose() {
+        fireClose();
+      },
+    },
+  };
+}
+
+export function rphRoutes(getService: () => RphService | null, live: LiveHub): { routes: Route[]; closeLinks(): void } {
+  const relayLinks = new Map<string, RelayLinkState>();
+
+  const requireService = (): RphService => {
+    const svc = getService();
+    if (!svc) throw new RouteError(503, "Embedded RPH daemon is not mounted.");
+    return svc;
+  };
+
+  const closeRelayLink = (linkId: string, notifyClient: boolean): void => {
+    const state = relayLinks.get(linkId);
+    if (!state || state.closed) return;
+    state.closed = true;
+    relayLinks.delete(linkId);
+    if (notifyClient) {
+      RPH_CHORD_KIND.publish(live, `${CHORD_LIVE_PREFIX}${linkId}`, { linkId, closed: true });
+    }
+    for (const fn of [...state.closeListeners]) fn();
+    state.closeListeners.clear();
+    state.messageListeners.clear();
+  };
+
+  const healthRoute = route({
+    method: "GET",
+    path: RPH_HEALTH_PATH,
+    access: "page",
+    group: "service",
+    does: "Health and worker status of RPE's embedded RPH 2.1.1 daemon.",
+    reply: shape.object({
+      ok: B,
+      version: T,
+      pid: N,
+      workerMode: shape.oneOf("plugins", "prebuilt"),
+      uptimeMs: N,
+      workers: shape.record(shape.json()),
+    }),
+    handle() {
+      const status = requireService().daemon.status();
+      return {
+        ok: status.ok,
+        version: status.version,
+        pid: status.pid,
+        workerMode: status.workerMode,
+        uptimeMs: status.uptimeMs,
+        workers: status.workers as unknown as Record<string, import("../../shared/json").JsonValue>,
+      };
+    },
+  });
+
+  const listSessionsRoute = route({
+    method: "GET",
+    path: RPH_SESSIONS_PATH,
+    access: "page",
+    group: "sessions",
+    does: "List embedded RPH sessions, supporting ?chat=none for chatless sessions or ?chat=<id> for a specific chat.",
+    query: {
+      chat: opt(T),
+      kind: opt(sessionKindShape),
+      archived: opt(B),
+      limit: opt(shape.whole({ least: 1 })),
+    },
+    reply: shape.object({
+      sessions: shape.list(sessionSummaryShape),
+    }),
+    async handle({ query }) {
+      const svc = requireService();
+      const limit = query.limit ?? 50;
+      const archived = query.archived ?? false;
+      const raw = await svc.daemon.catalog.listSessions({
+        archived,
+        ...(query.kind !== undefined ? { kind: query.kind } : {}),
+        limit: Math.max(limit, 200),
+      });
+      const filtered: SessionSummary[] = raw.filter((s) => {
+        if (query.chat === "none") return !s.scope.chat;
+        if (query.chat !== undefined) return s.scope.chat === query.chat;
+        return true;
+      });
+      return { sessions: filtered.slice(0, limit) };
+    },
+  });
+
+  const createSessionRoute = route({
+    method: "POST",
+    path: RPH_SESSIONS_PATH,
+    access: "page",
+    group: "sessions",
+    does: "Create a new session in RPE's embedded RPH catalog.",
+    body: shape.object({
+      kind: opt(sessionKindShape),
+      title: opt(shape.text()),
+      scope: opt(shape.record(shape.text())),
+    }),
+    reply: sessionSummaryShape,
+    async handle({ body, user }) {
+      const svc = requireService();
+      const scope = { ...(body.scope ?? {}), user };
+      return svc.daemon.catalog.createSession({
+        ...(body.kind !== undefined ? { kind: body.kind } : {}),
+        ...(body.title !== undefined ? { title: body.title } : {}),
+        scope,
+      });
+    },
+  });
+
+  const relayChordRoute = route({
+    method: "POST",
+    path: RPH_CHORD_RELAY_PATH,
+    access: "page",
+    group: "live",
+    does: "Tunnel client-to-daemon Chord frames (open, send, close) when operating over Lumiverse's HTTP relay.",
+    body: shape.object({
+      op: shape.oneOf("open", "send", "close"),
+      linkId: T,
+      frame: opt(shape.text()),
+    }),
+    reply: shape.object({
+      ok: B,
+      linkId: T,
+    }),
+    handle({ body, user }) {
+      const svc = requireService();
+      const { op, linkId, frame } = body;
+      if (op === "open") {
+        if (relayLinks.has(linkId)) closeRelayLink(linkId, false);
+        const state: RelayLinkState = {
+          linkId,
+          user,
+          messageListeners: new Set(),
+          closeListeners: new Set(),
+          closed: false,
+        };
+        relayLinks.set(linkId, state);
+        const link: Link = {
+          send(bytes) {
+            if (state.closed) return;
+            RPH_CHORD_KIND.publish(live, `${CHORD_LIVE_PREFIX}${linkId}`, {
+              linkId,
+              frame: encodeBase64(bytes),
+            });
+          },
+          onMessage(listener) {
+            state.messageListeners.add(listener);
+            return () => { state.messageListeners.delete(listener); };
+          },
+          close() {
+            closeRelayLink(linkId, true);
+          },
+          onClose(listener) {
+            if (state.closed) {
+              listener();
+              return () => {};
+            }
+            state.closeListeners.add(listener);
+            return () => { state.closeListeners.delete(listener); };
+          },
+        };
+        svc.daemon.acceptLink(link, { kind: "owner" });
+        return { ok: true, linkId };
+      }
+      if (op === "send") {
+        const state = relayLinks.get(linkId);
+        if (!state || state.closed || state.user !== user) {
+          throw new RouteError(404, `Relay Chord link ${linkId} is not open.`);
+        }
+        if (typeof frame !== "string") {
+          throw new RouteError(400, "Relay Chord send requires a base64 frame.");
+        }
+        const bytes = decodeBase64(frame);
+        for (const fn of [...state.messageListeners]) fn(bytes);
+        return { ok: true, linkId };
+      }
+      closeRelayLink(linkId, false);
+      return { ok: true, linkId };
+    },
+  });
+
+  const chordWsRoute = rawRoute({
+    method: "GET",
+    path: RPH_CHORD_WS_PATH,
+    access: "page",
+    group: "live",
+    does: "Direct authenticated Chord WebSocket endpoint for rp-harness/client and rp-harness/ui.",
+    answers: `a binary WebSocket on protocol ${CHORD_PROTOCOL}; 426 if not a WebSocket upgrade, 400 if subprotocols omit ${CHORD_PROTOCOL}`,
+    raw(request, { openChordSocket }) {
+      const svc = requireService();
+      const offered = (request.headers.get("sec-websocket-protocol") ?? "")
+        .split(",")
+        .map((p) => p.trim())
+        .filter((p) => p !== "");
+      if (offered.length > 0 && !offered.includes(CHORD_PROTOCOL)) {
+        return Response.json({ error: `Offer protocol ${CHORD_PROTOCOL} to open /chord.` }, { status: 400 });
+      }
+      if (!openChordSocket) {
+        return Response.json({ error: "Chord WebSocket upgrades are only available over TCP." }, { status: 426 });
+      }
+      const { link, handlers } = createWebSocketChordLink();
+      const headers = offered.length > 0 ? { "Sec-WebSocket-Protocol": CHORD_PROTOCOL } : undefined;
+      const upgraded = openChordSocket({
+        onOpen(send, close) {
+          handlers.onOpen(send, close);
+          svc.daemon.acceptLink(link, { kind: "owner" });
+        },
+        onMessage: handlers.onMessage,
+        onClose: handlers.onClose,
+      }, headers);
+      return upgraded ? undefined : Response.json({ error: "Open /chord as a WebSocket." }, { status: 426 });
+    },
+  });
+
+  const mcpHandler = async (request: Request, user: string): Promise<Response> => {
+    const svc = requireService();
+    return svc.daemon.handleMcp(request, user);
+  };
+
+  const mcpPostRoute = rawRoute({
+    method: "POST",
+    path: RPH_MCP_PATH,
+    access: "page",
+    group: "service",
+    does: "RPH Streamable HTTP MCP endpoint with RPE domain actions.",
+    answers: "JSON-RPC 2.0 response or SSE stream per MCP specification",
+    raw: (request, { user }) => mcpHandler(request, user),
+  });
+
+  const mcpGetRoute = rawRoute({
+    method: "GET",
+    path: RPH_MCP_PATH,
+    access: "page",
+    group: "service",
+    does: "RPH Streamable HTTP MCP GET endpoint.",
+    answers: "405 or MCP session stream response",
+    raw: (request, { user }) => mcpHandler(request, user),
+  });
+
+  const mcpDeleteRoute = rawRoute({
+    method: "DELETE",
+    path: RPH_MCP_PATH,
+    access: "page",
+    group: "service",
+    does: "Close an active Streamable HTTP MCP session.",
+    answers: "204 when closed, 404 when session is missing",
+    raw: (request, { user }) => mcpHandler(request, user),
+  });
+
+  return {
+    routes: [
+      ...undoRoutes(getService),
+      healthRoute,
+      listSessionsRoute,
+      createSessionRoute,
+      relayChordRoute,
+      chordWsRoute,
+      mcpPostRoute,
+      mcpGetRoute,
+      mcpDeleteRoute,
+    ],
+    closeLinks() {
+      for (const linkId of [...relayLinks.keys()]) closeRelayLink(linkId, true);
+    },
+  };
+}

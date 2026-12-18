@@ -4,7 +4,7 @@
 // while `near: true` stays the look), whole-file definition path checks, and ordering whole-file names
 // with people's definitions (`character`, `ensemble`) first. Runs in both server and sandboxed UI zones.
 
-import type { LayerLevel } from "rp-harness/contract";
+import type { LayerLevel } from "rp-harness/contracts";
 import type { JsonObject } from "./json";
 
 /** Default shipped definition renames from `guidance/moves/rpe.yml` (`names.definitions`). */

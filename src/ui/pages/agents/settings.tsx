@@ -4,7 +4,7 @@
 // A value set at any level stands over the profile in force and the header. The same settings are side by side for every agent on the
 // Settings page, a row for each, and the connection, model and effort of many agents are set at once from the Agents page's table.
 
-import type { ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import { useContext, useState } from "preact/hooks";
 import { Banner, Section } from "../../../frontend/components";
 import type { DefinitionLimitsView, SettingView } from "../../../shared/api";

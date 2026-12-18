@@ -8,8 +8,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
+import { KIT_SEED } from "../tree/fixtures";
 import type { AreaCtx } from "../../src/iface/kit";
 import { type ReceiptKeeper, receiptKeeper } from "../../src/iface/receipt";
 import { type GuidanceFiles, shippedTexts } from "../../src/iface/texts";
@@ -64,7 +65,7 @@ function keeper(chars: number): ReceiptKeeper {
 function call(t: Rig, name: string, args: JsonObject, callId: string): Promise<ToolResult> {
   const tool = t.tools.get(name);
   if (tool === undefined) throw new Error(`no tool ${name}`);
-  const ctx: AreaCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: t.turn.id }, agent: { id: "author-1", definition: "author" }, run: "run-1", callId, signal: new AbortController().signal, onUpdate: () => undefined, folders: KIT_SEED.scope };
+  const ctx: AreaCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: t.turn.id }, agent: { id: "author-1", definition: "author" }, run: "run-1", right: "yes", callId, signal: new AbortController().signal, onUpdate: () => undefined, folders: KIT_SEED.scope };
   return tool.run(args, ctx);
 }
 

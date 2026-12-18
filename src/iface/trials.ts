@@ -6,7 +6,8 @@
 // trial's seed from the turn's staged state; keeping a table's trial never writes the turn's clock;
 // and an off-stage run opens no trial and never passes the clock.
 
-import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
+import type { AgentRef } from "../shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { hashParts } from "../shared/hash";
 import { isRecord } from "../shared/json";
 import { formatMoney, type WorldDoc } from "../shared/world";

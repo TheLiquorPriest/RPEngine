@@ -7,7 +7,8 @@
 
 import type { Database } from "bun:sqlite";
 import { retainedSources } from "../app/retained";
-import type { AgentRef, Scope, Suggestion } from "rp-harness/contract";
+import type { AgentRef, Suggestion } from "../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import { isRecord } from "../shared/json";
 import type { TreeWrites } from "./chats";
 import { TREE_DEFAULTS } from "./settings";

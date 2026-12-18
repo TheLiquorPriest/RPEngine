@@ -5,7 +5,8 @@
 // edits it. The app gathers every area's here when it opens, and the area that owns a hook reads it
 // from the app when it is asked.
 
-import type { AgentRef, AttachMoment, HostTool, RunScope, UserSessionScope } from "rp-harness/contract";
+import type { HostTool } from "../shared/host-contracts";
+import type { AgentRef, AttachMoment, RunScope, UserSessionScope } from "./host-contracts";
 import type { ChatPreparing } from "../shared/preparing";
 import type { Setting } from "./setting-list";
 import type { NamedNow } from "./switches";

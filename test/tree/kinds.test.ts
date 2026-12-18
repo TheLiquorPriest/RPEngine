@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import { KIT_SEED } from "./fixtures";
 import { storageKinds } from "../../src/tree/kinds";
 import { type LaidTree, layTree } from "./fixtures";
 

@@ -8,7 +8,8 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { HostTool, JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolCtx, ToolResult } from "../../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { asHarnessPasses } from "../../story/rig";
 import { isRecord } from "../../../src/shared/json";
 import { WriteQueue } from "../../../src/app/database";

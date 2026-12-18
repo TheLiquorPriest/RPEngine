@@ -6,7 +6,7 @@
 // nothing recorded. Played on the story lane's invented chat, with the lore's tables beside the store's.
 
 import { describe, expect, test } from "bun:test";
-import type { AgentRef, HostTool, ToolCtx } from "rp-harness/contract";
+import type { AgentRef, HostTool, ToolCtx } from "../../src/shared/host-contracts";
 import { shippedTexts } from "../../src/iface/texts";
 import { overlayCheck, overlayNotes, storePath, storeWorlds } from "../../src/lore/index";
 import { storyTools } from "../../src/story/index";

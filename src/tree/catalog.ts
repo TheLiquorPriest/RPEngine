@@ -7,7 +7,8 @@
 
 import { stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
-import type { FileKind, GuidanceKind, HookEvent, Layer, LayerLevel, SwitchState } from "rp-harness/contract";
+import type { FileKind, HookEvent, Layer, SwitchState } from "../shared/host-contracts";
+import type { GuidanceKind, LayerLevel } from "rp-harness/contracts";
 import { hookEvent } from "../app";
 import { readText } from "../app/disk";
 import { isRecord } from "../shared/json";

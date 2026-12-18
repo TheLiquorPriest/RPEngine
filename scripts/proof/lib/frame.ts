@@ -16,7 +16,8 @@
 // Each file is handed to RPH's loader through a file port holding only that one file, at a level of its
 // own, so nothing else of a tree can change what RPH makes of it.
 
-import type { FileBytesRead, FileRead, FilesPort, Found, Layer, Refused, Scope } from "rp-harness/contract";
+import type { FileBytesRead, FileRead, FilesPort, Found, Refused, Scope } from "rp-harness/contracts";
+import type { Layer } from "../../../src/shared/host-contracts";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import { loadGuidance, type TemplatePart } from "../../../src/app/guidance";
 import { sha256 } from "./record";

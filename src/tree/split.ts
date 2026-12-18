@@ -27,7 +27,7 @@
 import type { Database } from "bun:sqlite";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { FileText, JsonValue, LayerLevel } from "rp-harness/contract";
+import type { FileText, JsonValue, LayerLevel } from "rp-harness/contracts";
 import { AT_HAND_MARK, FIRST_MARK, movesOf as readMoved, type Moves, parseDefinition } from "rp-harness/helpers";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
@@ -172,12 +172,28 @@ function givenEntry(written: string): { name: string; state: "on" | "first" | "a
 }
 
 /** Parses a whole-file definition using RPH's own `parseDefinition`. */
-function parseWhole(path: string, level: LayerLevel, name: string, text: string, moves: Moves) {
+export function parseWhole(path: string, level: LayerLevel, name: string, text: string, moves: Moves) {
   const lines = text.split("\n").length;
   const bytes = Buffer.byteLength(text, "utf8");
   const ft: FileText = { status: "read", path, level, kind: "yours", text, start: 1, end: lines, lines, bytes, hash: heldOf(Buffer.from(text)).hash, modified: 0 };
   const allDefs = { has: () => true };
-  return parseDefinition(ft, name, [], allDefs, moves);
+  const parsed = parseDefinition(ft, name, [], allDefs, moves);
+  const d = parsed.definition;
+  if (!d) return { problems: parsed.problems };
+  // Additional whole-file fields are retained in the parsed header by RPH 2.1.
+  const h = d.header;
+  const list = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  const pairs = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v) : [];
+  return { problems: parsed.problems, definition: {
+    ...d, description: d.description ?? "", tools: d.tools ?? [], reads: d.reads ?? [], given: d.given ?? [],
+    limits: d.limits ?? {}, outOfReach: d.outOfReach ?? [], opening: list(h.opening),
+    speaks: h.speaks === undefined ? undefined : list(h.speaks),
+    model: typeof h.model === "string" ? h.model : undefined,
+    effort: typeof h.effort === "string" ? h.effort : undefined,
+    toolsAs: typeof h.tools_as === "string" ? h.tools_as : undefined,
+    skills: Object.fromEntries(pairs(h.skills).flatMap(([k,v]) => typeof v === "string" ? [[k, v]] : [])),
+    purposes: Object.fromEntries(pairs(h.purposes).map(([k,v]) => [k, list(v)])),
+  } };
 }
 
 /** Maps a header limit key (`time`, `callTime`, ...) to its `config.yml` `limits.*` key (`seconds`, `callSeconds`, ...). */
@@ -412,7 +428,7 @@ async function shippedBaselineInfo(
 }
 
 /** Builds all YAML key edits for splitting an own agent whole (no known shipped baseline, §8.3). */
-function wholeAgentEdits(mine: NonNullable<ReturnType<typeof parseDefinition>["definition"]>, moves: Moves): SplitKeyEdit[] {
+function wholeAgentEdits(mine: NonNullable<ReturnType<typeof parseWhole>["definition"]>, moves: Moves): SplitKeyEdit[] {
   const edits: SplitKeyEdit[] = [];
   if (mine.description !== "") edits.push({ file: "agent.yml", path: ["description"], label: "description", field: "description", value: mine.description });
   if (mine.tier !== undefined) edits.push({ file: "agent.yml", path: ["tier"], label: "tier", field: "tier", value: mine.tier });
@@ -479,8 +495,8 @@ function wholeAgentEdits(mine: NonNullable<ReturnType<typeof parseDefinition>["d
 
 /** Diffs a copy's parsed header against its shipped baseline header entry by entry (§8.2). */
 function diffHeaderEdits(
-  mine: NonNullable<ReturnType<typeof parseDefinition>["definition"]>,
-  base: NonNullable<ReturnType<typeof parseDefinition>["definition"]>,
+  mine: NonNullable<ReturnType<typeof parseWhole>["definition"]>,
+  base: NonNullable<ReturnType<typeof parseWhole>["definition"]>,
   moves: Moves,
 ): { edits: SplitKeyEdit[]; orderChanges: string[] } {
   const edits: SplitKeyEdit[] = [];
@@ -848,7 +864,7 @@ async function planSplit(
     shippedParts: baseline.shippedParts,
     summary,
     ...(parsedMine.speaks !== undefined ? { speaks: parsedMine.speaks } : {}),
-    ...(parsedMine.starts !== undefined ? { starts: parsedMine.starts } : {}),
+    ...(parsedMine.starts !== undefined ? { starts: [...parsedMine.starts] } : {}),
   };
 
   return { preview, defaultEdits, overriddenEdits, bodyToWrite, identityOff, loc: where.loc };

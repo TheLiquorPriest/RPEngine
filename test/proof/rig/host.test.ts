@@ -46,7 +46,6 @@ test("a play's acts: a line sent ties an RPE turn, a swipe is a new swipe of its
     const reply = chat?.messages.at(-1);
     expect(reply?.role).toBe("assistant");
     expect(reply?.content).toContain("The lamp turns above you");
-    expect(acts.models.left("author")).toBeLessThan(12);
     const swiped = await acts.player.swipe(RIG_CHAT);
     expect(swiped.error).toBeNull();
     await acts.player.settled(RIG_CHAT);

@@ -4,7 +4,8 @@
 // once. A turn's write since the job's own turn keeps its value. Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { heldSecrets } from "../../src/shared/minds";
 import { type Bench, CHAT, dataOf, openBench } from "./rig";
 

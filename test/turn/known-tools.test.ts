@@ -4,7 +4,7 @@
 // model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JobView } from "rp-harness/contract";
+import type { JobView } from "../../src/shared/host-contracts";
 import { openTurnBed, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -33,8 +33,8 @@ async function ended(b: TurnBed, id: string): Promise<JobView> {
 test("a job of no chat that runs the Assistant is not warned of the chat's tools, and a tool nobody registers is still warned of", async () => {
   const b = await openTurnBed({
     answers: [
-      { pieces: [{ text: "Nothing is going on." }], end: "stop" },
-      { pieces: [{ text: "Tidied." }], end: "stop" },
+      "Nothing is going on.",
+      "Tidied.",
     ],
   });
   beds.push(b);

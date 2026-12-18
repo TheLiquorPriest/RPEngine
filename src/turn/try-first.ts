@@ -10,7 +10,9 @@
 // lead's last call held by part, his connections, and the connection named for refused calls.
 
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
-import type { FilesPort, Harness, JsonValue, Log, ResumableTurn, TraceRecord } from "rp-harness/contract";
+import type { FilesPort, JsonValue, Log } from "rp-harness/contracts";
+import type { ResumableTurn, TraceRecord } from "../app/host-contracts";
+type Harness = import("./lane").PlacingHarness;
 import { type Fields, loadGuidance } from "../app/guidance";
 import { portTexts, readConfig } from "../app/config-read";
 import { ASSISTANT_AGENT, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS } from "../assistant/settings";

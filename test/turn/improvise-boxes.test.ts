@@ -18,7 +18,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { h } from "preact";
-import type { AgentRef, FilesPort, HostTool, JsonObject, Scope, ToolCtx } from "rp-harness/contract";
+import type { AgentRef, HostTool, ToolCtx } from "../../src/shared/host-contracts";
+import type { FilesPort, JsonObject, Scope } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { groupOf } from "../../src/app/setting-list";
 import { CAST_STORE_AREA } from "../../src/cast/fold";
@@ -52,6 +53,7 @@ import { StoryRecord } from "../../src/story/record";
 import { FactsRegistry, HARNESS_MIGRATIONS, ImprovisedStore, turnFacts, TURN_SETTINGS, turnSettings } from "../../src/turn";
 import { LedgerTurnView } from "../../src/ui/pages/turns";
 import { expand, textOf } from "../ui/vnodes";
+import { replying } from "./bed";
 import { CHAT as BED_CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER as BED_USER } from "./bed";
 import { CHAT, PORTS, registry, USER, world } from "../iface/rig";
 
@@ -513,9 +515,9 @@ describe("4. Turn page Improvised section UI (§5.2) and HTTP route end-to-end",
       global: "turn:\n  figuresToAgents: false\n",
       off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
       answers: [
-        { pieces: [{ text: "<reply>The fog lifts over the stone jetty.</reply>" }] },
-        { pieces: [{ text: "<reply>The fog lifts over the stone jetty.</reply>" }] },
-        { pieces: [{ text: "<reply>The fog lifts over the stone jetty.</reply>" }] },
+        replying("The fog lifts over the stone jetty."),
+        replying("The fog lifts over the stone jetty."),
+        replying("The fog lifts over the stone jetty."),
       ],
     });
     beds.push(bed);

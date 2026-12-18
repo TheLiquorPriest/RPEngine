@@ -3,8 +3,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadGuidance, type TemplatePart } from "../../src/app/guidance";
-import type { HostTool, JsonObject, ToolResult } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import type { HostTool, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { castTools } from "../../src/cast/index";
 import { baseHistory, charactersOf } from "../../src/cast/record";
 import { castViews } from "../../src/cast/views";
@@ -22,8 +23,8 @@ beforeAll(async () => {
   mkdirSync(join(dir, "files", "chats", "hero", "c1"), { recursive: true });
   mkdirSync(join(dir, "host", "chats", "c1"), { recursive: true });
   writeFileSync(join(dir, "host", "chats", "c1", "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: "u1" });
-  const part = await loadGuidance(host.files, { user: "u1", chat: "c1", session: "s1" }).part("cast-base");
+  const files = guidanceFiles(dir, "u1");
+  const part = await loadGuidance(files, { user: "u1", chat: "c1", session: "s1" }).part("cast-base");
   if (part?.format !== "template") throw new Error("The shipped cast-base part did not load as a template.");
   layout = part;
 });

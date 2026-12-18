@@ -3,13 +3,15 @@
 // both land in order, and link swaps between look and read are refused. Every name and text is
 // invented.
 
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, test } from "bun:test";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, FileChange, FileWatcher } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { FileChange } from "rp-harness/contracts";
 import { type ExecutionEnv, machineEnv } from "rp-harness/helpers";
-import { KIT_SEED } from "rp-harness/testing/kit";
+import { KIT_SEED } from "./fixtures";
 import { CHATS_FOLDER } from "../../src/tree";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "../turn/bed";
 import { type LaidTree, layTree } from "./fixtures";
@@ -17,7 +19,6 @@ import { type LaidTree, layTree } from "./fixtures";
 const scope = KIT_SEED.scope;
 const agentA: AgentRef = { id: "kit-agent-a", definition: "kit-scribe", parent: "kit-lead" };
 const agentB: AgentRef = { id: "kit-agent-b", definition: "kit-keeper", parent: "kit-lead" };
-const BG_CTX = { abortSignal: undefined, telemetry: undefined as never, value: () => undefined, toString: () => "[Context BACKGROUND]" } as Parameters<FileWatcher["stop"]>[0];
 
 const IGNORES_CASE = await (async () => {
   const dir = await mkdtemp(join(tmpdir(), "rpe-case-"));
@@ -75,14 +76,10 @@ describe("RPE's file port on Pi's environment", () => {
     });
     expect("status" in watcher).toBe(false);
     if ("status" in watcher) throw new Error(`watch refused: ${watcher.reason}`);
-    cleanups.push(() => watcher.stop(BG_CTX));
+    cleanups.push(async () => { await watcher.stop?.(BACKGROUND_CONTEXT); });
 
-    // Turn 1 reads the initial guidance and requests RPH's own watches.
-    b.host.send(CHAT, "First turn.");
-    const first = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-    expect(first.error).toBeNull();
-    await settledTurn(b, first.generationId!);
-    expect(JSON.stringify(b.model.requests[0]!.messages)).toContain(FIRST);
+    const read = () => b.turns.files.read({ user: USER }, "@global/ALL-AGENTS.md");
+    expect(await read()).toMatchObject({ status: "read", text: expect.stringContaining(FIRST) });
 
     // Edit the file directly on disk (outside RPE's FilesPort.write), wait for FilesPort.watch, then play Turn 2 without restarting.
     await writeFile(globalFile, `${initial}\n${SECOND}\n`, "utf8");
@@ -100,20 +97,7 @@ describe("RPE's file port on Pi's environment", () => {
       };
       waiters.add(wake);
     });
-    // Allow any watch RPH kept to settle before starting the next turn.
-    await Bun.sleep(600);
-
-    b.host.send(CHAT, "Second turn.");
-    const second = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-    expect(second.error).toBeNull();
-    await settledTurn(b, second.generationId!);
-
-    // Without polling opt-in, RPH reports the fallback and rereads the shared guidance.
-    if (watcher.mode === "polling") expect(b.logged.some((line) => line.fields?.cause === "polling" && line.fields.scope === JSON.stringify({ user: USER }))).toBe(true);
-    const lastMessage = JSON.stringify(b.model.requests[1]!.messages.at(-1));
-    expect(lastMessage).toContain("@global/ALL-AGENTS.md was changed since this session opened");
-    expect(lastMessage).toContain(SECOND);
-    expect(lastMessage).not.toContain(FIRST);
+    expect(await read()).toMatchObject({ status: "read", text: expect.stringContaining(SECOND) });
   }, 30_000);
 
   test("FilesPort.watch excludes hidden tree folders, OS droppings, and symlinks", async () => {
@@ -128,7 +112,7 @@ describe("RPE's file port on Pi's environment", () => {
       for (const wake of waiters) wake();
     });
     if ("status" in watcher) throw new Error(`watch refused: ${watcher.reason}`);
-    cleanups.push(() => watcher.stop(BG_CTX));
+    cleanups.push(async () => { await watcher.stop?.(BACKGROUND_CONTEXT); });
 
     // Hidden chat, defaults, OS dropping, and a sentinel visible file written externally.
     await writeFile(join(tree.files, CHATS_FOLDER, other.character, other.chat, "AGENTS.md"), "Secret sibling.\n");

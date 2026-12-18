@@ -12,7 +12,7 @@
 // - Offers "Apply now", "Open its file on Files", and "Make a copy" (which creates a folder
 //   `@global/.agents/<newName>/`, never a whole-file copy).
 
-import type { ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import type { AgentDetailReply, ConnectionShown, Effort, JsonValue } from "../../../shared/api";
 import { useApp } from "../../app";

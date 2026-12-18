@@ -76,3 +76,10 @@ export function refusalWords(refusal: JobRefusal): string {
       return `The ${refusal.agent}'s start is ${refusal.start} tokens and its model has room for ${refusal.room}: give it a connection with a larger window, or a smaller start.`;
   }
 }
+
+export function jobScope(chat?: string | null, current?: string | null) {
+  if (!chat) return "Global";
+  if (chat === current) return "Current chat";
+  return chat.startsWith("chat-") && /^[a-z]+(?:-[a-z]+)*$/i.test(chat.slice(5))
+    ? chat.slice(5).replaceAll("-", " ").replace(/\b\w/g, s => s.toUpperCase()) : "Another chat";
+}

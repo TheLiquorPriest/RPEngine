@@ -5,7 +5,7 @@
 // or their regard) are `world_apply`'s. A change that is so already (someone taken out twice) changes
 // nothing and the answer says so.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import type { FixOp } from "../../shared/ledger";
 import type { EditOp } from "../../shared/edit-ops";

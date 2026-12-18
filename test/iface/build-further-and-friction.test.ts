@@ -15,7 +15,8 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { expand, textOf as vnodeText } from "../ui/vnodes";
 import { placesMade } from "../../src/engine/places-in-play";
 import { placeOfEntity } from "../../src/engine/scope";
@@ -124,10 +125,9 @@ describe("4.70 (c): friction tool, turn ledger, and Turn page 'The engine's faul
       contextWindow: AUTHOR_WINDOW,
       answers: [
         {
-          pieces: [
-            { text: "<intent>Peer down the hall.</intent>" },
+          calls: [
             {
-              call: "friction",
+              name: "friction",
               id: "tc-friction-1",
               args: {
                 surface: "map_measure",
@@ -137,7 +137,7 @@ describe("4.70 (c): friction tool, turn ledger, and Turn page 'The engine's faul
             },
           ],
         },
-        { pieces: [{ text: "<reply>The corridor stays quiet.</reply>" }] },
+        replying("The corridor stays quiet."),
       ],
     });
     beds.push(b);
@@ -260,9 +260,10 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
         replying("A stone tollhouse waits by the old bridge at Kessel."),
         // Clerk for:deliver job answer: calls world_apply deliver, then reports done!
         {
-          pieces: [
+          actor: "clerk",
+          calls: [
             {
-              call: "world_apply",
+              name: "world_apply",
               id: "tc-clerk-deliver",
               args: {
                 operations: [
@@ -279,7 +280,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
             },
           ],
         },
-        { pieces: [{ text: "Delivered Kessel Tollhouse with its gate, grid, and road link." }] },
+        { actor: "clerk", text: "Delivered Kessel Tollhouse with its gate, grid, and road link." },
       ],
     });
     beds.push(b);
@@ -397,9 +398,10 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
         replying("Morning light settles over the apartment."),
         // Clerk for:build-further job answer (after active-turn hold releases)
         {
-          pieces: [
+          actor: "clerk",
+          calls: [
             {
-              call: "world_apply",
+              name: "world_apply",
               id: "tc-bf-add-room",
               args: {
                 operations: [
@@ -416,7 +418,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
             },
           ],
         },
-        { pieces: [{ text: "Built Pantry Alcove inside the apartment without moving anyone." }] },
+        { actor: "clerk", text: "Built Pantry Alcove inside the apartment without moving anyone." },
       ],
     });
     beds.push(b);
@@ -502,10 +504,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
     expect(listHeld.body.places.find((p) => p.id === "harbor_street_114")?.status).toBe("held");
 
     // Release the active turn's reply -> RPE releases the hold and starts the Clerk `for: "build-further"` job!
-    await b.turns.env.events.released?.(
-      { user: USER, chat: CHAT, session: "sess-hold", turn: activeTurnId },
-      { text: "The kettle whistles.", parts: [], at: Date.now() } as unknown as Parameters<NonNullable<typeof b.turns.env.events.released>>[1],
-    );
+    await b.turns.buildFurther.releaseHeld(USER, CHAT, activeTurnId);
 
     const bfJob = await b.until("held build-further job starts after reply release", async () => {
       const list = await b.turns.harness.jobs.list({ user: USER, chat: CHAT });
@@ -576,9 +575,10 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
         replying("Rain taps against the window glass."),
         // Background Clerk for:build-further job answer
         {
-          pieces: [
+          actor: "clerk",
+          calls: [
             {
-              call: "world_apply",
+              name: "world_apply",
               id: "tc-bf-auto",
               args: {
                 operations: [
@@ -595,7 +595,7 @@ describe("4.70 (a), (b), (d): Deliver now, promise_deliver, Build further, activ
             },
           ],
         },
-        { pieces: [{ text: "Built Hallway Closet automatically under worldState.buildFurther: all." }] },
+        { actor: "clerk", text: "Built Hallway Closet automatically under worldState.buildFurther: all." },
       ],
     });
     beds.push(b);

@@ -7,7 +7,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Clock, PassRequest } from "rp-harness/contract";
+import type { Clock, PassRequest } from "../../src/shared/host-contracts";
 import { type Area, dataPaths, lineLog, openApp, SecretsFile, type App, type RunningServer } from "../../src/app";
 import { updateSettingsOf } from "../../src/app/commands/update-settings";
 import { configOf, prepareDataFolder } from "../../src/app/config";

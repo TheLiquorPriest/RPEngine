@@ -8,14 +8,15 @@ import { type Infer, route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
 import { JoinedTurnError, LANES, type Report, type UserStore } from "../store";
 import { RPE_GUIDANCE } from "../tree";
-import { relaySteer, type SteerContext } from "./steer";
-import { pressShape, receiptShape } from "./steer-routes";
+import { authenticated } from "./rooms/board-compat";
+import { relaySteer, type SteerContext } from "./rooms/controls";
+import { pressShape, receiptShape } from "./rooms/controls";
 import { answerOf, jobQuestions, type ApprovalRow } from "./approvals";
 import { SERVER_SETTING_DEFS } from "../app/config";
 import { EvidenceError, requireEvidence, same } from "./evidence/scope";
 import { jobPoint } from "./job-record";
 import type { JobRoutesDeps } from "./job-routes";
-import type { SteerCall } from "./steer-binding";
+import type { SteerCall } from "./rooms/controls";
 import type { Turns } from "./lane";
 import { changeWords, engineAnswers, reportWords, undoWords } from "./card-words";
 
@@ -201,42 +202,26 @@ const approval = shape.object({ id: T, call: T, press: shape.object({
 }) });
 
 async function questionsFor(turns: Turns, shared: JobRoutesDeps["shared"] | undefined, call: SteerCall, id: string) {
-  const { authority, store } = turns;
+  const { store } = turns;
   const { user, auth, signal } = call;
   try {
     signal.throwIfAborted();
-    const owner = authority?.current();
-    requireEvidence(auth.user === user && (!authority || auth.credential && owner?.user === user), "forbidden");
-    const limits = authority?.jobReadLimits();
-    const settings = !authority ? shared?.() : undefined;
-    const rows = limits?.rows ?? settings?.value(SERVER_SETTING_DEFS.boardReadRows);
-    const bytes = limits?.bytes ?? settings?.value(SERVER_SETTING_DEFS.boardReadBytes);
+    requireEvidence(auth.user === user && authenticated(turns.app, auth), "forbidden");
+    const settings = shared?.();
+    const rows = settings?.value(SERVER_SETTING_DEFS.boardReadRows);
+    const bytes = settings?.value(SERVER_SETTING_DEFS.boardReadBytes);
     requireEvidence(typeof rows === "number" && rows > 0 && Number.isSafeInteger(rows)
       && typeof bytes === "number" && bytes > 0 && Number.isSafeInteger(bytes), "unavailable");
     if (Buffer.byteLength(id) > bytes) throw new RouteError(413, "oversize");
-    const { job, current } = jobPoint(store, user, id, Math.min(bytes, limits?.documentBytes ?? bytes));
-    const { session, chat, turn } = job.scope;
-    const proof = authority && owner && await authority.read(auth, {
-      kind: "run", operation: "run-heads", depth: "summary", id, run: id, session, turn, chat: chat ?? null,
-      generation: owner.generation,
-    }, signal, async scope => {
-      requireEvidence(scope.user === user && scope.session === session && scope.chat === chat && scope.turn === turn
-        && scope.generation === owner.generation, "stale");
-      if (job.target?.generation === owner.generation && job.target.run === id && job.ended === undefined)
-        return authority.jobApproval(call, id);
-    });
-    signal.throwIfAborted();
-    requireEvidence(current() && (!authority || same(owner, authority.current())), "stale");
+    const { job, current } = jobPoint(store, user, id, bytes);
+    requireEvidence(current(), "stale");
     const history = jobQuestions(store.db, job.scope, id, rows, bytes);
     // A full waiting slice must fit. After settlement prefer the bounded
     // answers over expired history, without losing the omission marker.
     let page = history ?? jobQuestions(store.db, job.scope, id, rows, bytes, "waiting");
     if (!history && page?.length === 0) page = jobQuestions(store.db, job.scope, id, rows, bytes, "answered");
     if (!page || !history && !page.length) throw new RouteError(413, "oversize");
-    let selected;
-    try { if (proof?.current(page)) selected = proof.selection; }
-    catch { signal.throwIfAborted(); }
-    const reply = { questions: page.map(questionOf), ...(selected && { approval: selected }) };
+    const reply = { questions: page.map(questionOf) };
     if (history && Buffer.byteLength(JSON.stringify(reply)) <= bytes) return reply;
     const questions = history ? reply.questions.filter(q => q.state === "waiting") : reply.questions;
     const pending = { ...reply, questions, historyOmitted: true };

@@ -1,10 +1,7 @@
 // §5.revisions, §5.delivery and §5.continuity. Immutable host facts, not a second
 // conversation history. Edges run from a source to the exact revision that used it.
 import type { Database } from "bun:sqlite";
-import type {
-  Basis, BasisCheck, Delivery, EventAck, EvidenceEdge, EvidencePort, Ref, ReleaseCut,
-  SourceMaterial, TrustedScope, WorkEvent, WorkRef,
-} from "rp-harness/contract";
+import type { Basis, BasisCheck, Delivery, EventAck, EvidenceEdge, Ref, ReleaseCut, SourceMaterial, TrustedScope, WorkEvent, WorkRef } from "../app/host-contracts";
 import { digest, encode, EvidenceError, EvidenceScope, ReadBudget, type ReadWitness, requireEvidence, same, sequence, slot, sources, validSequence } from "./evidence/scope";
 import { preview, type PreviewQuery } from "./evidence/preview";
 
@@ -45,7 +42,7 @@ export function propagates(edge: Edge): boolean {
     && (edge.relation === "use" || edge.relation === "excerpt" || edge.relation === "derivation");
 }
 
-export class EvidenceService extends EvidenceScope implements EvidencePort {
+export class EvidenceService extends EvidenceScope {
   private record(ref: Ref, budget = new ReadBudget(this.host)): RevisionRecord | undefined {
     requireEvidence(budget.rows, "unavailable");
     const row = this.db.query<{ body: string | null }, [number, string, string, string, string]>(
@@ -194,7 +191,7 @@ export class EvidenceService extends EvidenceScope implements EvidencePort {
     return this.compare(basis);
   }
 
-  async resolve(scope: TrustedScope, refs: readonly Ref[], recipient: string): ReturnType<EvidencePort["resolve"]> {
+  async resolve(scope: TrustedScope, refs: readonly Ref[], recipient: string): Promise<{ status: "resolved"; sources: SourceMaterial[] } | { status: "missing" | "forbidden" | "unknown" }> {
     if (!same(scope, this.scope) || this.host.authorize(this.db, this.scope, "read") !== true) return { status: "forbidden" };
     const result: SourceMaterial[] = [];
     let left = this.host.bytes;

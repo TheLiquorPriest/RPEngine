@@ -7,7 +7,7 @@
 // in, what is in it, each value the tree gives it, by key, and what the person owns that is kept
 // elsewhere, by the engine's own record of ownership (`thingIndex`), with where each of those is.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { thingIndex } from "../engine/thing-index";
 import type { Store, TreeView } from "../store";
 import type { Character } from "./record";
@@ -30,15 +30,15 @@ function inside(view: TreeView, ref: string, of: string): boolean {
 }
 
 /** The game side of the world's person a character is, at a turn (null: the chat's head), as layout fields; null when the store holds no one it is, or several. */
-export function gameSide(store: Store, user: string, chat: string, turn: string | null, character: Pick<Character, "name" | "person">): Record<string, JsonValue> | null {
+export function gameSide(store: Store, user: string, chat: string, turn: string | null, character: Pick<Character, "name" | "person">, projected?: import("../store").StoreState): Record<string, JsonValue> | null {
   const u = store.user(user);
-  const state = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world;
+  const state = projected?.world ?? (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world;
   const doc = store.env.worlds(state.revision);
   if (doc === undefined) return null;
   const ctx = store.env.registry.context(doc, state);
   const found = personOfCharacter(ctx, character);
   if (!("id" in found)) return null;
-  const view = turn === null ? u.view(chat) : u.viewAt(turn);
+  const view = projected ? u.viewIn(projected) : turn === null ? u.view(chat) : u.viewAt(turn);
   const node = view.node(`entity:${found.id}`);
   if (node === null) return null;
   // The places, and anyone or anything, they are in, nearest first.

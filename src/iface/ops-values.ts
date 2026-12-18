@@ -4,7 +4,7 @@
 // does not add up (a payment past what the payer holds, a stat past its bounds, a stage off the
 // quest's paths) is applied and reported.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
 import { isRecord, safeKey } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";

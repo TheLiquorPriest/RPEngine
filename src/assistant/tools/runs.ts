@@ -2,10 +2,11 @@
 // user's selected work and, for a question, its exact agent, call and revision.
 import { RouteError } from "../../app";
 import type { SteerPress } from "../../shared/steer";
-import { livePress } from "../../turn/authority/owner";
-import { steerOps } from "../../turn/steer";
-import type { SteerAction } from "../../turn/steer-binding";
-import type { Effort, JsonObject, JsonValue, RunView } from "rp-harness/contract";
+import { livePress } from "../../turn/rooms/board-compat";
+import { steerOps } from "../../turn/rooms/controls";
+import type { SteerAction } from "../../turn/rooms/controls";
+import type { Effort, JsonObject, JsonValue } from "rp-harness/contracts";
+type RunView = Parameters<typeof livePress>[0];
 import type { Reply } from "../../iface/kit";
 import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { JoinedTurnError } from "../../store";

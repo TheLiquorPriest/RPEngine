@@ -5,7 +5,7 @@
 // words. A place's vectors are brought up to date when it is next searched: a row whose revision changed is embedded again, a row gone
 // is dropped, so a chat's vectors dropped on request are rebuilt from their sources on next need.
 
-import type { Embedded } from "rp-harness/contract";
+import type { Embedded } from "../app/host-contracts";
 import type { IndexFile, TableDef, TableRow } from "../app/index-file/index-file";
 
 /** The places a search by meaning covers, each a scope of its own within a chat. */

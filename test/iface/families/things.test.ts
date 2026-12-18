@@ -3,7 +3,8 @@
 // hand are applied and reported.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../../src/shared/host-contracts";
 import type { WorldDoc } from "../../../src/shared/world";
 import { THING_TOOLS } from "../../../src/iface/families/things";
 import { dataOf } from "../rig";

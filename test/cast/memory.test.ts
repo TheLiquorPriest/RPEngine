@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { AgentRef, JsonObject } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { CAST_DEFAULTS, type CastSettings } from "../../src/cast/kit";
 import { memoriesNow, type MemoryNow, untakenPerceptions } from "../../src/cast/memory";
 import { settingClock } from "../../src/store/blank";

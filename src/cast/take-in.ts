@@ -15,7 +15,7 @@
 // missed and how reliable a telling was never come along, whatever a layout says. Code cuts by size and lays out
 // what the record holds; it decides nothing about what a perception is worth.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../shared/json";
 import { type CastSettings, CAST_DEFAULTS, castClock, datedAt } from "./kit";
 import { fileName, fileNamed, importedFiles, importedText, isFiled } from "./imported";

@@ -7,7 +7,8 @@
 // nothing is decided here: a lane set to Never is refused by RPH's gate in the file's words, a Confirm is only waited on.
 
 import type { Database } from "bun:sqlite";
-import type { ApprovalAnswer, ApprovalAsk, ApprovalDelivery, ApprovalSettled, ApprovalsApi, ApprovalsPort, FilesPort, JsonValue, LanePermission, Log, RunScope } from "rp-harness/contract";
+import type { FilesPort, JsonValue, Log } from "rp-harness/contracts";
+import type { ApprovalAnswer, ApprovalAsk, ApprovalDelivery, ApprovalSettled, ApprovalsApi, ApprovalsPort, LanePermission, RunScope } from "../app/host-contracts";
 import { ASSISTANT_LANE } from "../assistant/kit";
 import type { Writes } from "../iface/kit";
 import { isRecord } from "../shared/json";

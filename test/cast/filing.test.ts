@@ -5,7 +5,8 @@
 // date here is invented.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { TemplatePart } from "../../src/app/guidance";
 import { importedFiles, importedText, isFiled } from "../../src/cast/imported";
 import { heldSecrets } from "../../src/shared/minds";
@@ -418,9 +419,12 @@ describe("the minds notes wait while filing them would carry or close anything",
     expect(await fileMinds(twin, twinId)).toEqual([]);
 
     const { b, id } = await carriedOver();
+    const turn = await b.t.begin();
     (b.t.store.env as { worlds: unknown }).worlds = () => undefined;
     expect(b.t.record().pending(id)).toEqual({ entity: null, facts: [], plans: [] });
-    expect(await fileMinds(b, id)).toEqual([]);
+    const answer = await b.play("cast_update", { operations: [{ op: "filed", who: "Bram", files: ["minds"], source: "author" }] }, turn.id);
+    expect(answer.error).toBeUndefined();
+    expect(lines(answer)).toEqual([]);
   });
 });
 

@@ -2,6 +2,34 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.1.00 "Adalgrim" (alpha), 18 Dec 2026
+
+Carries RPH 2.1.1.2.00 "Tuckborough" on Pi 1.10.0.
+
+### Added
+
+- Dramatic Live Gatherings replace the old live activity feed with five focused views: **Campfire Stage** (separating the public scene stage from private whispers so secrets stay with the people who heard them, with inline GM roll and trial cards, outline beats, workflow progress, and live Director controls to steer, follow up, stop, or continue), **Tabletop** (a spatial view of the room, fixtures, placements, and perceptions beside the live stage), **Outline & Draft** (live outline beats and reply draft parts), **Sidecar** (direct conversation with any actor), and **Turn Review**.
+- A redesigned studio workspace shared across **Assistant**, **Actor Studio**, **Jobs**, and **Bootstrap**, with smooth scrolling over thousands of messages, live streaming replies, pinned evidence chips in the composer, one-click Undo on worded change receipts, inline approval and question cards, and a zoomable Context window where you can let go of or bring back individual entries.
+- Background indexing of each chat's current world, cast, story, and due items so opening desks, searching the world, and loading turn summaries stay fast even after a thousand turns.
+
+### Changed
+
+- Every conversation, background job, standing actor, and story turn now runs on the new harness in its own isolated worker process, keeping the app responsive even while heavy model work or multi-actor scenes are running.
+- Direct connections and Lumiverse-relayed connections now share the exact same live stream, controls, and interface on both desktop and phone drawers.
+- Jobs now show their details inline above the conversation instead of covering the transcript or Context panel, and clearly name the current chat or global scope.
+
+### Mended
+
+- Switching branches or swiping a reply now rebinds standing actors cleanly to the earlier turn, and edited or trimmed turns remove superseded knowledge before actors wake again.
+- Private whispers between actors can no longer appear to onlookers who were not part of the whisper.
+- Evidence records attached to a message now appear as readable chips instead of raw text inside the message box.
+
+### To know before you update
+
+- Existing Assistant threads, background jobs, and standing actor conversations from earlier builds are carried forward automatically the first time RPE starts, with a safety backup saved before any conversation database is touched.
+- Older chats build their fast world-state indexes automatically in the background without changing or replaying your saved history.
+- Update Lumiverse and press Update for RPE as usual; no manual migration steps are needed.
+
 ## 3.2.2.5.12 "Esmeralda" (alpha), 17 Dec 2026
 
 Carries RPH 1.2.2.5.06 "Stock" on Pi 1.10.0.

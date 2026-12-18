@@ -3,7 +3,7 @@
 // people go, what they do) is left to the Author, listed as due.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { occurrences } from "../../src/packs/economy/core/flows";
 import { balance } from "../../src/packs/economy/core/model";
 import type { WorldDoc } from "../../src/shared/world";

@@ -27,7 +27,7 @@ import type { Database } from "bun:sqlite";
 import { duringCleanup, retainedSources } from "../app/retained";
 import { lstat, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { CompactView, EarlierStore, ForgetView, JobView, SessionView, StandingView } from "rp-harness/contract";
+import type { CompactView, EarlierStore, ForgetView, JobView, SessionView, StandingView } from "../shared/host-contracts";
 import { RouteError } from "../app";
 import { listBackups } from "../app/backups-route";
 import type { TreeChats, TreeWrites } from "./chats";

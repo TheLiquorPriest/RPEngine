@@ -105,10 +105,18 @@ export class Preparer {
     this.user = this.deps.user();
     if (this.user === "") return;
     this.begun = true;
+    if (this.deps.store.thread === "rpe") this.deps.store.projections.enqueue = this.deps.write;
     this.queue = this.deps.store.user(this.user).unprepared();
-    if (this.queue.length === 0) return;
-    this.deps.log.info("RPE makes ready the states of chats this build cannot use yet, one chat at a time; a read of one waits for it.", { chats: this.queue.length });
-    this.running = this.run();
+    if (this.queue.length === 0 && !this.deps.store.thread) return;
+    if (this.queue.length) this.deps.log.info("RPE makes ready the states of chats this build cannot use yet, one chat at a time; a read of one waits for it.", { chats: this.queue.length });
+    this.running = this.run().then(async () => {
+      if (this.stopped || this.deps.store.thread !== "rpe") return;
+      try {
+        await this.deps.store.projections.backfillUser(this.user, this.deps.write, () => this.stopped);
+      } catch (error) {
+        this.deps.log.warn("Chat projection backfill failed.", { error: String(error) });
+      }
+    });
   }
 
   /** Resolves once `chat` is ready for this build: at once for one the pass does not hold; one still waiting is taken next. */
@@ -136,6 +144,7 @@ export class Preparer {
   /** Ends the pass after the stretch that runs; every read that waits goes on. */
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.deps.store.thread === "rpe") this.deps.store.projections.enqueue = undefined;
     this.queue = [];
     for (const waits of this.waiting.values()) waits.resolve();
     this.waiting.clear();

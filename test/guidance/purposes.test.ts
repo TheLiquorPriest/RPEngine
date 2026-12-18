@@ -5,7 +5,7 @@
 // general keys). Every name is invented.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { AgentWay, RunAs } from "rp-harness/contract";
+import type { AgentWay, RunAs } from "../../src/shared/host-contracts";
 import { NO_SESSION } from "../../src/turn";
 import { CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { shippedTexts } from "./set";

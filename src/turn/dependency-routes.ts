@@ -1,6 +1,6 @@
 // §5.continuity. Page operations and scene_dependency share validation,
 // executive admission, CAS and receipt replay. No request carries a scope.
-import type { ToolAdmission, ToolCtx } from "rp-harness/contract";
+import type { ToolAdmission, ToolCtx } from "../app/host-contracts";
 import { type CallAuth, problemsOf, route, RouteError, shape } from "../app/routes";
 import type { SceneDependencyCall } from "../iface/scene-dependency";
 import type { DependencyCommand, DependencyFailure, DependencyTarget } from "../shared/api/dependencies";
@@ -61,7 +61,7 @@ export function dependencyToolCall(bindings: Pick<DependencyBindings, "tool">): 
       const service = new SceneDependencies(host);
       if (args.action === "list") return service.list(args, ctx.signal);
       const intent = host.admission(host.evidence.db, args.action);
-      requireChoice(intent && a.intents.some(i => same(i, intent)) && same(intent.origin, a.work)
+      requireChoice(intent && a.intents.some((i: unknown) => same(i, intent)) && same(intent.origin, a.work)
         && same(intent.basis, a.basis), "forbidden");
       return { saved: await service.decide(args, a.op, ctx.signal) };
     } catch (error) { return { failure: failure(error) }; }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ToolCtx } from "rp-harness/contract";
+import type { ToolCtx } from "../../src/shared/host-contracts";
 import { sceneDependency } from "../../src/iface/scene-dependency";
 import { Lines, shippedTexts, toolText } from "../../src/iface/texts";
 import { fixture, edge, signal, target } from "../turn/dependencies-fixture";

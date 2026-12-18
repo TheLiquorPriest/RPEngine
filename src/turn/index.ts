@@ -1,6 +1,6 @@
 // The turn lane: RPE as RPH's host, and a turn from a tagged request to a saved message.
 
-export { type EventsDeps, type Told, toldOf, turnEvents } from "./events";
+export { type EventsDeps, type Told, toldOf } from "./events";
 export {
   type BuildFurtherDeps,
   type BuildFurtherPlace,
@@ -56,7 +56,7 @@ export { type OwedViewDeps, parseTurnOwedView, parseTurnStagedView, renderTurnOw
 export { namedStretches, type Stage, stageAt, stagesAt } from "./stage";
 export { type GenerationAt, type GenerationStart, generationStart } from "./start";
 export { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
-export { type TurnTrace, turnTrace } from "./trace";
+export { type TurnTrace, turnTrace } from "./rooms/turn-ops";
 export {
   type EndedWork,
   isWholeFileDefinition,

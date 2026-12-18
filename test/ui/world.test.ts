@@ -427,7 +427,7 @@ describe("the World page's Browse and the detail of a thing", () => {
     expect(shown.text).toContain("Filters (2)");
     expect(elements(shown.tree).filter((e) => typeof e.props["data-filter"] === "string").map((e) => e.props["data-filter"])).toEqual(["here", "at", "held", "tier"]);
     const at = elements(elements(shown.tree).find((e) => e.props["data-filter"] === "at")?.props.children).find((e) => e.type === "input");
-    (at?.props.onChange as (event: unknown) => void)({ currentTarget: { value: "place:quay" } });
+    ((at?.props.onChange ?? at?.props.oninput) as (event: unknown) => void)({ currentTarget: { value: "place:quay" } });
     press(shown.tree, "Only gone");
     press(shown.tree, "Clear the filters");
     expect(shown.calls).toEqual([`filter ${JSON.stringify({ ...NO_FILTER, here: true, gone: "also", at: "place:quay" })}`, `filter ${JSON.stringify({ ...NO_FILTER, here: true, gone: "only" })}`, `filter ${JSON.stringify(NO_FILTER)}`]);

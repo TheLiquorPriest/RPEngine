@@ -5,7 +5,7 @@
 // depends on no turn, so it holds for a session; each call reads its user, chat and turn from its
 // scope, and a character's own tool its character from the agent that calls it.
 
-import type { HostTool } from "rp-harness/contract";
+import type { HostTool } from "../shared/host-contracts";
 import { areaTools } from "../iface/kit";
 import { type CastDeps, castLines, castWords, type CastToolSpec } from "./kit";
 import { LOOK } from "./look";

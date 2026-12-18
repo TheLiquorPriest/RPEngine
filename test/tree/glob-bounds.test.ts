@@ -6,8 +6,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KIT_SEED } from "rp-harness/testing/kit";
-import type { AgentRef } from "rp-harness/contract";
+import { KIT_SEED } from "./fixtures";
+import type { AgentRef } from "../../src/shared/host-contracts";
 import { CHATS_FOLDER, GLOB_MAX_ENTRIES, type HostDisk, NOTES_FOLDER, treeFiles } from "../../src/tree/index";
 import { type LaidTree, layTree } from "./fixtures";
 

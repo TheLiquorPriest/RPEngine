@@ -18,9 +18,7 @@
 // turns he asked for (`turn_revision`). A job's whole record is one row of the store area's `job`.
 
 import { EVIDENCE_STEP } from "./evidence-tables";
-import { WORK_ISSUANCE_STEP, WORK_STEP } from "./work-tables";
 import { DEPENDENCY_STEP } from "./dependency-tables";
-import { ORIGINAL_STEP } from "./authority/original-tables";
 import { TRACE_STEP } from "./trace-tables";
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
@@ -962,7 +960,7 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
 `,
   },
   EVIDENCE_STEP,
-  WORK_STEP,
+  { version: 36, name: "Retired migration", sql: "SELECT 1;" },
   DEPENDENCY_STEP,
   {
     version: 38,
@@ -970,7 +968,7 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
     sql: "CREATE INDEX job_by_state ON job(user,state);",
   },
   TRACE_STEP,
-  ORIGINAL_STEP,
+  { version: 40, name: "Retired migration", sql: "SELECT 1;" },
   {
     version: 41,
     name: "job_by_chat",
@@ -981,7 +979,7 @@ CREATE INDEX talk_change_origin ON talk_change (user, change, talk);
     name: "approval_by_job",
     sql: "CREATE INDEX approval_by_job ON approval(user,chat,turn,job,state);",
   },
-  WORK_ISSUANCE_STEP,
+  { version: 43, name: "Retired migration", sql: "SELECT 1;" },
   {
     version: 44,
     name: "talk_by_opening",

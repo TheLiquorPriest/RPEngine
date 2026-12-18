@@ -3,7 +3,8 @@
 // rolls made at once for the same person draw different dice.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { dataOf, rig, texts, wordsFromFiles } from "./rig";
 
 const SRC = { source: { from: "prose", message: "m-30" } };

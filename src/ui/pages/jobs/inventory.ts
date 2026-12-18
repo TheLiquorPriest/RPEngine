@@ -3,7 +3,7 @@ import { RpeError, type RpeClient } from "../../client";
 import { deadline } from "../../board/read";
 import { browserDeps } from "../../roads";
 import { PAGE_DEFAULTS } from "../../../shared/page-settings";
-import { readRecord } from "../../job-watch";
+import { readRecord } from "./record";
 import { issueJob, jobControls, jobReceipt, jobOutcome, jobPress, observedJob, sameJob, type JobControls, type JobPress } from "./actions";
 import { errorWords } from "../../words";
 import { cancellable } from "./words";
@@ -112,7 +112,7 @@ export function readJobs(client: Pick<RpeClient, "call" | "onReset" | "state">, 
       if (!controls || !press || !current()) throw Error("unavailable");
       selecting = false;
       pending = press;
-      const answer = prior ? await controls.receipt(press.press.op, signal) : await issueJob(client, press, "", signal, controls);
+      const answer = prior ? await controls.receipt(press.press.op, signal) : await issueJob(client, press, signal, controls);
       signal.throwIfAborted();
       const visible = shown.jobs?.find(j => j.id === job);
       const latest = visible && observedJob(visible, controls);

@@ -1,7 +1,8 @@
 import type { RunShown } from "../../../../shared/api";
 import { Badge, Pre } from "../../../../frontend/components";
-import type { RunNode } from "../../../live-model";
-import { RunHead, statusWords } from "../../../trace-view";
+import type { RunNode } from "../../../live/types";
+import { statusWords } from "../../../live/turn-words";
+import { RunHead } from "../history";
 import { RunCaption, turnRunTitle } from "../parts";
 import type { TurnSection } from "../types";
 

@@ -1,5 +1,5 @@
 import { latestOf } from "../../../turn-model";
-import { ReplyBox } from "../../../trace-view";
+import { ReplyBox } from "../history";
 import type { TurnSection } from "../types";
 
 

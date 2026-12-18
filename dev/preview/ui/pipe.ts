@@ -4,6 +4,9 @@
 // comes as one list every `flushMs`, as RPE's relay does. With `road: "relay"` the facts name an address
 // nothing answers at, so the page finds it cannot reach RPE directly and takes the relay.
 
+import { PAGE_ROAD_DEFAULTS } from "../../../src/ext/page";
+import { PAGE_DEFAULTS } from "../../../src/shared/page-settings";
+
 interface Options {
   road: "direct" | "relay";
   /** Permissions the extension says it lacks, to show the notice. */
@@ -61,7 +64,7 @@ export function previewPipe(deliver: (payload: unknown) => void, options: Option
       const message = payload as { rpe?: string; id?: string; method?: string; path?: string; headers?: Record<string, string>; body?: string; chat?: string };
       switch (message.rpe) {
         case "start":
-          deliver({ rpe: "start", facts: { token: TOKEN, expiresAt: Date.now() + 30 * 60_000, expiresInMs: 30 * 60_000, addresses: options.road === "direct" ? [location.origin] : [NOWHERE], build: "preview" }, missing: options.missing });
+          deliver({ rpe: "start", facts: { token: TOKEN, road: PAGE_ROAD_DEFAULTS, pageSettings: PAGE_DEFAULTS, expiresInMs: 30 * 60_000, addresses: options.road === "direct" ? [location.origin] : [NOWHERE], build: "preview" }, missing: options.missing });
           return;
         case "request":
           fetch(message.path ?? "/", { method: message.method, headers: message.headers, ...(message.body === undefined ? {} : { body: message.body }) }).then(

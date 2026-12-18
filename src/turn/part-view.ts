@@ -15,7 +15,9 @@
 //
 // Nothing here authors model-facing prose: every sentence comes from `guidance/.prompts/part-given.md`.
 
-import type { AgentRef, AttachMoment, JsonObject, Log, Scope, SharedWindowView, WindowsApi } from "rp-harness/contract";
+import type { SharedWindowView } from "../shared/host-contracts";
+import type { JsonObject, Log } from "rp-harness/contracts";
+import type { AgentRef, AttachMoment, Scope } from "../app/host-contracts";
 import { type Fields, type Guidance, loadGuidance } from "../app/guidance";
 import { groupAt, isUserCharacter } from "../cast/ensemble";
 import { baseOf, charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
@@ -52,7 +54,7 @@ export interface PartViewDeps {
   store: Store;
   files: TreeFiles;
   ledger: TurnLedgerStore;
-  windows(): Pick<WindowsApi, "read">;
+  windows(): { read(scope: import("rp-harness/contracts").Scope, name: string): Promise<SharedWindowView | undefined> };
   log: Log;
 }
 

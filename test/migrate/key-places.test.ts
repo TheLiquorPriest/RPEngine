@@ -10,10 +10,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHarness } from "rp-harness";
-import type { ConnectionsDoc, ModelsApi } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
-import { dataPaths } from "../../src/app/config";
+import type { ConnectionsDoc, ConnectionsApi as ModelsApi } from "../../src/app/connections";
+import { openApp, lineLog } from "../../src/app";
+import { modelsApi } from "../../src/turn/rph/models-api";
+import { configOf, dataPaths } from "../../src/app/config";
 import { MODELS_KEY, modelsPort } from "../../src/app/connections";
 import { SecretsFile } from "../../src/app/secrets";
 import { withTopLevelKey } from "../../src/app/yaml";
@@ -79,22 +79,22 @@ interface Sent {
 /** RPH's model layer as RPE's next start makes it, over RPE's own two files; every call it sends is recorded and refused. */
 async function started(data: string): Promise<{ models: ModelsApi; sent: Sent[]; close(): Promise<void> }> {
   const sent: Sent[] = [];
-  const dir = await mkdtemp(join(tmpdir(), "rpe-key-places-"));
-  // The layer reads its settings at the levels every chat shares, as the user it acts for.
-  const host = await createFolderHost({ dir, user: USER });
   const paths = dataPaths(data);
   const refusing = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     sent.push({ url: request.url, headers: Object.fromEntries(request.headers) });
     return Response.json({ error: { message: "Refused by the stand-in.", type: "invalid_request_error" } }, { status: 401 });
   };
-  const harness = createHarness({ ...host, models: modelsPort(paths, new SecretsFile(paths.secrets), () => USER) }, { fetch: refusing as typeof fetch });
+  const app = await openApp({ paths, config: configOf({ lumiverse: { user: USER } }, {}, "migration test"),
+    areas: [], ui: null, version: "migration", log: lineLog(() => {}) });
+  const original = globalThis.fetch;
+  globalThis.fetch = Object.assign(refusing, { preconnect: original.preconnect });
   return {
-    models: harness.models,
+    models: modelsApi(app),
     sent,
     close: async () => {
-      await host.close();
-      await rm(dir, { recursive: true, force: true });
+      globalThis.fetch = original;
+      await app.close();
     },
   };
 }

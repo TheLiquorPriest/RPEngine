@@ -1,20 +1,14 @@
 // One session open (plan §11, §14 Sessions): what its next turn would carry in each of the three modes, its compactions with the Undo of
 // each after a question that says what it costs, Compact now, Close and Reopen on his word; and the turns that ran in it, newest first,
-// each with its transcript (the trace view, as Live draws it) filtered to this session's own records, with the
-// calls each run made against the limit and each agent's window. Every refusal is shown in RPE's words.
-
+// with direct links to their records. Studio owns the transcript.
 import { useEffect, useState } from "preact/hooks";
-import type { CarryMode, CompactionShown, ConnectionShown, SessionShown, SessionTurnRow } from "../../../shared/api";
-import { useApp, useNow } from "../../app";
+import type { CarryMode, CompactionShown, SessionShown, SessionTurnRow } from "../../../shared/api";
+import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import { replyOf, type RpeClient } from "../../client";
-import { applyRead, EMPTY_LIVE, type LiveModel, runsOf } from "../../live-model";
-import { useNoticeLines } from "../../notice-words";
 import { type PageOf, usePaged, useRead } from "../../reading";
-import { AgentTree, RunHead } from "../../trace-view";
 import { useUiSetting } from "../../ui-settings";
 import { counted, errorWords, num, when } from "../../words";
-import { RunUsage, windowOfModel } from "../run-usage";
 import { CARRY_MODES, CARRY_WORDS } from "./carry";
 
 const REASON_WORDS: Readonly<Record<NonNullable<CompactionShown["reason"]>, string>> = {
@@ -98,41 +92,6 @@ function CompactionLine(props: { c: CompactionShown; asking: boolean; busy: bool
   );
 }
 
-/** One turn of the session: its place, and each run's work in this session with its calls and windows. */
-function TurnOfSession(props: { chat: string; session: string; turn: string; n: number | null; at: number; runs: readonly string[]; connections: readonly ConnectionShown[]; calls: number | null; onTurn(turn: string): void }) {
-  const app = useApp();
-  const notices = useNoticeLines(props.chat);
-  const read = useRead(() => app.client.call("GET /api/v1/chats/:chat/turns/:turn", { chat: props.chat, turn: props.turn }).then((answer) => replyOf(answer)), [props.chat, props.turn]);
-  const model: LiveModel | null = read.value === null ? null : applyRead(EMPTY_LIVE, { ...read.value, trace: read.value.trace.filter((r) => r.scope.session === props.session) });
-  const running = model !== null && runsOf(model, props.turn).some((r) => r.outcome === null);
-  const now = useNow(running);
-  return (
-    <li class="rpe-entry" data-turn={props.turn}>
-      <p class="rpe-line">
-        <Button size="sm" variant="ghost" onClick={() => props.onTurn(props.turn)}>
-          {props.n === null ? "A turn off the path" : `Reply ${props.n}`}
-        </Button>
-        <span class="rpe-meta"> · {when(props.at)} · {counted(props.runs.length, "run")}</span>
-      </p>
-      {read.problem !== null ? (
-        <p class="rpe-line" data-turn-problem>{read.problem}</p>
-      ) : model === null ? (
-        <p class="lre-muted rpe-line">Reading its transcript…</p>
-      ) : (
-        <div class="lre-stack">
-          {runsOf(model, props.turn).map((run) => (
-            <div key={run.run} class="lre-stack" data-run={run.run}>
-              <RunHead run={run} now={now} />
-              <RunUsage run={run} limit={props.calls} windowOf={(connection, name) => windowOfModel(props.connections, connection, name)} />
-              <AgentTree run={run} now={now} notices={notices} />
-            </div>
-          ))}
-        </div>
-      )}
-    </li>
-  );
-}
-
 export interface SessionOpenProps {
   chat: string;
   session: SessionShown;
@@ -151,10 +110,6 @@ export function SessionOpen(props: SessionOpenProps) {
     return value === "records" || value === "nothing" ? value : "continuing";
   })();
   const shownMode = mode ?? inForce;
-  const calls = ((): number | null => {
-    const value = settings.value?.settings.find((s) => s.key === "limits.turn.calls")?.value;
-    return typeof value === "number" ? value : null;
-  })();
   const read = useRead(() => app.client.call("GET /api/v1/chats/:chat/sessions/:session", { chat, session: session.id }, { query: { carry: shownMode } }), [chat, session.id, shownMode]);
   const [compactions, setCompactions] = useState<readonly CompactionShown[] | null>(null);
   useEffect(() => setCompactions(read.value?.compactions ?? null), [read.value]);
@@ -170,7 +125,6 @@ export function SessionOpen(props: SessionOpenProps) {
     (cursor) => app.client.call("GET /api/v1/chats/:chat/sessions/:session/turns", { chat, session: session.id }, { query: { limit: perPage, ...(cursor === undefined ? {} : { cursor }) } }).then((page): PageOf<SessionTurnRow> => ({ items: page.items, next: page.next })),
     [chat, session.id],
   );
-  const connections = useRead(() => app.client.call("GET /api/v1/connections", {}), []);
   const press = (what: string, run: () => Promise<void>): void => {
     if (busy !== null) return;
     setBusy(what);
@@ -313,7 +267,10 @@ export function SessionOpen(props: SessionOpenProps) {
         ) : (
           <ul class="rpe-plain lre-stack" data-turns>
             {turns.items.map((t) => (
-              <TurnOfSession key={t.turn} chat={chat} session={session.id} turn={t.turn} n={t.n} at={t.at} runs={t.runs} connections={connections.value?.connections ?? []} calls={calls} onTurn={props.onTurn} />
+              <li key={t.turn} data-turn={t.turn}>
+                <Button size="sm" variant="ghost" onClick={() => props.onTurn(t.turn)}>{t.n === null ? "A turn off the path" : `Reply ${t.n}`}</Button>
+                <span class="rpe-meta"> · {when(t.at)} · {counted(t.runs.length, "run")}</span>
+              </li>
             ))}
           </ul>
         )}

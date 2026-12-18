@@ -4,7 +4,7 @@
 // each change with its lane and provenance. The answer says what changed (each touched thing as it
 // was and as it is now), what it now looks like in the tree, and any reports.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { hashParts } from "../shared/hash";
 import type { DomainId, EntityId, InterruptClass, InterruptPolicy } from "../shared/ids";
 import { isRecord } from "../shared/json";

@@ -1,6 +1,6 @@
 // The update's settings as the config files give them.
 
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { sharedLevels } from "../../tree";
 import { diskTexts, readConfig } from "../config-read";
 import type { DataPaths } from "../config";

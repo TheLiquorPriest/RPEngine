@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { FileText } from "rp-harness/contract";
+import type { FileText } from "rp-harness/contracts";
 import { DEFINITION_FIELDS, parseDefinition } from "rp-harness/helpers";
 import { type HeaderMap, type HeaderValue, readHeader, renamed, rewrite, splitFile } from "../../src/shared/definition-file";
 

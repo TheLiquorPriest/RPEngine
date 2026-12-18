@@ -585,6 +585,13 @@ export interface DeclaredRoute<
   readonly handle: (call: DeclaredCall<P, A, Q, B, G>) => Infer<R> | Promise<Infer<R>>;
 }
 
+/** Handlers for a binary Chord WebSocket upgraded on `/chord`. */
+export interface ChordSocketHandlers {
+  onOpen(send: (bytes: Uint8Array) => void, close: () => void): void;
+  onMessage(bytes: Uint8Array): void;
+  onClose(): void;
+}
+
 /** What a raw route's handler is given besides the request. */
 export interface RawCall<P extends string, A extends Access> {
   readonly params: PathParams<P>;
@@ -595,6 +602,8 @@ export interface RawCall<P extends string, A extends Access> {
    * the answer; false when the request is not a socket's.
    */
   readonly openLiveSocket: (headers?: Record<string, string>) => boolean;
+  /** Turns an authenticated `/chord` upgrade request into a binary Chord socket. */
+  readonly openChordSocket?: (handlers: ChordSocketHandlers, headers?: Record<string, string>) => boolean;
   /**
    * The request's body as JSON, parsed on a worker thread when it is larger than `server.workerParseBytes`
    * (a long prompt's parse holds up no other request); rejects when there is no body or it is not JSON.
@@ -714,6 +723,7 @@ function accessFor(path: string): readonly Access[] | null {
   if (path.startsWith("/v1/")) return ["provider"];
   if (path.startsWith("/api/v1/ext/")) return ["extension"];
   if (path.startsWith(COMMAND_PREFIX)) return ["command"];
+  if (path === "/chord" || path === "/mcp") return ["page"];
   if (path.startsWith("/api/v1/")) return ["page", "public"];
   if (path === "/ui" || path.startsWith("/ui/")) return ["public"];
   return null;

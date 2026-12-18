@@ -7,7 +7,8 @@ import { castingItemId, type Member } from "../cast/record";
 import { groupKey } from "../shared/cast-group";
 import type { Store } from "../store";
 import { IN_ORDER_PURPOSE, type JobRead } from "../cast/waiting";
-import type { FilesPort, JobView, Scope } from "rp-harness/contract";
+import type { FilesPort } from "rp-harness/contracts";
+import type { JobView, Scope } from "../app/host-contracts";
 
 /** The part whose lines brief the jobs he starts for the session that plays a character. */
 export const CAST_JOBS_PART = "cast-jobs";

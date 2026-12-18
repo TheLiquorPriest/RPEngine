@@ -3,7 +3,7 @@
 // is no family of its own (it exports no `family`).
 
 import { createHash } from "node:crypto";
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { RouteError } from "../../app";
 import type { Reply } from "../../iface/kit";
 import type { TreeFileEntry } from "../../tree/catalog";

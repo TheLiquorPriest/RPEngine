@@ -102,12 +102,13 @@ const BESIDE_APP = {
 /** What a server needs of dist/ to run RPE: the application, its worker and WebAssembly assets, and the folders it reads beside itself (the documents are inside the web app's). */
 export const SERVER: readonly string[] = [OUT.app, OUT.statement, "workers", ...new Set(Object.values(BESIDE_APP).map(({ dir }) => dir.split("/")[0] as string))];
 
-/** The worker scripts and WebAssembly modules placed beside dist/rpe.js for Pi's picture processor and code mode (4.55). */
+/** The worker scripts and WebAssembly modules placed beside dist/rpe.js for Pi's picture processor, code mode, and RPH's prebuilt session worker. */
 const RUNTIME_ASSETS = {
   picturesWasm: { stamp: "process.env.RPH_IMAGES_WASM", out: "workers/pi-images.wasm", source: "node_modules/@earendil-works/pi-images/pi-images.wasm" },
   picturesWorker: { stamp: "process.env.RPH_IMAGES_WORKER", out: "workers/pi-images-worker.js", entry: "node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js" },
   codemodeWasm: { stamp: "process.env.RPH_CODEMODE_WASM", out: "workers/quickjs.wasm", source: "node_modules/quickjs-wasi/quickjs.wasm" },
   codemodeWorker: { stamp: "process.env.RPH_CODEMODE_WORKER", out: "workers/codemode-worker.js", entry: "node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js" },
+  sessionWorker: { stamp: "process.env.RPH_SESSION_WORKER", out: "workers/rph-worker.js", entry: "node_modules/rp-harness/src/daemon/workers/prebuilt-worker-entry.ts" },
 } as const;
 
 /**
@@ -305,6 +306,10 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     await oneFile("the picture processor worker", join(ROOT, RUNTIME_ASSETS.picturesWorker.entry), RUNTIME_ASSETS.picturesWorker.out, "bun", stamp, roots);
     await oneFile("the code mode worker", join(ROOT, RUNTIME_ASSETS.codemodeWorker.entry), RUNTIME_ASSETS.codemodeWorker.out, "bun", stamp, roots);
+    await oneFile("the RPH session worker", join(ROOT, RUNTIME_ASSETS.sessionWorker.entry), RUNTIME_ASSETS.sessionWorker.out, "node", stamp, roots, { format: "esm" });
+    if (readFileSync(join(STAGE, RUNTIME_ASSETS.sessionWorker.out), "utf8").includes("esbuild/lib/main")) {
+      fail(`${RUNTIME_ASSETS.sessionWorker.out} unexpectedly bundled esbuild`);
+    }
     copyShipped(ROOT, "guidance", join(STAGE, BESIDE_APP.guidance.dir));
     copyShipped(harness, "guidance", join(STAGE, BESIDE_APP.harness.dir));
     copyShipped(ROOT, "docs", join(STAGE, BESIDE_APP.docs.dir));

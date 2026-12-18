@@ -7,7 +7,7 @@
 // words of refusal. Private wording stays out of the next briefing. Words: `.tools/<tool>.md`,
 // `.tools/cast_desk.md`, `.prompts/cast_desk-answers.md`.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { REACHES } from "../../cast/perceive";
 import { BASE_PARTS, CASTINGS, SOURCE_KINDS } from "../../cast/record";
 import type { CastOps } from "../../cast/routes";

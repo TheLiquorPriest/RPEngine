@@ -49,6 +49,8 @@ import { UserWorlds, type WorldChange, type WorldRevisionRow } from "./worlds";
 import { KEPT_BY_NODE, migrateStore, missingStoreTables } from "./schema";
 import { askersOf, barOn, barred, FoldAway, FoldAwayFailed, foldJobKey, type AwayFold, type AwayHeld, type FoldJob, type StoreAway, type StoreBrief } from "./away";
 import { TreeView } from "./view";
+import { Projections, UserProjections } from "./projections";
+import { maintain } from "./projections/maintain";
 import { TrialStore } from "./trials";
 import { letGo, STRETCH_MS } from "./prepare";
 import {
@@ -547,6 +549,7 @@ export class Store {
   readonly snapshotEvery: number;
   /** @internal How many states of a chat's newest turns stay stored, besides those every `snapshotEvery` turns. */
   readonly turnStatesKept: number;
+  readonly projections: Projections;
   readonly fingerprint: string;
   /** How many chats are held (null: every one), the states each holds, and the snapshots waiting for a user's next write. */
   private readonly chatsHeld: number | null;
@@ -675,6 +678,7 @@ export class Store {
     this.fingerprint = usual ? given : hashParts(given, "walks", String(walks.kindChain), String(walks.holderDepth), String(walks.visitDepth));
     this.viewOptions = { ownOnly: options.ownOnly ?? STORE_DEFAULTS.ownOnly, notable: Math.max(0, Math.floor(options.notable ?? STORE_DEFAULTS.notable)), placeDepth: whole(options.placeDepth, STORE_DEFAULTS.placeDepth, 1) };
     this.now = options.now ?? Date.now;
+    this.projections = new Projections(this, this.away);
     this.worldTold = options.worldChanged;
     this.heldWaiting = options.heldWaiting;
   }
@@ -1196,8 +1200,19 @@ export class Store {
     return `${NODE_MARK}${since === undefined || since === null ? current : (since.named.get(node) ?? since.base)}`;
   }
 
+  // Reading for maintenance cannot create snapshots or evict the writer's
+  // working set. Existing valid folds remain available to incremental writes.
+  private projecting: Map<string, Cached> | null = null;
+  forProjection<T>(fn: () => T): T {
+    const was = this.projecting;
+    this.projecting = new Map();
+    try { return fn(); } finally { this.projecting = was; }
+  }
+
   /** @internal A state held in memory: one folded under one of `marks`, or one that holds under any. Reading it makes it, and its chat, the most recently read. */
   cached(key: string, ...marks: string[]): Cached | null {
+    const local = this.projecting?.get(key);
+    if (local && (local.mark === null || marks.includes(local.mark))) return local;
     const hit = this.folds.get(key);
     if (hit && (hit.mark === null || marks.includes(hit.mark))) {
       const group = key.slice(0, key.indexOf("\u0000") + 1) + (hit.chat ?? "~");
@@ -1235,6 +1250,10 @@ export class Store {
    */
   keep(key: string, folded: Folded, upto: number, user: string, chat: string | null, mark: string | null): void {
     deepFreeze(folded);
+    if (this.projecting) {
+      this.projecting.set(key, { chat, mark, folded, upto });
+      return;
+    }
     const group = `${user}\u0000${chat ?? "~"}`;
     let keys = this.byChat.get(group);
     if (!keys) keys = new Set();
@@ -1265,7 +1284,7 @@ export class Store {
    * user's next write, and says so (`heldWaiting`).
    */
   hold(user: string, rows: readonly [string, number, SnapshotRows | (() => SnapshotRows), string, string][]): void {
-    if (rows.length === 0 || this.snapshotsHeld === 0) return;
+    if (this.projecting || rows.length === 0 || this.snapshotsHeld === 0) return;
     let held = this.held.get(user);
     if (!held) {
       held = new Map();
@@ -1543,6 +1562,8 @@ export class UserStore {
     return this.store.db;
   }
 
+  get projections() { return new UserProjections(this.store.projections, this.id); }
+
   /** Named trials stored beside what this user's turns staged (`trial` table). */
   get trials(): TrialStore {
     return new TrialStore(this.db, this.id);
@@ -1572,10 +1593,12 @@ export class UserStore {
       this.store.dropChains();
       try {
         this.store.flush(this.id);
+        const before = chats && nodes?.size ? chats.map(c => this.store.projections.mark(this.id, c)) : [];
         if (chats !== false) this.store.newMarks(this.id, chats, nodes);
         const out = fn();
         if (chats !== false) this.store.newMarks(this.id, chats, nodes);
         else this.store.flush(this.id);
+        if (chats) chats.forEach((chat, i) => maintain(this.store, this.id, chat, before[i], nodes));
         this.store.wrote(this.id, chats === false ? null : chats);
         return out;
       } finally {
@@ -1761,6 +1784,7 @@ export class UserStore {
       ]);
       const link = this.db.query("INSERT OR REPLACE INTO message_link (user, chat, message, source_chat, source_message) VALUES (?, ?, ?, ?, ?)");
       for (const [old, now] of Object.entries(input.map)) link.run(this.id, input.id, now, input.from, old);
+      maintain(this.store, this.id, input.id);
     });
     return this.chat(input.id) as ChatRow;
   }
@@ -1776,6 +1800,7 @@ export class UserStore {
       this.write(false, () => {
         this.db.run("UPDATE chat SET deleted = ?, path = '[]', heard = '{}', head = NULL WHERE user = ? AND id = ?", [this.store.now(), this.id, id]);
         this.db.run("DELETE FROM session WHERE user = ? AND chat = ?", [this.id, id]);
+        maintain(this.store, this.id, id);
       });
       return { kept: true };
     }
@@ -2084,6 +2109,7 @@ export class UserStore {
       path[at] = { ...entry, hidden: path[at]?.hidden ?? false };
     }
     this.db.run("UPDATE chat SET path = ?, head = ? WHERE user = ? AND id = ?", [JSON.stringify(path), t.node, this.id, t.chat]);
+    maintain(this.store, this.id, t.chat);
   }
 
   /** A turn whose generation stopped with nothing saved: it never joins a path. */
@@ -2326,6 +2352,11 @@ export class UserStore {
         this.id,
         chat,
       ]);
+      // Inserting a message may change story positions without moving a node.
+      if (row.head === head && row.path !== JSON.stringify(after)) {
+        this.db.run("UPDATE store_proj_mark SET fingerprint='' WHERE user=? AND chat=? AND story_count>0", [this.id, chat]);
+      }
+      maintain(this.store, this.id, chat);
       const notApplied = found.rebased ? this.headState(chat).notApplied : [];
       const now: PathReport = { ...found, unplayed: this.withReasons(chat, found.unplayed, after), edited, branched, notApplied, ...(branchStopped.length > 0 ? { branchStopped } : {}), ...(inserted.length > 0 ? { inserted } : {}) };
       // What was kept between turns is told with this one's report, once; this one's own is kept where it was asked to be.
@@ -3313,7 +3344,9 @@ export class UserStore {
    */
   headState(chat: string): Folded {
     const row = this.chatRead(chat);
-    return this.withOwner(chat, row.head === null ? null : row.head, row.revision);
+    const folded = this.withOwner(chat, row.head, row.revision);
+    this.store.projections.bindDue(folded.state, [this.id, chat, row.head ?? "~", sceneOf(folded.state)], this.store.markOf(this.id, chat));
+    return folded;
   }
 
   /**

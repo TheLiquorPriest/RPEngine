@@ -2,7 +2,8 @@
 // lore itself is made by the turn lane, over the books the door reads; its routes are made once every area
 // is mounted, over the store and the turns' tags of the turn lane, which the composition hands it.
 
-import type { DefinitionsApi, JobsApi, Scope } from "rp-harness/contract";
+import type { DefinitionsApi, JobsApi } from "../shared/host-contracts";
+import type { Scope } from "rp-harness/contracts";
 import type { Area } from "../app";
 import type { Store } from "../store";
 import { EntryNumbers } from "./ids";

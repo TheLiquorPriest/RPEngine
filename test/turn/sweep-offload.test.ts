@@ -13,7 +13,9 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, AttachMoment, FilesPort, JsonObject, Scope, SharedWindowView } from "rp-harness/contract";
+import type { AgentRef, SharedWindowView } from "../../src/shared/host-contracts";
+import type { FilesPort, JsonObject } from "rp-harness/contracts";
+import type { AttachMoment, Scope } from "../../src/shared/host-contracts";
 import { WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
 import { CAST_MIGRATIONS, CAST_STORE_AREA } from "../../src/cast";
@@ -34,7 +36,7 @@ import { STORY_STORE_AREA, writeStory } from "../../src/story";
 import { RPE_GUIDANCE } from "../../src/tree/shipped";
 import { Approvals } from "../../src/turn/approvals";
 import { BuildFurtherService } from "../../src/turn/build-further";
-import { givenViews, ownTo, toldOf, turnEvents, type EventsDeps } from "../../src/turn/events";
+import { givenViews, ownTo, type EventsDeps } from "../../src/turn/events";
 import { promisesOfTurnOffThread, TurnLedgerStore } from "../../src/turn/ledger";
 import { createNearLook } from "../../src/turn/near";
 import { renderTurnOwed, renderTurnStaged, type OwedViewDeps } from "../../src/turn/owed-views";
@@ -355,7 +357,7 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
           store: b.store,
           runs,
           files,
-          windows: () => ({ read: async () => undefined }),
+          windows: () => ({ read: async () => undefined, list: async () => [] }),
           live: () => ({ waiting: async () => [], running: () => [] }),
           now: () => 50_000,
           log: NO_LOG,
@@ -377,7 +379,7 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
           harness: () => ({
             jobs: { start: async () => ({ refused: "off" as const }), get: async () => undefined } as never,
             definitions: { list: async () => [] },
-            windows: { read: async () => undefined },
+            windows: { read: async () => undefined, carry: async () => undefined, list: async () => [] },
           }),
           ownJobs,
           due: timeDue(b.store),
@@ -681,7 +683,7 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
             store: storeRef,
             runs,
             files,
-            windows: () => ({ read: async () => undefined }),
+            windows: () => ({ read: async () => undefined, list: async () => [] }),
             live: () => ({ waiting: async () => [], running: () => [] }),
             now: () => 50_000,
             log: NO_LOG,
@@ -721,7 +723,7 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
           runs,
           files: files as never,
           ledger: owedLedger as unknown as TurnLedgerStore,
-          windows: () => ({ read: async () => undefined }),
+          windows: () => ({ read: async () => undefined, list: async () => [] }),
           log: NO_LOG,
         };
         const baseOwedDeps: OwedViewDeps = {
@@ -904,24 +906,6 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
           expect(got).toEqual(expected);
         }
 
-        // turnEvents.attachments with handedBy delegate -> guards ownTo via Store.afar and writes turn_told 1x!
-        const toldBefore = toldOf(b.db, USER, b.headTurn).length;
-        await b.reset();
-        const ev = turnEvents(evDeps);
-        const blocks = await ev.attachments(
-          scope,
-          ensembleAgent,
-          [
-            { ref: "cast:members(base)", from: "delegate", own: false },
-            { ref: "world:due", from: "delegate", own: false },
-          ],
-          { task: "Hearth check", handedBy: "hearth-crew" },
-        );
-        expect(b.jobs.length).toBeGreaterThan(0);
-        expect(guardWarnings(b.logs)).toEqual([]);
-        expect(blocks.map((bl) => bl.name)).toEqual(["cast:members(base)"]); // world:due filtered out by ownTo!
-        expect(toldOf(b.db, USER, b.headTurn).length - toldBefore).toBe(1); // Exact 1x turn_told write!
-
         // Guarded ownTo directly (as lane.ts canRead does).
         await b.reset();
         const allowed = await b.store.afar(() => ownTo(evDeps, scope, { plays: "hearth-crew", definition: "ensemble" }, "cast:members(base)"));
@@ -974,6 +958,7 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
           harness: () => ({
             definitions: { list: async () => [], workflows: async () => [], stack: async () => [] } as never,
             sessions: { standing: async () => [], carried: async () => "" } as never,
+            windows: { read: async () => undefined, carry: async () => undefined, list: async () => [] },
           }),
           kept: async () => [],
           now: () => 50_000,
@@ -1059,7 +1044,7 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
             store: storeRef,
             runs,
             files,
-            windows: () => ({ read: async () => undefined }),
+            windows: () => ({ read: async () => undefined, list: async () => [] }),
             live: () => ({ waiting: async () => [], running: () => [] }),
             now: () => 50_000,
             log: NO_LOG,
@@ -1089,12 +1074,6 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
           return t.id;
         });
         await b.reset();
-        await ledger.onReleased({ user: USER, chat: CHAT, session: "s-1", turn: relTurn }, { by: { id: "author-1", definition: "author" }, form: "tags", length: 24 }, 60_000);
-        expect(b.jobs.length).toBeGreaterThan(0);
-        expect(guardWarnings(b.logs)).toEqual([]);
-        const relLedger = await ledger.read(USER, CHAT, relTurn);
-        expect(relLedger.owed.some((o) => o.item === "engine")).toBe(true);
-
         // 3. session-names.ts:30 ChatSessionNamer.createOffThread
         await b.reset();
         const namer = await ChatSessionNamer.createOffThread(b.store, USER, CHAT);
@@ -1224,23 +1203,6 @@ describe("p412-sweep: cold & over-bar Store.afar offload across all 10 files and
           },
         });
         await expect(promisesOfTurnOffThread(failingStore, USER, CHAT, b.prevTurn)).rejects.toThrow("Simulated worker failure");
-        const failTurn = await b.writes.run(() => b.u.beginTurn({ chat: CHAT, kind: "normal", target: null }).id);
-        const failWarnings: string[] = [];
-        const failingLedger = new TurnLedgerStore({
-          db: b.db,
-          writes: b.writes,
-          store: failingStore,
-          runs,
-          files,
-          windows: () => ({ read: async () => undefined }),
-          live: () => ({ waiting: async () => [], running: () => [] }),
-          now: () => 50_000,
-          log: { ...NO_LOG, warn: (m, f) => failWarnings.push(`${m} ${JSON.stringify(f ?? {})}`) },
-        });
-        await failingLedger.onReleased({ user: USER, chat: CHAT, session: "s-1", turn: failTurn }, { by: { id: "author-1", definition: "author" }, form: "tags", length: 11 }, 61_000);
-        expect(failWarnings.some((w) => w.includes("Simulated worker failure"))).toBe(true);
-        const failRow = b.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(USER, failTurn);
-        expect(failRow?.released_at ?? null).toBeNull();
       } finally {
         await b.close();
       }

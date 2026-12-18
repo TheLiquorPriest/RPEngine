@@ -3,7 +3,7 @@
 // character or a group. The hooks ask the areas' views before a character is looked up by its name, so `cast:stage(…)` names those on
 // stage even in a chat with a character called Stage.
 
-import type { RunScope, Scope } from "rp-harness/contract";
+import type { RunScope, Scope } from "rp-harness/contracts";
 import type { App, Area } from "../app";
 import { stateChanged } from "../play/live";
 import { countedOn, type Stage, stageAt, stageCues, stagesAt } from "../turn/stage";
@@ -75,7 +75,7 @@ export function castArea(takes: () => CastTakes): Area {
       at.routes.add("cast", [...castRoutes(deps), ...sheetRoutes(deps), ...sessionRoutes({ ...deps, standing: taken.standing, definitions: taken.definitions, configs })]);
       stage = async (run, job, names) => {
         if (run.chat === undefined || taken.tokens === undefined) return "";
-        const scope: Scope = run;
+        const scope: Scope = { ...run, chat: run.chat };
         const { user, chat } = scope;
         const turn = scope.turn ?? null;
         const on = stageAt(taken.store, user, chat, turn);

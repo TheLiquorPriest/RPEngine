@@ -4,8 +4,9 @@
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Guidance, loadGuidance } from "../../src/app/guidance";
-import type { FilesPort, Scope, ToolCtx } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import type { FilesPort, Scope } from "rp-harness/contracts";
+import type { ToolCtx } from "../../src/shared/host-contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { USER } from "./fixtures";
 
 const GUIDANCE = resolve(import.meta.dir, "../../guidance");
@@ -28,8 +29,8 @@ export async function shippedGuidance(dir: string, chats: readonly string[]): Pr
     mkdirSync(join(dir, "host", "chats", chat), { recursive: true });
     writeFileSync(join(dir, "host", "chats", chat, "chat.json"), JSON.stringify({ character: "keeper" }));
   }
-  const host = await createFolderHost({ dir, user: USER });
-  return { files: host.files, guidance: (chat) => loadGuidance(host.files, { user: USER, chat, session: "session-1" }) };
+  const files = guidanceFiles(dir, USER, "keeper");
+  return { files, guidance: (chat) => loadGuidance(files, { user: USER, chat, session: "session-1" }) };
 }
 
 /** A call's context, as RPH gives a tool one: the indexer's, in a job tied to no turn unless one is named. */

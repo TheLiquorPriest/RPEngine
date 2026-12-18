@@ -1,7 +1,8 @@
 // An id the story record does not hold is answered with the ids it does hold, and with nothing near when it holds none of that part.
 
 import { describe, expect, test } from "bun:test";
-import type { HostTool, JsonObject, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { shippedTexts } from "../../src/iface/texts";
 import { storyTools } from "../../src/story/index";
 import { CHAT, openTable, USER } from "./rig";

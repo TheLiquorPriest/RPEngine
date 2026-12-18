@@ -21,7 +21,7 @@
 import type { Database } from "bun:sqlite";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { type LiveHub, RouteError, type WriteQueue, WritesClosed } from "../app";
 import { calendarOf, clockOfStamp, placeOffset } from "../engine/calendar";
 import type { EditOp } from "../shared/edit-ops";
@@ -834,7 +834,7 @@ export class PlayService {
       registry: this.deps.store.env.registry,
       routineOnly: ask.routineOnly === true,
       unread: (n) => {
-        this.deps.log.debug("edit_op_unread", { stage: "parse", n, category: "bad_request" });
+        this.deps.log.debug?.("edit_op_unread", { stage: "parse", n, category: "bad_request" });
         throw new Refused("bad_request", { line: "edit_op_unread", fields: { n } });
       },
     });

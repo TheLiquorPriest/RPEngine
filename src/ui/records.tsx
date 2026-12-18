@@ -4,7 +4,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { Badge, Banner, Button, Disclosure, Pre } from "../frontend/components";
 import { Written } from "./markdown";
 import { errorWords, json } from "./words";

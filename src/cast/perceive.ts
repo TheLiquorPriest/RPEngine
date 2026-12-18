@@ -18,7 +18,8 @@
 // says so. A perception that cannot be read at all answers the call, and nothing is written. The
 // user's setting for the story lane is held by the harness's gate before the call runs.
 
-import type { JsonObject, JsonValue, Scope, SharedWindowView, WindowConversationLine } from "rp-harness/contract";
+import type { JsonObject, JsonValue, Scope } from "rp-harness/contracts";
+import type { SharedWindowView, WindowConversationLine } from "../shared/host-contracts";
 import { oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { textOf } from "../iface/texts";
@@ -1084,11 +1085,11 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   }
   const evidence = await playEvidence(cast, targetTurn, call.agent.job ?? null);
   // An owed job has a session of its own, not the session that holds this turn's windows.
-  const searchScope: Scope = { ...call.scope, turn: targetTurn };
+  let searchScope: Scope = { ...call.scope, turn: targetTurn };
   if (call.deps.windows?.playSession !== undefined) {
     const session = call.deps.windows.playSession(searchScope);
     if (session === null) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
-    searchScope.session = session;
+    searchScope = { ...searchScope, session };
   }
 
   if (rawList.length === 0) {

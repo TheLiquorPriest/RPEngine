@@ -230,6 +230,7 @@ export function StandingSessionCard(props: StandingSessionCardProps) {
       <p class="rpe-meta" data-session-last-tidy>{sessionLastTidyWords(session.lastTidyAt)}</p>
 
       <div class="lre-inline rpe-wrap" data-standing-presses>
+        <Button size="sm" onClick={() => app.go({ page: "sessions", chat, at: ["actor", session.key, session.definition] })}>Open in Studio</Button>
         <Button
           size="sm"
           variant="ghost"

@@ -10,9 +10,8 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
-import { createHarness } from "rp-harness";
-import type { Scope } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import { definitionReads } from "../../src/turn/rph/definitions-api";
+import type { Scope } from "rp-harness/contracts";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { displayDefinitionName, normalizePositionalArg, normalizeSourceKind, sortWholeFileNames } from "../../src/shared/moves";
@@ -196,20 +195,8 @@ describe("name carry for renamed definitions and shared move helpers (4.62 d)", 
     expect(await exists(join(files, ".rules/author-assistant/tone.md"))).toBe(false);
 
     // Real RPH harness sees the carried folder as `co-writer` with the carried `effort: high`!
-    const hostDir = join(env.root, "rph-host");
-    await mkdir(join(hostDir, "host"), { recursive: true });
-    await writeFile(join(hostDir, "host", "facts.json"), JSON.stringify({ defs: [], values: {} }));
-    const host = await createFolderHost({ dir: hostDir, user: USER });
-    const models = {
-      ...host.models,
-      loadConnections: async () => ({
-        v: 1 as const,
-        default: "strong",
-        connections: [{ id: "strong", name: "Strong", provider: "anthropic", model: "claude-opus-4", effort: "low", apiKeyEnv: "FAKE_KEY" }],
-      }),
-    };
     const port = treeFiles({ files, user: USER, chats, turnFolder: async () => null, writes: env.writes, now: env.now });
-    const harness = createHarness({ ...host, files: port, models, tools: { ...host.tools, all: async () => [] } });
+    const harness = definitionReads({ files: port, tools: { all: async () => [] } }, async () => ({ default: "strong", connections: [{ id: "strong", name: "Strong", model: "claude-opus-4", effort: "low" }] }));
     const scope: Scope = { user: USER, chat: CHAT, session: "s-1" };
     const defs = await harness.definitions.list(scope);
     const coWriter = defs.find((d) => d.name === "co-writer");

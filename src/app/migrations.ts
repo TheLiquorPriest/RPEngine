@@ -17,7 +17,7 @@ import type { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { NO_OWNER } from "./auth";
 import { OWNER_ONLY_FILE, OWNER_ONLY_FOLDER } from "./disk";
 import { retainedSchema } from "./retained";

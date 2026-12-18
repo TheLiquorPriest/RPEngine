@@ -1,7 +1,7 @@
 // §5.revisions. Only the authenticated adapter resolves an opaque id to a
 // revision, a reader and an indexed view of that reader's writer coverage.
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import type { AgentRef, Basis, Delivery, Ref, ToolCtx, TrustedRunScope } from "rp-harness/contract";
+import type { AgentRef, Basis, Delivery, Ref, ToolCtx, TrustedRunScope } from "../app/host-contracts";
 import type { CallAuth } from "../app/routes";
 import type { EvidenceService, RevisionRecord } from "./evidence";
 import { preview } from "./evidence/preview";

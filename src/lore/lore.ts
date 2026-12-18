@@ -23,7 +23,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { checkBytes, type ReadLimits, ReadRefused } from "../app/workers/reads";
 import type { LinesPart } from "../app/guidance";
-import type { ActivatedLore, LoreEntry, LoreHit, LoreKnowing, LoreQuery, LoreSecret } from "rp-harness/contract";
+import type { ActivatedLore, LoreEntry, LoreHit, LoreKnowing, LoreQuery, LoreSecret } from "../shared/host-contracts";
 import { blankWorld } from "../engine/authoring";
 import { leavesOutSecrets } from "../engine/feed";
 import { loreReadable, loreSearch, SEARCH_LIMITS, type SearchLimits, STEM_FROM, tableLeads, wordsOf } from "../engine/lore";

@@ -5,7 +5,9 @@
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import type { ApprovalAnswer, ApprovalDelivery, FilesPort, Log } from "rp-harness/contract";
+import type { ApprovalAnswer } from "../../src/shared/host-contracts";
+import type { FilesPort, Log } from "rp-harness/contracts";
+import type { ApprovalDelivery } from "../../src/shared/host-contracts";
 import { Approvals } from "../../src/turn/approvals";
 import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
 

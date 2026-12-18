@@ -4,7 +4,7 @@
 // price effects, the organizations' project change, any effect a pack marks for the game master).
 // Amounts are the call's, in the world's main coin; each change carries its why.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import type { EffectDef } from "../../engine/registry";
 import type { Registry } from "../../engine/registry-impl";

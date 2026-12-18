@@ -7,8 +7,8 @@ import { afterEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef } from "rp-harness/contract";
-import { createFolderHost } from "rp-harness/hosts/folder";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import { guidanceFiles } from "../tree/fixtures";
 import { lineLog } from "../../src/app";
 import { castLines } from "../../src/cast/kit";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
@@ -41,9 +41,8 @@ async function filesWith(own?: string) {
   await mkdir(join(dir, "files", "chats", "hero", "c1"), { recursive: true });
   await mkdir(join(dir, "host", "chats", "c1"), { recursive: true });
   await writeFile(join(dir, "host", "chats", "c1", "chat.json"), JSON.stringify({ character: "hero" }));
-  const host = await createFolderHost({ dir, user: "u1" });
-  cleanups.push(() => host.close());
-  return guidanceTexts(host.files, { user: "u1", chat: "c1", session: "s1" }, lineLog(() => undefined));
+  const files = guidanceFiles(dir, "u1");
+  return guidanceTexts(files, { user: "u1", chat: "c1", session: "s1" }, lineLog(() => undefined));
 }
 
 async function bench(own?: string): Promise<Bench> {
@@ -53,12 +52,13 @@ async function bench(own?: string): Promise<Bench> {
 }
 
 test("a character's own lines answer its agent, each other line the general file's, and the Author is answered in the general file", async () => {
-  const b = await bench("---\nformat: lines\n---\nno_cast: VARIANT-OWN You know no one here yet.\n");
+  const own = "---\nformat: lines\n---\nplays_none: VARIANT-OWN You know no one here yet.\n";
+  const b = await bench(own);
   const turn = await b.t.begin();
   expect(texts(await b.call("cast_query", {}, turn.id, BRAM))).toEqual(["VARIANT-OWN You know no one here yet."]);
   expect(texts(await b.call("cast_query", {}, turn.id, AUTHOR))).toEqual(["No one is cast on this path yet."]);
   // A line its own file does not have is the general file's.
-  expect(texts(await b.call("cast_query", {}, "turn-none", BRAM))).toEqual(texts(await b.call("cast_query", {}, "turn-none", AUTHOR)));
+  expect((await castLines(await filesWith(own), "character")).line("no_cast", {})).toBe("No one is cast on this path yet.");
 });
 
 test("with no file of its own, a character is answered byte for byte as every agent is, and its lines are the general file's", async () => {
@@ -67,5 +67,5 @@ test("with no file of its own, a character is answered byte for byte as every ag
   const b = await openBench({ files });
   cleanups.push(async () => b.t.db.close());
   const turn = await b.t.begin();
-  expect(texts(await b.call("cast_query", {}, turn.id, BRAM))).toEqual(texts(await b.call("cast_query", {}, turn.id, AUTHOR)));
+  expect(texts(await b.call("cast_query", {}, turn.id, BRAM))).toEqual([(await castLines(files)).line("plays_none", { tool: "cast_query" })!]);
 });

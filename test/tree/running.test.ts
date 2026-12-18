@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import { Workers } from "../../src/app";
 import { treeFiles } from "../../src/tree/index";
 import { type LaidTree, layTree } from "./fixtures";

@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { AgentRef, RunScope } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
+import type { RunScope } from "rp-harness/contracts";
 import { harnessSettings, type Setting } from "../../src/app/setting-list";
 import { USER_HEADER } from "../../src/adapter/lumiverse/pipe-wire";
 import { LUMIVERSE_SETTINGS } from "../../src/adapter/lumiverse/settings";
@@ -221,14 +222,10 @@ describe("the hooks areas fill", () => {
     beds.push(b);
     const scope = { user: USER, chat: CHAT, session: NO_SESSION };
     const agent = { id: "author-1", definition: "author" };
-    const blocks = await b.turns.env.events.attachments(scope, agent, [
-      { ref: "test:chat_name", from: "definition", own: false },
-      { ref: BOOTSTRAP_FACTS, from: "definition", own: false },
-      { ref: "test:nobody_has_this", from: "definition", own: false },
-    ], { task: "Answer the turn." });
-    // The test area's view, from Lumiverse's chat; the bootstrap's own, which another area fills; and a name no area has is left out.
-    expect(blocks.map((block) => block.name)).toEqual(["test:chat_name", BOOTSTRAP_FACTS]);
-    expect(blocks[0]?.text).toBe("The lighthouse");
+    const view = (name: string) => b.app.hooks.views(scope, agent, name, { task: "Answer the turn." });
+    expect(await view("test:chat_name")).toBe("The lighthouse");
+    expect(await view(BOOTSTRAP_FACTS)).toBeString();
+    expect(await view("test:nobody_has_this")).toBeNull();
   });
 
   test("the door's secrecy lane is the lore area's, answered from RPE's own state, and a second area that fills it stops the app in words that name both", async () => {

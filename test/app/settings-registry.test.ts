@@ -6,7 +6,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { JsonValue, Log } from "rp-harness/contract";
+import type { JsonValue, Log } from "rp-harness/contracts";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { lumiverseSettings } from "../../src/adapter/lumiverse/settings";
 import { QUESTION_PATH } from "../../src/adapter/lumiverse/wire";

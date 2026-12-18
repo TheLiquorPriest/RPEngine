@@ -71,7 +71,8 @@
 // theirs from the levels every chat shares (`globalConfig`), when RPE starts. Every value is read
 // through the one reader of the config levels (`src/app/config-read.ts`), which logs what it passes over.
 
-import type { Carry, FilesPort, LanePermission, Log, Scope } from "rp-harness/contract";
+import type { FilesPort, Log } from "rp-harness/contracts";
+import type { Carry, LanePermission, Scope } from "../app/host-contracts";
 import { type ConfigRead, diskTextsNow, portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_SETTINGS_RETIRED, CAST_START_DEFAULTS, CAST_UNDERSTUDY, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings, type ObjectionMode, objectionsOf, type UnderstudyMode, understudyOf } from "../cast";
@@ -268,8 +269,8 @@ export const LANE_PERMISSIONS: readonly LanePermission[] = ["auto", "confirm", "
 export type ReviseReply = "swipe" | "paste";
 export const REVISE_REPLY: readonly ReviseReply[] = ["swipe", "paste"];
 /** What happens to a message sent while the last turn's record is still being written (`turn.onNextMessage`, patch 4.01 §4.2). */
-export type OnNextMessage = "ask" | "wait" | "go on";
-export const ON_NEXT_MESSAGE: readonly OnNextMessage[] = ["ask", "wait", "go on"];
+export type OnNextMessage = "ask" | "wait" | "stop" | "go on";
+export const ON_NEXT_MESSAGE: readonly OnNextMessage[] = ["ask", "wait", "stop", "go on"];
 
 /** The defaults, where no level sets a value. */
 export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({

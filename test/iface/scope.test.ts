@@ -2,7 +2,8 @@
 // A write whose job has ended is told, recording nothing. Every name is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import { CHAT, dataOf, rig, USER } from "./rig";
 
 test("a call of no turn is recorded as his own change, a roll of no turn is drawn from its call, and a job he started reads what it recorded", async () => {

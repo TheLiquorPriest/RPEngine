@@ -1,7 +1,8 @@
 // The engine's tools on an invented chat with the places' area and a reader of the lore it holds: bound entries and their revisions, as a test sets them.
 
 import { Database } from "bun:sqlite";
-import type { HostTool, JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { HostTool, ToolCtx, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { PLACE_STORE_AREA } from "../../src/places/fold";
 import type { PlaceBinding, PlaceSourcesReader } from "../../src/places/sources";

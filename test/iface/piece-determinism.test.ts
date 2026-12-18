@@ -327,7 +327,7 @@ describe("Verified footing: passing time in pieces equals passing time whole", (
       await writes.run(() => s.createChat({ id: CHAT, world: doc.id, revision }));
       const turn = await writes.run(() => s.beginTurn({ id: "turn-piece-det", chat: CHAT, kind: "new" }));
       const tools = new Map((await engineTools({ store: s, env: store.env, writes, files: shippedTexts(), search: stateScan, ...PORTS })).map((t) => [t.name, t]));
-      const call = async (op: Record<string, import("rp-harness/contract").JsonValue>, callId: string) => {
+      const call = async (op: Record<string, import("rp-harness/contracts").JsonValue>, callId: string) => {
         const tool = tools.get("world_apply")!;
         return tool.run(
           { operations: [op] },

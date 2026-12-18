@@ -4,7 +4,7 @@
 // so each does what the page does, in the words of the request answers in force for the chat, as the user's own act. A panel's own tap is held
 // with `play_hold` of the player family. Words: `.tools/<tool>.md`, `.tools/chat_requests.md`, `.prompts/chat_requests-answers.md`.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
 import type { Reply } from "../../iface/kit";
 import { oneOf, TEXT } from "../../iface/kit";
 import { type RequestOps, requestOps } from "../../turn/request-routes";

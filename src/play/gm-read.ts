@@ -57,13 +57,17 @@ const HEAD_PATH_RETRIES = 4;
 /** The events on the chat's path to its head: every turn's applied changes and what was placed before each, then his changes since the head turn began. */
 export function pathEventsAtHead(s: UserStore, chat: string, missedCache?: Map<string, Set<number>>): PathEvent[] {
   const head = headTurn(s, chat);
+  if (head && s.projections.native(chat, head)) {
+    const cached = s.projections.missed(chat);
+    if (cached) (missedCache ??= new Map()).set(`turn:${s.foldKey(head)}`, cached);
+  }
   const out: PathEvent[] = head === null ? [] : pathEventsBefore(s, head, missedCache);
   const seen = new Set(out.map((e) => e.unit));
   const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
   const headKey = `head:${s.stateKey(chat, null)}`;
   let missed = missedCache?.get(headKey);
   if (missed === undefined) {
-    missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
+    missed = s.projections.missed(chat) ?? new Set(s.headState(chat).notApplied.map((n) => n.change));
     missedCache?.set(headKey, missed);
   }
   const put = (origin: PathEvent["origin"], id: number, op: string, value: JsonValue, applied: boolean): void => {
@@ -285,9 +289,10 @@ export function projectThings(store: Store, head: () => StoreState, request: GmT
 function readThings(store: Store, head: () => StoreState, request: GmThingsRequest) {
   const { user, chat, reality } = request;
   return withLines(linesOf(request.texts), () => {
-    const ctx = chatContext(store, user, chat, reality, head);
+    const projected = store.projections.state(user, chat);
+    const ctx = chatContext(store, user, chat, reality, projected ? () => projected : head);
     if (request.kind === "list") return readPass(() => ({ list: thingsList(ctx), here: gmThingsList(ctx) }));
-    const away = elsewhere(head(), reality);
+    const away = elsewhere(projected ?? head(), reality);
     const path = away === null ? pathEventsAtHead(store.user(user), chat) : [];
     if (request.kind === "tidy") return readPass(() => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(request.left), request.most) }));
     return thingDetail(ctx, request.entity, away, path);
@@ -594,24 +599,31 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
 export function gmThingsOps(deps: GmReadDeps) {
   const { store } = deps;
   const awayRead = async (user: string, chat: string, reality: string | null, ask: ThingsAsk) => {
+    await store.projections.backfillChat(user, chat);
     const result = await deps.workers!.run("gmThings", { brief: store.workerBrief(), user, chat, reality, ...ask,
       texts: await historyTexts(deps.texts(user, chat)) });
     if (result.status !== undefined) throw new RouteError(result.status, result.message, result.fields);
     return result.answer;
   };
   const read = async <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): Promise<JsonValue> =>
-    (await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))))) as unknown as JsonValue;
+    {
+      await store.projections.backfillChat(user, chat);
+      return store.afar(() => readPass(() => run(chatContext(store, user, chat, reality,
+        () => store.projections.state(user, chat) ?? store.user(user).headState(chat).state))) as unknown as JsonValue);
+    };
   /**
    * Reads the chat's head context and, when looking at the scene's reality, its path events across two guarded `Store.afar` steps
    * checked by `stateKey(chat, null)` with bounded stale retries so continuous writes cannot spin indefinitely.
    */
   const headWithPath = async (user: string, chat: string, reality: string | null): Promise<{ ctx: ReadContext; away: string | null; path: PathEvent[] }> => {
     const s = store.user(user);
+    await s.projections.backfillChat(chat);
     for (let attempt = 0; attempt < HEAD_PATH_RETRIES; attempt++) {
       const first = await store.afar(() => {
-        const ctx = chatContext(store, user, chat, reality);
+        const state = s.projections.state(chat) ?? s.headState(chat).state;
+        const ctx = chatContext(store, user, chat, reality, () => state);
         const mark = s.stateKey(chat, null);
-        const away = elsewhere(s.headState(chat).state, reality);
+        const away = elsewhere(state, reality);
         return { ctx, mark, away };
       });
       if (first.away !== null) return { ctx: first.ctx, away: first.away, path: [] };

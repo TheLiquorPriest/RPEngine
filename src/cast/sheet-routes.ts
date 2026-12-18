@@ -5,7 +5,7 @@
 // setting by an `edit` entry, a note as itself), and the chat's pages are told to read again. The words of every refusal are lines of
 // `.prompts/cast-answers.md`, as the chat has them.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { route } from "../app";
 import { chatLine, findCharacter, type OffscreenMode, setSheetSetting, sheetSettings, type SheetKey, writeCast } from "./record";
 import { chatHeld, type CastRoutesDeps, edited, type Edited, entryShown, formWords, inWords, readingAt, Refused } from "./routes";

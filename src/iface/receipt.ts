@@ -11,7 +11,8 @@
 // receipt: its lines tell the caller how to mend the call. Nothing is lost for a receipt: where no line in force names the file
 // (his own answers part has none), or the file could not be kept, the answer is given whole.
 
-import type { AgentRef, FilesPort, JsonValue, Log, Places, Scope, ToolContent, ToolResult } from "rp-harness/contract";
+import type { AgentRef, ToolContent, ToolResult } from "../shared/host-contracts";
+import type { FilesPort, JsonValue, Log, Places, Scope } from "rp-harness/contracts";
 import type { PartKind, Reply } from "./kit";
 import type { Lines } from "./texts";
 

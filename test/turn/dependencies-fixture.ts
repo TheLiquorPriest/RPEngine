@@ -1,13 +1,10 @@
-// Invented producer facts, real evidence journal, WorkBridge, migrations and turn store.
+// Invented producer facts, real evidence journal, migrations and turn store.
 import { afterEach } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHarness } from "rp-harness";
-import { createFolderHost, type FolderController, type FolderEnrollment } from "rp-harness/hosts/folder";
-import { rigModels, scriptedModel } from "rp-harness/testing/rig";
-import type { Basis, Delivery, EffectIntent, PieceSummary, Ref, Sequence, SourceMaterial, TrustedChatScope, WorkEvent } from "rp-harness/contract";
+import type { Basis, Delivery, EffectIntent, PieceSummary, Ref, Sequence, SourceMaterial, TrustedChatScope, WorkEvent } from "../../src/shared/host-contracts";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import type { DependencyCommand, DependencyEdit } from "../../src/shared/api/dependencies";
@@ -18,11 +15,10 @@ import {
   type DependencyCut, type ReceivingRequest,
   dependencyDigest, requireChoice,
 } from "../../src/turn/dependencies";
-import { WorkBridge, type WorkBinding, type WorkHost } from "../../src/turn/work";
+
 import {
   mountDependencies, type DependencyLease, type DependencyLocator, type ProducerPiece,
 } from "../../src/turn/dependencies/mount";
-import { openSet, shippedTexts } from "../guidance/set";
 import { testStore, USER } from "../store/fixtures";
 
 export const target = { scene: "hall", beat: "doorway", consumingInput: "entry" };
@@ -36,57 +32,15 @@ export const work = { assignment: edge.assignment, piece: edge.piece, attempt: e
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-// A real signed reference and coverage read. Folder enrollment cannot stamp
-// a durable Pi entry. Supplying the same bytes and a position does not bind it.
+// A different recipient's unverified private delivery. This fixture exercises
+// the receiving journal without depending on the retired Talk producer.
 export async function protectedReference(text: string) {
-  const files = await openSet(shippedTexts());
-  cleanup.push(() => files.close());
-  await files.harness.close();
-  files.put("global", "17.md", text);
-  let controller!: FolderController;
-  const { user, chat, session } = files.scope;
-  const host = await createFolderHost({ dir: files.host.dir, user, durable: true, authority: {
-    key: crypto.getRandomValues(new Uint8Array(32)), connect(c) { controller = c; },
-    registry: () => ({ rev: "1", actions: [], roles: [], predicates: [] }),
-    limits: () => ({ rows: 32, bytes: 65536, scan: 64, preview: 128, chunk: 256, nodes: 1000, depth: 30,
-      documentBytes: 65536, pieces: 8, observers: 4, graph: 20, inputBytes: 2048, minCheckMs: 100, maxCheckMs: 500, retryMs: 500 }),
-    hold: async () => ({ current: () => true, release() {} }),
-    inventory: async () => ({ current: () => true, release() {} }),
-  } });
-  cleanup.push(() => host.close());
-  const model = scriptedModel([{ pieces: [{ text: "42" }] }]);
-  const harness = createHarness(host, { models: {
-    agentModel: async () => model.agentModel("off"), models: () => rigModels([model]), ended() {},
-  } });
-  cleanup.push(() => harness.close());
-  const run = "step", space = "fiction", recipient = "assistant-1", generation = "g1", agent = "assistant";
-  const origin = { assignment: "trial", attempt: "first", run, session, talk: session };
-  const setup = { user, chat, session, root: session, space, principal: "owner", generation, revision: "v1",
-    expires: host.clock.now() + 100000, checkpoint: "step", origin, workflows: [], files: ["@global/17.md"], run,
-    agent: { id: recipient, definition: agent }, rights: [{ right: "start", state: "yes" }] };
-  const admission: FolderEnrollment = { ...setup, grant: "resolve", access: { kind: "evidence", action: "record",
-    target: { space, id: session, kind: "talk", rev: run, digest: dependencyDigest([session, run, agent, text, null]) } } };
-  const grant = await controller.enroll(admission);
-  const resolved = await grant.run(scope => host.evidence!.resolve(scope, grant.basis.sources, recipient));
-  requireChoice(resolved.status === "resolved" && resolved.sources.length === 1, "unavailable");
-  const [material] = resolved.sources;
-  const position = { message: 1, block: 0, part: "body", form: "whole", span: { from: 0, to: text.length },
-    digest: material.source.digest } as const;
-  const parts = [{ call: 1, fallback: false, role: "user", id: "file", material, position }];
-  const writer = { ...admission, grant: "write", producer: { session, role: "lead", parts, withdrawn: [], reads: [] } };
-  const sender = await controller.enroll(writer);
-  await sender.run(() => harness.talk!(files.scope, agent, text, {
-    progress() {}, content() {}, finish() {}, error() { throw Error("unexpected"); },
-  }));
-  const read = await controller.enroll({ ...setup, grant: "read", access: { kind: "evidence", action: "coverage",
-    target: { space, kind: "coverage", id: recipient, rev: generation,
-      digest: dependencyDigest(["coverage", recipient, [origin, recipient, null]]) } } });
-  const history = await read.run(scope => harness.evidence!.coverage(scope, { work: origin, recipient }));
-  const message = model.requests[0].messages[position.message];
-  const content = message.content;
-  const part = typeof content === "string" ? content : content[position.block];
-  const body = typeof part === "string" ? part : part.type === "text" ? part.text : undefined;
-  return { material, history, recipient, role: message.role, body };
+  const material: SourceMaterial = { source: ref(text), unit: "bytes", size: Buffer.byteLength(text), mode: "required" };
+  const recipient = "assistant-1";
+  const offered: Delivery = { ...material, id: "other", request: "request", recipient, conversation: "first",
+    status: "offered", form: "unknown", offeredSeq: "1" };
+  const items: Delivery[] = [offered, { ...offered, status: "unknown" }];
+  return { material, history: { items }, recipient };
 }
 
 export async function fixture() {
@@ -138,32 +92,33 @@ export async function fixture() {
   const results = new Map<string, Ref>();
   let position = 0n;
   let coverage = 0n;
-  let receiver: WorkBridge;
+
   let intent: EffectIntent | undefined;
   let command: DependencyCommand | null = null;
   const events = new Map<string, { event: WorkEvent; delivery: Delivery | null }>();
   const forbidden = (): never => { throw Error("unexpected"); };
   let evidence: EvidenceService;
-  let bridge: WorkBridge;
-  let host: WorkHost;
+  let bridge: DependencyLease["bridge"];
+  let host: DependencyLease["work"];
+  let receiving: EvidenceService;
   function connect() {
-    const binding: WorkBinding = { scope: cut.scope, session: cut.scope.session, reader: cut.reader, store: "events",
+    const binding = { scope: cut.scope, session: cut.scope.session, reader: cut.reader, store: "events",
       incarnation: cut.incarnation, origin: cut.work, seat: { kind: "turn", run: cut.run } };
     host = {
-      db, writes, lost: signal, cursorKey: new Uint8Array(32), current: () => facts.authorized ? binding : null,
-      settings: () => ({ scan: 100, rows: 20, inputBytes: 8192, bytes: 8192, minCheckMs: 1, maxCheckMs: 50 }),
-      harness: { work: {
-        list: forbidden, read: forbidden, details: forbidden, events: forbidden, result: forbidden, check: forbidden,
-        join: forbidden, detach: forbidden, start: forbidden, steer: forbidden, answer: forbidden, cancel: forbidden,
-        transfer: forbidden, subscribe: forbidden, unsubscribe: forbidden, resume: forbidden, retry: forbidden,
-      } },
-      approved: forbidden, edge: forbidden, permit: forbidden, receipt: forbidden, recipient: forbidden,
-      changed: () => undefined, visible: () => facts.visible,
-      target: () => !facts.target ? null : ({ parent: cut.work, assignment: work.assignment, piece: work.piece,
-        revision: facts.stamp, current: placement, executor: "witness", custodian: "lead", custody: ref("custody") }),
-      producer: (_, id) => events.get(id) ?? null, result: () => proof.head.result ?? null,
-      evidence: projection => evidence = new EvidenceService({
-        db, writes, scope: cut.scope, store: "local", recipient: cut.reader, rows: 200, bytes: 100000,
+      current: () => facts.authorized ? binding : null,
+      visible: () => facts.visible,
+      target: () => !facts.target ? null : ({ assignment: work.assignment, piece: work.piece,
+        revision: facts.stamp, current: placement }),
+      producer: (_, store, position, event) => {
+        const source = events.get(event.id);
+        return source && source.event.sourceStore === store && source.event.seq === position &&
+          Bun.deepEquals(source.event, event) ? source : null;
+      },
+      result: () => proof.head.result ?? null,
+    };
+    const make = (store: string) => new EvidenceService({
+        db, writes, scope: cut.scope, store, recipient: cut.reader, rows: 200, bytes: 100000,
+        producer: (_, event) => Bun.deepEquals(events.get(event.id)?.event, event),
         now: () => facts.clock, authorize: () => facts.authorized, attest: () => facts.authorized,
         external: (_, r) => facts.stale.has(r.id) ? "changed" : "current",
         visible: (_, __, recipient, r) => recipient === "writer" && !facts.hidden.has(r.id),
@@ -176,22 +131,27 @@ export async function fixture() {
           if (!store) return;
           return { complete: true, sources: [], peers: [{ chat, session: cut.scope.session, store, generation: scope.generation }] };
         },
-        ...projection,
-      }),
+        intake(db, event) {
+          const entry = events.get(event.id);
+          if (entry?.delivery) receiving.delivery(db, entry.delivery);
+          return undefined;
+        },
+      });
+    evidence = make("events");
+    receiving = make("coverage");
+    bridge = {
+      matches: (user, address) => user === cut.scope.user && address.session === cut.scope.session,
+      status: attempt => {
+        const event = [...events.values()].reverse().find(item => Bun.deepEquals(item.event.work, attempt))?.event;
+        return event ? { state: event.kind, event: event.id, revision: event.rev } : null;
+      },
     };
-    const delivery = { ...binding, store: "coverage" };
-    receiver = new WorkBridge({ ...host, current: () => facts.authorized ? delivery : null }, delivery);
-    bridge = new WorkBridge(host, binding);
   }
   function lease(locator: DependencyLocator, beat = target.beat, operation: EffectIntent | null = intent ?? null): DependencyLease {
     const original = locator.kind === "page" && locator.op === null
       ? { ...target, action: "list" as const } : command;
     return {
-      evidence, bridge, work: { ...host, producer(db, store, position, event) {
-        const source = host.producer(db, event.id);
-        return source && source.event.sourceStore === store && source.event.seq === position &&
-          Bun.deepEquals(source.event, event) ? source : null;
-      } }, limits: () => facts.limits,
+      evidence, bridge, work: host, limits: () => facts.limits,
       current: () => facts.authorized ? { locator, cut, command: original, intent: operation, workStore: "events", deliveryStore: "coverage",
         target: { ...target, consumingInput: cut.input.id, beat },
         actions: ["set", "list", "reconsider", "draft.accept", "draft.edit", "reply.release", "retry"] } : undefined,
@@ -226,7 +186,7 @@ export async function fixture() {
       rev: delivery ? delivery.source.rev : "assignment-" + seq, kind, at: delivery ? 25 : proof.head.changed,
       ...(delivery ? { causeId: delivery.id, payloadRef: delivery.source } : proof.head.result ? { payloadRef: proof.head.result.result } : {}) };
     events.set(event.id, structuredClone({ event, delivery }));
-    await (delivery ? receiver : bridge).port.record(cut.scope, event);
+    await (delivery ? receiving : evidence).publish(cut.scope, event);
     return event;
   }
   async function transition(state: PieceSummary["state"], rev = "piece-" + (position + 1n)) {
@@ -277,7 +237,7 @@ export async function fixture() {
     facts, store, dir, proof, admit, complete, result, receive, requests, chat, mounted, transition, events, placement,
     approveList() { command = { ...target, action: "list" }; },
     get cut() { return cut; },
-    get evidence() { return evidence; }, get db() { return db; }, get writes() { return writes; }, get receiver() { return receiver; },
+    get evidence() { return evidence; }, get db() { return db; }, get writes() { return writes; }, get receiver() { return { port: { record: receiving.publish.bind(receiving) } }; },
     forBeat(beat: string) { return mounted.service(lease({ kind: "gate" }, beat)); },
     get service() { return mounted.service(lease({ kind: "gate" })); },
     async save(edit: DependencyEdit = edge, op = "press") {

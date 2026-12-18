@@ -11,7 +11,8 @@
 // meanwhile is left to go on. Each hold and each let-go is logged. What is held lives in memory: after a restart a run's pause is gone
 // with the run, and a scene that waited waits again unheld, to be held again if nobody follows its chat.
 
-import type { JobRefusal, JobsApi, JobView, LiveApi, Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { JobRefusal, JobsApi, JobView, LiveApi } from "../app/host-contracts";
 import { offscreenUnderWay } from "./offscreen";
 
 /** What presence works through: whose chats these are, the harness's jobs and runs, and his setting for a chat. */

@@ -1,5 +1,5 @@
 import { Row } from "../../../../frontend/components";
-import { agentUsage, type RunNode } from "../../../live-model";
+import { agentUsage, type RunNode } from "../../../live/types";
 import { counted, tokenWords, usageCostWords } from "../../../words";
 import { EachRun } from "../parts";
 import type { TurnSection } from "../types";

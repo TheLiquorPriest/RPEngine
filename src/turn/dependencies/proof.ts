@@ -2,9 +2,7 @@
 // authorized WorkBridge projection. A notification itself proves nothing.
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import type {
-  Basis, Delivery, EffectIntent, PieceSummary, Ref, SubmissionTarget, TrustedChatScope, WorkRef,
-} from "rp-harness/contract";
+import type { Basis, Delivery, EffectIntent, PieceSummary, Ref, SubmissionTarget, TrustedChatScope, WorkRef } from "../../app/host-contracts";
 import type { DependencyCommand, DependencyEdit, DependencyFailure, DependencySelection, DependencyTarget, DependencyView } from "../../shared/api/dependencies";
 import type { EvidenceService } from "../evidence";
 import type { AppConfig } from "../../app/config";

@@ -3,7 +3,7 @@
 // size. Every name here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { rulesetEntry, rulesetParts } from "../../src/iface/index";
 import { dataOf, rig, texts, wordsFromFiles } from "./rig";
 

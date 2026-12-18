@@ -3,7 +3,7 @@
 // store's turns and the turn lane's own table of tags. Every name here is made up.
 
 import { afterEach, expect, test } from "bun:test";
-import type { RawLayout } from "rp-harness/contract";
+import type { RawLayout } from "../../src/shared/host-contracts";
 import { type App, type Area, RouteTable } from "../../src/app";
 import { activatedLore, type ActivatedEntry, EntryNumbers, Lore } from "../../src/lore/index";
 import type { TurnLoreRow } from "../../src/shared/api";

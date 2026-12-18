@@ -21,7 +21,7 @@ await installHistoryLines(shippedTexts());
 const webShell = new Map<string, BuildArtifact>();
 
 async function buildWebShell(): Promise<Response | null> {
-  const build = await Bun.build({ entrypoints: [`${dir}/../../src/ui/index.html`], target: "browser", sourcemap: "inline" });
+  const build = await Bun.build({ entrypoints: [`${dir}/../../src/ui/index.html`], target: "browser", define: { "process.env.LRE_BUILD_ID": JSON.stringify("preview") }, sourcemap: "inline" });
   if (!build.success) return new Response(build.logs.map(String).join("\n"), { status: 500 });
   webShell.clear();
   for (const output of build.outputs) webShell.set(output.path.replace(/^\.\//, ""), output);
@@ -34,7 +34,7 @@ Bun.serve<PreviewSocket>({
   websocket: rpeSockets,
   async fetch(request, server) {
     const { pathname } = new URL(request.url);
-    if (pathname.startsWith("/api/v1/")) return rpeAnswer(request, server);
+    if (pathname === "/chord" || pathname.startsWith("/api/v1/")) return rpeAnswer(request, server);
     if (pathname.startsWith("/preview/")) return previewControl(new URL(request.url));
     if (pathname === "/" || pathname === "/ui") return Response.redirect("/ui/", 308);
     if (pathname.startsWith("/ui/")) {
@@ -48,7 +48,7 @@ Bun.serve<PreviewSocket>({
     }
     if (pathname === "/ui-drawer") return new Response(Bun.file(`${dir}/index.html`), { headers: { "content-type": "text/html" } });
     if (pathname === "/ui-drawer.js") {
-      const build = await Bun.build({ entrypoints: [`${dir}/ui/drawer-main.ts`], target: "browser", sourcemap: "inline" });
+      const build = await Bun.build({ entrypoints: [`${dir}/ui/drawer-main.ts`], target: "browser", define: { "process.env.LRE_BUILD_ID": JSON.stringify("preview") }, sourcemap: "inline" });
       if (!build.success) return new Response(build.logs.map(String).join("\n"), { status: 500 });
       const output = build.outputs[0];
       if (!output) return new Response("no output", { status: 500 });

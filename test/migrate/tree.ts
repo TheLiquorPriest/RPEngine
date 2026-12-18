@@ -4,7 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { LayerLevel } from "rp-harness/contract";
+import type { LayerLevel } from "rp-harness/contracts";
 import { treeLayout } from "../../src/app/commands/tree-layout";
 import type { TreeLayout } from "../../src/migrate/own-files";
 import { entriesOf, locate, viewPath, type ChatLocation } from "../../src/tree/view";

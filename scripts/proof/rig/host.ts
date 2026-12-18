@@ -10,7 +10,6 @@
 // stand-in's routes (`PlanAdapter-S12` item 2 and the reads the page makes) and that the stand-in does not yet serve.
 
 import { resolve } from "node:path";
-import type { Answer } from "rp-harness/testing/rig";
 import type { ConnectionShown, ConnectionsShown } from "../../../src/shared/api";
 import type { Block } from "../../../test/standin/assembly";
 import type { Outcome } from "../../../test/standin/lumiverse";
@@ -30,7 +29,7 @@ import { openDoor, type Door } from "./door";
 import { Fixtures } from "./fixtures";
 import { FLOOR_FIXTURE_FORMS, type FloorMade, makeFloorFixture } from "./floor";
 import { Lumiverse } from "../../testbed/lib/lumiverse";
-import { definitionsOf, type Delays, RigModels, withDelays } from "./scripts";
+import { type Delays, type Answer, ruling, stepsFor } from "./scripts";
 import { PROCESS_CLOCK } from "../../../test/standin/host";
 import { type PlainReply, ScriptedProvider } from "../../../test/standin/provider";
 import { builtUi } from "./ui";
@@ -124,8 +123,7 @@ export interface PlayerActs {
 export interface RigActs extends FloorActs {
   /** The play's footing: the stand-in, RPE, the data folder, the rows. */
   readonly bed: RigBed;
-  /** Every agent's scripted model: a form adds the answers its scenario needs, and gates a call. */
-  readonly models: RigModels;
+  /** Player actions through the stand-in chat. */
   readonly player: PlayerActs;
   readonly fixtures: Fixtures;
   /** The chat RPE's pages are on, and Lumiverse's chat page opens on. */
@@ -137,7 +135,6 @@ export interface RigActs extends FloorActs {
   showTurn(turn: string | null): void;
 }
 
-const GUIDANCE = (repo: string): string => resolve(repo, "guidance");
 
 export interface RigPagesOptions {
   /** The network door's address (`door.ts`): Lumiverse's pages are opened there. */
@@ -198,17 +195,9 @@ export const REPLY_WORDS: readonly string[] = ["The", " lamp", " turns", " above
 /** The delays a play has where its caller gives none: a first word after 30 ms and one every 20 ms, on both connections, so a reply streams as a model's does and the page can time it. */
 export const DEFAULT_DELAYS: Delays = { firstWord: 30, between: 20 };
 
-/** The Author's replies when a run gives none: each an intent record then a reply, a word to a piece, the delays set in. */
-export function authorReplies(count: number, delays: Delays | undefined): Answer[] {
-  return Array.from({ length: count }, (_, i): Answer => {
-    const pieces = [
-      ...(delays?.firstThinking === undefined ? [] : [{ thinking: "The scene asks for one beat." }]),
-      { text: `<intent>Turn ${i + 1}: the scene goes on, one beat.</intent>` },
-      // The tags ride on the first and last words, so the reply's words come at the pace of the plain connection's and no wait falls between the last word and the closing tag.
-      ...REPLY_WORDS.map((word, at) => ({ text: `${at === 0 ? "<reply>" : ""}${word}${at === REPLY_WORDS.length - 1 ? "</reply>" : ""}` })),
-    ];
-    return delays === undefined ? { pieces } : withDelays({ pieces }, delays);
-  });
+/** Each ruling drafts and releases the same words used by the plain provider. */
+export function authorReplies(count: number): Answer[] {
+  return Array.from({ length: count }, () => ruling(REPLY_WORDS.join(""))).flat();
 }
 
 /** The plain connection's scripted reply with the delays set: one chunk for each word, thinking first where a first-thinking delay is given. */
@@ -246,7 +235,6 @@ const gapWords = (gaps: readonly Gap[]): string => gaps.map((g) => `${g.what} wa
 
 export async function openRig(options: HostOptions & RigOptions): Promise<Host<RigActs>> {
   const repo = resolve(options.root, "..", "..");
-  const definitions = definitionsOf(GUIDANCE(repo));
   const limitMs = options.limitMs ?? (Number(process.env.RPE_TEST_LIMIT_MS) || 30_000);
   const stage = options.pin?.stage ?? pinSettingsFromEnv().stage;
   const how: PinHow = { from: "rph-repository", stage, bundlesFile: null };
@@ -255,10 +243,7 @@ export async function openRig(options: HostOptions & RigOptions): Promise<Host<R
   const stamp = stampOf(repo, installedRphCommit(repo));
   const scriptsOf = (): Record<string, readonly Answer[]> => {
     const given = options.scripts ?? {};
-    const rpeDelays = options.delays?.rpe ?? DEFAULT_DELAYS;
-    const author = given.author ?? authorReplies(DEFAULT_AUTHOR_REPLIES, rpeDelays);
-    const others = Object.fromEntries(Object.entries(given).filter(([name]) => name !== "author"));
-    return { ...others, author: given.author === undefined || rpeDelays === undefined ? author : author.map((answer) => withDelays(answer, rpeDelays)) };
+    return { author: authorReplies(DEFAULT_AUTHOR_REPLIES), ...given };
   };
   let facts: RunFacts | null = null;
 
@@ -268,7 +253,7 @@ export async function openRig(options: HostOptions & RigOptions): Promise<Host<R
     async facts(): Promise<RunFacts> {
       if (facts !== null) return facts;
       // The facts are read from a footing of their own, as a play's own RPE gives them, then put away.
-      const probe = await openRigBed({ models: new RigModels({ definitions }).source, ui, version: stamp, limitMs });
+      const probe = await openRigBed({ models: [], ui, version: stamp, limitMs });
       try {
         const reader = new RigReader(probe.listening.url, probe.webToken);
         const running = await runningBuild({ base: probe.listening.url, token: probe.webToken });
@@ -289,8 +274,8 @@ export async function openRig(options: HostOptions & RigOptions): Promise<Host<R
     },
 
     async begin(start: PlayStart): Promise<Session<RigActs>> {
-      const models = new RigModels({ definitions, scripts: scriptsOf() });
-      const bed = await openRigBed({ models: models.source, ui, version: stamp, limitMs });
+      const models = stepsFor(scriptsOf());
+      const bed = await openRigBed({ models, ui, version: stamp, limitMs });
       let door: Door | null = null;
       let browser: BrowserDriver | null = null;
       let floor: FloorMade | null = null;
@@ -388,7 +373,6 @@ export async function openRig(options: HostOptions & RigOptions): Promise<Host<R
           connections: { plain: plain.id, rpe: RIG_RPE_CONNECTION },
           bed,
           provider,
-          models,
           player,
           fixtures,
           get chatNow() {

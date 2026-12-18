@@ -10,7 +10,7 @@
 // gives as shown, so its own keep-alive line never comes while an agent thinks on: here, while thinking is held back from the chat,
 // the harness's `still` line goes out after `silenceMs` with nothing sent, as the harness would send it.
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "rp-harness/contracts";
 
 /** Where the thinking goes: the chat's thinking block, as the reply's stream writes it. */
 export interface ThinkingTarget {
@@ -19,7 +19,7 @@ export interface ThinkingTarget {
 }
 
 export interface ThinkingOutOptions {
-  clock: Pick<Clock, "now" | "setTimeout" | "clearTimeout">;
+  clock: Required<Pick<Clock, "now" | "setTimeout" | "clearTimeout">>;
   /** The most milliseconds thinking is gathered before it is sent (`reply.thinkingEveryMs`). */
   everyMs: number;
   /** The characters of the turn's thinking the chat's block is given; null: all of it (`reply.thinkingChars`). */

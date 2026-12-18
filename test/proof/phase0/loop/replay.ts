@@ -3,7 +3,7 @@
 // reader made up here, which answers each line with the trace a test gives it and keeps what the play wrote
 // to the chat's settings. Turns are invented in the shapes RPE's trace holds them.
 
-import type { ToolCallView, TraceEvent, TraceRecord } from "rp-harness/contract";
+import type { ToolCallView, TraceEvent, TraceRecord } from "../../../../src/shared/host-contracts";
 import { resolve } from "node:path";
 import type { Play } from "../../../../scripts/proof/route/form";
 import type { FloorActs, Ground, TurnRead } from "../../../../scripts/proof/floor/play";

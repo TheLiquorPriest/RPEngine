@@ -6,7 +6,7 @@
 // vehicle broken down, a driver not aboard) it is recorded all the same and the answer reports it;
 // what the tables work the trip out to, and the chance of a breakdown, are given as data.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { isRecord } from "../../shared/json";
 import { VEHICLE_DOMAINS, vehicleDomainOf, worldHasAir } from "../../shared/vehicles";
 import { own, strOf } from "../../engine/pack-kit";

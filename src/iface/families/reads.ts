@@ -5,7 +5,7 @@
 // person's or a group's accounts, debts and cash in one read. Each is read as the packs' own readers have
 // it; none of it is marked or held back (the answer's names carry their ids).
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { accessFor, accessOf, type AccessAnswer } from "../../engine/access";
 import { controlThrough, heldPositions, HOW_WORDS, orgTitle, orgTypeOf } from "../../engine/org";
 import { optionalQuery, own } from "../../engine/pack-kit";

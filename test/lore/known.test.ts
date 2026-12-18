@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef } from "rp-harness/contract";
+import type { AgentRef } from "../../src/shared/host-contracts";
 import { lineLog } from "../../src/app";
 import { Workers } from "../../src/app/workers/pool";
 import { readLimits, ReadRefused } from "../../src/app/workers/reads";
@@ -111,7 +111,7 @@ test("one worker snapshot preserves group variants and source identity across a 
   const dir = mkdtempSync(join(tmpdir(), "rpe-lore-group-"));
   const { file, backups } = dbFile(dir);
   const db = loreDb(file, backups);
-  const workers = new Workers({ threads: 1, name: "lore", log: lineLog(() => undefined) });
+  const workers = new Workers({ threads: 1, backlog: 0, name: "lore", log: lineLog(() => undefined) });
   const doc = coastWorld();
   const many = Array.from({ length: 48 }, (_, i) => ({ id: "member_" + i, name: "Member " + i }));
   for (const member of many) doc.entities[member.id] = { ...doc.entities.tobin!, ...member };
@@ -159,12 +159,10 @@ test("one worker snapshot preserves group variants and source identity across a 
     const publicPort = lorePort(lore, index, undefined, undefined, reads);
     expect(await publicPort.read(scope, wanted, agent())).toEqual(await lore.read(scope, wanted));
     const admitted = workers.admitRead(USER);
-    const second = workers.admitRead(USER);
     try {
       expect(await port.read(scope, CROWN, agent()).catch((error: unknown) => error)).toMatchObject({ reason: "overload" });
     } finally {
       admitted();
-      second();
     }
     const stale = lorePort(lore, index, async () => {
       await db.writes.run(() => store.newMarks(USER, [CHAT]));

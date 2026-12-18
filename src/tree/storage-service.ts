@@ -4,7 +4,7 @@
 // sent, call these, and put the answer in the form their declaration takes.
 
 import { join } from "node:path";
-import type { CompactView } from "rp-harness/contract";
+import type { CompactView } from "../shared/host-contracts";
 import { RouteError } from "../app";
 import { type ChatKeeping, chatKeeping } from "./keeping";
 import { type StorageKinds, storageKinds } from "./kinds";

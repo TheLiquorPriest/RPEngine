@@ -4,11 +4,13 @@
 // socket tests start the server in-process on a free loopback port.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { StockTraceRecord, StreamPiece, TracePort, TraceRecord } from "rp-harness/contract";
+import type { StockTraceRecord, TracePort } from "../../src/app/live";
+import type { StreamPiece, TraceRecord } from "../../src/shared/host-contracts";
 import type { App, LiveBatch, LiveData, LiveEvent, LivePublish, RunningServer } from "../../src/app";
 import { LIVE_KINDS, LIVE_PATH, LIVE_PROTOCOL, LIVE_TOKEN_ENDED, LiveHub, problemsOf, TOKEN_PROTOCOL_PREFIX } from "../../src/app";
 import { gatherLiveKinds, LIVE_JOBS, LIVE_SOCKET, liveTrace } from "../../src/app/live";
-import { TALK_KIND } from "../../src/turn/talk";
+import { liveKind as eventKind, shape as eventShape } from "../../src/app";
+const TALK_KIND = eventKind("talk", { data: eventShape.object({ talk: eventShape.text(), say: eventShape.text(), text: eventShape.optional(eventShape.text()), agent: eventShape.optional(eventShape.text()) }), does: "Test stream" });
 import { isRecord } from "../../src/shared/json";
 import { type Bed, makeBed, makeKey, rawSocket } from "./helpers";
 
@@ -120,6 +122,7 @@ describe("the live hub", () => {
 });
 
 const source = {
+    attempt: 1,
   run: "run-a", scope: { user: "guest", chat: "chat-a", session: "session-a" },
   path: { space: "world", branch: "main", epoch: "one" }, generation: "g1",
 };
@@ -252,7 +255,7 @@ describe("paired live delivery", () => {
     hub.follow(LIVE_JOBS, page);
     const calls: string[] = [];
     const port = liveTrace(hub, {
-      event(r) { calls.push(r.run); }, delta(d) { calls.push(d.agent); }, async flush() { calls.push("flush"); },
+      event(r: { run: string }) { calls.push(r.run); }, delta(d: { agent: string }) { calls.push(d.agent); }, async flush() { calls.push("flush"); },
     }, (target) => target.scope.chat === undefined && target.scope.session === "job");
     const base = { ...source, at: 2, scope: { user: "guest", session: "job" } };
     const ref = { space: "world", kind: "result", id: "public", rev: "1", digest: "d" };

@@ -24,7 +24,7 @@
 import { chmod, mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { JsonValue, Log } from "rp-harness/contract";
+import type { JsonValue, Log } from "rp-harness/contracts";
 import { isRecord } from "../shared/json";
 import { type ConfigRead, diskTexts, readConfig } from "./config-read";
 import { takeFolderLock } from "./data-folder";

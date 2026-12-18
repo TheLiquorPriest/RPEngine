@@ -15,7 +15,7 @@
 
 import { dirname } from "node:path";
 import { mkdir } from "node:fs/promises";
-import type { JsonValue, LayerLevel } from "rp-harness/contract";
+import type { JsonValue, LayerLevel } from "rp-harness/contracts";
 import { ConfigError, type InstallFact, limitsOf, managedTiming, SERVER_SETTING_DEFS, SERVER_SETTINGS } from "./config";
 import { diskTexts, type LevelFile, readConfig } from "./config-read";
 import { oneFileAtATime, readText, writeWhole } from "./disk";

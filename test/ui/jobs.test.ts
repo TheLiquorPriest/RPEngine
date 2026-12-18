@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { h } from "preact";
-import type { JobsApi, JobView } from "rp-harness/contract";
+import type { JobsApi, JobView } from "../../src/app/host-contracts";
 import { type App, dataPaths, lineLog, openApp } from "../../src/app";
 import { readConfig } from "../../src/app/config-read";
 import { configOf } from "../../src/app/config";
@@ -30,16 +30,14 @@ const usage = { calls: 3, input: 9_000, output: 700, cacheRead: 0, cacheWrite: 0
 const job = (id: string, state: JobView["state"], started: number, over: Partial<JobView> = {}): JobView => ({ id, agent: "historian", brief: "Summarize the chapter that closed.", state, scope: { user: USER, chat: CHAT, session: "s-1" }, startedBy: "user", started, usage, ...over });
 
 /** The jobs RPH keeps, in memory, each found only under its own user, a page of them the latest started first as RPH gives it: a cancel ends one that has not ended, and gives one that ended as it ended. The owner's other controls are not reached by these pages. */
-function keptJobs(): JobsApi & { all: JobView[] } {
+type Inventory = Pick<JobsApi, "get" | "list"> & { all: JobView[]; cancel: JobsApi["get"] };
+function keptJobs(): Inventory {
   const all: JobView[] = [
     job("job-old", "done", 1_000, { ended: 2_000, report: "Chapter one, summarized.", startedBy: { id: "a1", definition: "author" } }),
     job("job-run", "running", 3_000, { agent: "keeper", brief: "Index the lore that changed." }),
     job("job-other", "queued", 4_000, { scope: { user: USER, chat: "chat-harbour", session: "s-2" } }),
     job("job-theirs", "running", 5_000, { scope: { user: "user-2", chat: CHAT, session: "s-3" } }),
   ];
-  const unreached = async (): Promise<never> => {
-    throw new Error("The jobs on these pages are started, switched, held, let go, started again and answered nowhere here.");
-  };
   return {
     all,
     list: async (filter) => ({ jobs: all.filter((j) => j.scope.user === filter.user && (filter.chat === undefined || j.scope.chat === filter.chat)).toSorted((a, b) => b.started - a.started) }),
@@ -51,27 +49,13 @@ function keptJobs(): JobsApi & { all: JobView[] } {
       all[at] = { ...found, state: "cancelled", ended: 6_000 };
       return all[at];
     },
-    start: unreached,
-    owe: unreached,
-    switches: unreached,
-    dayCount: unreached,
-    setSwitches: unreached,
-    hold: unreached,
-    letGo: unreached,
-    again: unreached,
-    answer: unreached,
-    carryOn: unreached,
-    resume: unreached,
-    resumable: unreached,
-    tagCheck: unreached,
-    tagChecks: unreached,
   };
 }
 
 let root = "";
 let app: App;
 let token = "";
-let jobs: (JobsApi & { all: JobView[] }) | undefined;
+let jobs: Inventory | undefined;
 const clients: RpeClient[] = [];
 
 beforeAll(async () => {
@@ -171,7 +155,7 @@ describe("the jobs, on RPE's own job routes", () => {
     expect(textOf(row("job-run")?.props.children)).toContain("keeperrunningIts page on JobsCancelIndex the lore that changed.");
     expect(buttons(row("job-run"))).toEqual(["Its page on Jobs", "Cancel"]);
     expect(buttons(row("job-old"))).toEqual(["Its page on Jobs"]);
-    expect(textOf(row("job-old")?.props.children)).toContain("started by the author");
+    expect(textOf(row("job-old")?.props.children)).toContain("Started by the author");
     // The row holds no report: it is read with the job whole, on its page.
     expect(read.shown().jobs?.find((j) => j.id === "job-old")).not.toHaveProperty("report");
     expect(textOf(row("job-old")?.props.children)).not.toContain("Chapter one, summarized.");
@@ -263,6 +247,6 @@ describe("the jobs, on RPE's own job routes", () => {
     expect(all.shown().jobs?.map((j) => j.id)).toEqual(["job-other", "job-run", "job-old"]);
     const { tree, row } = view(all.shown(), true);
     expect(textOf(tree)).toContain("Your jobs");
-    expect(textOf(row("job-other")?.props.children)).toContain("chat chat-harbour");
+    expect(textOf(row("job-other")?.props.children)).toContain("Harbour");
   });
 });

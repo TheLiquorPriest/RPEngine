@@ -1,0 +1,139 @@
+// PLAN §§1,3. One implementation for direct and code-mode calls. Host context
+// is derived from the mounted catalog and RPE owner, never from tool arguments.
+import type { Database } from "bun:sqlite";
+import type { HostToolCall, HostToolResult, HostToolSpec, JsonObject } from "rp-harness/contracts";
+import type { App } from "../../app";
+import { activeStory, storySpecs } from "../rooms/story";
+import { TAP } from "../../store/change-units";
+import { deskTool, type DeskWrite } from "../desk-effects";
+import type { Turns } from "../lane";
+import { rights } from "./definitions-api";
+import { describeChanges, lanes } from "./undo-routes";
+import type { RphService } from "./service";
+
+interface Tool {
+  name: string;
+  description: string;
+  family: string;
+  parameters: HostToolSpec["inputSchema"];
+  replay?: HostToolSpec["replay"];
+  tier: string;
+  right?: string;
+  lane?: string;
+  run(args: JsonObject, ctx: object): Promise<{
+    content?: HostToolResult["output"]; details?: JsonObject; isError?: boolean; error?: boolean;
+  }>;
+}
+
+export function bindHostTools(service: RphService, turns: Turns, app: App) {
+  lanes.set(service, turns);
+  const { catalog } = service.daemon;
+  async function resolve(id: string) {
+    const session = await catalog.getSession(id);
+    const user = app.auth.owner ?? app.config.lumiverse.user;
+    if (!session || !user || (session.scope.user && session.scope.user !== user)) return;
+    const { meta } = await catalog.location(id);
+    if (meta.legacy && meta.user && (meta.user !== user || meta.chat !== (session.scope.chat ?? null))) return;
+    const chat = session.scope.chat || undefined;
+    const key = meta.legacy && typeof meta.session === "string" ? meta.session : id;
+    const story = activeStory(service, id);
+    if (story && (story.scope.user !== user || story.scope.chat !== chat)) return;
+    const scope = story?.scope ?? (chat ? { user, chat, session: key } : { user, session: key });
+    if (chat && !turns.store.user(user).chat(chat)) return;
+    const assistant = session.kind === "assistant";
+    const job = session.kind === "job" ? (meta.legacy ? session.scope.legacyId : session.scope.job) : undefined;
+    if (assistant && !turns.receipts.scopeOf(user, scope.session)) {
+      await app.writes.run(db => db.run("INSERT OR IGNORE INTO talk(user,id,chat,opened) VALUES(?,?,?,?)",
+        [user, scope.session, chat ?? null, session.createdAt]), "linking a tool session");
+    }
+    const thread = turns.receipts.scopeOf(user, scope.session);
+    if (thread && thread.chat !== chat) return;
+    const tools = await turns.env.tools.all(scope) as unknown as Tool[];
+    return { scope, tools, story, kind: session.kind, job, definition: assistant ? "assistant" : session.scope.definition ?? "author" };
+  }
+
+  async function invoke(call: HostToolCall): Promise<HostToolResult> {
+    const resolved = await resolve(call.sessionId);
+    if (resolved?.kind === "story") {
+      if (!resolved.story) return { isError: true, text: "turn_closed" };
+      const response = await resolved.story.invoke(call);
+      if (response) return response;
+    }
+    const tool = resolved?.tools.find(t => t.name === call.tool);
+    if (!resolved || !tool) return { isError: true, text: "tool_unavailable" };
+    const { scope, job, story } = resolved;
+    const definition = story ? call.actorId.split(":")[0] : resolved.definition;
+    const { user, session } = scope;
+    const signal = story?.signal ?? app.builds.stopping;
+    const agent = { id: call.actorId, key: call.actorId, plays: call.actorId.split(":")[1], definition, ...(job ? { job } : {}) };
+    const run = call.sessionId + "/" + call.conversationId;
+    const invocation = JSON.stringify([run, call.actorId, call.callId, call.tool]);
+    const right = tool.right && (await rights(turns.env.files, scope, definition === "referee" ? "director" : definition))(tool.right);
+    if (tool.right && (!right || right === "no")) return { isError: true, text: "not_held" };
+    const permissions: Record<string, { lane: string; setting: string; answer?: { go: boolean } }> = {};
+    const write = tool.tier !== "read";
+    if (write) {
+      for (const lane of new Set([tool.lane, "engine", "story", "external"])) {
+        if (!lane) continue;
+        const setting = await turns.approvals.permission(scope, lane);
+        permissions[lane] = { lane, setting, ...(setting === "confirm" ? { answer: { go: false } } : {}) };
+      }
+      if (tool.lane && permissions[tool.lane]?.setting !== "auto") return { isError: true, text: "approval_required" };
+    }
+    const destination = scope.chat ?? (typeof call.args.chat === "string" ? call.args.chat : undefined);
+    const hostDesk: DeskWrite | undefined = !story && deskTool(tool.name) ? {
+      ids: [], replayed: false,
+      authorize(owner, chat) {
+        signal.throwIfAborted();
+        if (owner !== user || chat !== destination || !turns.store.user(owner).chat(chat)) throw new Error("desk.scope");
+      },
+      async record(owner, chat, warm, perform) {
+        this.authorize(owner, chat);
+        await warm();
+        const { changes, undo, advised } = await app.writes.run(() => {
+          this.authorize(owner, chat);
+          return perform();
+        }, "applying a desk edit", signal);
+        this.ids = changes.map(c => c.id);
+        return { undo, advised };
+      },
+      undo: async (owner, chat, edit) => {
+        hostDesk!.authorize(owner, chat);
+        if (edit !== call.args.edit) return false;
+        const row = app.db.query<{ id: number }, [string, string, string]>(
+          `SELECT id FROM change WHERE user=? AND chat=? AND ${TAP}=? ORDER BY id LIMIT 1`).get(owner, chat, edit);
+        if (!row) return false;
+        const done = await turns.receipts.undoAll(owner, [row.id], undefined, await turns.receipts.limits(scope), signal);
+        hostDesk!.ids = done.changes.map(c => c.id);
+        return !!hostDesk!.ids.length;
+      },
+    } : undefined;
+    const keepChanges = (db: Database, ids: number[]) =>
+      turns.receipts.keepHostChanges(db, scope, tool.name, call.callId, invocation, ids, signal, destination, job);
+    const execute = () => tool.run(call.args, { scope, agent, run, callId: call.callId, signal, right, permissions, ...(!story && { keepChanges }), hostDesk, onUpdate() {} });
+    const result = await (write && story ? execute() : write ? app.writes.trackChanges(keepChanges, execute) : turns.store.afar(execute));
+    const text = result.content?.flatMap(block => block.type === "text" ? [block.text] : []).join("\n") ?? "";
+    const answer = { text, output: result.content, details: result.details, isError: result.isError ?? result.error };
+    if (!write || story) return answer;
+    const changes = app.db.query<{ change: number }, [string, string, string, string]>(
+      "SELECT change FROM talk_change WHERE user=? AND talk=? AND call=? AND invocation=? ORDER BY change"
+    ).all(user, session, call.callId, invocation).map(r => r.change);
+    if (!changes.length) return answer;
+    const { rows } = await describeChanges(turns, user, changes);
+    const worded = rows.map(({ change, op, words, with: others }) => ({ change, op, words, with: others }));
+    const chat = rows[0]?.chat ?? null;
+    const summary = worded.map(r => r.words ?? r.op).join("\n");
+    if (chat) app.live.publish(chat, { kind: "state", data: {} });
+    return { ...answer, receipt: { changes, worded, chat, summary } };
+  }
+  service.setHostTools({
+    async definitions({ sessionId }) {
+      const result = await resolve(sessionId);
+      const operations = result?.kind === "story" && result.scope.chat
+        ? await storySpecs(turns, { ...result.scope, chat: result.scope.chat }) : [];
+      return operations.concat((result?.tools ?? []).filter(t => !operations.some(op => op.name === t.name)).map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters,
+        replay: t.replay ?? (t.tier === "read" ? "safe" : "unsafe") })));
+    },
+    invoke,
+  });
+}

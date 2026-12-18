@@ -5,7 +5,7 @@
 // and after and can be put back from the Lore page. The secrecy page's moves are `SecrecyMoves`. Every call is for the user this RPE belongs to.
 
 import type { Database } from "bun:sqlite";
-import type { Log } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
 import type { WriteQueue } from "../../app";
 import type { ChatId, UserId, WorldId } from "../../shared/ids";
 import type { JsonObject } from "../../shared/json";

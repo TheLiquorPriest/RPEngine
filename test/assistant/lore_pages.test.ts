@@ -4,7 +4,8 @@
 // projection book read and applied, and the writes RPE made to the lore listed and one put back. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
+import type { ToolResult } from "../../src/shared/host-contracts";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { LEDGER_NAMESPACE } from "../../src/shared/ledger";
 import { CHAT, openTurnBed, playsWorld, type TurnBed, USER } from "../turn/bed";

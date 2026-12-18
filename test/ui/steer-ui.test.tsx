@@ -1,14 +1,12 @@
-// Steer and Resume-With-Steer UI behavior across HaltedOffer, RunExtras, Play SteerAuthorForm/TurnRunning,
+// Steer and Resume-With-Steer UI behavior across HaltedOffer, Play SteerAuthorForm/TurnRunning,
 // LedgerTurnView, and StandingSessionCard. Every name and word here is invented.
 
 import { describe, expect, test } from "bun:test";
 import { h, render } from "preact";
-import type { GoOnAsk, HaltedTurn, StandingSessionSummary, TraceEvent, TraceRecord, TurnLedgerReply } from "../../src/shared/api";
+import type { GoOnAsk, HaltedTurn, StandingSessionSummary, TurnLedgerReply } from "../../src/shared/api";
 import { SteerAuthorForm, TurnRunning } from "../../src/frontend/play/now";
 import { AppContext as UiAppContext, type UiApp } from "../../src/ui/app";
 import { HaltedOffer } from "../../src/ui/halted";
-import { applyRecord, EMPTY_LIVE, type RunNode, runOf } from "../../src/ui/live-model";
-import { RunExtras } from "../../src/ui/pages/live/controls";
 import { StandingSessionCard } from "../../src/ui/pages/sessions/standing";
 import { LedgerTurnView } from "../../src/ui/pages/turns/ledger-view";
 import { openPage, PageEvent, type PageElement } from "./kept/dom";
@@ -136,62 +134,6 @@ describe("HaltedOffer resume-with-steer", () => {
         route: "POST /api/v1/chats/:chat/turns/:turn/go-on",
         body: { from: 2, say: "Try a quieter entrance." } satisfies GoOnAsk,
       });
-    } finally {
-      render(null, root as unknown as Element);
-      page.close();
-    }
-  });
-});
-
-describe("RunExtras honest say feedback", () => {
-  test("clears input only on done: true and preserves text with error on done: false", async () => {
-    const page = openPage();
-    const root = makeRoot(page);
-    try {
-      let sayDone = false;
-      const calls: Array<{ route: string; body?: unknown }> = [];
-      const app = {
-        client: {
-          call: async (route: string, _params: unknown, opts?: { body?: unknown }) => {
-            calls.push({ route, body: opts?.body });
-            if (route.endsWith("/live")) return { running: true, paused: false };
-            if (route.endsWith("/files")) return { entries: [] };
-            if (route.endsWith("/say")) return { done: sayDone };
-            return {};
-          },
-          follow: () => () => undefined,
-        },
-        go: () => undefined,
-      } as unknown as UiApp;
-
-      const scope = { user: "u1", chat: CHAT, session: "s1", turn: TURN };
-      const rec = (seq: number, event: TraceEvent): TraceRecord => ({ seq, run: "run-1", at: seq * 10, agent: { id: "a1", definition: "author" }, scope, event });
-      const model = [rec(1, { kind: "run_started", run: "turn", turn: "new", lead: "author" })].reduce(applyRecord, EMPTY_LIVE);
-      const run = runOf(model, "run-1") as RunNode;
-
-      render(
-        h(UiAppContext.Provider, { value: app }, h(RunExtras, { chat: CHAT, run })),
-        root as unknown as Element,
-      );
-      await flush();
-
-      const textarea = root.querySelector("textarea") as PageElement;
-      typeInto(textarea, "Hold the storm back.");
-      await flush();
-
-      // done: false -> keep text, show failure plainly, no false success message.
-      findButton(root, "Say it").click();
-      await flush();
-      expect(textarea.value).toBe("Hold the storm back.");
-      expect(root.textContent).toContain("Could not reach the Author right now.");
-      expect(root.textContent).not.toContain("Said: the Author hears it");
-
-      // done: true -> clear text and show confirmation.
-      sayDone = true;
-      findButton(root, "Say it").click();
-      await flush();
-      expect(textarea.value).toBe("");
-      expect(root.textContent).toContain("Said: the Author hears it at its next step.");
     } finally {
       render(null, root as unknown as Element);
       page.close();

@@ -4,7 +4,7 @@
 // chat history and which standalone lore; and where the blocks of Lumiverse's own breakdown of the
 // prompt are found in it, as a hint for names. The shape is RPH's contract's `RawLayout`.
 
-import type { PromptRole, RawBlock, RawLayout, RawMessage, RawPart, SliceKind } from "rp-harness/contract";
+import type { PromptRole, RawBlock, RawLayout, RawMessage, RawPart, SliceKind } from "../../shared/host-contracts";
 import { isRecord } from "../../shared/json";
 import { apartFromLine, type Feedback } from "./feedback";
 import type { LaidMessage } from "./overlay";

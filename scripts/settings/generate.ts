@@ -8,7 +8,7 @@
 
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { JsonValue, LayerLevel } from "rp-harness/contract";
+import type { JsonValue, LayerLevel } from "rp-harness/contracts";
 import { compose } from "../../src/app/compose";
 import { CONFIG_DEFAULTS, CONFIG_ENV, dataPaths, installFacts, type InstallFact } from "../../src/app/config";
 import { gatherSettings } from "../../src/app/hooks";

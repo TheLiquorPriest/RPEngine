@@ -6,7 +6,8 @@
 // When the player holds back an operation a later one needs, the answer says which was held and why.
 
 import { describe, expect, test } from "bun:test";
-import type { ApprovalAnswer, ApprovalAsk, ApprovalsPort, CallPermission, JsonObject, LanePermission, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { ApprovalAnswer, ApprovalAsk, ApprovalsPort, CallPermission, LanePermission, ToolCtx, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { dataOf, type Rig, rig, texts, wordsFromFiles } from "./rig";
 
 const SRC = { source: { from: "prose", message: "m-40" } };

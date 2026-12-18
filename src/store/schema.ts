@@ -433,10 +433,149 @@ CREATE INDEX change_broken_unit ON change (user, chat, turn) WHERE ${BROKEN_UNIT
 CREATE INDEX change_invalid_undo ON change (user, ${INVALID_UNDO}) WHERE ${INVALID_UNDO} IS NOT NULL;
 `,
   },
+  {
+    version: 23,
+    name: "indexed world projections at the chat head",
+    sql: `
+CREATE TABLE store_proj_mark (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  node TEXT NOT NULL,
+  reality TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  fold_mark INTEGER NOT NULL,
+  source_mark TEXT NOT NULL,
+  scene INTEGER NOT NULL,
+  clock INTEGER NOT NULL,
+  revision TEXT NOT NULL,
+  context TEXT NOT NULL,
+  tree TEXT NOT NULL,
+  missed TEXT NOT NULL,
+  span TEXT,
+  story_meta TEXT,
+  native_turn TEXT,
+  other_refs TEXT NOT NULL,
+  entity_count INTEGER NOT NULL DEFAULT 0,
+  relation_count INTEGER NOT NULL DEFAULT 0,
+  cast_count INTEGER NOT NULL DEFAULT 0,
+  story_count INTEGER NOT NULL DEFAULT 0,
+  due_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user, chat, node, reality)
+);
+CREATE TABLE store_proj_entity (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  node TEXT NOT NULL,
+  reality TEXT NOT NULL,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  holder TEXT,
+  place TEXT,
+  standing TEXT,
+  summary TEXT,
+  search_text TEXT NOT NULL,
+  category TEXT NOT NULL,
+  name_rank INTEGER NOT NULL,
+  ord INTEGER NOT NULL,
+  level TEXT,
+  provenance TEXT,
+  doc_json TEXT NOT NULL,
+  PRIMARY KEY (user, chat, node, reality, id)
+);
+CREATE INDEX store_proj_entity_ord ON store_proj_entity (user, chat, node, reality, ord);
+CREATE INDEX store_proj_entity_kind ON store_proj_entity (user, chat, node, reality, kind);
+CREATE INDEX store_proj_entity_place ON store_proj_entity (user, chat, node, reality, place);
+CREATE INDEX store_proj_entity_holder ON store_proj_entity (user, chat, node, reality, holder);
+CREATE INDEX store_proj_entity_name ON store_proj_entity (user, chat, node, reality, name COLLATE NOCASE);
+CREATE INDEX store_proj_entity_category_ord ON store_proj_entity (user, chat, node, reality, category, ord);
+CREATE INDEX store_proj_entity_standing ON store_proj_entity (user, chat, node, reality, standing);
+CREATE TABLE store_proj_relation (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  node TEXT NOT NULL,
+  reality TEXT NOT NULL,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  from_id TEXT NOT NULL,
+  to_id TEXT NOT NULL,
+  label TEXT,
+  doc_json TEXT NOT NULL,
+  PRIMARY KEY (user, chat, node, reality, id)
+);
+CREATE INDEX store_proj_relation_from_id ON store_proj_relation (user, chat, node, reality, from_id);
+CREATE INDEX store_proj_relation_to_id ON store_proj_relation (user, chat, node, reality, to_id);
+CREATE INDEX store_proj_relation_kind ON store_proj_relation (user, chat, node, reality, kind);
+CREATE TABLE store_proj_cast (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  node TEXT NOT NULL,
+  reality TEXT NOT NULL,
+  character_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  person_id TEXT,
+  standing TEXT,
+  location TEXT,
+  doc_json TEXT NOT NULL,
+  PRIMARY KEY (user, chat, node, reality, character_id)
+);
+CREATE INDEX store_proj_cast_name ON store_proj_cast (user, chat, node, reality, name COLLATE NOCASE);
+CREATE INDEX store_proj_cast_person_id ON store_proj_cast (user, chat, node, reality, person_id);
+CREATE TABLE store_proj_story (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  node TEXT NOT NULL,
+  reality TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  scene_id TEXT,
+  status TEXT,
+  ord INTEGER NOT NULL,
+  desk_ord INTEGER NOT NULL,
+  desk TEXT,
+  doc_json TEXT NOT NULL,
+  PRIMARY KEY (user, chat, node, reality, item_id)
+);
+CREATE INDEX store_proj_story_kind_status ON store_proj_story (user, chat, node, reality, kind, status);
+CREATE INDEX store_proj_story_scene_id ON store_proj_story (user, chat, node, reality, scene_id);
+CREATE INDEX store_proj_story_desk ON store_proj_story (user, chat, node, reality, kind, desk_ord);
+CREATE INDEX store_proj_story_ord ON store_proj_story (user, chat, node, reality, ord);
+CREATE INDEX store_proj_story_kind_ord ON store_proj_story (user, chat, node, reality, kind, ord);
+CREATE TABLE store_proj_due (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  node TEXT NOT NULL,
+  reality TEXT NOT NULL,
+  due_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  at_time INTEGER NOT NULL,
+  label TEXT,
+  entity_id TEXT,
+  phase TEXT NOT NULL,
+  doc_json TEXT NOT NULL,
+  PRIMARY KEY (user, chat, node, reality, due_id)
+);
+CREATE INDEX store_proj_due_at_time ON store_proj_due (user, chat, node, reality, at_time);
+CREATE INDEX store_proj_due_phase_at_time ON store_proj_due (user, chat, node, reality, phase, at_time);
+CREATE INDEX store_proj_current ON store_proj_mark (user, chat, fingerprint);
+-- Inverted word index. Each posting references its entity row, including its exact scope.
+CREATE TABLE store_search_word (
+  user TEXT NOT NULL, chat TEXT NOT NULL, reality TEXT NOT NULL, word TEXT NOT NULL,
+  entity TEXT NOT NULL, score INTEGER NOT NULL, name_rank INTEGER NOT NULL, matched TEXT NOT NULL,
+  PRIMARY KEY(user, chat, reality, word, entity)
+);
+CREATE INDEX store_search_hits ON store_search_word (user, chat, reality, word, score DESC, name_rank);
+CREATE INDEX store_search_row ON store_search_word (user,chat,reality,entity);
+CREATE TRIGGER store_search_forget AFTER DELETE ON store_proj_entity BEGIN
+  DELETE FROM store_search_word WHERE user=OLD.user AND chat=OLD.chat AND reality=OLD.reality AND entity=OLD.id;
+END;
+`,
+  },
 ];
 
 /** The tables the store reads and writes, all made by its migrations. */
-export const STORE_TABLES: readonly string[] = ["chat", "message_link", "session", "turn", "path_node", "change", "snapshot", "fold_mark", "world_part", "job", "snapshot_part", "reply_reason", "turn_read", "trial"];
+export const STORE_TABLES: readonly string[] = ["chat", "message_link", "session", "turn", "path_node", "change", "snapshot", "fold_mark", "world_part", "job", "snapshot_part", "reply_reason", "turn_read", "trial", "store_proj_mark", "store_proj_entity", "store_proj_relation", "store_proj_cast", "store_proj_story", "store_proj_due", "store_search_word"];
 
 /**
  * Tables that keep something worked out from the state at a path node, by their `user` and `node` columns (a turn's notes, a reply's

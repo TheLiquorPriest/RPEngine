@@ -18,7 +18,6 @@ import { type LiveEvent, LIVE_TOKEN_ENDED, type SettingsReply } from "../../src/
 import { SESSION_PATH } from "../../src/ui/roads";
 import { createClient, isJoined, KEY_LET_GO, replyOf, type RpeClient, RpeError, walk, webConnector } from "../../src/ui/client";
 import type { JsonValue } from "../../src/shared/json";
-import { applyLive, EMPTY_LIVE } from "../../src/ui/live-model";
 import { readSession } from "../../src/ui/pages/runtime/builds";
 import { signinDeps, signinRoutes } from "../../src/app/signin-routes";
 import { browserDeps, probeDirect } from "../../src/ui/roads";
@@ -26,7 +25,7 @@ import { NO_TAG_CHECKS, testModelLayer } from "../app/helpers";
 import { CHAT, RECORDED, RECORDS, turnListAt, USER } from "./recorded";
 import { askOf, keyOf } from "../app/asking";
 import { replyProblems } from "../app/call";
-import { CHAT as BED_CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, USER as BED_USER } from "../turn/bed";
+import { CHAT as BED_CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, USER as BED_USER } from "../turn/bed";
 
 /** A stand-in for the turn lane's list of turns, at the real route's path: it answers a recorded list, and what it was asked. */
 const ROOT = resolve(import.meta.dir, "../..");
@@ -194,8 +193,7 @@ describe("the direct road, against RPE's own server", () => {
     off();
     expect(got.map((e) => e.seq)).toEqual(RECORDED.map((_, i) => i + 1));
     expect(got.map((e) => e.data)).toEqual(RECORDED.map((e) => e.data));
-    const run = got.reduce(applyLive, EMPTY_LIVE).runs[0];
-    expect(run?.seq).toBe(RECORDS.length);
+    expect(got.filter(event => event.kind === "trace").length).toBe(RECORDS.length);
   });
 
   test("a handler_failed event reaches the page through the client, typed by the generated file", async () => {
@@ -295,7 +293,12 @@ async function pagesCall(): Promise<Set<string>> {
 
 describe("every route the pages call, through the client, on RPE as composed", () => {
   test("each answers a reply its declaration takes, or a refusal in RPE's own words, and none fails as the server: reads of a chat that was played, changes of one that is nowhere", async () => {
-    const b = await openTurnBed({ answers: [replying("The tide turns.")] });
+    const b = await openTurnBed({ answers: [
+      { calls: [{ name: "workflow", args: { name: "ruling" } }] },
+      { calls: [{ name: "reply_edit", args: { text: "The tide turns." } }] },
+      { calls: [{ name: "reply_release", args: {} }] },
+      "Closed.",
+    ] });
     const open: RpeClient[] = [];
     try {
       b.host.send(BED_CHAT, "I watch the harbour.");

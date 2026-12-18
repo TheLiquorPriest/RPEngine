@@ -4,7 +4,8 @@
 // its answer shows the source each write was recorded with. Every name and word here is made up.
 
 import { describe, expect, test } from "bun:test";
-import type { AgentRef, JsonObject, ToolResult } from "rp-harness/contract";
+import type { AgentRef, ToolResult } from "../../src/shared/host-contracts";
+import type { JsonObject } from "rp-harness/contracts";
 import { openBench } from "./rig";
 
 const BRAM: AgentRef = { id: "bram-1", definition: "character", plays: "Bram" };

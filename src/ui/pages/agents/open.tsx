@@ -5,7 +5,7 @@
 // header but its name, and its text, saved as his own file at a level. Its connection and model are settings, set here or for many agents
 // at once from the table; the form writes the connection its definition names, which they stand over.
 
-import type { ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import type { AgentDetailReply, AgentWay, ConnectionShown, GivenName, SettingView } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -171,9 +171,9 @@ function GivenSection(props: { chat: string | null; agent: ListedDefinition }) {
 }
 
 function DrawRightSection(props: { agent: ListedDefinition }) {
-  const draw = drawRightOf(props.agent);
+  const draw = drawRightOf({ sources: props.agent.sources });
   const words = DRAW_RIGHT_WORDS[draw.value];
-  const where = draw.source === undefined ? "closed as shipped" : `${draw.source.path}${draw.source.line === undefined ? "" : ` line ${draw.source.line}`} (${LEVEL_WORDS[draw.source.level].toLowerCase()})`;
+  const where = draw.source === undefined ? "closed as shipped" : `${draw.source.path}${draw.source.line === undefined ? "" : ` line ${draw.source.line}`} (${LEVEL_WORDS[draw.source.level as keyof typeof LEVEL_WORDS].toLowerCase()})`;
   return (
     <Section id="draw-right" title="Drawing pictures">
       <p class="rpe-line" data-draw-right={draw.value}>
@@ -208,7 +208,7 @@ export function AgentOpen(props: AgentOpenProps) {
   );
   const detail = isAgentDetail(detailRead.value) ? detailRead.value : null;
   const shownAgent = detail?.agent ?? agent;
-  const draw = drawRightOf(shownAgent);
+  const draw = drawRightOf({ sources: shownAgent.sources });
 
   const onWriteKey = async (write: AgentKeyWrite): Promise<void> => {
     await app.client.call(

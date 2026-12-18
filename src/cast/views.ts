@@ -20,7 +20,7 @@
 // sheet trusting it). Nothing in it is a secret of the story. `cast:stage(<views>)` gives those views of everyone on stage, for the gm,
 // the keeper and a referee; an agent that plays a character is given nothing by it (`castStageViews`).
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import { isRecord } from "../shared/json";
 import type { Store } from "../store";

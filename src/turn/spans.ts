@@ -5,7 +5,7 @@
 // its newest failure since a call last ended whole, and the call under way. A run is known by RPH's own id for it, from its
 // `run_started`. Nothing here waits for, holds or orders anything RPH does: it only notes when things came.
 
-import type { TraceDelta, TraceRecord } from "rp-harness/contract";
+import type { TraceDelta, TraceRecord } from "../app/host-contracts";
 import { TIMELAPSE_ACTION } from "../engine/turn";
 import { isRecord } from "../shared/json";
 import { bestUsage, type Run, type Runs, type Span } from "./runs";
@@ -98,7 +98,7 @@ export class RunTimes {
     if (event.kind === "intent_began") run.intent = { from: run.intent?.from ?? record.at, to: null };
     else if (event.kind === "intent") run.intent = { from: run.intent?.from ?? record.at, to: record.at };
     // The fact a rule said to the lead named, the moment it fired: a fact read later in the run can tell it was said.
-    else if (event.kind === "rule_fired" && event.firing.fact !== undefined) (run.told ??= new Set()).add(event.firing.fact.name);
+    else if (event.kind === "rule_fired" && event.firing?.fact !== undefined) (run.told ??= new Set()).add(event.firing.fact.name);
     else if (event.kind === "call_started") {
       run.firstCall ??= record.at;
       run.leadCall.open = { heard: false };

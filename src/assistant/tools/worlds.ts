@@ -6,7 +6,7 @@
 // user's own act. A world's document is read with the world tools' reads (`world_read`, `world_shape`, `world_status`, `world_history`), which
 // serve a stored world a talk of no chat names.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { guarded as guardedJob } from "../../build/jobs/routes";
 import type { JobHome } from "../../build/jobs/home";
 import { commitDraft, drafted, guarded } from "../../build/worlds-routes";

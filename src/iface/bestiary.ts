@@ -4,7 +4,7 @@
 // `tables`), which the combat pack registers (`packs/combat/core/bestiary.ts`), empty. Code reads it and
 // copies a row's values onto someone made from it; which row fits a stranger is the GM's to say.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { offeredActions } from "../engine/offered";
 import type { Registry } from "../engine/registry-impl";
 import { BESTIARY_TABLE } from "../packs/combat/core/bestiary";

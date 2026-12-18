@@ -10,7 +10,7 @@
 // - `/preview/builds?disk=same|newer`: whether the app file on disk is the build RPE runs (newer: the
 //   default, so "Update now" is offered).
 
-import type { JobView } from "rp-harness/contract";
+import type { JobView } from "../../../src/shared/api";
 import type { BootstrapChatReply, BuildsStatus, CastStrikeAsk, CastStrikeReply, CharacterReply, EntryRow, SettleReply, StoryItemRow, StoryReply, StoryStrikeAsk, StoryStrikeReply } from "../../../src/shared/api";
 import { AGREE, BATCH, BOOT, buildsReply, job, NEWER } from "../../../test/ui/bootstrap-recorded";
 import { CHAT as PLAYED } from "../../../test/ui/recorded";
@@ -21,6 +21,8 @@ const refuse = (status: number, error: string): Response => answer(status, { err
 
 const record: CharacterReply = structuredClone(ODILE_RECORD);
 const story: StoryReply = structuredClone(STORY);
+const current = story.timeline.scene.items.find(item => item.id === story.current.scene);
+if (current) Object.assign(current.fields, { place: "quay", summary: "Fog drifts between the bell tower and the ferry berth. The tide is running out." });
 /** The older beats the route gives past the first read's. */
 const olderBeats = structuredClone(OLDER_BEATS.timeline.beat);
 let builds: BuildsStatus = NEWER;
@@ -33,7 +35,7 @@ const boot: BootstrapChatReply = structuredClone(BOOT);
 const jobs: JobView[] = [
   job("job-3", "queued", { agent: "historian", brief: "Summarize the chapter that closed.", started: 1_700_000_900_000 }),
   ...boot.underWay.flatMap((j) => (j.view === null ? [] : [j.view])).reverse(),
-].map((j) => ({ ...j, scope: { ...j.scope, chat: PLAYED } }));
+].map((j) => ({ ...j, scope: { ...j.scope, chat: PLAYED, session: j.id } }));
 
 /** The cast entries of the record, with the counts' kind each is under. */
 function castEntries(): { kind: keyof CharacterReply["character"]["counts"]; entry: EntryRow }[] {
@@ -111,7 +113,10 @@ export function recordsAnswer(request: Request, url: URL, running: (chat: string
     return answer(200, builds);
   }
   if (path === "/api/v1/bootstrap") return method === "POST" ? answer(200, BATCH) : refuse(405, "The bootstrap of many chats takes POST.");
-  if (path === "/api/v1/jobs") return method === "GET" ? answer(200, { jobs }) : refuse(405, "The jobs take GET.");
+  if (path.endsWith("/bootstrap/jobs")) return answer(200, { items: boot.underWay, next: null });
+  const selected = jobs.find(row => path === "/api/v1/jobs/" + row.id + "/record");
+  if (selected) return answer(200, { job: selected });
+  if (path === "/api/v1/jobs") return method === "GET" ? answer(200, { items: jobs, next: null }) : refuse(405, "The jobs take GET.");
   const cancelled = /^\/api\/v1\/jobs\/([^/]+)\/cancel$/.exec(path);
   if (cancelled !== null) return method === "POST" ? cancel(decodeURIComponent(cancelled[1] as string)) : refuse(405, "Cancel takes POST.");
   const at = /^\/api\/v1\/chats\/([^/]+)\/(cast(?:\/([^/]+)(\/strike)?)?|story(\/strike)?|settle|bootstrap|jobs)$/.exec(path);

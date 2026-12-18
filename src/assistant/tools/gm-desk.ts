@@ -6,7 +6,7 @@
 // no tool that runs the minds: this build has no route that does (`src/ui/kept/calls/`: `lre.minds` is served by none). Words:
 // `.tools/<tool>.md`, `.tools/gm_desk.md`, `.prompts/gm_desk-answers.md`.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { deskTool } from "../../turn/desk-effects";
 import { RouteError } from "../../app";
 import { TIME_CONTROLS } from "../../engine/events";

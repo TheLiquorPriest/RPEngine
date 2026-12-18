@@ -18,8 +18,10 @@
 //   `_tier.cast`, `director`, `co-writer`, `narrator`, and `editor`, and `listed` into `_all`, and
 //   nothing else.
 
-import type { AgentWay, DeclaredTools, DefinitionRun, DefinitionSkill, GeneralRunView, Handed, HostTool, JsonValue, LayerLevel, ListedDefinition, RegisteredTool, RunAs, RunSource, Scope, UserScope, WorkflowView } from "rp-harness/contract";
-import { parseDefinition } from "rp-harness/helpers";
+import type { AgentWay, DeclaredTools, DefinitionRun, DefinitionSkill, GeneralRunView, Handed, HostTool, ListedDefinition, RegisteredTool, RunAs, RunSource, WorkflowView } from "../shared/host-contracts";
+import type { JsonValue, LayerLevel, Scope, UserScope } from "rp-harness/contracts";
+import { movesOf } from "rp-harness/helpers";
+import { parseWhole } from "../tree/split";
 import { type Exactly, type Holds, type Infer, route, RouteError, shape } from "../app";
 import { readText } from "../app/disk";
 import { effort, layerLevel } from "../app/live";
@@ -670,12 +672,7 @@ export function agentsReads(deps: AgentsRoutesDeps): AgentsReads {
         const lookup = await locate(loc, source.path);
         if (!lookup.ok || lookup.at.disk === null) throw new RouteError(404, `Source file ${source.path} could not be read.`);
         const raw = (await readText(lookup.at.disk)) ?? "";
-        const parsed = parseDefinition(
-          { status: "read", path: source.path, level: source.level, kind: "yours", text: raw, start: 1, end: raw.split("\n").length, lines: raw.split("\n").length, bytes: Buffer.byteLength(raw, "utf8"), hash: "", modified: 0 },
-          source.name,
-          [],
-          { has: () => true },
-        ).definition;
+        const parsed = parseWhole(source.path, source.level, source.name, raw, movesOf({})).definition;
         const agentEdits: { path: string[]; value: YamlValue }[] = [];
         if (parsed?.description) agentEdits.push({ path: ["description"], value: parsed.description });
         if (parsed?.tier) agentEdits.push({ path: ["tier"], value: parsed.tier });
@@ -870,7 +867,8 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       does: "Every workflow in force for a chat, or for none, by name: its file and level, what it replaces, when it fits, the situations that hand it to the briefing, its phases with the skills each gives, and its header as written.",
       query: { chat: chatQuery },
       reply: workflowsReply,
-      handle: async ({ user, query }) => ({ chat: query.chat ?? null, workflows: await deps.definitions.workflows(deps.scope(user, query.chat ?? null)) }),
+      handle: async ({ user, query }) => ({ chat: query.chat ?? null, workflows: (await deps.definitions.workflows(deps.scope(user, query.chat ?? null)))
+        .map(({ name, path, level, replaces, when, situations, phases, header }) => ({ name, path, level, replaces, when, situations, phases, header })) }),
     }),
     route({
       method: "GET",

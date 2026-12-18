@@ -14,11 +14,12 @@
 // nothing, its fact is answered in words for the page, with a status by what kind of fact it is. A
 // job's change of state reaches every page that follows his jobs through `JOB_KIND` (`jobs.ts`).
 
-import { steerOps } from "./steer";
-import type { SteerAction, SteerCall } from "./steer-binding";
+import { steerOps } from "./rooms/controls";
+import type { SteerAction, SteerCall } from "./rooms/controls";
 import type { SteerPress } from "../shared/steer";
-import { jobPressQuery, pressShape, queryPress, receiptShape } from "./steer-routes";
-import type { JobAnswer, JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, JsonObject, Ref, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
+import { jobPressQuery, pressShape, queryPress, receiptShape } from "./rooms/controls";
+import type { JsonObject, UserScope } from "rp-harness/contracts";
+import type { JobAnswer, JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, Ref, ResumePoint, RunScope, Scope, Usage } from "../app/host-contracts";
 import { loadGuidance } from "../app/guidance";
 import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, liveWatchSummaryShape, route, RouteError, runWaitShape, shape, taskGraphNodeShape, traceRecord, usage, waitViewShape } from "../app";
 import { addCharacter, CAST_ANSWERS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type Character, findCharacter, isGoing, isUserCharacter, type JobRead, playedByIn, understudyOf, worldAt, writeCast } from "../cast";
@@ -433,9 +434,7 @@ export function jobOps(deps: JobRoutesDeps) {
         ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
         ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
       };
-      const view = call && turns.authority?.startJob
-        ? await turns.authority.startJob(call, scope, request, turns.ownJobs, () => jobs.start(scope, request))
-        : await jobs.start(scope, request, () => {
+      const view = await jobs.start(scope, request, () => {
           expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition });
         });
       return { job: viewOrThrow(view, "No job was started") };
@@ -814,7 +813,6 @@ export function jobRoutes(deps: JobRoutesDeps) {
       path: "/api/v1/chats/:chat/jobs",
       // The installed writer verifies and places this chat under its
       // admission barrier. An earlier insert would invalidate the pin.
-      ...(turns.authority?.startJob && { takesChat: false }),
       access: "page",
       group: "jobs",
       does: "He starts a job of the chat, as his own and tied to no turn, with any agent definition, its brief, what it is given and limits of its own.",
@@ -904,13 +902,6 @@ export function jobRoutes(deps: JobRoutesDeps) {
       handle: async call => {
         const { user, params, query } = call;
         const traceMode = query.trace ?? "all";
-        if (turns.authority) {
-          // The legacy aggregate has no authenticated agent breakdown,
-          // wait inventory or trace. Only the record can answer this mode.
-          if (traceMode !== "none") throw new RouteError(503, "unavailable");
-          const { job } = await readJobRecord(deps, call, params.job, {});
-          return { job, trace: [], usage: null, windows: [] };
-        }
         const job = await jobOf(user, params.job);
         const { scope } = job;
         const JOB_LINE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended", "job"]);
@@ -1041,9 +1032,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       }),
       reply: jobReply,
       handle: call => {
-        const resume = () => ops.resume(call.user, call.params.job, call.body);
-        return turns.authority?.resumeJob
-          ? turns.authority.resumeJob(call, call.params.job, call.body, turns.ownJobs, resume) : resume();
+        return ops.resume(call.user, call.params.job, call.body);
       },
     }),
     route({

@@ -9,7 +9,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FilesPort, JsonObject, Scope } from "rp-harness/contract";
+import type { FilesPort, JsonObject, Scope } from "rp-harness/contracts";
 import { WriteQueue } from "../../src/app/database";
 import { loadGuidance } from "../../src/app/guidance";
 import { CAST_STORE_AREA } from "../../src/cast";

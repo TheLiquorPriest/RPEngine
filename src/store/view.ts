@@ -69,7 +69,7 @@ type Category = "person" | "group" | "thing" | "record";
 /** A level whose values another takes: its tree ref, its name, and what it sets. */
 type Above = { ref: string; name: string; fields: Record<string, JsonValue> };
 
-interface Node {
+export interface Node {
   ref: string;
   id: string;
   kind: NodeKind;
@@ -406,8 +406,25 @@ interface Updated {
 /** Each tree's number, by which a kept level knows the last tree that found it current. */
 let trees = 0;
 
+export const projectedLevels = new WeakMap<StoreState, (ref: string) => Node | undefined>();
+
+class Levels extends Map<string, Node> {
+  constructor(private readonly read?: (ref: string) => Node | undefined) { super(); }
+  override get(ref: string) {
+    const node = super.get(ref);
+    if (node || !this.read) return node;
+    const found = this.read(ref);
+    if (found) this.set(ref, found);
+    return found;
+  }
+  override has(ref: string) { return this.get(ref) !== undefined; }
+}
+
 export class TreeView {
-  private readonly nodes = new Map<string, Node>();
+  private readonly nodes: Levels;
+
+  /** The exact aggregate of a level, saved with its entity or place (4.1.1 §4). */
+  projectionLevel(ref: string) { return this.nodes.get(ref); }
   private readonly doc: WorldDoc;
   /** Agents' own lines by the level each names now. */
   private readonly notes = new Map<string, string>();
@@ -453,11 +470,17 @@ export class TreeView {
     const doc = env.worlds(state.world.revision);
     if (!doc) throw new Error(`the world revision ${state.world.revision} is not available`);
     this.ctx = env.registry.context(doc, state.world);
+    const read = projectedLevels.get(state);
+    this.nodes = new Levels(read);
     const was = prev?.state.world;
     const same = was !== undefined && was.revision === state.world.revision && madePlacesOf(was) === madePlacesOf(state.world) && chatDraftOf(was) === chatDraftOf(state.world);
     // The world as this chat plays it: its own places and those play made or changed (`prev`'s, where those are the same).
     this.doc = same && prev !== undefined ? prev.doc : this.ctx.world;
     const made = readPass((): Updated | null => {
+      if (read) {
+        this.readNotes();
+        return null;
+      }
       const updated = same && prev !== undefined ? this.update(prev) : null;
       if (updated !== null) this.readNotes();
       else {

@@ -7,8 +7,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JsonObject } from "rp-harness/contract";
-import { factProblems } from "rp-harness/testing/kit";
+import type { JsonObject } from "rp-harness/contracts";
 import { CAST_FACT_DEFS, castFacts } from "../../src/cast/facts";
 import { CAST_STORE_AREA } from "../../src/cast/index";
 import { CAST_DEFAULTS } from "../../src/cast/kit";
@@ -75,7 +74,7 @@ test("dream.due over a path with no state held folds on a worker thread, never o
   away.jobs.length = 0;
   said.length = 0;
   const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: read.id }, ["dream.due"]);
-  expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+  expect(Object.keys(values).filter(key => !CAST_FACT_DEFS.some(def => def.name === key))).toEqual([]);
   expect(values["dream.due"]).toMatchObject({ count: 1, names: ["Bram"], fields: { due: [{ name: "Bram", casting: "principal", slept: true, dreamt: null }] } });
   expect(away.jobs.length).toBeGreaterThan(0);
   expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);

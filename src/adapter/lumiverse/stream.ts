@@ -13,7 +13,7 @@
 // Lumiverse inside every ten minutes; the stream adds none of its own. Comment lines go out more often, which Lumiverse skips: they keep
 // the connection itself busy.
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../shared/host-contracts";
 
 export interface Usage {
   prompt_tokens: number;

@@ -3,7 +3,7 @@
 import { placeDerived, unplaced } from "../app/retained";
 import type { Database } from "bun:sqlite";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import type { Ref } from "rp-harness/contract";
+import type { Ref } from "../app/host-contracts";
 import type {
   DependencyEdit, DependencyPage, DependencyQuery, DependencySelection, DependencyTarget, DependencyView,
 } from "../shared/api/dependencies";

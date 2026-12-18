@@ -24,8 +24,8 @@
 // A worker thread RPE starts runs the file it was started from: in the bundle, this one. It serves its tasks, as the app's entry does.
 import "../../src/app/workers/pool";
 import { parseArgs } from "node:util";
-import type { JsonObject } from "rp-harness/contract";
-import type { Answer } from "rp-harness/testing/rig";
+import type { JsonObject } from "rp-harness/contracts";
+import type { Answer } from "../proof/rig/scripts";
 import { heapStats, memoryUsage } from "bun:jsc";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -188,18 +188,19 @@ async function measureRun(): Promise<void> {
   // The prompt: a full window of history, and the preset's own text making up the rest (a token is about four characters).
   const PRESET_CHARS = Math.max(4_000, PROMPT_TOKENS * 4 - HISTORY * REPLY_CHARS);
   const state = { calls: 0, authorTurns: 0 };
-  let bed: TurnBed | null = null;
-
-  // The scripted model's answer to every call, whichever agent asks; it keeps a copy of every request for tests, let go here.
-  const route: Answer = (request) => {
-    bed?.model.add(route);
-    (bed?.model.requests as unknown[] | undefined)?.splice(0);
-    const isAuthor = request.tools.some((t) => t.name === "job_start");
-    const lastUser = request.messages.findLastIndex((m) => m.role === "user");
-    const step = request.messages.slice(lastUser + 1).filter((m) => m.role === "assistant").length;
-    const input = Math.ceil(JSON.stringify(request.messages).length / 4);
-    return { pieces: play(state, isAuthor, step), usage: { input, output: 300 } };
-  };
+  const answers: Answer[] = [];
+  if (!wire) {
+    for (let turn = 0; turn < TURNS; turn++) {
+      answers.push({ calls: [{ name: "workflow", args: { name: "ruling" } }] });
+      for (let step = 0; step < CALLS - 1; step++) {
+        const pieces = play(state, true, step);
+        answers.push({ text: pieces.flatMap(p => "text" in p ? [p.text] : []).join(""),
+          calls: pieces.flatMap(p => "call" in p ? [{ name: p.call, args: p.args }] : []) });
+      }
+      answers.push({ calls: [{ name: "reply_edit", args: { text: prose(turn, REPLY_CHARS) } }] },
+        { calls: [{ name: "reply_release", args: {} }] }, "Closed.");
+    }
+  }
 
   const provider = wire ? Bun.spawn([process.execPath, fileURLToPath(import.meta.url), "--serve-provider", ...process.argv.slice(2).filter((a) => a !== "--built")], { stdout: "pipe", stderr: "inherit" }) : null;
   let providerUrl = "";
@@ -216,9 +217,9 @@ async function measureRun(): Promise<void> {
     Bun.gc(true);
     const m = memoryUsage();
     const h = heapStats();
-    const threads = bed === null ? 0 : bed.app.workers.running + bed.app.index.threads;
+    const threads = b.app.workers.running + b.app.index.threads;
     console.log(`turn ${String(turn).padStart(4)}  rss ${mb(m.current)} MB (peak ${mb(m.peak)})  heap ${mb(h.heapSize)} MB of ${mb(h.heapCapacity)}  outside ${mb(h.extraMemorySize)}  allocator ${mb(m.currentCommit)}  threads ${threads}  objects ${h.objectCount}  calls ${wire ? "(provider's)" : state.calls}`);
-    const kept = bed?.app.kept.read() ?? [];
+    const kept = b.app.kept.read();
     if (kept.length > 0) console.log(`           kept: ${kept.map((k) => `${k.name} ${k.count}${k.chars === null ? "" : ` (${k.chars} chars)`}`).join("; ")}`);
     if (!AT.has(turn)) return;
     const counts = Object.entries(h.objectTypeCounts).sort((a, b) => b[1] - a[1]);
@@ -230,8 +231,6 @@ async function measureRun(): Promise<void> {
   const said = new Set<string>();
   /** Lets go of what the bed and the stand-in record of each turn for tests, which RPE never holds. */
   const forgetRecords = (b: TurnBed): void => {
-    b.requests.splice(0);
-    b.left.splice(0);
     for (const l of b.logged.filter((l) => (l.level === "error" || l.level === "warn") && !said.has(l.message))) {
       said.add(l.message);
       console.log(`  log ${l.level}: ${l.message} ${JSON.stringify(l.fields ?? {}).slice(0, 300)} (said once)`);
@@ -256,8 +255,7 @@ async function measureRun(): Promise<void> {
 
   const history = (chat: number) => Array.from({ length: HISTORY }, (_, i) => ({ id: `m-${chat}-${i}`, role: (i % 2 === 0 ? "assistant" : "user") as "assistant" | "user", content: prose(chat * 1000 + i, i % 2 === 0 ? REPLY_CHARS : 400) }));
 
-  const b = await openTurnBed({ answers: [route], contextWindow: 1_000_000, messages: history(0), global: args.global ?? "", models: wire ? "layer" : "scripted" });
-  bed = b;
+  const b = await openTurnBed({ answers, contextWindow: 1_000_000, messages: history(0), global: args.global ?? "", models: wire ? "layer" : "scripted" });
   try {
     if (wire) {
       const made = await b.page<{ id?: string; error?: string }>("POST", "/api/v1/connections", { connection: { name: "Stand-in DeepSeek", provider: "deepseek", auth: "key", baseUrl: providerUrl, model: MODEL }, key: "sk-stand-in-memory-key" });

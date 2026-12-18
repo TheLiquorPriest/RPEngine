@@ -11,7 +11,8 @@
 // choice there that nothing reads now: a new row writes 1.
 
 import type { Database } from "bun:sqlite";
-import type { JobRecords, JobView, Log, RunScope } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { JobRecords, JobView, RunScope } from "../app/host-contracts";
 import type { Writes } from "./kv";
 
 /** A start that waits for RPH's first word of the job it starts: it is claimed by the first job of his of that chat and definition RPH tells of. */

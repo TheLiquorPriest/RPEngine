@@ -4,7 +4,8 @@
 // joined to another turn told as the fact. Every name here is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, ToolCtx, ToolResult } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
+import type { ToolCtx, ToolResult } from "../../src/shared/host-contracts";
 import { faultAnswer, hostTool, IFACE_DEFAULTS, type ToolSpec } from "../../src/iface/kit";
 import { Lines } from "../../src/iface/texts";
 import { CHAT, dataOf, rig, texts, USER } from "./rig";

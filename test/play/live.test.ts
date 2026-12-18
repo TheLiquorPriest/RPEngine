@@ -2,7 +2,7 @@
 // run's own last event, once a page has read the chat's state; other events of a run tell nothing.
 
 import { describe, expect, test } from "bun:test";
-import type { TraceEvent } from "rp-harness/contract";
+import type { TraceEvent } from "../../src/shared/host-contracts";
 import type { LivePublish } from "../../src/app";
 import { CHAT, makeBed } from "./bed";
 

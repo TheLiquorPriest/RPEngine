@@ -7,10 +7,11 @@
 // migration carried of a chat. The views an agent is given by name come from every area's `fills`,
 // through the app's hook (`App.hooks.views`), not from one area's alone.
 
-import { isDeepStrictEqual } from "node:util";
-import type { Clock, CreateHarnessOptions } from "rp-harness";
-import { HarnessClosed } from "rp-harness/helpers";
-import type { Environment, Harness, HostUserScope, PromptMessage, RunScope } from "rp-harness/contract";
+import type { Clock } from "../app/host-contracts";
+
+import type { PromptMessage } from "rp-harness/contracts";
+import type { RunScope } from "../app/host-contracts";
+import type { RphService } from "./rph/service";
 import type { WindowStep } from "../adapter/lumiverse/answer";
 import { type Fields, loadGuidance } from "../app/guidance";
 import { loreBooks } from "../adapter/lumiverse/books";
@@ -25,107 +26,27 @@ import { MEANING_TABLE } from "../search/meaning";
 import { Preparer, type Store } from "../store";
 import { storyCoverage } from "../story";
 import { firstHeld, historyWindowWithTokens, type WindowCut, type WindowSettings } from "../story/window";
-import { takeAuthority } from "./authority";
 import { mountCorrection } from "./correction-reader";
 import { evidenceRoutes } from "./evidence-routes";
-import { boardBinding } from "./board/mount";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
 import { FOLDER_KIND } from "./live-routes";
-import { ownerWork } from "./work/reads";
-import { workRoutes } from "./work-routes";
 import { storeUsers } from "./kv";
 import { jobRoutes } from "./job-routes";
 import { JOB_KIND } from "./jobs";
 import { REQUESTS_KIND } from "./requests";
-import { TALK_KIND } from "./talk";
 import { type TurnOps, turnOps, turnRoutes } from "./routes";
 import { type RevisionOps, revisionOps, revisionViews } from "./revise";
 import { reviseRoutes } from "./revise-routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
-import { assigningJob } from "./retention-job";
-import { RETENTION_MIGRATIONS } from "./retention-tables";
+import { bindHostTools } from "./rph/host-tools";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
 import { WHOLE_FILES_KIND } from "./whole-files";
 import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
 import { CONNECTIONS_ANSWERS, WEB_SETTING_DEFS, webRoutes } from "./web";
-
-type ActivityHost = { env: Environment; harness: Harness };
-type Activity = "idle" | "busy" | "unknown";
-const bindings = new WeakMap<Harness, ((host: ActivityHost, owner: () => string) => Activity) | null>();
-
-/** One authenticated inventory per installation. Only the installed Harness can supply activity. */
-export function bindHostActivity(turns: ActivityHost, current: () => HostUserScope | undefined, app?: Pick<App, "db" | "builds">): () => void {
-  const { env, harness } = turns;
-  if (bindings.has(harness)) throw new Error("Host activity already bound.");
-  const unbind = () => { bindings.set(harness, null); };
-  // Reserve the slot before consulting the host, including on unsuccessful installation.
-  bindings.set(harness, null);
-  const { id, authority } = env;
-  const inventory = authority?.inventory;
-  const activity = harness.activity;
-  const scope = structuredClone(current());
-  if (!scope || scope.host !== id || !authority || !inventory || !activity ||
-      ![scope.host, scope.user, scope.principal, scope.generation, scope.grant?.space, scope.grant?.kind,
-        scope.grant?.id, scope.grant?.rev, scope.grant?.digest].every(value => value?.trim())) {
-    return unbind;
-  }
-  const installed = (host: ActivityHost, owner: () => string) => {
-    const now = current();
-    if (!now) return;
-    if (host === turns && owner() === scope.user && bindings.get(harness) === read &&
-        turns.env === env && turns.harness === harness && env.id === id && env.authority === authority &&
-        authority.inventory === inventory && harness.activity === activity && isDeepStrictEqual(scope, now)) return now;
-    unbind();
-  };
-  const read = (host: ActivityHost, owner: () => string): Activity => {
-    const now = installed(host, owner);
-    if (!now) return "unknown";
-    // Jobs.list can initiate recovery. Check persisted work, including jobs
-    // left by an earlier process, without loading records or starting work.
-    // INDEXED BY deliberately refuses an installation missing the migration.
-    if (app) {
-      if (!app.builds.barred) return "unknown";
-      const job = app.db.query("SELECT 1 FROM job INDEXED BY job_by_state WHERE user=? AND state IN ('queued','running') LIMIT 1").get(scope.user);
-      if (!installed(host, owner) || !app.builds.barred) return "unknown";
-      if (job) return "busy";
-    }
-    const result = activity.call(harness, now);
-    if (!installed(host, owner)) return "unknown";
-    if (result.state === "busy") {
-      // Harness charges the exact pending owner start before assignJob.
-      // Only that admission can be present while it reserves its own seat.
-      return app && assigningJob(app.db) && result.uncheckpointed === 1
-        && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "busy";
-    }
-    return result.state === "idle" && result.uncheckpointed === 0 && result.pendingWrites === 0 && result.unresolved === 0 ? "idle" : "unknown";
-  };
-  bindings.set(harness, read);
-  return unbind;
-}
-
-/** Keep the owner and installation mounted with the lane's live counts. */
-export function recoveryActivity(turns: ActivityHost, owner: () => string, pending: () => number): () => Activity {
-  const { env, harness } = turns;
-  const user = owner();
-  return () => {
-    const count = pending();
-    if (!Number.isSafeInteger(count) || count < 0) return "unknown";
-    if (count) return "busy";
-    if (owner() !== user || turns.env !== env || turns.harness !== harness) {
-      bindings.set(harness, null);
-      return "unknown";
-    }
-    try {
-      return bindings.get(harness)?.(turns, owner) ?? "unknown";
-    } catch {
-      return "unknown";
-    }
-  };
-}
 
 /** What the turn lane takes from the composition. */
 export interface TurnTakes {
@@ -142,8 +63,10 @@ export interface TurnTakes {
   carried?: (app: App) => CarriedPort;
   /** The world service Build's routes call, for the agents' world tools (the worlds area's `service()`). */
   worlds?: (app: App) => NonNullable<EngineDeps["worlds"]>;
+  /** Embedded RPH 2.1.1 service handle mounted by rphArea(). */
+  rph?: () => RphService | null;
   /** Tests only: the models agents run on, in place of the model layer's, and RPH's ids. */
-  harness?: Pick<CreateHarnessOptions, "models" | "ids">;
+  harness?: { models?: unknown; ids?: unknown };
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions. */
   seat?: false;
   /** Tests only: skip resuming jobs on the internal harness at startup. */
@@ -182,7 +105,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       turns?.lane.stopping();
       await preparer?.stop();
       await turns?.lane.prepared();
-      await turns?.trace.close();
+      await turns?.calls.settled();
     } finally {
       await turns?.harness.close();
     }
@@ -203,9 +126,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
    * handed to the lane after the one before it, in the order told, so none is folded on RPE's thread meanwhile and none overtakes another.
    */
   const told = new Map<string, Promise<void>>();
-  const talks = new Set<Promise<void>>();
   let finishing: Promise<void> | undefined;
-  let history: Promise<void> | undefined;
   const changed = (change: ChatChange): void => {
     // Settlement and edits remain ordered during a provisional hold. Either
     // invalidates the sample, even when its write settles before the count.
@@ -296,10 +217,10 @@ export function turnArea(takes: TurnTakes): TurnArea {
     tables: [
       { area: "prompt", migrations: PROMPT_MIGRATIONS },
       { area: "harness", migrations: HARNESS_MIGRATIONS },
-      { area: "retention", migrations: RETENTION_MIGRATIONS },
+      { area: "retention", migrations: [{ version: 1, sql: "SELECT 1;" }] },
     ],
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
-    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND, WHOLE_FILES_KIND],
+    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TURN_HALTED_KIND, WHOLE_FILES_KIND],
     fills: {
       // What a revision's run reads by name (`turn:revised`, `turn:lived`): null for any other name, and before the lane is mounted.
       views: async (scope, agent, ref) => (turns === null ? null : await revisionViews(turns.lane.revisionViewDeps())(scope, agent, ref)),
@@ -436,7 +357,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
           const settings = await chatSettings(chat);
           const { models, definitions } = made().harness;
           const connection = await leadConnection(definitions, scope, settings.lead);
-          const limits = await models.limits(owner(), connection);
+          const limits = await models.limits(owner(), connection ?? "");
           const window = limits.contextWindow?.tokens ?? null;
           return {
             room: window === null ? null : window - (reply ?? settings.reserve),
@@ -464,6 +385,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         jobTools: at.hooks.jobTools,
         proposals: takes.proposals,
         projectionBooks: takes.projectionBooks,
+        ...(takes.rph !== undefined ? { rph: takes.rph } : {}),
         ...(takes.harness !== undefined ? { harness: takes.harness } : {}),
         ...(takes.seat === false ? { seat: false as const } : {}),
         ...(takes.resumeOnStart === false ? { resumeOnStart: false as const } : {}),
@@ -471,13 +393,10 @@ export function turnArea(takes: TurnTakes): TurnArea {
         ...(takes.carried !== undefined ? { carried: takes.carried(at) } : {}),
         ...(takes.worlds !== undefined ? { worlds: takes.worlds(at) } : {}),
       };
-      const authority = await takeAuthority(at, store);
       try {
-        turns = buildTurns(at, { ...options, authority });
-        if (turns.authority) {
-          await turns.authority.activate();
-          disconnectActivity = bindHostActivity(turns, turns.authority.current, at);
-        }
+        turns = buildTurns(at, options);
+        const service = takes.rph?.();
+        if (service) bindHostTools(service, turns, at);
         // Listing wakes interrupted jobs. Wait until the configured lane
         // has activated before allowing recovery to open any sessions.
         if (options.resumeOnStart !== false) for (const user of storeUsers(at.db)) {
@@ -490,38 +409,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
         const { env, harness, lane, runs } = turns;
         at.stoppingWords = await turnErrorWords(turns.files, { user: owner(), chat: NO_CHAT }, "rpe_stopping");
         at.builds.stopping.addEventListener("abort", () => lane.stopping(), { once: true });
-        // A talk may give its caller a storage receipt before the work and final save end. Follow the
-        // host's actual talk promise, even when it is no longer listed as a live run.
-        const talk = harness.talk;
-        if (talk !== undefined) {
-          harness.talk = async (...args) => {
-            if (at.builds.barred) throw new HarnessClosed("talk", at.stoppingWords ?? "");
-            at.builds.admitted();
-            const work = talk(...args);
-            talks.add(work);
-            try {
-              await work;
-            } finally {
-              talks.delete(work);
-            }
-          };
-        }
-        const installed = turns.authority;
         const original = owner();
         const pending = () => {
-          const known = runs.going + lane.activity + told.size + talks.size + (finishing === undefined ? 0 : 1);
-          if (known) return known;
-          if (!installed) return harness.live.running(owner()).length;
-          // Recheck after the barred snapshot as well. Never redirect a
-          // probe to a replacement owner, even if the setting changes back.
-          if (owner() !== original) disconnectActivity?.();
-          else if (installed.current()?.user === original) return 0;
-          return -1;
+          const known = runs.going + lane.activity + told.size + (finishing === undefined ? 0 : 1);
+          return known || harness.live.running(owner()).length;
         };
         at.builds.pending(pending);
-        if (installed) {
-          at.builds.recoveryActivity(recoveryActivity(turns, owner, pending), "paired");
-        } else {
+        {
           let closed = false;
           disconnectActivity = () => { closed = true; };
           // Listing jobs would wait for startup recovery. Read the queue in place, counting
@@ -544,23 +438,6 @@ export function turnArea(takes: TurnTakes): TurnArea {
             return jobs > 0 || pending() > 0 ? "busy" : "idle";
           }, "legacy");
         }
-        if (!installed && options.resumeOnStart !== false && original && at.auth.owner === original) {
-          const active = () => turns?.harness === harness && !at.builds.barred && !at.builds.stopping.aborted &&
-            owner() === original && at.auth.owner === original;
-          const track = (work: Promise<void>) => {
-            at.builds.admitted();
-            talks.add(work);
-            void work.catch(error => {
-              if (active()) at.log.error("An interrupted Assistant thread could not be resumed.", {
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }).finally(() => talks.delete(work));
-          };
-          const local = turns.talks;
-          at.builds.afterReturn(() => {
-            if (active()) track(local.recover(original, at.config.live, active, track));
-          });
-        }
         const shared = () => globalConfig(at.paths.files, at.log);
         // The weights of the weighted figure, read as a page asks. The connections are listed only where one is given weights of its own, to find by its id the name its calls carry; where they cannot be listed, the weights set under a name still hold.
         const weights = async (user: string) => {
@@ -572,14 +449,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
           });
           return usageWeights(read, listed.connections);
         };
-        const turnDeps = { turns, board: boardBinding(at, turns, authority), chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
+        const turnDeps = { turns, chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
         // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
         const usageDeps = { workers: at.workers, calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
         reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
         at.routes.add("turn", turnRoutes(turnDeps));
-        correction = mountCorrection(at, turns, authority);
+        correction = mountCorrection(at, turns);
         at.routes.add("turn", evidenceRoutes(correction));
-        if (!turns.authority) at.routes.add("turn", workRoutes(ownerWork(turns)));
         at.routes.add("jobs", jobRoutes({ turns, shared }));
         at.routes.add("usage", usageRoutes(usageDeps));
         at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
@@ -599,7 +475,6 @@ export function turnArea(takes: TurnTakes): TurnArea {
         // The app stops only areas whose mount finished. A failure during
         // route registration or preload must release the installation here.
         if (turns) await closeLane();
-        else await authority?.close();
         throw error;
       }
     },
@@ -607,18 +482,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
     // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
     started: () => {
       preparer?.start();
-      history = turns?.authority?.prepareHistory?.().catch(() => {
-        // A withdrawn installation leaves the original history untouched.
-      }).finally(() => { history = undefined; });
       finishing = turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat)).finally(() => { finishing = undefined; });
     },
     stopping: async () => {
       try {
-        // Harness drains stored posts before closing the installed authority.
         await closeLane();
       } finally {
-        if (turns?.authority) app?.builds.withdraw();
-        await Promise.allSettled([finishing, history, ...told.values(), ...talks]);
+        await Promise.allSettled([finishing, ...told.values()]);
         await turns?.lane.wound();
       }
     },

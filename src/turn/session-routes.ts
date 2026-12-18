@@ -8,7 +8,8 @@
 // newest turn, and then RPH is told with that turn (`sessions.close` by the user), so the turn's Undo, a swipe or a delete of that
 // turn takes the closing back. Nothing is closed while a turn of the chat runs, since that turn reads the record the close changes.
 
-import type { Carry, CompactionView, Log, SessionView } from "rp-harness/contract";
+import type { Log } from "rp-harness/contracts";
+import type { Carry, CompactionView, SessionView } from "../app/host-contracts";
 import { type Exactly, type Holds, type Infer, route, RouteError, seatUnkept, shape } from "../app";
 import type { WriteQueue } from "../app/database";
 import { portTexts, readConfig } from "../app/config-read";

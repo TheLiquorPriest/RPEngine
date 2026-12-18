@@ -9,7 +9,7 @@ import type { CastingAsk, CastRole, JsonValue, OffscreenMode } from "../../share
 import { Badge, Banner, Button, Disclosure, Meter, Pre } from "../../frontend/components";
 import { useApp } from "../app";
 import type { RpeClient } from "../client";
-import { onChatChange } from "../live-watch";
+import { onChatChange } from "../live/chat-refresh";
 import { counted, errorWords, num, when } from "../words";
 import { SettingName } from "./settings/names";
 import { type SessionReply, type SessionState, sheetCall, type StretchStatus } from "./cast-routes";
@@ -370,5 +370,9 @@ export function SessionPanel(props: { chat: string; character: string; casting: 
       reader.current = null;
     };
   }, [chat, character, casting, pinned]);
-  return <SessionView shown={shown} casting={casting} onWrite={(write) => reader.current?.write(write)} onGroup={(group) => reader.current?.typeGroup(group)} />;
+  const actor = shown.session;
+  return <>
+    {actor && casting !== "extra" && <Button onClick={() => app.go({ page: "sessions", chat, at: ["actor", actor.key, actor.definition] })}>Open in Studio</Button>}
+    <SessionView shown={shown} casting={casting} onWrite={(write) => reader.current?.write(write)} onGroup={(group) => reader.current?.typeGroup(group)} />
+  </>;
 }

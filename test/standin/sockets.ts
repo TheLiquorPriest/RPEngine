@@ -15,7 +15,7 @@
 // Its own: frames a client sends in one instant arrive in one read; a handler of an extension's message
 // takes `handlerMs`; a page reads what it is sent at `readBytesPerSecond`.
 
-import type { Clock } from "rp-harness/contract";
+import type { Clock } from "../../src/shared/host-contracts";
 
 export const RECEIVE_LIMITS = { highMessages: 16, lowMessages: 4, maxMessages: 64, highBytes: 2 * 1024 * 1024, lowBytes: 512 * 1024, maxBytes: 8 * 1024 * 1024, maxPauseMs: 10_000 };
 const CONTROL_TYPES: Record<string, true> = { ping: true, visibility: true, stream_focus: true, SPINDLE_TEXT_EDITOR_RESULT: true, SPINDLE_CONFIRM_RESULT: true, SPINDLE_MODAL_RESULT: true, SPINDLE_INPUT_PROMPT_RESULT: true };

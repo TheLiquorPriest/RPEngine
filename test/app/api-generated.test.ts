@@ -98,7 +98,7 @@ describe("the generated types and the API reference", () => {
     expect(reference).toContain("- [The live socket's messages](#the-live-sockets-messages)");
   });
 
-  test("a file under src/ui that takes types from the generated file takes none of the same names from rp-harness/contract", () => {
+  test("a file under src/ui that takes types from the generated file takes none of the same names from rp-harness/contracts", () => {
     const generated = new Set(exportsOf(TYPES_FILE));
     const files = [...new Glob("src/ui/**/*.{ts,tsx}").scanSync(ROOT)].map((file) => join(ROOT, file)).sort();
     const takers: string[] = [];
@@ -107,7 +107,7 @@ describe("the generated types and the API reference", () => {
       const imports = importsOf(file);
       if (!imports.some((i) => i.from === GENERATED)) continue;
       takers.push(relative(ROOT, file));
-      for (const i of imports) if (i.from === "rp-harness/contract") for (const name of i.names.filter((n) => generated.has(n))) doubled.push(`${relative(ROOT, file)} takes ${name} from ${i.from}`);
+      for (const i of imports) if (i.from === "rp-harness/contracts") for (const name of i.names.filter((n) => generated.has(n))) doubled.push(`${relative(ROOT, file)} takes ${name} from ${i.from}`);
     }
     expect(doubled).toEqual([]);
     // Every file that reads the live socket is among them.

@@ -2,7 +2,7 @@
 // part's last use in that call's chat, and a chat that never said a line has none. Every name is invented.
 
 import { expect, test } from "bun:test";
-import type { JsonObject, Scope } from "rp-harness/contract";
+import type { JsonObject, Scope } from "rp-harness/contracts";
 import { engineTools } from "../../src/iface/index";
 import { CHAT, rig, USER } from "./rig";
 

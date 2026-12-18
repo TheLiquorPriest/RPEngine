@@ -9,7 +9,7 @@ import { useUiSetting } from "../../ui-settings";
 import { limitCount, limitName, tokenWords, usageCostWords, when } from "../../words";
 import { BootstrapMark, briefLine, isBootstrapJob } from "./bootstrap-mark";
 import { chatOfJob, JobsPage } from "./page";
-import { cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
+import { jobScope, cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
 
 export { cancellable, JOB_STATE_WORDS } from "./words";
 
@@ -39,7 +39,7 @@ function JobItem(props: { job: JobRow; shown: JobsShown; withChat: boolean; onCa
         <span class="rpe-strong">{job.agent}</span>
         <Badge tone={state.tone}>{state.words}</Badge>
         {isBootstrapJob(job) ? <BootstrapMark job={job} /> : null}
-        {props.withChat ? <span class="rpe-meta">{typeof job.scope.chat === "string" ? `chat ${job.scope.chat}` : "no chat"}</span> : null}
+        {props.withChat ? <span class="rpe-meta">{jobScope(job.scope.chat)}</span> : null}
         <OpenOnJobs job={job} />
         {cancellable(job) ? (
           <Button size="sm" variant="ghost" busy={shown.cancelling === job.id} onClick={() => props.onCancel(job.id)}>
@@ -49,7 +49,7 @@ function JobItem(props: { job: JobRow; shown: JobsShown; withChat: boolean; onCa
       </div>
       <JobBrief job={job} />
       <span class="rpe-meta">
-        {`${job.id} · started by ${job.startedBy === "user" ? "you" : `the ${job.startedBy.definition}`} ${when(job.started)}${job.ended === undefined ? "" : `, ended ${when(job.ended)}`} · ${tokenWords(job.usage)}${job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}`}
+        {`Started by ${job.startedBy === "user" ? "you" : `the ${job.startedBy.definition}`} ${when(job.started)}${job.ended === undefined ? "" : `, ended ${when(job.ended)}`} · ${tokenWords(job.usage)}${job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}`}
       </span>
       {job.limit === undefined ? null : <span class="rpe-meta">{`Ended at its limit on ${limitName(job.limit)}: ${limitCount(job.limit)}.`}</span>}
       {stopped === null ? null : <span class="rpe-meta">{stopped}</span>}

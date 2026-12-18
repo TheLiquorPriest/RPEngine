@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import type {
   Check, ContractsPort, EffectIntent, EventAck, Fence, FenceDecision, JsonValue, Receipt, Ref, TrustedScope, WorkEvent,
-} from "rp-harness/contract";
+} from "../../app/host-contracts";
 import type { EvidenceService } from "../evidence";
 import { digest, encode, ReadBudget, requireEvidence, same, sequence, slot, validSequence } from "./scope";
 

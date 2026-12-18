@@ -3,7 +3,7 @@
 // each entry by the id the lore map gives it beside Lumiverse's own. The floor's measure and the Turn page
 // read it. It answers only for the user this RPE belongs to, from the one reader of `./activated.ts`.
 
-import type { ActivatedLore } from "rp-harness/contract";
+import type { ActivatedLore } from "../shared/host-contracts";
 import { type Exactly, type Holds, type Infer, route, shape } from "../app";
 import { JoinedTurnError, type Store } from "../store";
 import { type ActivatedLoreDeps, type ActivatedLoreEntry, activatedLore } from "./activated";

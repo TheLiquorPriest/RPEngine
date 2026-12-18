@@ -3,7 +3,7 @@
 // removed. A rename or a removal is the server's, which finds every level that names the profile (every character's and every chat's,
 // open or not): renamed, each names the new name; removed, each is named before he confirms and taken back on the same press.
 
-import type { ListedDefinition } from "rp-harness/contract";
+import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import { useContext, useState } from "preact/hooks";
 import { Badge, Banner, Button, Disclosure, Section } from "../../../frontend/components";
 import type { ConnectionShown, ProfileChanged, ProfileNaming, SettingView } from "../../../shared/api";

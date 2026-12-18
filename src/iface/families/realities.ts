@@ -4,7 +4,7 @@
 // a call says so; the store makes a reality's id as it records the opening, and keeps the act whole or not at all. What a caller may
 // reach is `reachable`'s: an agent that plays a character is told only of the realities that character stands in.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { readList } from "rp-harness/helpers";
 import type { EntityId } from "../../shared/ids";
 import { isRecord } from "../../shared/json";

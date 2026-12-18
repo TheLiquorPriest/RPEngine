@@ -4,12 +4,6 @@
 // 1400 px, where the bar across the top cannot hold every page and still name the chat, it keeps the pages
 // used most and More; below 680 px it gives way to the bar at the bottom. The drawer always has its own.
 
-import { commandStyles } from "./board/command-styles";
-import { desktopStyles } from "./board/desktop-styles";
-import { feedStyles } from "./board/feed-styles";
-import { libraryStyles } from "./board/panes/library-styles";
-import { sceneStyles } from "./board/panes/scene-styles";
-import { mobileStyles } from "./board/mobile/styles";
 import { COMPONENTS_CSS } from "./styles/components";
 import { TOKENS_CSS } from "./styles/tokens";
 import { SETTINGS_PAGE_CSS } from "./pages/settings/styles";
@@ -146,58 +140,7 @@ const OWN_CSS = `
 .rpe-picks{border:0;margin:0;padding:0;min-width:0}
 .rpe-pick-box{max-height:min(40vh,320px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);padding:var(--lre-s2);min-width:0}
 .rpe-limit{flex:1 1 10em;min-width:9em}
-.rpe-talk>li{min-width:0}
-/* His messages in a tinted bubble to the right, the answers on the ground with a quiet line naming whose they are: told apart at a
-   glance. The tint is the accent over whatever ground the shell has (Lumiverse's theme, or the web app's), and the words keep the
-   shell's own colour over it. */
-.rpe-talk-user{align-self:flex-end;max-width:min(88%,42rem);padding:var(--lre-s2) var(--lre-s3);border:1px solid color-mix(in srgb,var(--lre-accent) 40%,transparent);border-radius:var(--lre-r-lg) var(--lre-r-lg) var(--lre-r-sm) var(--lre-r-lg);background:color-mix(in srgb,var(--lre-accent) 16%,transparent)}
-.rpe-talk-who{display:block}
-[data-talks] .lre-listrow-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.rpe-talk-head .lre-page-header{flex-wrap:nowrap;min-height:48px}
-.rpe-talk-head .lre-page-titles{flex:1 1 0;min-width:0}
-.rpe-talk-head :is(.lre-page-title,.lre-page-sub){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rpe-talk-head .lre-page-title{font-size:var(--lre-fs-md)}
-.rpe-talk-head .lre-page-header>.lre-iconbtn{margin-left:0}
-.rpe-talk-menu{position:relative}
-.rpe-talk-menu>summary{list-style:none;cursor:pointer}
-.rpe-talk-menu>summary::-webkit-details-marker{display:none}
-.rpe-talk-menu-list{position:absolute;right:0;top:calc(100% + var(--lre-s1));z-index:7;display:flex;flex-direction:column;width:min(20rem,86vw);padding:var(--lre-s1);border:1px solid var(--lre-hairline);border-radius:var(--lre-r);background:var(--lre-bar-bg);box-shadow:0 6px 24px rgba(0,0,0,.45)}
-.rpe-talk-menu-list>button{display:flex;align-items:flex-start;gap:var(--lre-s2);min-height:44px;padding:var(--lre-s2);border:0;border-radius:var(--lre-r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.rpe-talk-menu-list>button:hover,.rpe-talk-menu-list>button:focus-visible{background:var(--lre-well)}
-.rpe-talk-menu-words{display:flex;flex-direction:column;gap:2px;min-width:0}
-/* The web app at full width: the list and the thread each scroll on their own, as tall as the view below the page's head. */
-@container (min-width:900px){.rpe-page[data-page=assistant] .rpe-files-split[data-open=yes]{height:var(--rpe-split,70vh);align-items:stretch}.rpe-page[data-page=assistant] .rpe-files-split[data-open=yes]>*{min-height:0;overflow-y:auto;overscroll-behavior:contain}}
-.rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
-.rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
-.rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}
-.rpe-talk-change{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);min-width:0}
-.rpe-talk-change-words{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
-.rpe-talk-change>.lre-btn{flex:none}
-.rpe-talk-change>[data-undone]{flex:0 1 auto;text-align:right}
-.rpe-talk-holder{min-width:0}
-/* A thread's header with its way back, held under what covers the top of the view (the web app's bar: --rpe-top, measured by the page). */
-.rpe-talk-head{position:sticky;top:calc(var(--rpe-top,0px) + var(--lre-stick-top,0px));z-index:3;background:var(--lre-bar-bg)}
-.rpe-talk-work>.lre-disclosure>summary{font-family:var(--lre-mono);font-size:var(--lre-fs-sm);color:var(--lre-muted)}
-.rpe-talk-work .rpe-talk{padding-top:var(--lre-s2)}
-/* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through).
-   It sits on what covers the bottom of the view (the web app's page bar, an on-screen keyboard: --rpe-lift, measured by the page) and
-   inside the safe area, and the safe area's own inset is not added where the lift already clears it. */
-.rpe-talk-composer{position:sticky;bottom:var(--rpe-lift,0px);z-index:3;gap:var(--lre-s1);padding:var(--lre-s2) 0 max(var(--lre-s2),calc(env(safe-area-inset-bottom,0px) - var(--rpe-lift,0px)));background:var(--lre-bar-bg)}
-.rpe-talk-composer fieldset{border:0;margin:0;padding:0}
-.rpe-talk-box{display:flex;align-items:flex-end;gap:var(--lre-s2);min-width:0}
-textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:min(45vh,24em);resize:none;overflow-y:auto;overscroll-behavior:contain;font-family:inherit;font-size:var(--lre-fs-md);line-height:1.45}
-.rpe-talk-actions{display:flex;flex:none;align-items:flex-end;gap:var(--lre-s1)}
-.rpe-talk-actions>.lre-btn{min-height:44px;min-width:44px}
-.rpe-talk-under{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--lre-s1) var(--lre-s2);min-width:0}
-.rpe-talk-enter{max-width:100%;min-height:32px;padding:0 var(--lre-s2);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);-webkit-appearance:none;appearance:none;background:var(--lre-well);color:inherit;font:inherit;font-size:var(--lre-fs-sm)}
-.rpe-talk-actions>.lre-iconbtn{min-height:44px;min-width:44px}
-/* Typed on by touch: 16 px or more, so iOS does not zoom the page when the box takes focus, and the narrow controls a thumb can hit. */
-@media (pointer:coarse){textarea.lre-input.rpe-talk-input{font-size:max(16px,var(--lre-fs-md))}.rpe-talk-enter{min-height:40px;font-size:max(14px,var(--lre-fs-sm))}}
-/* The box opened to take the page: as tall as the view the page measured (--rpe-room), the box filling it, Send and the way back beside it. */
-.rpe-talk-drafting>.rpe-talk-composer{position:static;display:flex;flex-direction:column;height:var(--rpe-room,80vh);padding-top:0}
-.rpe-talk-drafting .rpe-talk-box{flex:1;min-height:0;align-items:stretch}
-.rpe-talk-drafting textarea.lre-input.rpe-talk-input{height:auto;max-height:none}
-.rpe-talk-drafting .rpe-talk-actions{flex-direction:column;justify-content:flex-end}
+.rpe-web-main:has(.rpe-rph-desk){max-width:none}
 .rpe-measure{container-type:inline-size;min-width:0}
 .rpe-measure-modes{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-measure-mode{min-width:0;padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg)}
@@ -258,41 +201,15 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 @media (width < 680px),(pointer:coarse){
 .rpe-web,.rpe-web .lre{--lre-tap:var(--lre-tap-lg)}
 }
-.rpe button,.rpe summary,.rpe .rpe-talk-enter{min-height:var(--lre-tap);min-width:var(--lre-tap)}
+.rpe button,.rpe summary{min-height:var(--lre-tap);min-width:var(--lre-tap)}
 .rpe .lre-btn{overflow-wrap:break-word}
 .rpe .lre-seg>button{min-width:var(--lre-tap);flex-basis:auto}
-.rpe .rpe-talk-composer fieldset{min-width:0;flex-wrap:wrap}
-.rpe [data-talk-where] label{display:inline-flex;align-items:center;gap:var(--lre-s1);min-height:44px}
 @container (width < 680px){
-.rpe-live-links>.rpe-live-repeat{display:none}
-.rpe-talk-change-words{flex:1 1 10rem}
-.rpe-talk-actions,.rpe-talk-change,[data-work-pane] .lre-spread{flex-wrap:wrap;min-width:0;max-width:100%}
-.rpe-talk-menu-list{width:min(20rem,88cqi);max-height:50dvh;overflow:auto}
-.rpe-talk-composer{max-height:calc(var(--rpe-room,90dvh) * .65);overflow-y:auto;overscroll-behavior:contain}
-.rpe-talk-drafting>.rpe-talk-composer{max-height:none}
-.rpe-talk-drafting .rpe-talk-box{flex-direction:column}
-.rpe-talk-drafting .rpe-talk-actions{flex-direction:row}
-.rpe-talk-composer:not([data-drafting]){padding-top:0;row-gap:0}
-.rpe-talk-under[data-touch] .rpe-talk-enter{display:none}
-.rpe-talk-under>.lre-btn{margin-left:auto}
-.rpe-talk-enter{min-width:0}
 .lre-listrow-content{flex-wrap:wrap}
 .lre-listrow-text{flex-basis:min(100%,10rem)}
 .lre-page-header{flex-wrap:wrap}
 .lre-page-titles{flex-basis:min(100%,9rem)}
 .lre-page-actions{max-width:100%;flex-wrap:wrap}
-}
-@container (width < 520px){
-/* The full editor keeps the Enter setting on narrow keyboards and touch screens. */
-.rpe-talk-composer:not([data-drafting]) .rpe-talk-enter{display:none}
-.rpe-talk-under .lre-btn{padding-inline:var(--lre-s1)}
-}
-@container (max-width:350px){
-.rpe-talk-box{flex-direction:column;align-items:stretch}
-.rpe-talk-box textarea.rpe-talk-input{flex:auto}
-.rpe-talk-drafting .rpe-talk-box textarea.rpe-talk-input{flex:1}
-.rpe-talk-actions{justify-content:flex-end}
-.rpe-talk-under>.lre-btn{flex:1 0 auto}
 }
 
 .rpe-frame{display:grid;min-width:0}
@@ -308,22 +225,63 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-more-list>button:hover:not(:disabled){background:var(--lre-hover)}
 .rpe-more-list>button[aria-current=page]{background:var(--lre-accent-soft);color:var(--lre-accent-text);font-weight:600}
 
-/* The Live page: a run's agents by lane, each standing session a box holding its stretches, your words to it and its agents; the chat's standing sessions and shared windows as cards. All wrap to the column, the drawer's included. */
 .rpe-web-main[data-page=live]{max-width:none}
-@media (min-width:680px){.rpe-web-main[data-page=live]{padding-inline:0}}
+/* PLAN §2B. The scene comes first in a narrow drawer. */
+.rpe-web-main .gathering>.rpe-rph-desk{--desk-room:calc(100dvh - 10rem)}
+@media(max-width:679px){.rpe-web-main .gathering>.rpe-rph-desk{--desk-room:calc(100dvh - 22rem)}}
+.gathering{display:grid;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.gathering :is(.g-head,nav,.g-roster,.g-actions,footer,form,.g-trial,.g-check):not(.rpe-rph-desk *){
+  display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.gathering :is(.g-head,.g-check){justify-content:space-between}
+.gathering .g-head h1{margin:0;font-size:21px}
+.gathering .g-head small{color:var(--lre-pos)}
+.gathering :is(button,select,input,textarea):not(.rpe-rph-desk *){
+  min-width:0;max-width:100%;background:var(--lre-well);color:inherit;font:inherit;
+  border:1px solid var(--lre-border);border-radius:9px;min-height:38px;padding:7px 11px}
+.gathering button:not(.rpe-rph-desk *){font-size:13px;font-weight:550}
+.gathering :is(.g-head,.g-roster,footer) button{border-color:transparent;background:none}
+.gathering button:is([aria-pressed=true],:enabled:hover):not(.rpe-rph-desk *){
+  background:var(--lre-accent-soft);color:var(--lre-accent-text);border-color:var(--lre-accent)}
+.gathering .g-roster{border-block:1px solid var(--lre-border);padding-block:6px}
+.gathering small:not(.rpe-rph-desk *),.g-direction label{
+  font:600 var(--lre-fs-xs) var(--lre-font);text-transform:uppercase;letter-spacing:.11em;color:var(--lre-muted)}
+.gathering .g-roster small{margin-right:6px}
+.g-columns,.g-stack,.g-review{display:grid;align-items:start;gap:14px;grid-template-columns:minmax(0,1fr)}
+.g-columns{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}
+.g-columns section{min-width:0;background:var(--lre-card);border:1px solid var(--lre-border);padding:18px;border-radius:15px}
+.g-columns article,.g-check{margin-block:13px 0}
+.g-columns article:last-child p{margin-bottom:0}
+.g-columns h2{font:600 23px/1.2 Georgia,serif;margin:5px 0 10px}
+.g-columns p{white-space:pre-wrap;margin:3px 0 10px;font:17px/1.48 Georgia,serif}
+.g-columns article strong{color:var(--lre-accent-text);font-size:13px}
+.g-columns .g-whisper{background:linear-gradient(135deg,var(--lre-gm-soft),transparent);border-color:color-mix(in srgb,var(--lre-gm) 35%,transparent)}
+.g-columns .g-whisper :is(small,article strong){color:var(--lre-gm-text)}
+.lre .g-trial{display:flex;align-items:center;background:var(--lre-pos-soft);padding:13px 16px;gap:16px;border-radius:10px;margin-top:13px;color:var(--lre-pos)}
+.g-die{display:grid;place-items:center;border:1px solid;border-radius:8px;transform:rotate(-7deg);min-width:38px;min-height:38px;font:bold 18px Georgia,serif}
+.g-trial p,.g-review button p,.g-map p{font:13px/1.4 var(--lre-font);margin:2px 0 0;color:var(--lre-muted)}
+.g-columns .g-log{max-height:36dvh;overflow:auto;scrollbar-width:thin}
+.g-log article:first-child{margin-top:0}
+.g-columns form{margin-top:14px}
+.g-columns form input{flex:1}
+.g-columns textarea{display:block;width:100%;margin-block:8px;resize:vertical}
+.gathering .g-direction textarea{font:14px/1.5 var(--lre-font)}
+.g-check span{color:var(--lre-muted)}
+.g-map{display:grid;overflow:auto;gap:5px;margin-block:18px;
+  background:radial-gradient(var(--lre-border) 1px,transparent 1px) 0 0 / 12px 12px;padding:10px}
+.g-map>div>div{background:var(--lre-surface);padding:12px 8px;border:1px dashed var(--lre-border);border-radius:9px;text-align:center}
+.g-map .g-person{border:1px solid var(--lre-accent);color:var(--lre-accent-text)}
+.g-review button{text-align:left}
+@container(max-width:740px){
+  .g-columns{grid-template-columns:minmax(0,1fr)}
+  .g-columns section{padding:13px}
+  .gathering .g-head nav[aria-label]{order:1;width:100%;display:grid;grid-template-columns:auto auto auto}
+  .gathering .g-head nav button:last-child{grid-column:2 / -1}
+  .gathering :is(.g-roster,.g-actions,nav) button{padding-inline:7px}
+  .g-columns p:not(.g-trial p,.g-review p,.g-map p){font-size:16px}
+  .g-columns :is(input,textarea){font-size:16px}
+  .gathering .g-roster{gap:3px}
+}
 .rpe-page[data-page=live]{max-width:100%;overflow-x:clip}
-.rpe-live-links{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1);overflow-wrap:anywhere}
-.rpe-live-links .lre-btn{max-width:100%;white-space:normal}
-.rpe-live-card{padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
-.rpe-live-steer{display:flex;align-items:flex-end;gap:var(--lre-s2);min-width:0}
-.rpe-live-steer>textarea.lre-input{flex:1 1 auto;min-width:0;min-height:38px;resize:vertical}
-.rpe-live-steer>.lre-btn{flex:none}
-@media (pointer:coarse){.rpe-live-steer>textarea.lre-input{font-size:max(16px,var(--lre-fs-md));min-height:44px}.rpe-live-steer>.lre-btn{min-height:44px}}
-.rpe-live-pills{display:flex;flex-wrap:wrap;gap:var(--lre-s1);min-width:0}
-.rpe-live-pill{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1);padding:2px var(--lre-s2);border:1px solid var(--lre-hairline);border-radius:var(--lre-r);background:var(--lre-well);font-size:var(--lre-fs-sm);max-width:100%;overflow-wrap:anywhere}
-.rpe-live-owed-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--lre-s1) var(--lre-s2);padding:var(--lre-s1) 0;border-top:1px solid var(--lre-hairline);min-width:0}
-.rpe-live-owed-row:first-child{border-top:0;padding-top:0}
-.rpe-live-piece-trace{padding:var(--lre-s2);border-top:1px solid var(--lre-hairline);background:var(--lre-well);border-radius:0 0 var(--lre-r-sm) var(--lre-r-sm);min-width:0;overflow-x:auto}
 .rpe-lane{display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
 .rpe-session{border:1px solid var(--lre-hairline);border-left:3px solid var(--lre-accent-soft);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0}
 .rpe-session>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-height:var(--lre-tap);padding:var(--lre-s2) var(--lre-s3);cursor:pointer;list-style:none}
@@ -337,4 +295,4 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-effort-select{display:flex;flex-direction:column;gap:2px;min-width:0}
 `;
 
-export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS, RUNTIME_PAGE_CSS, commandStyles, desktopStyles, mobileStyles, feedStyles, libraryStyles, sceneStyles].join("\n");
+export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS, RUNTIME_PAGE_CSS].join("\n");

@@ -78,20 +78,24 @@ const RULES: Record<Zone, Rule> = {
   secrecy: { zones: [], carried: PURE, sandboxed: true },
 };
 
-/** The harness's contract is types only; importing it as types costs nothing anywhere, a page included. */
-const CONTRACT = "rp-harness/contract";
+/** The harness's contracts are types and pure schemas; importing them as types costs nothing anywhere, a page included. */
+const CONTRACT = "rp-harness/contracts";
 
 /** RPH's one module of pure helpers (its settings list and the merge of levels, among others): data and functions that read only what they are given, no pi and no `node:` module. */
 const HELPERS = "rp-harness/helpers";
 
-/** The entries RPH names for a host (CONTRACT condition 4, RPH `package.json` `exports`): RPE imports RPH through these and no other, a deep `rp-harness/src/...` never. */
-const HARNESS_ENTRIES: readonly string[] = ["rp-harness", CONTRACT, HELPERS, "rp-harness/pi", "rp-harness/hosts/folder", "rp-harness/testing/rig", "rp-harness/testing/kit"];
+/** Browser-safe client/UI entries RPH exports for the UI zone. */
+const UI_HARNESS_ENTRIES: readonly string[] = ["rp-harness/client", "rp-harness/sdk", "rp-harness/ui"];
+
+/** The entries RPH names for a host (RPH `package.json` `exports`): RPE imports RPH through these and no other, a deep `rp-harness/src/...` never. */
+const HARNESS_ENTRIES: readonly string[] = ["rp-harness", CONTRACT, HELPERS, "rp-harness/mcp", ...UI_HARNESS_ENTRIES];
 
 /** Why a zone's import of the harness package breaks its rule, or null where it keeps it. */
 function harnessImport(spec: string, typeOnly: boolean, zone: Zone, rule: Rule): string | null {
   if (!HARNESS_ENTRIES.includes(spec)) return `${zone}: ${spec} is none of the entries RPH names (${HARNESS_ENTRIES.join(", ")})`;
   if (rule.harness) return null;
   if (typeOnly && spec === CONTRACT) return null;
+  if (zone === "ui" && UI_HARNESS_ENTRIES.includes(spec)) return null;
   if (rule.helpers && spec === HELPERS) return null;
   return `${zone}: the harness package is not imported here`;
 }

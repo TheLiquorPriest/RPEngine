@@ -2,7 +2,8 @@
 // prompt in order with its pictures, the preset's prefill, its sampling and its longest reply, and the
 // stretch of history the window left out. All of it is the request's own; nothing is judged here.
 
-import type { HistoryRange, PromptMessage, PromptPart, Sampling } from "rp-harness/contract";
+import type { PromptMessage } from "rp-harness/contracts";
+import type { HistoryRange, PromptPart, Sampling } from "../app/host-contracts";
 import type { LvStep } from "../adapter/lumiverse/reads";
 import type { Tag } from "../adapter/lumiverse/wire";
 import type { TaggedTurn } from "../adapter/lumiverse/provider";

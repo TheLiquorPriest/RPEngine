@@ -11,7 +11,8 @@
 
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { JsonValue, PromptMap, RawLayout } from "rp-harness/contract";
+import type { JsonValue } from "rp-harness/contracts";
+import type { PromptMap, RawLayout } from "../shared/host-contracts";
 import { oneFileAtATime, readText, writeWhole } from "../app/disk";
 import type { TreeChats } from "./chats";
 import { CHATS_FOLDER, GENERATED_FILES } from "./layout";

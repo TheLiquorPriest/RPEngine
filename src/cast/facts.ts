@@ -15,7 +15,8 @@
 // an extra has a name and a line and no base, and a character not cast yet has none, so neither is counted; and who was in a scene the
 // turn closed and holds no history entry for it (`scene.history.owed`).
 
-import type { AgentRef, FactDef, FactValue, JsonValue, Scope } from "rp-harness/contract";
+import type { AgentRef, FactDef, FactValue } from "../shared/host-contracts";
+import type { JsonValue, Scope } from "rp-harness/contracts";
 import type { Store, UserStore } from "../store";
 import { type CastSettings, castClock, castClockOffThread } from "./kit";
 import { castAt, type CastAt } from "./path";

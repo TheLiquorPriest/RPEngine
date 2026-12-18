@@ -6,7 +6,7 @@
 // words of refusal. What the page's removal does is final, and the user said on the page that he will not go back before it is offered: the tool's text
 // says he is asked first and RPE's refusal where he has not. Words: `.tools/<tool>.md`, `.tools/migration_acts.md`, `.prompts/migration_acts-answers.md`.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { oneOf, TEXT, WHOLE } from "../../iface/kit";
 import type { GoingBackActs } from "../../migrate/engine-book";
 import type { MigrationActs, MigrationReads } from "../../migrate/routes";

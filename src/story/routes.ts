@@ -17,14 +17,16 @@
 // record covers or not, in and out of the prompt's window; the story-so-far route gives the block as the next briefing does.
 // The words of every refusal are lines of `.prompts/story-answers.md`, as the chat has it.
 
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject } from "rp-harness/contracts";
 import { type FormProblem, route, RouteError, shape } from "../app";
 import type { Writes } from "../iface/kit";
 import { type Fields, type GuidanceFiles, textOf } from "../iface/texts";
-import { JoinedTurnError, type Store, type UserStore } from "../store";
+import { JoinedTurnError, type Store, type UserStore, type StoryPosition, type StoreState } from "../store";
 import { coverageOf } from "./cover";
-import { STORY_DEFAULTS, type StoryClock, placeRefOf, storyClock, storyLines, type StorySettings, valueView } from "./kit";
-import { storyAt } from "./path";
+import { questSliceOf } from "../quests/record";
+import { storySliceOf } from "./fold";
+import { clockOfState, STORY_DEFAULTS, type StoryClock, placeRefOf, storyClock, storyLines, type StorySettings, valueView } from "./kit";
+import { positions, storyAt } from "./path";
 import { type Span, type SpanPart, type StoryItem, StoryRecord, writeStory } from "./record";
 import type { StorySoFar } from "./sofar/index";
 import {
@@ -123,13 +125,13 @@ interface Reading {
 }
 
 /** The record at `turn` of the chat (null: its newest); a chat the user's store does not hold reads as an untouched one. */
-function readingAt(store: Store, user: string, chat: string, turn: string | null): Reading {
+function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, record?: StoryRecord): Reading {
   const s = store.user(user);
   const known = new Map<string, boolean>();
   return {
     s,
-    record: StoryRecord.read(store, user, storyAt(s, chat, turn)),
-    clock: storyClock(store, user, chat, turn),
+    record: record ?? (state ? new StoryRecord(storyAt(s, chat, turn), storySliceOf(state), questSliceOf(state)) : StoryRecord.read(store, user, storyAt(s, chat, turn))),
+    clock: state ? clockOfState(store.env, state) : storyClock(store, user, chat, turn),
     imported(t) {
       let was = known.get(t);
       if (was === undefined) known.set(t, (was = s.turn(t)?.imported === true));
@@ -332,6 +334,29 @@ function bounded(r: Reading, list: readonly { item: StoryItem; at: Span | null }
   return { items: list.slice(start, end).map(({ item, at }) => itemShown(r, item, at)), total: list.length, before: start, after: list.length - end };
 }
 
+// A page brings just the writes, reply numbers and span of its own items.
+function deskPage(store: Store, user: string, chat: string, state: StoreState, part: StoryListPart | null, skip: number, size: number) {
+  const desk = store.projections.storyDesk(user, chat);
+  if (!desk) return;
+  const numbers = new Map<string, number>(), replies = new Map<string, number>();
+  const at = positions(chat, null, [], [], numbers, replies);
+  const record = new StoryRecord(at, { items: {}, horizon: storySliceOf(state).horizon }, questSliceOf(state));
+  const reading = readingAt(store, user, chat, null, state, record);
+  const show = (row: { doc: JsonObject; at: StoryPosition }) => {
+    for (const [k, v] of Object.entries(row.at.numbers)) if (v !== null) numbers.set(k, v);
+    for (const [k, v] of Object.entries(row.at.replies)) if (v !== null) replies.set(k, v);
+    return itemShown(reading, row.doc as unknown as StoryItem, row.at.span);
+  };
+  const list = (kind: StoryListPart): StoryList => {
+    const total = desk.counts[kind] ?? 0;
+    const after = part === null || part === kind ? Math.min(skip, total) : 0;
+    const items = total > after ? desk.page(kind, size, after).map(show) : [];
+    return { total, items, after, before: total - after - items.length };
+  };
+  const premise = desk.page("premise", 1, 0)[0];
+  return { reading, list, premise: premise ? show(premise) : null, current: { scene: desk.scene, chapter: desk.chapter } };
+}
+
 /** The scene or chapter the chat is in now: the current one while it is open. */
 function openNow(record: StoryRecord, part: SpanPart): string | null {
   const current = record.current(part);
@@ -356,20 +381,23 @@ export function storyOps(deps: StoryRoutesDeps) {
         const turn = asked(deps.store, user, chat, ask.turn);
         const part = ask.part ?? null;
         const skip = ask.skip ?? 0;
+        if (turn === null) await deps.store.projections.backfillChat(user, chat);
         const size = { ...STORY_DEFAULTS, ...(await deps.settings(user, chat)) }.queryItems;
         return deps.store.afar(() => {
-          const r = readingAt(deps.store, user, chat, turn);
-          const list = (p: StoryListPart): StoryList => bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0);
+          const state = turn === null ? deps.store.projections.state(user, chat) : undefined;
+          const page = state && deskPage(deps.store, user, chat, state, part, skip, size);
+          const r = page?.reading ?? readingAt(deps.store, user, chat, turn, state);
+          const list = page?.list ?? ((p: StoryListPart): StoryList => bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0));
           const premise = r.record.of("premise", true)[0];
-          const view = turn === null ? r.s.view(chat) : r.s.viewAt(turn);
+          const view = state ? r.s.viewIn(state) : turn === null ? r.s.view(chat) : r.s.viewAt(turn);
           return {
             chat,
             turn,
             now: r.clock === null ? null : r.clock.text(r.clock.now),
             listed: size,
             timeline: { chapter: list("chapter"), scene: list("scene"), beat: list("beat") },
-            current: { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
-            model: { premise: premise === undefined ? null : itemShown(r, premise, null), thread: list("thread"), arc: list("arc"), player: list("player"), canon: list("canon"), retcon: list("retcon"), record: list("record") },
+            current: page?.current ?? { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
+            model: { premise: page ? page.premise : premise === undefined ? null : itemShown(r, premise, null), thread: list("thread"), arc: list("arc"), player: list("player"), canon: list("canon"), retcon: list("retcon"), record: list("record") },
             horizon: r.record.horizon.map((h) => {
               const ref = view.resolve(h.at);
               return { at: h.at, ref, name: ref === null ? null : view.nameOf(ref), depth: h.depth };

@@ -13,7 +13,7 @@
 // It reads only: it picks by the record's own marks, names, dates and words, never by what an entry means, and answers in the
 // record's order.
 
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { oneOf, QUESTION, type Reply, TEXT } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { textOf } from "../iface/texts";
