@@ -4,7 +4,7 @@ What each published build of RPE added, changed and mended, newest first, in the
 
 ## 4.1.1.1.00 "Adalgrim" (alpha), 18 Dec 2026
 
-Carries RPH 2.1.1.6.00 "Frogmorton" on Pi 1.10.0.
+Carries RPH 2.1.1.7.00 "Whitfurrows" on Pi 1.10.0.
 
 ### Added
 
