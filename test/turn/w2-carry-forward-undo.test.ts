@@ -273,3 +273,113 @@ test("startup carries each historical identity once, preserves backups and rever
     }
   } finally { cleanup(root); }
 }, 30_000);
+
+test("read tools work directly and in codemode, tools scope by session kind, and file walls isolate chats while allowing chat writes", async () => {
+  const root = temp();
+  const { app, service, server, turns, token, close } = await boot(root);
+  const folders = turns.chats.folders(user, chat)!;
+  const charDir = join(app.paths.files, "chats", folders.character);
+  const chatDir = join(charDir, folders.chat);
+  const siblingChatDir = join(charDir, "sibling-other-chat");
+  const otherCharDir = join(app.paths.files, "chats", "other-char", "other-chat");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  mkdirSync(join(chatDir, "workspace"), { recursive: true });
+  mkdirSync(join(chatDir, "windows", "author", "notebook"), { recursive: true });
+  mkdirSync(join(siblingChatDir, "workspace"), { recursive: true });
+  mkdirSync(join(otherCharDir, "workspace"), { recursive: true });
+  writeFileSync(join(chatDir, "workspace", "visible.md"), "visible-chat-note");
+  writeFileSync(join(chatDir, "windows", "author", "notebook", "record.jsonl"), '{"legacy":true}\n');
+  writeFileSync(join(siblingChatDir, "workspace", "leak.md"), "sibling-secret");
+  writeFileSync(join(otherCharDir, "workspace", "leak.md"), "other-char-secret");
+
+  let calls = 0;
+  const fake = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const index = calls++;
+    await request.text();
+    const stepTools = [
+      [
+        { index: 0, id: "c-ws", type: "function", function: { name: "world_search", arguments: JSON.stringify({ words: "clock" }) } },
+        { index: 1, id: "c-wq", type: "function", function: { name: "world_query", arguments: JSON.stringify({ at: "world" }) } },
+        { index: 2, id: "c-sq", type: "function", function: { name: "story_query", arguments: JSON.stringify({}) } },
+      ],
+      [
+        {
+          index: 0,
+          id: "c-cm",
+          type: "function",
+          function: {
+            name: "codemode",
+            arguments: JSON.stringify({
+              code: 'const ws = await tools.world_search({ words: "clock" }); const wq = await tools.world_query({ at: "world" }); const sq = await tools.story_query({}); return JSON.stringify({ wsOk: ws !== undefined, wqOk: wq !== undefined, sqOk: sq !== undefined });',
+            }),
+          },
+        },
+        { index: 1, id: "c-ff", type: "function", function: { name: "file_find", arguments: JSON.stringify({}) } },
+        { index: 2, id: "c-fw", type: "function", function: { name: "file_write", arguments: JSON.stringify({ path: "workspace/written.md", text: "fresh-note" }) } },
+      ],
+    ];
+    const delta = index < stepTools.length ? { tool_calls: stepTools[index] } : { content: "Verified." };
+    const chunk = (data: object, finish_reason: string | null) => "data: " + JSON.stringify({
+      id: "read-" + index, object: "chat.completion.chunk", model: "deepseek-flash", created: 1,
+      choices: [{ index: 0, delta: data, finish_reason }],
+    }) + "\n\n";
+    return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, index < stepTools.length ? "tool_calls" : "stop") + "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } });
+  } });
+
+  const catalog = await connectRphDaemon({ url: server.loopback.replace(/^http/, "ws") + "/chord",
+    subprotocols: ["rpe.chord", "rpe.token." + token], reconnect: false });
+  try {
+    const model = { provider: "deepseek", modelId: "deepseek-flash" };
+    await modelsApi(app).save(user, { provider: model.provider, model: model.modelId, name: "LocalRead",
+      auth: "key", baseUrl: fake.url.origin + "/v1" }, "local-read-secret");
+    const { id: assistantId } = await catalog.createSession({ kind: "assistant", scope: { user, chat } });
+    const { id: storyId } = await catalog.createSession({ kind: "story", scope: { user, chat } });
+
+    const toolsFacet = await service.daemon.hostInstance.get(HostToolsContract, {}, ctx);
+    try {
+      const storyDefs = await toolsFacet.definitions({ sessionId: storyId }, ctx);
+      const assistantDefs = await toolsFacet.definitions({ sessionId: assistantId }, ctx);
+      // Story excludes Assistant desk families (e.g. cast_desk, service, settings) and defers non-held reach tools.
+      expect(storyDefs.some(t => t.name === "service_status" || t.name === "settings_read")).toBe(false);
+      expect(storyDefs.some(t => t.deferred === true && typeof t.namespace === "string")).toBe(true);
+      expect(storyDefs.some(t => t.name === "reply_release" && !t.deferred)).toBe(true);
+      // Assistant excludes story reply/workflow tools and defers desk tools.
+      expect(assistantDefs.some(t => t.name === "reply_release" || t.name === "workflow")).toBe(false);
+      expect(assistantDefs.some(t => t.deferred === true && typeof t.namespace === "string")).toBe(true);
+    } finally {
+      toolsFacet.release();
+    }
+
+    const session = await catalog.openSession(assistantId);
+    try {
+      await session.configure({ model });
+      await session.submit({ text: "Verify reads and file walls." });
+      const results = async () => (await session.entries({ limit: 50 })).items.flatMap(e => e.model ?? []).filter(m => m.role === "toolResult");
+      await until(async () => (await results()).length >= 6);
+      const entries = await results();
+      for (const name of ["world_search", "world_query", "story_query", "codemode", "file_find", "file_write"]) {
+        const entry = entries.find(m => m.toolName === name);
+        expect({ name, isError: Boolean(entry?.isError), text: entry?.content.map(b => b.type === "text" ? b.text : "").join("") }).toMatchObject({ name, isError: false });
+      }
+      const cmText = entries.find(m => m.toolName === "codemode")!.content.map(b => b.type === "text" ? b.text : "").join("");
+      expect(cmText).toContain('"wsOk":true');
+      expect(cmText).toContain('"wqOk":true');
+      expect(cmText).toContain('"sqOk":true');
+      const ffText = entries.find(m => m.toolName === "file_find")!.content.map(b => b.type === "text" ? b.text : "").join("");
+      expect(ffText).toContain("workspace/visible.md");
+      expect(ffText).not.toContain("sibling-other-chat");
+      expect(ffText).not.toContain("other-char");
+      expect(ffText).not.toContain("RPE-global.yml");
+      expect(ffText).not.toContain("record.jsonl");
+      expect(readFileSync(join(chatDir, "workspace", "written.md"), "utf8")).toBe("fresh-note");
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await catalog.close();
+    fake.stop(true);
+    await close();
+    cleanup(root);
+  }
+}, 30_000);

@@ -193,3 +193,25 @@ test("a line survives an edit and the next swipe rebinds all standing conversati
     expect(point(third.id).conversationId).not.toBe(point(second.id).conversationId);
   } finally { await b.close(); }
 }, 60000);
+
+test("a queued depth request is claimed and activates the requested workflow on turn admission", async () => {
+  const b = await openTurnBed({ answers: [
+    { calls: [{ name: "reply_edit", args: { text: "The harbor lantern burns steady." } }] },
+    { calls: [{ name: "reply_release", args: {} }] },
+    "Closed.",
+  ] });
+  try {
+    await b.turns.requests.hold(USER, CHAT, { kind: "depth", asked: { choice: "ruling", words: null } }, Date.now());
+    expect(b.turns.requests.waiting(USER, CHAT)).toHaveLength(1);
+    b.host.send(CHAT, "Check the harbor lantern.");
+    const gen = await generate(b);
+    expect(gen.error).toBeNull();
+    expect(gen.reply?.content).toBe("The harbor lantern burns steady.");
+    const turn = await settledTurn(b, gen.generationId!);
+    expect(b.turns.requests.waiting(USER, CHAT)).toHaveLength(0);
+    const ledger = await b.turns.ledger.read(USER, CHAT, turn.id);
+    expect(ledger.message.workflow).toBe("ruling");
+    expect(ledger.state).toBe("settled");
+    expect(ledger.usage.calls).toBeGreaterThanOrEqual(3);
+  } finally { await b.close(); }
+}, 60000);

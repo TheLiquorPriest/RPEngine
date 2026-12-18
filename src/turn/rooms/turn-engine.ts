@@ -133,7 +133,9 @@ import type { RphService } from "../rph/service";
 import { generationStart, seenOf } from "../start";
 import { type Run } from "../runs";
 import { prefillOf, promptOf, summarizedOf, textOf } from "../request";
+import { requestText } from "../requests";
 import { globalConfig, turnSettings } from "../settings";
+import { renderTurnStart } from "../turn-start";
 import { COMPANY, companyId, openCompany } from "./company";
 import { Story } from "./story";
 
@@ -170,6 +172,12 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
   const stop = new AbortController();
   const running = AbortSignal.any([stop.signal, stopping]);
   const abort = () => stop.abort(signal.reason);
+  const attempts = (kind === "swipe" || kind === "regenerate") && target
+    ? app.db.query<{ id: string }, [string, string, string]>("SELECT id FROM turn WHERE user = ? AND chat = ? AND message = ?").all(user, chat, target).map(r => r.id)
+    : null;
+  const claimed = resume || kind === "continue"
+    ? []
+    : turns.requests.forTurn(user, chat, attempts);
   const run = await writes.run(db => {
     preparing.throwIfAborted();
     const begun = start ? userStore.beginTurn({ chat, kind, generation, on: start.node }) : userStore.turn(resume!.turn);
@@ -186,6 +194,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
       lvConnection: tag.connection, stop, over: over.promise, firstCall: null, leadCall: { failed: null, open: null },
     };
     if (!resume) {
+      if (claimed.length) turns.requests.tell(db, user, claimed.map(r => r.id), turn);
       turns.prompts.keep(db, { user, turn, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })),
         lore: tagged.lore, cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
       ledger.beginTurn(db, { ...scope, turn, message: { text: lastUser ? textOf(lastUser) : null,
@@ -196,6 +205,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
     runs.hold(run);
     return run;
   }, "admitting a company turn", preparing);
+  if (claimed.length) turns.requests.changed(user, chat);
   signal.addEventListener("abort", abort, { once: true });
   let company: Company | undefined;
   const release = async (text: string, end: boolean) => {
@@ -270,11 +280,63 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
         await turns.env.store.update({user},"correct/" + chat, v => v === correction ? undefined : v);
       }
     }
-    const pending = await store.afar(() => ledger.owedOnPath(user,chat,run.turn));
-    const input = pending.length ? JSON.stringify({prompt,owed:pending}) : prompt;
+    const depthAsk = claimed.findLast(r => r.kind === "depth");
+    const rawDepth = depthAsk && "choice" in depthAsk.asked ? depthAsk.asked.choice.trim() : undefined;
+    const availableWorkflows = rawDepth ? await turns.harness.definitions.workflows({ ...scope, turn: run.turn }).catch(() => []) : [];
+    const workflowAsked = rawDepth && availableWorkflows.some(w => w.name === rawDepth) ? rawDepth : undefined;
+    const askedLines = claimed
+      .filter(r => r.kind !== "depth" || ("words" in r.asked && !!r.asked.words?.trim()))
+      .map(r => requestText(r.asked).trim())
+      .filter(Boolean);
+    const turnScope = { ...scope, turn: run.turn };
+    const messageText = lastUser ? textOf(lastUser) : null;
+    if (!resume) {
+      turns.starts.set(user, run.turn, {
+        kind,
+        speaker: tag.speaker.name ?? tag.speaker.id,
+        messageRef: target,
+        storyTime: null,
+        parent: start?.at?.turn ?? null,
+        workflowAsked: workflowAsked ?? null,
+        press: null,
+        regenerateWords: tagged.feedback?.found === "separated" ? tagged.feedback.text : null,
+        asked: askedLines,
+        ...(base ? { prefill: base } : {}),
+        message: messageText,
+        lastReply: null,
+        since: [],
+        ended: [],
+        situations: [],
+        promptTokens: 0,
+        chatBeforeMessages: steps.length,
+        loreMap: null,
+        scene: null,
+        heldLoreTexts: [],
+      });
+    }
+    const startView = resume ? null : await renderTurnStart(
+      {
+        store,
+        runs,
+        files: turns.files,
+        facts: turns.env.facts,
+        ledger,
+        starts: turns.starts,
+        harness: () => turns.harness,
+        kept: () => Promise.resolve([]),
+        now: () => app.now(),
+        log: app.log,
+      },
+      turnScope,
+      { id: lead, definition: lead, key: lead },
+      { task: run.id },
+    ).catch(() => null);
+    const pending = await store.afar(() => ledger.owedOnPath(user, chat, run.turn));
+    const baseInput = startView ?? (messageText && messageText.trim() !== "" ? messageText : prompt);
+    const input = pending.length ? JSON.stringify({ prompt: baseInput, owed: pending }) : baseInput;
     const story = new Story(turns, host, company, run, running, resume?.say ?? input, release);
     story.reasoning = text => { if (run.finished === null) out.reasoning(text); };
-    const answer = await story.start(lead, undefined, !!resume && !resume.say);
+    const answer = await story.start(lead, workflowAsked, !!resume && !resume.say);
     if (run.finished === null && settings.lastText && answer.text) {
       run.lastText = true;
       await release(answer.text, true);
@@ -296,6 +358,7 @@ export async function playStory({ turns, host, tagged, reads, out, signal, stopp
         [user, run.turn, run.id, detail]);
     }, "keeping a passive owed failure");
   } finally {
+    turns.starts.delete(user, run.turn);
     signal.removeEventListener("abort", abort);
     run.ended = app.now();
     try {

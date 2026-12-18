@@ -164,6 +164,21 @@ export async function createRphService(options: RphServiceOptions): Promise<RphS
         user: filesRoot,
         ...(worldDir ? { world: worldDir } : {}),
         ...(chatDir ? { chat: chatDir } : {}),
+        allowedTopDirs: {
+          world: ["agents", "rules", "skills", "workflows"],
+        },
+        unreached: [
+          "user:chats/**",
+          "user:defaults/**",
+          "user:jobs/**",
+          "user:imported/**",
+          "RPE-global.yml",
+          "RPE.yml",
+          "windows/**",
+          "sessions/**/windows/**",
+          "**/*.sqlite*",
+          "**/*.db*",
+        ],
       };
     },
   };

@@ -279,6 +279,7 @@ export interface Turns {
   prompts: TurnPrompts;
   loreTurns: LoreTurns;
   runs: Runs;
+  starts: TurnStartStore;
   requests: Requests;
   approvals: Approvals;
   onJob(listener: (job: JobView) => void): () => void;
@@ -1313,6 +1314,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { app, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, receipts, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { app, lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, starts, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, receipts, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

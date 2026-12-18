@@ -112,13 +112,18 @@ export class Story {
     map.set(scope.session, this);
     try {
       signal.throwIfAborted();
+      let selectedText = "";
       if (!resume) {
         await company.session.setWorkflow({ conversationId: this.actors.get(lead), turnId: scope.turn, workflow: null,
           required: [], facts: { beatCount: 0 } });
-        if (asked) await this.select(lead, asked);
+        if (asked) {
+          const picked = JSON.parse(await this.select(lead, asked)) as { text?: string };
+          if (typeof picked.text === "string" && picked.text.trim()) selectedText = picked.text.trim();
+        }
       }
+      const leadPrompt = selectedText ? `${this.prompt}\n\n${selectedText}` : this.prompt;
       const answer = await stretch(company, { actor: lead, requestId: this.run.id, signal,
-        text: resume ? undefined : this.prompt, reasoning: this.reasoning });
+        text: resume ? undefined : leadPrompt, reasoning: this.reasoning });
       done = true;
       return answer;
     } finally {

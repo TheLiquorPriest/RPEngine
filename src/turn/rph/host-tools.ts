@@ -1,13 +1,14 @@
 // PLAN §§1,3. One implementation for direct and code-mode calls. Host context
 // is derived from the mounted catalog and RPE owner, never from tool arguments.
 import type { Database } from "bun:sqlite";
-import type { HostToolCall, HostToolResult, HostToolSpec, JsonObject } from "rp-harness/contracts";
+import type { HostToolCall, HostToolResult, HostToolSpec, JsonObject, JsonValue } from "rp-harness/contracts";
 import type { App } from "../../app";
+import { COMPANY } from "../rooms/company";
 import { activeStory, storySpecs } from "../rooms/story";
 import { TAP } from "../../store/change-units";
 import { deskTool, type DeskWrite } from "../desk-effects";
 import type { Turns } from "../lane";
-import { rights } from "./definitions-api";
+import { definitionsApi, rights } from "./definitions-api";
 import { describeChanges, lanes } from "./undo-routes";
 import type { RphService } from "./service";
 
@@ -21,9 +22,12 @@ interface Tool {
   right?: string;
   lane?: string;
   run(args: JsonObject, ctx: object): Promise<{
-    content?: HostToolResult["output"]; details?: JsonObject; isError?: boolean; error?: boolean;
+    content?: HostToolResult["output"]; data?: JsonValue; details?: JsonObject; isError?: boolean; error?: boolean;
   }>;
 }
+
+const ASSISTANT_EXCLUDED_FAMILIES = new Set(["reply", "workflow", "revise"]);
+const CORE_DIRECT_TOOLS = new Set(["world_query", "world_search", "world_apply", "perceive"]);
 
 export function bindHostTools(service: RphService, turns: Turns, app: App) {
   lanes.set(service, turns);
@@ -111,9 +115,20 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
     const keepChanges = (db: Database, ids: number[]) =>
       turns.receipts.keepHostChanges(db, scope, tool.name, call.callId, invocation, ids, signal, destination, job);
     const execute = () => tool.run(call.args, { scope, agent, run, callId: call.callId, signal, right, permissions, ...(!story && { keepChanges }), hostDesk, onUpdate() {} });
-    const result = await (write && story ? execute() : write ? app.writes.trackChanges(keepChanges, execute) : turns.store.afar(execute));
+    let result: Awaited<ReturnType<Tool["run"]>>;
+    try {
+      result = await (write && !story ? app.writes.trackChanges(keepChanges, execute) : execute());
+    } catch (error) {
+      return { isError: true, text: error instanceof Error ? error.message : String(error) };
+    }
     const text = result.content?.flatMap(block => block.type === "text" ? [block.text] : []).join("\n") ?? "";
-    const answer = { text, output: result.content, details: result.details, isError: result.isError ?? result.error };
+    const answer: HostToolResult = {
+      text,
+      ...(result.content ? { output: result.content } : {}),
+      ...(result.details ? { details: result.details } : {}),
+      ...(result.data !== undefined ? { structuredOutput: result.data } : {}),
+      ...(result.isError || result.error ? { isError: true } : {}),
+    };
     if (!write || story) return answer;
     const changes = app.db.query<{ change: number }, [string, string, string, string]>(
       "SELECT change FROM talk_change WHERE user=? AND talk=? AND call=? AND invocation=? ORDER BY change"
@@ -129,10 +144,35 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
   service.setHostTools({
     async definitions({ sessionId }) {
       const result = await resolve(sessionId);
-      const operations = result?.kind === "story" && result.scope.chat
+      if (!result) return [];
+      const operations = result.kind === "story" && result.scope.chat
         ? await storySpecs(turns, { ...result.scope, chat: result.scope.chat }) : [];
-      return operations.concat((result?.tools ?? []).filter(t => !operations.some(op => op.name === t.name)).map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters,
-        replay: t.replay ?? (t.tier === "read" ? "safe" : "unsafe") })));
+      const opNames = new Set(operations.map(op => op.name));
+      const allDefs = await definitionsApi(app, turns.env).definitions.list(result.scope).catch(() => []);
+      const storyNames = new Set<string>([...COMPANY, "character", "ensemble"]);
+      const activeDefs = result.kind === "story"
+        ? allDefs.filter(d => !d.off && storyNames.has(d.name))
+        : allDefs.filter(d => d.name === result.definition);
+      const held = new Set<string>(CORE_DIRECT_TOOLS);
+      for (const d of activeDefs) for (const name of d.tools) held.add(name);
+      const isExcluded = (tool: Tool) => {
+        if (result.kind === "assistant" && ASSISTANT_EXCLUDED_FAMILIES.has(tool.family)) return true;
+        if (!activeDefs.length) return false;
+        return activeDefs.every(d => d.outOfReach.includes(tool.family) || d.outOfReach.includes(tool.name));
+      };
+      const scoped: HostToolSpec[] = [];
+      for (const t of result.tools) {
+        if (opNames.has(t.name) || isExcluded(t)) continue;
+        const direct = held.has(t.name);
+        scoped.push({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.parameters,
+          replay: t.replay ?? (t.tier === "read" ? "safe" : "unsafe"),
+          ...(!direct ? { namespace: t.family, deferred: true } : {}),
+        });
+      }
+      return operations.concat(scoped);
     },
     invoke,
   });
