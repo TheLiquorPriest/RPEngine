@@ -125,7 +125,7 @@ test("a swipe Lumiverse refuses waits to be pasted with the refusal, turn_revisi
 test("a revision RPE refuses reaches the Assistant whole, in RPE's own words, and nothing is begun", async () => {
   const b = await bed([replying("The lamp turns.")]);
   const turn = await play(b, "I climb the stairs.");
-  await b.app.writes.run((db) => db.run("DELETE FROM turn_prompt WHERE user = ? AND turn = ?", [USER, turn.id]));
+  await b.app.writes.run((db) => db.run('DELETE FROM turn_prompt WHERE "user" = $1 AND turn = $2', [USER, turn.id]));
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const pruned = await offer.call("turn_revise", { turn: turn.id, change: "Let the lamp gutter." });
   expect(pruned?.error).toBe(true);

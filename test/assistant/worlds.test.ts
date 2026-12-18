@@ -331,7 +331,7 @@ test("the build_job tools start a job, list and read it, apply its proposals to 
     { id: "p1", collection: "entities", key: "bram", value: { id: "bram", kind: "person", name: "Bram", tier: "principal", fields: {}, relations: [] }, source: "lore", confidence: 0.9 },
     { id: "p2", collection: "entities", key: "wren", value: { id: "wren", kind: "person", name: "Wren", tier: "principal", fields: {}, relations: [] }, source: "lore", confidence: 0.8, problems: ["Wren has no place."] },
   ];
-  await b.app.writes.run((db) => void db.run("INSERT INTO build_job (user, id, kind, world, status, progress, input, result, at) VALUES (?, ?, 'import_lore', ?, 'done', 1, '{}', ?, ?)", [USER, proposing, id, JSON.stringify({ proposals }), Date.now()]));
+  await b.app.writes.run((db) => db.run('INSERT INTO build_job ("user", id, kind, world, status, progress, input, result, at) VALUES ($1, $2, \'import_lore\', $3, \'done\', 1, \'{}\', $4, $5)', [USER, proposing, id, JSON.stringify({ proposals }), Date.now()]));
   const one = await offer.call("build_job_read", { world: id, job: proposing, at: "/result/proposals/0" });
   expect(held(one).value).toEqual(proposals[0] as never);
   expect(linesOf(await offer.call("build_jobs_list", { world: id }))).toEqual([`2 Build jobs of ${id}, oldest first; the data gives each.`]);
@@ -354,7 +354,7 @@ test("the build_job tools start a job, list and read it, apply its proposals to 
 
   // A job running is cancelled, and refused where it has ended; an ended one is forgotten, and a running one is not.
   const running = "job-running";
-  await b.app.writes.run((db) => void db.run("INSERT INTO build_job (user, id, kind, world, status, progress, input, at) VALUES (?, ?, 'refine', ?, 'running', 0.2, '{}', ?)", [USER, running, id, Date.now()]));
+  await b.app.writes.run((db) => db.run('INSERT INTO build_job ("user", id, kind, world, status, progress, input, at) VALUES ($1, $2, \'refine\', $3, \'running\', 0.2, \'{}\', $4)', [USER, running, id, Date.now()]));
   expect(linesOf(await offer.call("build_job_apply", { world: id, job: running }))).toEqual([`The job ${running} is still running (20% done): apply its proposals once it ends.`]);
   const dismissRunning = await offer.call("build_job_dismiss", { job: running });
   expect(dismissRunning?.error).toBe(true);

@@ -373,7 +373,7 @@ export async function commit<T>(call: Call, work: () => Promise<{ out: T; draft:
     try {
       if (draft.inputs.length === 0) return { out, done: done([], (turn === null ? await store.headFor(chat, job) : await store.stateFor(turn.id, job)).state) };
       const { changes, state } = await store.record(await store.writeTarget({ chat, turn: turn?.id ?? null, job }), draft.inputs);
-      call.keepChanges?.(db, changes.map((row) => row.id));
+      await call.keepChanges?.(db, changes.map((row) => row.id));
       return { out, done: done(changes, state) };
     } catch (error) {
       if (error instanceof JoinedTurnError) return { out, done: null, gone: { missing: "joined", id: error.turn, into: error.joined } };

@@ -735,8 +735,8 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
 
     // (g) Off-stage run (`job` with purpose `"offscreen"`) refuses `trial open` AND `pass_time`!
     const offJobId = "job-offstage-1";
-    await b.app.writes.run((db) => {
-      db.run("INSERT INTO job (user, id, started, chat, turn, state, value, ended) VALUES (?, ?, 1, ?, ?, 'running', ?, NULL)", [
+    await b.app.writes.run(async (db) => {
+      await db.run('INSERT INTO job ("user", id, started, chat, turn, state, value, ended) VALUES ($1, $2, 1, $3, $4, \'running\', $5, NULL)', [
         BED_USER,
         offJobId,
         BED_CHAT,

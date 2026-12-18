@@ -516,13 +516,13 @@ export class Intake implements TurnPlayer, ChatChanges {
     const reads = this.d.reads();
     const store = this.d.store.user(user);
     const going = (): boolean => this.#generatingIn(user, chat).size > 0 || this.d.runs.ofChat(user, chat).some((r) => r.turn !== ending);
-    if (this.isStopping || reads === null || (await store.chat(chat)) === null || going()) return;
+    if (this.isStopping || reads === null || going()) return;
     const intake = this.queue(user, chat);
     try {
       if (intake.waiting) return;
+      if ((await store.chat(chat)) === null || going()) return;
       const steps = await reads.path(chat);
-      if (steps === null) return;
-      if (going()) return;
+      if (steps === null || going()) return;
       await this.compare(user, chat, steps, null, null, await store.heardCount(chat));
       await this.d.notes.follow(user, chat, { turns: (await store.line(chat)).map((l) => l.turn), branchOf: (await store.chat(chat))?.sourceChat ?? null });
     } finally {

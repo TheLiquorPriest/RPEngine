@@ -45,8 +45,8 @@ const entryText = (e: LvEntry): string => [e.comment, ...e.keys, ...e.secondaryK
 const namesText = (e: LvEntry): string => [e.comment, ...e.keys, ...e.secondaryKeys, ...(bookLoreFieldsOf(e.extensions)?.aliases ?? [])].join("\n");
 
 /** The index's id of an entry's names, and its book's scope for them. */
-const namesId = (entry: string): string => `${entry}\u0000n`;
-const namesScope = (book: string): string => `${book}\u0000n`;
+const namesId = (entry: string): string => `${entry}\u001fn`;
+const namesScope = (book: string): string => `${book}\u001fn`;
 
 /** One word a search of entries asks the index for: whole, or as the start of a word; `names`: of the entries' names alone. */
 export interface EntryWord {
@@ -224,7 +224,7 @@ export class IndexFeed {
       ]),
     );
     const ids = new Set<string>();
-    for (const hits of await Promise.all(asks)) for (const h of hits) ids.add(h.id.endsWith("\u0000n") ? h.id.slice(0, -2) : h.id);
+    for (const hits of await Promise.all(asks)) for (const h of hits) ids.add(h.id.endsWith("\u001fn") ? h.id.slice(0, -2) : h.id);
     return held.flat().filter((e) => ids.has(e.id));
   }
 

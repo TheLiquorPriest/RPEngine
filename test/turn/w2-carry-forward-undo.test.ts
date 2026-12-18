@@ -263,10 +263,10 @@ test("startup carries each historical identity once, preserves backups and rever
           ["assistant", "thread"], ["job", "task"], ["standing", "st-keeper"],
         ]);
         for (const path of paths) {
-          const backup = path.replace(/\.sqlite$/, ".pre-2.1.sqlite");
-          expect(await version(backup)).toBe(4);
-          expect(await version(path)).toBe(3);
-          const digest = new Bun.CryptoHasher("sha256").update(readFileSync(backup)).digest("hex");
+          // D170 one-way SQLite -> PostgreSQL migration opens legacy rph.sqlite strictly read-only
+          // and never mutates it in place or writes .pre-2.1.sqlite copies.
+          expect(await version(path)).toBe(4);
+          const digest = new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
           if (first) snapshots.set(path, digest);
           else expect(digest).toBe(snapshots.get(path)!);
         }

@@ -536,10 +536,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         meaning.nearest(at.user, at.chat, "lore", text, limit, async () => (await (catalogue ? catalogue() : lore.catalog(at))).map((e) => ({ id: e.id, revision: hashJson([e.revision, e.title, e.text]), text: `${e.title}\n${e.text}` }))),
     },
   });
-  const durable = kvStore(app.db, app.writes, (_db, job) => {
+  const durable = kvStore(app.db, app.writes, async (_db, job) => {
     // Publish a completed job and make its staged changes visible in one write.
     // Interrupted and failed jobs can still resume under the same id.
-    if (job.state === "done" && job.ended !== undefined) store.user(job.scope.user).endJob(job.id);
+    if (job.state === "done" && job.ended !== undefined) await store.user(job.scope.user).endJob(job.id);
   });
   const loreIndex = new LoreIndex({
     lore,

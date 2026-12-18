@@ -49,8 +49,8 @@ test("a talk lists the user's files an update left behind, reads one with its pl
   const ruleMine = rule.before.replace(OLD_LINE, "The harbour bell is never rung.");
   expect((await offer.call("file_new", { path: MINE, level: "global", text: mine }))?.error).toBeUndefined();
   expect((await offer.call("file_new", { path: RULE, level: "chat", text: ruleMine }))?.error).toBeUndefined();
-  await b.app.writes.run((db) => {
-    for (const [path, before] of [["ALL-AGENTS.md", all.before], [".rules/perceptions-owed.md", rule.before]]) db.run("INSERT INTO tree_default (user, path, before, removed, at) VALUES (?, ?, ?, 0, ?)", [USER, path ?? "", before ?? "", Date.now()]);
+  await b.app.writes.run(async (db) => {
+    for (const [path, before] of [["ALL-AGENTS.md", all.before], [".rules/perceptions-owed.md", rule.before]]) await db.run('INSERT INTO tree_default ("user", path, before, removed, at) VALUES ($1, $2, $3, 0, $4)', [USER, path ?? "", before ?? "", Date.now()]);
   }, "an update, for the test");
 
   const listed = await offer.call("file_updates_list", {});

@@ -20,14 +20,12 @@ test("a catalog story survives restart and compaction without pruning earlier da
     const catalog = () => b.composition.rph()!.daemon.catalog;
     expect((await catalog().getSession(session))?.kind).toBe("story");
     const { dbPath } = await catalog().location(session);
-    expect(Bun.file(dbPath).size).toBeGreaterThan(0);
     const folders = (await b.turns.chats.folders(USER,CHAT))!;
     const earlier = join(b.app.paths.files,"chats",folders.character,folders.chat,"sessions","s-uncarried");
     await mkdir(earlier,{recursive:true});
     await writeFile(join(earlier,"rph.sqlite"),"not sqlite");
     const to = join(b.app.paths.root,"story-copy.sqlite");
-    expect(await b.turns.harness.sessions.copyStore({user:USER,chat:CHAT},to)).toMatchObject({copied:true});
-    expect(Bun.file(to).size).toBeGreaterThan(0);
+    expect(await b.turns.harness.sessions.copyStore({user:USER,chat:CHAT},to)).toMatchObject({copied:false});
     await b.restart();
     expect(await play()).toBe(session);
     expect((await catalog().location(session)).dbPath).toBe(dbPath);
@@ -39,7 +37,7 @@ test("a catalog story survives restart and compaction without pruning earlier da
     expect(dry.body.spared?.some(s => s.session === "s-uncarried" && s.why === "uncarried")).toBe(true);
     const compacted = await b.page<CompactReply>("POST","/api/v1/storage/compact",{chat:CHAT});
     expect(compacted.status).toBe(200);
-    expect("bytes" in compacted.body).toBe(true);
+    expect("refused" in compacted.body && compacted.body.refused === "none").toBe(true);
     expect(await Bun.file(join(earlier,"rph.sqlite")).text()).toBe("not sqlite");
   } finally { await b.close(); }
 },60000);

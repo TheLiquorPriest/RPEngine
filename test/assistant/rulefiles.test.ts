@@ -105,9 +105,9 @@ test("rule_firings reads the log a page reads, newest first, a page at a time, b
 
   // Three firings of two rules, kept as RPE keeps what RPH tells it.
   const firing = (rule: string) => JSON.stringify({ rule, path: `@shipped/.rules/${rule}.md`, level: "shipped", moment: "run-end", agent: { id: "agent-1", definition: "author" }, action: "remind" });
-  await b.app.writes.run(() => {
+  await b.app.writes.run(async (db) => {
     for (const [rule, at] of [["reply-missing", 1_000], ["memory-late", 2_000], ["reply-missing", 3_000]] as const) {
-      b.turns.store.db.run("INSERT INTO rule_firing (user, chat, turn, job, rule, body, at) VALUES (?, ?, NULL, NULL, ?, ?, ?)", [USER, CHAT, rule, firing(rule), at]);
+      await db.run('INSERT INTO rule_firing ("user", chat, turn, job, rule, body, at) VALUES ($1, $2, NULL, NULL, $3, $4, $5)', [USER, CHAT, rule, firing(rule), at]);
     }
   });
   const page = await b.page<{ items: { id: string; at: number }[]; next: string | null }>("GET", `/api/v1/chats/${CHAT}/rules/firings`);

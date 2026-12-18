@@ -41,10 +41,10 @@ async function bram(t: Table, more: (id: string) => CastWrite[] = () => []): Pro
   t.shelf.put("card", "card-bram", "Bram Holloway", "c1");
   t.shelf.put("entry", "e-112", "The Gilded Hart", "r1");
   const id = (await t.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1))).id;
-  await t.writes.run((db) => {
-    bindSource(db, USER, id, { kind: "card", ref: "card-bram", defines: null }, 2);
-    bindSource(db, USER, id, { kind: "entry", ref: "e-112", defines: "background" }, 3);
-    writeBase(
+  await t.writes.run(async (db) => {
+    await bindSource(db, USER, id, { kind: "card", ref: "card-bram", defines: null }, 2);
+    await bindSource(db, USER, id, { kind: "entry", ref: "e-112", defines: "background" }, 3);
+    await writeBase(
       db,
       { user: USER, chat: CHAT, turn: null, by: "author", agent: "author-1", now: 4 },
       id,

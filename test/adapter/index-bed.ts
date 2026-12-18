@@ -9,6 +9,7 @@ import { openTestPgDb } from "../helpers/pg-test";
 export interface IndexBed {
   index: IndexFile;
   feed: IndexFeed;
+  db: import("../../src/store/postgres").PgDb;
   path: string;
   close(): Promise<void>;
 }
@@ -21,6 +22,7 @@ export async function openIndexBed(reads: LumiverseReads, user: string): Promise
   return {
     index,
     feed,
+    db: pg.db,
     path: pg.database,
     close: async () => {
       await index.close();

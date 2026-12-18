@@ -717,9 +717,9 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
   if (merge) {
     // The existing change receipt is the last step inside the same SQLite transaction.
-    stagedCall = { ...stagedCall, keepChanges(db, ids) {
+    stagedCall = { ...stagedCall, async keepChanges(db, ids) {
       call.signal.throwIfAborted();
-      call.keepChanges?.(db, ids);
+      await call.keepChanges?.(db, ids);
       call.signal.throwIfAborted();
     } };
   }

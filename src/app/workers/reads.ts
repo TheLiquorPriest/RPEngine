@@ -177,7 +177,7 @@ export async function readMark(store: Store, scope: Scope, version: Pick<ReadBri
     [user, version.job],
   ) : null;
   if (job?.chat && job.chat !== chat) throw new ReadRefused("stale");
-  return JSON.stringify([store.markOf(user, chat), row, at, trial, job]);
+  return JSON.stringify([await store.markOf(user, chat), row, at, trial, job]);
 }
 
 export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortSignal | undefined,

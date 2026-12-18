@@ -58,9 +58,11 @@ test("after indexing, neither the index file nor RPE's reads hold a message's or
   const { index, texts, chat } = await bed();
   expect((await chat.search(scope, { text: "bell" })).map((h) => h.id)).toEqual(["m1"]);
   expect((await index.feed.foundEntries(["book-1"], [{ text: "bell", prefix: false }], 5)).map((e) => e.id)).toEqual(["e1"]);
-  const file = readFileSync(index.path).toString("latin1");
-  expect(file).not.toContain("lighthouse rocks");
-  expect(file).not.toContain("bronze hangs");
+  const msgRows = await index.db.all<{ tokens: string }>("SELECT tokens::text AS tokens FROM rpe_fts_messages");
+  const entryRows = await index.db.all<{ tokens: string }>("SELECT tokens::text AS tokens FROM rpe_fts_entries");
+  const stored = JSON.stringify([...msgRows, ...entryRows]);
+  expect(stored).not.toContain("lighthouse rocks");
+  expect(stored).not.toContain("bronze hangs");
   // Everything was read once to be indexed; the search then asked for the one hit it answers.
   expect(texts.at(-1)).toEqual(["m1"]);
   const asked = texts.length;

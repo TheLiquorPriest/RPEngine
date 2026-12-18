@@ -444,7 +444,7 @@ export class Reply {
 export interface AreaCall {
   scope: Scope;
   /** A thread keeps the ids of its changes inside the transaction that wrote them. */
-  keepChanges?: (db: PgTx, ids: readonly number[]) => void;
+  keepChanges?: (db: PgTx, ids: readonly number[]) => void | Promise<void>;
   agent: AgentRef;
   run?: string;
   callId: string;

@@ -187,7 +187,7 @@ describe("stage.unperceived and path.unperceived", () => {
       const turn = await b.t.begin();
       if (i === 0) await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting" }] }, turn.id);
       await b.t.tie(turn);
-      await b.t.writes.run((db) => db.run("UPDATE turn SET imported = 1 WHERE user = ? AND id = ?", [USER, turn.id]));
+      await b.t.writes.run((db) => db.run('UPDATE turn SET imported = 1 WHERE "user" = $1 AND id = $2', [USER, turn.id]));
       stage.set(turn.id, ["Bram", "Odile"]);
       carried.push(turn.id);
     }
@@ -346,7 +346,7 @@ describe("cast.base.lacking", () => {
     const turn = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id);
     await b.t.tie(turn);
-    await b.t.writes.run((db) => db.run("UPDATE turn SET imported = 1 WHERE user = ? AND id = ?", [USER, turn.id]));
+    await b.t.writes.run((db) => db.run('UPDATE turn SET imported = 1 WHERE "user" = $1 AND id = $2', [USER, turn.id]));
     expect((await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: turn.id }, ["cast.base.lacking"]))["cast.base.lacking"]).toMatchObject({ count: 0, names: [] });
     const own = await b.t.begin();
     expect((await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: own.id }, ["cast.base.lacking"]))["cast.base.lacking"]).toMatchObject({ count: 1, names: ["Bram"], fields: { lacking: [{ who: "Bram", casting: "principal", parts: ALL }] } });
@@ -384,7 +384,7 @@ describe("what waits for a character's own agent", () => {
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting", group: "The Hart" }] }, old.id);
     await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "An evening the old build played." }] }, old.id);
     await b.t.tie(old);
-    await b.t.writes.run((db) => db.run("UPDATE turn SET imported = 1 WHERE user = ? AND id = ?", [USER, old.id]));
+    await b.t.writes.run((db) => db.run('UPDATE turn SET imported = 1 WHERE "user" = $1 AND id = $2', [USER, old.id]));
 
     const first = await b.t.begin();
     stage.set(first.id, ["Bram", "Odile"]);

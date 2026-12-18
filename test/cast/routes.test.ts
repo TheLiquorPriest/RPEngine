@@ -486,7 +486,7 @@ describe("striking from the page", () => {
     expect(told.slice(start)).toEqual([CHAT]);
     expect(receipts).toHaveLength(1);
     expect(receipts[0]).toMatchObject({ character: wren, item: ids.feeling, rev: mind.rev, origin: { surface: "cast" } });
-    expect(page.t.s.change(receipts[0]!.change)).toMatchObject({ source: "player", cite: { tell: false } });
+    expect(await page.t.s.change(receipts[0]!.change)).toMatchObject({ source: "player", cite: { tell: false } });
     expect(JSON.stringify(receipts)).not.toContain(edit.text);
     const after = await page.one(wren);
     expect(after.mind[0]?.fields).toEqual({ ...mind.fields, text: edit.text });

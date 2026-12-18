@@ -227,13 +227,12 @@ describe("definitions-api.ts 6 fixes", () => {
       version: "test", areas: [], ui: null, log: lineLog(() => {}),
     });
     try {
-      await app.writes.run(db => {
-        db.run("CREATE TABLE job (user TEXT, id TEXT, started INTEGER, chat TEXT, state TEXT, value TEXT)");
-        db.run("INSERT INTO job VALUES (?, ?, ?, ?, ?, ?)", [
+      await app.writes.run(async (db) => {
+        await db.run('INSERT INTO job ("user", id, started, chat, state, value) VALUES ($1, $2, $3, $4, $5, $6)', [
           USER, "j1", 1000, CHAT, "done",
           JSON.stringify({ id: "j1", agent: "warden", for: "table", started: 1000 }), // warden HAS for.table, lacks as.job
         ]);
-        db.run("INSERT INTO job VALUES (?, ?, ?, ?, ?, ?)", [
+        await db.run('INSERT INTO job ("user", id, started, chat, state, value) VALUES ($1, $2, $3, $4, $5, $6)', [
           USER, "j2", 2000, CHAT, "done",
           JSON.stringify({ id: "j2", agent: "warden", for: "offscreen", started: 2000 }), // warden lacks as.job AND for.offscreen
         ]);

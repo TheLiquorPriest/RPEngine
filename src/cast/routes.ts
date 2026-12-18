@@ -717,7 +717,7 @@ export function castOps(deps: CastRoutesDeps) {
           const [row] = await writeCast(deps.store, writer, [{ character: who, part: item.part, item: item.id, value: { text: body.text }, stamp: { cite: { tell: false } } }]);
           if (row?.change !== undefined) await deps.onReword?.(db, { user, chat, character: who, item: item.id, part: item.part, rev, change: row.change, origin });
           return true;
-        }, "cast.reword");
+        }, "cast.reword", undefined, `cast:reword:${user}:${chat}:${who}`);
         if (changed) deps.changed(chat);
         return { changed };
       }),
