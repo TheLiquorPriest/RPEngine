@@ -42,7 +42,6 @@ import { RefusedSignIns } from "./refusals";
 import { LUMIVERSE_SIGNIN_PATH } from "./signin-routes";
 import { WriteRefused, WritesClosed } from "./database";
 import { TaskFailed, Workers, WorkersBusy, WorkersClosed } from "./workers/pool";
-import { awayAgain, FoldAwayFailed } from "../store/away";
 import type { ChatNamedHook, ChatPreparingHook, ChatReadyHook } from "./hooks";
 import type { PreparingShown } from "../shared/preparing";
 
@@ -387,7 +386,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
         return await asked.presses.dispatch(asked.request, call, () => route.handle(call));
       return await route.handle(call);
     };
-    return route.method === "GET" ? await awayAgain(handle) : await handle();
+    return await handle();
   };
   // A long route's work outlives the request it was asked by: it is never aborted with it.
   asked.signal.throwIfAborted();
@@ -474,7 +473,7 @@ export function startServer(parts: ServerParts): RunningServer {
       log.info(`${at} was still being answered when RPE stopped`, { area, error: error instanceof Error ? error.message : String(error) });
       return refusal(path, 503, "RPE is stopping in order: try again once it has started again.");
     }
-    if (error instanceof WorkersBusy || error instanceof WriteRefused || error instanceof FoldAwayFailed || error instanceof WorkersClosed) {
+    if (error instanceof WorkersBusy || error instanceof WriteRefused || error instanceof WorkersClosed) {
       const reason = error instanceof WorkersBusy ? "overload" : error instanceof WorkersClosed ? "unavailable" : error.reason;
       return refusal(path, 503, reason, { "retry-after": "1" }, { reason, retryable: true });
     }
