@@ -141,7 +141,7 @@ export interface TestPgDatabase {
  */
 export async function openTestPgDb(options: { maxConnections?: number } = {}): Promise<TestPgDatabase> {
   const cluster = await getSharedCluster();
-  const database = `rpe_t_${process.pid}_${++nextSeq}`;
+  const database = `rpe_t_${process.pid}_${++nextSeq}_${Math.random().toString(36).slice(2, 8)}`;
   await cluster.admin.sql.unsafe(`CREATE DATABASE "${database}" TEMPLATE "${cluster.templateDb}"`);
   const connectionUrl = withDatabase(cluster.admin.connectionUrl, database);
   const pool = openRpePgPool(connectionUrl, { max: options.maxConnections ?? 6 });
