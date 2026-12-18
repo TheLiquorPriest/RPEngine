@@ -114,8 +114,8 @@ export function agentNaming(agent: AgentRef, character: (id: string) => string |
   const kind = agent.definition === "character" && played === null ? "other" : Object.hasOwn(THINKERS, agent.definition) ? agent.definition : "other";
   return { is: { [kind]: true }, name: played ?? agent.definition };
 }
-export function characterName(store: Store, user: string, chat: string): (id: string) => string | null {
-  return (id) => findCharacter(store.db, user, chatLine(store.user(user), chat), id)?.name ?? null;
+export function characterName(store: Store, user: string, chat: string): (id: string) => Promise<string | null> {
+  return async (id) => (await findCharacter(store.db, user, await chatLine(store.user(user), chat), id))?.name ?? null;
 }
 export function thinkingHeadings(progress: Pick<LinesPart, "line"> | undefined, character: (agent: AgentRef, id: string) => string | null) {
   let headed: { lane: string | undefined } | null = null;

@@ -300,7 +300,7 @@ export interface Turns {
   given(scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment): Promise<{ ref: string; text: string | null }[]>;
   sources: SourceReader;
   placeSources: PlaceSourcesReader;
-  castKnowledge(user: string, chat: string, turn: string | null): CastKnowledge;
+  castKnowledge(user: string, chat: string, turn: string | null): Promise<CastKnowledge>;
   castJobs: JobsOf;
   hide: HistoryHide;
   receipts: ChangeReceipts;
@@ -483,7 +483,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       const s = await turnSettings(files, { user, chat, session: NO_SESSION }, app.log);
       return { hide: s.hide, charsPerToken: s.charsPerToken };
     },
-    covered: (user, chat) => (store.user(user).chat(chat) === null ? new Set() : storyCoverage({ store, user, chat, turn: null }).covered),
+    covered: async (user, chat) => ((await store.user(user).chat(chat)) === null ? new Set() : (await storyCoverage({ store, user, chat, turn: null })).covered),
     running: (user, chat) => lane.busy(user, chat),
     paused: (user, chat) => store.user(user).editsHeard(chat),
   });
@@ -507,7 +507,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
   });
   const meaning = new MeaningIndex({ index: app.index, embed: (user, texts) => harness.models.embed(user, texts) });
-  const worlds = storeWorlds(store, (user, chat, said) => findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null);
+  const worlds = storeWorlds(store, async (user, chat, said) => (await findCharacter(store.db, user, await chatLine(store.user(user), chat), said))?.name ?? null);
   const global = globalConfig(app.paths.files, app.log);
   const { readTimeoutSeconds, readBytes, readSources } = app.config.workers;
   const reads = {
@@ -595,7 +595,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     }),
   );
   facts.add(loreIndex.facts());
-  facts.add(storyFacts({ store, history: async (scope) => ({ ...(await turnSettings(files, scope, app.log)), rpeHidden: hide.rpeHidden(scope.user, scope.chat) }), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
+  facts.add(storyFacts({ store, history: async (scope) => ({ ...(await turnSettings(files, scope, app.log)), rpeHidden: await hide.rpeHidden(scope.user, scope.chat) }), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
   const trace = turnTrace({ files, log: app.log });
   const chatNow = async (scope: Scope): Promise<ChatReads> => {
     const parts = options.lumiverse();
@@ -612,13 +612,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return e === undefined ? null : { title: e.title, revision: e.revision ?? hashJson([e.title, e.keys, e.text]) };
     },
   };
-  const castKnowledge = (user: string, chat: string, turn: string | null): CastKnowledge => {
+  const castKnowledge = async (user: string, chat: string, turn: string | null): Promise<CastKnowledge> => {
     const u = store.user(user);
-    const chars = charactersOf(store.db, user, chatLine(u, chat));
-    return { items: CastRecord.read(store, user, castAt(u, chat, turn)).items.values(), nameOf: (id) => chars.find((c) => c.id === id)?.name };
+    const chars = await charactersOf(store.db, user, await chatLine(u, chat));
+    const rec = await CastRecord.read(store, user, await castAt(u, chat, turn));
+    return { items: rec.items.values(), nameOf: (id) => chars.find((c) => c.id === id)?.name };
   };
-  const questHolders = (user: string, chat: string, turn: string | null, quest: string) => {
-    const known = castKnowledge(user, chat, turn);
+  const questHolders = async (user: string, chat: string, turn: string | null, quest: string) => {
+    const known = await castKnowledge(user, chat, turn);
     return holdersOf(known.items, (id) => known.nameOf(id), quest);
   };
   const castJobs: JobsOf = async ({ user, chat }, since) => {
@@ -700,11 +701,21 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     now: () => clock.now(),
     log: app.log,
   });
-  type ChatToolsAt = { scope: Scope; texts: ReturnType<typeof guidanceTexts>; wording: Awaited<ReturnType<typeof mapWording>>; settings: Awaited<ReturnType<typeof turnSettings>>; tokens: ReturnType<typeof tokenCount>; receipts: { receipts?: ReturnType<typeof receiptKeeper> }; asked: { approvals?: NonNullable<Environment["approvals"]> } };
+  type ChatToolsAt = {
+    scope: Scope;
+    texts: ReturnType<typeof guidanceTexts>;
+    wording: Awaited<ReturnType<typeof mapWording>>;
+    settings: Awaited<ReturnType<typeof turnSettings>>;
+    tokens: ReturnType<typeof tokenCount>;
+    receipts: { receipts?: ReturnType<typeof receiptKeeper> };
+    asked: { approvals?: NonNullable<Environment["approvals"]> };
+    chars: readonly import("../cast/record").Character[];
+    presses: readonly { action: string | null; values: import("../shared/json").JsonObject }[];
+  };
   const chatAreas: readonly { specs: readonly { name: string }[]; make: (at: ChatToolsAt) => Promise<unknown[]> }[] = [
     {
       specs: ENGINE_TOOLS,
-      make: ({ scope, texts, wording, settings, tokens, receipts, asked }) =>
+      make: ({ scope, texts, wording, settings, tokens, receipts, asked, chars, presses }) =>
         engineTools({
           reads: { ...reads, scope: () => joined(scope) },
           sourceEntries: (at, ids, who, brief, signal) => lorePorts.inRead(at, ids, who, brief, signal, "sources"),
@@ -713,7 +724,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           env: store.envOf(scope.user),
           writes: app.writes,
           files: texts,
-          person: (at, plays) => findCharacter(store.db, at.user, chatLine(store.user(at.user), at.chat), plays)?.person ?? null,
+          person: (_at, plays) => {
+            const clean = plays.trim();
+            const lower = clean.toLowerCase();
+            return (chars.find((c) => c.id === clean) ?? chars.find((c) => c.name.trim().toLowerCase() === lower))?.person ?? null;
+          },
           search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }),
           grid: gridMoves(wording.lines, settings.map),
           map: mapView(wording, settings.map),
@@ -751,7 +766,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
             }
             return false;
           },
-          presses: async (user, turn) => (await requests.pressesTold(user, turn)).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])),
+          presses: () => presses,
           nearLook,
           improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) },
           recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
@@ -787,8 +802,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) },
           windows: {
             read: (s, name) => harness.windows.read(s, name),
-            playSession: (s) => {
-              const run = s.turn === undefined ? null : runs.reply(s.user, s.turn);
+            playSession: async (s) => {
+              const run = s.turn === undefined ? null : await runs.reply(s.user, s.turn);
               if (run === null || run.chat !== s.chat || run.released === null || run.session === CARRIED_SESSION) return null;
               const told = run.saved !== null ? /\S/.test(run.saved) : /\S/.test(run.reply) || /\S/.test(run.base);
               return told ? run.session : null;
@@ -835,10 +850,17 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const hostTools = async (scope: Scope): Promise<HostTool[]> => {
     const texts = guidanceTexts(files, scope, app.log);
     const asked = env.approvals === undefined ? {} : { approvals: env.approvals };
-    const [wording, settings] = await Promise.all([mapWording(texts), turnSettings(files, scope, app.log)]);
+    const [wording, settings, chars, presses] = await Promise.all([
+      mapWording(texts),
+      turnSettings(files, scope, app.log),
+      chatLine(store.user(scope.user), scope.chat).then((chats) => charactersOf(store.db, scope.user, chats)),
+      scope.turn === undefined
+        ? Promise.resolve([])
+        : requests.pressesTold(scope.user, scope.turn).then((rs) => rs.flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : []))),
+    ]);
     const receipts = settings.receiptTokens === null ? {} : { receipts: receiptKeeper(files, settings.receiptTokens * settings.charsPerToken, app.log) };
     const tokens = tokenCount(settings.charsPerToken);
-    const at: ChatToolsAt = { scope, texts, wording, settings, tokens, receipts, asked };
+    const at: ChatToolsAt = { scope, texts, wording, settings, tokens, receipts, asked, chars, presses };
     return checkedTools((await Promise.all(chatAreas.map((area) => area.make(at)))).flat());
   };
   const joined = async <S extends RunScope>(scope: S): Promise<S> => {
@@ -874,9 +896,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       signal?.throwIfAborted();
       if (reader.plays !== undefined && !playsGroup(reader) && settings?.cast.line === true) {
         const u = store.user(scope.user);
-        const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
-        const char = findCharacter(store.db, scope.user, chats, reader.plays);
-        if (char !== null && sheetSettings(store.db, scope.user, chats, char.id).line === true) return narrator;
+        const chats = (await u.chat(scope.chat)) !== null ? await chatLine(u, scope.chat) : [scope.chat];
+        const char = await findCharacter(store.db, scope.user, chats, reader.plays);
+        if (char !== null && (await sheetSettings(store.db, scope.user, chats, char.id)).line === true) return narrator;
       }
       const isLead = reader.definition === "author" || (settings?.lead !== null && settings?.lead === reader.definition);
       if (isLead) {

@@ -39,7 +39,7 @@ export interface PlacesRoutesDeps {
   /** What the record reads of the lore: the entries bound to a place and each as Lumiverse holds it now. Left out, no entry is bound to any place. */
   sources?: PlaceSourcesReader;
   /** The cast at a point of the chat's path (null: its head), for who knows of a place: every character's record and their names. Left out, only the world's own record of who knows. */
-  cast?(user: string, chat: string, turn: string | null): CastKnowledge;
+  cast?(user: string, chat: string, turn: string | null): Promise<CastKnowledge> | CastKnowledge;
 }
 
 /** Why a page's request is not done: the line of the story's answers that says so. */
@@ -70,7 +70,7 @@ async function readingAt(deps: PlacesRoutesDeps, user: string, chat: string, tur
  */
 export function placesOps(deps: PlacesRoutesDeps) {
   const settingsOf = async (user: string, chat: string): Promise<PlacesSettings> => ({ ...PLACES_DEFAULTS, ...(await deps.settings(user, chat)) });
-  const readDeps = (settings: PlacesSettings, user: string, chat: string, turn: string | null): PlaceReadDeps => ({ settings, ...(deps.sources !== undefined ? { sources: deps.sources } : {}), ...(deps.cast !== undefined ? { cast: deps.cast(user, chat, turn) } : {}) });
+  const readDeps = async (settings: PlacesSettings, user: string, chat: string, turn: string | null): Promise<PlaceReadDeps> => ({ settings, ...(deps.sources !== undefined ? { sources: deps.sources } : {}), ...(deps.cast !== undefined ? { cast: await deps.cast(user, chat, turn) } : {}) });
   return {
     /** The page of the places a list asks for: the page's own size (`places.page`) unless fewer are asked, at most ten times that. */
     sizes: async (user: string | null, chat: string): Promise<{ default: number; most: number }> => {
@@ -98,7 +98,7 @@ export function placesOps(deps: PlacesRoutesDeps) {
       const at = await readingAt(deps, user, chat, turn);
       const settings = await settingsOf(user, chat);
       const found = placeRow(at, place) !== null ? place : placeRows(at).find((r) => r.name.toLowerCase() === place.toLowerCase())?.place;
-      const record = found === undefined ? null : await readPlace(at, found, readDeps(settings, user, chat, turn));
+      const record = found === undefined ? null : await readPlace(at, found, await readDeps(settings, user, chat, turn));
       return record ?? refuse(deps, user, chat, 404, "no_place", { id: place });
     },
     /** Writes the owner's own words as a place's base, a change of his own with source player, placed after the chat's newest reply on its own line. */

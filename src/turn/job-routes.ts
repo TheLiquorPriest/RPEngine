@@ -298,11 +298,11 @@ export function jobOps(deps: JobRoutesDeps) {
    * does not hold.
    */
   const waitsHere = async (user: string, chat: string, jobsNow: readonly JobRead[]) => {
-    const here = castHere(turns.store, user, chat, null);
+    const here = await castHere(turns.store, user, chat, null);
     if (here === null) return null;
     const settings = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
-    const playedBy = playedByIn(turns.store.db, user, here.chats);
-    const size = { tokens: tokenCount(settings.charsPerToken), mindTokens: settings.castStart.mindTokens, clock: castClock(turns.store, user, chat, null) };
+    const playedBy = await playedByIn(turns.store.db, user, here.chats);
+    const size = { tokens: tokenCount(settings.charsPerToken), mindTokens: settings.castStart.mindTokens, clock: await castClock(turns.store, user, chat, null) };
     const all = recordWaits(here.record, here.characters, await turns.store.user(user).playedOf(here.record.at.turns), jobsAt(jobsNow, here.record.at, Number.POSITIVE_INFINITY, playedBy), size).map((waits) => ({ waits, player: playerOf(here.record, here.characters, waits.character) }));
     return { ...here, all, playedBy };
   };
@@ -343,12 +343,12 @@ export function jobOps(deps: JobRoutesDeps) {
     if (all) {
       for (const w of here.all) {
         if (w.player === null) continue;
-        if (understudyMode === "off" && isUserCharacter(turns.store, user, chat, w.waits.character)) continue;
+        if (understudyMode === "off" && (await isUserCharacter(turns.store, user, chat, w.waits.character))) continue;
         if (purpose === WEIGH_PURPOSE || waitsUnasked(w.waits)) characters.set(w.waits.character.id, w.waits.character);
       }
     }
     for (const name of names) {
-      const character = findCharacter(turns.store.db, user, here.chats, name);
+      const character = await findCharacter(turns.store.db, user, here.chats, name);
       if (character === null) refused.push({ character: name, why: said("no_character", { who: name }) });
       else if (!characters.has(character.id)) characters.set(character.id, character);
     }
@@ -361,7 +361,7 @@ export function jobOps(deps: JobRoutesDeps) {
     for (const character of characters.values()) {
       const w = of.get(character.id);
       const player = w?.player ?? null;
-      if (understudyMode === "off" && isUserCharacter(turns.store, user, chat, character)) {
+      if (understudyMode === "off" && (await isUserCharacter(turns.store, user, chat, character))) {
         refused.push({ character: character.name, why: "Your character's understudy is off (cast.understudy), so no session plays them." });
         continue;
       }
@@ -543,7 +543,7 @@ export function jobOps(deps: JobRoutesDeps) {
       const guidance = loadGuidance(turns.files, scope);
       const [part, answers] = await Promise.all([guidance.part(COMPANY_JOBS_PART), guidance.part(CAST_ANSWERS)]);
       const said = (line: string, fields: JsonObject): string => (answers?.format === "lines" ? answers.line(line, fields) : undefined) ?? "";
-      const here = castHere(turns.store, user, chat, null);
+      const here = await castHere(turns.store, user, chat, null);
       const names = [...new Set(named.map((n) => n.trim()).filter((n) => n !== ""))];
       if (here === null) throw new RouteError(404, `There is no chat ${chat}.`);
       const refused: { character: string; why: string }[] = [];
@@ -552,7 +552,7 @@ export function jobOps(deps: JobRoutesDeps) {
         chosen.push(...here.characters);
       } else {
         for (const name of names) {
-          const found = findCharacter(turns.store.db, user, here.chats, name);
+          const found = await findCharacter(turns.store.db, user, here.chats, name);
           if (found === null) refused.push({ character: name, why: said("no_character", { who: name }) });
           else if (!chosen.some((c) => c.id === found.id)) chosen.push(found);
         }
@@ -589,9 +589,15 @@ export function jobOps(deps: JobRoutesDeps) {
       const scope: Scope = { user, chat, session: NO_SESSION };
       const understudyRead = readConfig(await portTexts(turns.files, scope), turns.env.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
       const understudyMode = understudyOf(understudyRead);
-      const here = castHere(turns.store, user, chat, null);
+      const here = await castHere(turns.store, user, chat, null);
       if (here === null) throw new RouteError(404, `There is no chat ${chat}.`);
-      let userChar = here.characters.find((c) => isUserCharacter(turns.store, user, chat, c)) ?? null;
+      let userChar: Character | null = null;
+      for (const c of here.characters) {
+        if (await isUserCharacter(turns.store, user, chat, c)) {
+          userChar = c;
+          break;
+        }
+      }
       if (understudyMode === "off") {
         return {
           started: false,
@@ -601,16 +607,16 @@ export function jobOps(deps: JobRoutesDeps) {
         };
       }
       if (userChar === null) {
-        const ctx = worldAt(turns.store, user, null, null, chat);
+        const ctx = await worldAt(turns.store, user, null, null, chat);
         const povId = ctx?.world.pov;
         if (ctx !== null && povId) {
           const povEntity = ctx.state.entities[povId];
           const povName = povEntity?.name ?? povId;
           const now = Date.now();
-          userChar = addCharacter(turns.store.db, user, chat, povName, now, povId);
-          writeCast(
+          userChar = await addCharacter(turns.store.db, user, chat, povName, now, povId);
+          await writeCast(
             turns.store,
-            { user, turn: null, chat, by: "player", agent: null, job: null, at: castClock(turns.store, user, chat, null)?.now ?? null, now },
+            { user, turn: null, chat, by: "player", agent: null, job: null, at: (await castClock(turns.store, user, chat, null))?.now ?? null, now },
             [{ character: userChar.id, part: "casting", item: castingItemId(userChar.id), value: { as: "principal", pinned: false } }],
           );
         }
@@ -695,7 +701,7 @@ export function jobOps(deps: JobRoutesDeps) {
         turns.harness.sessions.standing(user, chat).catch(() => []),
       ]);
       const shared = deps.shared();
-      const here = castHere(turns.store, user, chat, null);
+      const here = await castHere(turns.store, user, chat, null);
       const weighTargets: string[] = [];
       let weighJobs = 0;
       const seenGroups = new Set<string>();
@@ -705,7 +711,7 @@ export function jobOps(deps: JobRoutesDeps) {
       if (here !== null) {
         for (const c of here.characters) {
           knownCharacters.push(c.name);
-          const isUser = isUserCharacter(turns.store, user, chat, c);
+          const isUser = await isUserCharacter(turns.store, user, chat, c);
           if (isUser && userChar === null) userChar = c;
           if (isUser && understudyMode === "off") continue;
           const player = playerOf(here.record, here.characters, c);

@@ -23,9 +23,9 @@ export interface EntryNow {
 
 /** What a place's record reads of the lore: the entries bound to a place, and each entry as it stands now (null when Lumiverse holds none). */
 export interface PlaceSourcesReader {
-  bindings(user: string, place: string): PlaceBinding[];
+  bindings(user: string, place: string): Promise<PlaceBinding[]> | PlaceBinding[];
   /** The entries bound to any record of the tree by its ref (`quest:<id>`), each with the aspect it defines. Absent: none is bound. */
-  recordBindings?(user: string, record: string): PlaceBinding[];
+  recordBindings?(user: string, record: string): Promise<PlaceBinding[]> | PlaceBinding[];
   entry(scope: { user: string; chat: string }, entry: string): Promise<EntryNow | null>;
 }
 
@@ -52,7 +52,7 @@ export interface PlaceSources {
  * (`read.bindings`) and those play bound when it made the place (`held`, from the place area's slice), an entry in both once.
  */
 export async function sourcesNow(read: PlaceSourcesReader, scope: { user: string; chat: string }, place: string, base: BaseDoc | null, held: readonly SourceDoc[] = []): Promise<PlaceSources> {
-  const lore = read.bindings(scope.user, place);
+  const lore = await read.bindings(scope.user, place);
   const bound: PlaceBinding[] = [...lore, ...held.filter((h) => !lore.some((b) => b.entry === h.entry)).map((h): PlaceBinding => ({ entry: h.entry, aspect: h.aspect, by: h.by ?? "play" }))];
   const sources = await Promise.all(
     bound.map(async (b): Promise<PlaceSourceShown> => {

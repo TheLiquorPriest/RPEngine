@@ -511,7 +511,7 @@ export async function renderTurnOwed(
       // Present and silent + commitments (`threads` with `by`).
       try {
         const onStage = (await stageAt(deps.store, scope.user, scope.chat, turn))?.who ?? [];
-        const record = (await u.chat(scope.chat)) !== null ? StoryRecord.read(deps.store, scope.user, storyAt(u, scope.chat, turn)) : null;
+        const record = (await u.chat(scope.chat)) !== null ? await StoryRecord.read(deps.store, scope.user, await storyAt(u, scope.chat, turn)) : null;
         const keeperState = { onStage, record };
         const silent: string[] = [];
         for (const id of keeperState.onStage) {

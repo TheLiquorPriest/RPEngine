@@ -186,7 +186,7 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       // A chat RPE has not met yet has no turns on its path: every count is 0. A turn still open is not yet one of the turns counted,
       // so a swipe counts the line it follows, not the attempt it replaces.
       const known = (await user.chat(scope.chat)) !== null;
-      const at = known ? storyAt(user, scope.chat, scope.turn ?? null) : null;
+      const at = known ? await storyAt(user, scope.chat, scope.turn ?? null) : null;
       const line = at?.turns ?? [];
       const turnRow = scope.turn === undefined ? null : await user.turn(scope.turn);
       const turns = turnRow?.status === "open" ? line.filter((t) => t !== scope.turn) : line;
@@ -246,14 +246,14 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         out["asked.unanswered"] = { count: asked.length, names: asked.map((a) => (a.on === null ? a.what : `${a.what}, on ${a.on}`)), fields: { asked: asked.map((a) => ({ what: a.what, on: a.on, action: a.action, ...(a.action === TIMELAPSE_ACTION ? { skip: true } : {}) })) } };
       }
       if (names.includes("threads.quests.split")) {
-        const record = at === null ? null : StoryRecord.read(store, scope.user, at);
+        const record = at === null ? null : await StoryRecord.read(store, scope.user, at);
         const marks = record === null ? [] : pairMarks(record.of("thread"), record.quests);
         const closed = (side: "thread" | "quest") => marks.filter((m) => m.closed === side);
         out["threads.quests.split"] = { count: marks.length, names: marks.map((m) => m.quest), by: { thread: closed("thread").length, quest: closed("quest").length }, namesBy: { thread: closed("thread").map((m) => m.quest), quest: closed("quest").map((m) => m.quest) } };
       }
       if (names.includes("fight.open") || names.includes("scene.aboard")) {
         // The world as this turn left it, or at the chat's head for a scope with no turn; the world of a job's own run for its agent.
-        const world = known ? worldAt(store, scope.user, turn, agent?.job ?? null, scope.chat) : null;
+        const world = known ? await worldAt(store, scope.user, turn, agent?.job ?? null, scope.chat) : null;
         if (names.includes("fight.open")) out["fight.open"] = { count: world === null ? 0 : fightOpen(world) };
         if (names.includes("scene.aboard")) out["scene.aboard"] = { count: world === null ? 0 : sceneAboard(world) };
       }

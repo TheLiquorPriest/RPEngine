@@ -73,8 +73,8 @@ export class Story {
     const definitions = await this.definitions.list(scope);
     const seats = new Map<Actor, Seat>();
     const store = this.turns.store, { user, chat, turn } = scope;
-    const u = store.user(user), people = charactersOf(store.db, user, chatLine(u, chat));
-    const groups = groupsOn(CastRecord.read(store,user,castAt(u,chat,turn)), people);
+    const u = store.user(user), people = await charactersOf(store.db, user, await chatLine(u, chat));
+    const groups = groupsOn(await CastRecord.read(store, user, await castAt(u, chat, turn)), people);
     const actors = [...COMPANY, ...people.map(c => "character:" + c.id as Actor), ...[...groups.keys()].map(k => "ensemble:" + k as Actor)];
     const stacks = new Map<string,Promise<string>>();
     await Promise.all(actors.map(async id => {

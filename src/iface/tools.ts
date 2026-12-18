@@ -55,9 +55,9 @@ export async function realityWords(deps: Pick<EngineDeps, "files">): Promise<str
 /** A restricted grant belongs only to the host implementation which explicitly accepts it. */
 function worldWriter(spec: ToolSpec): ToolSpec {
   if (spec.right !== "records.world") return spec;
-  const allowed = (call: Call) => {
+  const allowed = async (call: Call) => {
     if (call.right !== "yes" && !(call.right === "merge" && spec.rightStates?.includes("merge"))) return false;
-    const at = call.deps.reads?.scope?.();
+    const at = await call.deps.reads?.scope?.();
     const { scope } = call;
     return call.deps.store.id === scope.user && (!at || (at.user === scope.user && at.chat === scope.chat && at.session === scope.session && at.turn === scope.turn));
   };
@@ -65,12 +65,12 @@ function worldWriter(spec: ToolSpec): ToolSpec {
     ...spec,
     ...(spec.lanes && {
       async lanes(args, call) {
-        if (!allowed(call) || (args.reality && await beforeWorldApply(args, call))) return [];
+        if (!(await allowed(call)) || (args.reality && await beforeWorldApply(args, call))) return [];
         return spec.lanes!(args, call);
       },
     }),
     async run(args, call) {
-      if (!allowed(call)) return call.reply().line("not_applicable", { n: 1, op: call.tool, code: "not_held" }).line("nothing_recorded", {}).fail();
+      if (!(await allowed(call))) return call.reply().line("not_applicable", { n: 1, op: call.tool, code: "not_held" }).line("nothing_recorded", {}).fail();
       if (spec.name === "world_apply" && args.reality) {
         const denied = await beforeWorldApply(args, call);
         if (denied) return denied;

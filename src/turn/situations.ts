@@ -44,7 +44,7 @@ export interface SituationAsks {
 /** Reads what the situations are named from, at `scope`'s turn: the chat's row, the story record, and the cast's facts. */
 export async function readSituations(deps: { store: Store; reads: Pick<LumiverseReads, "chat">; facts: (scope: Scope, names: string[]) => Promise<Record<string, FactValue>> }, scope: Scope & { turn: string }): Promise<SituationReads> {
   const [chat, facts] = await Promise.all([deps.reads.chat(scope.chat), deps.facts(scope, Object.values(SITUATION_FACTS))]);
-  const record = StoryRecord.read(deps.store, scope.user, storyAt(deps.store.user(scope.user), scope.chat, scope.turn));
+  const record = await StoryRecord.read(deps.store, scope.user, await storyAt(deps.store.user(scope.user), scope.chat, scope.turn));
   return { chat, record, facts };
 }
 

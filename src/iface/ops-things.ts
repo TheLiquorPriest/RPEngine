@@ -745,7 +745,7 @@ export function visibleEntity({ ctx }: Reading, id: string): boolean {
 /** A review cannot be moved to a sibling reply or a session other than the one being served. */
 export async function reviewHead(call: OpContext["call"], turn: Reading["turn"]): Promise<string | null | undefined> {
   const { scope, deps } = call;
-  const served = deps.reads?.scope?.();
+  const served = await deps.reads?.scope?.();
   if (scope.user !== deps.store.id || !turn || scope.turn !== turn.id || scope.chat !== turn.chat || turn.joined || turn.status === "dropped") return;
   if (served && (served.user !== scope.user || served.chat !== scope.chat || served.session !== scope.session || served.turn !== scope.turn)) return;
   const chat = await deps.store.chat(scope.chat);

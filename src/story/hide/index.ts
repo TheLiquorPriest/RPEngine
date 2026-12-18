@@ -58,14 +58,14 @@ export interface HistoryHideDeps {
   /** The chat's settings in force: the hide's, and the characters a token is counted at. */
   settings(user: string, chat: string): Promise<{ hide: HideSettings; charsPerToken: number }>;
   /** The messages the story record covers at the chat's head. */
-  covered(user: string, chat: string): ReadonlySet<string>;
+  covered(user: string, chat: string): Promise<ReadonlySet<string>> | ReadonlySet<string>;
   /**
    * Whether a turn of the chat goes on now, as far as RPE can know it: a run held, an intake that has no run yet, or a generation Lumiverse
    * told begun and not ended that is no run's that ended. A hide stops at the next batch's edge when one begins; the next turn's takes the rest.
    */
-  running(user: string, chat: string): boolean;
+  running(user: string, chat: string): Promise<boolean> | boolean;
   /** Whether the chat waits on something of his to be settled first (an edit RPE heard that no turn has been told yet): the hide does nothing until it is. */
-  paused(user: string, chat: string): boolean;
+  paused(user: string, chat: string): Promise<boolean> | boolean;
 }
 
 /** What Lumiverse told of a chat that the record follows (the door's changes; others pass by). */
@@ -236,11 +236,11 @@ export class HistoryHide {
     if (this.#hiding.has(`${user}\n${chat}`)) return;
     await this.#after(user, chat, true, async () => {
       try {
-        if (this.#d.paused(user, chat)) {
+        if (await this.#d.paused(user, chat)) {
           this.#d.log.info("RPE hides none of the chat's old messages in Lumiverse while an edit of his waits to be told to a turn; the next turn's end hides them.", { chat });
           return;
         }
-        if (this.#d.running(user, chat)) throw new RunBegan("a turn of the chat began");
+        if (await this.#d.running(user, chat)) throw new RunBegan("a turn of the chat began");
         const path = await door.path(chat, true);
         if (path === null) return;
         const { landed, unlanded, released } = await hiddenSets(this.#d.db, user, chat);
@@ -249,7 +249,7 @@ export class HistoryHide {
           path,
           settings: hide,
           anchor: await door.anchor(chat),
-          covered: this.#d.covered(user, chat),
+          covered: await this.#d.covered(user, chat),
           held: landed,
           unlanded,
           released,
@@ -263,7 +263,7 @@ export class HistoryHide {
         const places = new Map(path.map((m, i) => [m.id, i] as const));
         const done = await door.setHidden(user, chat, plan.hide, true, hide, {
           before: async (ids) => {
-            if (this.#d.running(user, chat)) throw new RunBegan("a turn of the chat began");
+            if (await this.#d.running(user, chat)) throw new RunBegan("a turn of the chat began");
             // His anchor as Lumiverse holds it now: one he set since the plan keeps itself and everything after it shown.
             const anchor = await door.anchor(chat);
             const anchorAt = anchor === null ? undefined : places.get(anchor);

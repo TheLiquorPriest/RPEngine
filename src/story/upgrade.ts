@@ -108,7 +108,7 @@ async function sliceBefore(db: PgQueryable, user: string, node: string): Promise
     )
   ).slice(0, -1);
   const rows = await db.all<{ turn: string; op: string; value: string; by: string | null; source: string | null }>(
-    'SELECT turn, op, value, by, source FROM change WHERE "user" = $1 AND turn IN (SELECT jsonb_array_elements_text($2::jsonb)) AND op LIKE \'story.%\' AND applied = 1 AND job IS NULL ORDER BY ord',
+    'SELECT turn, op, value, by, source FROM change WHERE "user" = $1 AND turn IN (SELECT jsonb_array_elements_text(($2::text)::jsonb)) AND op LIKE \'story.%\' AND applied = 1 AND job IS NULL ORDER BY ord',
     [user, JSON.stringify(chain.map((c) => c.turn))],
   );
   const byTurn = new Map<string, typeof rows>();

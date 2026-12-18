@@ -55,7 +55,7 @@ async function standingLabel(store: Store, user: string, chat: string, key: stri
     try {
       const u = store.user(user);
       if ((await u.chat(chat)) !== null) {
-        const found = charactersOf(store.db, user, chatLine(u, chat)).find((c) => c.id === id);
+        const found = (await charactersOf(store.db, user, await chatLine(u, chat))).find((c) => c.id === id);
         if (found !== undefined) return found.name;
       }
     } catch {

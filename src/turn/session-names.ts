@@ -3,8 +3,9 @@
 // (with their Cast sheet id, or `"Your character's understudy"` for the user's own character),
 // an ensemble's group name, or its lane's canonical name through `4.62`'s moves helper.
 
-import { groupAt, isUserCharacter } from "../cast/ensemble";
-import { bindingsOf, charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
+import { groupsOn, isUserCharacter, type Group } from "../cast/ensemble";
+import { castAt } from "../cast/path";
+import { bindingsOf, CastRecord, charactersOf, chatLine, type Character } from "../cast/record";
 import { worldAt } from "../cast/secrets";
 import type { ReadContext } from "../engine/registry";
 import { canonicalDefinitionName, laneDisplayName, standingRoleOf, type StandingRole, UNDERSTUDY_NAME } from "../shared/session-name";
@@ -18,57 +19,59 @@ export interface ResolvedSessionName {
   role: StandingRole;
 }
 
-/** Preloaded character/POV lookup for a single chat so batch naming reads SQLite once. */
+/** Preloaded character/POV/group lookup for a single chat so batch naming reads PostgreSQL once. */
 export class ChatSessionNamer {
   readonly #byId = new Map<string, Character>();
   readonly #byNameLower = new Map<string, Character>();
   readonly #understudyIds = new Set<string>();
-  readonly #chats: string[];
+  readonly #groups = new Map<string, Group>();
 
   /** Constructs a `ChatSessionNamer` loading chat metadata asynchronously from PostgreSQL. */
   static async createOffThread(store: Store, user: string, chat: string): Promise<ChatSessionNamer> {
     const u = store.user(user);
     const chatRow = await u.chat(chat);
-    const namer = new ChatSessionNamer(store, user, chat, chatRow);
+    const namer = new ChatSessionNamer();
+    const chats = await chatLine(u, chat);
+    const chars = await charactersOf(store.db, user, chats);
+    const doc = chatRow !== null && chatRow.revision !== null ? store.env.worlds(chatRow.revision) : undefined;
+    let ctx: ReadContext | null | undefined;
+    for (const c of chars) {
+      namer.#byId.set(c.id, c);
+      namer.#byNameLower.set(c.name.trim().toLowerCase(), c);
+      if ((await bindingsOf(store.db, user, c.id)).some((b) => b.kind === "persona")) {
+        namer.#understudyIds.add(c.id);
+        continue;
+      }
+      if (chatRow === null) continue;
+      if (doc !== undefined && (c.person === doc.pov || c.id === doc.pov)) {
+        namer.#understudyIds.add(c.id);
+        continue;
+      }
+      if (ctx === undefined) ctx = await worldAt(store, user, null, null, chat);
+      if (await isUserCharacter(store, user, chat, c, null, ctx)) namer.#understudyIds.add(c.id);
+    }
+    if (chatRow !== null && chars.length > 0) {
+      try {
+        const castRec = await CastRecord.read(store, user, await castAt(u, chat, null));
+        for (const [key, g] of groupsOn(castRec, chars)) {
+          namer.#groups.set(key, g);
+          namer.#groups.set(g.name.trim().toLowerCase(), g);
+        }
+      } catch {
+        // Ignore unreadable cast when naming sessions.
+      }
+    }
     return namer;
   }
 
-  constructor(
-    private readonly store: Store,
-    private readonly user: string,
-    private readonly chat: string,
-    chatRow?: Awaited<ReturnType<ReturnType<Store["user"]>["chat"]>>,
-  ) {
-    const u = store.user(user);
-    this.#chats = chatLine(u, chat);
-    const chars = charactersOf(store.db, user, this.#chats);
-    const doc = chatRow !== undefined && chatRow !== null && chatRow.revision !== null ? store.env.worlds(chatRow.revision) : undefined;
-    let ctx: ReadContext | null | undefined;
-    for (const c of chars) {
-      this.#byId.set(c.id, c);
-      this.#byNameLower.set(c.name.trim().toLowerCase(), c);
-      if (bindingsOf(store.db, user, c.id).some((b) => b.kind === "persona")) {
-        this.#understudyIds.add(c.id);
-        continue;
-      }
-      if (chatRow === undefined || chatRow === null) continue;
-      if (doc !== undefined && (c.person === doc.pov || c.id === doc.pov)) {
-        this.#understudyIds.add(c.id);
-        continue;
-      }
-      if (ctx === undefined) ctx = worldAt(store, user, null, null, chat);
-      if (isUserCharacter(store, user, chat, c, null, ctx)) this.#understudyIds.add(c.id);
-    }
-  }
+  private constructor() {}
 
   /** Finds a character by id, name, or `character:<id>` key in this chat's line. */
   findPerson(raw: string): Character | null {
     const clean = raw.trim().replace(/^@/, "");
     if (clean === "") return null;
     const id = clean.startsWith("character:") ? clean.slice("character:".length) : clean;
-    const direct = this.#byId.get(id) ?? this.#byNameLower.get(id.toLowerCase());
-    if (direct !== undefined) return direct;
-    return findCharacter(this.store.db, this.user, this.#chats, id);
+    return this.#byId.get(id) ?? this.#byNameLower.get(id.toLowerCase()) ?? null;
   }
 
   /** Whether `characterId` is the user's own character (understudy). */
@@ -102,7 +105,7 @@ export class ChatSessionNamer {
     if (rawKey.startsWith("ensemble:") || def === "ensemble") {
       const groupId = info.plays?.trim() || (rawKey.startsWith("ensemble:") ? rawKey.slice("ensemble:".length) : "");
       if (groupId !== "") {
-        const group = groupAt(this.store, this.user, this.chat, null, groupId);
+        const group = this.#groups.get(groupId.trim().toLowerCase()) ?? this.#groups.get(groupId);
         return { displayName: group?.name ?? groupId, role: "person" };
       }
     }

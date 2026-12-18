@@ -137,7 +137,7 @@ export interface DoneEnoughDeps {
   chat: Pick<ChatPort, "info" | "read">;
   log: Log;
   /** The messages of a chat RPE hid in Lumiverse and holds as its own, which agents read whatever the chat's setting on hidden messages says. */
-  rpeHidden(user: string, chat: string): ReadonlySet<string>;
+  rpeHidden(user: string, chat: string): Promise<ReadonlySet<string>> | ReadonlySet<string>;
 }
 
 async function loreFact(deps: DoneEnoughDeps, user: string, chat: string): Promise<LoreIndexFact> {
@@ -168,15 +168,15 @@ async function historyFact(deps: DoneEnoughDeps, scope: Scope): Promise<HistoryF
   if (messages.length === 0) {
     const { length } = await deps.chat.info(scope);
     // The chat port gives a message RPE hid as ordinary history, with no hidden mark: RPE's record tells the window it is out of the prompt.
-    const rpe = deps.rpeHidden(scope.user, scope.chat);
+    const rpe = await deps.rpeHidden(scope.user, scope.chat);
     const path = (await deps.chat.read(scope, { from: 0, to: length })).map((m) => ({ id: m.id, hidden: m.hidden === true ? true : rpe.has(m.id) ? ("rpe" as const) : false, user: m.role === "user" }));
     const leftOut = promptStart(path, window, new Set(), hiddenReadable).held;
     return { messages: length, leftOut, covered: 0, stretches: 0, summarized: 0, nearestUncovered: runs(leftOut, () => true).at(-1) ?? null, nearestUnsummarized: null };
   }
-  const { covered, unsummarized } = storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: null });
+  const { covered, unsummarized } = await storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: null });
   const isCovered = (place: number): boolean => covered.has(messages[place]?.message ?? "");
   const isUnsummarized = (place: number): boolean => unsummarized.has(messages[place]?.message ?? "");
-  const leftOut = promptStart(withRpeMarks(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), deps.rpeHidden(scope.user, scope.chat)), window, covered, hiddenReadable).held;
+  const leftOut = promptStart(withRpeMarks(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), await deps.rpeHidden(scope.user, scope.chat)), window, covered, hiddenReadable).held;
   const stretches = runs(leftOut, isCovered);
   const summarized = stretches.filter((s) => {
     for (let place = s.from; place <= s.to; place++) if (isUnsummarized(place)) return false;
@@ -201,7 +201,7 @@ function castFact(now: CastNow): CastFact {
 
 async function storyFact(deps: DoneEnoughDeps, user: string, chat: string, principals: readonly Character[]): Promise<StoryModelFact> {
   const store = deps.store.user(user);
-  const record = (await store.chat(chat)) === null ? null : storyHead(deps.store, user, chat);
+  const record = (await store.chat(chat)) === null ? null : await storyHead(deps.store, user, chat);
   const of = (part: Parameters<StoryRecord["of"]>[0]) => record?.of(part) ?? [];
   const threads = of("thread");
   const arcs = of("arc");
@@ -282,9 +282,9 @@ export async function doneEnough(deps: DoneEnoughDeps, user: string, chat: strin
   };
   const [lore, history] = await Promise.all([known("lore", () => loreFact(deps, user, chat)), known("history", () => historyFact(deps, scope))]);
   // The cast is read once: the cast, the story model's arcs and the principals all count from it.
-  const now = ((): CastNow | Error => {
+  const now = await (async (): Promise<CastNow | Error> => {
     try {
-      return castNow(deps.store, user, chat);
+      return await castNow(deps.store, user, chat);
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
     }

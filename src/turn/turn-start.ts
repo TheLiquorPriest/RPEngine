@@ -201,7 +201,7 @@ async function estimateStoryTokens(store: Store, user: string, chat: string, tur
   const u = store.user(user);
   if ((await u.chat(chat)) === null) return undefined;
   try {
-    const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
+    const record = await StoryRecord.read(store, user, await storyAt(u, chat, turn));
     if (record.items.size === 0) return undefined;
     let chars = 0;
     for (const item of record.items.values()) chars += JSON.stringify(item.fields).length;
@@ -448,17 +448,17 @@ export async function renderTurnStart(
       const names: string[] = [];
       const stage = await stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
       if (stage !== null && stage.who.length > 0) {
-        const chats = chatLine(u, scope.chat);
-        const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+        const chats = await chatLine(u, scope.chat);
+        const castRec = await CastRecord.read(deps.store, scope.user, await castAt(u, scope.chat, scope.turn ?? null));
         const seenLine = new Set<string>();
         for (const who of stage.who) {
-          const character = findCharacter(deps.store.db, scope.user, chats, who);
+          const character = await findCharacter(deps.store.db, scope.user, chats, who);
           if (character === null || seenLine.has(character.id)) continue;
           const casting = castingInForce(castRec, character);
           if (casting === null || casting.as === "extra" || casting.parked) continue;
           const session = sessionOf(character, casting);
           if (session === null) continue;
-          const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
+          const sheet = await sheetSettings(deps.store.db, scope.user, chats, character.id);
           if (!sheet.line) continue;
           seenLine.add(character.id);
           names.push(character.name);
@@ -619,8 +619,8 @@ export async function renderTurnStart(
   let castPeople = 0;
   if (chatRow !== null) {
     try {
-      const chats = chatLine(u, scope.chat);
-      castPeople = charactersOf(deps.store.db, scope.user, chats).length;
+      const chats = await chatLine(u, scope.chat);
+      castPeople = (await charactersOf(deps.store.db, scope.user, chats)).length;
     } catch {
       castPeople = 0;
     }

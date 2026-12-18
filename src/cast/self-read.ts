@@ -230,7 +230,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
     const scene = said("scene");
     if (scene === undefined && day === undefined && turnLabel === undefined && from === undefined && to === undefined) {
       const turns = [...new Set(all.flatMap((entry) => entry.turn ?? []))];
-      const sceneOf = call.deps.scenes?.({ user: call.scope.user, chat: call.scope.chat }, call.scope.turn ?? null, turns) ?? new Map<string, string | null>();
+      const sceneOf = (await call.deps.scenes?.({ user: call.scope.user, chat: call.scope.chat }, call.scope.turn ?? null, turns)) ?? new Map<string, string | null>();
       const scenes = [...new Set([...sceneOf.values()].flatMap((s) => (s === null ? [] : [s])))];
       const latest = scenes.slice(Math.max(0, scenes.length - self.near.nearMatches));
       return reply.line("lived_needs", { ...(latest.length > 0 ? { scenes: textOf(latest) } : {}) }).fail();
@@ -262,7 +262,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
     }
     if (scene !== undefined) {
       const turns = [...new Set(all.flatMap((entry) => entry.turn ?? []))];
-      const sceneOf = call.deps.scenes?.({ user: call.scope.user, chat: call.scope.chat }, call.scope.turn ?? null, turns) ?? new Map<string, string | null>();
+      const sceneOf = (await call.deps.scenes?.({ user: call.scope.user, chat: call.scope.chat }, call.scope.turn ?? null, turns)) ?? new Map<string, string | null>();
       matches = matches.filter((entry) => entry.turn !== null && nameKey(sceneOf.get(entry.turn) ?? "") === nameKey(scene));
     }
     if (turnLabel !== undefined) {
@@ -352,7 +352,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
   const scene = said("scene");
   if (scene !== undefined) {
     const turns = [...new Set(all.flatMap((entry) => entry.turn ?? []))];
-    const sceneOf = call.deps.scenes?.({ user: call.scope.user, chat: call.scope.chat }, call.scope.turn ?? null, turns) ?? new Map<string, string | null>();
+    const sceneOf = (await call.deps.scenes?.({ user: call.scope.user, chat: call.scope.chat }, call.scope.turn ?? null, turns)) ?? new Map<string, string | null>();
     const scenes = [...new Set([...sceneOf.values()].flatMap((s) => (s === null ? [] : [s])))];
     if (scenes.length === 0) return reply.line("own_no_scenes", { part: name }).fail();
     matches = matches.filter((entry) => entry.turn !== null && nameKey(sceneOf.get(entry.turn) ?? "") === nameKey(scene));

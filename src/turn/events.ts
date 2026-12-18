@@ -134,10 +134,10 @@ async function dueView(r: Reading, agent: AgentRef): Promise<string | null> {
     const state = (turn === null ? await u.headFor(chat, agent.job ?? null) : agent.job === undefined ? await u.stateAt(turn) : await u.stateFor(turn, agent.job)).state;
     const realities = realitiesOf(state, store.env.worlds);
     if (realities.length > 1) {
-      const chats = chatLine(u, chat);
-      const record = CastRecord.read(store, user, castAt(u, chat, turn), agent.job ?? null);
+      const chats = await chatLine(u, chat);
+      const record = await CastRecord.read(store, user, await castAt(u, chat, turn), agent.job ?? null);
       const withPrincipal = new Set<string>();
-      for (const character of charactersOf(store.db, user, chats)) {
+      for (const character of await charactersOf(store.db, user, chats)) {
         const casting = castingInForce(record, character);
         if (casting?.as !== "principal") continue;
         const rid = character.person === null ? null : personRealityId(state, realities, character.person);
@@ -215,7 +215,7 @@ async function sceneDigestView(r: Reading): Promise<string | null> {
   const turn = r.scope.turn ?? null;
   const kept = await r.deps.kept(user, chat, turn);
   const shownFrom = (await namedStretches(r.deps.store, user, chat, turn, kept))[SCENE_WINDOW]?.from ?? null;
-  const { text } = sceneDigest({ store: r.deps.store, user, chat, turn, layout, shownFrom });
+  const { text } = await sceneDigest({ store: r.deps.store, user, chat, turn, layout, shownFrom });
   return text !== "" ? text : nothing(layout);
 }
 async function drawnMap(deps: EventsDeps, scope: Scope): Promise<string | null> {
@@ -240,16 +240,21 @@ const CAST_PREPARE_VIEW = "cast:prepare";
 const CAST_KNOWN_VIEW = /^cast:known(?:\(([^)]*)\))?$/;
 async function castPrepareView(deps: EventsDeps, scope: Scope, agent: AgentRef): Promise<string> {
   const u = deps.store.user(scope.user);
-  const chats = (await u.chat(scope.chat)) !== null ? chatLine(u, scope.chat) : [scope.chat];
-  const chars = charactersOf(deps.store.db, scope.user, chats);
-  const userChar =
-    (agent.plays !== undefined ? findCharacter(deps.store.db, scope.user, chats, agent.plays) : null) ??
-    chars.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c)) ??
-    null;
+  const chats = (await u.chat(scope.chat)) !== null ? await chatLine(u, scope.chat) : [scope.chat];
+  const chars = await charactersOf(deps.store.db, scope.user, chats);
+  let userChar: Awaited<ReturnType<typeof findCharacter>> = agent.plays !== undefined ? await findCharacter(deps.store.db, scope.user, chats, agent.plays) : null;
+  if (userChar === null) {
+    for (const c of chars) {
+      if (await isUserCharacter(deps.store, scope.user, scope.chat, c)) {
+        userChar = c;
+        break;
+      }
+    }
+  }
   const lines: string[] = [];
   if (userChar !== null) {
     lines.push(`# ${userChar.name} [${userChar.id}]`);
-    const base = baseOf(deps.store.db, scope.user, userChar.id, scope.chat);
+    const base = await baseOf(deps.store.db, scope.user, userChar.id, scope.chat);
     for (const [part, ver] of base) {
       if (ver.text.trim() !== "") lines.push(`## ${part}\n${ver.text.trim()}`);
     }
@@ -268,18 +273,18 @@ async function castPrepareView(deps: EventsDeps, scope: Scope, agent: AgentRef):
 async function castKnownView(deps: EventsDeps, scope: Scope, rawNames: string | undefined): Promise<string> {
   const u = deps.store.user(scope.user);
   if ((await u.chat(scope.chat)) === null) return "";
-  const chats = chatLine(u, scope.chat);
-  const record = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+  const chats = await chatLine(u, scope.chat);
+  const record = await CastRecord.read(deps.store, scope.user, await castAt(u, scope.chat, scope.turn ?? null));
   const requested = (rawNames ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s !== "");
   const targets =
     requested.length === 0
-      ? charactersOf(deps.store.db, scope.user, chats)
-      : requested
-          .map((name) => findCharacter(deps.store.db, scope.user, chats, name))
-          .filter((c): c is NonNullable<typeof c> => c !== null);
+      ? await charactersOf(deps.store.db, scope.user, chats)
+      : (await Promise.all(requested.map((name) => findCharacter(deps.store.db, scope.user, chats, name)))).filter(
+          (c): c is NonNullable<typeof c> => c !== null,
+        );
   const seen = new Set<string>();
   const sections: string[] = [];
   for (const c of targets) {
@@ -302,7 +307,7 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
       const layout = await r.guidance().part(PARTS.storyBrief);
       if (layout?.format !== "template") return null;
       const onStage = (await stageAt(r.deps.store, r.scope.user, r.scope.chat, r.scope.turn ?? null))?.who;
-      const { text } = storyBrief({ store: r.deps.store, user: r.scope.user, chat: r.scope.chat, turn: r.scope.turn ?? null, ...(onStage !== undefined ? { stage: onStage } : {}), layout });
+      const { text } = await storyBrief({ store: r.deps.store, user: r.scope.user, chat: r.scope.chat, turn: r.scope.turn ?? null, ...(onStage !== undefined ? { stage: onStage } : {}), layout });
       return text !== "" ? text : nothing(layout);
     }
     case VIEWS.sceneDigest:
@@ -398,7 +403,7 @@ async function turnResult(r: Reading): Promise<string | null> {
   const layout = turn === undefined ? undefined : await r.guidance().part(PARTS.turnResult);
   if (turn === undefined || layout?.format !== "template") return null;
   const { store } = r.deps;
-  const record = StoryRecord.read(store, user, storyAt(store.user(user), chat, turn));
+  const record = await StoryRecord.read(store, user, await storyAt(store.user(user), chat, turn));
   const beats = record.of("beat").flatMap((beat) => (beat.opened === turn && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []));
   const changes = await store.user(user).changes(turn);
   const lane = (of: Lane) => changes.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...(c.applied ? {} : { refused: true }) }));
@@ -408,12 +413,12 @@ async function turnResult(r: Reading): Promise<string | null> {
 }
 async function knownView(deps: EventsDeps, scope: Scope, agent: AgentRef, guidance: Guidance): Promise<string> {
   if (playsGroup(agent)) {
-    const group = groupOf(deps, scope, agent);
+    const group = await groupOf(deps, scope, agent);
     const allowed = !group ? [] : agent.job === undefined ? group.members : await jobMembers(deps, scope, group, agent.job);
     const members = allowed.map((m) => ({ id: m.character.id, name: m.character.name }));
     return await loreKnownBlock(deps.loreIndex, scope, agent, loadGuidance(deps.files, scope).as(agent.definition), members);
   }
-  if (obsoletePersonal(deps.store, scope, agent)) return "";
+  if (await obsoletePersonal(deps.store, scope, agent)) return "";
   const text = await loreKnownBlock(deps.loreIndex, scope, agent, guidance);
   if (text !== "" || (agent.plays !== undefined && (await deps.loreIndex.knownTo(scope, agent.plays)) !== null)) return text;
   return (await loreLines(guidance))?.line("known_none") ?? "";
@@ -423,31 +428,31 @@ const SELF = "self";
 const MEMBERS = "members";
 const CAST_MEMBERS = "cast-members";
 const WHOLE_START = { newlyPerceivedTokens: null, mindTokens: null, importedTokens: null, foldTokens: null } as const;
-function sameCharacter(deps: EventsDeps, scope: Scope, a: string, b: string): boolean {
+async function sameCharacter(deps: EventsDeps, scope: Scope, a: string, b: string): Promise<boolean> {
   if (a.trim() === b.trim() || a.trim().toLowerCase() === b.trim().toLowerCase()) return true;
   if (scope.chat === undefined) return false;
-  const chats = chatLine(deps.store.user(scope.user), scope.chat);
-  const one = findCharacter(deps.store.db, scope.user, chats, a);
-  return one !== null && one.id === findCharacter(deps.store.db, scope.user, chats, b)?.id;
+  const chats = await chatLine(deps.store.user(scope.user), scope.chat);
+  const one = await findCharacter(deps.store.db, scope.user, chats, a);
+  return one !== null && one.id === (await findCharacter(deps.store.db, scope.user, chats, b))?.id;
 }
-function groupNamed(deps: EventsDeps, scope: Scope, plays: string, job?: string): Group | null {
-  return scope.chat === undefined ? null : groupAt(deps.store, scope.user, scope.chat, scope.turn ?? null, plays, job ?? null);
+async function groupNamed(deps: EventsDeps, scope: Scope, plays: string, job?: string): Promise<Group | null> {
+  return scope.chat === undefined ? null : await groupAt(deps.store, scope.user, scope.chat, scope.turn ?? null, plays, job ?? null);
 }
-function groupOf(deps: EventsDeps, scope: Scope, agent: AgentRef): Group | null {
-  return playsGroup(agent) && agent.plays !== undefined ? groupNamed(deps, scope, agent.plays, agent.job) : null;
+async function groupOf(deps: EventsDeps, scope: Scope, agent: AgentRef): Promise<Group | null> {
+  return playsGroup(agent) && agent.plays !== undefined ? await groupNamed(deps, scope, agent.plays, agent.job) : null;
 }
-export function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
-  if (obsoletePersonal(deps.store, scope, holder)) return false;
+export async function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): Promise<boolean> {
+  if (await obsoletePersonal(deps.store, scope, holder)) return false;
   if (ref === LORE_KNOWN) return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
   if (named === undefined || named === "stage" || named === "beat") return false;
-  const asCharacter = (): boolean => named === SELF || sameCharacter(deps, scope, named, holder.plays);
-  const group = holder.definition === undefined || playsGroup({ definition: holder.definition }) ? groupNamed(deps, scope, holder.plays, holder.job) : null;
+  const asCharacter = async (): Promise<boolean> => named === SELF || (await sameCharacter(deps, scope, named, holder.plays));
+  const group = holder.definition === undefined || playsGroup({ definition: holder.definition }) ? await groupNamed(deps, scope, holder.plays, holder.job) : null;
   const asGroup = group !== null && (named === MEMBERS || memberNamed(group, named) !== null);
-  if (holder.definition !== undefined) return playsGroup({ definition: holder.definition }) ? asGroup : asCharacter();
-  if (group === null) return asCharacter();
-  const character = scope.chat !== undefined && findCharacter(deps.store.db, scope.user, chatLine(deps.store.user(scope.user), scope.chat), holder.plays) !== null;
-  return character ? asGroup && asCharacter() : asGroup;
+  if (holder.definition !== undefined) return playsGroup({ definition: holder.definition }) ? asGroup : await asCharacter();
+  if (group === null) return await asCharacter();
+  const character = scope.chat !== undefined && (await findCharacter(deps.store.db, scope.user, await chatLine(deps.store.user(scope.user), scope.chat), holder.plays)) !== null;
+  return character ? asGroup && (await asCharacter()) : asGroup;
 }
 function perceivedApartOf(refs: readonly string[]): string[] {
   return refs.flatMap((ref) => {
@@ -463,20 +468,26 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
   const named = said?.[1]?.trim();
   if (said?.[2] === undefined || named === undefined || named === "" || named === "beat") return null;
   const names = viewNames(said[2]);
-  if (obsoletePersonal(deps.store, scope, agent)) return null;
+  if (await obsoletePersonal(deps.store, scope, agent)) return null;
   const ensemble = playsGroup(agent);
   if (ensemble && named === MEMBERS) return await membersView(deps, scope, agent, names, moment, apart);
   const character = named === SELF ? (ensemble ? undefined : agent.plays) : named;
-  const group = ensemble ? groupOf(deps, scope, agent) : null;
+  const group = ensemble ? await groupOf(deps, scope, agent) : null;
   const plays = ensemble ? (group === null || character === undefined ? undefined : memberNamed(group, character)?.character.id) : agent.plays;
   if (ensemble && agent.job !== undefined) {
     if (!group || !plays || !(await jobMembers(deps, scope, group, agent.job)).some((m) => m.character.id === plays)) return null;
   }
-  const itsOwn = agent.plays !== undefined && ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref);
-  const perceivedApart = names.includes("outline") && character !== undefined && apart.some((who) => {
-    const of = who === SELF ? (ensemble ? undefined : agent.plays) : who === MEMBERS && ensemble ? plays : who;
-    return of !== undefined && sameCharacter(deps, scope, of, character);
-  });
+  const itsOwn = agent.plays !== undefined && (await ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref));
+  let perceivedApart = false;
+  if (names.includes("outline") && character !== undefined) {
+    for (const who of apart) {
+      const of = who === SELF ? (ensemble ? undefined : agent.plays) : who === MEMBERS && ensemble ? plays : who;
+      if (of !== undefined && (await sameCharacter(deps, scope, of, character))) {
+        perceivedApart = true;
+        break;
+      }
+    }
+  }
   return await castText(deps, scope, agent, ensemble && plays !== undefined ? plays : character, names, moment, { itsOwn, plays, perceivedApart });
 }
 async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, character: string | undefined, names: readonly string[], moment: AttachMoment, of: { itsOwn: boolean; plays: string | undefined; perceivedApart: boolean; name?: string }): Promise<string | null> {
@@ -509,7 +520,7 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
     ...(stretch?.sinceAt !== undefined ? { sinceAt: stretch.sinceAt } : {}),
     ...(of.perceivedApart ? { perceivedApart: true } : {}),
   });
-  const waiting = takeInViews(names, read, { ...(plan?.format === "template" ? { plan } : {}), ...(layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}), ...(layouts.imported !== undefined ? { imported: layouts.imported } : {}) });
+  const waiting = await takeInViews(names, read, { ...(plan?.format === "template" ? { plan } : {}), ...(layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}), ...(layouts.imported !== undefined ? { imported: layouts.imported } : {}) });
   const texts = new Map<string, string>([...views, ...waiting].map((view) => [view.name, view.text]));
   const text = names
     .map((name) => texts.get(name) ?? "")
@@ -525,7 +536,7 @@ async function jobMembers(deps: EventsDeps, scope: Scope, group: Group, id: stri
 async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, names: readonly string[], moment: AttachMoment, apart: readonly string[]): Promise<string | null> {
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
   if (layout?.format !== "template") return null;
-  const here = agent.plays === undefined ? null : castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null);
+  const here = agent.plays === undefined ? null : await castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null);
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
   if (here === null || group === undefined) return nothing(layout);
   const stage = await stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);

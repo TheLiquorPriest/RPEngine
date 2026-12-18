@@ -416,7 +416,7 @@ export const WORLD_QUERY: ToolSpec = {
       const held = sourcesOf(slice, at.id);
       const most = call.deps.readLimits?.readSources ?? readLimits().readSources;
       if (held.length > most) throw new ReadRefused("oversized");
-      const bound = call.deps.placeSources.bindings(call.scope.user, at.id);
+      const bound = await call.deps.placeSources.bindings(call.scope.user, at.id);
       if (bound.length > most || new Set([...bound, ...held].map((row) => row.entry)).size > most) throw new ReadRefused("oversized");
       const reader = call.deps.placeSources;
       sources = await sourcesNow({ bindings: () => bound, entry: (scope, id) => reader.entry(scope, id) },

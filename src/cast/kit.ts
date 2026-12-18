@@ -331,7 +331,7 @@ export interface CastDeps {
    * id; null for a turn in none. The story record is the host's to read (the cast may not), so the host says it, and names a scene by its
    * id alone: its title is the record's words, which `self_read` never gives the character. Absent: nothing is read by scene.
    */
-  scenes?: (scope: { user: string; chat: string }, at: string | null, turns: readonly string[]) => ReadonlyMap<string, string | null>;
+  scenes?: (scope: { user: string; chat: string }, at: string | null, turns: readonly string[]) => Promise<ReadonlyMap<string, string | null>> | ReadonlyMap<string, string | null>;
   /** How an answer about a name, an id or a day that is not there offers the nearest (`engine.nearMatches`, `engine.nearDistance`), as the chat sets it for the engine's tools; the shipped values where absent. */
   near?: NearSettings;
   /** Milliseconds since 1970, for a row's time; `Date.now` when absent. */
@@ -346,7 +346,7 @@ export interface CastDeps {
   windows?: {
     read(scope: Scope, name: string): Promise<SharedWindowView | undefined>;
     /** The released reply's own session for a Keeper reading a turn's play; null when there is none. */
-    playSession?(scope: Scope): string | null;
+    playSession?(scope: Scope): Promise<string | null> | string | null;
     playWindows?(scope: Scope): Promise<string[]>;
   };
   /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */
@@ -354,7 +354,7 @@ export interface CastDeps {
     recordLanded?(db: PgTx, user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string; source: string; writer: string }): Promise<void> | void;
     closeLanded?(db: PgTx, user: string, chat: string, people: readonly string[], targetTurn: string, closer: { piece: string; run: string; agent: string; turn: string; at: number }): Promise<void> | void;
     recordOverwrittenLater?(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> | void;
-    tableBeat?(user: string, turn: string, table: string): string | null;
+    tableBeat?(user: string, turn: string, table: string): Promise<string | null> | string | null;
   };
 }
 

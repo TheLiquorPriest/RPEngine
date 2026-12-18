@@ -106,8 +106,8 @@ function compactSeedLine(seed: string): string {
 }
 
 /** Resolves a character's speech/voice text whole from their cast base record (`lines`, falling back to `inner_voice`, plus compact `seed` temperament). */
-function voiceOf(store: Store, user: string, chat: string, characterId: string): string | null {
-  const base = baseOf(store.db, user, characterId, chat);
+async function voiceOf(store: Store, user: string, chat: string, characterId: string): Promise<string | null> {
+  const base = await baseOf(store.db, user, characterId, chat);
   const lines = base.get("lines")?.text.trim() ?? "";
   const inner = base.get("inner_voice")?.text.trim() ?? "";
   const seed = base.get("seed")?.text.trim() ?? "";
@@ -253,33 +253,31 @@ export async function renderReplyPart(
   // Index cast characters for resolving person keys and names into speech voices.
   const u = deps.store.user(scope.user);
   const stageTurn = (await u.turn(turnId)) !== null ? turnId : null;
-  let cachedWorldCtx: ReturnType<typeof worldAt> | undefined;
-  const loadWorldCtx = async (): Promise<ReturnType<typeof worldAt>> => {
+  let cachedWorldCtx: Awaited<ReturnType<typeof worldAt>> | undefined;
+  const loadWorldCtx = async (): Promise<Awaited<ReturnType<typeof worldAt>>> => {
     if (cachedWorldCtx !== undefined) return cachedWorldCtx;
     try {
-      cachedWorldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
+      cachedWorldCtx = await worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
     } catch (error) {
       if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
       cachedWorldCtx = null;
     }
     return cachedWorldCtx;
   };
-  const chats = (await u.chat(scope.chat)) !== null ? chatLine(u, scope.chat) : [scope.chat];
-  const allCharacters = charactersOf(deps.store.db, scope.user, chats);
+  const chats = (await u.chat(scope.chat)) !== null ? await chatLine(u, scope.chat) : [scope.chat];
+  const allCharacters = await charactersOf(deps.store.db, scope.user, chats);
   const characterById = new Map<string, Character>(allCharacters.map((c) => [c.id, c]));
   const characterByPerson = new Map<string, Character>();
+  const characterByNameLower = new Map<string, Character>();
   for (const c of allCharacters) {
     if (c.person !== null && c.person !== "") characterByPerson.set(c.person, c);
+    characterByNameLower.set(c.name.trim().toLowerCase(), c);
   }
 
   const resolveCharacter = (raw: string): Character | null => {
     const key = normalizePersonKey(raw) ?? raw.trim().replace(/^@/, "");
     const bare = key.startsWith("character:") ? key.slice("character:".length) : key;
-    return (
-      characterById.get(bare) ??
-      characterByPerson.get(bare) ??
-      findCharacter(deps.store.db, scope.user, chats, bare)
-    );
+    return characterById.get(bare) ?? characterByPerson.get(bare) ?? characterByNameLower.get(bare.toLowerCase()) ?? null;
   };
 
   const peopleOrdered: Character[] = [];
@@ -394,7 +392,7 @@ export async function renderReplyPart(
           const speaker = resolveCharacter(line.from);
           if (speaker !== null && line.text.trim() !== "") {
             const worldCtx = await loadWorldCtx();
-            if (isUserCharacter(deps.store, scope.user, scope.chat, speaker, turnId, worldCtx)) {
+            if (await isUserCharacter(deps.store, scope.user, scope.chat, speaker, turnId, worldCtx)) {
               understudyTableLines.push({ name: speaker.name, text: line.text.trim() });
             }
           }
@@ -486,13 +484,13 @@ export async function renderReplyPart(
         if (key !== null && key.startsWith("ensemble:")) ensembleKeys.add(key);
       }
     }
-    let fallbackCtx: { stage: Awaited<ReturnType<typeof stageAt>>; worldCtx: ReturnType<typeof worldAt>; ensembleMembers: Character[] };
+    let fallbackCtx: { stage: Awaited<ReturnType<typeof stageAt>>; worldCtx: Awaited<ReturnType<typeof worldAt>>; ensembleMembers: Character[] };
     try {
       const stage = await stageAt(deps.store, scope.user, scope.chat, stageTurn);
-      const worldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
+      const worldCtx = await worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
       const ensembleMembers: Character[] = [];
       for (const key of ensembleKeys) {
-        const group = groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
+        const group = await groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
         if (group !== null) {
           for (const member of group.members) ensembleMembers.push(member.character);
         }
@@ -505,8 +503,11 @@ export async function renderReplyPart(
       fallbackCtx = { stage: null, worldCtx: null, ensembleMembers: [] };
     }
 
-    const isNonUser = (char: Character): boolean =>
-      !isUserCharacter(deps.store, scope.user, scope.chat, char, stageTurn, fallbackCtx.worldCtx);
+    const userCharIds = new Set<string>();
+    for (const c of allCharacters) {
+      if (await isUserCharacter(deps.store, scope.user, scope.chat, c, stageTurn, fallbackCtx.worldCtx)) userCharIds.add(c.id);
+    }
+    const isNonUser = (char: Character): boolean => !userCharIds.has(char.id);
     const addFallbackChar = (char: Character | null): void => {
       if (char !== null && !peopleSeen.has(char.id) && isNonUser(char)) {
         peopleSeen.add(char.id);
@@ -576,7 +577,7 @@ export async function renderReplyPart(
   // How each person who speaks or acts in the part speaks, whole, once per person.
   const peopleOut: JsonObject[] = [];
   for (const c of peopleOrdered) {
-    const voice = voiceOf(deps.store, scope.user, scope.chat, c.id);
+    const voice = await voiceOf(deps.store, scope.user, scope.chat, c.id);
     if (voice !== null) peopleOut.push({ name: c.name, voice });
   }
 
@@ -609,8 +610,12 @@ export async function renderReplyPart(
     }
     if (name === "" && allCharacters.length > 0) {
       const worldCtx = await loadWorldCtx();
-      const userChar = allCharacters.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c, turnId, worldCtx));
-      if (userChar !== undefined) name = userChar.name;
+      for (const c of allCharacters) {
+        if (await isUserCharacter(deps.store, scope.user, scope.chat, c, turnId, worldCtx)) {
+          name = c.name;
+          break;
+        }
+      }
     }
     if (name === "") {
       try {

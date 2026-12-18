@@ -184,10 +184,10 @@ export function turnArea(takes: TurnTakes): TurnArea {
    * swipe's hold is the state its parent left and never the replaced attempt's records), or at the chat's head with `turn` undefined;
    * none at the world's start (`turn` null), or for a chat RPE has not played, which has no record.
    */
-  const covered = (chat: string, turn?: string | null): ReadonlySet<string> => {
+  const covered = async (chat: string, turn?: string | null): Promise<ReadonlySet<string>> => {
     const { store } = made();
-    if (turn === null || store.user(owner()).chat(chat) === null) return new Set();
-    return storyCoverage({ store, user: owner(), chat, turn: turn ?? null }).covered;
+    if (turn === null || (await store.user(owner()).chat(chat)) === null) return new Set();
+    return (await storyCoverage({ store, user: owner(), chat, turn: turn ?? null })).covered;
   };
   /** The user's books as the lore reads them: through the door's reads and its search index, once it is set up for a Lumiverse. */
   const booksNow = (): LoreBooks => {
@@ -287,13 +287,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
           const { lead, window } = await chatSettings(ask.chat);
           if (window.size === null && window.tokens === null) return null;
           if (window.tokens === null && ask.span !== undefined && ask.span() <= window.size!) return null;
-          return (await cutWindow(ask.chat, await ask.path(), window, lead, covered(ask.chat, (await ask.follows())?.turn ?? null))).first;
+          return (await cutWindow(ask.chat, await ask.path(), window, lead, await covered(ask.chat, (await ask.follows())?.turn ?? null))).first;
         },
         // The window as a page shows it, read at the chat's head: whether it is on, the first message the prompt holds past its cut (`firstHeld`:
         // where agents may read hidden messages, past the hidden ones after it), and what the story has covered.
         windowView: async (chat, path) => {
           const { lead, window, hiddenReadable } = await chatSettings(chat);
-          const held = covered(chat);
+          const held = await covered(chat);
           if (window.size === null && window.tokens === null) return { on: false, first: null, covered: held };
           const cut = (await cutWindow(chat, path, window, lead, held)).first;
           const kept = cut === null ? 0 : path.findIndex((m) => m.id === cut.id);
@@ -363,7 +363,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
             room: window === null ? null : window - (reply ?? settings.reserve),
             count: async (prompt) => models.count(scope, connection, promptOf(prompt as Parameters<typeof promptOf>[0], limits.pictures?.takes === true).messages),
             covered: async (ids, turn) => {
-              const held = covered(chat, turn);
+              const held = await covered(chat, turn);
               return ids.every((id) => held.has(id));
             },
           };

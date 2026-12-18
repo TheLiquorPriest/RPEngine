@@ -13,7 +13,7 @@ export const LORE_INDEX_FILE = "LORE-INDEX.md";
 /** Where the readable index is written, and in whose words. */
 export interface LoreIndexFile {
   /** The chat's folder on disk; null while the chat has none. */
-  folder(user: string, chat: string): string | null;
+  folder(user: string, chat: string): Promise<string | null> | string | null;
   /** The answers' lines in force for the chat. */
   lines(at: LoreAt): Promise<LinesPart | undefined>;
 }

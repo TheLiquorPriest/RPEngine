@@ -687,7 +687,7 @@ async function perceiveTable(args: JsonObject, call: CastCall, player: boolean):
   }
 
   // Determine the beat name and take version for this table window.
-  const ledgerBeat = turn !== null ? (call.deps.ledger?.tableBeat?.(call.scope.user, turn, rootWin.name) ?? null) : null;
+  const ledgerBeat = turn !== null ? ((await call.deps.ledger?.tableBeat?.(call.scope.user, turn, rootWin.name)) ?? null) : null;
   const sortedParts = [...rootWin.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const retakePart = sortedParts.findLast((p) => /^(?:retake|take[-_\s]?\d+)$/i.test(p.name));
   const primaryPart = sortedParts.find((p) => !/^(?:retake|take[-_\s]?\d+)$/i.test(p.name));
@@ -1087,7 +1087,7 @@ async function perceiveLanded(args: JsonObject, call: CastCall, player: boolean)
   // An owed job has a session of its own, not the session that holds this turn's windows.
   let searchScope: Scope = { ...call.scope, turn: targetTurn };
   if (call.deps.windows?.playSession !== undefined) {
-    const session = call.deps.windows.playSession(searchScope);
+    const session = await call.deps.windows.playSession(searchScope);
     if (session === null) return reply.data({ refused: "no_reply" }).line("landed_no_reply").fail();
     searchScope = { ...searchScope, session };
   }

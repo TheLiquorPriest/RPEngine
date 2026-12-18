@@ -154,8 +154,8 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
     const castPersonByRef = new Map<string, string>();
     const u = deps.store.user(scope.user);
     if ((await u.chat(scope.chat)) !== null) {
-      const chats = chatLine(u, scope.chat);
-      const chars = charactersOf(deps.store.db, scope.user, chats);
+      const chats = await chatLine(u, scope.chat);
+      const chars = await charactersOf(deps.store.db, scope.user, chats);
       for (const c of chars) {
         if (c.person !== null) castPersonByRef.set(`cast:${c.id}`, `entity:${c.person}`);
       }
@@ -172,7 +172,7 @@ export function createNearLook(deps: NearLookDeps): NearLookPort {
           }
         }
         if (NEAR_CAST_OPS.has(ask.kind)) {
-          const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), (agent as import("../shared/api").AgentRef).job ?? null);
+          const castRec = await CastRecord.read(deps.store, scope.user, await castAt(u, scope.chat, scope.turn ?? null), (agent as import("../shared/api").AgentRef).job ?? null);
           const queryTokens = nearTokens([ask.name, ask.words ?? ""].join(" "));
           for (const c of chars) {
             if (!namesNear(ask.name, c.name, nearDistance)) continue;

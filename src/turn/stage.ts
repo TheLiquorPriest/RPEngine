@@ -35,10 +35,10 @@ import { namesOf } from "../story/kit";
 
 
 /** Only bindings present in this fold can join a scene name or cast id to a moving person. */
-export function stagePeople(store: Store, u: UserStore, chat: string, state: StoreState) {
+export async function stagePeople(store: Store, u: UserStore, chat: string, state: StoreState) {
   const items = castSlice(state.areas).items;
-  const chats = Object.keys(items).length === 0 ? [] : chatLine(u, chat);
-  const cast = chats.length === 0 ? [] : charactersOf(store.db, u.id, chats).filter((c) => Object.hasOwn(items, c.id));
+  const chats = Object.keys(items).length === 0 ? [] : await chatLine(u, chat);
+  const cast = chats.length === 0 ? [] : (await charactersOf(store.db, u.id, chats)).filter((c) => Object.hasOwn(items, c.id));
   const doc = store.env.worlds(state.world.revision);
   const ctx = doc && store.env.registry.context(doc, state.world);
   const byPerson = new Map(cast.flatMap((c) => c.person === null ? [] : [[c.person, c] as const]));
@@ -60,7 +60,7 @@ export function stagePeople(store: Store, u: UserStore, chat: string, state: Sto
   return resolve;
 }
 
-type People = ReturnType<typeof stagePeople>;
+type People = Awaited<ReturnType<typeof stagePeople>>;
 
 /** A named observer may be elsewhere. A subsequent move out takes them off the current roster. */
 export function presentNames(state: StoreState, scene: StoryItem, place: string | null, people: People): string[] {
@@ -213,7 +213,7 @@ function sceneOf(record: StoryRecord): StoryItem | null {
 }
 
 /** The stage from the open scene (if any) and the state the turn left: R-56. */
-function stageOf(store: Store, state: StoreState, scene: StoryItem | null, people: ReturnType<typeof stagePeople>): Stage {
+function stageOf(store: Store, state: StoreState, scene: StoryItem | null, people: People): Stage {
   const doc = store.env.worlds(state.world.revision);
   const time = doc !== undefined && clockRecorded(state) ? formatClock(calendarOf(doc), state.world.clock) : null;
   const words = scene?.fields.place;
@@ -310,7 +310,7 @@ async function playedStage(store: Store, u: UserStore, line: StoryAt, turn: stri
   const node = shown?.turn === turn && shown.own === false ? shown.node ?? undefined : undefined;
   const end = await u.stateAt(turn, node);
   const start = async () => (await u.startOf(turn, node)).state;
-  const people = stagePeople(store, u, at.chat, end.state);
+  const people = await stagePeople(store, u, at.chat, end.state);
   const stage = stageOf(store, end.state, sceneOf(new StoryRecord(at, storySliceOf(end.state))), people);
   stage.participants = await participantsIn(store, u, at, turn, end, start, people, countedOn(stage).who);
   return stage;
@@ -325,13 +325,13 @@ export async function stageAt(store: Store, user: string, chat: string, turn: st
     const key = `${await u.stateKey(chat, turn)}\u0000${await u.pathStamp(chat)}`;
     const hit = getBounded(memo.stages, key);
     if (hit !== undefined) return cloneStage(hit);
-    const stage = await playedStage(store, u, storyAt(u, chat, turn), turn);
+    const stage = await playedStage(store, u, await storyAt(u, chat, turn), turn);
     if (!stage) return null;
     putBounded(memo.stages, key, cloneStage(stage));
     return stage;
   }
   const state = (await u.projectedHead(chat)).state;
-  return stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, null), storySliceOf(state))), stagePeople(store, u, chat, state));
+  return stageOf(store, state, sceneOf(new StoryRecord(await storyAt(u, chat, null), storySliceOf(state))), await stagePeople(store, u, chat, state));
 }
 
 /** The name of the stretch that is the part of the open scene the prompt's window holds (`chat:history[scene-window]`, plan 3.2 §6.6). */
@@ -348,7 +348,7 @@ export const SCENE_WINDOW = "scene-window";
  */
 export async function namedStretches(store: Store, user: string, chat: string, turn: string | null, kept: string | null = null): Promise<Record<string, HistoryRange>> {
   if ((await store.user(user).chat(chat)) === null) return {};
-  const record = StoryRecord.read(store, user, storyAt(store.user(user), chat, turn));
+  const record = await StoryRecord.read(store, user, await storyAt(store.user(user), chat, turn));
   const scene = record.current("scene");
   const from = scene === null || scene.closedBy !== null ? null : record.startOf(scene);
   if (from === null) return {};
@@ -371,7 +371,7 @@ export async function stagesAt(store: Store, user: string, chat: string, turns: 
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
-    const at = storyAt(u, chat, deepest);
+    const at = await storyAt(u, chat, deepest);
     for (const turn of at.turns) {
       if (!left.delete(turn)) continue;
       const key = `${await u.stateKey(chat, turn)}\u0000${stamp}`;
@@ -419,7 +419,7 @@ export async function scenesOf(store: Store, user: string, chat: string, turns: 
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
-    const at = storyAt(u, chat, deepest);
+    const at = await storyAt(u, chat, deepest);
     for (const turn of at.turns) {
       if (!left.delete(turn)) continue;
       const key = `${await u.foldKey(turn)}\u0000${chat}\u0000${stamp}`;
@@ -446,7 +446,7 @@ export async function scenesOfOffThread(store: Store, user: string, chat: string
 export async function closedScenesAt(store: Store, user: string, chat: string, turn: string | null): Promise<Map<string, SceneRef>> {
   const u = store.user(user);
   if ((await u.chat(chat)) === null) return new Map();
-  const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
+  const record = await StoryRecord.read(store, user, await storyAt(u, chat, turn));
   return new Map(record.of("scene").flatMap((scene) => (scene.closedBy === null ? [] : [[scene.id, sceneRef(scene)] as const])));
 }
 
@@ -459,7 +459,7 @@ export async function closedScenesAt(store: Store, user: string, chat: string, t
 export async function scenesClosedIn(store: Store, user: string, chat: string, turn: string): Promise<ClosedScene[]> {
   const u = store.user(user);
   if ((await u.chat(chat)) === null) return [];
-  const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
+  const record = await StoryRecord.read(store, user, await storyAt(u, chat, turn));
   const after = record.at.messages.length;
   const unsaved = record.at.replyOf(turn) === null;
   const spans = record.spans("scene");
@@ -487,7 +487,7 @@ export async function scenesAcross(store: Store, user: string, chat: string, at:
   const out = new Map<string, string | null>();
   const u = store.user(user);
   if ((await u.chat(chat)) === null) return out;
-  const record = StoryRecord.read(store, user, storyAt(u, chat, at));
+  const record = await StoryRecord.read(store, user, await storyAt(u, chat, at));
   const spans = [...record.spans("scene")].flatMap(([id, span]) => {
     const scene = record.items.get(id);
     return scene === undefined || span.from === null ? [] : [{ scene, from: span.from, to: span.to ?? span.from }];

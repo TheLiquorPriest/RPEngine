@@ -22,16 +22,16 @@ export const CARRIED_PART = "carried";
 export const RECORD_PART = "turn-record";
 
 /** The Author's record of the scope's turn on its path, every field as `story_query` answers with it; null when the turn wrote none. */
-export function turnRecordFields(store: Store, scope: Scope & { turn: string }): JsonObject | null {
-  const record = StoryRecord.read(store, scope.user, storyAt(store.user(scope.user), scope.chat, scope.turn));
+export async function turnRecordFields(store: Store, scope: Scope & { turn: string }): Promise<JsonObject | null> {
+  const record = await StoryRecord.read(store, scope.user, await storyAt(store.user(scope.user), scope.chat, scope.turn));
   const id = keyedItemId("record", scope.turn);
   const item = record.of("record").find((i) => i.id === id);
-  return item === undefined ? null : itemView(record, item, storyClock(store, scope.user, scope.chat, scope.turn), allSpans(record));
+  return item === undefined ? null : itemView(record, item, await storyClock(store, scope.user, scope.chat, scope.turn), allSpans(record));
 }
 
 /** Writes the scope's turn's record to its folder; gives the path written, or null when there is nothing to write, no layout for it, or nowhere named to write it. */
 export async function writeTurnRecord(files: TreeFiles, store: Store, scope: Scope & { turn: string }): Promise<string | null> {
-  const fields = turnRecordFields(store, scope);
+  const fields = await turnRecordFields(store, scope);
   if (fields === null) return null;
   const guidance = loadGuidance(files, scope);
   const [carried, layout] = await Promise.all([guidance.part(CARRIED_PART), guidance.part(RECORD_PART)]);

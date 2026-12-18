@@ -229,7 +229,7 @@ export interface EngineDeps {
   /** The quests' settings for the chat (`quests:` in its config): how many beats a quest's history gives; absent, their defaults. */
   quests?: Partial<QuestsSettings>;
   /** The characters whose knowledge names a quest or one of its stages by ref (the cast's), at a turn of the chat (null: its head); absent: none. */
-  questHolders?(user: string, chat: string, turn: string | null, quest: string): QuestHolder[];
+  questHolders?(user: string, chat: string, turn: string | null, quest: string): Promise<QuestHolder[]> | QuestHolder[];
   /** What a place's record reads of the lore: the entries bound to a place and each as Lumiverse holds it now, for the base a call writes and the sources a place shows. Absent: no entry is bound to any place. */
   placeSources?: PlaceSourcesReader;
   /** Bound titles and revisions in one authorized lore read within this query. */

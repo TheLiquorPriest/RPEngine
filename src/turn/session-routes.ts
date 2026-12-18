@@ -417,7 +417,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
   /** A session as the page shows it: RPH's view (for a closed one, what closed it and when, as RPH says), for a scene's session the id of the scene it was opened for, and for a standing session its human display name and sheet link. */
   const shown = async (user: string, view: SessionView, namer?: ChatSessionNamer): Promise<Infer<typeof sessionShown>> => {
     const scene = view.kind === "scene" ? (await turns.store.user(user).session(view.id))?.scene : undefined;
-    const standingName = view.kind === "standing" ? (namer ?? new ChatSessionNamer(turns.store, user, view.chat)).resolve({ key: view.key ?? null, definition: view.agent ?? null }) : undefined;
+    const standingName = view.kind === "standing" ? (namer ?? (await ChatSessionNamer.createOffThread(turns.store, user, view.chat))).resolve({ key: view.key ?? null, definition: view.agent ?? null }) : undefined;
     return {
       ...view,
       ...(scene === undefined || scene === "" ? {} : { scene }),

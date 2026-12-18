@@ -54,12 +54,12 @@ export interface BeatViewDeps {
 }
 
 /** Whether a cast character holds any record of their own (a casting, any cast item on the path, or any base part). */
-function hasOwnRecord(store: Store, user: string, chat: string, record: CastRecord, character: Character): boolean {
+async function hasOwnRecord(store: Store, user: string, chat: string, record: CastRecord, character: Character): Promise<boolean> {
   if (castingInForce(record, character) !== null) return true;
   for (const item of record.items.values()) {
     if (item.character === character.id && !item.dropped) return true;
   }
-  return baseOf(store.db, user, character.id, chat).size > 0;
+  return (await baseOf(store.db, user, character.id, chat)).size > 0;
 }
 
 /** Escapes special regex characters for matching a beat name in a helper's task/message. */
@@ -106,9 +106,10 @@ export async function renderCastBeat(
 
   const user = deps.store.user(scope.user);
   const turn = scope.turn ?? null;
-  const chats = user.chat(scope.chat) !== null ? chatLine(user, scope.chat) : [scope.chat];
-  const record = user.chat(scope.chat) !== null ? CastRecord.read(deps.store, scope.user, castAt(user, scope.chat, turn), agent.job ?? null) : null;
-  const allChars = user.chat(scope.chat) !== null ? charactersOf(deps.store.db, scope.user, chats) : [];
+  const hasChat = (await user.chat(scope.chat)) !== null;
+  const chats = hasChat ? await chatLine(user, scope.chat) : [scope.chat];
+  const record = hasChat ? await CastRecord.read(deps.store, scope.user, await castAt(user, scope.chat, turn), agent.job ?? null) : null;
+  const allChars = hasChat ? await charactersOf(deps.store.db, scope.user, chats) : [];
   const groups = record !== null ? groupsOn(record, allChars) : new Map();
 
   const resolved = new Map<string, Character>();
@@ -122,10 +123,10 @@ export async function renderCastBeat(
     const bare = key.replace(/^@/, "");
     if (bare.startsWith("character:")) {
       const target = bare.slice("character:".length);
-      const found = user.chat(scope.chat) !== null ? findCharacter(deps.store.db, scope.user, chats, target) : null;
+      const found = hasChat ? await findCharacter(deps.store.db, scope.user, chats, target) : null;
       if (found === null) {
         addUncast(target);
-      } else if (record !== null && hasOwnRecord(deps.store, scope.user, scope.chat, record, found)) {
+      } else if (record !== null && (await hasOwnRecord(deps.store, scope.user, scope.chat, record, found))) {
         if (!resolved.has(found.id)) resolved.set(found.id, found);
       } else {
         addUncast(found.name);
@@ -137,7 +138,7 @@ export async function renderCastBeat(
         addUncast(target);
       } else {
         for (const member of group.members) {
-          if (record !== null && hasOwnRecord(deps.store, scope.user, scope.chat, record, member.character)) {
+          if (record !== null && (await hasOwnRecord(deps.store, scope.user, scope.chat, record, member.character))) {
             if (!resolved.has(member.character.id)) resolved.set(member.character.id, member.character);
           } else {
             addUncast(member.character.name);

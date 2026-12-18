@@ -120,7 +120,7 @@ export async function charactersOf(db: PgQueryable, user: string, chats: readonl
     `WITH RECURSIVE ${SEEN}
 SELECT c.id, c.chat, c.name, c.person, c.created,
   (SELECT p.casting FROM character_pin p WHERE p."user" = c."user" AND p."character" = c.id AND EXISTS (SELECT 1 FROM line l WHERE l.id = p.chat AND p.created <= l.cut) ORDER BY p.n DESC LIMIT 1) AS pinned
-FROM "character" c WHERE c."user" = $1 AND c.chat IN (SELECT jsonb_array_elements_text($3::jsonb)) ORDER BY c.n`,
+FROM "character" c WHERE c."user" = $1 AND c.chat IN (SELECT jsonb_array_elements_text(($3::text)::jsonb)) ORDER BY c.n`,
     [user, chats[0] ?? "", JSON.stringify(chats)],
   );
   return rows.map((r) => ({ id: r.id, chat: r.chat, name: r.name, pinned: r.pinned as Casting | null, person: r.person, created: r.created }));

@@ -42,7 +42,7 @@ export async function prepareBases(call: Call, asked: readonly Asked[]): Promise
     for (const entry of entriesNamed(a)) if (!named.has(entry)) named.set(entry, (await read.entry({ user: call.scope.user, chat: call.scope.chat }, entry))?.revision ?? null);
   }
   NAMED.set(call, named);
-  const reading = Reading.of(call);
+  const reading = await Reading.of(call);
   if (!(reading instanceof Reading)) return;
   const drawn = new Map<string, Record<string, string>>();
   for (const a of wanted) {

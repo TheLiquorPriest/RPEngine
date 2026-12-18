@@ -816,7 +816,7 @@ export class LoreIndex {
    */
   private async keepFile(at: LoreAt, entries: readonly IndexedEntry[]): Promise<boolean> {
     const file = this.deps.file;
-    const folder = file?.folder(at.user, at.chat) ?? null;
+    const folder = (await file?.folder(at.user, at.chat)) ?? null;
     if (file === undefined || folder === null) return false;
     const chat = `${at.user}\u0000${at.chat}`;
     try {

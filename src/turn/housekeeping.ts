@@ -162,7 +162,7 @@ async function currentSceneContext(turns: Turns, user: string, chat: string): Pr
 
   if (hasChat) {
     try {
-      const story = StoryRecord.read(turns.store, user, storyAt(u, chat, null));
+      const story = await StoryRecord.read(turns.store, user, await storyAt(u, chat, null));
       const current = story.current("scene");
       if (current !== null && current.closedBy === null) {
         sceneId = current.id;

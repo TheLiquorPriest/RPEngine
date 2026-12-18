@@ -113,26 +113,8 @@ export const TASKS = {
   /**
    * Pure-CPU fold offload (`StoreOptions.offloadFold`): zero database handles cross to the worker thread.
    */
-  offloadFold: async (input: OffloadFoldInput): Promise<OffloadFoldOutput> => {
-    const [{ foldSteps }, { indexAreas }, { snapshotRows }, { createRegistry }, { ALL_PACKS }, { STORE_AREAS }] = await Promise.all([
-      import("../../store/fold"),
-      import("../../store/areas"),
-      import("../../store/snapshot"),
-      import("../../engine/registry-impl"),
-      import("../../packs/index"),
-      import("../../turn/store-areas"),
-    ]);
-    const env = { registry: createRegistry(ALL_PACKS), worlds: () => undefined, areas: indexAreas(STORE_AREAS) };
-    const snapshots: OffloadFoldOutput["snapshots"] = [];
-    let count = 0;
-    const { state, upto, notApplied, rebased } = foldSteps(env, input.start, input.steps, (step, st, u, na, rb) => {
-      count++;
-      if (input.snapshotEvery > 0 && count % input.snapshotEvery === 0) {
-        snapshots.push([step.node, u, snapshotRows(st, na, rb)]);
-      }
-    });
-    return { state, upto, notApplied, rebased, snapshots };
-  },
+  offloadFold: async (input: OffloadFoldInput): Promise<OffloadFoldOutput> =>
+    (await import("../../turn/store-areas")).runOffloadFold(input),
   /** A large library's catalogue (`Lore.catalog`): each entry's id, title, keys, size, how it activates, revision and public text, from the rows alone. */
   catalogue: async (input: CatalogueInput) => (await import("../../lore/lore")).catalogueOf(input),
   /** One step of Build's Playtest or Check world, played by the pure engine on a thread (`worker/background-lane.ts`). */

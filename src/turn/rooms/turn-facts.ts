@@ -649,7 +649,7 @@ export class TurnFacts extends OwedWork {
       try {
         const u = this.d.store.user(user);
         if ((await u.chat(chat)) !== null) {
-          const found = charactersOf(this.d.store.db, user, chatLine(u, chat)).find((c) => c.id === charId);
+          const found = (await charactersOf(this.d.store.db, user, await chatLine(u, chat))).find((c) => c.id === charId);
           if (found !== undefined) return found.name;
         }
       } catch {

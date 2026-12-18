@@ -49,7 +49,7 @@ export interface ToolReads {
   readBytes?: number;
   readSources?: number;
   owner?: () => string | null;
-  scope?: () => Scope;
+  scope?: () => Promise<Scope> | Scope;
 }
 
 export interface ReadBrief {
@@ -183,8 +183,8 @@ export async function readMark(store: Store, scope: Scope, version: Pick<ReadBri
 export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortSignal | undefined,
   work: (brief: ReadBrief, signal: AbortSignal) => Promise<T>, version: Pick<ReadBrief, "trial" | "job"> = {}): Promise<T> {
   const { workers, store, files, stopping } = reads;
-  const authorized = () => {
-    const at = reads.scope?.();
+  const authorized = async () => {
+    const at = await reads.scope?.();
     if ((reads.owner && reads.owner() !== scope.user) ||
         (at && (at.user !== scope.user || at.chat !== scope.chat || at.session !== scope.session || at.turn !== scope.turn))) throw new ReadRefused("stale");
   };
@@ -215,10 +215,10 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
     let release: (() => void) | undefined;
     try {
       active.throwIfAborted();
-      authorized();
+      await authorized();
       release = await workers.waitRead(scope.user, active);
       active.throwIfAborted();
-      authorized();
+      await authorized();
       const mark = await readMark(store, scope, version);
       const levels = files && await portTexts({
         layers: (at) => files.layers(at),
@@ -236,12 +236,12 @@ export async function admitted<T>(reads: ToolReads, scope: Scope, signal: AbortS
       release = undefined;
       const result = await work(brief, active);
       active.throwIfAborted();
-      authorized();
+      await authorized();
       await checkRead(brief, store, scope);
       if (verification.has(brief)) {
         await verifyRead(brief, active);
         active.throwIfAborted();
-        authorized();
+        await authorized();
         await checkRead(brief, store, scope);
       }
       return result;

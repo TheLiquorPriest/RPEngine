@@ -96,7 +96,7 @@ export async function queryQuestsResult(call: Call, reading: Reading, said: unkn
   }
   const turn = reading.turn;
   const record = new StoryRecord(await storyAt(call.deps.store, call.scope.chat, turn?.id ?? null), storySliceOf(reading.state), slice);
-  const sources = (call.deps.placeSources?.recordBindings?.(call.scope.user, questRef(view.id)) ?? []).map((b) => ({ entry: b.entry, aspect: b.aspect, title: null as string | null }));
+  const sources = ((await call.deps.placeSources?.recordBindings?.(call.scope.user, questRef(view.id))) ?? []).map((b) => ({ entry: b.entry, aspect: b.aspect, title: null as string | null }));
   const settings = { ...QUESTS_DEFAULTS, ...(call.deps.quests ?? {}) };
   const shown: JsonObject = questRead({
     view,
@@ -109,7 +109,7 @@ export async function queryQuestsResult(call: Call, reading: Reading, said: unkn
     settings,
     sources,
     engine: view.world && Object.hasOwn(tracks, view.id) ? engineOf(reading, view.id, tracks[view.id] as TrackDef) : {},
-    holders: call.deps.questHolders?.(call.scope.user, call.scope.chat, turn?.id ?? null, view.id) ?? [],
+    holders: (await call.deps.questHolders?.(call.scope.user, call.scope.chat, turn?.id ?? null, view.id)) ?? [],
     messageOf: (item) => record.beatAt(item),
   });
   return { kind: "data", data: shown };

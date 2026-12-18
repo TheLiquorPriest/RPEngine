@@ -332,7 +332,7 @@ export class Intake implements TurnPlayer, ChatChanges {
     const keep = isRecord(cut) && isRecord(cut.keep) && typeof cut.keep.id === "string" ? cut.keep.id : null;
     const read = (await this.d.reads()?.path(chat)) ?? null;
     if (read === null) return { edge: keep, hiddenReadable };
-    const steps = withRpeMarks(read, this.d.hide.rpeHidden(user, chat));
+    const steps = withRpeMarks(read, await this.d.hide.rpeHidden(user, chat));
     const hidden = steps.flatMap((s) => (s.hidden === true ? [s.id] : []));
     const hiddenByRpe = steps.flatMap((s) => (s.hidden === "rpe" ? [s.id] : []));
     const first = isRecord(cut) && isRecord(cut.trimmed) ? (keptFirst(cut as unknown as TaggedTurn["cut"], read)?.id ?? null) : keep;
@@ -347,7 +347,7 @@ export class Intake implements TurnPlayer, ChatChanges {
     const steps = edge === null || reads === null ? null : await reads.path(chat);
     const kept = steps === null ? -1 : steps.findIndex((s) => s.id === edge);
     if (part?.format !== "template" || kept <= 0) return { text: "", tokens: 0, budget: settings.storySoFar.tokens, leftOut: [] };
-    return storySoFar({ record: storyRecordParts({ store: this.d.store, user, chat, turn: null }), keptFrom: kept, settings: settings.storySoFar, tokens: tokenCount(settings.charsPerToken), layout: part });
+    return storySoFar({ record: await storyRecordParts({ store: this.d.store, user, chat, turn: null }), keptFrom: kept, settings: settings.storySoFar, tokens: tokenCount(settings.charsPerToken), layout: part });
   }
   async stopAdapter(user: string, turn: string, traceRun: string) {
     const run = this.d.runs.running(user, turn);

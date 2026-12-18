@@ -93,7 +93,7 @@ export async function revisedText(deps: RevisionViewDeps, scope: Scope, row: Rev
   const fields: Fields = { asked: row.asked, turn: row.revises, attempt: row.turn };
   if (revised === null) return part.render(fields).text.trim();
   const reply = await deps.reply(scope.user, revised.id);
-  const record = StoryRecord.read(deps.store, scope.user, storyAt(u, revised.chat, revised.id));
+  const record = await StoryRecord.read(deps.store, scope.user, await storyAt(u, revised.chat, revised.id));
   const beats = record.of("beat").flatMap((b) => (b.opened === revised.id && typeof b.fields.text === "string" ? [{ text: b.fields.text }] : []));
   const lanes = new Map<Lane, JsonObject[]>();
   for (const { change, copy } of copiesOf(await u.changes(revised.id), await u.changes(row.turn))) {
@@ -121,10 +121,10 @@ export async function livedText(deps: RevisionViewDeps, scope: Scope, row: Revis
   const counted = new Map<string, number>();
   for (const s of stretches) counted.set(s.key, (counted.get(s.key) ?? 0) + 1);
   const u = deps.store.user(scope.user);
-  const line = chatLine(u, scope.chat);
+  const line = await chatLine(u, scope.chat);
   // The cast's record writes name the character they are of (`cast.write`'s `character`).
   const touched = [...new Set((await u.changes(row.revises)).flatMap((c) => (c.op === "cast.write" && typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.character === "string" ? [c.value.character] : [])))];
-  const characters = touched.map((id) => ({ key: `character:${id}`, name: findCharacter(deps.store.db, scope.user, line, id)?.name ?? id }));
+  const characters = await Promise.all(touched.map(async (id) => ({ key: `character:${id}`, name: (await findCharacter(deps.store.db, scope.user, line, id))?.name ?? id })));
   const sessions = [...counted].map(([key, stretches]) => ({ key, stretches }));
   return part.render({ turn: row.revises, ...(sessions.length > 0 ? { sessions } : {}), ...(characters.length > 0 ? { characters } : {}), ...(sessions.length + characters.length === 0 ? { none: true } : {}) }).text.trim();
 }
