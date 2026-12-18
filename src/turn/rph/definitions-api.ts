@@ -502,7 +502,7 @@ export function definitionReads(
     if (whole?.path.endsWith(".md") && !defs.off.has("agents/" + name)) push({ kind: "definition", part: name, level: whole.level, path: whole.path, hash: whole.hash, text: whole.text, where: "opening" });
     if (own?.path.endsWith(".md")) push({ kind: "definition", part: own.name, level: own.level, path: own.path, hash: own.hash, text: own.text, where: "opening" });
     for (const p of extraAfter) push({ kind: "definition", part: p.name, level: p.level, path: p.path, hash: p.hash, text: p.text, where: "opening" });
-    for (const key of agent ? agent.reads : on(context.reads)) {
+    for (const key of agent ? agent.reads : on(partsObj?.agent.header.reads ?? context.reads)) {
       if (key === "rules" || defs.off.has(key)) continue;
       for (const layer of [...layers].reverse()) {
         const path = layer.mount + key + ".md", row = await readFileOf(scope, path, memo);

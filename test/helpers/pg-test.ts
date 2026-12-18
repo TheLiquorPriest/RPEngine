@@ -2,11 +2,51 @@
 // Boots one local zero-DBA PostgreSQL 17.x cluster per test process with a pre-migrated
 // template database (`rpe_test_tpl`), cloning an isolated database per test in ~15 ms.
 
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensurePostgresConnection, type PostgresHandle, type PostgresStorageStatus } from "rp-harness";
 import { ensureRpePostgresSchema, openRpePgPool, PgDb } from "../../src/store/postgres";
+
+function findPgCtl(): string | null {
+  const envDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN;
+  if (envDir) {
+    const candidate = join(envDir, "pg_ctl");
+    if (existsSync(candidate)) return candidate;
+  }
+  const cacheRoot = join(homedir(), ".local", "share", "rpe", "pg-bin");
+  if (existsSync(cacheRoot)) {
+    const arch = `${process.arch === "arm64" ? "aarch64" : process.arch}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-gnu"}`;
+    const candidate = join(cacheRoot, `17.12.0-${arch}`, "bin", "pg_ctl");
+    if (existsSync(candidate)) return candidate;
+  }
+  return "pg_ctl";
+}
+
+function stopClusterSync(rootDir: string): void {
+  const dataDir = join(rootDir, "pg", "data");
+  const pidFile = join(dataDir, "postmaster.pid");
+  if (existsSync(pidFile)) {
+    const pgCtl = findPgCtl();
+    if (pgCtl) {
+      spawnSync(pgCtl, ["stop", "-D", dataDir, "-m", "immediate", "-w", "-t", "5"], { stdio: "ignore" });
+    }
+    if (existsSync(pidFile)) {
+      try {
+        const pid = Number.parseInt(readFileSync(pidFile, "utf8").split(/\r?\n/, 1)[0] ?? "", 10);
+        if (Number.isInteger(pid) && pid > 1) process.kill(pid, "SIGTERM");
+      } catch {
+        // Ignore already-stopped postmaster.
+      }
+    }
+  }
+  try {
+    rmSync(rootDir, { recursive: true, force: true });
+  } catch {
+    // Best-effort temp cleanup.
+  }
+}
 
 interface SharedCluster {
   readonly rootDir: string;
@@ -45,19 +85,54 @@ async function getSharedCluster(): Promise<SharedCluster> {
         await tplDb.close();
       }
 
-      const cleanup = () => {
+      let cleaned = false;
+      const cleanupSync = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (!databaseUrl) stopClusterSync(rootDir);
+        else {
+          try {
+            rmSync(rootDir, { recursive: true, force: true });
+          } catch {
+            // Ignore cleanup failure.
+          }
+        }
+      };
+      const cleanupAsync = () => {
+        if (cleaned) return;
         void admin.close().catch(() => {}).finally(() => {
-          rmSync(rootDir, { recursive: true, force: true });
+          cleanupSync();
         });
       };
-      process.once("beforeExit", cleanup);
-      process.once("SIGINT", () => { cleanup(); process.exit(130); });
-      process.once("SIGTERM", () => { cleanup(); process.exit(143); });
+      process.once("exit", cleanupSync);
+      process.once("beforeExit", cleanupAsync);
+      process.once("SIGINT", () => { cleanupSync(); process.exit(130); });
+      process.once("SIGTERM", () => { cleanupSync(); process.exit(143); });
 
       return { rootDir, admin, templateDb };
     })();
   }
   return await sharedPromise;
+}
+
+/**
+ * Stops the per-process test PostgreSQL cluster (if owned by this process) and removes its
+ * temp directory. Called from `test/preload.ts` `afterAll` so every test file leaves zero
+ * running `postgres` processes and zero leftovers in `TMPDIR`.
+ */
+export async function closeTestPgCluster(): Promise<void> {
+  if (!sharedPromise) return;
+  const current = sharedPromise;
+  sharedPromise = null;
+  try {
+    const cluster = await current;
+    await cluster.admin.sql.unsafe(`DROP DATABASE IF EXISTS "${cluster.templateDb}" WITH (FORCE)`).catch(() => {});
+    await cluster.admin.close().catch(() => {});
+    if (!process.env.RPE_TEST_DATABASE_URL) stopClusterSync(cluster.rootDir);
+    else rmSync(cluster.rootDir, { recursive: true, force: true });
+  } catch {
+    // Ignore already-failed cluster startup.
+  }
 }
 
 export interface TestPgDatabase {

@@ -84,7 +84,6 @@ test("an intervening dependency stops a planned prune and automatic cleanup with
   });
   await tree.writes.run(async (db) => {
     await db.run('INSERT INTO dependency ("user", path, id, rev, scene, body) VALUES ($1, \'private\', \'id\', \'one\', \'landing\', \'{}\')', [user]);
-    await db.run('INSERT INTO evidence_unplaced ("user", source, record) VALUES ($1, \'dependency\', 1) ON CONFLICT DO NOTHING', [user]);
   });
   await expect(plan.take()).rejects.toThrow("unresolved");
   await expect(planPrune(deps(), user, { what: "sessions", chat })).rejects.toThrow("unresolved");

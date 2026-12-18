@@ -697,4 +697,54 @@ export const PG_DDL_HARNESS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS turn_told_turn ON turn_told ("user", turn)`,
   `CREATE INDEX IF NOT EXISTS usage_at ON usage ("user", at)`,
   `CREATE INDEX IF NOT EXISTS world_build_further_chat ON world_build_further ("user", chat, status)`,
+  `CREATE SEQUENCE IF NOT EXISTS public.rpe_evidence_unplaced_seq`,
+  `CREATE OR REPLACE FUNCTION public.rpe_retain_evidence_unplaced() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  rec BIGINT;
+BEGIN
+  IF TG_ARGV[0] = 'seq' THEN
+    rec := NEW.seq;
+  ELSIF TG_ARGV[0] = 'id' THEN
+    rec := NEW.id;
+  ELSE
+    rec := nextval('public.rpe_evidence_unplaced_seq');
+  END IF;
+  INSERT INTO public.evidence_unplaced ("user", source, record)
+  VALUES (NEW."user", TG_TABLE_NAME, rec)
+  ON CONFLICT ("user", source, record) DO NOTHING;
+  RETURN NEW;
+END;
+$$`,
+  `CREATE OR REPLACE FUNCTION public.rpe_lost_evidence_unplaced() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO public.evidence_unplaced ("user", source, record)
+  VALUES (OLD."user", TG_TABLE_NAME, 0)
+  ON CONFLICT ("user", source, record) DO NOTHING;
+  RETURN OLD;
+END;
+$$`,
+  `DROP TRIGGER IF EXISTS retain_evidence_revision ON evidence_revision`,
+  `CREATE TRIGGER retain_evidence_revision AFTER INSERT ON evidence_revision FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('seq')`,
+  `DROP TRIGGER IF EXISTS retain_evidence_edge ON evidence_edge`,
+  `CREATE TRIGGER retain_evidence_edge AFTER INSERT ON evidence_edge FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('seq')`,
+  `DROP TRIGGER IF EXISTS retain_dependency ON dependency`,
+  `CREATE TRIGGER retain_dependency AFTER INSERT ON dependency FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('seq')`,
+  `DROP TRIGGER IF EXISTS retain_delivery ON delivery`,
+  `CREATE TRIGGER retain_delivery AFTER INSERT ON delivery FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('seq')`,
+  `DROP TRIGGER IF EXISTS retain_evidence_cut ON evidence_cut`,
+  `CREATE TRIGGER retain_evidence_cut AFTER INSERT ON evidence_cut FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('gen')`,
+  `DROP TRIGGER IF EXISTS retain_event_inbox ON event_inbox`,
+  `CREATE TRIGGER retain_event_inbox AFTER INSERT ON event_inbox FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('gen')`,
+  `DROP TRIGGER IF EXISTS retain_effect_intent ON effect_intent`,
+  `CREATE TRIGGER retain_effect_intent AFTER INSERT ON effect_intent FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('id')`,
+  `DROP TRIGGER IF EXISTS retain_effect_receipt ON effect_receipt`,
+  `CREATE TRIGGER retain_effect_receipt AFTER INSERT ON effect_receipt FOR EACH ROW EXECUTE FUNCTION public.rpe_retain_evidence_unplaced('seq')`,
+  `DROP TRIGGER IF EXISTS lost_evidence_retention ON evidence_retention`,
+  `CREATE TRIGGER lost_evidence_retention AFTER DELETE ON evidence_retention FOR EACH ROW EXECUTE FUNCTION public.rpe_lost_evidence_unplaced()`,
+  `DROP TRIGGER IF EXISTS changed_evidence_retention ON evidence_retention`,
+  `CREATE TRIGGER changed_evidence_retention AFTER UPDATE ON evidence_retention FOR EACH ROW EXECUTE FUNCTION public.rpe_lost_evidence_unplaced()`,
+  `DROP TRIGGER IF EXISTS lost_evidence_peer ON evidence_peer`,
+  `CREATE TRIGGER lost_evidence_peer AFTER DELETE ON evidence_peer FOR EACH ROW EXECUTE FUNCTION public.rpe_lost_evidence_unplaced()`,
+  `DROP TRIGGER IF EXISTS changed_evidence_peer ON evidence_peer`,
+  `CREATE TRIGGER changed_evidence_peer AFTER UPDATE ON evidence_peer FOR EACH ROW EXECUTE FUNCTION public.rpe_lost_evidence_unplaced()`,
 ];
