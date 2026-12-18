@@ -8,11 +8,15 @@
 import type { Link } from "rp-harness/client";
 import type { SessionSummary } from "rp-harness/contracts";
 import { liveKind, rawRoute, route, RouteError, shape, type LiveHub, type Route } from "../../app";
+import { BG_CONTEXT } from "../../tree/ranged";
+import { registerRphService } from "./definitions-api";
 import { undoRoutes } from "./undo-routes";
 import type { RphService } from "./service";
 
 export const RPH_HEALTH_PATH = "/api/v1/rph/health";
 export const RPH_SESSIONS_PATH = "/api/v1/rph/sessions";
+export const RPH_SESSION_READ_PATH = "/api/v1/rph/sessions/:id/read";
+export const RPH_SESSION_WINDOW_PATH = "/api/v1/rph/sessions/:id/window";
 export const RPH_CHORD_RELAY_PATH = "/api/v1/rph/chord";
 export const RPH_CHORD_WS_PATH = "/api/v1/rph/chord-ws";
 export const RPH_CHORD_WS_LEGACY_PATH = "/chord";
@@ -147,11 +151,20 @@ function createWebSocketChordLink(): {
 
 export function rphRoutes(getService: () => RphService | null, live: LiveHub): { routes: Route[]; closeLinks(): void } {
   const relayLinks = new Map<string, RelayLinkState>();
+  const unregisterService = registerRphService(getService);
 
   const requireService = (): RphService => {
     const svc = getService();
     if (!svc) throw new RouteError(503, "Embedded RPH daemon is not mounted.");
     return svc;
+  };
+
+  const requireOwnedSession = async (svc: RphService, id: string, user: string): Promise<SessionSummary> => {
+    const session = await svc.daemon.catalog.getSession(id);
+    if (!session || session.scope.user !== user) {
+      throw new RouteError(404, "Session not found.");
+    }
+    return session;
   };
 
   const closeRelayLink = (linkId: string, notifyClient: boolean): void => {
@@ -206,32 +219,139 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
     path: RPH_SESSIONS_PATH,
     access: "page",
     group: "sessions",
-    does: "List embedded RPH sessions, supporting ?chat=none for chatless sessions or ?chat=<id> for a specific chat.",
+    does: "List embedded RPH sessions owned by the caller, supporting ?chat=none, ?chat=<id>, ?kind=..., ?archived=..., ?before=<cursor>, and ?limit=...",
     query: {
       chat: opt(T),
       kind: opt(sessionKindShape),
       archived: opt(B),
+      before: opt(T),
       limit: opt(shape.whole({ least: 1 })),
     },
     reply: shape.object({
       sessions: shape.list(sessionSummaryShape),
+      next: opt(T),
     }),
-    async handle({ query }) {
+    async handle({ query, user }) {
       const svc = requireService();
       const limit = query.limit ?? 50;
       const archived = query.archived ?? false;
-      const scope = query.chat === "none"
-        ? { chatNone: true }
-        : query.chat !== undefined
-          ? { chat: query.chat }
-          : undefined;
-      const sessions: SessionSummary[] = await svc.daemon.catalog.listSessions({
+      let before: { updatedAt: number; id: string } | undefined;
+      if (query.before !== undefined) {
+        const match = /^(\d+):(.+)$/.exec(query.before);
+        if (match && Number.isSafeInteger(Number(match[1]))) {
+          before = { updatedAt: Number(match[1]), id: match[2]! };
+        } else {
+          const cursorSession = await svc.daemon.catalog.getSession(query.before);
+          if (!cursorSession || cursorSession.scope.user !== user) return { sessions: [] };
+          before = { updatedAt: cursorSession.updatedAt, id: cursorSession.id };
+        }
+      }
+      const scope = {
+        user,
+        ...(query.chat === "none"
+          ? { chatNone: true as const }
+          : query.chat !== undefined
+            ? { chat: query.chat }
+            : {}),
+      };
+      const rows: SessionSummary[] = await svc.daemon.catalog.listSessions({
         archived,
         ...(query.kind !== undefined ? { kind: query.kind } : {}),
-        ...(scope ? { scope } : {}),
-        limit,
+        scope,
+        ...(before ? { before } : {}),
+        limit: limit + 1,
       });
-      return { sessions };
+      const sessions = rows.slice(0, limit);
+      const last = rows.length > limit ? sessions.at(-1) : undefined;
+      return { sessions, ...(last ? { next: `${last.updatedAt}:${last.id}` } : {}) };
+    },
+  });
+
+  const readSessionRoute = route({
+    method: "GET",
+    path: RPH_SESSION_READ_PATH,
+    access: "page",
+    group: "sessions",
+    does: "Worker-free Read-Plane snapshot of a session conversation (entries, actors, rooms, approvals, questions, context inventory; 0 SessionWorker spawns).",
+    query: {
+      conversationId: opt(shape.whole({ least: 1 })),
+      limit: opt(shape.whole({ least: 1 })),
+      minEntryId: opt(shape.whole({ least: 1 })),
+      maxEntryId: opt(shape.whole({ least: 1 })),
+      order: opt(shape.oneOf("ascending", "descending")),
+    },
+    reply: shape.object({
+      session: sessionSummaryShape,
+      conversationId: N,
+      view: shape.json(),
+      entries: shape.json(),
+      hasEarlier: B,
+      taskGraph: shape.json(),
+      actors: shape.json(),
+      rooms: shape.json(),
+      pendingApprovals: shape.json(),
+      pendingQuestions: shape.json(),
+      contextInventory: shape.json(),
+      activeRun: B,
+      provenance: opt(shape.json()),
+    }),
+    async handle({ params, query, user }) {
+      const svc = requireService();
+      await requireOwnedSession(svc, params.id, user);
+      const result = await svc.daemon.readPlane.readConversation({
+        id: params.id,
+        ...(query.conversationId !== undefined ? { conversationId: query.conversationId } : {}),
+        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        ...(query.minEntryId !== undefined ? { minEntryId: query.minEntryId } : {}),
+        ...(query.maxEntryId !== undefined ? { maxEntryId: query.maxEntryId } : {}),
+        ...(query.order !== undefined ? { order: query.order } : {}),
+      }, BG_CONTEXT as never);
+      if (!result) throw new RouteError(404, "Session not found.");
+      return result as unknown as {
+        session: SessionSummary;
+        conversationId: number;
+        view: import("../../shared/json").JsonValue;
+        entries: import("../../shared/json").JsonValue;
+        hasEarlier: boolean;
+        taskGraph: import("../../shared/json").JsonValue;
+        actors: import("../../shared/json").JsonValue;
+        rooms: import("../../shared/json").JsonValue;
+        pendingApprovals: import("../../shared/json").JsonValue;
+        pendingQuestions: import("../../shared/json").JsonValue;
+        contextInventory: import("../../shared/json").JsonValue;
+        activeRun: boolean;
+        provenance?: import("../../shared/json").JsonValue;
+      };
+    },
+  });
+
+  const windowSessionRoute = route({
+    method: "GET",
+    path: RPH_SESSION_WINDOW_PATH,
+    access: "page",
+    group: "sessions",
+    does: "Worker-free Read-Plane context window inventory for a session (0 SessionWorker spawns).",
+    query: {
+      conversationId: opt(shape.whole({ least: 1 })),
+    },
+    reply: shape.object({
+      items: shape.json(),
+      tokens: opt(N),
+      capacity: opt(N),
+    }),
+    async handle({ params, query, user }) {
+      const svc = requireService();
+      await requireOwnedSession(svc, params.id, user);
+      const inventory = await svc.daemon.readPlane.readContextInventory({
+        id: params.id,
+        ...(query.conversationId !== undefined ? { conversationId: query.conversationId } : {}),
+      }, BG_CONTEXT as never);
+      if (!inventory) throw new RouteError(404, "Session not found.");
+      return inventory as unknown as {
+        items: import("../../shared/json").JsonValue;
+        tokens?: number;
+        capacity?: number;
+      };
     },
   });
 
@@ -442,6 +562,8 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
       ...undoRoutes(getService),
       healthRoute,
       listSessionsRoute,
+      readSessionRoute,
+      windowSessionRoute,
       createSessionRoute,
       relayChordRoute,
       chordWsRoute,
@@ -451,6 +573,7 @@ export function rphRoutes(getService: () => RphService | null, live: LiveHub): {
       mcpDeleteRoute,
     ],
     closeLinks() {
+      unregisterService();
       for (const linkId of [...relayLinks.keys()]) closeRelayLink(linkId, true);
     },
   };
