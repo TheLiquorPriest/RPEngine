@@ -10,7 +10,7 @@
 // asked to start it), so it is known as his after a restart. The table's `gate` column is left from an earlier build, which kept a
 // choice there that nothing reads now: a new row writes 1.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type { Log } from "rp-harness/contracts";
 import type { JobRecords, JobView, RunScope } from "../app/host-contracts";
 import type { Writes } from "./kv";
@@ -23,7 +23,7 @@ export interface Expected {
 }
 
 export interface OwnJobsDeps {
-  db: Database;
+  db: PgDb;
   writes: Writes;
   log: Log;
   now(): number;
@@ -83,7 +83,7 @@ export class OwnJobs {
     if (!assignment && !this.#claimed.delete(key) && this.#claim(view.scope.user, view.scope.chat ?? null, view.agent) === undefined) return;
     const { user, session } = view.scope;
     this.#d.writes
-      .run((db) => db.run("INSERT OR IGNORE INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, 1, ?)", [user, session, view.id, this.#d.now()]), "keeping a job of yours")
+      .run(async (db) => await db.run('INSERT INTO own_job ("user", session, job, gate, started) VALUES ($1, $2, $3, 1, $4) ON CONFLICT ("user", session) DO NOTHING', [user, session, view.id, this.#d.now()]), "keeping a job of yours")
       .catch((error: unknown) => this.#d.log.error("A job of yours could not be kept: after a restart it is not known as yours.", { job: view.id, error: error instanceof Error ? error.message : String(error) }));
   }
 
@@ -106,7 +106,8 @@ export class OwnJobs {
     if (assigned) return assigned.chat === scope.chat && assigned.current();
     const known = this.#known.get(key);
     if (known !== undefined) return known.own;
-    if (this.#d.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM own_job WHERE user = ? AND session = ?").get(scope.user, scope.session)?.n === 1) return true;
+    const row = await this.#d.db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM own_job WHERE "user" = $1 AND session = $2', [scope.user, scope.session]);
+    if (row?.n === 1) return true;
     const start = this.#claim(scope.user, scope.chat ?? null);
     if (start !== undefined) {
       this.#known.set(key, { own: true, job: "" });

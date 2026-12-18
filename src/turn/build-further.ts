@@ -7,7 +7,7 @@
 //   where a turn is currently at play in that place (or inside/holding it), RPE holds starting the
 //   `build-further` job until that turn's reply goes out.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type { Log } from "rp-harness/contracts";
 import type { JobRefusal, JobStart, JobView, Scope } from "../app/host-contracts";
 type Harness = import("./lane").PlacingHarness;
@@ -19,7 +19,6 @@ import { isGone, placeOfEntity } from "../engine/scope";
 import type { NearLookPort } from "../iface/near";
 import { deliverCallFor, livePromiseOf, livePromises, placeSliceOf, standsInOrOn } from "../places";
 import { type BuildFurtherMode, type DueSource, ownerPlaceOf, scenePlaceOf, standing, type Store } from "../store";
-import { FoldAway } from "../store/away";
 import type { TreeFiles } from "../tree";
 import type { Writes } from "./kv";
 import type { TurnLedgerStore } from "./ledger";
@@ -92,7 +91,7 @@ interface BuildFurtherRow {
 }
 
 export interface BuildFurtherDeps {
-  db: Database;
+  db: PgDb;
   writes: Writes;
   store: Store;
   runs: Runs;
@@ -136,9 +135,10 @@ export class BuildFurtherService {
     if (jobId === undefined || jobId === "") return false;
     if (this.#activeJobs.has(jobId)) return true;
     try {
-      const row = this.d.db
-        .query<{ status: string }, [string, string]>("SELECT status FROM world_build_further WHERE user = ? AND job = ? LIMIT 1")
-        .get(user, jobId);
+      const row = await this.d.db.get<{ status: string }>(
+        'SELECT status FROM world_build_further WHERE "user" = $1 AND job = $2 LIMIT 1',
+        [user, jobId],
+      );
       if (row !== null) return true;
     } catch {
       // Table may not exist in minimal test databases.
@@ -164,9 +164,9 @@ export class BuildFurtherService {
     if (chat === undefined || chat === "") return;
     const now = this.d.now();
     if (job.state === "done") {
-      await this.d.writes.run((db) => {
-        const res = db.run(
-          "UPDATE world_build_further SET status = 'built', held_for_turn = NULL, updated = ? WHERE user = ? AND chat = ? AND job = ?",
+      await this.d.writes.run(async (db) => {
+        const res = await db.run(
+          'UPDATE world_build_further SET status = \'built\', held_for_turn = NULL, updated = $1 WHERE "user" = $2 AND chat = $3 AND job = $4',
           [now, user, chat, job.id],
         );
         if (res.changes === 0) {
@@ -174,20 +174,20 @@ export class BuildFurtherService {
           if (pid !== null) {
             const ref = pid.startsWith("place:") ? pid : `place:${pid}`;
             const id = ref.slice("place:".length);
-            const name = this.d.store.user(user).view(chat).nameOf(ref) ?? id;
-            db.run(
-              `INSERT INTO world_build_further (user, chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
-               VALUES (?, ?, ?, ?, ?, 'built', ?, NULL, 0, NULL, ?)
-               ON CONFLICT (user, chat, place_ref) DO UPDATE SET status = 'built', job = excluded.job, held_for_turn = NULL, updated = excluded.updated`,
+            const name = (await this.d.store.user(user).view(chat)).nameOf(ref) ?? id;
+            await db.run(
+              `INSERT INTO world_build_further ("user", chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
+               VALUES ($1, $2, $3, $4, $5, 'built', $6, NULL, 0, NULL, $7)
+               ON CONFLICT ("user", chat, place_ref) DO UPDATE SET status = 'built', job = EXCLUDED.job, held_for_turn = NULL, updated = EXCLUDED.updated`,
               [user, chat, ref, id, name, job.id, now],
             );
           }
         }
       }, "marking place built further");
     } else if (job.state === "failed" || job.state === "cancelled") {
-      await this.d.writes.run((db) => {
-        db.run(
-          "DELETE FROM world_build_further WHERE user = ? AND chat = ? AND job = ? AND status = 'running'",
+      await this.d.writes.run(async (db) => {
+        await db.run(
+          'DELETE FROM world_build_further WHERE "user" = $1 AND chat = $2 AND job = $3 AND status = \'running\'',
           [user, chat, job.id],
         );
       }, "clearing unfinished build-further job row");
@@ -197,34 +197,33 @@ export class BuildFurtherService {
   // ---------------------------------------------------------------- Promises ("Promised, and not yet built")
 
   /** Lists all live outstanding Promises for `chat`, oldest first, with wall-clock `at` for "outstanding for {time}". */
-  listPromises(user: string, chat: string): WorldPromiseItem[] {
+  async listPromises(user: string, chat: string): Promise<WorldPromiseItem[]> {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null) return [];
-    const folded = u.projectedHead(chat);
+    if ((await u.chat(chat)) === null) return [];
+    const folded = await u.projectedHead(chat);
     const doc = this.d.store.env.worlds(folded.state.world.revision);
     if (doc === undefined) return [];
     const ctx = this.d.store.env.registry.context(doc, folded.state.world);
     const marks = livePromises(folded.state, ctx);
     if (marks.length === 0) return [];
 
-    const begunSet = this.d.ledger.begunDeliveriesOfChat(user, chat);
-    const failures = this.d.ledger.deliveryFailuresOfChat(user, chat);
+    const begunSet = await this.d.ledger.begunDeliveriesOfChat(user, chat);
+    const failures = await this.d.ledger.deliveryFailuresOfChat(user, chat);
     let waitingRows: { args: string; job: string | null }[] = [];
     try {
-      waitingRows = this.d.db
-        .query<{ args: string; job: string | null }, [string, string]>(
-          "SELECT args, job FROM approval WHERE user = ? AND chat = ? AND lane = 'engine' AND state = 'waiting'",
-        )
-        .all(user, chat);
+      waitingRows = await this.d.db.all<{ args: string; job: string | null }>(
+        'SELECT args, job FROM approval WHERE "user" = $1 AND chat = $2 AND lane = \'engine\' AND state = \'waiting\'',
+        [user, chat],
+      );
     } catch {
       // Minimal test DB without approval table.
     }
 
     const turnCreatedCache = new Map<string, number>();
-    const createdFor = (turnId: string, ref: string): number => {
+    const createdFor = async (turnId: string, ref: string): Promise<number> => {
       if (turnId !== "") {
         try {
-          const ch = u.changes(turnId).find((c) => {
+          const ch = (await u.changes(turnId)).find((c) => {
             if (!c.applied) return false;
             if (c.op !== "place.promise" && c.op !== "promise" && !c.op.endsWith(".promise")) return false;
             return typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && (c.value as Record<string, unknown>).ref === ref;
@@ -235,14 +234,15 @@ export class BuildFurtherService {
         }
         const cached = turnCreatedCache.get(turnId);
         if (cached !== undefined) return cached;
-        const row = this.d.db
-          .query<{ created: number }, [string, string]>("SELECT created FROM turn_ledger WHERE user = ? AND turn = ?")
-          .get(user, turnId);
+        const row = await this.d.db.get<{ created: number }>(
+          'SELECT created FROM turn_ledger WHERE "user" = $1 AND turn = $2',
+          [user, turnId],
+        );
         if (row !== null) {
           turnCreatedCache.set(turnId, row.created);
           return row.created;
         }
-        const runRow = this.d.runs.ofTurn(user, turnId)[0];
+        const runRow = (await this.d.runs.ofTurn(user, turnId))[0];
         if (runRow !== undefined) {
           turnCreatedCache.set(turnId, runRow.received);
           return runRow.received;
@@ -251,13 +251,14 @@ export class BuildFurtherService {
       return this.d.now();
     };
 
-    return marks.map((m) => {
+    const items: WorldPromiseItem[] = [];
+    for (const m of marks) {
       const begun = begunSet.has(m.ref) || begunSet.has(m.id) || begunSet.has(m.name);
       const err = failures.get(m.ref) ?? failures.get(m.id) ?? failures.get(m.name);
       const waitingConfirm = waitingRows.some(
         (r) => r.job !== null && (r.args.includes(m.name) || r.args.includes(m.id) || r.args.includes('"deliver"')),
       );
-      return {
+      items.push({
         ref: m.ref,
         id: m.id,
         name: m.name,
@@ -266,13 +267,14 @@ export class BuildFurtherService {
         owed: [...m.owed],
         turn: m.turn,
         n: m.n,
-        at: createdFor(m.turn, m.ref),
+        at: await createdFor(m.turn, m.ref),
         stands: standsInOrOn(folded.state, ctx, m.ref),
         begun,
         waitingConfirm,
         ...(err !== undefined ? { error: err } : {}),
-      };
-    });
+      });
+    }
+    return items;
   }
 
   /**
@@ -284,7 +286,7 @@ export class BuildFurtherService {
     chat: string,
     ask: { name?: string; all?: boolean; pressed?: boolean },
   ): Promise<DeliverPromisesResult> {
-    const outstanding = await this.d.store.offThread(() => this.listPromises(user, chat));
+    const outstanding = await this.listPromises(user, chat);
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (settings.permissions.engine === "never") {
@@ -364,25 +366,24 @@ export class BuildFurtherService {
    * Checks whether any currently active open turn (before its reply goes out) in `chat` is at play
    * in `placeRef`, inside `placeRef`, or holding `placeRef`. Returns the blocking turn id, or null.
    */
-  activeTurnAtPlace(user: string, chat: string, placeRef: string, ignoreTurn?: string): string | null {
+  async activeTurnAtPlace(user: string, chat: string, placeRef: string, ignoreTurn?: string): Promise<string | null> {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null) return null;
+    if ((await u.chat(chat)) === null) return null;
 
     const activeTurns = new Set<string>();
     // 1. Live in-memory runs whose reply has not yet gone out.
-    for (const r of this.d.runs.ofChat(user, chat)) {
+    for (const r of await this.d.runs.ofChat(user, chat)) {
       if (r.released === null && r.turn !== ignoreTurn) activeTurns.add(r.turn);
     }
     // 2. Open turns recorded on the ledger with no released_at whose store turn is still open.
     try {
-      const openLedger = this.d.db
-        .query<{ turn: string }, [string, string]>(
-          "SELECT turn FROM turn_ledger WHERE user = ? AND chat = ? AND released_at IS NULL",
-        )
-        .all(user, chat);
+      const openLedger = await this.d.db.all<{ turn: string }>(
+        'SELECT turn FROM turn_ledger WHERE "user" = $1 AND chat = $2 AND released_at IS NULL',
+        [user, chat],
+      );
       for (const row of openLedger) {
         if (row.turn === ignoreTurn) continue;
-        const turnRow = u.turn(row.turn);
+        const turnRow = await u.turn(row.turn);
         if (turnRow !== null && turnRow.status === "open") {
           activeTurns.add(row.turn);
         }
@@ -393,14 +394,14 @@ export class BuildFurtherService {
 
     if (activeTurns.size === 0) return null;
 
-    const headView = u.view(chat);
-    const toPlace = (view: ReturnType<typeof u.view>, ref: string | null): string | null => {
+    const headView = await u.view(chat);
+    const toPlace = (view: typeof headView, ref: string | null): string | null => {
       for (let at = ref; at !== null; at = view.parentOf(at)) {
         if (at.startsWith("place:")) return at;
       }
       return null;
     };
-    const overlaps = (view: ReturnType<typeof u.view>, spot: string, target: string): boolean => {
+    const overlaps = (view: typeof headView, spot: string, target: string): boolean => {
       if (spot === target) return true;
       for (let up = view.parentOf(spot); up !== null; up = view.parentOf(up)) {
         if (up === target) return true;
@@ -414,9 +415,8 @@ export class BuildFurtherService {
     for (const turnId of activeTurns) {
       let view = headView;
       try {
-        if (u.turn(turnId) !== null) view = u.viewAt(turnId);
-      } catch (error) {
-        if (error instanceof FoldAway) throw error;
+        if ((await u.turn(turnId)) !== null) view = await u.viewAt(turnId);
+      } catch {
         // Fallback to headView.
       }
       const places = new Set<string>();
@@ -425,11 +425,10 @@ export class BuildFurtherService {
       const owner = ownerPlaceOf(view);
       if (owner !== null) places.add(owner);
       try {
-        const spotRows = this.d.db
-          .query<{ value: string }, [string, string]>(
-            "SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'spot'",
-          )
-          .all(user, turnId);
+        const spotRows = await this.d.db.all<{ value: string }>(
+          'SELECT value FROM turn_ledger_meta WHERE "user" = $1 AND turn = $2 AND kind = \'spot\'',
+          [user, turnId],
+        );
         for (const s of spotRows) {
           const resolved = view.resolve(s.value) ?? (s.value.startsWith("place:") ? s.value : null);
           const p = toPlace(view, resolved);
@@ -448,94 +447,84 @@ export class BuildFurtherService {
     return null;
   }
 
-  /** Collects candidate places that the story has played in (for one turn or across the whole chat path), off RPE's main thread. */
+  /** Collects candidate places that the story has played in (for one turn or across the whole chat path). */
   async #playedPlaces(user: string, chat: string, onlyTurn?: string): Promise<string[]> {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null) return [];
+    if ((await u.chat(chat)) === null) return [];
 
     const turns =
       onlyTurn !== undefined
         ? [onlyTurn]
-        : u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+        : (await u.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn]));
 
-    // Lifted outside `offThread` so `FoldAway` retries resume from the next unvisited turn without refolding earlier turns or thrashing `headState`.
-    const visited = new Set<string>();
     const turnPlaces = new Set<string>();
     const spotValues: string[] = [];
 
-    await this.d.store.afar(() => {
-      for (const turnId of turns) {
-        if (visited.has(turnId)) continue;
-        try {
-          const tView = u.viewAt(turnId);
-          const addFrom = (raw: string | null | undefined): void => {
-            if (raw === null || raw === undefined || raw === "") return;
-            const res = tView.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
-            for (let at = res; at !== null; at = tView.parentOf(at)) {
-              if (at.startsWith("place:")) {
-                turnPlaces.add(at);
-                return;
-              }
+    for (const turnId of turns) {
+      try {
+        const tView = await u.viewAt(turnId);
+        const addFrom = (raw: string | null | undefined): void => {
+          if (raw === null || raw === undefined || raw === "") return;
+          const res = tView.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
+          for (let at = res; at !== null; at = tView.parentOf(at)) {
+            if (at.startsWith("place:")) {
+              turnPlaces.add(at);
+              return;
             }
-            spotValues.push(raw);
-          };
-          addFrom(scenePlaceOf(tView));
-          addFrom(ownerPlaceOf(tView));
-        } catch (error) {
-          if (error instanceof FoldAway) throw error;
-          // Ignore turns that cannot fold cleanly.
-        }
-        try {
-          const spots = this.d.db
-            .query<{ value: string }, [string, string]>(
-              "SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'spot'",
-            )
-            .all(user, turnId);
-          for (const s of spots) spotValues.push(s.value);
-        } catch {
-          // Ignore.
-        }
-        visited.add(turnId);
+          }
+          spotValues.push(raw);
+        };
+        addFrom(scenePlaceOf(tView));
+        addFrom(ownerPlaceOf(tView));
+      } catch {
+        // Ignore turns that cannot fold cleanly.
       }
-    });
+      try {
+        const spots = await this.d.db.all<{ value: string }>(
+          'SELECT value FROM turn_ledger_meta WHERE "user" = $1 AND turn = $2 AND kind = \'spot\'',
+          [user, turnId],
+        );
+        for (const s of spots) spotValues.push(s.value);
+      } catch {
+        // Ignore.
+      }
+    }
 
     await this.d.store.projections.ensureReady(user, chat);
-    return await this.d.store.afar(() => {
-      const view = u.view(chat);
-      const folded = u.projectedHead(chat);
-      const doc = this.d.store.env.worlds(folded.state.world.revision);
-      if (doc === undefined) return [];
-      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+    const view = await u.view(chat);
+    const folded = await u.projectedHead(chat);
+    const doc = this.d.store.env.worlds(folded.state.world.revision);
+    if (doc === undefined) return [];
+    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
 
-      const found = new Set<string>(turnPlaces);
-      const addRef = (raw: string | null | undefined): void => {
-        if (raw === null || raw === undefined || raw === "") return;
-        const res = view.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
-        for (let at = res; at !== null; at = view.parentOf(at)) {
-          if (at.startsWith("place:")) {
-            found.add(at);
-            return;
-          }
-        }
-      };
-
-      for (const s of spotValues) addRef(s);
-
-      if (onlyTurn === undefined) {
-        addRef(scenePlaceOf(view));
-        addRef(ownerPlaceOf(view));
-        for (const [id, def] of Object.entries(ctx.world.places)) {
-          if (madeOf(def) !== null) found.add(`place:${id}`);
+    const found = new Set<string>(turnPlaces);
+    const addRef = (raw: string | null | undefined): void => {
+      if (raw === null || raw === undefined || raw === "") return;
+      const res = view.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
+      for (let at = res; at !== null; at = view.parentOf(at)) {
+        if (at.startsWith("place:")) {
+          found.add(at);
+          return;
         }
       }
+    };
 
-      // Keep only live, non-promised places.
-      return [...found].filter((ref) => {
-        const id = ref.slice("place:".length);
-        if (own(ctx.world.places, id) === undefined) return false;
-        if (livePromiseOf(folded.state, ctx, ref) !== null) return false;
-        return true;
-      });
+    for (const s of spotValues) addRef(s);
+
+    if (onlyTurn === undefined) {
+      addRef(scenePlaceOf(view));
+      addRef(ownerPlaceOf(view));
+      for (const [id, def] of Object.entries(ctx.world.places)) {
+        if (madeOf(def) !== null) found.add(`place:${id}`);
+      }
+    }
+
+    // Keep only live, non-promised places.
+    return [...found].filter((ref) => {
+      const id = ref.slice("place:".length);
+      if (own(ctx.world.places, id) === undefined) return false;
+      if (livePromiseOf(folded.state, ctx, ref) !== null) return false;
+      return true;
     });
   }
 
@@ -544,13 +533,14 @@ export class BuildFurtherService {
     const u = this.d.store.user(user);
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
-    if (u.chat(chat) === null) return { mode: settings.worldState.buildFurther, places: [] };
+    if ((await u.chat(chat)) === null) return { mode: settings.worldState.buildFurther, places: [] };
 
     const rows = new Map<string, BuildFurtherRow>();
     try {
-      for (const r of this.d.db
-        .query<BuildFurtherRow, [string, string]>("SELECT * FROM world_build_further WHERE user = ? AND chat = ?")
-        .all(user, chat)) {
+      for (const r of await this.d.db.all<BuildFurtherRow>(
+        'SELECT * FROM world_build_further WHERE "user" = $1 AND chat = $2',
+        [user, chat],
+      )) {
         rows.set(r.place_ref, r);
       }
     } catch {
@@ -563,40 +553,37 @@ export class BuildFurtherService {
       if (r.status === "held" || r.status === "running") placeRefs.add(r.place_ref);
     }
 
-    const places = await this.d.store.offThread(() => {
-      const view = u.view(chat);
-      const out: BuildFurtherPlace[] = [];
-      for (const ref of placeRefs) {
-        const row = rows.get(ref);
-        if (row !== undefined && (row.status === "built" || row.status === "left")) continue;
-        const id = ref.slice("place:".length);
-        const name = view.nameOf(ref) ?? row?.place_name ?? id;
-        const parent = view.parentOf(ref);
-        const parentName = parent !== null && parent !== "world" ? view.nameOf(parent) : null;
-        const status: BuildFurtherPlace["status"] =
-          row?.status === "held" ? "held" : row?.status === "running" ? "running" : "ready";
-        out.push({
-          ref,
-          id,
-          name,
-          parent: parent === "world" ? null : parent,
-          parentName,
-          status,
-          heldForTurn: status === "held" ? (row?.held_for_turn ?? null) : null,
-          job: status === "running" ? (row?.job ?? null) : null,
-        });
-      }
-      return out;
-    });
+    const view = await u.view(chat);
+    const places: BuildFurtherPlace[] = [];
+    for (const ref of placeRefs) {
+      const row = rows.get(ref);
+      if (row !== undefined && (row.status === "built" || row.status === "left")) continue;
+      const id = ref.slice("place:".length);
+      const name = view.nameOf(ref) ?? row?.place_name ?? id;
+      const parent = view.parentOf(ref);
+      const parentName = parent !== null && parent !== "world" ? view.nameOf(parent) : null;
+      const status: BuildFurtherPlace["status"] =
+        row?.status === "held" ? "held" : row?.status === "running" ? "running" : "ready";
+      places.push({
+        ref,
+        id,
+        name,
+        parent: parent === "world" ? null : parent,
+        parentName,
+        status,
+        heldForTurn: status === "held" ? (row?.held_for_turn ?? null) : null,
+        job: status === "running" ? (row?.job ?? null) : null,
+      });
+    }
 
     return { mode: settings.worldState.buildFurther, places };
   }
 
   /** Resolves a user/assistant place string (`name`, `id`, or `place:<id>`) to a live place in `chat`. */
-  #resolvePlace(user: string, chat: string, raw: string): { ref: string; id: string; name: string } {
+  async #resolvePlace(user: string, chat: string, raw: string): Promise<{ ref: string; id: string; name: string }> {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
-    const view = u.view(chat);
+    if ((await u.chat(chat)) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
+    const view = await u.view(chat);
     const trimmed = raw.trim();
     if (trimmed === "") throw new RouteError(400, "Name a place to build further.");
     const direct = view.resolve(trimmed);
@@ -672,18 +659,18 @@ export class BuildFurtherService {
 
     this.#activeJobs.add(started.id);
     const now = this.d.now();
-    await this.d.writes.run((db) => {
-      db.run(
-        `INSERT INTO world_build_further (user, chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
-         VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, ?, ?, ?)
-         ON CONFLICT (user, chat, place_ref) DO UPDATE SET
-           place_name = excluded.place_name,
+    await this.d.writes.run(async (db) => {
+      await db.run(
+        `INSERT INTO world_build_further ("user", chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
+         VALUES ($1, $2, $3, $4, $5, 'running', $6, NULL, $7, $8, $9)
+         ON CONFLICT ("user", chat, place_ref) DO UPDATE SET
+           place_name = EXCLUDED.place_name,
            status = 'running',
-           job = excluded.job,
+           job = EXCLUDED.job,
            held_for_turn = NULL,
-           pressed = excluded.pressed,
-           why = excluded.why,
-           updated = excluded.updated`,
+           pressed = EXCLUDED.pressed,
+           why = EXCLUDED.why,
+           updated = EXCLUDED.updated`,
         [user, chat, place.ref, place.id, place.name, started.id, options.pressed ? 1 : 0, options.why ?? null, now],
       );
     }, "recording started build-further job");
@@ -700,7 +687,7 @@ export class BuildFurtherService {
     chat: string,
     ask: { place: string; pressed?: boolean; why?: string; ignoreTurn?: string },
   ): Promise<BuildFurtherStartResult> {
-    const place = await this.d.store.offThread(() => this.#resolvePlace(user, chat, ask.place));
+    const place = await this.#resolvePlace(user, chat, ask.place);
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (settings.permissions.engine === "never") {
@@ -708,21 +695,21 @@ export class BuildFurtherService {
     }
 
     const pressed = ask.pressed !== false;
-    const blockingTurn = await this.d.store.afar(() => this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn));
+    const blockingTurn = await this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn);
     if (blockingTurn !== null) {
       const now = this.d.now();
-      await this.d.writes.run((db) => {
-        db.run(
-          `INSERT INTO world_build_further (user, chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
-           VALUES (?, ?, ?, ?, ?, 'held', NULL, ?, ?, ?, ?)
-           ON CONFLICT (user, chat, place_ref) DO UPDATE SET
-             place_name = excluded.place_name,
+      await this.d.writes.run(async (db) => {
+        await db.run(
+          `INSERT INTO world_build_further ("user", chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
+           VALUES ($1, $2, $3, $4, $5, 'held', NULL, $6, $7, $8, $9)
+           ON CONFLICT ("user", chat, place_ref) DO UPDATE SET
+             place_name = EXCLUDED.place_name,
              status = 'held',
              job = NULL,
-             held_for_turn = excluded.held_for_turn,
-             pressed = excluded.pressed,
-             why = excluded.why,
-             updated = excluded.updated`,
+             held_for_turn = EXCLUDED.held_for_turn,
+             pressed = EXCLUDED.pressed,
+             why = EXCLUDED.why,
+             updated = EXCLUDED.updated`,
           [user, chat, place.ref, place.id, place.name, blockingTurn, pressed ? 1 : 0, ask.why ?? null, now],
         );
       }, "holding build-further job until active turn reply");
@@ -740,11 +727,10 @@ export class BuildFurtherService {
   async releaseHeld(user: string, chat: string, releasedTurn?: string): Promise<JobView[]> {
     let heldRows: BuildFurtherRow[] = [];
     try {
-      heldRows = this.d.db
-        .query<BuildFurtherRow, [string, string]>(
-          "SELECT * FROM world_build_further WHERE user = ? AND chat = ? AND status = 'held' ORDER BY updated ASC",
-        )
-        .all(user, chat);
+      heldRows = await this.d.db.all<BuildFurtherRow>(
+        'SELECT * FROM world_build_further WHERE "user" = $1 AND chat = $2 AND status = \'held\' ORDER BY updated ASC',
+        [user, chat],
+      );
     } catch {
       return [];
     }
@@ -752,17 +738,14 @@ export class BuildFurtherService {
 
     const started: JobView[] = [];
     for (const row of heldRows) {
-      const stillBlocked = await this.d.store.afar(() => this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn));
+      const stillBlocked = await this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn);
       if (stillBlocked !== null) {
         if (stillBlocked !== row.held_for_turn) {
-          await this.d.writes.run((db) => {
-            db.run("UPDATE world_build_further SET held_for_turn = ?, updated = ? WHERE user = ? AND chat = ? AND place_ref = ?", [
-              stillBlocked,
-              this.d.now(),
-              user,
-              chat,
-              row.place_ref,
-            ]);
+          await this.d.writes.run(async (db) => {
+            await db.run(
+              'UPDATE world_build_further SET held_for_turn = $1, updated = $2 WHERE "user" = $3 AND chat = $4 AND place_ref = $5',
+              [stillBlocked, this.d.now(), user, chat, row.place_ref],
+            );
           }, "updating held build-further blocking turn");
         }
         continue;
@@ -788,18 +771,18 @@ export class BuildFurtherService {
 
   /** Marks `place` as dismissed ("Leave it") so it leaves "Could be built further" and never auto-builds. */
   async leavePlace(user: string, chat: string, place: string): Promise<{ left: true; place: { ref: string; id: string; name: string } }> {
-    const resolved = await this.d.store.offThread(() => this.#resolvePlace(user, chat, place));
+    const resolved = await this.#resolvePlace(user, chat, place);
     const now = this.d.now();
-    await this.d.writes.run((db) => {
-      db.run(
-        `INSERT INTO world_build_further (user, chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
-         VALUES (?, ?, ?, ?, ?, 'left', NULL, NULL, 0, NULL, ?)
-         ON CONFLICT (user, chat, place_ref) DO UPDATE SET
-           place_name = excluded.place_name,
+    await this.d.writes.run(async (db) => {
+      await db.run(
+        `INSERT INTO world_build_further ("user", chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
+         VALUES ($1, $2, $3, $4, $5, 'left', NULL, NULL, 0, NULL, $6)
+         ON CONFLICT ("user", chat, place_ref) DO UPDATE SET
+           place_name = EXCLUDED.place_name,
            status = 'left',
            job = NULL,
            held_for_turn = NULL,
-           updated = excluded.updated`,
+           updated = EXCLUDED.updated`,
         [user, chat, resolved.ref, resolved.id, resolved.name, now],
       );
     }, "leaving place out of build-further list");
@@ -814,7 +797,7 @@ export class BuildFurtherService {
    */
   async maybeAutoBuildFurther(user: string, chat: string, turn: string): Promise<BuildFurtherStartResult[]> {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null) return [];
+    if ((await u.chat(chat)) === null) return [];
     const scope: Scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (settings.permissions.engine === "never") return [];
@@ -831,17 +814,16 @@ export class BuildFurtherService {
 
     const played = await this.#playedPlaces(user, chat, turn);
     if (played.length === 0) return [];
-    const existing = this.d.db.query("SELECT 1 FROM world_build_further WHERE user = ? AND chat = ? AND place_ref = ?");
     const namesByRef =
       mode === "weighed"
-        ? await this.d.store.offThread(() => {
-            const view = u.view(chat);
+        ? await (async () => {
+            const view = await u.view(chat);
             return new Map(played.map((ref) => [ref, view.nameOf(ref)]));
-          })
+          })()
         : null;
     const results: BuildFurtherStartResult[] = [];
     for (const ref of played) {
-      if (existing.get(user, chat, ref)) continue;
+      if (await this.d.db.get('SELECT 1 FROM world_build_further WHERE "user" = $1 AND chat = $2 AND place_ref = $3', [user, chat, ref])) continue;
       if (mode === "weighed") {
         const id = ref.slice("place:".length).toLowerCase();
         const name = (namesByRef?.get(ref) ?? id).toLowerCase();
@@ -874,28 +856,19 @@ export class BuildFurtherService {
    */
   async renderPromiseContext(scope: Scope, rawRef: string): Promise<string | null> {
     const u = this.d.store.user(scope.user);
-    if (u.chat(scope.chat) === null) return null;
-    const loaded = await this.d.store.afar(() => {
-      const folded = u.headState(scope.chat);
-      const doc = this.d.store.env.worlds(folded.state.world.revision);
-      if (doc === undefined) return null;
-      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-      const all = livePromises(folded.state, ctx);
-      const needle = rawRef.trim().toLowerCase();
-      const mark = all.find(
-        (m) => m.ref.toLowerCase() === needle || m.id.toLowerCase() === needle || m.name.toLowerCase() === needle,
-      );
-      if (mark === undefined) return null;
-      return {
-        folded,
-        ctx,
-        mark,
-        stands: standsInOrOn(folded.state, ctx, mark.ref),
-        parentRef: u.view(scope.chat).parentOf(mark.ref),
-      };
-    });
-    if (loaded === null) return null;
-    const { folded, mark, stands, parentRef } = loaded;
+    if ((await u.chat(scope.chat)) === null) return null;
+    const folded = await u.headState(scope.chat);
+    const doc = this.d.store.env.worlds(folded.state.world.revision);
+    if (doc === undefined) return null;
+    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+    const all = livePromises(folded.state, ctx);
+    const needle = rawRef.trim().toLowerCase();
+    const mark = all.find(
+      (m) => m.ref.toLowerCase() === needle || m.id.toLowerCase() === needle || m.name.toLowerCase() === needle,
+    );
+    if (mark === undefined) return null;
+    const stands = standsInOrOn(folded.state, ctx, mark.ref);
+    const parentRef = (await u.view(scope.chat)).parentOf(mark.ref);
 
     const lines: string[] = [];
     lines.push(`# Promise: ${mark.name} [${mark.id}] (${mark.what})`);
@@ -908,7 +881,7 @@ export class BuildFurtherService {
 
     // Reply of the turn that promised it.
     if (mark.turn !== "") {
-      const run = this.d.runs.ofTurn(scope.user, mark.turn).findLast((r) => r.kind !== "settle");
+      const run = (await this.d.runs.ofTurn(scope.user, mark.turn)).findLast((r) => r.kind !== "settle");
       const reply = run === undefined || run.released === null ? null : (run.saved ?? run.base + run.reply).trim();
       if (reply !== null && reply !== "") {
         lines.push("", "## What the reply told", reply.length > 4000 ? `${reply.slice(0, 3999)}…` : reply);
@@ -962,22 +935,17 @@ export class BuildFurtherService {
    */
   async renderBuildFurtherContext(scope: Scope, rawRef: string): Promise<string | null> {
     const u = this.d.store.user(scope.user);
-    if (u.chat(scope.chat) === null) return null;
-    const loaded = await this.d.store.afar(() => {
-      const view = u.view(scope.chat);
-      const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
-      if (resolved === null || !resolved.startsWith("place:")) return null;
-      const placeId = resolved.slice("place:".length);
-      const folded = u.headState(scope.chat);
-      const doc = this.d.store.env.worlds(folded.state.world.revision);
-      if (doc === undefined) return null;
-      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-      const placeDef = own(ctx.world.places, placeId);
-      if (placeDef === undefined) return null;
-      return { resolved, placeId, folded, ctx, placeDef };
-    });
-    if (loaded === null) return null;
-    const { resolved, placeId, folded, ctx, placeDef } = loaded;
+    if ((await u.chat(scope.chat)) === null) return null;
+    const view = await u.view(scope.chat);
+    const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
+    if (resolved === null || !resolved.startsWith("place:")) return null;
+    const placeId = resolved.slice("place:".length);
+    const folded = await u.headState(scope.chat);
+    const doc = this.d.store.env.worlds(folded.state.world.revision);
+    if (doc === undefined) return null;
+    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+    const placeDef = own(ctx.world.places, placeId);
+    if (placeDef === undefined) return null;
 
     const lines: string[] = [];
     lines.push(`# Place to build further: ${placeDef.name} [${placeId}]`);

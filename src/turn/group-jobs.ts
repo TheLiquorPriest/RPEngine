@@ -67,7 +67,7 @@ function pastMembers(here: ReturnType<typeof castHere>) {
 /** Intersect the admitted selection with membership both at the requested reading and now. */
 export async function groupJobMembers(store: Store, files: BriefFiles, scope: Scope, group: Group, job: Selection): Promise<Member[]> {
   if (job.memberIds?.length === 0) return [];
-  const here = await store.afar(() => castHere(store, scope.user, scope.chat, null));
+  const here = castHere(store, scope.user, scope.chat, null);
   const current = here && groupsOn(here.record, here.characters).get(group.key);
   if (!current) return [];
   const ids = job.memberIds ?? (await groupJobReader(files, scope))({ members: pastMembers(here).get(group.key) ?? [] }, job).map((m) => m.character.id);
@@ -82,7 +82,7 @@ export async function castJobReads(store: Store, files: BriefFiles, scope: Scope
   const scoped = jobs.filter((j) => j.scope.user === scope.user && j.scope.chat === scope.chat);
   const legacy = scoped.some((j) => playsGroup({ definition: j.agent }) && j.memberIds === undefined);
   const read = legacy ? await groupJobReader(files, scope) : null;
-  const here = legacy ? await store.afar(() => castHere(store, scope.user, scope.chat, null)) : null;
+  const here = legacy ? castHere(store, scope.user, scope.chat, null) : null;
   const groups = here && groupsOn(here.record, here.characters);
   const candidates = pastMembers(here);
   return scoped.map((j): JobRead => {

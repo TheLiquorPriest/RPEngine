@@ -92,7 +92,7 @@ export async function checkpoints(client: SessionClient, actor: string, limit: n
   } finally { await child.close(); }
 }
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable } from "../../app";
 import type { UsageCost } from "../../app/host-contracts";
 type Message = NonNullable<SessionSnapshot["view"]["entries"][number]["model"]>[number];
 export type PiReply = Extract<Message,{ role:"assistant" }>;
@@ -119,14 +119,26 @@ export function callUsage(msg: PiReply) {
 }
 
 // Pi entry identity survives a worker reattachment. Account for it once.
-export function keepCall(db:Database, scope:{ user:string;chat?:string;turn?:string;job?:string;run:string;actor:string },
-  msg:PiReply,n:number,ended:number) {
-  const { user,chat,turn,job,run,actor } = scope;
+export async function keepCall(
+  db: PgQueryable,
+  scope: { user: string; chat?: string; turn?: string; job?: string; run: string; actor: string },
+  msg: PiReply,
+  n: number,
+  ended: number,
+): Promise<number> {
+  const { user, chat, turn, job, run, actor } = scope;
   const u = callUsage(msg);
-  return db.run(`INSERT OR IGNORE INTO call(user,run,agent,n,started,ended,chat,turn,job,definition,operation,
-      model,connection,api,input,cache_read,cache_write,output,cost,cost_known,cut_short,stop,error)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)`,
-    [user,run,actor,n,msg.timestamp,ended,chat ?? null,turn ?? null,job ?? null,actor.split(":")[0],job ? "job" : "stretch",
-      msg.model,msg.provider,msg.api,u.input,u.cacheRead,u.cacheWrite,u.output,u.cost ? JSON.stringify(u.cost) : null,
-      u.cutShort,msg.stopReason,msg.errorMessage ?? null]).changes;
+  return (await db.run(
+    `INSERT INTO call ("user", run, agent, n, started, ended, chat, turn, job, definition, operation,
+       model, connection, api, input, cache_read, cache_write, output, cost, cost_known, cut_short, stop, error)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 1, $20, $21, $22)
+     ON CONFLICT DO NOTHING`,
+    [
+      user, run, actor, n, msg.timestamp, ended, chat ?? null, turn ?? null, job ?? null,
+      actor.split(":")[0] ?? actor, job ? "job" : "stretch",
+      msg.model, msg.provider, msg.api, u.input, u.cacheRead, u.cacheWrite, u.output,
+      u.cost ? JSON.stringify(u.cost) : null,
+      u.cutShort, msg.stopReason, msg.errorMessage ?? null,
+    ],
+  )).changes;
 }

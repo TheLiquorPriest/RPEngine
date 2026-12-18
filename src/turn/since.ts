@@ -7,7 +7,7 @@
 // for the next one, and a swipe of a turn that was told it is told it too. What a turn was told is kept
 // where it decides something: a continue's, so the turns after the turn it continues are not told it again.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgTx } from "../app";
 import type { LvStep } from "../adapter/lumiverse/reads";
 import { textHash } from "../adapter/lumiverse/wire";
 import type { PathEntry, PathReport, StretchWhy } from "../store";
@@ -115,39 +115,50 @@ export function foundItems(report: PathReport, was: readonly PathEntry[], steps:
 }
 
 export class SinceKept {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: PgDb) {}
 
   /** Keeps what a comparison found under `after`, the turn at the head of the chat's path then (null while none is); inside a queued write. */
-  keep(into: Database, user: string, chat: string, after: string | null, items: readonly FoundItem[], at: number): void {
-    const put = into.query("INSERT INTO since_found (user, id, chat, after, at, item) VALUES (?, ?, ?, ?, ?, ?)");
-    for (const item of items) put.run(user, crypto.randomUUID(), chat, after, at, JSON.stringify(item));
+  async keep(into: PgTx, user: string, chat: string, after: string | null, items: readonly FoundItem[], at: number): Promise<void> {
+    for (const item of items) {
+      await into.run(
+        'INSERT INTO since_found ("user", id, chat, after, at, item) VALUES ($1, $2, $3, $4, $5, $6)',
+        [user, crypto.randomUUID(), chat, after, at, JSON.stringify(item)],
+      );
+    }
   }
 
   /** What was found while `after` was the turn at the head of the chat's path, oldest first. */
-  found(user: string, chat: string, after: string | null): KeptItem[] {
-    return this.db
-      .query<{ id: string; at: number; item: string }, [string, string, string | null]>("SELECT id, at, item FROM since_found WHERE user = ? AND chat = ? AND after IS ? ORDER BY at, rowid")
-      .all(user, chat, after)
-      .map((r) => ({ id: r.id, at: r.at, item: JSON.parse(r.item) as FoundItem }));
+  async found(user: string, chat: string, after: string | null): Promise<KeptItem[]> {
+    return (await this.db.all<{ id: string; at: number; item: string }>(
+      'SELECT id, at, item FROM since_found WHERE "user" = $1 AND chat = $2 AND after IS NOT DISTINCT FROM $3 ORDER BY at, id',
+      [user, chat, after],
+    )).map((r) => ({ id: r.id, at: r.at, item: JSON.parse(r.item) as FoundItem }));
   }
 
   /** The changes the chat's last flip kept here had stopped from applying; none before its first. */
-  stoppedBefore(user: string, chat: string): Set<number> {
-    const row = this.db
-      .query<{ item: string }, [string, string]>("SELECT item FROM since_found WHERE user = ? AND chat = ? AND json_extract(item, '$.kind') = 'flipped' ORDER BY at DESC, rowid DESC LIMIT 1")
-      .get(user, chat);
+  async stoppedBefore(user: string, chat: string): Promise<Set<number>> {
+    const row = await this.db.get<{ item: string }>(
+      'SELECT item FROM since_found WHERE "user" = $1 AND chat = $2 AND (item::jsonb)->>\'kind\' = \'flipped\' ORDER BY at DESC, id DESC LIMIT 1',
+      [user, chat],
+    );
     const item = row === null ? null : (JSON.parse(row.item) as FoundItem);
     return new Set(item?.kind === "flipped" ? (item.stopped ?? []).map((s) => s.change) : []);
   }
 
   /** The ids of what `turn` was told. */
-  toldTo(user: string, turn: string): Set<string> {
-    return new Set(this.db.query<{ item: string }, [string, string]>("SELECT item FROM since_told WHERE user = ? AND turn = ?").all(user, turn).map((r) => r.item));
+  async toldTo(user: string, turn: string): Promise<Set<string>> {
+    return new Set(
+      (await this.db.all<{ item: string }>('SELECT item FROM since_told WHERE "user" = $1 AND turn = $2', [user, turn])).map((r) => r.item),
+    );
   }
 
   /** Keeps that `turn` was told these; inside a queued write. */
-  told(into: Database, user: string, turn: string, items: readonly string[]): void {
-    const put = into.query("INSERT OR IGNORE INTO since_told (user, turn, item) VALUES (?, ?, ?)");
-    for (const item of items) put.run(user, turn, item);
+  async told(into: PgTx, user: string, turn: string, items: readonly string[]): Promise<void> {
+    for (const item of items) {
+      await into.run(
+        'INSERT INTO since_told ("user", turn, item) VALUES ($1, $2, $3) ON CONFLICT ("user", turn, item) DO NOTHING',
+        [user, turn, item],
+      );
+    }
   }
 }

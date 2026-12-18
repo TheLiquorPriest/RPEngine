@@ -158,35 +158,37 @@ export function relaySteer(turns: Turns, user: string, action: SteerAction, cont
   return service.page(context.call, action, context.press);
 }
 
-export function recorded(turns: Turns, user: string, op: string): SteerReply | undefined {
-  const prior = turns.store.db.query<{ value: string }, [string, string]>(
-    "SELECT value FROM kv WHERE user=? AND key=?").get(user, "turn.control." + op);
+export async function recorded(turns: Turns, user: string, op: string): Promise<SteerReply | undefined> {
+  const prior = await turns.store.db.get<{ value: string }>(
+    'SELECT value FROM kv WHERE "user"=$1 AND key=$2',
+    [user, "turn.control." + op],
+  );
   if (prior) return JSON.parse(prior.value);
 }
 
 export function steerOps(turns: Turns) {
   const { app, harness, runs } = turns;
-  function current({ user, auth, signal }: Omit<SteerCall, "auth"> & { auth?: CallAuth }) {
+  async function current({ user, auth, signal }: Omit<SteerCall, "auth"> & { auth?: CallAuth }) {
     signal.throwIfAborted();
-    check(user && app.auth.owner === user && app.config.lumiverse.user === user && (!auth || authenticated(app, auth)), "forbidden");
+    check(user && app.auth.owner === user && app.config.lumiverse.user === user && (!auth || (await authenticated(app, auth))), "forbidden");
     check(!app.builds.barred && !app.builds.stopping.aborted);
   }
   async function execute(call: Omit<SteerCall, "auth"> & { auth?: CallAuth }, a: SteerAction, p?: SteerPress): Promise<SteerReply> {
-    current(call);
+    await current(call);
     const { user } = call;
     const op = p?.op ?? crypto.randomUUID(), argsDigest = digest([user, a, p ?? null]);
-    const previous = recorded(turns, user, op);
+    const previous = await recorded(turns, user, op);
     if (previous) {
       check(previous.receipt.argsDigest === argsDigest, "conflict");
       return previous;
     }
-    const job = "job" in a ? jobPoint(turns.store, user, a.job, app.config.live.boardReadBytes) : undefined;
+    const job = "job" in a ? await jobPoint(turns.store, user, a.job, app.config.live.boardReadBytes) : undefined;
     const run = ("run" in a && a.run) || p?.run || ("turn" in a && runs.running(user, a.turn)?.id);
     const view = harness.live.running(user).find(r => r.run === (run || job?.job.id));
     if (job && view) check(view.what === "job" && view.run === job.job.id && same(job.job.scope,view.scope));
     const held = view && turnAttempt(runs, view);
     const chat = "chat" in a ? a.chat : view?.scope.chat ?? job?.job.scope.chat;
-    if (chat) check(turns.store.user(user).chat(chat)?.deleted == null, "forbidden");
+    if (chat) check((await turns.store.user(user).chat(chat))?.deleted == null, "forbidden");
     if (!view && !job && !p && (a.kind === "pauseTurn" || a.kind === "letGoTurn" ||
       a.kind === "pauseSession" || a.kind === "letGoSession" || a.kind === "stopSession"))
       throw new RouteError(404, "missing");
@@ -197,9 +199,9 @@ export function steerOps(turns: Turns) {
       epoch: scope.path.epoch, rev: job.job.target?.rev ?? job.stamp, attempt: job.job.target?.generation ?? scope.generation };
     const target = "job" in a ? a.job : "id" in a ? a.id : "turn" in a ? a.turn : "key" in a ? a.key :
       "to" in a ? a.to : "lane" in a ? a.lane : a.run;
-    const validate = () => {
-      current(call);
-      if (job) check(job.current());
+    const validate = async () => {
+      await current(call);
+      if (job) check(await job.current());
       if (view) check(same(view, harness.live.running(user).find(r => r.run === view.run)));
       if (p) {
         check(observed && p.chat === observed.chat && p.turn === observed.turn && p.run === observed.run
@@ -215,13 +217,13 @@ export function steerOps(turns: Turns) {
     const receipt: CommandReceipt = { requested, target, op, argsDigest, observed: observed?.rev ?? argsDigest,
       generation: observed?.generation ?? op, state: "uncertain", affected: [], survivors: [] };
     const reply: SteerReply = { receipt };
-    validate();
+    await validate();
     const key = "turn.control." + op;
-    if (p) await turns.writes.run(db => {
-      validate();
-      check(db.run("INSERT OR IGNORE INTO kv(user,key,value) VALUES(?,?,?)", [user, key, JSON.stringify(reply)]).changes, "conflict");
+    if (p) await turns.writes.run(async db => {
+      await validate();
+      check((await db.run('INSERT INTO kv("user", key, value) VALUES ($1, $2, $3) ON CONFLICT ("user", key) DO NOTHING', [user, key, JSON.stringify(reply)])).changes, "conflict");
     }, "reserving a control", call.signal);
-    validate();
+    await validate();
     switch (a.kind) {
       case "stopTurn": reply.done = !!held && await turns.lane.stop(user, held.turn); break;
       case "holdJob": case "pauseJob": case "letGoJob":
@@ -244,7 +246,7 @@ export function steerOps(turns: Turns) {
       case "stopTalk": {
         check(view?.what === "talk" && view.scope.session === a.session && await harness.live.assistant(view.scope));
         reply.done = !!await harness.visit(view.scope, async c => {
-          validate();
+          await validate();
           const live = c.getSnapshot().view.docs["pi.live"] as {run?:{taskId:number}} | undefined;
           return !!live?.run && a.run === a.session + "/" + live.run.taskId && c.abort({});
         });
@@ -256,7 +258,7 @@ export function steerOps(turns: Turns) {
       case "answer": case "retry": case "runOn": {
         check(view && view.agents.some(agent => agent.id === a.agent));
         reply.done = !!await harness.visit(view.scope, async client => {
-          validate();
+          await validate();
           if (a.kind === "answer") {
             const ask = view.asking?.find(q => q.agent.id === a.agent && q.id === a.question && q.call === a.call);
             check(ask);
@@ -265,7 +267,7 @@ export function steerOps(turns: Turns) {
           const conversationId = client.getSnapshot().actors.find(actor => actor.id === a.agent)?.conversationId;
           check(conversationId);
           if (a.kind === "runOn") await configure(client,conversationId,a.on);
-          validate();
+          await validate();
           return !!await client.continueRun({ conversationId,requestId:op });
         });
         if (a.kind === "answer") reply.answered = reply.done;
@@ -274,7 +276,7 @@ export function steerOps(turns: Turns) {
       case "sayJob": {
         check(job && view && a.text.trim());
         reply.done = !!await harness.visit(job.job.scope, async c => {
-          validate();
+          await validate();
           const conversationId = c.getSnapshot().actors.find(actor => actor.id === view.agents[0]?.id)?.conversationId;
           return !!conversationId && !!await c.submit({ conversationId,text:a.text,whenBusy:"steer",requestId:op });
         });
@@ -289,7 +291,7 @@ export function steerOps(turns: Turns) {
         const whenBusy = a.kind === "followUp" ? "followUp" : "whenBusy" in a ? a.whenBusy : "steer";
         if (view?.what === "talk" || view?.what === "job") {
           reply.done = !!await harness.visit(view.scope, async client => {
-            validate();
+            await validate();
             const id = actor.replace(/^@/,"");
             const target = client.getSnapshot().actors.find(item => item.id === id);
             check(target && view.agents.some(agent => agent.id === id));
@@ -304,7 +306,7 @@ export function steerOps(turns: Turns) {
         if (approval) {
           check(p && view && ("job" in a ? view.what === "job" && view.run === a.job : view.what !== "job"));
           reply.done = reply.answered = !!await harness.visit(view.scope, async c => {
-            validate();
+            await validate();
             return c.answerApproval({key:approval.key, taskId:approval.taskId, digest:approval.digest, approved:a.answer.go});
           });
           break;
@@ -317,10 +319,10 @@ export function steerOps(turns: Turns) {
     }
     receipt.state = reply.done ? "effective" : "refused";
     if (reply.done) { receipt.affected.push(target); receipt.effectiveAt = app.now(); }
-    if (p) await turns.writes.run(db => {
-      check(db.run("UPDATE kv SET value=? WHERE user=? AND key=?", [JSON.stringify(reply), user, key]).changes);
+    if (p) await turns.writes.run(async db => {
+      check((await db.run('UPDATE kv SET value=$1 WHERE "user"=$2 AND key=$3', [JSON.stringify(reply), user, key])).changes);
     }, "recording a control");
-    current(call);
+    await current(call);
     return reply;
   }
   return {
@@ -332,14 +334,14 @@ export function steerOps(turns: Turns) {
       return { ...result, job };
     },
     async assistant(user: string, mandate: Ref, action: SteerAction, press: SteerPress, caller?:AbortSignal): Promise<SteerReply> {
-      const scope = mandate.part && turns.receipts.scopeOf(user,mandate.part);
+      const scope = mandate.part && await turns.receipts.scopeOf(user,mandate.part);
       check(scope && (scope.chat ?? null) === press.chat && same(mandate,{ ...ownerScope(scope).grant,part:scope.session })
         && await harness.live.assistant(scope), "forbidden");
       return execute({ user,signal:caller ? AbortSignal.any([caller,app.builds.stopping]) : app.builds.stopping },action,press);
     },
-    receipt(call: SteerCall, op: string) {
-      current(call);
-      const result = recorded(turns, call.user, op);
+    async receipt(call: SteerCall, op: string) {
+      await current(call);
+      const result = await recorded(turns, call.user, op);
       if (!result) throw new RouteError(404, "missing");
       return { receipt: result.receipt };
     },

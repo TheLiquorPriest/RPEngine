@@ -48,10 +48,10 @@ const wordsOf = (s: string): string[] =>
     .filter((w) => w !== "");
 
 /** The folded state at the scope's turn (a job's own, with its writes), or at the chat's head with none; null for a chat the store has not met. */
-function stateAt(store: Store, scope: Scope, job: string | null): StoreState | null {
+async function stateAt(store: Store, scope: Scope, job: string | null): Promise<StoreState | null> {
   const user = store.user(scope.user);
-  if (user.chat(scope.chat) === null) return null;
-  return (scope.turn !== undefined ? user.stateFor(scope.turn, job) : user.headState(scope.chat)).state;
+  if ((await user.chat(scope.chat)) === null) return null;
+  return (scope.turn !== undefined ? await user.stateFor(scope.turn, job) : await user.headState(scope.chat)).state;
 }
 
 /** Each name of the check on its own, the hits joined in the names' order, each ref once, at most `limit`. */
@@ -122,7 +122,7 @@ export function stateSearcher(deps: SearchersDeps): Searcher {
   return {
     name: "state",
     async search(scope, query) {
-      const state = stateAt(deps.store, scope, (query.reader as import("../shared/api").AgentRef).job ?? null);
+      const state = await stateAt(deps.store, scope, (query.reader as import("../shared/api").AgentRef).job ?? null);
       if (state === null) return [];
       const env = deps.store.env;
       const most = await deps.snippet(scope);
@@ -174,7 +174,7 @@ export function storySearcher(deps: SearchersDeps): Searcher {
   return {
     name: "story",
     async search(scope, query) {
-      const state = stateAt(deps.store, scope, (query.reader as import("../shared/api").AgentRef).job ?? null);
+      const state = await stateAt(deps.store, scope, (query.reader as import("../shared/api").AgentRef).job ?? null);
       if (state === null) return [];
       const slice = storySliceOf(state);
       const most = await deps.snippet(scope);

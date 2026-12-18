@@ -1,6 +1,6 @@
 // The producer authenticates the checkpoint and the chosen destination independently.
 // Only the connection installed at composition can turn a request into a writer.
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable, PgTx } from "../app";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { DeskResult as ToolResult, EffectIntent, Receipt, Ref, RunScope, ToolAdmission, ToolCtx } from "../app/host-contracts";
 import { isRecord } from "../shared/json";
@@ -53,8 +53,8 @@ interface Binding {
   version?: Receipt;
 }
 export interface DeskAuthority {
-  bind(db: Database, request: Readonly<Request>): Binding | undefined;
-  history(db: Database, user: string, chat: string): EffectService | undefined;
+  bind(db: PgDb | PgQueryable, request: Readonly<Request>): Binding | undefined;
+  history(db: PgDb | PgQueryable, user: string, chat: string): EffectService | undefined;
 }
 
 export type DeskUndo = (user: string, chat: string, edit: string) => Promise<boolean>;
@@ -77,9 +77,9 @@ interface Link {
   invocation: string | null;
 }
 interface Hooks {
-  current(scope: RunScope): { job: string | null } | null;
-  keep(db: Database, origin: Invocation, chat: string, ids: number[], signal: AbortSignal): void;
-  unit(user: string, id: number, limits: ChangeLimits, effects?: EffectService): ChangeUnit | undefined;
+  current(scope: RunScope): Promise<{ job: string | null } | null> | { job: string | null } | null;
+  keep(db: PgTx, origin: Invocation, chat: string, ids: number[], signal: AbortSignal): Promise<void> | void;
+  unit(user: string, id: number, limits: ChangeLimits, effects?: EffectService): Promise<ChangeUnit | undefined> | ChangeUnit | undefined;
   limits(scope: RunScope): Promise<ChangeLimits>;
 }
 
@@ -155,26 +155,26 @@ export class DeskEffects {
     this.#authority = authority;
   }
 
-  #bind(request: Request): Binding {
+  async #bind(request: Request): Promise<Binding> {
     const { user, chat, invocation: origin, group } = request;
     const db = this.store.db;
     if (group !== undefined) requireEvidence(group.startsWith("desk:") && group.length > 5, "absent_reverse");
     if (origin) requireEvidence(origin.admission.intents.some(i => i.target === (group ?? chat) && i.kind === origin.tool), "forbidden");
     const { execution } = request;
     if (execution) requireEvidence(origin && execution.current() && execution.command.mode === "paired"
-      && execution.command.action === origin.tool && execution.stamp === this.store.user(user).undoStamp(chat), "stale");
+      && execution.command.action === origin.tool && execution.stamp === await this.store.user(user).undoStamp(chat), "stale");
     const binding = execution ? { effects: execution.effects, mode: execution.command.mode, stamp: execution.stamp,
       intent: execution.command.intent, version: execution.version } : this.#authority?.bind(db, structuredClone(request));
     requireEvidence(binding && binding.effects.evidence.db === db, "forbidden");
     const { effects, intent, version } = binding;
     requireEvidence((binding.mode === "paired" || binding.mode === "local") && Number.isSafeInteger(intent.index) && intent.index >= 0);
     const target = effects.evidence.scope;
-    requireEvidence(target.user === user && target.chat === chat && !!this.store.user(user).undoStamp(chat)
+    requireEvidence(target.user === user && target.chat === chat && !!(await this.store.user(user).undoStamp(chat))
       && same(intent.basis.scope, target.path) && intent.actor === target.principal && intent.target === (group ?? chat)
       && (group ? version?.undoGroup === group : !version) && intent.kind === (origin?.tool ?? "gm_edit_undo"), "forbidden");
     if (origin) {
       const { scope, run, tool, args, admission: a } = origin;
-      const current = this.hooks.current(scope);
+      const current = await this.hooks.current(scope);
       requireEvidence(current && scope.user === user && scope.turn === undefined && deskTool(tool)
         && (tool === "gm_edit_undo") === !!group && (!group || args.edit === group)
         && (args.chat === undefined ? scope.chat === chat : args.chat === chat)
@@ -186,18 +186,18 @@ export class DeskEffects {
         && same(a.work, intent.origin) && same(a.basis, intent.basis), "forbidden");
       effects.evidence.bounded(origin);
       if (current.job !== null) {
-        requireEvidence(this.#job(user, scope.session, effects.evidence.host.bytes)?.job === current.job, "stale");
+        requireEvidence((await this.#job(user, scope.session, effects.evidence.host.bytes))?.job === current.job, "stale");
       }
     }
     return { effects, execution, ...structuredClone({ mode: binding.mode, stamp: binding.stamp, intent, version }) };
   }
 
-  #locked(request: Request, first: Binding, signal?: AbortSignal) {
+  async #locked(request: Request, first: Binding, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const now = this.#bind(request);
+    const now = await this.#bind(request);
     requireEvidence(now.effects === first.effects && same(now.intent, first.intent) && now.mode === first.mode
       && same(now.version, first.version) && first.stamp && now.stamp === first.stamp
-      && first.stamp === this.store.user(request.user).undoStamp(request.chat), "stale");
+      && first.stamp === await this.store.user(request.user).undoStamp(request.chat), "stale");
     signal?.throwIfAborted();
   }
 
@@ -218,7 +218,7 @@ export class DeskEffects {
       return { replayed: false, outcome };
     } catch (error) {
       // Only this invocation won the reservation. Never repeat its domain write.
-      const known = effects.receipt(intent.op, intent.index);
+      const known = await effects.receipt(intent.op, intent.index);
       if (known?.receipt.state === "committed" || known?.receipt.state === "placed") {
         if (execution) execution.receipt = known.receipt;
         return { replayed: false, outcome: known };
@@ -239,14 +239,14 @@ export class DeskEffects {
     const origin = structuredClone({ scope, run, call: callId, tool, admission, args });
     const user = scope.user;
     const request = { user, chat, invocation: origin, execution };
-    let bound: Binding | undefined;
+    let bound: Promise<Binding> | undefined;
     const authorize = (owner: string, to: string) => {
       signal.throwIfAborted();
       requireEvidence(owner === user && to === chat && tool !== "gm_edit_undo");
       return bound ??= this.#bind(request);
     };
     const desk: DeskWrite = {
-      authorize(owner, to) { authorize(owner, to); },
+      authorize(owner, to) { void authorize(owner, to); },
       ids: [], replayed: false,
       undo: async (owner, to, group) => {
         requireEvidence(owner === user && to === chat && group === origin.args.edit);
@@ -257,7 +257,7 @@ export class DeskEffects {
         return done.changes.length > 0;
       },
       record: async (owner, to, warm, write) => {
-        const binding = authorize(owner, to);
+        const binding = await authorize(owner, to);
         const { effects, intent } = binding;
         const limits = await this.hooks.limits(scope);
         const { invocation, parent } = origin.admission;
@@ -265,9 +265,9 @@ export class DeskEffects {
         const { outcome, replayed } = await this.#dispatch(binding, canonical, signal, async command => {
           signal.throwIfAborted();
           await warm();
-          return effects.commitEffect(command, db => {
-            this.#locked(request, binding, signal);
-            const reality = sceneOf(this.store.user(user).headState(chat).state);
+          return effects.commitEffect(command, async db => {
+            await this.#locked(request, binding, signal);
+            const reality = sceneOf((await this.store.user(user).headState(chat)).state);
             requireEvidence(reality === (execution?.reality ?? intent.basis.scope.reality), "stale");
             signal.throwIfAborted();
             const { undo, advised, changes } = write();
@@ -277,9 +277,9 @@ export class DeskEffects {
             requireEvidence(ids.length && ids.length <= limits.members && Buffer.byteLength(encode(changes)) <= limits.bytes
               && changes.every(c => c.applied && c.chat === chat && c.turn === "" && c.job === null && c.reality === reality
                 && isRecord(c.cite) && c.cite.tap === undo), "conflict");
-            const stored = this.store.user(user).checkedMembers(ids);
+            const stored = await this.store.user(user).checkedMembers(ids);
             requireEvidence(stored && same(stored, changes), "conflict");
-            this.hooks.keep(db, origin, chat, ids, signal);
+            await this.hooks.keep(db, origin, chat, ids, signal);
             const original = { chat, session: scope.session, from: scope.chat ?? null, job: intent.origin.job ?? null,
               invocation, call: callId, tool, reality, parent: parent ?? null };
             if (execution) execution.answer = desk.answer;
@@ -295,7 +295,7 @@ export class DeskEffects {
           && outcome.original.invocation === invocation && outcome.original.call === callId, "unresolved");
         desk.ids = deskMembers(outcome).map(r => Number(r.id));
         if (replayed) {
-          const unit = desk.ids.length && this.hooks.unit(user, desk.ids[0]!, limits);
+          const unit = desk.ids.length ? await this.hooks.unit(user, desk.ids[0]!, limits) : undefined;
           requireEvidence(unit && !unit.issue && !unit.undone && same(unit.members, desk.ids), "unresolved");
         }
         return { undo: result.undo, advised: result.advised };
@@ -304,31 +304,39 @@ export class DeskEffects {
     return desk;
   }
 
-  #job(user: string, session: string, bytes: number) {
-    return this.store.db.query<{ job: string; chat: string }, [string, string, number]>(`SELECT o.job,j.chat FROM own_job o
-      JOIN job j ON j.user=o.user AND j.id=o.job WHERE o.user=? AND o.session=? AND j.turn IS NULL
-      AND CASE WHEN octet_length(j.value)<=? THEN CASE WHEN json_valid(j.value) THEN
-        json_extract(j.value,'$.id')=j.id AND json_extract(j.value,'$.scope.session')=o.session
-        AND json_extract(j.value,'$.scope.user')=o.user AND coalesce(json_extract(j.value,'$.scope.chat'),'')=j.chat
-        AND json_extract(j.value,'$.scope.turn') IS NULL AND json_extract(j.value,'$.startedBy')='user'
-        AND json_extract(j.value,'$.state')=j.state
-        AND (j.state NOT IN ('running','asking') OR (j.ended IS NULL AND json_extract(j.value,'$.ended') IS NULL)) END END`)
-      .get(user, session, bytes);
+  async #job(user: string, session: string, bytes: number) {
+    return await this.store.db.get<{ job: string; chat: string }>(`SELECT o.job, j.chat FROM own_job o
+      JOIN job j ON j."user" = o."user" AND j.id = o.job WHERE o."user" = $1 AND o.session = $2 AND j.turn IS NULL
+      AND CASE WHEN octet_length(j.value) <= $3 THEN
+        CASE WHEN public.rpe_try_jsonb(j.value) IS NOT NULL THEN
+          public.rpe_json_text(j.value, 'id') = j.id
+          AND public.rpe_try_jsonb(j.value)#>>'{scope,session}' = o.session
+          AND public.rpe_try_jsonb(j.value)#>>'{scope,user}' = o."user"
+          AND coalesce(public.rpe_try_jsonb(j.value)#>>'{scope,chat}', '') = j.chat
+          AND public.rpe_try_jsonb(j.value)#>>'{scope,turn}' IS NULL
+          AND public.rpe_json_text(j.value, 'startedBy') = 'user'
+          AND public.rpe_json_text(j.value, 'state') = j.state
+          AND (j.state NOT IN ('running', 'asking') OR (j.ended IS NULL AND public.rpe_json_text(j.value, 'ended') IS NULL))
+        END
+      END`,
+      [user, session, bytes],
+    );
   }
 
   // Validate the complete tap, including siblings outside the page. The owner rows
   // are immediate, so the originating job lives in the receipt and session link.
-  proves(user: string, chat: string, group: string, rows: ChangeRow[], links: Link[], admitted?: EffectService): boolean {
+  async proves(user: string, chat: string, group: string, rows: ChangeRow[], links: Link[], admitted?: EffectService): Promise<boolean> {
     try {
       const db = this.store.db;
       const effects = admitted ?? this.#authority?.history(db, user, chat);
       if (!effects || effects.evidence.db !== db || effects.evidence.scope.chat !== chat || effects.evidence.user !== user) return false;
-      const key = db.query<{ op: string; idx: number }, [string, string, string, number]>(`
-        SELECT i.op,i.idx FROM effect_member m JOIN effect_intent i ON i.id=m.intent AND i.user=m.user AND i.path=m.path
-        WHERE m.user=? AND m.path=? AND m.unit=? AND octet_length(i.op)<=? LIMIT 2`)
-        .all(user, effects.evidence.path, group, effects.evidence.host.bytes);
+      const key = await db.all<{ op: string; idx: number }>(`
+        SELECT i.op, i.idx FROM effect_member m JOIN effect_intent i ON i.id = m.intent AND i."user" = m."user" AND i.path = m.path
+        WHERE m."user" = $1 AND m.path = $2 AND m.unit = $3 AND octet_length(i.op) <= $4 LIMIT 2`,
+        [user, effects.evidence.path, group, effects.evidence.host.bytes],
+      );
       if (key.length !== 1) return false;
-      const outcome = effects.receipt(key[0]!.op, key[0]!.idx);
+      const outcome = await effects.receipt(key[0]!.op, key[0]!.idx);
       if (!outcome || !isRecord(outcome.original)) return false;
       const { receipt, original: o } = outcome;
       if (receipt.undoGroup !== group || !["committed", "placed", "reversed"].includes(receipt.state) || o.chat !== chat ||
@@ -336,9 +344,9 @@ export class DeskEffects {
           typeof o.session !== "string" || !links.every(l => l.target === chat && l.talk === o.session && l.call === o.call
             && l.tool === o.tool && l.invocation === o.invocation) ||
           !same(deskMembers(outcome), rows.map(c => changeRef(effects.evidence.scope.path.space, c)))) return false;
-      const job = this.#job(user, o.session, effects.evidence.host.bytes);
-      const thread = db.query<{ chat: string | null }, [string, string]>("SELECT chat FROM talk WHERE user=? AND id=?").get(user, o.session);
-      return o.job === null ? !db.query("SELECT 1 FROM own_job WHERE user=? AND session=?").get(user, o.session) && !!thread && thread.chat === o.from :
+      const job = await this.#job(user, o.session, effects.evidence.host.bytes);
+      const thread = await db.get<{ chat: string | null }>('SELECT chat FROM talk WHERE "user" = $1 AND id = $2', [user, o.session]);
+      return o.job === null ? !(await db.get('SELECT 1 FROM own_job WHERE "user" = $1 AND session = $2', [user, o.session])) && !!thread && thread.chat === o.from :
         !thread && !!job && job.job === o.job && job.chat === (o.from ?? "");
     } catch {
       return false;
@@ -350,15 +358,15 @@ export class DeskEffects {
     return (await this.#reverse({ user, chat, group, source: { kind: "gm" } }, limits)).changes.length > 0;
   };
 
-  reverse(user: string, chat: string, group: string, source: DeskSource, limits: ChangeLimits, signal?: AbortSignal, authorize?: (id: number) => boolean) {
+  reverse(user: string, chat: string, group: string, source: DeskSource, limits: ChangeLimits, signal?: AbortSignal, authorize?: (id: number) => Promise<boolean> | boolean) {
     return this.#reverse({ user, chat, group, source: structuredClone(source) }, limits, signal, authorize);
   }
 
   async #reverse(request: Request & { group: string }, limits: ChangeLimits, signal?: AbortSignal,
-    authorize?: (id: number) => boolean) {
+    authorize?: (id: number) => Promise<boolean> | boolean) {
     signal?.throwIfAborted();
     const { user, chat, group } = request;
-    const binding = this.#bind(request);
+    const binding = await this.#bind(request);
     const { effects, version } = binding;
     requireEvidence(!request.invocation || signal);
     requireEvidence(version && group.startsWith("desk:") && version.changes.length <= limits.members, "absent_reverse");
@@ -366,37 +374,48 @@ export class DeskEffects {
     const origin = request.invocation;
     const attribution = origin ? { invocation: origin.admission.invocation, parent: origin.admission.parent ?? null,
       call: origin.call, tool: origin.tool, session: origin.scope.session, job: origin.admission.work.job ?? null } : digest(request.source);
-    const check = () => {
+    const check = async () => {
       signal?.throwIfAborted();
-      const first = this.store.db.query<{ id: number }, [string, string, string]>(`SELECT id FROM change INDEXED BY change_tap
-        WHERE user=? AND chat=? AND ${TAP}=? ORDER BY id LIMIT 1`).get(user, chat, group);
-      const unit = first && this.hooks.unit(user, first.id, limits, binding.execution?.effects);
-      const prior = effects.receipt(version.op, version.index);
+      const first = await this.store.db.get<{ id: number }>(
+        `SELECT id FROM change WHERE "user"=$1 AND chat=$2 AND ${TAP}=$3 ORDER BY id LIMIT 1`,
+        [user, chat, group],
+      );
+      const unit = first ? await this.hooks.unit(user, first.id, limits, binding.execution?.effects) : undefined;
+      const prior = await effects.receipt(version.op, version.index);
+      let ok = true;
+      if (authorize && unit && !unit.issue && !unit.undone) {
+        for (const member of unit.members) {
+          if (!(await authorize(member))) {
+            ok = false;
+            break;
+          }
+        }
+      }
       requireEvidence(prior && same(prior.receipt, version)
         && (!binding.execution || isRecord(prior.original) && prior.original.reality === binding.execution.reality)
         && unit && !unit.issue && !unit.undone
         && same(unit.members, deskMembers(prior).map(r => Number(r.id)))
-        && (!authorize || unit.members.every(authorize)), "changed_since");
+        && ok, "changed_since");
       return unit.members;
     };
-    if (!effects.receipt(binding.intent.op, binding.intent.index) && effects.receipt(version.op, version.index)?.receipt.state === "reversed") {
+    if (!(await effects.receipt(binding.intent.op, binding.intent.index)) && (await effects.receipt(version.op, version.index))?.receipt.state === "reversed") {
       return { changes: [], left: [], replayed: false };
     }
     const { outcome, replayed } = await this.#dispatch(binding, reversalArgs(group, [version]), signal, async command => {
-      const members = check();
+      const members = await check();
       const prepared = await this.store.readChanges(user, { kind: "undo", chat, members, limits });
       requireEvidence(prepared.kind === "undo" && prepared.plan.stamp === binding.stamp && !prepared.plan.left.length, "changed_since");
-      return effects.undoGroup(command, group, [version], db => {
-        this.#locked(request, binding, signal);
-        check();
+      return effects.undoGroup(command, group, [version], async db => {
+        await this.#locked(request, binding, signal);
+        await check();
         signal?.throwIfAborted();
-        const done = s.commitUndo(prepared.plan);
+        const done = await s.commitUndo(prepared.plan);
         requireEvidence(done.changes.length && !done.left.length, "changed_since");
         const ids = done.changes.map(c => c.id);
-        const rows = s.checkedMembers(ids);
+        const rows = await s.checkedMembers(ids);
         requireEvidence(rows && rows.every(c => c.applied && c.chat === chat && c.job === null && c.turn === ""), "changed_since");
         effects.evidence.bounded(rows, ids.length);
-        if (origin && signal) this.hooks.keep(db, origin, chat, ids, signal);
+        if (origin && signal) await this.hooks.keep(db, origin, chat, ids, signal);
         return disposition(binding, rows, { group, chat, attribution }, { ids }, group);
       }, signal);
     });

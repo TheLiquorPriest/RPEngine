@@ -16,7 +16,7 @@
 // Code decides nothing of the story here: what no longer happened is the reviser's to say, and every word a model reads is in a file.
 
 import type { HostTool, DeskResult as ToolResult } from "../app/host-contracts";
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { AgentRef, RunScope, Scope, StretchView, ToolCtx } from "../app/host-contracts";
 import type { Fields, Guidance, LinesPart, PromptPart, TemplatePart } from "../app/guidance";
@@ -69,7 +69,7 @@ export interface RevisionViewDeps {
   /** The prompt parts in force at a scope. */
   parts(scope: Scope): { part(name: string): Promise<PromptPart | undefined> };
   /** A turn's reply as saved, by its run; null for a turn RPE kept none of. */
-  reply(user: string, turn: string): string | null;
+  reply(user: string, turn: string): Promise<string | null> | string | null;
   /** The stretches recorded under a turn, session by session (`SessionsApi.stretches`). */
   stretches(user: string, chat: string, turn: string): Promise<Pick<StretchView, "key">[]>;
 }
@@ -89,14 +89,14 @@ export async function revisedText(deps: RevisionViewDeps, scope: Scope, row: Rev
   const part = template(await deps.parts(scope).part(REVISION_VIEWS["turn:revised"]));
   if (part === undefined) return "";
   const u = deps.store.user(scope.user);
-  const revised = u.turn(row.revises);
+  const revised = await u.turn(row.revises);
   const fields: Fields = { asked: row.asked, turn: row.revises, attempt: row.turn };
   if (revised === null) return part.render(fields).text.trim();
-  const reply = deps.reply(scope.user, revised.id);
+  const reply = await deps.reply(scope.user, revised.id);
   const record = StoryRecord.read(deps.store, scope.user, storyAt(u, revised.chat, revised.id));
   const beats = record.of("beat").flatMap((b) => (b.opened === revised.id && typeof b.fields.text === "string" ? [{ text: b.fields.text }] : []));
   const lanes = new Map<Lane, JsonObject[]>();
-  for (const { change, copy } of copiesOf(u.changes(revised.id), u.changes(row.turn))) {
+  for (const { change, copy } of copiesOf(await u.changes(revised.id), await u.changes(row.turn))) {
     const list = lanes.get(change.lane) ?? [];
     list.push({ op: change.op, value: JSON.stringify(change.value), ...(copy === null ? { gone: true } : { copy }), ...(change.applied ? {} : { refused: true }) });
     lanes.set(change.lane, list);
@@ -123,7 +123,7 @@ export async function livedText(deps: RevisionViewDeps, scope: Scope, row: Revis
   const u = deps.store.user(scope.user);
   const line = chatLine(u, scope.chat);
   // The cast's record writes name the character they are of (`cast.write`'s `character`).
-  const touched = [...new Set(u.changes(row.revises).flatMap((c) => (c.op === "cast.write" && typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.character === "string" ? [c.value.character] : [])))];
+  const touched = [...new Set((await u.changes(row.revises)).flatMap((c) => (c.op === "cast.write" && typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.character === "string" ? [c.value.character] : [])))];
   const characters = touched.map((id) => ({ key: `character:${id}`, name: findCharacter(deps.store.db, scope.user, line, id)?.name ?? id }));
   const sessions = [...counted].map(([key, stretches]) => ({ key, stretches }));
   return part.render({ turn: row.revises, ...(sessions.length > 0 ? { sessions } : {}), ...(characters.length > 0 ? { characters } : {}), ...(sessions.length + characters.length === 0 ? { none: true } : {}) }).text.trim();
@@ -136,7 +136,7 @@ export async function livedText(deps: RevisionViewDeps, scope: Scope, row: Revis
 export function revisionViews(deps: RevisionViewDeps): (scope: RunScope, agent: AgentRef, ref: string) => Promise<string | null> {
   return async (scope, _agent, ref) => {
     if (!isRevisionView(ref) || scope.chat === undefined || scope.turn === undefined || !("session" in scope)) return null;
-    const row = revisionFor(deps.store.db, scope.user, scope.turn);
+    const row = await revisionFor(deps.store.db, scope.user, scope.turn);
     if (row === null) return null;
     const at: Scope = { user: scope.user, chat: scope.chat, session: scope.session, turn: scope.turn };
     return ref === "turn:revised" ? await revisedText(deps, at, row) : await livedText(deps, at, row);
@@ -220,7 +220,7 @@ export interface RevisionLane {
 
 export interface RevisionOpsDeps {
   lane: RevisionLane;
-  db: Database;
+  db: PgDb;
   /** A refusal's words, a line of `.prompts/turn-errors.md`, as the chat's levels have it. */
   words(user: string, chat: string, line: string, fields?: Fields): Promise<string>;
 }
@@ -228,7 +228,7 @@ export interface RevisionOpsDeps {
 /** The revisions' operations over the turn lane. */
 export function revisionOps(deps: RevisionOpsDeps): RevisionOps {
   const one = async (user: string, chat: string, id: string): Promise<RevisionShown | Refused> => {
-    const row = revisionOf(deps.db, user, id);
+    const row = await revisionOf(deps.db, user, id);
     return row === null || row.chat !== chat ? { refused: await deps.words(user, chat, REVISE_LINES.none, { revision: id }) } : revisionShown(row);
   };
   const shownOr = (answer: RevisionRow | Refused): RevisionShown | Refused => ("refused" in answer ? answer : revisionShown(answer));
@@ -238,7 +238,7 @@ export function revisionOps(deps: RevisionOpsDeps): RevisionOps {
       return "refused" in begun ? begun : await one(user, chat, begun.revision);
     },
     read: one,
-    list: async (user, chat) => revisionsOf(deps.db, user, chat).map(revisionShown),
+    list: async (user, chat) => (await revisionsOf(deps.db, user, chat)).map(revisionShown),
     apply: async (user, chat, revision) => shownOr(await deps.lane.reviseApply(user, chat, revision)),
     discard: async (user, chat, revision) => shownOr(await deps.lane.reviseDiscard(user, chat, revision)),
   };
@@ -313,15 +313,15 @@ export async function reviseTools(deps: ReviseToolDeps): Promise<HostTool[]> {
         }
         const turn = ctx.scope.turn;
         const u = deps.store.user(ctx.scope.user);
-        const row: TurnRow | null = turn === undefined || ctx.scope.chat === undefined ? null : u.turn(turn);
+        const row: TurnRow | null = turn === undefined || ctx.scope.chat === undefined ? null : await u.turn(turn);
         if (row === null || row.kind !== REVISE_TURN || row.status !== "open") return answer({ refused: "not_revision" }, REVISE_LINES.notRevision, {}, true);
         const given = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
         const asked = Array.isArray(given.changes) ? given.changes.filter((c): c is number => typeof c === "number" && Number.isInteger(c)) : [];
-        const own = new Set(u.changes(row.id).map((c) => c.id));
+        const own = new Set((await u.changes(row.id)).map((c) => c.id));
         const stray = asked.filter((c) => !own.has(c));
         if (stray.length > 0 || asked.length === 0) return answer({ refused: "not_own", changes: stray }, REVISE_LINES.notOwn, { changes: stray.join(", ") }, true);
         const dropped = await deps.writes.run(() => u.dropCopied(row.id, asked), "taking copies out of a revision's attempt");
-        const left = u.changes(row.id).map((c) => ({ id: c.id, op: c.op, applied: c.applied }));
+        const left = (await u.changes(row.id)).map((c) => ({ id: c.id, op: c.op, applied: c.applied }));
         return answer({ dropped, left }, REVISE_LINES.dropped, { count: dropped, left: left.length }, false);
       },
     },

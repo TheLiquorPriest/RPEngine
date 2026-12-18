@@ -308,14 +308,14 @@ export function turnArea(takes: TurnTakes): TurnArea {
         start: async (ask) => {
           await preparer?.ready(owner(), ask.chat);
           const { store } = made();
-          return await store.afar(() => store.user(owner()).turnStart(ask.chat, ask.path, ask.point));
+          return await store.user(owner()).turnStart(ask.chat, ask.path, ask.point);
         },
         hiddenReadable: async (chat) => (await chatSettings(chat)).hiddenReadable,
         // The messages RPE hid in Lumiverse and holds as its own, from its record (plan 3.2.1 item 11).
         rpeHidden: async (chat) => made().hide.rpeHidden(owner(), chat),
         storyFrom: async (chat) => (await chatSettings(chat)).storyFrom,
-        ranges: async (chat, turn) => await made().store.afar(() => namedStretches(made().store, owner(), chat, turn, made().prompts.keptAt(owner(), chat, turn))),
-        summarized: async (chat) => made().prompts.summarized(owner(), chat),
+        ranges: async (chat, turn) => await namedStretches(made().store, owner(), chat, turn, await made().prompts.keptAt(owner(), chat, turn)),
+        summarized: async (chat) => await made().prompts.summarized(owner(), chat),
         // `chat_search` by meaning: the chat's messages in the index of vectors (`src/search/meaning.ts`), on his embedding connection.
         meaning: (chat, text, limit, docs) => made().meaning.nearest(owner(), chat, "chat", text, limit, docs),
         // The prompt RPE passed on for the attempt a regenerate or a swipe replaces: the turn tied to the message as the chat's path shows
@@ -324,8 +324,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
           const message = tag.target.message;
           if (message === null) return null;
           const s = made().store.user(owner());
-          const turn = s.path(tag.chat).find((e) => e.message === message)?.turn ?? s.swipes(tag.chat, message).at(-1)?.id ?? null;
-          const kept = turn === null ? null : made().prompts.carried(owner(), turn);
+          const turn = (await s.path(tag.chat)).find((e) => e.message === message)?.turn ?? (await s.swipes(tag.chat, message)).at(-1)?.id ?? null;
+          const kept = turn === null ? null : await made().prompts.carried(owner(), turn);
           return kept === null || kept.prompt === null ? null : { prompt: kept.prompt, layout: kept.layout };
         },
         // The model layer's pass, given the user this RPE belongs to: the door names no user of its own.
@@ -399,7 +399,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         if (service) bindHostTools(service, turns, at);
         // Wait until the configured lane
         // has activated before allowing recovery to open any sessions.
-        if (options.resumeOnStart !== false) for (const user of storeUsers(at.db)) {
+        if (options.resumeOnStart !== false) for (const user of await storeUsers(at.db)) {
           if (user !== at.auth.owner) continue;
           turns.harness.jobs.recover(user).catch((error: unknown) =>
             at.log.error("The jobs interrupted by a restart could not be recovered.", { user, error: error instanceof Error ? error.message : String(error) }));
@@ -417,19 +417,26 @@ export function turnArea(takes: TurnTakes): TurnArea {
         at.builds.pending(pending);
         {
           let closed = false;
+          let cachedActiveJobs = 0;
           disconnectActivity = () => { closed = true; };
-          // Listing jobs would wait for startup recovery. Read the queue in place, counting
-          // running jobs even when RPH's switches keep the next queued job from starting.
-          const count = at.db.query<{ n: number }, [string, string]>(`
-            SELECT count(*) AS n FROM job INDEXED BY job_by_state
-            WHERE user = ? AND state IN ('running', 'queued')
-              AND (state = 'running' OR NOT EXISTS (
-                SELECT 1 FROM kv WHERE user = ? AND key = 'jobs/switches'
-                  AND (json_type(value, '$.off') = 'true' OR json_type(value, '$.held') = 'true')
-              ))`);
+          const refreshActiveJobs = async () => {
+            if (closed || owner() !== original || turns?.env !== env || turns?.harness !== harness) return -1;
+            const row = await at.db.get<{ n: number }>(`
+              SELECT count(*)::bigint AS n FROM job
+              WHERE "user" = $1 AND state IN ('running', 'queued')
+                AND (state = 'running' OR NOT EXISTS (
+                  SELECT 1 FROM kv WHERE "user" = $1 AND key = 'jobs/switches'
+                    AND (public.rpe_json_type(value, 'off') = 'boolean' AND (public.rpe_try_jsonb(value)->>'off')::boolean = true
+                      OR public.rpe_json_type(value, 'held') = 'boolean' AND (public.rpe_try_jsonb(value)->>'held')::boolean = true)
+                ))`, [original]);
+            cachedActiveJobs = row?.n ?? 0;
+            return cachedActiveJobs;
+          };
+          void refreshActiveJobs();
           const activeJobs = () => {
             if (closed || owner() !== original || turns?.env !== env || turns?.harness !== harness) return -1;
-            return count.get(original, original)!.n;
+            void refreshActiveJobs();
+            return cachedActiveJobs;
           };
           at.builds.counts(activeJobs);
           at.builds.recoveryActivity(() => {

@@ -270,7 +270,7 @@ export class BootstrapJobs {
     const turns = this.#deps.turns();
     const kept = keptOf(await turns.env.store.get({ user }, keyOf(chat)));
     const asks = new Map(kept.map((k) => [k.job, k]));
-    const page = jobsAmong(turns.store.db, user, [...asks.keys()], limit, after);
+    const page = await jobsAmong(turns.store.db, user, [...asks.keys()], limit, after);
     return { items: page.jobs.map((view) => ({ id: view.id, relive: asks.get(view.id)?.relive ?? null, tokenLimit: asks.get(view.id)?.tokenLimit ?? 0, view })), next: page.next };
   }
 

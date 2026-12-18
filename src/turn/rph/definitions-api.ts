@@ -608,8 +608,6 @@ export function definitionReads(
   return { definitions, problems: async (scope: RunScope) => (await definitions.problems(scope)).map(({ path, level, reason }) => ({ path, level, message: reason })), rules: { list: rules }, read };
 }
 
-const hasTable = (app: App, name: string) => Boolean(app.db.query<{ x: number }, [string]>("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name=?").get(name));
-
 export function definitionsApi(app: App, env: Record<string, any>, explicitService?: RphService | (() => RphService | null)) {
   const files: Port = env.files, service = () => findRphService(app, explicitService);
   async function readKept(scope: RunScope, _agent: string, cpt: number): Promise<{ opening: number; tools: number } | undefined> {
@@ -634,17 +632,14 @@ export function definitionsApi(app: App, env: Record<string, any>, explicitServi
   async function generalRuns(scope: { user: string; chat?: string; session?: string }): Promise<GeneralRunView[]> {
     const { items } = await read({ user: scope.user, chat: scope.chat, session: scope.session ?? "none" }, "agents");
     const cands: { agent: string; ways: Api.AgentWay[]; purpose?: string; at: number }[] = [];
-    if (hasTable(app, "job")) {
-      const rows = scope.chat ? app.db.query<{ started: number; value: string }, [string, string]>("SELECT started, value FROM job WHERE user=? AND chat=? ORDER BY started DESC LIMIT 200").all(scope.user, scope.chat)
-        : app.db.query<{ started: number; value: string }, [string]>("SELECT started, value FROM job WHERE user=? ORDER BY started DESC LIMIT 200").all(scope.user);
-      for (const r of rows) try { const j = map(JSON.parse(r.value)), a = text(j.agent); if (a) cands.push({ agent: a, ways: ["job"], purpose: text(j.for), at: num(j.started) ?? r.started }); } catch { /* ignore */ }
-    }
-    if (hasTable(app, "turn_ledger_piece") && hasTable(app, "turn_ledger")) {
-      const rows = scope.chat
-        ? app.db.query<{ definition: string; purpose: string | null; job: string | null; started: number }, [string, string]>("SELECT p.definition, p.purpose, p.job, p.started FROM turn_ledger_piece p JOIN turn_ledger l USING(user, turn) WHERE p.user=? AND l.chat=? ORDER BY p.started DESC LIMIT 200").all(scope.user, scope.chat)
-        : app.db.query<{ definition: string; purpose: string | null; job: string | null; started: number }, [string]>("SELECT p.definition, p.purpose, p.job, p.started FROM turn_ledger_piece p JOIN turn_ledger l USING(user, turn) WHERE p.user=? ORDER BY p.started DESC LIMIT 200").all(scope.user);
-      for (const r of rows) if (r.definition) cands.push({ agent: r.definition, ways: [r.job ? "job" : "session"], ...(r.purpose ? { purpose: r.purpose } : {}), at: r.started });
-    }
+    const jobRows = scope.chat
+      ? await app.db.all<{ started: number; value: string }>('SELECT started, value FROM job WHERE "user"=$1 AND chat=$2 ORDER BY started DESC LIMIT 200', [scope.user, scope.chat])
+      : await app.db.all<{ started: number; value: string }>('SELECT started, value FROM job WHERE "user"=$1 ORDER BY started DESC LIMIT 200', [scope.user]);
+    for (const r of jobRows) try { const j = map(JSON.parse(r.value)), a = text(j.agent); if (a) cands.push({ agent: a, ways: ["job"], purpose: text(j.for), at: num(j.started) ?? r.started }); } catch { /* ignore */ }
+    const pieceRows = scope.chat
+      ? await app.db.all<{ definition: string; purpose: string | null; job: string | null; started: number }>('SELECT p.definition, p.purpose, p.job, p.started FROM turn_ledger_piece p JOIN turn_ledger l USING("user", turn) WHERE p."user"=$1 AND l.chat=$2 ORDER BY p.started DESC LIMIT 200', [scope.user, scope.chat])
+      : await app.db.all<{ definition: string; purpose: string | null; job: string | null; started: number }>('SELECT p.definition, p.purpose, p.job, p.started FROM turn_ledger_piece p JOIN turn_ledger l USING("user", turn) WHERE p."user"=$1 ORDER BY p.started DESC LIMIT 200', [scope.user]);
+    for (const r of pieceRows) if (r.definition) cands.push({ agent: r.definition, ways: [r.job ? "job" : "session"], ...(r.purpose ? { purpose: r.purpose } : {}), at: r.started });
     const svc = service();
     if (svc) {
       const sessions = await svc.daemon.catalog.listSessions({ scope: scope.chat ? { user: scope.user, chat: scope.chat } : { user: scope.user }, archived: false, limit: 200 }).catch(() => []);
@@ -708,7 +703,10 @@ export function definitionsApi(app: App, env: Record<string, any>, explicitServi
       list: rules,
       async test(scope: RunScope, rule: string, turn: string) {
         if (!(await rules(scope)).some(r => r.name === rule)) throw new Error("missing_rule");
-        const rows = app.db.query<{ body: string }, string[]>("SELECT body FROM rule_firing WHERE user=? AND chat=? AND turn=? AND rule=? ORDER BY seq").all(scope.user, scope.chat!, turn, rule);
+        const rows = await app.db.all<{ body: string }>(
+          'SELECT body FROM rule_firing WHERE "user"=$1 AND chat=$2 AND turn=$3 AND rule=$4 ORDER BY seq',
+          [scope.user, scope.chat!, turn, rule],
+        );
         return { rule, turn, fired: rows.length > 0, firings: rows.map(r => JSON.parse(r.body)) };
       },
       facts: (_scope: RunScope): import("../../app/host-contracts").ListedFact[] => env.facts.defs().map((f: Fields) => ({ ...f, from: "host" as const })),

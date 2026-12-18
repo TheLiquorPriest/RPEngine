@@ -48,17 +48,20 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     try { return await read(session); }
     finally { await session.close(); }
   }
-  function summary(row: SessionSummary): SessionShown {
+  async function summary(row: SessionSummary): Promise<SessionShown> {
     const { user, chat } = row.scope;
+    const turns = (await app.db.get<{ n: number }>(
+      'SELECT count(*)::bigint AS n FROM turn_ledger WHERE "user"=$1 AND chat=$2 AND session=$3',
+      [user, chat, row.id],
+    ))?.n ?? 0;
     return { user, chat, id: row.id, state: row.archived ? "closed" : "open", opened: row.createdAt,
       kind: row.kind === "assistant" ? "talk" : row.kind === "story" || row.kind === "chat" ? "scene" : row.kind,
-      key: row.scope.key, agent: row.scope.definition, turns: app.db.query<{ n: number }, [string, string, string]>(
-        "SELECT count(*) AS n FROM turn_ledger WHERE user=? AND chat=? AND session=?").get(user, chat, row.id)!.n };
+      key: row.scope.key, agent: row.scope.definition, turns };
   }
   async function archive(scope: Scope, archived: boolean) {
     const row = await inScope(scope);
     if (!row || activeStory(host, row.id)) throw new RouteError(409,"session_unavailable");
-    return summary(await catalog.archiveSession(row.id, archived));
+    return await summary(await catalog.archiveSession(row.id, archived));
   }
   const talks = new Map<string, { client:SessionClient; scope:RunScope; started:number }>();
   const watching = new Map<string,Promise<void>>();
@@ -103,10 +106,14 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     if (!job || observing.has(id)) return { refused:"no-job",id };
     return start(job.scope,{agent:job.agent,brief:job.brief,plays:job.plays,for:job.for});
   }
-  function usage(user: string, query: string, args: (number | string)[]) {
-    return app.db.query<Usage, (string | number)[]>(`SELECT count(*) AS calls, coalesce(sum(input),0) AS input,
-      coalesce(sum(output),0) AS output, coalesce(sum(cache_read),0) AS cacheRead, coalesce(sum(cache_write),0) AS cacheWrite
-      FROM call WHERE user=? AND ${query}`).get(user, ...args) ?? emptyUsage();
+  async function usage(user: string, query: string, args: (number | string)[]) {
+    return (await app.db.get<Usage>(
+      `SELECT count(*)::bigint AS calls, coalesce(sum(input), 0)::bigint AS input,
+        coalesce(sum(output), 0)::bigint AS output, coalesce(sum(cache_read), 0)::bigint AS "cacheRead",
+        coalesce(sum(cache_write), 0)::bigint AS "cacheWrite"
+       FROM call WHERE "user"=$1 AND ${query}`,
+      [user, ...args],
+    )) ?? emptyUsage();
   }
   function story(user: string, chat: string) { return { user, chat, session: companyId({ user, chat }) }; }
   async function control(scope: Scope, actor: string, action: "pause" | "resume" | "stop") {
@@ -163,7 +170,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         if (activeStory(host,session)) throw new RouteError(409,"session_busy");
         if (await catalog.deleteSession(session)) await rm(join(host.dataDir,"sessions",session),{recursive:true,force:true});
       }
-      return {session, conversations:1, entries:summary(row).turns, bytes, done:!how?.plan, sessions:[session],
+      return {session, conversations:1, entries:(await summary(row)).turns, bytes, done:!how?.plan, sessions:[session],
         jobs:row.scope.job ? [row.scope.job] : [], folders:[], files:[dbPath], unattributed:[], earlier:[]};
     },
     async copyStore(owner: {user:string;chat?:string;session?:string;earlier?:true}, to: string) {
@@ -198,14 +205,14 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     },
     async get(scope: Scope) {
       const row = await inScope(scope);
-      return row ? summary(row) : undefined;
+      return row ? await summary(row) : undefined;
     },
     async list(user: string, chat: string, page?: { limit?: number; after?: string }) {
       const limit = page?.limit ?? app.config.live.boardReadRows;
       const from = page?.after ? await inScope({ user, chat, session: page.after }) : undefined;
       if (!owns(user) || page?.after && !from) return { sessions: [] };
       const rows = await catalog.listSessions({ scope: { user,chat }, limit: limit + 1, before: from });
-      const items = rows.slice(0, limit).filter(row => row.scope.user === user && row.scope.chat === chat).map(summary);
+      const items = await Promise.all(rows.slice(0, limit).filter(row => row.scope.user === user && row.scope.chat === chat).map(summary));
       return { sessions: items, next: rows.length > limit ? rows[limit - 1].id : undefined };
     },
     async standing(user: string, chat: string): Promise<StandingView[]> {
@@ -216,12 +223,14 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         catalog.listSessions({ scope: { user, chat }, kind: "standing", limit: app.config.live.boardReadRows }),
       ]);
       const allLive = running(user).filter(r => r.scope.chat === chat);
-      const held = new Set(app.db.query<{key:string},string[]>(
-        "SELECT key FROM kv WHERE user=? AND key>=? AND key<? AND value='true'"
-      ).all(user,"standing/" + scope.session + "/","standing/" + scope.session + "/\uffff").map(r => r.key));
-      const counts = app.db.query<{ n: number }, [string,string,string]>(
-        "SELECT count(*) AS n FROM turn_ledger_piece p JOIN turn_ledger l USING(user,turn) WHERE user=? AND l.chat=? AND agent=?"
-      );
+      const held = new Set((await app.db.all<{ key: string }>(
+        'SELECT key FROM kv WHERE "user"=$1 AND starts_with(key, $2) AND value=\'true\'',
+        [user, "standing/" + scope.session + "/"],
+      )).map(r => r.key));
+      const countFor = async (agent: string) => (await app.db.get<{ n: number }>(
+        'SELECT count(*)::bigint AS n FROM turn_ledger_piece p JOIN turn_ledger l USING("user", turn) WHERE p."user"=$1 AND l.chat=$2 AND p.agent=$3',
+        [user, chat, agent],
+      ))?.n ?? 0;
       const out: StandingView[] = [];
       const seen = new Set<string>();
       if (storyRow) {
@@ -248,7 +257,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
             waiting: { words: items.length - writes + questions.length, payloads: writes + approvals.length },
             state: live.find(s => s.key === a.id)?.state ??
               (paused ? "paused" : waiting ? "waiting" : (docs["pi.live"] as { run?: unknown } | undefined)?.run ? "working" : "idle"),
-            stretches: counts.get(user, chat, a.id)!.n,
+            stretches: await countFor(a.id),
             ...(hasWindow ? { window: { tokens: inv.tokens ?? 0, of: inv.capacity ?? null } } : {}),
           };
         }));
@@ -276,7 +285,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
             ...(plays !== undefined ? { plays } : {}),
             waiting: { words: 0, payloads: 0 },
             state: live.find(item => item.key === key)?.state ?? (s.activeRun ? "working" : "idle"),
-            stretches: s.actor.stretch || counts.get(user, chat, key)!.n,
+            stretches: s.actor.stretch || await countFor(key),
             ...(hasWindow ? { window: { tokens: inv.tokens ?? 0, of: inv.capacity ?? null } } : {}),
           };
         }));
@@ -350,9 +359,10 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         readPlane.readContextInventory({ id: scope.session }, readCtx),
       ]);
       const byEntry = new Map((inventory?.items ?? []).map(i => [i.entryId, i]));
-      const ledgerRows = app.db.query<{ turn: string; created: number }, [string, string, string]>(
-        "SELECT turn, created FROM turn_ledger WHERE user=? AND chat=? AND session=? ORDER BY created ASC"
-      ).all(scope.user, scope.chat, scope.session);
+      const ledgerRows = await app.db.all<{ turn: string; created: number }>(
+        'SELECT turn, created FROM turn_ledger WHERE "user"=$1 AND chat=$2 AND session=$3 ORDER BY created ASC',
+        [scope.user, scope.chat, scope.session],
+      );
       const ordered = [...items].sort((a, b) => a.entryId - b.entryId);
       let prevAt = 0;
       return ordered.map((item) => {
@@ -386,7 +396,7 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     async compact(scope: Scope) {
       const row = await inScope(scope);
       if (!row || !await visit(scope, c => c.compact({}))) throw new RouteError(409,"missing");
-      return { ...summary(row), compactAsked: true as const };
+      return { ...(await summary(row)), compactAsked: true as const };
     },
   };
   return {
@@ -518,10 +528,11 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         const room = rooms.find(r => r.id === id);
         if (!room || !publicRoom(room)) return;
         const lines = messages ?? [];
-        const bounds = scope.turn && lines.length ? app.db.query<{start:number;end:number|null},string[]>(
-          `SELECT l.created AS start, (SELECT min(created) FROM turn_ledger WHERE user=l.user AND session=l.session
-            AND created>l.created) AS end FROM turn_ledger l WHERE l.user=? AND l.chat=? AND l.turn=?`
-        ).get(scope.user, scope.chat, scope.turn) : null;
+        const bounds = scope.turn && lines.length ? await app.db.get<{ start: number; end: number | null }>(
+          `SELECT l.created AS start, (SELECT min(created) FROM turn_ledger WHERE "user"=l."user" AND session=l.session
+            AND created>l.created) AS "end" FROM turn_ledger l WHERE l."user"=$1 AND l.chat=$2 AND l.turn=$3`,
+          [scope.user, scope.chat, scope.turn],
+        ) : null;
         const prefix = scope.turn + "/";
         const owner = room.members[0];
         const actors = await readPlane.readActors(scope.session);
@@ -549,12 +560,18 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       },
     },
     usage: {
-      day: async (user: string, kind?: string) => usage(user, "started >= ?" + (kind === "jobs" ? " AND job IS NOT NULL" : ""),
+      day: async (user: string, kind?: string) => await usage(user, "started >= $2" + (kind === "jobs" ? " AND job IS NOT NULL" : ""),
         [app.now() - 24 * 60 * 60 * 1000]),
-      async run(user:string,run:string) {
-        const agents = app.db.query<{id:string;definition:string},string[]>(
-          "SELECT DISTINCT agent AS id,definition FROM call WHERE user=? AND run=?").all(user,run);
-        return {run,total:usage(user,"run=?",[run]),agents:agents.map(agent=>({agent,usage:usage(user,"run=? AND agent=?",[run,agent.id])}))};
+      async run(user: string, run: string) {
+        const agents = await app.db.all<{ id: string; definition: string }>(
+          'SELECT DISTINCT agent AS id, definition FROM call WHERE "user"=$1 AND run=$2',
+          [user, run],
+        );
+        return {
+          run,
+          total: await usage(user, "run=$2", [run]),
+          agents: await Promise.all(agents.map(async agent => ({ agent, usage: await usage(user, "run=$2 AND agent=$3", [run, agent.id]) }))),
+        };
       },
       async window(scope: Scope, agent: string) {
         if (!await inScope(scope)) return;

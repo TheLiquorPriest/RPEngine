@@ -173,11 +173,11 @@ export function liveOps(turns: Turns) {
     },
     /** Whether a turn runs now, whether his pause holds its run, and its post-restart/watch wait, retry, tool, and task state. */
     async state(user: string, chat: string, turn: string) {
-      const row = turns.store.user(user).turn(turn);
+      const row = await turns.store.user(user).turn(turn);
       if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
       const run = turns.runs.running(user, turn)?.traceRun ?? null;
-      const turnRuns = turns.runs.ofTurn(user, turn).filter((r) => r.chat === chat);
+      const turnRuns = (await turns.runs.ofTurn(user, turn)).filter((r) => r.chat === chat);
       const underTurns = new Set<string>([turn, ...turnRuns.map((r) => r.turn)]);
       const allLive = turns.harness.live.running(user);
       const own = run === null ? undefined : allLive.find((r) => r.run === run);

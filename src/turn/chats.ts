@@ -23,17 +23,21 @@ export interface ChatListed {
  */
 export async function listChats(at: { store: Store; runs: Pick<Runs, "chats" | "ofChat"> }, user: string, chatName: (chat: string) => Promise<string | null>): Promise<ChatListed[]> {
   const store = at.store.user(user);
-  const played = at.runs.chats(user).filter((c) => store.playedIn(c.chat));
+  const runChats = await at.runs.chats(user);
+  const played: { chat: string; last: number }[] = [];
+  for (const c of runChats) {
+    if (await store.playedIn(c.chat)) played.push(c);
+  }
   const ran = new Set(played.map((c) => c.chat));
   const row = async (chat: string, last: number | null): Promise<ChatListed> => ({
     id: chat,
     name: (await chatName(chat)) ?? "",
     lastTurnAt: last,
-    running: at.runs.ofChat(user, chat).length > 0,
+    running: (await at.runs.ofChat(user, chat)).length > 0,
     played: last !== null,
-    world: (store.chat(chat)?.world ?? null) !== null,
+    world: ((await store.chat(chat))?.world ?? null) !== null,
   });
-  const unplayed = await Promise.all(store.chats().flatMap((c) => (ran.has(c.id) ? [] : [row(c.id, null)])));
+  const unplayed = await Promise.all((await store.chats()).flatMap((c) => (ran.has(c.id) ? [] : [row(c.id, null)])));
   unplayed.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return [...(await Promise.all(played.map((c) => row(c.chat, c.last)))), ...unplayed];
 }

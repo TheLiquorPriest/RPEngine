@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable } from "../app";
 import type { PaneCatalog } from "../shared/panes";
 import { ownerPage, ownerScope } from "./auth-scope";
 import type { Turns } from "./lane";
@@ -57,22 +57,23 @@ async function select(turns: Turns, auth: CallAuth, signal: AbortSignal, chat: s
   const { app, store } = turns;
   ownerPage(app, auth, user, signal);
   const owner = store.user(user);
-  const row = owner.turn(turn);
-  const node = owner.path(chat).find(p => p.turn === turn)?.node;
-  if (!row || row.chat !== chat || row.joined || row.status === "dropped" || owner.chat(chat)?.deleted !== null ||
+  const row = await owner.turn(turn);
+  const node = (await owner.path(chat)).find(p => p.turn === turn)?.node;
+  if (!row || row.chat !== chat || row.joined || row.status === "dropped" || (await owner.chat(chat))?.deleted !== null ||
     (!node && row.status !== "open")) throw new RouteError(404, "missing");
-  const session = app.db.query<{ session: string }, [string, string, string]>(
-    "SELECT session FROM turn_run WHERE user=? AND chat=? AND turn=? ORDER BY received DESC,rowid DESC LIMIT 1"
-  ).get(user, chat, turn)?.session;
+  const session = (await app.db.get<{ session: string }>(
+    'SELECT session FROM turn_run WHERE "user"=$1 AND chat=$2 AND turn=$3 ORDER BY received DESC, id DESC LIMIT 1',
+    [user, chat, turn],
+  ))?.session;
   if (!session) throw new RouteError(404, "missing");
-  const stamp = owner.pathStamp(chat);
-  const check = () => {
+  const stamp = await owner.pathStamp(chat);
+  const check = async () => {
     ownerPage(app, auth, user, signal);
-    if (owner.pathStamp(chat) !== stamp || owner.turn(turn)?.status !== row.status) throw new RouteError(409, "stale");
+    if ((await owner.pathStamp(chat)) !== stamp || (await owner.turn(turn))?.status !== row.status) throw new RouteError(409, "stale");
   };
   const scope = ownerScope({ user, chat, turn, session });
   const scene = (await scenesOfOffThread(store, user, chat, [turn])).get(turn);
-  check();
+  await check();
   return { scope, scene, node: node ?? row.node, check };
 }
 
@@ -87,7 +88,7 @@ export function paneCatalog(turns: Turns) {
       const { scope, scene, check } = await select(turns, auth, signal, chat, turn);
       const { path, generation, session } = scope;
       const { outlineWindow } = await turnSettings(turns.env.files, { user: auth.user, chat, session, turn }, turns.app.log);
-      check();
+      await check();
       return { location: { ...path, chat, session, generation }, windows: [outlineWindow, "reply"],
         scene: scene ? { ...path, scene: scene.id } : undefined, work: { assignment: turn, attempt: generation } };
     },
@@ -104,7 +105,7 @@ export function readOwnerScene(turns: Turns): SceneReader {
     const { user, path, generation } = pin.scope;
     const scope = { ...path, scene };
     const asOf = digest([scope, pin.node, generation, auth.credential?.hash]);
-    const max = ceiling(db, user, turn, tableFeed) ?? 0;
+    const max = (await ceiling(db, user, turn, tableFeed)) ?? 0;
     let through = ordinal(after ?? "0");
     let high = at === undefined ? max : ordinal(at);
     if (cursor) {
@@ -120,7 +121,7 @@ export function readOwnerScene(turns: Turns): SceneReader {
     for (let n = through + 1; n <= Math.min(high, through + rows); n++) {
       signal.throwIfAborted();
       const seq = sequence(n);
-      const event = eventAt(db, user, turn, scene, pin.node, path.space, generation, seq, budget);
+      const event = await eventAt(db, user, turn, scene, pin.node, path.space, generation, seq, budget);
       if (typeof event === "string" || size(event) + 1 > budget) {
         const gap = { seq, reason: typeof event === "string" ? event : "oversize" as const };
         if ((left -= size(gap) + 1) < 0) break;
@@ -136,7 +137,7 @@ export function readOwnerScene(turns: Turns): SceneReader {
       page.more = true;
       page.next = cursorFor(asOf, query, ordinal(page.through), high);
     }
-    pin.check();
+    await pin.check();
     if (size(page) > bytes) throw new RouteError(413, "oversize");
     return page;
   };
@@ -147,10 +148,11 @@ export function ordinal(value: string): number {
   return Number(value);
 }
 
-export function ceiling(db: Database, user: string, turn: string, feed: string): number | undefined {
-  const high = db.query<{ value: string }, string[]>(
-    "SELECT value FROM turn_ledger_meta WHERE user=? AND turn=? AND kind=? AND key='high'"
-  ).get(user, turn, feed);
+export async function ceiling(db: PgDb | PgQueryable, user: string, turn: string, feed: string): Promise<number | undefined> {
+  const high = await db.get<{ value: string }>(
+    'SELECT value FROM turn_ledger_meta WHERE "user"=$1 AND turn=$2 AND kind=$3 AND key=\'high\'',
+    [user, turn, feed],
+  );
   return high ? ordinal(high.value) : undefined;
 }
 
@@ -159,11 +161,13 @@ type Mark = { speech: number; actor: string } | {
   part: string; order: number; stage: "draft" | "release" | "correction" | "replacement"; actor: string | null; beat: string | null;
 };
 
-export function eventAt(db: Database, user: string, turn: string, scene: string, node: string,
-  space: string, generation: string, seq: string, bytes: number): SceneEvent | "missing" | "unreadable" | "oversize" {
-  const row = db.query<{ value: string | null; extra: string }, [number, string, string, string, string]>(
-    `SELECT CASE WHEN octet_length(value)<=? THEN value END AS value, extra
-     FROM turn_ledger_meta WHERE user=? AND turn=? AND kind=? AND key=?`).get(bytes, user, turn, tableFeed, "seq:" + seq);
+export async function eventAt(db: PgDb | PgQueryable, user: string, turn: string, scene: string, node: string,
+  space: string, generation: string, seq: string, bytes: number): Promise<SceneEvent | "missing" | "unreadable" | "oversize"> {
+  const row = await db.get<{ value: string | null; extra: string }>(
+    `SELECT CASE WHEN octet_length(value)<=$1 THEN value END AS value, extra
+     FROM turn_ledger_meta WHERE "user"=$2 AND turn=$3 AND kind=$4 AND key=$5`,
+    [bytes, user, turn, tableFeed, "seq:" + seq],
+  );
   if (!row) return "missing";
   if (row.value === null) return "oversize";
   try {
@@ -176,9 +180,11 @@ export function eventAt(db: Database, user: string, turn: string, scene: string,
       changeRef: null, supersedes: null, roomRev: null,
     };
     if ("speech" in mark) {
-      const line = db.query<{ name: string; text: string | null }, [number, string, string, number]>(
-        `SELECT "to" AS name, CASE WHEN octet_length(text)<=? THEN text END AS text
-         FROM turn_ledger_speech WHERE user=? AND turn=? AND seq=? AND is_window=1`).get(bytes, user, turn, mark.speech);
+      const line = await db.get<{ name: string; text: string | null }>(
+        `SELECT "to" AS name, CASE WHEN octet_length(text)<=$1 THEN text END AS text
+         FROM turn_ledger_speech WHERE "user"=$2 AND turn=$3 AND seq=$4 AND is_window=1`,
+        [bytes, user, turn, mark.speech],
+      );
       if (!line || !/^play\/[^/]+$/.test(line.name)) return "missing";
       if (line.text === null) return "oversize";
       return { ...common, kind: "speech", window: line.name, text: line.text, stage: "actual", beat: null,

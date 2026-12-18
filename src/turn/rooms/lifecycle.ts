@@ -160,25 +160,30 @@ export class Intake implements TurnPlayer, ChatChanges {
       const store = this.d.store.user(user);
       // A missing end notification can be recovered only from a matching
       // saved reply. Never adopt an unrelated message from the same chat.
-      if (!resuming && store.chat(chat)) {
-        const lost = this.d.runs.unsettled(user,chat).filter(r => r.generation && r.finished && r.reply);
+      if (!resuming && (await store.chat(chat))) {
+        const lost = (await this.d.runs.unsettled(user, chat)).filter((r) => r.generation && r.finished && r.reply);
         if (lost.length) {
           const path = await reads.path(chat);
           for (const r of lost) {
-            const candidates = path?.filter(m => m.role === "assistant" &&
-              (r.target ? m.id === r.target : !store.swipes(chat,m.id).length && m.shown.hash === textHash(r.base + r.reply)));
-            if (candidates?.length !== 1) continue;
-            const [saved] = await reads.messagesById(chat,[candidates[0].id]);
-            if (saved && joinOf(shownText(saved),r.base,r.reply) !== null)
-              await this.#ended(user,{ kind:"generation-ended",chat,generation:r.generation!,message:saved.id });
+            const candidates: LvStep[] = [];
+            for (const m of path ?? []) {
+              if (m.role !== "assistant") continue;
+              if (r.target ? m.id === r.target : (await store.swipes(chat, m.id)).length === 0 && m.shown.hash === textHash(r.base + r.reply)) {
+                candidates.push(m);
+              }
+            }
+            if (candidates.length !== 1) continue;
+            const [saved] = await reads.messagesById(chat, [candidates[0]!.id]);
+            if (saved && joinOf(shownText(saved), r.base, r.reply) !== null)
+              await this.#ended(user, { kind: "generation-ended", chat, generation: r.generation!, message: saved.id });
           }
         }
       }
-      if (!resuming && store.chat(chat) && store.editsHeard(chat)) {
-        const heard = store.heardCount(chat), steps = await reads.path(chat);
-        const { kind,target } = tagged.tag;
-        if (steps) await this.compare(user,chat,steps,kind === "new" ? target.message : null,
-          kind === "swipe" || kind === "regenerate" ? target.message : null,heard);
+      if (!resuming && (await store.chat(chat)) && (await store.editsHeard(chat))) {
+        const heard = await store.heardCount(chat), steps = await reads.path(chat);
+        const { kind, target } = tagged.tag;
+        if (steps) await this.compare(user, chat, steps, kind === "new" ? target.message : null,
+          kind === "swipe" || kind === "regenerate" ? target.message : null, heard);
       }
       await playStory({ ...this.d.mounted(), now: () => this.d.clock.now(), admitted: ready.resolve, reads, tagged, out, signal, stopping: this.#stop.signal,
         resume: resuming ?? undefined });
@@ -240,19 +245,19 @@ export class Intake implements TurnPlayer, ChatChanges {
     await this.d.forgetChat(user, chat);
   }
   async #feedbackTold(user: string, generation: string, said: { position: "system" | "user"; text: string } | null): Promise<void> {
-    const run = this.d.runs.byGeneration(user, generation);
+    const run = await this.d.runs.byGeneration(user, generation);
     if (run === null || (run.kind !== "swipe" && run.kind !== "regenerate")) return;
-    const was = this.#feedbackOf(user, run.turn);
+    const was = await this.#feedbackOf(user, run.turn);
     const now: Feedback = said === null ? { found: "none" } : { found: "separated", position: said.position, text: said.text };
     if (was === null && now.found === "none") return;
     const at = this.d.clock.now();
     if (was !== null && JSON.stringify(was) === JSON.stringify(now)) {
-      await this.d.writes.run((db) => db.run("INSERT INTO turn_told (user, turn, kind, body, at) VALUES (?, ?, ?, ?, ?)", [user, run.turn, FEEDBACK_CONFIRMED, JSON.stringify(now), at]), "keeping the breakdown's word on a regeneration's feedback");
+      await this.d.writes.run((db) => db.run('INSERT INTO turn_told ("user", turn, kind, body, at) VALUES ($1, $2, $3, $4, $5)', [user, run.turn, FEEDBACK_CONFIRMED, JSON.stringify(now), at]), "keeping the breakdown's word on a regeneration's feedback");
       return;
     }
-    await this.d.writes.run((db) => {
-      db.run("INSERT INTO turn_told (user, turn, kind, body, at) VALUES (?, ?, ?, ?, ?)", [user, run.turn, FEEDBACK_TOLD, JSON.stringify(now), at]);
-      db.run("INSERT INTO turn_told (user, turn, kind, body, at) VALUES (?, ?, ?, ?, ?)", [user, run.turn, FEEDBACK_CORRECTED, JSON.stringify({ was, now }), at]);
+    await this.d.writes.run(async (db) => {
+      await db.run('INSERT INTO turn_told ("user", turn, kind, body, at) VALUES ($1, $2, $3, $4, $5)', [user, run.turn, FEEDBACK_TOLD, JSON.stringify(now), at]);
+      await db.run('INSERT INTO turn_told ("user", turn, kind, body, at) VALUES ($1, $2, $3, $4, $5)', [user, run.turn, FEEDBACK_CORRECTED, JSON.stringify({ was, now }), at]);
     }, "keeping the breakdown's word on a regeneration's feedback");
   }
   protected project(user: string, chat: string): void {
@@ -263,7 +268,9 @@ export class Intake implements TurnPlayer, ChatChanges {
     if (this.isStopping) return;
     this.#generating.clear();
     const user = this.d.owner();
-    if (user !== null) for (const { chat } of this.d.runs.chats(user)) this.project(user, chat);
+    if (user !== null) void this.d.runs.chats(user).then((chats) => {
+      for (const { chat } of chats) this.project(user, chat);
+    }).catch((error: unknown) => this.d.log.error("The chat projection list could not be read on reopen.", { error: words(error) }));
   }
   #generatingIn(user: string, chat: string): Set<string> {
     const key = `${user}\u0000${chat}`;
@@ -277,29 +284,29 @@ export class Intake implements TurnPlayer, ChatChanges {
   #edited(user: string, chat: string, message: string, hidden: boolean | null, shown: ShownSwipe): Promise<void> {
     const store = this.d.store.user(user);
     const his = this.#generatingIn(user, chat).size === 0;
-    return this.d.writes.run(() => {
-      if (hidden !== null) store.markHidden(chat, message, hidden);
-      if (his) store.heardEdit(chat, message, shown.date, shown.hash);
+    return this.d.writes.run(async () => {
+      if (hidden !== null) await store.markHidden(chat, message, hidden);
+      if (his) await store.heardEdit(chat, message, shown.date, shown.hash);
     }, "keeping a mark or an edit Lumiverse told of");
   }
   async #forked(user: string, chat: string, from: string, ids: Record<string, string>): Promise<void> {
     const store = this.d.store.user(user);
-    await this.d.writes.run(() => {
-      if (store.chat(chat) === null && store.chat(from) !== null) store.branchChat({ id: chat, from, map: ids });
+    await this.d.writes.run(async () => {
+      if ((await store.chat(chat)) === null && (await store.chat(from)) !== null) await store.branchChat({ id: chat, from, map: ids });
     }, "making a chat forked from another");
     const { host, turns } = this.d.mounted();
     await branchCompany(host, turns.app, { user, chat }, from);
     await turns.env.store.set({user}, "fork/" + chat, true);
   }
   async #loreHeard(user: string, chat: string, lore: readonly TagLore[]): Promise<void> {
-    await this.d.writes.run((db) => {
+    await this.d.writes.run(async (db) => {
       const taking = this.#lateLore.get(`${user}\u0000${chat}`);
       if (taking !== undefined) {
         taking.lore.push(...lore);
         return;
       }
       const going = this.d.runs.ofChat(user, chat).sort((a, b) => b.received - a.received)[0];
-      if (going !== undefined) this.d.prompts.addLore(db, user, going.turn, lore);
+      if (going !== undefined) await this.d.prompts.addLore(db, user, going.turn, lore);
     }, "joining lore heard late to its turn's record");
   }
   async settled(): Promise<void> {
@@ -308,17 +315,20 @@ export class Intake implements TurnPlayer, ChatChanges {
   intakesGoing(): number {
     return this.#taking.size;
   }
-  busy(user: string, chat: string): boolean {
+  async busy(user: string, chat: string): Promise<boolean> {
     const key = `${user}\u0000${chat}`;
     if (this.d.runs.ofChat(user, chat).length > 0 || this.#intakes.has(key)) return true;
-    return [...(this.#generating.get(key) ?? [])].some((generation) => this.d.runs.byGeneration(user, generation) === null);
+    for (const generation of this.#generating.get(key) ?? []) {
+      if ((await this.d.runs.byGeneration(user, generation)) === null) return true;
+    }
+    return false;
   }
   stoppedAt(user: string, turn: string): number {
     return this.#stoppedAt.get(`${user}\n${turn}`) ?? 0;
   }
   async windowOf(user: string, chat: string): Promise<{ edge: string | null; hiddenReadable: boolean; hidden?: string[]; hiddenByRpe?: string[] }> {
     const { hiddenReadable } = await turnSettings(this.d.files, { user, chat, session: NO_SESSION }, this.d.log);
-    const cut = this.d.prompts.latestCut(user, chat);
+    const cut = await this.d.prompts.latestCut(user, chat);
     const keep = isRecord(cut) && isRecord(cut.keep) && typeof cut.keep.id === "string" ? cut.keep.id : null;
     const read = (await this.d.reads()?.path(chat)) ?? null;
     if (read === null) return { edge: keep, hiddenReadable };
@@ -353,8 +363,8 @@ export class Intake implements TurnPlayer, ChatChanges {
     return true;
   }
   async emptyReplyLeft(user: string, turn: string): Promise<string | null> {
-    const row = this.d.store.user(user).turn(turn);
-    const run = this.d.runs.reply(user, turn);
+    const row = await this.d.store.user(user).turn(turn);
+    const run = await this.d.runs.reply(user, turn);
     const reads = this.d.reads();
     if (row?.status !== "dropped" || run === null || run.reply !== "" || run.target === null || run.kind === "continue" || run.kind === "impersonate" || reads === null) return null;
     const saved = (await reads.messagesById(run.chat, [run.target]).catch(() => []))[0];
@@ -373,37 +383,43 @@ export class Intake implements TurnPlayer, ChatChanges {
   }
   protected async compare(user: string, chat: string, steps: readonly LvStep[], writing: string | null, replaced: string | null, heardUpTo: number, keep: string | null = null): Promise<PathReport> {
     const store = this.d.store.user(user);
-    const was = store.path(chat);
+    const was = await store.path(chat);
     const before = replaced === null ? undefined : was.find((e) => e.message === replaced);
     const shown: ShownMessage[] = steps
       .filter((s) => s.id !== writing)
       .map((s) => (s.id === replaced && before !== undefined ? { id: s.id, user: false, hash: before.hash, date: before.date, hidden: s.hidden } : { id: s.id, user: s.role !== "assistant", hash: s.shown.hash, date: s.shown.date, hidden: s.hidden }));
-    const ties = shown.filter((s) => !s.user && store.swipes(chat, s.id).some((t) => t.date === s.date && t.hash !== s.hash));
+    const ties: ShownMessage[] = [];
+    for (const s of shown) {
+      if (!s.user && (await store.swipes(chat, s.id)).some((t) => t.date === s.date && t.hash !== s.hash)) ties.push(s);
+    }
     const read = ties.length === 0 ? [] : ((await this.d.reads()?.messagesById(chat, ties.map((s) => s.id))) ?? []);
     const swipes = new Map(read.map((m) => [m.id, m.saves.map((save) => ({ hash: textHash(save.text), date: save.date }))]));
-    const report = await this.d.writes.run((db) => {
-      const compared = store.sync(chat, shown, heardUpTo, (message) => swipes.get(message) ?? null);
-      const path = store.path(chat);
+    const report = await this.d.writes.run(async (db) => {
+      const compared = await store.sync(chat, shown, heardUpTo, (message) => swipes.get(message) ?? null);
+      const path = await store.path(chat);
       const head = path.findLast((e) => e.turn !== null)?.turn ?? null;
-      const found = foundItems(compared, was, steps, this.d.since.stoppedBefore(user, chat));
-      this.d.since.keep(db, user, chat, head, found, this.d.store.now());
+      const found = foundItems(compared, was, steps, await this.d.since.stoppedBefore(user, chat));
+      await this.d.since.keep(db, user, chat, head, found, this.d.store.now());
       const marking: { message: string; kind: "edited-message" | "inserted-message" }[] = [
         ...found.flatMap((f) => (f.kind === "player_edited" ? [{ message: f.message, kind: "edited-message" as const }] : [])),
         ...found.flatMap((f) => (f.kind === "player_inserted" ? [{ message: f.message, kind: "inserted-message" as const }] : [])),
       ];
       for (const m of marking) {
         const at = path.findIndex((e) => e.message === m.message);
-        if (at >= 0) this.d.marks.set(db, user, path.slice(at + 1).flatMap((e) => (e.turn === null ? [] : [e.turn])), m.kind, this.d.clock.now(), m.message);
+        if (at >= 0) await this.d.marks.set(db, user, path.slice(at + 1).flatMap((e) => (e.turn === null ? [] : [e.turn])), m.kind, this.d.clock.now(), m.message);
       }
-      for (const e of compared.edited) this.d.marks.set(db, user, [e.turn], "edited-reply", this.d.clock.now(), e.message);
+      for (const e of compared.edited) await this.d.marks.set(db, user, [e.turn], "edited-reply", this.d.clock.now(), e.message);
       return compared;
     }, "comparing the chat's path with its turns");
     for (const f of [...report.flipped, ...(report.swiped ? [report.swiped] : [])])
       if (f.from && f.from !== keep) await this.cancel(user, chat, f.from);
     return report;
   }
-  #feedbackOf(user: string, turn: string): Feedback | null {
-    const row = this.d.store.db.query<{ body: string }, [string, string, string]>("SELECT body FROM turn_told WHERE user = ? AND turn = ? AND kind = ? ORDER BY id DESC LIMIT 1").get(user, turn, FEEDBACK_TOLD);
+  async #feedbackOf(user: string, turn: string): Promise<Feedback | null> {
+    const row = await this.d.store.db.get<{ body: string }>(
+      'SELECT body FROM turn_told WHERE "user" = $1 AND turn = $2 AND kind = $3 ORDER BY id DESC LIMIT 1',
+      [user, turn, FEEDBACK_TOLD],
+    );
     return row === null ? null : (JSON.parse(row.body) as Feedback);
   }
   async #askFor(user: string, chat: string, generation: string, signal: AbortSignal): Promise<{ press: GoOnAsk | undefined; resuming: GoOnAsk | null }> {
@@ -413,33 +429,36 @@ export class Intake implements TurnPlayer, ChatChanges {
   }
   async letGo(user: string, chat: string, turn: string): Promise<boolean> {
     if (this.isStopping) return false;
-    const row = this.d.halted.of(user, turn);
+    const row = await this.d.halted.of(user, turn);
     if (row === null || row.chat !== chat) return false;
     if (this.d.runs.running(user, turn)) return false;
-    await this.d.writes.run(db => {
+    await this.d.writes.run(async (db) => {
       const store = this.d.store.user(user);
-      if (store.turn(turn)?.status === "open") store.dropTurn(turn);
-      this.d.halted.drop(db, user, turn);
+      if ((await store.turn(turn))?.status === "open") await store.dropTurn(turn);
+      await this.d.halted.drop(db, user, turn);
     }, "letting go of a halted turn");
-    const run = this.d.runs.record(user,turn);
+    const run = await this.d.runs.record(user, turn);
     if (run && run.id === row.run && run.target && run.reply === "" && run.kind !== "continue" &&
-        this.d.store.user(user).turn(turn)?.status === "dropped") {
-      if (await this.d.removeEmptyReply(user,chat,run.target,run.swipe)) await this.#atRest(user,chat);
+        (await this.d.store.user(user).turn(turn))?.status === "dropped") {
+      if (await this.d.removeEmptyReply(user, chat, run.target, run.swipe)) await this.#atRest(user, chat);
     }
     TURN_HALTED_KIND.publish(this.d.live, chat, { turn, gone: true });
     return true;
   }
   async halted(user: string, chat: string, turn?: string): Promise<{ row: HaltedRow; resumable: ResumableTurn }[]> {
-    const rows = turn === undefined ? this.d.halted.ofChat(user, chat) : [this.d.halted.of(user, turn)].filter((r): r is HaltedRow => r !== null && r.chat === chat);
+    const rows = turn === undefined ? await this.d.halted.ofChat(user, chat) : [await this.d.halted.of(user, turn)].filter((r): r is HaltedRow => r !== null && r.chat === chat);
     const out: { row: HaltedRow; resumable: ResumableTurn }[] = [];
     for (const row of rows) {
       if (this.d.runs.running(user, row.turn) !== undefined) continue;
       const { turns } = this.d.mounted();
-      const rec = this.d.runs.record(user,row.turn);
+      const rec = await this.d.runs.record(user, row.turn);
       if (!rec || rec.id !== row.run || rec.chat !== chat || rec.session !== row.session) continue;
-      const scope = { user,chat,session:row.session,turn:row.turn };
-      const info = Object.fromEntries(turns.app.db.query<{ key:string; value:string },string[]>(
-        "SELECT key,value FROM turn_ledger_meta WHERE user=? AND turn=? AND kind='lead'").all(user,row.turn).map(m => [m.key,m.value]));
+      const scope = { user, chat, session: row.session, turn: row.turn };
+      const infoRows = await turns.app.db.all<{ key: string; value: string }>(
+        'SELECT key, value FROM turn_ledger_meta WHERE "user" = $1 AND turn = $2 AND kind = \'lead\'',
+        [user, row.turn],
+      );
+      const info = Object.fromEntries(infoRows.map((m) => [m.key, m.value]));
       const definition = info.actor ?? rec.lead ?? (await turnSettings(turns.files,scope,turns.app.log)).lead;
       const start = info.start && JSON.parse(info.start);
       const data = await turns.harness.visit(scope,c => checkpoints(c,definition,turns.app.config.live.boardReadRows,start?.after,start?.conversationId));
@@ -465,16 +484,16 @@ export class Intake implements TurnPlayer, ChatChanges {
     if (this.d.runs.ofChat(user, chat).length > 0 || this.#intakes.has(key)) return { refused: "running" };
     const [kept] = await this.halted(user, chat, turn);
     if (this.isStopping) return await stopping();
-    if (kept === undefined) return { refused: this.d.store.user(user).turn(turn)?.chat === chat ? "none" : "left" };
+    if (kept === undefined) return { refused: (await this.d.store.user(user).turn(turn))?.chat === chat ? "none" : "left" };
     const { row, resumable } = kept;
     if (options.from !== undefined && !resumable.points.some((p) => p.call === options.from)) return { refused: "point", call: options.from };
     const { say: rawSay, ...resumeOptions } = options;
     const say = typeof rawSay === "string" && rawSay.trim() !== "" ? rawSay.trim() : undefined;
-    const run = this.d.runs.record(user, turn);
+    const run = await this.d.runs.record(user, turn);
     const reads = this.d.reads();
-    const messageId = row.message ?? this.d.store.user(user).turn(turn)?.message ?? null;
+    const tied = await this.d.store.user(user).turn(turn);
+    const messageId = row.message ?? tied?.message ?? null;
     const message = messageId === null || reads === null ? undefined : (await reads.messagesById(chat, [messageId]).catch(() => []))[0];
-    const tied = this.d.store.user(user).turn(turn);
     const text = message === undefined ? null : shownText(message);
     const keep = resumable.shown !== "" && message !== undefined && text !== null && tied?.hash !== null && tied?.hash === textHash(text);
     const as: GoOnAs = keep ? "continue" : message !== undefined ? "regenerate" : "new";
@@ -497,15 +516,15 @@ export class Intake implements TurnPlayer, ChatChanges {
     const reads = this.d.reads();
     const store = this.d.store.user(user);
     const going = (): boolean => this.#generatingIn(user, chat).size > 0 || this.d.runs.ofChat(user, chat).some((r) => r.turn !== ending);
-    if (this.isStopping || reads === null || store.chat(chat) === null || going()) return;
+    if (this.isStopping || reads === null || (await store.chat(chat)) === null || going()) return;
     const intake = this.queue(user, chat);
     try {
       if (intake.waiting) return;
       const steps = await reads.path(chat);
       if (steps === null) return;
       if (going()) return;
-      await this.compare(user, chat, steps, null, null, store.heardCount(chat));
-      await this.d.notes.follow(user, chat, { turns: store.line(chat).map((l) => l.turn), branchOf: store.chat(chat)?.sourceChat ?? null });
+      await this.compare(user, chat, steps, null, null, await store.heardCount(chat));
+      await this.d.notes.follow(user, chat, { turns: (await store.line(chat)).map((l) => l.turn), branchOf: (await store.chat(chat))?.sourceChat ?? null });
     } finally {
       intake.done();
     }
@@ -513,7 +532,7 @@ export class Intake implements TurnPlayer, ChatChanges {
   async #deleted(user: string, chat: string, message: string): Promise<void> {
     const store = this.d.store.user(user);
     const forgotten = this.d.writes.run(() => store.heardDeleted(chat, message), "forgetting what was heard of a deleted message");
-    const tied = store.chat(chat) === null ? [] : store.swipes(chat, message);
+    const tied = (await store.chat(chat)) === null ? [] : await store.swipes(chat, message);
     const running = this.d.runs.ofChat(user, chat).filter((r) => r.target === message);
     const turns = new Set([...tied.map((t) => t.id), ...running.map((r) => r.turn)]);
     const chatKey = `${user}\u0000${chat}`;
@@ -521,36 +540,36 @@ export class Intake implements TurnPlayer, ChatChanges {
     for (const turn of turns) told.add(turn);
     this.#deletedTold.set(chatKey, told);
     await Promise.all([forgotten, ...[...turns].map((turn) => this.cancel(user, chat, turn))]);
-    const halted = this.d.halted.byMessage(user, chat, message);
+    const halted = await this.d.halted.byMessage(user, chat, message);
     if (halted !== null) await this.letGo(user, chat, halted.turn);
   }
   protected async cancel(user: string, chat: string, turn: string) {
-    if (this.d.store.user(user).turn(turn)?.chat !== chat) return;
+    if ((await this.d.store.user(user).turn(turn))?.chat !== chat) return;
     this.d.runs.running(user, turn)?.stop.abort();
-    this.d.ledger?.turnLeft(user, chat, turn);
+    await this.d.ledger?.turnLeft(user, chat, turn);
   }
   get activity() { return Number(this.generating) + this.pending; }
   async prepared() { await this.wound(); }
   async preload() {
     const { runs, writes, clock, halted } = this.d;
-    for (const run of runs.leftGoing()) await writes.run(db => {
+    for (const run of await runs.leftGoing()) await writes.run(async (db) => {
       const { user, turn, chat, session, id, target } = run;
-      runs.put(db, { ...run, status: "stopped", ended: clock.now() });
+      await runs.put(db, { ...run, status: "stopped", ended: clock.now() });
       if (run.generation && run.finished === null)
-        halted.put(db, { user, turn, chat, session, run: id, message: target, cause: "restart", at: clock.now() });
+        await halted.put(db, { user, turn, chat, session, run: id, message: target, cause: "restart", at: clock.now() });
     }, "recovering an interrupted turn");
   }
   async sessionsAfter(user: string, chat: string, turn: string) {
-    const row = this.d.store.user(user).turn(turn);
+    const row = await this.d.store.user(user).turn(turn);
     if (row?.chat === chat) this.stateChanged(chat);
   }
   async settledTurn(user: string, chat: string, turn: string) {
-    this.d.starts?.delete(user, turn);
+    await this.d.starts?.delete(user, turn);
     await this.d.ledger?.settled();
     await this.sessionsAfter(user, chat, turn);
   }
   async #ended(user: string, change: Ended): Promise<void> {
-    const run: RunRecord | null = this.d.runs.byGeneration(user, change.generation);
+    const run: RunRecord | null = await this.d.runs.byGeneration(user, change.generation);
     if (run === null) {
       if (this.#taking.has(change.generation)) this.#early.set(change.generation, change);
       return;
@@ -563,7 +582,7 @@ export class Intake implements TurnPlayer, ChatChanges {
       const at = { ...also, settled: this.d.clock.now() };
       return held !== undefined ? Object.assign(held, at) : { ...run, ...at };
     };
-    const turn = store.turn(run.turn);
+    const turn = await store.turn(run.turn);
     if (turn === null || turn.status === "dropped") {
       const record = settle();
       await this.d.writes.run((db) => this.d.runs.put(db, record), "recording a generation's end");
@@ -576,31 +595,31 @@ export class Intake implements TurnPlayer, ChatChanges {
     const written = saved === undefined ? undefined : writtenOf(run, saved);
     if (written === null) return;
     if (this.isStopping) return;
-    if (this.d.halted.of(user, run.turn) && (!written || written.text === run.base)) return;
+    if ((await this.d.halted.of(user, run.turn)) && (!written || written.text === run.base)) return;
     if (!saved || !written || (cut && written.text === run.base)) {
-      await this.d.writes.run(db => {
+      await this.d.writes.run(async (db) => {
         if (this.isStopping) return;
-        this.d.runs.put(db, settle());
-        if (store.turn(run.turn)?.status === "open") store.dropTurn(run.turn);
+        await this.d.runs.put(db, settle());
+        if ((await store.turn(run.turn))?.status === "open") await store.dropTurn(run.turn);
       }, "dropping an attempt that saved nothing");
       this.stateChanged(run.chat);
       return;
     }
     const joined = (run.kind === "resume" || run.kind === "continue") && run.base !== "" ? joinOf(written.text, run.base, run.reply) : null;
     const record = settle(joined !== null ? { saved: null, base: run.base + joined } : { saved: written.text === run.base + run.reply ? null : written.text });
-    await this.d.writes.run((db) => {
+    await this.d.writes.run(async (db) => {
       if (run.kind === "continue" && joined !== null) {
-        const previous = store.path(run.chat).findLast(e => e.message === saved.id && e.hash === textHash(run.base))?.turn;
-        if (previous && previous !== run.turn && store.turn(run.turn)?.status === "open") {
+        const previous = (await store.path(run.chat)).findLast((e) => e.message === saved.id && e.hash === textHash(run.base))?.turn;
+        if (previous && previous !== run.turn && (await store.turn(run.turn))?.status === "open") {
           record.held = run.turn;
-          store.joinTurn(run.turn, previous);
-          this.d.runs.join(db, record, previous);
+          await store.joinTurn(run.turn, previous);
+          await this.d.runs.join(db, record, previous);
         }
       }
-      store.tieTurn(record.turn, { message: saved.id, hash: textHash(written.text), date: written.date, status: cut ? "cut" : "done" });
-      this.d.runs.put(db, record);
-      if (!cut) this.d.halted.drop(db, user, run.turn);
-      if (record.saved !== null) this.d.marks.set(db, user, [run.turn], "saved-otherwise", this.d.clock.now());
+      await store.tieTurn(record.turn, { message: saved.id, hash: textHash(written.text), date: written.date, status: cut ? "cut" : "done" });
+      await this.d.runs.put(db, record);
+      if (!cut) await this.d.halted.drop(db, user, run.turn);
+      if (record.saved !== null) await this.d.marks.set(db, user, [run.turn], "saved-otherwise", this.d.clock.now());
     }, "tying a turn to its saved message");
     this.stateChanged(run.chat);
     if (!cut && run.kind === "resume") TURN_HALTED_KIND.publish(this.d.live, run.chat, { turn: run.turn, gone: true });

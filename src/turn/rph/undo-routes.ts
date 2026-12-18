@@ -8,16 +8,17 @@ export const lanes = new WeakMap<RphService, Turns>();
 
 export async function describeChanges(turns: Turns, user: string, ids: number[]) {
   const store = turns.store.user(user);
-  const rows = ids.map(id => {
-    const row = store.change(id);
+  const rows = [];
+  for (const id of ids) {
+    const row = await store.change(id);
     if (!row) throw new RouteError(404, "No such change.");
-    const chat = row.chat ?? store.turn(row.turn)?.chat ?? null;
-    return { change: id, chat, op: row.op };
-  });
+    const chat = row.chat ?? (await store.turn(row.turn))?.chat ?? null;
+    rows.push({ change: id, chat, op: row.op });
+  }
   const chat = rows[0]?.chat;
   const limits = await turns.receipts.limits({ user, session: "none", ...(chat ? { chat } : {}) });
   const { words } = await changeDescriptions(turns.store, user, ids, limits.bytes);
-  const { units } = turns.receipts.jobUnits(user, ids, limits);
+  const { units } = await turns.receipts.jobUnits(user, ids, limits);
   return { limits, rows: rows.map(row => {
     const unit = units.get(row.change);
     return { ...row, words: words.get(row.change) ?? null, undone: unit?.undone ?? false,
@@ -54,7 +55,7 @@ export function undoRoutes(current: () => RphService | null) {
         const ids = [row.change, ...row.with];
         const done = await turns.receipts.undoAll(user, [row.change], id => ids.includes(id), limits, signal);
         if (!done.changes.length) {
-          if (turns.receipts.jobUnits(user, [row.change], limits).units.get(row.change)?.undone) return already;
+          if ((await turns.receipts.jobUnits(user, [row.change], limits)).units.get(row.change)?.undone) return already;
           throw new RouteError(409, "This change cannot be undone.");
         }
         if (row.chat) turns.app.live.publish(row.chat, { kind: "state", data: {} });

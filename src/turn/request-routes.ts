@@ -37,7 +37,7 @@ export function requestOps(turns: Turns) {
   };
   return {
     /** What waits in a chat for the next message, asked for beside his words: each request with its kind, what was asked and when. */
-    waiting: (user: string, chat: string) => ({ requests: turns.requests.waiting(user, chat) }),
+    waiting: async (user: string, chat: string) => ({ requests: await turns.requests.waiting(user, chat) }),
     /** Holds a composer control's ask (depth or swipe) for the next message, in place of one of its kind that waited; one longer than turn.maxRequestChars is not kept (413). */
     hold: async (user: string, chat: string, body: ComposerAsk) => {
       const words = typeof body.words === "string" && body.words.trim() !== "" ? body.words : null;
@@ -132,12 +132,12 @@ export function requestRoutes(turns: Turns) {
       does: "What a turn was told beside his words and keeps, and what was played as its message.",
       reply: requestsReply,
       joined: true,
-      handle: ({ user, params }) => {
+      handle: async ({ user, params }) => {
         const store = turns.store.user(user);
-        const row = store.turn(params.turn);
+        const row = await store.turn(params.turn);
         if (row === null || row.chat !== params.chat) throw new RouteError(404, `Chat ${params.chat} has no turn ${params.turn}.`);
         if (row.joined !== null) throw new JoinedTurnError(params.turn, row.joined);
-        return { requests: turns.requests.ofTurn(user, row.id, row.message) };
+        return { requests: await turns.requests.ofTurn(user, row.id, row.message) };
       },
     }),
   ] as const;

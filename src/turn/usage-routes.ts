@@ -10,16 +10,16 @@
 // weights the settings hold then (`usage.weights.*`, a connection's own over them), which each reply gives with it: tokens
 // weighed, never money.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type { Log } from "rp-harness/contracts";
 import type { JobView, RunScope, TraceRecord, Usage } from "../app/host-contracts";
 import { agentOperation, callCache, effort, type Exactly, type Holds, type Infer, jobRow, partSpend, requestPart, requestPartKind, route, RouteError, sentItem, shape, usage, usageCost } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { JoinedTurnError } from "../store";
 import { jobRowOf, jobsOfTurns, jobsShortOfCalls } from "./jobs";
-import { playedUnder, type Runs } from "./runs";
+import { playedUnder, Runs } from "./runs";
 import { USAGE_ROWS_KEPT, usageRowsKeptDays } from "./settings";
-import { type CallRow, type CallRows, type SentRow, type Spent, spentBy, type UsageWeights, weighedCall, type Weights } from "./usage";
+import { type CallRow, CallRows, type SentRow, type Spent, spentBy, type UsageWeights, weighedCall, type Weights } from "./usage";
 
 const T = shape.text();
 const N = shape.number();
@@ -194,9 +194,9 @@ export interface UsageRoutesDeps {
   /** Each turn's runs as kept. */
   runs: Pick<Runs, "ofTurn" | "running" | "newestPlayed" | "playedFolders">;
   /** RPE's database, read at any time: the jobs' own records. */
-  db: Database;
+  db: PgDb;
   /** A turn as the store holds it: its chat and the turn it was joined to; null where the store holds none by the id. */
-  turn(user: string, turn: string): { chat: string; joined: string | null } | null;
+  turn(user: string, turn: string): Promise<{ chat: string; joined: string | null } | null> | { chat: string; joined: string | null } | null;
   /** The records kept for a scope (or named `run`), without traffic payloads (`TurnTrace.kept`). */
   kept(scope: RunScope, run?: string): Promise<TraceRecord[]>;
   /** The levels every chat shares, read now: how much of a job's brief its row shows, and how long the rows are kept. */
@@ -296,19 +296,19 @@ export function usageOps(deps: UsageRoutesDeps) {
   return {
     /** Where a turn's tokens went: the agents of its runs, each with what it was handed, its model calls in order and what it did to its own window, and the jobs its runs started, each with its own use. */
     async turn(user: string, chat: string, turn: string) {
-      const row = deps.turn(user, turn);
+      const row = await deps.turn(user, turn);
       if (row !== null && row.chat === chat && row.joined !== null) throw new JoinedTurnError(turn, row.joined);
-      const ofTurn = runs.ofTurn(user, turn).filter((r) => r.chat === chat);
+      const ofTurn = (await runs.ofTurn(user, turn)).filter((r) => r.chat === chat);
       if (ofTurn.length === 0) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       // A call that ended a moment ago has its row queued: the read waits for it.
       await calls.settled();
       const weights = await deps.weights(user);
       const under = playedUnder(turn, ofTurn);
-      const rows = calls.ofTurns(user, under);
-      const sent = calls.sentOfTurns(user, under);
+      const rows = await calls.ofTurns(user, under);
+      const sent = await calls.sentOfTurns(user, under);
       const own = rows.filter((c) => c.job === null);
       // Its jobs by their own records, the first started first, then any whose record RPE no longer keeps and whose calls it does.
-      const records = new Map<string, JobView>(jobsOfTurns(deps.db, user, under).map((job) => [job.id, job]));
+      const records = new Map<string, JobView>((await jobsOfTurns(deps.db, user, under)).map((job) => [job.id, job]));
       const ids = [...new Set([...records.keys(), ...rows.flatMap((c) => (c.job === null ? [] : [c.job])), ...sent.flatMap((s) => (s.job === null ? [] : [s.job]))])];
       const shared = deps.shared();
       // What an agent did to its own window has no row: it is read from the trace each folder keeps (plan 3.2 §7.2). A trace that cannot be read gives none, and the log says which.
@@ -366,22 +366,19 @@ export function usageOps(deps: UsageRoutesDeps) {
         embeddings: deps.embeddings === undefined ? null : await deps.embeddings(user).catch(() => null),
         kept: days === null ? null : { setting: USAGE_ROWS_KEPT.key, name: USAGE_ROWS_KEPT.name, days },
       };
-      if (deps.workers && deps.db.filename && deps.db.filename !== ":memory:") {
-        const sums = await deps.workers.run("usageSpan", { path: deps.db.filename, user, within: { chat, from, to },
-          turns: ask.turns, weights, offset });
-        return { ...sums, ...beside };
-      }
-      if (ask.turns !== undefined) {
-        const played = runs.newestPlayed(user, ask.turns, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
-        if (played.length === 0) {
-          const empty = calls.sums(user, { turns: [] }, offset, weights);
-          return { from: null, to: to ?? null, turns: 0, ...empty, ...beside };
+      return await deps.db.tx(async (tx) => {
+        if (ask.turns !== undefined) {
+          const played = await Runs.newestPlayed(tx, user, ask.turns, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
+          if (played.length === 0) {
+            const empty = await CallRows.sums(tx, user, { turns: [] }, offset, weights);
+            return { from: null, to: to ?? null, turns: 0, ...empty, ...beside };
+          }
+          const sums = await CallRows.sums(tx, user, { turns: played.flatMap((p) => p.under) }, offset, weights);
+          return { from: played.at(-1)?.received ?? null, to: to ?? null, turns: played.length, ...sums, ...beside };
         }
-        const sums = calls.sums(user, { turns: played.flatMap((p) => p.under) }, offset, weights);
-        return { from: played.at(-1)?.received ?? null, to: to ?? null, turns: played.length, ...sums, ...beside };
-      }
-      const sums = calls.sums(user, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) }, offset, weights);
-      return { from: from ?? null, to: to ?? null, turns: null, ...sums, ...beside };
+        const sums = await CallRows.sums(tx, user, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) }, offset, weights);
+        return { from: from ?? null, to: to ?? null, turns: null, ...sums, ...beside };
+      }, { readOnly: true, repeatableRead: true });
     },
     /** On his press, reads in what was played before each model call was kept as a row, and the rows lost since: every turn folder of his whose runs keep fewer rows than their use tells (none, where no run told it), and the own trace of every job that ended so. */
     async readIn(user: string) {
@@ -400,12 +397,12 @@ export function usageOps(deps: UsageRoutesDeps) {
         }
       };
       // The turns' own runs, each in the folder it played in: one that keeps every call its runs told, or one going on, is not read.
-      for (const folder of runs.playedFolders(user)) {
-        if (runs.running(user, folder.turn) !== undefined || calls.keptOfTurn(user, folder.turn) >= (folder.told ?? 1)) continue;
+      for (const folder of await runs.playedFolders(user)) {
+        if ((await runs.running(user, folder.turn)) !== undefined || (await calls.keptOfTurn(user, folder.turn)) >= (folder.told ?? 1)) continue;
         await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
       }
       // The jobs, each under its own session: its run's records are those that name it.
-      for (const job of jobsShortOfCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope, job.id)).filter((record) => record.run === job.id));
+      for (const job of await jobsShortOfCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope, job.id)).filter((record) => record.run === job.id));
       return read;
     },
   };

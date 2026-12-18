@@ -21,43 +21,40 @@
 // to each read (`UsageWeights`), a connection's own standing over them for its calls; the figure is worked out as it is read, so a
 // weight changed changes it for every row kept. It is tokens weighed, never money.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable, PgTx } from "../app";
 import { expiryFilter } from "../app/retained";
 import type { Effort, Log } from "rp-harness/contracts";
 import type { AgentOperation, CallCache, PartSpend, RequestPart, RequestPartKind, SentItem, TraceRecord, Usage, UsageCost } from "../app/host-contracts";
+import { pgTextArray } from "../store/pg-sql";
 import { addUsage, emptyUsage } from "../shared/usage-sum";
 import type { Writes } from "./kv";
-const migrated = new WeakSet<Database>();
-export function scopedTraces(db: Database): boolean {
-  if (migrated.has(db)) return true;
-  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trace_projection'").get()) return false;
-  migrated.add(db);
+
+/** On PostgreSQL, `trace_projection` and scoped trace columns are always part of the canonical schema. */
+export function scopedTraces(_db?: PgQueryable): boolean {
   return true;
 }
 
-const unfiltered = { column: "", slot: "", where: "", args: [] };
-
-/** A historic write on an upgraded store always targets the empty scope. */
-export function traceKey(db: Database, partition?: string) {
-  if (partition === undefined && !scopedTraces(db)) return unfiltered;
-  return { column: ", trace_scope", slot: ", ?", where: " AND trace_scope = ?", args: [partition ?? ""] };
+/** A historic write on PostgreSQL always targets the given partition (or empty scope). */
+export function traceKey(_db: PgQueryable | undefined, partition?: string) {
+  return { column: ", trace_scope", slot: ", ?", where: " AND trace_scope = ?", args: [partition ?? ""] as string[] };
 }
 
 /** Never join two generations by a raw run, including across calls and sent rows. */
-export function traceSelection(db: Database, user: string, turns: string, partition?: string) {
+export async function traceSelection(db: PgQueryable, user: string, turns: string, partition?: string) {
   if (partition !== undefined) return traceKey(db, partition);
-  if (scopedTraces(db) && db.query(`
-    WITH selected AS (SELECT value FROM json_each(?1)), sources AS (
-      SELECT run, trace_scope FROM call WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM agent_sent WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM turn_ledger_piece WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM turn_ledger_call WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM turn_ledger_speech WHERE user = ?2 AND turn IN selected
-    )
-    SELECT 1 FROM sources GROUP BY run HAVING min(trace_scope) <> max(trace_scope) LIMIT 1`).get(turns, user)) {
-    throw new Error("ambiguous");
-  }
-  return unfiltered;
+  const hit = await db.get(
+    `WITH selected AS (SELECT jsonb_array_elements_text(($1::text)::jsonb) AS value), sources AS (
+       SELECT run, trace_scope FROM call WHERE "user" = $2 AND turn IN (SELECT value FROM selected)
+       UNION ALL SELECT run, trace_scope FROM agent_sent WHERE "user" = $2 AND turn IN (SELECT value FROM selected)
+       UNION ALL SELECT run, trace_scope FROM turn_ledger_piece WHERE "user" = $2 AND turn IN (SELECT value FROM selected)
+       UNION ALL SELECT run, trace_scope FROM turn_ledger_call WHERE "user" = $2 AND turn IN (SELECT value FROM selected)
+       UNION ALL SELECT run, trace_scope FROM turn_ledger_speech WHERE "user" = $2 AND turn IN (SELECT value FROM selected)
+     )
+     SELECT 1 FROM sources GROUP BY run HAVING min(trace_scope) <> max(trace_scope) LIMIT 1`,
+    [turns, user],
+  );
+  if (hit) throw new Error("ambiguous");
+  return { column: "", slot: "", where: "", args: [] as string[] };
 }
 
 
@@ -454,15 +451,16 @@ class Followed {
   }
 }
 
-/** Writes rows inside a queued write: call rows are deduplicated by `(user, run, agent, n, is_save)` with IGNORE so recovery never double-counts or strips complete live rows. */
-function put(into: Database, rows: Rows, how: "REPLACE" | "IGNORE", partition?: string): { calls: number; sent: number } {
-  const key = traceKey(into, partition);
+/** Writes rows inside a queued write: call rows are deduplicated by `(user, run, agent, n, is_save, trace_scope)` with DO NOTHING so recovery never double-counts or strips complete live rows. */
+async function put(into: PgTx, rows: Rows, how: "REPLACE" | "IGNORE", partition?: string): Promise<{ calls: number; sent: number }> {
+  const scope = partition ?? "";
   let calls = 0;
   let sent = 0;
   for (const c of rows.calls) {
-    calls += into.run(
-      `INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error${key.column})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ON CONFLICT DO NOTHING`,
+    calls += (await into.run(
+      `INSERT INTO call ("user", run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error, trace_scope)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36)
+       ON CONFLICT DO NOTHING`,
       [
         rows.user,
         c.run,
@@ -499,14 +497,19 @@ function put(into: Database, rows: Rows, how: "REPLACE" | "IGNORE", partition?: 
         c.cache === null ? null : JSON.stringify(c.cache),
         c.stop,
         c.error,
-        ...key.args,
+        scope,
       ],
-    ).changes;
+    )).changes;
   }
   for (const s of rows.sent) {
-    const start = how === "IGNORE" ? "INSERT" : "INSERT OR REPLACE";
-    const end = how === "IGNORE" ? "ON CONFLICT DO NOTHING" : "";
-    sent += into.run(`${start} INTO agent_sent (user, run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen${key.column}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ${end}`, [rows.user, s.run, s.agent, s.started, s.ord, s.chat, s.turn, s.job, s.definition, s.name, s.tokens, s.from, ...key.args]).changes;
+    const conflict = how === "IGNORE"
+      ? "ON CONFLICT DO NOTHING"
+      : 'ON CONFLICT ("user", run, agent, started, ord, trace_scope) DO UPDATE SET chat = EXCLUDED.chat, turn = EXCLUDED.turn, job = EXCLUDED.job, definition = EXCLUDED.definition, name = EXCLUDED.name, tokens = EXCLUDED.tokens, chosen = EXCLUDED.chosen';
+    sent += (await into.run(
+      `INSERT INTO agent_sent ("user", run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen, trace_scope)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ${conflict}`,
+      [rows.user, s.run, s.agent, s.started, s.ord, s.chat, s.turn, s.job, s.definition, s.name, s.tokens, s.from, scope],
+    )).changes;
   }
   return { calls, sent };
 }
@@ -588,24 +591,24 @@ function callOf(r: CallColumns): CallRow {
 }
 
 const IS_PRICED_SQL = `cost_known = 1 AND cost IS NOT NULL`;
-const IS_BILLED_SQL = `(COALESCE(json_extract(cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(cost, '$.billed'), 0) > 0)`;
+const IS_BILLED_SQL = `((cost::jsonb)->>'totalFromProvider' IN ('true', '1') OR COALESCE(((cost::jsonb)->>'billed')::double precision, 0) > 0)`;
 
-/** What a set of call rows adds up to, as SQL: tokens, cache lifetime, and money costs/provenance. */
-const SPENT = `count(*) AS calls, COALESCE(sum(input), 0) AS input, COALESCE(sum(cache_read), 0) AS cacheRead, COALESCE(sum(cache_write), 0) AS cacheWrite,
-  COALESCE(sum(CASE WHEN cache IS NOT NULL AND json_extract(cache, '$.asked') = 'long' THEN cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(output), 0) AS output, COALESCE(sum(reasoning), 0) AS reasoning,
-  COALESCE(sum(image_output), 0) AS imageOutput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(cost, '$.total'), 0) ELSE 0 END), 0) AS costTotal,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN 1 ELSE 0 END), 0) AS billedCalls,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN COALESCE(json_extract(cost, '$.total'), 0) ELSE 0 END), 0) AS billedTotal,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND NOT ${IS_BILLED_SQL} THEN COALESCE(json_extract(cost, '$.total'), 0) ELSE 0 END), 0) AS reckonedTotal,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN 1 ELSE 0 END), 0) AS pricedCalls,
-  COALESCE(sum(CASE WHEN cost_known = 1 AND cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
-  COALESCE(sum(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
-  COALESCE(sum(cut_short), 0) AS cutShortCalls`;
+/** What a set of call rows adds up to, as PostgreSQL SQL: tokens, cache lifetime, and money costs/provenance. */
+const SPENT = `count(*)::bigint AS calls, COALESCE(sum(input), 0)::double precision AS input, COALESCE(sum(cache_read), 0)::double precision AS "cacheRead", COALESCE(sum(cache_write), 0)::double precision AS "cacheWrite",
+  COALESCE(sum(CASE WHEN cache IS NOT NULL AND (cache::jsonb)->>'asked' = 'long' THEN cache_write ELSE 0 END), 0)::double precision AS "cacheWriteLong", COALESCE(sum(output), 0)::double precision AS output, COALESCE(sum(reasoning), 0)::double precision AS reasoning,
+  COALESCE(sum(image_output), 0)::double precision AS "imageOutput",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(((cost::jsonb)->>'input')::double precision, 0) ELSE 0 END), 0)::double precision AS "costInput",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(((cost::jsonb)->>'output')::double precision, 0) ELSE 0 END), 0)::double precision AS "costOutput",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(((cost::jsonb)->>'cacheRead')::double precision, 0) ELSE 0 END), 0)::double precision AS "costCacheRead",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(((cost::jsonb)->>'cacheWrite')::double precision, 0) ELSE 0 END), 0)::double precision AS "costCacheWrite",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(((cost::jsonb)->>'total')::double precision, 0) ELSE 0 END), 0)::double precision AS "costTotal",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN 1 ELSE 0 END), 0)::bigint AS "billedCalls",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN COALESCE(((cost::jsonb)->>'total')::double precision, 0) ELSE 0 END), 0)::double precision AS "billedTotal",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND NOT ${IS_BILLED_SQL} THEN COALESCE(((cost::jsonb)->>'total')::double precision, 0) ELSE 0 END), 0)::double precision AS "reckonedTotal",
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN 1 ELSE 0 END), 0)::bigint AS "pricedCalls",
+  COALESCE(sum(CASE WHEN cost_known = 1 AND cost IS NULL THEN 1 ELSE 0 END), 0)::bigint AS "unpricedCalls",
+  COALESCE(sum(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END), 0)::bigint AS "preBuildCalls",
+  COALESCE(sum(cut_short), 0)::bigint AS "cutShortCalls"`;
 
 /** Tokens and money as counted, before any weight is put on them. */
 interface Counted {
@@ -764,7 +767,7 @@ export class CallRows {
   readonly #pending = new Set<Promise<unknown>>();
 
   constructor(
-    private readonly db: Database,
+    private readonly db: PgDb,
     private readonly writes: Writes,
     private readonly log: Log,
   ) {}
@@ -778,7 +781,7 @@ export class CallRows {
     try {
       const rows = this.#live.take(record, identity);
       if (rows === null) return;
-      const done = this.writes.run((into) => put(into, rows, partition ? "IGNORE" : "REPLACE", partition),
+      const done = this.writes.run(async (into) => await put(into, rows, partition ? "IGNORE" : "REPLACE", partition),
         "keeping a model call's row").catch(lost);
       this.#pending.add(done);
       void done.finally(() => this.#pending.delete(done));
@@ -811,16 +814,16 @@ export class CallRows {
     const followed = new Followed(false);
     const found = records.flatMap((record) => followed.take(record) ?? []);
     if (found.length === 0) return { calls: 0, sent: 0, withoutParts: 0 };
-    return await this.writes.run((into) => {
+    return await this.writes.run(async (into) => {
       const added = { calls: 0, sent: 0, withoutParts: 0 };
       for (const rows of found) {
         // Call by call, so that each one added is known to carry parts or none.
         for (const call of rows.calls) {
-          const wrote = put(into, { user: rows.user, calls: [call], sent: [] }, "IGNORE").calls;
+          const wrote = (await put(into, { user: rows.user, calls: [call], sent: [] }, "IGNORE")).calls;
           added.calls += wrote;
           if (call.parts === null) added.withoutParts += wrote;
         }
-        added.sent += put(into, { user: rows.user, calls: [], sent: rows.sent }, "IGNORE").sent;
+        added.sent += (await put(into, { user: rows.user, calls: [], sent: rows.sent }, "IGNORE")).sent;
       }
       return added;
     }, "reading a kept trace in as rows of its model calls");
@@ -829,50 +832,63 @@ export class CallRows {
   /** Removes the user's rows of calls that began before `before`, and of what agents started before it were handed. How many rows went. */
   async prune(user: string, before: number, partition?: string): Promise<number> {
     // Age detail only. Terminal watermarks must outlive replayable source rows.
-    const key = partition === undefined ? { where: "", args: [] } : traceKey(this.db, partition);
-    return await this.writes.run((into) =>
-      into.run("DELETE FROM call WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "call"), [user, before, ...key.args]).changes +
-      into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "agent_sent"), [user, before, ...key.args]).changes,
+    const scopeClause = partition === undefined ? "" : " AND trace_scope = $3";
+    const args = partition === undefined ? [user, before] : [user, before, partition];
+    return await this.writes.run(async (into) =>
+      (await into.run('DELETE FROM call WHERE "user" = $1 AND started < $2' + scopeClause + await expiryFilter(into, user, "call"), args)).changes +
+      (await into.run('DELETE FROM agent_sent WHERE "user" = $1 AND started < $2' + scopeClause + await expiryFilter(into, user, "agent_sent"), args)).changes,
       "removing old rows of model calls");
   }
 
   /** The calls recorded under any of these turns, each turn's runs' and its jobs' alike, in the order their requests went out. */
-  ofTurns(user: string, turns: readonly string[], partition?: string): CallRow[] {
+  async ofTurns(user: string, turns: readonly string[], partition?: string): Promise<CallRow[]> {
+    if (turns.length === 0) return [];
     const ids = JSON.stringify(turns);
-    const key = traceSelection(this.db, user, ids, partition);
-    // ORDER BY started otherwise favors walking the user's entire time index.
-    return this.db.query<CallColumns, string[]>(`SELECT * FROM call INDEXED BY call_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, n`)
-      .all(user, ids, ...key.args).map(callOf);
+    const key = await traceSelection(this.db, user, ids, partition);
+    const scopeClause = key.args.length > 0 ? " AND trace_scope = $3" : "";
+    return (await this.db.all<CallColumns>(
+      `SELECT * FROM call WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")})${scopeClause} ORDER BY started, n`,
+      [user, ids, ...key.args],
+    )).map(callOf);
   }
 
   /** What the agents started under any of these turns were handed, in the order each was started and handed them. */
-  sentOfTurns(user: string, turns: readonly string[], partition?: string): SentRow[] {
+  async sentOfTurns(user: string, turns: readonly string[], partition?: string): Promise<SentRow[]> {
+    if (turns.length === 0) return [];
     const ids = JSON.stringify(turns);
-    const key = traceSelection(this.db, user, ids, partition);
-    return this.db
-      .query<Omit<SentRow, "from"> & { chosen: SentItem["from"] }, string[]>(`SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent INDEXED BY agent_sent_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, ord`)
-      .all(user, ids, ...key.args)
-      .map(({ chosen, ...row }) => ({ ...row, from: chosen }));
+    const key = await traceSelection(this.db, user, ids, partition);
+    const scopeClause = key.args.length > 0 ? " AND trace_scope = $3" : "";
+    return (await this.db.all<Omit<SentRow, "from"> & { chosen: SentItem["from"] }>(
+      `SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")})${scopeClause} ORDER BY started, ord`,
+      [user, ids, ...key.args],
+    )).map(({ chosen, ...row }) => ({ ...row, from: chosen }));
   }
 
   /** How many calls of the turn's own runs are kept: those recorded under the turn by an agent of no job (a job's calls are its own run's). */
-  keptOfTurn(user: string, turn: string, partition?: string): number {
-    const key = traceSelection(this.db, user, JSON.stringify([turn]), partition);
-    return this.db.query<{ n: number }, string[]>("SELECT count(*) AS n FROM call WHERE user = ? AND turn = ? AND job IS NULL" + key.where)
-      .get(user, turn, ...key.args)?.n ?? 0;
+  async keptOfTurn(user: string, turn: string, partition?: string): Promise<number> {
+    const key = await traceSelection(this.db, user, JSON.stringify([turn]), partition);
+    const scopeClause = key.args.length > 0 ? " AND trace_scope = $3" : "";
+    const row = await this.db.get<{ n: number }>(
+      `SELECT count(*)::bigint AS n FROM call WHERE "user" = $1 AND turn = $2 AND job IS NULL${scopeClause}`,
+      [user, turn, ...key.args],
+    );
+    return row?.n ?? 0;
   }
 
   /**
    * What the kept calls recorded under each of these turns weigh, not rounded: those of the turn's own runs together, and each of
    * its jobs' by the job's id. A turn none of whose calls is kept is not in the answer.
    */
-  weighedOfTurns(user: string, turns: readonly string[], weights: UsageWeights, partition?: string): Map<string, { runs: number; jobs: Map<string, number> }> {
-    const ids = JSON.stringify(turns);
-    const key = traceSelection(this.db, user, ids, partition);
-    const rows = this.db
-      .query<Counted & { turn: string; job: string | null; connection: string }, string[]>(`SELECT c.turn AS turn, c.job AS job, c.connection AS connection, ${SPENT} FROM call c WHERE c.user = ? AND c.turn IN (SELECT value FROM json_each(?))${key.where} GROUP BY 1, 2, 3`)
-      .all(user, ids, ...key.args);
+  async weighedOfTurns(user: string, turns: readonly string[], weights: UsageWeights, partition?: string): Promise<Map<string, { runs: number; jobs: Map<string, number> }>> {
     const by = new Map<string, { runs: number; jobs: Map<string, number> }>();
+    if (turns.length === 0) return by;
+    const ids = JSON.stringify(turns);
+    const key = await traceSelection(this.db, user, ids, partition);
+    const scopeClause = key.args.length > 0 ? " AND c.trace_scope = $3" : "";
+    const rows = await this.db.all<Counted & { turn: string; job: string | null; connection: string }>(
+      `SELECT c.turn AS turn, c.job AS job, c.connection AS connection, ${SPENT} FROM call c WHERE c."user" = $1 AND c.turn = ANY(${pgTextArray("$2")})${scopeClause} GROUP BY 1, 2, 3`,
+      [user, ids, ...key.args],
+    );
     for (const r of rows) {
       let of = by.get(r.turn);
       if (of === undefined) by.set(r.turn, (of = { runs: 0, jobs: new Map() }));
@@ -887,14 +903,16 @@ export class CallRows {
    * Per-turn and per-job token and cost totals computed purely in SQL (`SUM(...) ... GROUP BY`), without materializing JSON-blob rows
    * (`parts`, `parts_spent`, `cache`, `estimated`).
    */
-  totalsOfTurns(user: string, turns: readonly string[], weights: UsageWeights, partition?: string): Map<string, { runs: Spent; jobs: Map<string, Spent> }> {
+  async totalsOfTurns(user: string, turns: readonly string[], weights: UsageWeights, partition?: string): Promise<Map<string, { runs: Spent; jobs: Map<string, Spent> }>> {
+    const out = new Map<string, { runs: Spent; jobs: Map<string, Spent> }>();
+    if (turns.length === 0) return out;
     const ids = JSON.stringify(turns);
-    const key = traceSelection(this.db, user, ids, partition);
-    const rows = this.db
-      .query<Counted & { turn: string; job: string | null; connection: string }, string[]>(
-        `SELECT turn, job, connection, ${SPENT} FROM call INDEXED BY call_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} GROUP BY 1, 2, 3`,
-      )
-      .all(user, ids, ...key.args);
+    const key = await traceSelection(this.db, user, ids, partition);
+    const scopeClause = key.args.length > 0 ? " AND trace_scope = $3" : "";
+    const rows = await this.db.all<Counted & { turn: string; job: string | null; connection: string }>(
+      `SELECT turn, job, connection, ${SPENT} FROM call WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")})${scopeClause} GROUP BY 1, 2, 3`,
+      [user, ids, ...key.args],
+    );
     const acc = new Map<string, { runs: Accumulator; jobs: Map<string, Accumulator> }>();
     for (const r of rows) {
       let entry = acc.get(r.turn);
@@ -907,7 +925,6 @@ export class CallRows {
         add(jobAcc, r, by);
       }
     }
-    const out = new Map<string, { runs: Spent; jobs: Map<string, Spent> }>();
     for (const [turn, entry] of acc) {
       const jobs = new Map<string, Spent>();
       for (const [job, sum] of entry.jobs) jobs.set(job, whole(sum));
@@ -921,11 +938,11 @@ export class CallRows {
    * their requests, by chat (none for a job of no chat) and by the day each began, counted `offset` minutes east of UTC. Each sum
    * is added up connection by connection, so that each connection's calls are weighed by its own weights.
    */
-  sums(user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): SpanSums {
-    return CallRows.sums(this.db, user, of, offset, weights, partition);
+  async sums(user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): Promise<SpanSums> {
+    return await CallRows.sums(this.db, user, of, offset, weights, partition);
   }
 
-  static sums(db: Database, user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): SpanSums {
+  static async sums(db: PgQueryable, user: string, of: CallsOf, offset: number, weights: UsageWeights, partition?: string): Promise<SpanSums> {
     const empty = (): SpanSums => ({
       total: whole(nothingSpent()),
       withParts: 0,
@@ -937,27 +954,27 @@ export class CallRows {
       byDay: [],
     });
     if (of.turns !== undefined && of.turns.length === 0) return empty();
-    const where = ["c.user = ?"];
-    const args: (string | number)[] = [user];
+    const args: (string | number)[] = [offset * 60_000, user];
+    const where = ['c."user" = $2'];
     if (partition !== undefined) {
-      where.push("c.trace_scope = ?");
       args.push(partition);
+      where.push(`c.trace_scope = $${args.length}`);
     }
     if (of.chat !== undefined) {
-      where.push("c.chat = ?");
       args.push(of.chat);
+      where.push(`c.chat = $${args.length}`);
     }
     if (of.from !== undefined) {
-      where.push("c.started >= ?");
       args.push(of.from);
+      where.push(`c.started >= $${args.length}`);
     }
     if (of.to !== undefined) {
-      where.push("c.started < ?");
       args.push(of.to);
+      where.push(`c.started < $${args.length}`);
     }
     if (of.turns !== undefined) {
-      where.push("c.turn IN (SELECT value FROM json_each(?))");
       args.push(JSON.stringify(of.turns));
+      where.push(`c.turn = ANY(${pgTextArray(`$${args.length}`)})`);
     }
     const span = where.join(" AND ");
     // Single indexed CTE scan computes total, byDefinition, byOperation, byChat, byDay, withParts, and answerCost in one pass
@@ -972,44 +989,43 @@ export class CallRows {
       answerCostTotal: number | null;
       answerCostCalls: number;
     };
-    const grouped = db
-      .query<GroupedRow, (string | number)[]>(
-        `WITH base AS (
-           SELECT c.definition, c.operation, c.chat, strftime('%Y-%m-%d', (c.started + ?) / 1000, 'unixepoch') AS day, c.connection,
-             c.input, c.cache_read, c.cache_write, c.output, c.reasoning, c.image_output, c.cost_known, c.cost, c.cut_short, c.parts, c.answer_cost,
-             CASE WHEN c.cache IS NOT NULL AND json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END AS cw_long,
-             CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL THEN 1 ELSE 0 END AS is_priced,
-             CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL AND (COALESCE(json_extract(c.cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(c.cost, '$.billed'), 0) > 0) THEN 1 ELSE 0 END AS is_billed,
-             CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END AS c_total
-           FROM call c WHERE ${span}
-         )
-         SELECT definition, operation, chat, day, connection,
-           count(*) AS calls,
-           COALESCE(sum(input), 0) AS input,
-           COALESCE(sum(cache_read), 0) AS cacheRead,
-           COALESCE(sum(cache_write), 0) AS cacheWrite,
-           COALESCE(sum(cw_long), 0) AS cacheWriteLong,
-           COALESCE(sum(output), 0) AS output,
-           COALESCE(sum(reasoning), 0) AS reasoning,
-           COALESCE(sum(image_output), 0) AS imageOutput,
-           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
-           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
-           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
-           COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(json_extract(cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
-           COALESCE(sum(c_total), 0) AS costTotal,
-           COALESCE(sum(is_billed), 0) AS billedCalls,
-           COALESCE(sum(CASE WHEN is_billed = 1 THEN c_total ELSE 0 END), 0) AS billedTotal,
-           COALESCE(sum(CASE WHEN is_priced = 1 AND is_billed = 0 THEN c_total ELSE 0 END), 0) AS reckonedTotal,
-           COALESCE(sum(is_priced), 0) AS pricedCalls,
-           COALESCE(sum(CASE WHEN cost_known = 1 AND cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
-           COALESCE(sum(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
-           COALESCE(sum(cut_short), 0) AS cutShortCalls,
-           COALESCE(sum(parts IS NOT NULL), 0) AS withParts,
-           sum(answer_cost) AS answerCostTotal,
-           count(answer_cost) AS answerCostCalls
-         FROM base GROUP BY 1, 2, 3, 4, 5`,
-      )
-      .all(offset * 60_000, ...args);
+    const grouped = await db.all<GroupedRow>(
+      `WITH base AS (
+         SELECT c.definition, c.operation, c.chat, to_char(to_timestamp((c.started + $1) / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, c.connection,
+           c.input, c.cache_read, c.cache_write, c.output, c.reasoning, c.image_output, c.cost_known, c.cost, c.cut_short, c.parts, c.answer_cost,
+           CASE WHEN c.cache IS NOT NULL AND (c.cache::jsonb)->>'asked' = 'long' THEN c.cache_write ELSE 0 END AS cw_long,
+           CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL THEN 1 ELSE 0 END AS is_priced,
+           CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL AND ((c.cost::jsonb)->>'totalFromProvider' IN ('true', '1') OR COALESCE(((c.cost::jsonb)->>'billed')::double precision, 0) > 0) THEN 1 ELSE 0 END AS is_billed,
+           CASE WHEN c.cost_known = 1 AND c.cost IS NOT NULL THEN COALESCE(((c.cost::jsonb)->>'total')::double precision, 0) ELSE 0 END AS c_total
+         FROM call c WHERE ${span}
+       )
+       SELECT definition, operation, chat, day, connection,
+         count(*)::bigint AS calls,
+         COALESCE(sum(input), 0)::double precision AS input,
+         COALESCE(sum(cache_read), 0)::double precision AS "cacheRead",
+         COALESCE(sum(cache_write), 0)::double precision AS "cacheWrite",
+         COALESCE(sum(cw_long), 0)::double precision AS "cacheWriteLong",
+         COALESCE(sum(output), 0)::double precision AS output,
+         COALESCE(sum(reasoning), 0)::double precision AS reasoning,
+         COALESCE(sum(image_output), 0)::double precision AS "imageOutput",
+         COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(((cost::jsonb)->>'input')::double precision, 0) ELSE 0 END), 0)::double precision AS "costInput",
+         COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(((cost::jsonb)->>'output')::double precision, 0) ELSE 0 END), 0)::double precision AS "costOutput",
+         COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(((cost::jsonb)->>'cacheRead')::double precision, 0) ELSE 0 END), 0)::double precision AS "costCacheRead",
+         COALESCE(sum(CASE WHEN is_priced = 1 THEN COALESCE(((cost::jsonb)->>'cacheWrite')::double precision, 0) ELSE 0 END), 0)::double precision AS "costCacheWrite",
+         COALESCE(sum(c_total), 0)::double precision AS "costTotal",
+         COALESCE(sum(is_billed), 0)::bigint AS "billedCalls",
+         COALESCE(sum(CASE WHEN is_billed = 1 THEN c_total ELSE 0 END), 0)::double precision AS "billedTotal",
+         COALESCE(sum(CASE WHEN is_priced = 1 AND is_billed = 0 THEN c_total ELSE 0 END), 0)::double precision AS "reckonedTotal",
+         COALESCE(sum(is_priced), 0)::bigint AS "pricedCalls",
+         COALESCE(sum(CASE WHEN cost_known = 1 AND cost IS NULL THEN 1 ELSE 0 END), 0)::bigint AS "unpricedCalls",
+         COALESCE(sum(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END), 0)::bigint AS "preBuildCalls",
+         COALESCE(sum(cut_short), 0)::bigint AS "cutShortCalls",
+         count(parts)::bigint AS "withParts",
+         sum(answer_cost)::double precision AS "answerCostTotal",
+         count(answer_cost)::bigint AS "answerCostCalls"
+       FROM base GROUP BY 1, 2, 3, 4, 5`,
+      args,
+    );
     if (grouped.length === 0) return empty();
     const total = nothingSpent();
     let withParts = 0;
@@ -1041,27 +1057,34 @@ export class CallRows {
       [...map]
         .map(([cut, sum]) => ({ key: cut, spent: whole(sum) }))
         .sort((a, b) => b.spent.weighted - a.spent.weighted || b.spent.input + b.spent.output - (a.spent.input + a.spent.output) || (a.key === b.key ? 0 : a.key === null ? 1 : b.key === null ? -1 : a.key < b.key ? -1 : 1));
+    const partsArgs = args.slice(1);
+    const partsSpan = span.replace(/\$(\d+)/g, (_, n) => `$${Number(n) - 1}`);
     const partsRaw =
       withParts === 0
         ? []
-        : db
-            .query<{ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number }, (string | number)[]>(
-              `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
-                 COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
-               FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`,
-            )
-            .all(...args);
-    const partsSpentRows = db
-      .query<{ part: RequestPartKind; name: string | null; calls: number; tokens: number; cacheRead: number; cacheWrite: number; costSum: number | null; pricedCalls: number }, (string | number)[]>(
-        `SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
-           COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens,
-           COALESCE(sum(json_extract(p.value, '$.cacheRead')), 0) AS cacheRead,
-           COALESCE(sum(json_extract(p.value, '$.cacheWrite')), 0) AS cacheWrite,
-           sum(json_extract(p.value, '$.cost')) AS costSum,
-           count(json_extract(p.value, '$.cost')) AS pricedCalls
-         FROM call c, json_each(c.parts_spent) p WHERE ${span} AND c.parts_spent IS NOT NULL GROUP BY 1, 2`,
-      )
-      .all(...args);
+        : await db.all<{ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number }>(
+            `SELECT p.value->>'part' AS part, p.value->>'name' AS name,
+               count(DISTINCT (c."user", c.run, c.agent, c.n, c.started, c.trace_scope))::bigint AS calls,
+               COALESCE(sum((p.value->>'chars')::double precision), 0)::double precision AS chars,
+               COALESCE(sum((p.value->>'tokens')::double precision), 0)::double precision AS tokens
+             FROM call c CROSS JOIN LATERAL jsonb_array_elements((c.parts)::jsonb) AS p(value)
+             WHERE ${partsSpan} AND c.parts IS NOT NULL
+             GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`,
+            partsArgs,
+          );
+    const partsSpentRows = await db.all<{ part: RequestPartKind; name: string | null; calls: number; tokens: number; cacheRead: number; cacheWrite: number; costSum: number | null; pricedCalls: number }>(
+      `SELECT p.value->>'part' AS part, p.value->>'name' AS name,
+         count(DISTINCT (c."user", c.run, c.agent, c.n, c.started, c.trace_scope))::bigint AS calls,
+         COALESCE(sum((p.value->>'tokens')::double precision), 0)::double precision AS tokens,
+         COALESCE(sum((p.value->>'cacheRead')::double precision), 0)::double precision AS "cacheRead",
+         COALESCE(sum((p.value->>'cacheWrite')::double precision), 0)::double precision AS "cacheWrite",
+         sum((p.value->>'cost')::double precision)::double precision AS "costSum",
+         count(p.value->>'cost')::bigint AS "pricedCalls"
+       FROM call c CROSS JOIN LATERAL jsonb_array_elements((c.parts_spent)::jsonb) AS p(value)
+       WHERE ${partsSpan} AND c.parts_spent IS NOT NULL
+       GROUP BY 1, 2`,
+      partsArgs,
+    );
     const byPartMap = new Map<string, PartSum>();
     for (const p of partsRaw) {
       byPartMap.set(`${p.part}\0${p.name ?? ""}`, { ...p, cacheRead: 0, cacheWrite: 0, cost: null });

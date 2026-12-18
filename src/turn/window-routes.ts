@@ -34,21 +34,21 @@ export function address(turns: Turns, call: Request, query: PaneLocation) {
   if (!chat && turn) throw new RouteError(400, "chat_required");
   const at = chat ? { user, session, turn, chat } : { user, session };
   const { generation, path: scope } = ownerScope(at);
-  const check = () => {
+  const check = async () => {
     call.signal.throwIfAborted();
-    if (!authenticated(turns.app, call.auth)) throw new RouteError(403, "forbidden");
+    if (!(await authenticated(turns.app, call.auth))) throw new RouteError(403, "forbidden");
     if (generation !== query.generation || query.space !== scope.space || query.epoch !== scope.epoch ||
-      query.branch !== scope.branch || turn && !turns.runs.ofTurn(user, turn).some(r => r.session === session && r.chat === chat))
+      query.branch !== scope.branch || turn && !(await turns.runs.ofTurn(user, turn)).some(r => r.session === session && r.chat === chat))
       throw new RouteError(409, "stale");
   };
-  check();
   const position = { generation, scope };
   const { boardReadRows: limit, boardReadBytes: bytes } = turns.app.config.live;
   return {
     ...position, limit,
+    check,
     async visit<T>(fn: (client: SessionClient) => Promise<T>) {
       const result = await turns.harness.visit(at, fn);
-      check();
+      await check();
       if (result === undefined) throw new RouteError(404, "missing");
       if (Buffer.byteLength(JSON.stringify(result)) > bytes) throw new RouteError(413, "oversize");
       return result;
@@ -76,6 +76,7 @@ export function windowRoutes(turns: Turns) {
     const { chat, window: name } = call.params;
     const { session, turn, revision: at } = call.query;
     const ctx = address(turns, call, { ...call.query, chat });
+    await ctx.check();
     const room = await turns.harness.windows.read({ user: call.auth.user, chat, session, turn }, name);
     if (!room) throw new RouteError(404, "missing");
     const revision = digest([session, name, room.revision, room.messageCount, room.members, room.lock, room.parts.map(p => p.lock)]);
@@ -89,7 +90,7 @@ export function windowRoutes(turns: Turns) {
       ...room.conversation.map(m => ({ section: "speech" as const, id: String(m.id), from: m.from, at: m.at, turn: turn ?? "", detail: detail("window-speech",String(m.id),m.text) })),
       ...room.inside.map(name => ({ section: "children" as const, name })),
     ];
-    address(turns, call, { ...call.query, chat });
+    await ctx.check();
     return { ctx, header, fields, room };
   }
   return [
@@ -122,8 +123,8 @@ export function windowRoutes(turns: Turns) {
 
       async handle(call) {
         const { chat } = call.params, { user } = call.auth;
-        if (!authenticated(turns.app, call.auth)) throw new RouteError(403, "forbidden");
-        const run = turns.runs.ofChatKept(user, chat, 1)[0];
+        if (!(await authenticated(turns.app, call.auth))) throw new RouteError(403, "forbidden");
+        const run = (await turns.runs.ofChatKept(user, chat, 1))[0];
         if (!run) throw new RouteError(404, "missing");
         const { session, turn } = run, { path, generation } = ownerScope(run);
         const location = { ...path, session, turn, generation, chat };

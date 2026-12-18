@@ -27,51 +27,63 @@ function open(token: string): Position {
 }
 
 export type PreviewQuery = { source: Ref; direction: "from" | "to"; cursor?: string; signal?: AbortSignal };
+type Described = Awaited<ReturnType<EvidenceService["describe"]>>;
 type Item = Pick<EvidenceEdge, "id" | "from" | "to" | "relation" | "strength" | "reasonRef">
-  & { related: ReturnType<EvidenceService["describe"]>; descendants: string; supports: string };
+  & { related: Described; descendants: string; supports: string };
 
-export function preview(service: EvidenceService, query: PreviewQuery, budget: ReadBudget,
-  describe: (ref: Ref) => Item["related"] | undefined): { items: Item[]; next?: string } {
+export async function preview(
+  service: EvidenceService,
+  query: PreviewQuery,
+  budget: ReadBudget,
+  describe: (ref: Ref) => Promise<Item["related"] | undefined> | Item["related"] | undefined,
+): Promise<{ items: Item[]; next?: string }> {
   const { db, user, path, host } = service;
   const { source, direction, signal } = query;
-  service.check("read", service.scope, signal);
+  await service.check("read", service.scope, signal);
   service.bounded([query.cursor ?? "", source]);
-  requireEvidence(describe(source), "unavailable");
+  requireEvidence(await describe(source), "unavailable");
   const scope = digest([service.scope, host.recipient]);
-  const pos = query.cursor ? open(query.cursor) : {
-    scope, source: digest(source), direction, through: 0,
-    high: db.query<{ high: number }, []>("SELECT coalesce(max(seq),0) AS high FROM evidence_edge").get()!.high,
-  };
+  const pos = query.cursor
+    ? open(query.cursor)
+    : {
+        scope,
+        source: digest(source),
+        direction,
+        through: 0,
+        high: (await db.get<{ high: number }>("SELECT coalesce(max(seq), 0)::bigint AS high FROM evidence_edge"))!.high,
+      };
   requireEvidence(pos.scope === scope && pos.source === digest(source) && pos.direction === direction, "stale");
   const column = direction === "from" ? "source" : "derived";
-  const seek = db.query<{ seq: number; body: string | null }, [number, string, string, string, string, number, number]>(
-    `SELECT e.seq,CASE WHEN octet_length(e.body)<=? THEN e.body END AS body
-      FROM evidence_audience a CROSS JOIN evidence_edge e ON e.seq=a.edge AND e.user=a.user AND e.path=a.path
-      WHERE a.user=? AND a.path=? AND a.reader=? AND a.${column}=? AND a.edge>? AND a.edge<=? ORDER BY a.edge LIMIT 1`);
+  const seekSql = `SELECT e.seq, CASE WHEN octet_length(e.body) <= $1 THEN e.body END AS body
+    FROM evidence_audience a JOIN evidence_edge e ON e.seq = a.edge AND e."user" = a."user" AND e.path = a.path
+    WHERE a."user" = $2 AND a.path = $3 AND a.reader = $4 AND a.${column} = $5 AND a.edge > $6 AND a.edge <= $7
+    ORDER BY a.edge LIMIT 1`;
   const items: Item[] = [];
   let bytes = host.bytes - cursor(pos).length - 64;
   const start = pos.through;
   while (budget.rows) {
     signal?.throwIfAborted();
-    const row = seek.get(budget.bytes, user, path, host.recipient, pos.source, pos.through, pos.high);
+    const row = await db.get<{ seq: number; body: string | null }>(seekSql, [budget.bytes, user, path, host.recipient, pos.source, pos.through, pos.high]);
     if (!row) return { items };
     if (row.body === null && pos.through !== start) break;
     const edge: EvidenceEdge = JSON.parse(budget.take(row.body));
     const { id, from, to, relation, strength, reasonRef } = edge;
     const other = direction === "from" ? to : from;
-    let related;
+    let related: Item["related"] | undefined;
     try {
       if (edge.audience.includes(host.recipient) && digest(direction === "from" ? from : to) === pos.source
-        && (!reasonRef || describe(reasonRef))) related = describe(other);
+        && (!reasonRef || (await describe(reasonRef)))) related = await describe(other);
     } catch (error) {
       if (pos.through !== start && error instanceof EvidenceError && error.code === "unavailable") break;
       throw error;
     }
     if (related) {
       const node = digest(other);
-      const item = { id, from, to, relation, strength, reasonRef, related,
+      const item = {
+        id, from, to, relation, strength, reasonRef, related,
         descendants: cursor({ ...pos, source: node, through: 0, direction: "from" }),
-        supports: cursor({ ...pos, source: node, through: 0, direction: "to" }) };
+        supports: cursor({ ...pos, source: node, through: 0, direction: "to" }),
+      };
       bytes -= Buffer.byteLength(encode(item)) + 1;
       if (bytes < 0) {
         requireEvidence(items.length, "unavailable");

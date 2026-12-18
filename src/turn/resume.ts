@@ -10,7 +10,7 @@
 // that stopped, the message it wrote (where it went on with one), the cause RPH gave, and the Assistant's job that tried it first,
 // which stays with the turn so that a turn is tried once, whatever becomes of the runs after it.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgTx } from "../app";
 import type { HaltCause, JobRefusal, JobResumeOptions, JobView, ResumableTurn, ResumePoint, Scope } from "../app/host-contracts";
 type Harness = import("./lane").PlacingHarness;
 import type { Writes } from "./kv";
@@ -68,44 +68,44 @@ const rowOf = (user: string, r: HaltedDbRow): HaltedRow => ({ user, turn: r.turn
 /** The turns of each chat that stopped and can be gone on with (`turn_halted`). */
 export class HaltedTurns {
   constructor(
-    private readonly db: Database,
+    private readonly db: PgDb,
     private readonly writes: Writes,
   ) {}
 
   /** One turn's row; null where it is not halted. */
-  of(user: string, turn: string): HaltedRow | null {
-    const r = this.db.query<HaltedDbRow, [string, string]>("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND turn = ?").get(user, turn);
+  async of(user: string, turn: string): Promise<HaltedRow | null> {
+    const r = await this.db.get<HaltedDbRow>('SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE "user" = $1 AND turn = $2', [user, turn]);
     return r === null ? null : rowOf(user, r);
   }
 
   /** A chat's halted turns, the newest first. */
-  ofChat(user: string, chat: string): HaltedRow[] {
-    return this.db.query<HaltedDbRow, [string, string]>("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND chat = ? ORDER BY at DESC, turn").all(user, chat).map((r) => rowOf(user, r));
+  async ofChat(user: string, chat: string): Promise<HaltedRow[]> {
+    return (await this.db.all<HaltedDbRow>('SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE "user" = $1 AND chat = $2 ORDER BY at DESC, turn', [user, chat])).map((r) => rowOf(user, r));
   }
 
   /** The halted turn whose generation wrote `message`; null where none did. */
-  byMessage(user: string, chat: string, message: string): HaltedRow | null {
-    const r = this.db.query<HaltedDbRow, [string, string, string]>("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND chat = ? AND message = ? ORDER BY at DESC LIMIT 1").get(user, chat, message);
+  async byMessage(user: string, chat: string, message: string): Promise<HaltedRow | null> {
+    const r = await this.db.get<HaltedDbRow>('SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE "user" = $1 AND chat = $2 AND message = $3 ORDER BY at DESC LIMIT 1', [user, chat, message]);
     return r === null ? null : rowOf(user, r);
   }
 
   /** Keeps a turn as halted, inside a queued write: the job that tried it first stays with it. */
-  put(into: Database, row: Omit<HaltedRow, "tried">): void {
-    into.run(
-      `INSERT INTO turn_halted (user, turn, chat, run, session, message, cause, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (user, turn) DO UPDATE SET run = excluded.run, session = excluded.session, message = excluded.message, cause = excluded.cause, at = excluded.at`,
+  async put(into: PgTx, row: Omit<HaltedRow, "tried">): Promise<void> {
+    await into.run(
+      `INSERT INTO turn_halted ("user", turn, chat, run, session, message, cause, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT ("user", turn) DO UPDATE SET run = EXCLUDED.run, session = EXCLUDED.session, message = EXCLUDED.message, cause = EXCLUDED.cause, at = EXCLUDED.at`,
       [row.user, row.turn, row.chat, row.run, row.session, row.message, row.cause, row.at],
     );
   }
 
   /** The job that tries a turn first. */
   async tried(user: string, turn: string, job: string): Promise<void> {
-    await this.writes.run((db) => db.run("UPDATE turn_halted SET tried = ? WHERE user = ? AND turn = ?", [job, user, turn]), "keeping the job that tries a turn first");
+    await this.writes.run(async (db) => await db.run('UPDATE turn_halted SET tried = $1 WHERE "user" = $2 AND turn = $3', [job, user, turn]), "keeping the job that tries a turn first");
   }
 
   /** The turn is no longer halted, inside a queued write: let go, or gone on with to its end. */
-  drop(into: Database, user: string, turn: string): void {
-    into.run("DELETE FROM turn_halted WHERE user = ? AND turn = ?", [user, turn]);
+  async drop(into: PgTx, user: string, turn: string): Promise<void> {
+    await into.run('DELETE FROM turn_halted WHERE "user" = $1 AND turn = $2', [user, turn]);
   }
 }
 

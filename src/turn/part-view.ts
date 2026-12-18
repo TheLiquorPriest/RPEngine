@@ -194,14 +194,14 @@ export async function renderReplyPart(
   const explicitFromMoment = moment.reply?.beats?.map((b) => b.trim()).filter((b) => b !== "");
   const explicitFromLedger =
     reviewedPartNames !== null
-      ? (() => {
+      ? await (async () => {
           const union = new Set<string>();
           for (const name of reviewedPartNames) {
-            for (const b of deps.ledger.beatsForPart(scope.user, turnId, name) ?? []) union.add(b);
+            for (const b of (await deps.ledger.beatsForPart(scope.user, turnId, name)) ?? []) union.add(b);
           }
           return union.size > 0 ? [...union] : null;
         })()
-      : deps.ledger.beatsForPart(scope.user, turnId, partName);
+      : await deps.ledger.beatsForPart(scope.user, turnId, partName);
   const explicitBeats =
     explicitFromMoment !== undefined && explicitFromMoment.length > 0
       ? explicitFromMoment
@@ -209,7 +209,7 @@ export async function renderReplyPart(
         ? explicitFromLedger
         : null;
 
-  const givenBefore = deps.ledger.beatsGivenBefore(scope.user, turnId, partName);
+  const givenBefore = await deps.ledger.beatsGivenBefore(scope.user, turnId, partName);
   const selectedParts =
     explicitBeats !== null
       ? (() => {
@@ -252,19 +252,19 @@ export async function renderReplyPart(
 
   // Index cast characters for resolving person keys and names into speech voices.
   const u = deps.store.user(scope.user);
-  const stageTurn = u.turn(turnId) !== null ? turnId : null;
+  const stageTurn = (await u.turn(turnId)) !== null ? turnId : null;
   let cachedWorldCtx: ReturnType<typeof worldAt> | undefined;
   const loadWorldCtx = async (): Promise<ReturnType<typeof worldAt>> => {
     if (cachedWorldCtx !== undefined) return cachedWorldCtx;
     try {
-      cachedWorldCtx = await deps.store.afar(() => worldAt(deps.store, scope.user, stageTurn, null, scope.chat));
+      cachedWorldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
     } catch (error) {
       if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
       cachedWorldCtx = null;
     }
     return cachedWorldCtx;
   };
-  const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
+  const chats = (await u.chat(scope.chat)) !== null ? chatLine(u, scope.chat) : [scope.chat];
   const allCharacters = charactersOf(deps.store.db, scope.user, chats);
   const characterById = new Map<string, Character>(allCharacters.map((c) => [c.id, c]));
   const characterByPerson = new Map<string, Character>();
@@ -486,20 +486,18 @@ export async function renderReplyPart(
         if (key !== null && key.startsWith("ensemble:")) ensembleKeys.add(key);
       }
     }
-    let fallbackCtx: { stage: ReturnType<typeof stageAt>; worldCtx: ReturnType<typeof worldAt>; ensembleMembers: Character[] };
+    let fallbackCtx: { stage: Awaited<ReturnType<typeof stageAt>>; worldCtx: ReturnType<typeof worldAt>; ensembleMembers: Character[] };
     try {
-      fallbackCtx = await deps.store.afar(() => {
-        const stage = stageAt(deps.store, scope.user, scope.chat, stageTurn);
-        const worldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
-        const ensembleMembers: Character[] = [];
-        for (const key of ensembleKeys) {
-          const group = groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
-          if (group !== null) {
-            for (const member of group.members) ensembleMembers.push(member.character);
-          }
+      const stage = await stageAt(deps.store, scope.user, scope.chat, stageTurn);
+      const worldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
+      const ensembleMembers: Character[] = [];
+      for (const key of ensembleKeys) {
+        const group = groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
+        if (group !== null) {
+          for (const member of group.members) ensembleMembers.push(member.character);
         }
-        return { stage, worldCtx, ensembleMembers };
-      });
+      }
+      fallbackCtx = { stage, worldCtx, ensembleMembers };
       cachedWorldCtx = fallbackCtx.worldCtx;
     } catch (error) {
       if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
@@ -584,7 +582,7 @@ export async function renderReplyPart(
 
   // Understudy play for the player's character in this part (`4.73 (c)`):
   // checks explicit ledger mark first, then lines spoken by the understudy at this part's tables, then turn ledger understudy speech.
-  let playedForRaw = deps.ledger.playedForUser(scope.user, turnId, partName);
+  let playedForRaw = await deps.ledger.playedForUser(scope.user, turnId, partName);
   let understudyName = "";
   if (playedForRaw === null) {
     if (understudyTableLines.length > 0) {
@@ -592,7 +590,7 @@ export async function renderReplyPart(
       const joined = [...new Set(understudyTableLines.map((l) => l.text))].join(" / ");
       playedForRaw = joined.length > 400 ? `${joined.slice(0, 399).trimEnd()}…` : joined;
     } else {
-      const fromLedger = deps.ledger.understudyPlayForTurn(scope.user, turnId, allPartTables.size > 0 ? allPartTables : undefined);
+      const fromLedger = await deps.ledger.understudyPlayForTurn(scope.user, turnId, allPartTables.size > 0 ? allPartTables : undefined);
       if (fromLedger !== null) {
         understudyName = fromLedger.name;
         playedForRaw = fromLedger.what;
@@ -616,13 +614,11 @@ export async function renderReplyPart(
     }
     if (name === "") {
       try {
-        name = await deps.store.afar(() => {
-          const state = u.turn(turnId) !== null ? u.stateAt(turnId).state : u.headState(scope.chat).state;
-          const doc = deps.store.env.worlds(state.world.revision);
-          const povId = doc?.pov ?? null;
-          const povName = povId !== null ? state.world.entities[povId]?.name : undefined;
-          return typeof povName === "string" && povName.trim() !== "" ? povName.trim() : playedForRaw;
-        });
+        const state = (await u.turn(turnId)) !== null ? (await u.stateAt(turnId)).state : (await u.headState(scope.chat)).state;
+        const doc = deps.store.env.worlds(state.world.revision);
+        const povId = doc?.pov ?? null;
+        const povName = povId !== null ? state.world.entities[povId]?.name : undefined;
+        name = typeof povName === "string" && povName.trim() !== "" ? povName.trim() : playedForRaw;
       } catch (error) {
         if (!(error instanceof StoreInputError || error instanceof JoinedTurnError)) throw error;
         name = playedForRaw;

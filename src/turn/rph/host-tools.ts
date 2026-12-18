@@ -1,8 +1,7 @@
 // PLAN §§1,3. One implementation for direct and code-mode calls. Host context
 // is derived from the mounted catalog and RPE owner, never from tool arguments.
-import type { Database } from "bun:sqlite";
 import type { HostToolCall, HostToolResult, HostToolSpec, JsonObject, JsonValue } from "rp-harness/contracts";
-import type { App } from "../../app";
+import type { App, PgTx } from "../../app";
 import { COMPANY } from "../rooms/company";
 import { activeStory, storySpecs } from "../rooms/story";
 import { TAP } from "../../store/change-units";
@@ -44,14 +43,16 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
     const story = activeStory(service, id);
     if (story && (story.scope.user !== user || story.scope.chat !== chat)) return;
     const scope = story?.scope ?? (chat ? { user, chat, session: key } : { user, session: key });
-    if (chat && !turns.store.user(user).chat(chat)) return;
+    if (chat && !(await turns.store.user(user).chat(chat))) return;
     const assistant = session.kind === "assistant";
     const job = session.kind === "job" ? (meta.legacy ? session.scope.legacyId : session.scope.job) : undefined;
-    if (assistant && !turns.receipts.scopeOf(user, scope.session)) {
-      await app.writes.run(db => db.run("INSERT OR IGNORE INTO talk(user,id,chat,opened) VALUES(?,?,?,?)",
-        [user, scope.session, chat ?? null, session.createdAt]), "linking a tool session");
+    if (assistant && !(await turns.receipts.scopeOf(user, scope.session))) {
+      await app.writes.run((db) => db.run(
+        'INSERT INTO talk("user", id, chat, opened) VALUES ($1, $2, $3, $4) ON CONFLICT ("user", id) DO NOTHING',
+        [user, scope.session, chat ?? null, session.createdAt],
+      ), "linking a tool session");
     }
-    const thread = turns.receipts.scopeOf(user, scope.session);
+    const thread = await turns.receipts.scopeOf(user, scope.session);
     if (thread && thread.chat !== chat) return;
     const tools = await turns.env.tools.all(scope) as unknown as Tool[];
     return { scope, tools, story, kind: session.kind, job, definition: assistant ? "assistant" : session.scope.definition ?? "author" };
@@ -109,32 +110,34 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
     }
     const hostDesk: DeskWrite | undefined = !story && deskTool(tool.name) ? {
       ids: [], replayed: false,
-      authorize(owner, chat) {
+      async authorize(owner, chat) {
         signal.throwIfAborted();
-        if (owner !== user || chat !== destination || !turns.store.user(owner).chat(chat)) throw new Error("desk.scope");
+        if (owner !== user || chat !== destination || !(await turns.store.user(owner).chat(chat))) throw new Error("desk.scope");
       },
       async record(owner, chat, warm, perform) {
-        this.authorize(owner, chat);
+        await this.authorize(owner, chat);
         await warm();
-        const { changes, undo, advised } = await app.writes.run(() => {
-          this.authorize(owner, chat);
-          return perform();
+        const { changes, undo, advised } = await app.writes.run(async () => {
+          await this.authorize(owner, chat);
+          return await perform();
         }, "applying a desk edit", signal);
         this.ids = changes.map(c => c.id);
         return { undo, advised };
       },
       undo: async (owner, chat, edit) => {
-        hostDesk!.authorize(owner, chat);
+        await hostDesk!.authorize(owner, chat);
         if (edit !== call.args.edit) return false;
-        const row = app.db.query<{ id: number }, [string, string, string]>(
-          `SELECT id FROM change WHERE user=? AND chat=? AND ${TAP}=? ORDER BY id LIMIT 1`).get(owner, chat, edit);
+        const row = await app.db.get<{ id: number }>(
+          `SELECT id FROM change WHERE "user"=$1 AND chat=$2 AND ${TAP}=$3 ORDER BY id LIMIT 1`,
+          [owner, chat, edit],
+        );
         if (!row) return false;
         const done = await turns.receipts.undoAll(owner, [row.id], undefined, await turns.receipts.limits(scope), signal);
         hostDesk!.ids = done.changes.map(c => c.id);
         return !!hostDesk!.ids.length;
       },
     } : undefined;
-    const keepChanges = (db: Database, ids: number[]) =>
+    const keepChanges = (db: PgTx, ids: number[]) =>
       turns.receipts.keepHostChanges(db, scope, tool.name, call.callId, invocation, ids, signal, destination, job);
     const execute = () => tool.run(call.args, { scope, agent, run, callId: call.callId, signal, right, permissions, ...(!story && { keepChanges }), hostDesk, onUpdate() {} });
     let result: Awaited<ReturnType<Tool["run"]>>;
@@ -152,9 +155,10 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
       ...(result.isError || result.error ? { isError: true } : {}),
     };
     if (!write || story) return answer;
-    const changes = app.db.query<{ change: number }, [string, string, string, string]>(
-      "SELECT change FROM talk_change WHERE user=? AND talk=? AND call=? AND invocation=? ORDER BY change"
-    ).all(user, session, call.callId, invocation).map(r => r.change);
+    const changes = (await app.db.all<{ change: number }>(
+      'SELECT change FROM talk_change WHERE "user"=$1 AND talk=$2 AND call=$3 AND invocation=$4 ORDER BY change',
+      [user, session, call.callId, invocation],
+    )).map(r => r.change);
     if (!changes.length) return answer;
     const { rows } = await describeChanges(turns, user, changes);
     const worded = rows.map(({ change, op, words, with: others }) => ({ change, op, words, with: others }));

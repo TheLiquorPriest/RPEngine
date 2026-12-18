@@ -98,7 +98,7 @@ export async function haltedFacts(deps: HaltedFactsDeps, row: HaltedRow, halt: R
   const most = Number(read.value(ASSISTANT_TRY_FIRST_EVENTS));
   const fallbackDef = RPH_SETTINGS.find((def) => def.key === "calls.refusalFallback");
   const fallback = fallbackDef === undefined ? null : read.value(fallbackDef);
-  const run = deps.runs.record(row.user, row.turn);
+  const run = await deps.runs.record(row.user, row.turn);
   const records = await deps.kept({ user: row.user, chat: row.chat, session: row.session, turn: row.turn }).catch(() => []);
   const own = run?.traceRun === null || run === null ? records : records.filter((r) => r.run === run.traceRun);
   const lead = own.find((r) => r.event.kind === "run_started")?.agent?.id;

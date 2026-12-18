@@ -40,10 +40,10 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
     const read = readConfig(await portTexts(env.files, { ...scope, session: scope.session ?? "none" }), app.log, limits);
     return limits.map(def => read.value(def) as number | null);
   }
-  function count(user: string, max: number | null) {
+  async function count(db: import("../../app").PgQueryable, user: string, max: number | null) {
     const window = 24 * 60 * 60 * 1000;
-    return { window, max, count: app.db.query<{ n: number }, [string, number]>(
-      "SELECT count(*) AS n FROM job WHERE user=? AND started>=?").get(user, app.now() - window)!.n };
+    const row = await db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM job WHERE "user"=$1 AND started>=$2', [user, app.now() - window]);
+    return { window, max, count: row?.n ?? 0 };
   }
   function revise(job: JobView, state: JobView["state"]) {
     job.state = state;
@@ -163,15 +163,17 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
       const [[max], group] = await Promise.all([bounds(job.scope), env.jobBound(job.scope, job)]);
       const expected = job.target?.rev;
       revise(job,"running");
-      const claimed = await app.writes.run(db => {
+      const claimed = await app.writes.run(async db => {
         if (closing.signal.aborted || app.builds.stopping.aborted) return false;
-        const occupied = (filter = "", ...args: string[]) => db.query<{n:number}, string[]>(
-          "SELECT count(*) n FROM job WHERE user=? AND state IN ('running','asking','held')" + filter).get(user,...args)!.n;
-        if (max && occupied() >= max || group && occupied(" AND chat=? AND json_extract(value,'$.for')=?", chat!,group.group) >= group.atOnce) return false;
-        return !!db.run(`UPDATE job SET state='running',value=? WHERE user=? AND id=? AND state='queued'
-          AND json_extract(value,'$.target.rev') IS ? AND NOT EXISTS
-          (SELECT 1 FROM kv WHERE user=? AND key='jobs/switches' AND (json_extract(value,'$.held') OR json_extract(value,'$.off')))`,
-          [JSON.stringify(job),user,job.id,expected ?? null,user]).changes;
+        const occupied = async (filter = "", args: (string | number)[] = []) => {
+          const row = await db.get<{ n: number }>(`SELECT count(*)::bigint AS n FROM job WHERE "user"=$1 AND state IN ('running','asking','held')${filter}`, [user, ...args]);
+          return row?.n ?? 0;
+        };
+        if (max && (await occupied()) >= max || group && (await occupied(" AND chat=$2 AND public.rpe_json_text(value,'for')=$3", [chat!, group.group])) >= group.atOnce) return false;
+        return !!(await db.run(`UPDATE job SET state='running', value=$1 WHERE "user"=$2 AND id=$3 AND state='queued'
+          AND public.rpe_try_jsonb(value)#>>'{target,rev}' IS NOT DISTINCT FROM $4 AND NOT EXISTS
+          (SELECT 1 FROM kv WHERE "user"=$2 AND key='jobs/switches' AND (coalesce((public.rpe_try_jsonb(value)->>'held')::boolean, false) OR coalesce((public.rpe_try_jsonb(value)->>'off')::boolean, false)))`,
+          [JSON.stringify(job), user, job.id, expected ?? null])).changes;
       }, "claiming a catalog job");
       if (!claimed) return;
       changed({ ...job });
@@ -207,20 +209,20 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
     revise(job,"queued");
     if (previous) job.target!.generation = crypto.randomUUID();
     const [,max] = await bounds(scope);
-    const refused = await app.writes.run(db => {
+    const refused = await app.writes.run(async db => {
       if (!owns(user) || closing.signal.aborted || app.builds.stopping.aborted) return { refused:"off" as const };
       if (!previous && max) {
-        const today = count(user,max);
+        const today = await count(db, user, max);
         if (today.count >= max) return { refused:"day-count" as const, max, value:today.count };
       }
       if (previous) {
-        if (!db.run("UPDATE job SET state='queued',value=? WHERE user=? AND id=? AND state=? AND json_extract(value,'$.target.rev') IS ?",
-          [JSON.stringify(job),user,id,previous.state,previous.target?.rev ?? null]).changes)
-          return { refused:"state" as const,id,state:previous.state,applies };
-        if (resume) db.run("INSERT OR REPLACE INTO kv(user,key,value) VALUES(?,?,?)",
-          [user,resumeKey(id),JSON.stringify({...resume,generation:job.target!.generation})]);
-      } else db.run("INSERT INTO job(user,id,started,chat,turn,state,value) VALUES(?,?,?,?,?,'queued',?)",
-        [user,id,job.started,chat ?? "",job.scope.turn ?? null,JSON.stringify(job)]);
+        if (!(await db.run(`UPDATE job SET state='queued', value=$1 WHERE "user"=$2 AND id=$3 AND state=$4 AND public.rpe_try_jsonb(value)#>>'{target,rev}' IS NOT DISTINCT FROM $5`,
+          [JSON.stringify(job), user, id, previous.state, previous.target?.rev ?? null])).changes)
+          return { refused:"state" as const, id, state:previous.state, applies };
+        if (resume) await db.run('INSERT INTO kv("user", key, value) VALUES ($1, $2, $3) ON CONFLICT ("user", key) DO UPDATE SET value = EXCLUDED.value',
+          [user, resumeKey(id), JSON.stringify({...resume, generation:job.target!.generation})]);
+      } else await db.run('INSERT INTO job("user", id, started, chat, turn, state, value) VALUES ($1, $2, $3, $4, $5, \'queued\', $6)',
+        [user, id, job.started, chat ?? "", job.scope.turn ?? null, JSON.stringify(job)]);
     }, "admitting a job within the daily allowance");
     if (refused) return refused;
     own?.();
@@ -260,7 +262,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
   }
   return {
     observing, start, get, switches, resume, hold, dispatch,
-    dayCount: async (scope: Source) => count(scope.user,(await bounds(scope))[1]),
+    dayCount: async (scope: Source) => await count(app.db, scope.user, (await bounds(scope))[1]),
     async answer(user: string, id: string, answer: JobAnswer, key?: string, rev?: string): Promise<JobView|JobRefusal> {
       const job = await get(user,id);
       if (!job) return { refused:"no-job",id };
@@ -279,9 +281,10 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
       const before = job.state, revision = job.target?.rev;
       job.ended = app.now();
       revise(job,"cancelled");
-      const stopped = await app.writes.run(db => db.run(
-        "UPDATE job SET state='cancelled',value=? WHERE user=? AND id=? AND state=? AND json_extract(value,'$.target.rev') IS ?",
-        [JSON.stringify(job),user,id,before,revision ?? null]).changes,"cancelling a queued job");
+      const stopped = await app.writes.run(async db => (await db.run(
+        `UPDATE job SET state='cancelled', value=$1 WHERE "user"=$2 AND id=$3 AND state=$4 AND public.rpe_try_jsonb(value)#>>'{target,rev}' IS NOT DISTINCT FROM $5`,
+        [JSON.stringify(job), user, id, before, revision ?? null],
+      )).changes, "cancelling a queued job");
       if (!stopped) return { refused:"missing" as const };
       changed(job);
       void dispatch(user).catch(report);

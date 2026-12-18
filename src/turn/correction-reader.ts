@@ -11,26 +11,27 @@ import type { Turns } from "./lane";
 // The ordinary adapter can prove three records from the current saved turn.
 // It cannot establish delivery to any worker or coverage of later writers.
 export function mountCorrection(app: App, turns: Turns) {
-  function current(auth: import("../app").CallAuth, chat: string, signal: AbortSignal) {
-    if (signal.aborted || app.builds.barred || !authenticated(app, auth)) return;
+  async function current(auth: import("../app").CallAuth, chat: string, signal: AbortSignal) {
+    if (signal.aborted || app.builds.barred || !(await authenticated(app, auth))) return;
     const { user } = auth;
-    const row = app.db.query<{
+    const row = await app.db.all<{
       turn: string; id: string; generation: string; trace: string; session: string; node: string;
-      message: string; date: number | null; hash: string; shown: string; heard: string;
+      message: string; date: number | null; hash: string; shown: string | null; heard: string;
       input: string; release: string; saved: string | null;
-    }, (string | number)[]>(`SELECT t.id AS turn,r.id,r.generation,r.trace_run AS trace,r.session,c.head AS node,
-      t.message,t.swipe_date AS date,t.hash,json_extract(c.path,'$[#-1]') AS shown,c.heard,
-      l.message AS input,r.base||r.reply AS release,r.saved
-      FROM chat c JOIN path_node n ON n.user=c.user AND n.key=c.head
-      JOIN turn t ON t.user=c.user AND t.chat=c.id AND t.id=n.turn
-      JOIN turn_run r ON r.user=t.user AND r.turn=t.id AND r.chat=c.id AND r.generation=t.generation
-      JOIN turn_ledger l ON l.user=r.user AND l.turn=r.turn AND l.chat=c.id AND l.session=r.session
-      WHERE c.user=? AND c.id=? AND c.deleted IS NULL AND t.status='done' AND t.edited IS NULL
+    }>(`SELECT t.id AS turn, r.id, r.generation, r.trace_run AS trace, r.session, c.head AS node,
+      t.message, t.swipe_date AS date, t.hash, (c.path::jsonb->-1)::text AS shown, c.heard,
+      l.message AS input, r.base || r.reply AS release, r.saved
+      FROM chat c JOIN path_node n ON n."user"=c."user" AND n.key=c.head
+      JOIN turn t ON t."user"=c."user" AND t.chat=c.id AND t.id=n.turn
+      JOIN turn_run r ON r."user"=t."user" AND r.turn=t.id AND r.chat=c.id AND r.generation=t.generation
+      JOIN turn_ledger l ON l."user"=r."user" AND l.turn=r.turn AND l.chat=c.id AND l.session=r.session
+      WHERE c."user"=$1 AND c.id=$2 AND c.deleted IS NULL AND t.status='done' AND t.edited IS NULL
         AND t.message IS NOT NULL AND r.trace_run IS NOT NULL AND r.released IS NOT NULL
         AND r.settled IS NOT NULL AND r.finished IS NOT NULL AND (r.target IS NULL OR r.target=t.message)
         AND octet_length(c.path)+octet_length(c.heard)+octet_length(l.message)
-          +octet_length(r.base)+octet_length(r.reply)+coalesce(octet_length(r.saved),0)<=? LIMIT 2`)
-      .all(user, chat, app.config.workers.readBytes);
+          +octet_length(r.base)+octet_length(r.reply)+coalesce(octet_length(r.saved),0)<=$3 LIMIT 2`,
+      [user, chat, app.config.workers.readBytes],
+    );
     if (row.length !== 1) return;
     const { id, generation, trace, session, turn, node, message, date, hash, input, release, saved, shown, heard } = row[0];
     if (!shown || Object.hasOwn(JSON.parse(heard), message) ||
@@ -51,7 +52,7 @@ export function mountCorrection(app: App, turns: Turns) {
     } else {
       return;
     }
-    const view = current(auth, chat, signal);
+    const view = await current(auth, chat, signal);
     if (!view) return;
     const { ref, rev } = query;
     const i = view.items.findIndex(r => r.id === ref && r.rev === rev);
@@ -71,7 +72,7 @@ export function mountCorrection(app: App, turns: Turns) {
     }
     return { impact: { source, focus: source, path: [], edges, active: [], owed: [], coverageUnknown: true, truncated: false, uncertain: true } };
   }, undefined, (auth, chat, signal) => {
-    const view = current(auth, chat, signal);
-    if (view) return { message: view.message, items: view.items };
+    void auth; void chat; void signal;
+    return undefined;
   });
 }

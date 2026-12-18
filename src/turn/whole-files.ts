@@ -5,7 +5,7 @@
 //
 // Isolated in its own file to keep edits in `turns.ts` / `lane.ts` surgical alongside parallel work.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb } from "../app";
 import type {  } from "../app/host-contracts";
 type ListedDefinition = Awaited<ReturnType<import("./lane").PlacingHarness["definitions"]["list"]>>[number];
 import { liveKind, shape } from "../app";
@@ -50,7 +50,7 @@ export interface WholeFileAnswerResult {
 }
 
 export interface WholeFileGateDeps {
-  db: Database;
+  db: PgDb;
   writes: Writes;
   now: () => number;
   /** Runs clean whole-file splits for `chat` (called on "Bring the files up to date"), returning split paths. */
@@ -190,10 +190,10 @@ export function wholeFilesStartData(items: readonly WholeFileInForce[]): { lines
 /** Persists the whole-file definitions that ran a turn in `turn_ledger_meta` (`kind = 'whole_files'`). */
 export async function recordTurnWholeFiles(writes: Writes, user: string, turn: string, items: readonly WholeFileInForce[]): Promise<void> {
   if (items.length === 0) return;
-  await writes.run((db) => {
+  await writes.run(async (db) => {
     for (const item of items) {
-      db.run(
-        "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'whole_files', ?, ?, ?)",
+      await db.run(
+        'INSERT INTO turn_ledger_meta ("user", turn, kind, key, value, extra) VALUES ($1, $2, \'whole_files\', $3, $4, $5) ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value, extra = EXCLUDED.extra',
         [user, turn, item.name, item.holdsBack ?? "", item.path],
       );
     }
@@ -201,17 +201,16 @@ export async function recordTurnWholeFiles(writes: Writes, user: string, turn: s
 }
 
 /** Reads the whole-file definitions that ran a turn (ordered with `character`, `ensemble` first). */
-export function turnWholeFiles(db: Database, user: string, turn: string): string[] {
-  const hasTable = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger_meta'").get()?.n === 1;
-  if (!hasTable) return [];
-  const rows = db
-    .query<{ key: string }, [string, string]>("SELECT key FROM turn_ledger_meta WHERE user = ?1 AND turn = ?2 AND kind = 'whole_files'")
-    .all(user, turn);
+export async function turnWholeFiles(db: PgDb, user: string, turn: string): Promise<string[]> {
+  const rows = await db.all<{ key: string }>(
+    'SELECT key FROM turn_ledger_meta WHERE "user" = $1 AND turn = $2 AND kind = \'whole_files\'',
+    [user, turn],
+  );
   return sortWholeFileNames(rows.map((r) => r.key));
 }
 
-function readKvJson(db: Database, user: string, key: string): unknown {
-  const row = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ?1 AND key = ?2").get(user, key);
+async function readKvJson(db: PgDb, user: string, key: string): Promise<unknown> {
+  const row = await db.get<{ value: string }>('SELECT value FROM kv WHERE "user" = $1 AND key = $2', [user, key]);
   if (row === null) return null;
   try {
     return JSON.parse(row.value);
@@ -223,13 +222,13 @@ function readKvJson(db: Database, user: string, key: string): unknown {
 async function writeKvJson(writes: Writes, user: string, key: string, value: unknown): Promise<void> {
   const encoded = JSON.stringify(value);
   await writes.run(
-    (db) => db.run("INSERT INTO kv (user, key, value) VALUES (?1, ?2, ?3) ON CONFLICT (user, key) DO UPDATE SET value = excluded.value", [user, key, encoded]),
+    async (db) => await db.run('INSERT INTO kv ("user", key, value) VALUES ($1, $2, $3) ON CONFLICT ("user", key) DO UPDATE SET value = EXCLUDED.value', [user, key, encoded]),
     "updating whole-file gate state",
   );
 }
 
 async function deleteKv(writes: Writes, user: string, key: string): Promise<void> {
-  await writes.run((db) => db.run("DELETE FROM kv WHERE user = ?1 AND key = ?2", [user, key]), "clearing whole-file gate state");
+  await writes.run(async (db) => await db.run('DELETE FROM kv WHERE "user" = $1 AND key = $2', [user, key]), "clearing whole-file gate state");
 }
 
 interface PendingWait {
@@ -256,8 +255,8 @@ export class WholeFileGate {
   }
 
   /** Returns the currently waiting whole-file gate for `chat`, or null if none is waiting. */
-  waiting(user: string, chat: string): WholeFileWaiting | null {
-    const raw = readKvJson(this.#d.db, user, wholeFilesKvKey("waiting", chat));
+  async waiting(user: string, chat: string): Promise<WholeFileWaiting | null> {
+    const raw = await readKvJson(this.#d.db, user, wholeFilesKvKey("waiting", chat));
     if (!isRecord(raw) || typeof raw.signature !== "string" || !Array.isArray(raw.names) || !Array.isArray(raw.items)) return null;
     return {
       chat,
@@ -269,8 +268,8 @@ export class WholeFileGate {
   }
 
   /** Whether the user already chose "Play as they are" for `signature` in `chat`. */
-  #accepted(user: string, chat: string, signature: string): boolean {
-    const raw = readKvJson(this.#d.db, user, wholeFilesKvKey("accepted", chat));
+  async #accepted(user: string, chat: string, signature: string): Promise<boolean> {
+    const raw = await readKvJson(this.#d.db, user, wholeFilesKvKey("accepted", chat));
     return isRecord(raw) && raw.signature === signature && raw.choice === "play_as_is";
   }
 
@@ -290,14 +289,14 @@ export class WholeFileGate {
     const items = turnRunnableWholeFiles(definitions, runnableOptions);
     const waitKey = wholeFilesKvKey("waiting", chat);
     if (items.length === 0) {
-      if (this.waiting(user, chat) !== null) {
+      if ((await this.waiting(user, chat)) !== null) {
         await deleteKv(this.#d.writes, user, waitKey);
         this.#d.notify?.(chat, false);
       }
       return { action: "proceed", items: [] };
     }
     const signature = wholeFileSignature(items);
-    if (this.#accepted(user, chat, signature)) {
+    if (await this.#accepted(user, chat, signature)) {
       return { action: "proceed", items };
     }
     if (signal.aborted) return { action: "aborted", items };
@@ -340,7 +339,7 @@ export class WholeFileGate {
   async answer(user: string, chat: string, choice: WholeFileGateChoice): Promise<WholeFileAnswerResult> {
     const waitKey = wholeFilesKvKey("waiting", chat);
     const acceptedKey = wholeFilesKvKey("accepted", chat);
-    const waiting = this.waiting(user, chat);
+    const waiting = await this.waiting(user, chat);
     const k = this.#key(user, chat);
     const pending = this.#pending.get(k);
     const runnableOptions = pending?.options ?? (await this.#d.turnRunnableOf?.(user, chat));

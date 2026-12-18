@@ -32,7 +32,7 @@ type Authenticate = (caller: CorrectionCaller, chat: string, signal: AbortSignal
   CorrectionReader | undefined | Promise<CorrectionReader | { impact: CorrectionImpact } | undefined>;
 type Failure = { code: "correction_invalid" | "correction_stale" | "correction_unavailable" };
 type Page = { items: [CorrectionImpact]; next: string | null };
-type Link = ReturnType<EvidenceService["previewCorrection"]>["items"][number];
+type Link = Awaited<ReturnType<EvidenceService["previewCorrection"]>>["items"][number];
 
 // Keep the two opaque adjacency positions and a parent edge per discovered
 // node. Never cache results, permissions or caller-supplied traversal state.
@@ -98,26 +98,27 @@ function category({ relation, strength, related }: Link): CorrectionImpact["edge
 function snapshot(e: EvidenceService) {
   const budget = new ReadBudget(e.host);
   const cache = new Map<string, RevisionRecord | undefined>();
-  const lookup = e.db.query<{ body: string | null }, (string | number)[]>(`
-    SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM evidence_revision
-    WHERE user=? AND path=? AND slot=? AND rev=?`);
-  function record(ref: Ref) {
+  async function record(ref: Ref) {
     const key = digest(ref);
     if (!cache.has(key)) {
       requireEvidence(budget.rows > 0, "unavailable");
-      const row = e.visible(ref) && lookup.get(budget.bytes, e.user, e.path, slot(ref), ref.rev);
+      const row = (await e.visible(ref)) ? await e.db.get<{ body: string | null }>(
+        `SELECT CASE WHEN octet_length(body)<=$1 THEN body END AS body FROM evidence_revision
+         WHERE "user"=$2 AND path=$3 AND slot=$4 AND rev=$5`,
+        [budget.bytes, e.user, e.path, slot(ref), ref.rev],
+      ) : null;
       const r: RevisionRecord | undefined = row ? JSON.parse(budget.take(row.body)) : undefined;
       if (!row) budget.take("");
       cache.set(key, r && same(ref, r.material.source) && r.audience.includes(e.host.recipient) ? r : undefined);
     }
     return cache.get(key);
   }
-  function describe(ref: Ref) {
-    const r = record(ref);
+  async function describe(ref: Ref) {
+    const r = await record(ref);
     if (r) return { type: r.type, unavailable: !!r.unavailable || r.type === "unknown" };
   }
-  function node(ref: Ref) {
-    const info = describe(ref);
+  async function node(ref: Ref) {
+    const info = await describe(ref);
     requireEvidence(info, "unavailable");
     return { ref: reference(ref), ...info };
   }
@@ -126,7 +127,7 @@ function snapshot(e: EvidenceService) {
 
 type Snapshot = ReturnType<typeof snapshot>;
 
-function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, view: Snapshot) {
+async function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, view: Snapshot) {
   const e = reader.evidence;
   const { budget } = view;
   const { rows, bytes } = budget;
@@ -137,12 +138,12 @@ function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, vie
   budget.take(encode(coverage), count);
   const seen = new Set<string>();
   let coverageUnknown = coverage.unknown;
-  function project({ id, source: basis, recipient, delivery }: Writer) {
+  async function project({ id, source: basis, recipient, delivery }: Writer) {
     signal.throwIfAborted();
     requireEvidence(id.trim() && !seen.has(id) && recipient.trim() && same(basis, source), "unavailable");
     seen.add(id);
-    const record = view.record(source);
-    requireEvidence(record && record.audience.includes(recipient) && e.visible(source, recipient), "unavailable");
+    const record = await view.record(source);
+    requireEvidence(record && record.audience.includes(recipient) && (await e.visible(source, recipient)), "unavailable");
     if (!delivery) {
       coverageUnknown = true;
       return { id };
@@ -151,14 +152,15 @@ function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, vie
     // An observation is useful only at its exact request and latest stage.
     // Intake validates the sequence. Check the retained prefix too in case
     // an earlier stage has been pruned since the producer issued its proof.
-    const history = e.db.query<{ seq: number; body: string | null }, (string | number)[]>(`
-      SELECT seq,CASE WHEN octet_length(body)<=? THEN body END AS body FROM delivery
-      WHERE user=? AND path=? AND id=? AND seq>? ORDER BY seq LIMIT 1`);
     const stages: Delivery[] = [];
     let after = 0;
     for (;;) {
       requireEvidence(budget.rows > 0, "unavailable");
-      const row = history.get(budget.bytes, e.user, e.path, delivery.id, after);
+      const row = await e.db.get<{ seq: number; body: string | null }>(
+        `SELECT seq, CASE WHEN octet_length(body)<=$1 THEN body END AS body FROM delivery
+         WHERE "user"=$2 AND path=$3 AND id=$4 AND seq>$5 ORDER BY seq LIMIT 1`,
+        [budget.bytes, e.user, e.path, delivery.id, after],
+      );
       if (!row) break;
       requireEvidence(stages.length < 6 && row.seq > after, "unavailable");
       after = row.seq;
@@ -170,7 +172,7 @@ function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, vie
     }
     const { status, form, span } = delivery;
     const [offer, admission, request, wire] = stages;
-    if (!offer || offer.status !== "offered" || !same(stages.at(-1), delivery) || !e.host.observed(e.db, delivery)) {
+    if (!offer || offer.status !== "offered" || !same(stages.at(-1), delivery) || !(await e.host.observed(e.db, delivery))) {
       coverageUnknown = true;
       return { id };
     }
@@ -187,7 +189,11 @@ function writers(reader: CorrectionReader, source: Ref, signal: AbortSignal, vie
     if (form !== "whole") coverageUnknown = true;
     return { id, delivery: { form, status } };
   }
-  return { active: coverage.active.map(project), owed: coverage.owed.map(project), coverageUnknown };
+  const active = [];
+  for (const w of coverage.active) active.push(await project(w));
+  const owed = [];
+  for (const w of coverage.owed) owed.push(await project(w));
+  return { active, owed, coverageUnknown };
 }
 
 export class CorrectionPreview {
@@ -255,7 +261,7 @@ export class CorrectionPreview {
       if ([chat, ref, rev, ...(cursor === undefined ? [] : [cursor])].some(s =>
         !s || s.length > e.host.bytes || s.trim() !== s)) return { code: "correction_invalid" };
       e.bounded(query);
-      return e.db.transaction((): T => {
+      return await e.db.tx(async (): Promise<T> => {
         e.check("read", e.scope, signal);
         const version = reader.version();
         requireEvidence(version, "forbidden");
@@ -265,7 +271,7 @@ export class CorrectionPreview {
         // Check audience before distinguishing a bad position from an
         // unavailable source, including on pages focused on a child.
         const view = snapshot(e);
-        const root = view.node(source);
+        const root = await view.node(source);
         const { bytes } = e.host;
         const binding = bindingFor(caller, reader.firstInvocation, e.scope, e.host, source, version);
         const key = caller.kind === "page" ? this.#pageKey : this.#toolKey();
@@ -273,7 +279,7 @@ export class CorrectionPreview {
           queue: [{ index: 0, ref: source }], seen: [{ hash: digest(source), parent: -1, edge: "" }], truncated: false,
         };
         const firstNew = walk.seen.length;
-        const item = this.slice(reader, root, walk, signal, view);
+        const item = await this.slice(reader, root, walk, signal, view);
         // Keep the links themselves even when a wide fan-out cannot fit
         // every child position. Prune only newly queued branches and say so.
         // Account for GCM framing and both unpadded base64url encodings,
@@ -291,7 +297,7 @@ export class CorrectionPreview {
         e.check("read", e.scope, signal);
         requireEvidence(reader.version() === version, "stale");
         return project(item, next);
-      })();
+      }, { readOnly: true, repeatableRead: true });
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof EvidenceError && error.code === "stale") return { code: "correction_stale" };
@@ -302,19 +308,19 @@ export class CorrectionPreview {
     }
   }
 
-  private slice(reader: CorrectionReader, root: CorrectionImpact["source"], walk: Walk, signal: AbortSignal, view: Snapshot): CorrectionImpact {
+  private async slice(reader: CorrectionReader, root: CorrectionImpact["source"], walk: Walk, signal: AbortSignal, view: Snapshot): Promise<CorrectionImpact> {
     const e = reader.evidence;
     const focus = walk.queue.shift()!;
-    const node = focus.index === 0 ? root : view.node(focus.ref);
-    const coverage = writers(reader, focus.ref, signal, view);
+    const node = focus.index === 0 ? root : await view.node(focus.ref);
+    const coverage = await writers(reader, focus.ref, signal, view);
     const path: string[] = [];
     for (let i = focus.index; i > 0; i = walk.seen[i].parent) path.push(walk.seen[i].edge);
     path.reverse();
     const known = new Set(walk.seen.map(entry => entry.hash));
     const edges: CorrectionImpact["edges"] = [];
-    // The first two positions share this SQLite snapshot. Every later one
+    // The first two positions share this PostgreSQL snapshot. Every later one
     // descends from an EvidenceService cursor at that same high watermark.
-    function visit(direction: "from" | "to") {
+    async function visit(direction: "from" | "to") {
       const cursor = focus[direction];
       if (cursor === null) return;
       const { budget } = view;
@@ -325,7 +331,7 @@ export class CorrectionPreview {
       const bytes = reserve ? Math.floor(budget.bytes / 2) : 0;
       budget.rows -= rows;
       budget.bytes -= bytes;
-      const page = preview(e, { source: focus.ref, direction, cursor, signal }, budget, view.describe);
+      const page = await preview(e, { source: focus.ref, direction, cursor, signal }, budget, view.describe);
       budget.rows += rows;
       budget.bytes += bytes;
       focus[direction] = page.next ?? null;
@@ -347,8 +353,8 @@ export class CorrectionPreview {
         walk.seen.push({ hash, parent: focus.index, edge: id });
       }
     }
-    visit("from");
-    visit("to");
+    await visit("from");
+    await visit("to");
     if (focus.from || focus.to) walk.queue.unshift(focus);
     const uncertain = walk.truncated || root.unavailable || node.unavailable || coverage.coverageUnknown
       || edges.some(edge => edge.related.unavailable || edge.strength === "unknown");

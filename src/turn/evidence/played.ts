@@ -61,7 +61,7 @@ function replacement(rows: RevisionRecord[]): Omit<EvidenceEdge, "recordedSeq"> 
   }
 }
 
-// A synchronous append has exactly one admissible body and, where
+// An async append has exactly one admissible body and, where
 // applicable, one use edge. No queue, recovery, intake or delivery rights.
 export function playedService(app: App, at: Played, rows: RevisionRecord[], limits: Limits,
   scope: TrustedRunScope, recipient: string, current: () => boolean, append?: RevisionRecord) {
@@ -75,13 +75,13 @@ export function playedService(app: App, at: Played, rows: RevisionRecord[], limi
   return new EvidenceService({
     db, scope, recipient, store, ...limits, now: app.now,
     writes: { run() { throw new EvidenceError("forbidden"); } },
-    authorize: (into, who, action) => into === db && same(scope, who)
-      && (action === "read" || action === "write" && !!append && db.inTransaction) && current(),
-    visible: (into, who, reader, ref) => into === db && same(who, scope) && reader === recipient
+    authorize: (into, who, action) => same(scope, who)
+      && (action === "read" || action === "write" && !!append && into.inTransaction) && current(),
+    visible: (_into, who, reader, ref) => same(who, scope) && reader === recipient
       && rows[0].audience.includes(reader) && refs.some(r => same(r, ref)),
-    attest: (into, value) => into === db && db.inTransaction && exact(value),
+    attest: (into, value) => into.inTransaction && exact(value),
     provenance(into, who, origin) {
-      if (into === db && db.inTransaction && same(who, at.scope)
+      if (into.inTransaction && same(who, at.scope)
         && (origin.table === "evidence_revision" || origin.table === "evidence_edge") && exact(origin.value) && current())
         return { complete: true, sources: [{ chat, kind: "run", item: run }], peers: [{ chat, session, generation, store }] };
     },
@@ -90,27 +90,32 @@ export function playedService(app: App, at: Played, rows: RevisionRecord[], limi
   });
 }
 
-export function publish(app: App, at: Played, rows: RevisionRecord[], limits: Limits, current: () => boolean) {
+export async function publish(app: App, at: Played, rows: RevisionRecord[], limits: Limits, current: () => boolean, tx?: import("../../app").PgTx): Promise<void> {
   const next = rows[rows.length - 1];
   const service = playedService(app, at, rows, limits, at.scope, at.scope.principal, current, next);
-  service.append(app.db, next, null);
-  const changed = replacement(rows);
-  if (changed) service.link(app.db, changed);
-  requireEvidence(current(), "stale");
+  const run = async (into: import("../../app").PgTx) => {
+    await service.append(into, next, null);
+    const changed = replacement(rows);
+    if (changed) await service.link(into, changed);
+    requireEvidence(current(), "stale");
+  };
+  if (tx) await run(tx);
+  else await app.db.tx(run);
 }
 
 // Validate the precise chain in the original turn scope. A page or a
 // different Talk session has its own path and cannot replace that basis.
-export function retained(service: EvidenceService, rows: RevisionRecord[]) {
-  service.check("read");
+export async function retained(service: EvidenceService, rows: RevisionRecord[]): Promise<boolean> {
+  await service.check("read");
   const { db, user, path } = service;
-  const head = db.query(`SELECT 1 FROM evidence_revision r JOIN evidence_head h USING(user,path,slot,rev)
-    WHERE r.user=? AND r.path=? AND r.slot=? AND r.rev=? AND r.body=?
-    AND NOT EXISTS (SELECT 1 FROM evidence_stale s WHERE s.user=r.user AND s.path=r.path AND node=?)`);
-  const valid = (source: Ref, row: RevisionRecord) =>
-    head.get(user, path, slot(source), source.rev, encode(row), digest(source));
+  const headSql = `SELECT 1 FROM evidence_revision r JOIN evidence_head h USING("user", path, slot, rev)
+    WHERE r."user" = $1 AND r.path = $2 AND r.slot = $3 AND r.rev = $4 AND r.body = $5
+    AND NOT EXISTS (SELECT 1 FROM evidence_stale s WHERE s."user" = r."user" AND s.path = r.path AND node = $6)`;
+  const valid = async (source: Ref, row: RevisionRecord) =>
+    !!(await db.get(headSql, [user, path, slot(source), source.rev, encode(row), digest(source)]));
   service.bounded(rows, rows.length);
-  return rows.every(r => valid(r.material.source, r)) && service.compare({
+  for (const r of rows) if (!(await valid(r.material.source, r))) return false;
+  return (await service.compare({
     scope: service.scope.path, reads: [], contracts: [], sources: rows.map(r => r.material.source),
-  }).status === "current";
+  })).status === "current";
 }

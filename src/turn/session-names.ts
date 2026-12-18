@@ -25,21 +25,24 @@ export class ChatSessionNamer {
   readonly #understudyIds = new Set<string>();
   readonly #chats: string[];
 
-  /** Constructs a `ChatSessionNamer` off-thread so cold world folds never run on RPE's main thread. */
-  static createOffThread(store: Store, user: string, chat: string): Promise<ChatSessionNamer> {
-    return store.afar(() => new ChatSessionNamer(store, user, chat));
+  /** Constructs a `ChatSessionNamer` loading chat metadata asynchronously from PostgreSQL. */
+  static async createOffThread(store: Store, user: string, chat: string): Promise<ChatSessionNamer> {
+    const u = store.user(user);
+    const chatRow = await u.chat(chat);
+    const namer = new ChatSessionNamer(store, user, chat, chatRow);
+    return namer;
   }
 
   constructor(
     private readonly store: Store,
     private readonly user: string,
     private readonly chat: string,
+    chatRow?: Awaited<ReturnType<ReturnType<Store["user"]>["chat"]>>,
   ) {
     const u = store.user(user);
     this.#chats = chatLine(u, chat);
     const chars = charactersOf(store.db, user, this.#chats);
-    const chatRow = u.chat(chat);
-    const doc = chatRow !== null && chatRow.revision !== null ? store.env.worlds(chatRow.revision) : undefined;
+    const doc = chatRow !== undefined && chatRow !== null && chatRow.revision !== null ? store.env.worlds(chatRow.revision) : undefined;
     let ctx: ReadContext | null | undefined;
     for (const c of chars) {
       this.#byId.set(c.id, c);
@@ -48,7 +51,7 @@ export class ChatSessionNamer {
         this.#understudyIds.add(c.id);
         continue;
       }
-      if (chatRow === null) continue;
+      if (chatRow === undefined || chatRow === null) continue;
       if (doc !== undefined && (c.person === doc.pov || c.id === doc.pov)) {
         this.#understudyIds.add(c.id);
         continue;

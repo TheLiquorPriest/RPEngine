@@ -119,19 +119,19 @@ export function company(store: Store, state: StoreState, place: string | null): 
 }
 
 /** Preserve first participation. With an authored roster, only actual transitions add unnamed people. */
-export function participantsIn(store: Store, u: UserStore, at: StoryAt, turn: string, end: Folded, start: () => StoreState, people: People, endpoint: readonly string[]): string[] {
+export async function participantsIn(store: Store, u: UserStore, at: StoryAt, turn: string, end: Folded, start: () => Promise<StoreState>, people: People, endpoint: readonly string[]): Promise<string[]> {
   const seen = new Map<string, string>();
   function add(said: string, id?: string): void {
     const p = people(said, id);
     if (p.name !== "" && !seen.has(p.key)) seen.set(p.key, p.name);
   }
   const missed = new Set(end.notApplied.map((m) => m.change));
-  const changes = u.ownChanges([turn]).get(turn)?.filter((c) => !missed.has(c.id) && relevant(c)) ?? [];
+  const changes = (await u.ownChanges([turn])).get(turn)?.filter((c) => !missed.has(c.id) && relevant(c)) ?? [];
   if (changes.length === 0) {
     for (const said of endpoint) add(said);
     return [...seen.values()];
   }
-  const state = draft(start());
+  const state = draft(await start());
   const env = store.envOf(u.id);
   const n = (at.order.get(turn) ?? 0) + 1;
   const current = () => new StoryRecord(at, storySliceOf(state)).current("scene");
@@ -291,8 +291,8 @@ function cloneSceneRef(ref: SceneRef | null): SceneRef | null {
   return ref === null ? null : { ...ref };
 }
 
-function playedStage(store: Store, u: UserStore, line: StoryAt, turn: string): Stage | null {
-  const row = u.turn(turn);
+async function playedStage(store: Store, u: UserStore, line: StoryAt, turn: string): Promise<Stage | null> {
+  const row = await u.turn(turn);
   const reply = line.replyOf(turn);
   if (!row || (row.chat !== line.chat && reply === null)) return null;
   // The shared line can extend beyond this reading. A scene tied to a later first message
@@ -308,29 +308,29 @@ function playedStage(store: Store, u: UserStore, line: StoryAt, turn: string): S
   const shown = reply === null ? null : at.messages[reply];
   // Both cuts follow the same swipe. The start includes changes placed before this reply.
   const node = shown?.turn === turn && shown.own === false ? shown.node ?? undefined : undefined;
-  const end = u.stateAt(turn, node);
-  const start = () => u.startOf(turn, node).state;
+  const end = await u.stateAt(turn, node);
+  const start = async () => (await u.startOf(turn, node)).state;
   const people = stagePeople(store, u, at.chat, end.state);
   const stage = stageOf(store, end.state, sceneOf(new StoryRecord(at, storySliceOf(end.state))), people);
-  stage.participants = participantsIn(store, u, at, turn, end, start, people, countedOn(stage).who);
+  stage.participants = await participantsIn(store, u, at, turn, end, start, people, countedOn(stage).who);
   return stage;
 }
 
 /** The stage at one reading of the chat: at `turn`, or at its head when null; a chat the store does not hold has none. */
-export function stageAt(store: Store, user: string, chat: string, turn: string | null): Stage | null {
+export async function stageAt(store: Store, user: string, chat: string, turn: string | null): Promise<Stage | null> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return null;
+  if ((await u.chat(chat)) === null) return null;
   if (turn !== null) {
     const memo = stageMemo(store);
-    const key = `${u.stateKey(chat, turn)}\u0000${u.pathStamp(chat)}`;
+    const key = `${await u.stateKey(chat, turn)}\u0000${await u.pathStamp(chat)}`;
     const hit = getBounded(memo.stages, key);
     if (hit !== undefined) return cloneStage(hit);
-    const stage = playedStage(store, u, storyAt(u, chat, turn), turn);
+    const stage = await playedStage(store, u, storyAt(u, chat, turn), turn);
     if (!stage) return null;
     putBounded(memo.stages, key, cloneStage(stage));
     return stage;
   }
-  const state = u.projectedHead(chat).state;
+  const state = (await u.projectedHead(chat)).state;
   return stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, null), storySliceOf(state))), stagePeople(store, u, chat, state));
 }
 
@@ -346,8 +346,8 @@ export const SCENE_WINDOW = "scene-window";
  * never in the prompt, and an agent is not handed one it may not read). None while no scene is open, or for a scene whose start the
  * record cannot place.
  */
-export function namedStretches(store: Store, user: string, chat: string, turn: string | null, kept: string | null = null): Record<string, HistoryRange> {
-  if (store.user(user).chat(chat) === null) return {};
+export async function namedStretches(store: Store, user: string, chat: string, turn: string | null, kept: string | null = null): Promise<Record<string, HistoryRange>> {
+  if ((await store.user(user).chat(chat)) === null) return {};
   const record = StoryRecord.read(store, user, storyAt(store.user(user), chat, turn));
   const scene = record.current("scene");
   const from = scene === null || scene.closedBy !== null ? null : record.startOf(scene);
@@ -362,27 +362,25 @@ export function namedStretches(store: Store, user: string, chat: string, turn: s
 /**
  * The stage at each of `turns`, each read from the state the store folded at that turn, laid over the line of the deepest one so the
  * line's messages are worked out once. A turn asked for that its own reading does not hold (one the store has no line to) is left out.
- * `out` holds what an earlier attempt at the same read found, and gains each turn as it is read: a read made again after a fold was
- * refused (`Store.afar`) goes on from the turn it stopped at, what it read before not folded again.
  */
-export function stagesAt(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, Stage>()): Map<string, Stage> {
+export async function stagesAt(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, Stage>()): Promise<Map<string, Stage>> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return out;
+  if ((await u.chat(chat)) === null) return out;
   const memo = stageMemo(store);
-  const stamp = u.pathStamp(chat);
+  const stamp = await u.pathStamp(chat);
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
     const at = storyAt(u, chat, deepest);
     for (const turn of at.turns) {
       if (!left.delete(turn)) continue;
-      const key = `${u.stateKey(chat, turn)}\u0000${stamp}`;
+      const key = `${await u.stateKey(chat, turn)}\u0000${stamp}`;
       const hit = getBounded(memo.stages, key);
       if (hit !== undefined) {
         out.set(turn, cloneStage(hit));
         continue;
       }
-      const stage = playedStage(store, u, at, turn);
+      const stage = await playedStage(store, u, at, turn);
       if (!stage) continue;
       putBounded(memo.stages, key, cloneStage(stage));
       out.set(turn, stage);
@@ -392,11 +390,9 @@ export function stagesAt(store: Store, user: string, chat: string, turns: readon
   return out;
 }
 
-/** Async off-thread version of `stagesAt`: lifts progress across `store.afar` retries and reuses the per-store stage memo cache. */
+/** Async version of `stagesAt` reusing the per-store stage memo cache. */
 export async function stagesAtOffThread(store: Store, user: string, chat: string, turns: readonly string[]): Promise<Map<string, Stage>> {
-  const out = new Map<string, Stage>();
-  await store.afar(() => stagesAt(store, user, chat, turns, out));
-  return out;
+  return await stagesAt(store, user, chat, turns);
 }
 
 /** A scene as the cast's facts name it: its id, and its title as the Author wrote it (null: none). */
@@ -415,23 +411,23 @@ function sceneRef(scene: { id: string; fields: Readonly<Record<string, unknown>>
  * holds open there, or the one that turn closed; null for a turn played in none. A turn its own reading does not hold is left out.
  * `out`, as `stagesAt`'s: what an earlier attempt at the same read found, its turns not read again.
  */
-export function scenesOf(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, SceneRef | null>()): Map<string, SceneRef | null> {
+export async function scenesOf(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, SceneRef | null>()): Promise<Map<string, SceneRef | null>> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return out;
+  if ((await u.chat(chat)) === null) return out;
   const memo = stageMemo(store);
-  const stamp = u.pathStamp(chat);
+  const stamp = await u.pathStamp(chat);
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
     const at = storyAt(u, chat, deepest);
     for (const turn of at.turns) {
       if (!left.delete(turn)) continue;
-      const key = `${u.foldKey(turn)}\u0000${chat}\u0000${stamp}`;
+      const key = `${await u.foldKey(turn)}\u0000${chat}\u0000${stamp}`;
       if (memo.scenes.has(key)) {
         out.set(turn, cloneSceneRef(getBounded(memo.scenes, key) ?? null));
         continue;
       }
-      const scene = new StoryRecord(at, storySliceOf(u.stateAt(turn).state)).current("scene");
+      const scene = new StoryRecord(at, storySliceOf((await u.stateAt(turn)).state)).current("scene");
       const ref = scene === null || (scene.closedBy !== null && scene.closedBy !== turn) ? null : sceneRef(scene);
       putBounded(memo.scenes, key, cloneSceneRef(ref));
       out.set(turn, ref);
@@ -441,17 +437,15 @@ export function scenesOf(store: Store, user: string, chat: string, turns: readon
   return out;
 }
 
-/** Async off-thread version of `scenesOf`: lifts progress across `store.afar` retries and reuses the per-store scene memo cache. */
+/** Async version of `scenesOf` reusing the per-store scene memo cache. */
 export async function scenesOfOffThread(store: Store, user: string, chat: string, turns: readonly string[]): Promise<Map<string, SceneRef | null>> {
-  const out = new Map<string, SceneRef | null>();
-  await store.afar(() => scenesOf(store, user, chat, turns, out));
-  return out;
+  return await scenesOf(store, user, chat, turns);
 }
 
 /** The scenes the story record holds closed at a reading of the chat (at `turn`, with what it has recorded; at the head for null), by id. */
-export function closedScenesAt(store: Store, user: string, chat: string, turn: string | null): Map<string, SceneRef> {
+export async function closedScenesAt(store: Store, user: string, chat: string, turn: string | null): Promise<Map<string, SceneRef>> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return new Map();
+  if ((await u.chat(chat)) === null) return new Map();
   const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
   return new Map(record.of("scene").flatMap((scene) => (scene.closedBy === null ? [] : [[scene.id, sceneRef(scene)] as const])));
 }
@@ -462,9 +456,9 @@ export function closedScenesAt(store: Store, user: string, chat: string, turn: s
  * saved yet counts as after the last message, as the story's query places it: a scene it opened starts there, and one it closed and
  * that ran to the last message reaches there, so the beats it wrote lie in it. None for a chat the store does not hold.
  */
-export function scenesClosedIn(store: Store, user: string, chat: string, turn: string): ClosedScene[] {
+export async function scenesClosedIn(store: Store, user: string, chat: string, turn: string): Promise<ClosedScene[]> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return [];
+  if ((await u.chat(chat)) === null) return [];
   const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
   const after = record.at.messages.length;
   const unsaved = record.at.replyOf(turn) === null;
@@ -487,15 +481,12 @@ export function scenesClosedIn(store: Store, user: string, chat: string, turn: s
 /**
  * The scene each of `turns` lies in as the story record stands at one reading of the chat (at `at`, with what it has recorded; at the
  * head for null), by its id: the scene whose messages hold the turn's reply, the one that starts later where two do; for a turn whose
- * reply is not saved yet, the scene the record holds open. Null for a turn in none. It reads the record once, where `scenesOf` reads each
- * turn's own state: what a long list is laid out and read by (a character's outline of what it perceived, `self_read` by scene), never
- * what a rule counts by. It gives no title: what it is read for is the character's own, and a scene's title is the story record's words
- * (the Author's account of what happened in it), which the character's reads never hold.
+ * reply is not saved yet, the scene the record holds open. Null for a turn in none.
  */
-export function scenesAcross(store: Store, user: string, chat: string, at: string | null, turns: readonly string[]): Map<string, string | null> {
+export async function scenesAcross(store: Store, user: string, chat: string, at: string | null, turns: readonly string[]): Promise<Map<string, string | null>> {
   const out = new Map<string, string | null>();
   const u = store.user(user);
-  if (u.chat(chat) === null) return out;
+  if ((await u.chat(chat)) === null) return out;
   const record = StoryRecord.read(store, user, storyAt(u, chat, at));
   const spans = [...record.spans("scene")].flatMap(([id, span]) => {
     const scene = record.items.get(id);
@@ -521,10 +512,10 @@ const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L
  * The people, places and things of the world that `texts` name (R-144), by their ids and by their words as whole words: the moment an
  * agent was handed, its task and the message that continues it. Code matches names and ids; it never reads what the text means.
  */
-export function namedIn(store: Store, user: string, chat: string, turn: string | null, texts: readonly string[]): string[] {
+export async function namedIn(store: Store, user: string, chat: string, turn: string | null, texts: readonly string[]): Promise<string[]> {
   const u = store.user(user);
-  if (u.chat(chat) === null) return [];
-  const world = (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state.world;
+  if ((await u.chat(chat)) === null) return [];
+  const world = (turn === null ? await u.projectedHead(chat) : await u.stateAt(turn)).state.world;
   const doc = store.env.worlds(world.revision);
   const said = wordsOf(texts.join(" "));
   if (doc === undefined || said.trim() === "") return [];

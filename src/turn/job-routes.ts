@@ -303,7 +303,7 @@ export function jobOps(deps: JobRoutesDeps) {
     const settings = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
     const playedBy = playedByIn(turns.store.db, user, here.chats);
     const size = { tokens: tokenCount(settings.charsPerToken), mindTokens: settings.castStart.mindTokens, clock: castClock(turns.store, user, chat, null) };
-    const all = recordWaits(here.record, here.characters, turns.store.user(user).playedOf(here.record.at.turns), jobsAt(jobsNow, here.record.at, Number.POSITIVE_INFINITY, playedBy), size).map((waits) => ({ waits, player: playerOf(here.record, here.characters, waits.character) }));
+    const all = recordWaits(here.record, here.characters, await turns.store.user(user).playedOf(here.record.at.turns), jobsAt(jobsNow, here.record.at, Number.POSITIVE_INFINITY, playedBy), size).map((waits) => ({ waits, player: playerOf(here.record, here.characters, waits.character) }));
     return { ...here, all, playedBy };
   };
 
@@ -970,9 +970,9 @@ export function jobRoutes(deps: JobRoutesDeps) {
         return {
           job: job.id,
           told: {
-            gapChecks: toldRows(db, user, "gap-check", of).map((r) => ({ check: r.body, at: r.at })),
-            consents: toldRows(db, user, "consent", of).map((r) => ({ grant: r.body, at: r.at })),
-            rules: toldRows(db, user, "rule", of).map((r) => ({ firing: r.body, at: r.at })),
+            gapChecks: (await toldRows(db, user, "gap-check", of)).map((r) => ({ check: r.body, at: r.at })),
+            consents: (await toldRows(db, user, "consent", of)).map((r) => ({ grant: r.body, at: r.at })),
+            rules: (await toldRows(db, user, "rule", of)).map((r) => ({ firing: r.body, at: r.at })),
             attachments: [],
             dropped: [],
           },

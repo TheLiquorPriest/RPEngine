@@ -1,5 +1,6 @@
 // PLAN §3. A bounded page of run summaries beside the worker's live signals.
 // An imported turn can have a run without a Pi session.
+import { pgTextArray } from "../store/pg-sql";
 import { route, RouteError, runViewShape, shape, usage } from "../app";
 import { authenticated, livePress, turnAttempt } from "./auth-scope";
 import type { Turns } from "./lane";
@@ -29,9 +30,9 @@ export function activityRoutes(turns: Turns) {
     method:"GET", path:"/api/v1/chats/:chat/activity", access:"page", group:"live", joined:true,
     does:"Shows active work, pending approvals and questions, and recent runs of this chat.",
     query:{ turn:opt(shape.turnId()), limit:opt(shape.whole({ least:1 })), cursor:opt(text) }, reply,
-    handle({ auth, user, params:{ chat }, query:{ turn,limit = app.config.live.boardReadRows,cursor } }) {
-      if (auth.user !== user || !authenticated(app,auth)) throw new RouteError(403,"forbidden");
-      if (turns.store.user(user).chat(chat)?.deleted != null) throw new RouteError(404,"missing");
+    async handle({ auth, user, params:{ chat }, query:{ turn,limit = app.config.live.boardReadRows,cursor } }) {
+      if (auth.user !== user || !(await authenticated(app,auth))) throw new RouteError(403,"forbidden");
+      if ((await turns.store.user(user).chat(chat))?.deleted != null) throw new RouteError(404,"missing");
       const live = harness.live.running(user).filter(v => v.scope.chat === chat && (!turn || v.scope.turn === turn));
       const active = live.map(v => {
         const held = turnAttempt(runs,v), { pendingApprovals,pendingQuestions } = harness.live.pending(v);
@@ -42,14 +43,16 @@ export function activityRoutes(turns: Turns) {
             : v.what === "talk" ? { kind:"talk" as const,session:v.scope.session } : undefined };
       });
       const size = Math.min(limit,app.config.live.boardReadRows);
-      const rows = turn ? runs.ofTurn(user,turn).reverse().filter(r => r.chat === chat)
-        : runs.ofChatKept(user,chat,size + live.length + 1,cursor);
+      const rows = turn ? (await runs.ofTurn(user,turn)).reverse().filter(r => r.chat === chat)
+        : await runs.ofChatKept(user,chat,size + live.length + 1,cursor);
       const from = turn && cursor ? rows.findIndex(r => r.id === cursor) + 1 : 0;
       if (turn && cursor && !from) throw new RouteError(400,"invalid_cursor");
       const page = rows.slice(from).filter(r => !live.some(v => v.run === r.id));
-      const leads = app.db.query<{turn:string;value:string},string[]>(`SELECT turn,value FROM turn_ledger_meta
-        WHERE user=? AND kind='lead' AND key='actor' AND turn IN (SELECT value FROM json_each(?))`)
-        .all(user,JSON.stringify(page.slice(0,size).map(r => r.turn)));
+      const turnIds = page.slice(0,size).map(r => r.turn);
+      const leads = turnIds.length === 0 ? [] : await app.db.all<{turn:string;value:string}>(
+        `SELECT turn, value FROM turn_ledger_meta WHERE "user"=$1 AND kind='lead' AND key='actor' AND turn = ANY(${pgTextArray("$2")})`,
+        [user, JSON.stringify(turnIds)],
+      );
       const items = page.slice(0,size).map(r => ({ run:r.id, turn:r.turn, session:r.session || null,
         source:"history" as const, state:r.ended ? "ended" as const : "unknown" as const, started:r.started ?? r.received,
         ended:r.ended, usage:r.usage, lead:r.lead ?? leads.find(l => l.turn === r.turn)?.value ?? null }));

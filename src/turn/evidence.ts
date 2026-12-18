@@ -1,6 +1,6 @@
 // §5.revisions, §5.delivery and §5.continuity. Immutable host facts, not a second
 // conversation history. Edges run from a source to the exact revision that used it.
-import type { Database } from "bun:sqlite";
+import type { PgQueryable, PgTx } from "../app";
 import type { Basis, BasisCheck, Delivery, EventAck, EvidenceEdge, Ref, ReleaseCut, SourceMaterial, TrustedScope, WorkEvent, WorkRef } from "../app/host-contracts";
 import { digest, encode, EvidenceError, EvidenceScope, ReadBudget, type ReadWitness, requireEvidence, same, sequence, slot, sources, validSequence } from "./evidence/scope";
 import { preview, type PreviewQuery } from "./evidence/preview";
@@ -43,11 +43,12 @@ export function propagates(edge: Edge): boolean {
 }
 
 export class EvidenceService extends EvidenceScope {
-  private record(ref: Ref, budget = new ReadBudget(this.host)): RevisionRecord | undefined {
+  private async record(ref: Ref, budget = new ReadBudget(this.host), db: PgQueryable = this.db): Promise<RevisionRecord | undefined> {
     requireEvidence(budget.rows, "unavailable");
-    const row = this.db.query<{ body: string | null }, [number, string, string, string, string]>(
-      "SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM evidence_revision WHERE user=? AND path=? AND slot=? AND rev=?"
-    ).get(budget.bytes, this.user, this.path, slot(ref), ref.rev);
+    const row = await db.get<{ body: string | null }>(
+      'SELECT CASE WHEN octet_length(body) <= $1 THEN body END AS body FROM evidence_revision WHERE "user" = $2 AND path = $3 AND slot = $4 AND rev = $5',
+      [budget.bytes, this.user, this.path, slot(ref), ref.rev],
+    );
     if (!row) {
       budget.take("");
       return;
@@ -56,39 +57,40 @@ export class EvidenceService extends EvidenceScope {
     return same(record.material.source, ref) ? record : undefined;
   }
 
-  private head(ref: Ref): string | undefined {
-    return this.db.query<{ rev: string }, string[]>(
-      "SELECT rev FROM evidence_head WHERE user=? AND path=? AND slot=?"
-    ).get(this.user, this.path, slot(ref))?.rev;
+  private async head(ref: Ref, db: PgQueryable = this.db): Promise<string | undefined> {
+    return (await db.get<{ rev: string }>(
+      'SELECT rev FROM evidence_head WHERE "user" = $1 AND path = $2 AND slot = $3',
+      [this.user, this.path, slot(ref)],
+    ))?.rev;
   }
 
-  readable(ref: Ref, recipient = this.host.recipient): boolean {
-    return this.visible(ref, recipient) && this.record(ref)?.audience.includes(recipient) === true;
+  async readable(ref: Ref, recipient = this.host.recipient, db: PgQueryable = this.db): Promise<boolean> {
+    return (await this.visible(ref, recipient, db)) && (await this.record(ref, new ReadBudget(this.host), db))?.audience.includes(recipient) === true;
   }
 
-  describe(ref: Ref): Pick<RevisionRecord, "type"> & { unavailable: boolean } {
-    this.check("read");
-    const record = this.record(ref);
-    requireEvidence(record && this.visible(ref) && record.audience.includes(this.host.recipient), "unavailable");
+  async describe(ref: Ref): Promise<Pick<RevisionRecord, "type"> & { unavailable: boolean }> {
+    await this.check("read");
+    const record = await this.record(ref);
+    requireEvidence(record && (await this.visible(ref)) && record.audience.includes(this.host.recipient), "unavailable");
     return { type: record.type, unavailable: !!record.unavailable || record.type === "unknown" };
   }
 
-  readBasis(sources: Ref[], reads: Basis["reads"], contracts: Ref[]): Basis {
+  async readBasis(sources: Ref[], reads: Basis["reads"], contracts: Ref[]): Promise<Basis> {
     const basis = { scope: this.scope.path, sources, reads, contracts };
-    const result = this.compare(basis);
+    const result = await this.compare(basis);
     if (result.status !== "current") throw new EvidenceError(result.status);
     return structuredClone(basis);
   }
 
   // Bound reverse validation too. A forward invalidation can be between pages while a
   // consumer attempts a write. Never take the absence of a stale mark as proof.
-  prove(basis: Basis, pins: Ref[]): BasisCheck {
-    return this.walk(basis, pins, new Map());
+  async prove(basis: Basis, pins: Ref[], db: PgQueryable = this.db): Promise<BasisCheck> {
+    return await this.walk(basis, pins, new Map(), false, db);
   }
 
-  private walk(basis: Basis, pins: Ref[], records: Map<string, RevisionRecord | undefined>, comparing = false): BasisCheck {
+  private async walk(basis: Basis, pins: Ref[], records: Map<string, RevisionRecord | undefined>, comparing = false, db: PgQueryable = this.db): Promise<BasisCheck> {
     const witness: ReadWitness = {};
-    this.check("read", this.scope, undefined, witness);
+    await this.check("read", this.scope, undefined, witness, db);
     let current = witness.refs;
     this.bounded(basis, basis.sources.length + basis.contracts.length + basis.reads.length * 3);
     if (!same(basis.scope, this.scope.path) || basis.reads.some(r => !same(r.scope, basis.scope))) {
@@ -100,10 +102,9 @@ export class EvidenceService extends EvidenceScope {
     const seen = new Set<string>();
     const changed = new Set<string>();
     const unindexed = new Map<string, Ref>();
-    const incoming = this.db.query<{ seq: number; body: string | null }, [number, string, string, string, number]>(
-      `SELECT seq,CASE WHEN octet_length(body)<=? THEN body END AS body FROM evidence_edge
-        WHERE user=? AND path=? AND derived=? AND seq>? ORDER BY seq LIMIT 1`);
-    const stale = this.db.query("SELECT 1 FROM evidence_stale WHERE user=? AND path=? AND node=?");
+    const incomingSql = `SELECT seq, CASE WHEN octet_length(body) <= $1 THEN body END AS body FROM evidence_edge
+      WHERE "user" = $2 AND path = $3 AND derived = $4 AND seq > $5 ORDER BY seq LIMIT 1`;
+    const staleSql = 'SELECT 1 FROM evidence_stale WHERE "user" = $1 AND path = $2 AND node = $3';
     while (queue.length) {
       const ref = queue.pop()!;
       const node = digest(ref);
@@ -114,20 +115,20 @@ export class EvidenceService extends EvidenceScope {
       const known = current?.some(item => same(item, ref)) && this.addressed(ref);
       if (!known) {
         current = undefined;
-        if (!this.visible(ref)) return { status: "forbidden", cause: "access" };
+        if (!(await this.visible(ref, this.host.recipient, db))) return { status: "forbidden", cause: "access" };
       }
       pins.push(ref);
-      const row = this.record(ref, budget);
+      const row = await this.record(ref, budget, db);
       records.set(node, row);
       if (!row) {
-        const external = this.head(ref) ? "changed" : known ? "current" : this.host.external(this.db, ref);
+        const external = (await this.head(ref, db)) ? "changed" : known ? "current" : await this.host.external(db, ref);
         if (external !== "current" && external !== "changed") return { status: "unknown", cause: "unavailable" };
         if (external === "changed") changed.add(node);
         continue;
       }
       if (!row.audience.includes(this.host.recipient)) return { status: "forbidden", cause: "access" };
       if (row.unavailable || row.type === "unknown") return { status: "unknown", cause: "unavailable" };
-      if (this.head(ref) !== ref.rev || stale.get(this.user, this.path, node)) {
+      if ((await this.head(ref, db)) !== ref.rev || (await db.get(staleSql, [this.user, this.path, node]))) {
         changed.add(node);
         continue;
       }
@@ -138,7 +139,7 @@ export class EvidenceService extends EvidenceScope {
       if (comparing && !basis.scope.turn && original.turn && original.space === basis.scope.space
         && original.branch === basis.scope.branch && original.epoch === basis.scope.epoch
         && original.reality === basis.scope.reality && ref.kind === row.type && ["input", "release", "saved"].includes(row.type)
-        && same(this.host.external(this.db, ref), { played: original })) continue;
+        && same(await this.host.external(db, ref), { played: original })) continue;
       // An external stamp may have gained a local row since append. Its absence
       // from the edge index says nothing about whether it is still current.
       const count = row.basis.sources.length + row.basis.contracts.length + 3 * row.basis.reads.length;
@@ -152,7 +153,7 @@ export class EvidenceService extends EvidenceScope {
       }
       let after = 0;
       for (;;) {
-        const edge = incoming.get(budget.rows ? budget.bytes : 0, this.user, this.path, node, after);
+        const edge = await db.get<{ seq: number; body: string | null }>(incomingSql, [budget.rows ? budget.bytes : 0, this.user, this.path, node, after]);
         if (!edge) break;
         after = edge.seq;
         const link: Edge = JSON.parse(budget.take(edge.body));
@@ -169,7 +170,7 @@ export class EvidenceService extends EvidenceScope {
     // A missing local edge with no independent witness is incomplete coverage.
     for (const [key, parent] of unindexed) {
       if (!records.get(key) || changed.has(key)) continue;
-      const status = this.host.external(this.db, parent);
+      const status = await this.host.external(db, parent);
       if (status === "changed") changed.add(key);
       else if (status !== "current") return { status: "unknown", cause: "dependency" };
     }
@@ -177,9 +178,9 @@ export class EvidenceService extends EvidenceScope {
     return changed.size ? { status: "conflict", changed: roots.filter(r => changed.has(digest(r))) } : { status: "current" };
   }
 
-  compare(basis: Basis): BasisCheck {
+  async compare(basis: Basis, db: PgQueryable = this.db): Promise<BasisCheck> {
     try {
-      return this.walk(basis, [], new Map(), true);
+      return await this.walk(basis, [], new Map(), true, db);
     } catch (e) {
       if (e instanceof EvidenceError) return { status: e.code === "forbidden" ? "forbidden" : "unknown", cause: "unavailable" };
       throw e;
@@ -188,18 +189,18 @@ export class EvidenceService extends EvidenceScope {
 
   async validate(scope: TrustedScope, basis: Basis): Promise<BasisCheck> {
     if (!same(scope, this.scope)) return { status: "forbidden", cause: "scope" };
-    return this.compare(basis);
+    return await this.compare(basis);
   }
 
   async resolve(scope: TrustedScope, refs: readonly Ref[], recipient: string): Promise<{ status: "resolved"; sources: SourceMaterial[] } | { status: "missing" | "forbidden" | "unknown" }> {
-    if (!same(scope, this.scope) || this.host.authorize(this.db, this.scope, "read") !== true) return { status: "forbidden" };
+    if (!same(scope, this.scope) || (await this.host.authorize(this.db, this.scope, "read")) !== true) return { status: "forbidden" };
     const result: SourceMaterial[] = [];
     let left = this.host.bytes;
     if (refs.length > this.host.rows) return { status: "unknown" };
     const records = new Map<string, RevisionRecord | undefined>();
     let proof: BasisCheck;
     try {
-      proof = this.walk({ scope: scope.path, sources: [...refs], reads: [], contracts: [] }, [], records);
+      proof = await this.walk({ scope: scope.path, sources: [...refs], reads: [], contracts: [] }, [], records);
     } catch (error) {
       if (error instanceof EvidenceError) return { status: error.code === "forbidden" ? "forbidden" : "unknown" };
       throw error;
@@ -212,11 +213,11 @@ export class EvidenceService extends EvidenceScope {
       if (!records.has(node)) return { status: "unknown" };
       let length = lengths.get(node);
       if (!length) {
-        if (!this.visible(ref, recipient)) return { status: "forbidden" };
-        if (!row) return this.head(ref) ? { status: "unknown" } : { status: "missing" };
+        if (!(await this.visible(ref, recipient))) return { status: "forbidden" };
+        if (!row) return (await this.head(ref)) ? { status: "unknown" } : { status: "missing" };
         if (!row.audience.includes(recipient)) return { status: "forbidden" };
         for (const r of [row.material.requiredBy, row.material.recoveryRef]) {
-          if (r && (!this.visible(r, recipient) || !this.visible(r))) return { status: "forbidden" };
+          if (r && (!(await this.visible(r, recipient)) || !(await this.visible(r)))) return { status: "forbidden" };
         }
         length = Buffer.byteLength(encode(row.material)) + 1;
         lengths.set(node, length);
@@ -228,41 +229,46 @@ export class EvidenceService extends EvidenceScope {
     return { status: "resolved", sources: result };
   }
 
-  append(db: Database, input: RevisionRecord, expected: Ref | null, own?: number): Ref {
-    this.write(db);
+  async append(db: PgTx, input: RevisionRecord, expected: Ref | null, own?: number): Promise<Ref> {
+    await this.write(db);
     this.bounded(input, input.audience.length + sources(input.basis).length);
-    requireEvidence(this.host.attest(db, input) === true, "forbidden");
+    requireEvidence((await this.host.attest(db, input)) === true, "forbidden");
     const { source: ref, size } = input.material;
     requireEvidence(input.origin && input.author && input.audience.length && Number.isSafeInteger(size) && size >= 0);
-    requireEvidence(this.visible(ref), "forbidden");
-    const saved = db.query<{ matches: number }, string[]>(
-      "SELECT body=? AS matches FROM evidence_revision WHERE user=? AND path=? AND origin=?"
-    ).get(encode(input), this.user, this.path, input.origin);
+    requireEvidence(await this.visible(ref, this.host.recipient, db), "forbidden");
+    const saved = await db.get<{ matches: boolean }>(
+      'SELECT (body = $1) AS matches FROM evidence_revision WHERE "user" = $2 AND path = $3 AND origin = $4',
+      [encode(input), this.user, this.path, input.origin],
+    );
     if (saved) {
       requireEvidence(saved.matches, "conflict");
       return ref;
     }
     const key = slot(ref);
-    this.guard(db, [key], own);
-    requireEvidence((!expected || key === slot(expected)) && this.head(ref) === expected?.rev, "stale");
+    await this.guard(db, [key], own);
+    requireEvidence((!expected || key === slot(expected)) && (await this.head(ref, db)) === expected?.rev, "stale");
     const parents = new Map<string, RevisionRecord | undefined>();
-    requireEvidence(this.walk(input.basis, [], parents).status === "current", "stale");
+    requireEvidence((await this.walk(input.basis, [], parents, false, db)).status === "current", "stale");
     if (expected) {
-      requireEvidence(this.record(expected), "stale");
-      this.mark(db, digest(expected), digest(expected), null);
+      requireEvidence(await this.record(expected, new ReadBudget(this.host), db), "stale");
+      await this.mark(db, digest(expected), digest(expected), null);
     }
-    const written = db.run("INSERT INTO evidence_revision(user,path,slot,rev,origin,body) VALUES(?,?,?,?,?,?)",
-      [this.user, this.path, key, ref.rev, input.origin, encode(input)]);
-    this.retain(db, { table: "evidence_revision", value: input }, written.lastInsertRowid);
-    db.run("INSERT INTO evidence_head VALUES(?,?,?,?) ON CONFLICT(user,path,slot) DO UPDATE SET rev=excluded.rev",
-      [this.user, this.path, key, ref.rev]);
+    const written = await db.get<{ seq: number }>(
+      'INSERT INTO evidence_revision ("user", path, slot, rev, origin, body) VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq',
+      [this.user, this.path, key, ref.rev, input.origin, encode(input)],
+    );
+    await this.retain(db, { table: "evidence_revision", value: input }, written!.seq);
+    await db.run(
+      'INSERT INTO evidence_head ("user", path, slot, rev) VALUES ($1, $2, $3, $4) ON CONFLICT ("user", path, slot) DO UPDATE SET rev = EXCLUDED.rev',
+      [this.user, this.path, key, ref.rev],
+    );
     // Predicate reads are dependencies even when the query returned no rows.
     const budget = new ReadBudget(this.host);
     for (const parent of sources(input.basis)) {
       const node = digest(parent);
       if (!parents.get(node)) continue;
       parents.delete(node);
-      this.addEdge(db, {
+      await this.addEdge(db, {
         id: digest(["basis", parent, ref]), from: parent, to: ref, relation: "use",
         strength: "direct", producer: input.producer, audience: input.audience,
       }, budget, true, own);
@@ -270,84 +276,97 @@ export class EvidenceService extends EvidenceScope {
     return ref;
   }
 
-  link(db: Database, edge: Edge, own?: number): EvidenceEdge {
-    this.write(db);
-    return this.addEdge(db, edge, new ReadBudget(this.host), false, own);
+  async link(db: PgTx, edge: Edge, own?: number): Promise<EvidenceEdge> {
+    await this.write(db);
+    return await this.addEdge(db, edge, new ReadBudget(this.host), false, own);
   }
 
-  private addEdge(db: Database, edge: Edge, budget: ReadBudget, proven: boolean, own?: number): EvidenceEdge {
+  private async addEdge(db: PgTx, edge: Edge, budget: ReadBudget, proven: boolean, own?: number): Promise<EvidenceEdge> {
     const body = budget.take(encode(edge), edge.audience.length);
-    requireEvidence(this.host.attest(db, edge) === true, "forbidden");
-    requireEvidence(edge.id && edge.audience.length && (proven || this.record(edge.from, budget) && this.record(edge.to, budget)));
-    requireEvidence([edge.from, edge.to].every(r => this.visible(r)) && (!edge.reasonRef || this.visible(edge.reasonRef)), "forbidden");
-    const old = db.query<{ seq: number; matches: number }, string[]>(
-      "SELECT seq,body=? AS matches FROM evidence_edge WHERE user=? AND path=? AND id=?"
-    ).get(body, this.user, this.path, edge.id);
+    requireEvidence((await this.host.attest(db, edge)) === true, "forbidden");
+    requireEvidence(edge.id && edge.audience.length && (proven || ((await this.record(edge.from, budget, db)) && (await this.record(edge.to, budget, db)))));
+    requireEvidence(
+      (await this.visible(edge.from, this.host.recipient, db))
+      && (await this.visible(edge.to, this.host.recipient, db))
+      && (!edge.reasonRef || (await this.visible(edge.reasonRef, this.host.recipient, db))),
+      "forbidden",
+    );
+    const old = await db.get<{ seq: number; matches: boolean }>(
+      'SELECT seq, (body = $1) AS matches FROM evidence_edge WHERE "user" = $2 AND path = $3 AND id = $4',
+      [body, this.user, this.path, edge.id],
+    );
     if (old) {
       requireEvidence(old.matches, "conflict");
       return { ...edge, recordedSeq: sequence(old.seq) };
     }
-    this.guard(db, [slot(edge.to)], own);
-    const result = db.run("INSERT INTO evidence_edge(user,path,id,source,derived,body) VALUES(?,?,?,?,?,?)",
-      [this.user, this.path, edge.id, digest(edge.from), digest(edge.to), body]);
-    this.retain(db, { table: "evidence_edge", value: edge }, result.lastInsertRowid);
+    await this.guard(db, [slot(edge.to)], own);
+    const result = await db.get<{ seq: number }>(
+      'INSERT INTO evidence_edge ("user", path, id, source, derived, body) VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq',
+      [this.user, this.path, edge.id, digest(edge.from), digest(edge.to), body],
+    );
+    const seq = result!.seq;
+    await this.retain(db, { table: "evidence_edge", value: edge }, seq);
     for (const reader of new Set(edge.audience)) {
-      db.run("INSERT INTO evidence_audience VALUES(?,?,?,?,?,?)",
-        [this.user, this.path, reader, digest(edge.from), digest(edge.to), result.lastInsertRowid]);
+      await db.run(
+        'INSERT INTO evidence_audience ("user", path, reader, source, derived, edge) VALUES ($1, $2, $3, $4, $5, $6)',
+        [this.user, this.path, reader, digest(edge.from), digest(edge.to), seq],
+      );
     }
     if (!proven && propagates(edge) && (edge.strength === "unknown" ||
-      this.compare({ scope: this.scope.path, sources: [edge.from], reads: [], contracts: [] }).status !== "current")) {
-      this.mark(db, digest(edge.to), digest(edge.from), edge.id);
+      (await this.compare({ scope: this.scope.path, sources: [edge.from], reads: [], contracts: [] }, db)).status !== "current")) {
+      await this.mark(db, digest(edge.to), digest(edge.from), edge.id);
     }
-    return { ...edge, recordedSeq: sequence(Number(result.lastInsertRowid)) };
+    return { ...edge, recordedSeq: sequence(Number(seq)) };
   }
 
-  private mark(db: Database, node: string, source: string, via: string | null): void {
-    db.run("INSERT INTO evidence_stale(user,path,node,source,via) VALUES(?,?,?,?,?) ON CONFLICT(user,path,node) DO NOTHING",
-      [this.user, this.path, node, source, via]);
+  private async mark(db: PgTx, node: string, source: string, via: string | null): Promise<void> {
+    await db.run(
+      'INSERT INTO evidence_stale ("user", path, node, source, via) VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("user", path, node) DO NOTHING',
+      [this.user, this.path, node, source, via],
+    );
   }
 
   // The durable frontier doubles as the visited set. A late link checks its own
   // parent above, so no insertion behind a completed cursor can restore stale input.
-  invalidate(db: Database, changed: Ref[], signal?: AbortSignal): { visited: number; more: boolean } {
-    this.write(db, signal);
+  async invalidate(db: PgTx, changed: Ref[], signal?: AbortSignal): Promise<{ visited: number; more: boolean }> {
+    await this.write(db, signal);
     this.bounded(changed, changed.length);
     const budget = new ReadBudget(this.host);
     for (const ref of changed) {
-      requireEvidence(this.visible(ref) && this.record(ref, budget)?.audience.includes(this.host.recipient), "forbidden");
-      this.guard(db, [slot(ref)]);
-      this.mark(db, digest(ref), digest(ref), null);
+      requireEvidence((await this.visible(ref, this.host.recipient, db)) && (await this.record(ref, budget, db))?.audience.includes(this.host.recipient), "forbidden");
+      await this.guard(db, [slot(ref)]);
+      await this.mark(db, digest(ref), digest(ref), null);
     }
-    const next = db.query<{ seq: number; node: string; through: number }, string[]>(
-      "SELECT seq,node,through FROM evidence_stale WHERE user=? AND path=? AND done=0 ORDER BY seq LIMIT 1");
-    const seek = db.query<{ seq: number; body: string | null }, [number, string, string, string, number]>(
-      `SELECT seq,CASE WHEN octet_length(body)<=? THEN body END AS body FROM evidence_edge
-        WHERE user=? AND path=? AND source=? AND seq>? ORDER BY seq LIMIT 1`);
+    const nextSql = 'SELECT seq, node, through FROM evidence_stale WHERE "user" = $1 AND path = $2 AND done = 0 ORDER BY seq LIMIT 1';
+    const seekSql = `SELECT seq, CASE WHEN octet_length(body) <= $1 THEN body END AS body FROM evidence_edge
+      WHERE "user" = $2 AND path = $3 AND source = $4 AND seq > $5 ORDER BY seq LIMIT 1`;
     let visited = 0;
     while (budget.rows) {
       signal?.throwIfAborted();
-      const work = next.get(this.user, this.path);
+      const work = await db.get<{ seq: number; node: string; through: number }>(nextSql, [this.user, this.path]);
       if (!work) break;
-      const row = seek.get(budget.bytes, this.user, this.path, work.node, work.through);
+      const row = await db.get<{ seq: number; body: string | null }>(seekSql, [budget.bytes, this.user, this.path, work.node, work.through]);
       if (row) {
         if (row.body === null && (visited || changed.length)) break;
         const edge: Edge = JSON.parse(budget.take(row.body));
-        if (propagates(edge)) this.mark(db, digest(edge.to), work.node, edge.id);
+        if (propagates(edge)) await this.mark(db, digest(edge.to), work.node, edge.id);
       } else budget.take("");
-      db.run("UPDATE evidence_stale SET through=?,done=? WHERE user=? AND seq=?",
-        [row?.seq ?? work.through, row ? 0 : 1, this.user, work.seq]);
+      await db.run(
+        'UPDATE evidence_stale SET through = $1, done = $2 WHERE "user" = $3 AND seq = $4',
+        [row?.seq ?? work.through, row ? 0 : 1, this.user, work.seq],
+      );
       visited++;
     }
-    return { visited, more: !!next.get(this.user, this.path) };
+    return { visited, more: !!(await db.get(nextSql, [this.user, this.path])) };
   }
 
-  previewCorrection(query: PreviewQuery) {
+  async previewCorrection(query: PreviewQuery) {
     const budget = new ReadBudget(this.host);
-    const seen = new Map<string, ReturnType<EvidenceService["describe"]> | undefined>();
-    return preview(this, query, budget, ref => {
+    const seen = new Map<string, Awaited<ReturnType<EvidenceService["describe"]>> | undefined>();
+    return await preview(this, query, budget, async (ref) => {
       const key = digest(ref);
       if (seen.has(key)) return seen.get(key);
-      const record = this.visible(ref) && this.record(ref, budget);
+      const record = (await this.visible(ref)) ? await this.record(ref, budget) : undefined;
       const info = record && record.audience.includes(this.host.recipient)
         ? { type: record.type, unavailable: !!record.unavailable || record.type === "unknown" } : undefined;
       seen.set(key, info);
@@ -355,126 +374,153 @@ export class EvidenceService extends EvidenceScope {
     });
   }
 
-  depend(db: Database, decision: Dependency, expected: string | null): void {
-    this.write(db);
+  async depend(db: PgTx, decision: Dependency, expected: string | null): Promise<void> {
+    await this.write(db);
     this.bounded(decision);
-    requireEvidence(this.host.attest(db, decision) === true, "forbidden");
+    requireEvidence((await this.host.attest(db, decision)) === true, "forbidden");
     requireEvidence(decision.id && decision.decisionRev && decision.scene === this.scope.path.scene
       && decision.consumingInput === this.scope.path.input && decision.beat);
-    this.guard(db, [digest(["dependency", decision.id])]);
-    this.readBasis([decision.minimum, decision.reasonRef, ...decision.sourceRefs,
-      ...("kind" in decision.producer ? [decision.producer] : [])], [], []);
-    const old = db.query<{ rev: string }, string[]>(
-      "SELECT rev FROM dependency WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1"
-    ).get(this.user, this.path, decision.id);
+    await this.guard(db, [digest(["dependency", decision.id])]);
+    const basis = { scope: this.scope.path, sources: [decision.minimum, decision.reasonRef, ...decision.sourceRefs,
+      ...("kind" in decision.producer ? [decision.producer] : [])], reads: [], contracts: [] };
+    const check = await this.compare(basis, db);
+    if (check.status !== "current") throw new EvidenceError(check.status);
+    const old = await db.get<{ rev: string }>(
+      'SELECT rev FROM dependency WHERE "user" = $1 AND path = $2 AND id = $3 ORDER BY seq DESC LIMIT 1',
+      [this.user, this.path, decision.id],
+    );
     requireEvidence((old?.rev ?? null) === expected, "stale");
-    const written = db.run("INSERT INTO dependency(user,path,id,rev,scene,body) VALUES(?,?,?,?,?,?)",
-      [this.user, this.path, decision.id, decision.decisionRev, decision.scene, encode({ decision, actor: this.scope.principal })]);
-    this.retain(db, { table: "dependency", value: decision }, written.lastInsertRowid);
+    const written = await db.get<{ seq: number }>(
+      'INSERT INTO dependency ("user", path, id, rev, scene, body) VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq',
+      [this.user, this.path, decision.id, decision.decisionRev, decision.scene, encode({ decision, actor: this.scope.principal })],
+    );
+    await this.retain(db, { table: "dependency", value: decision }, written!.seq);
   }
 
   // The producer verifies the exact observation, even on replay. An id covers
   // one material in one request. Neither a later stage nor a retry fills a gap.
-  delivery(db: Database, observation: Delivery): void {
-    this.write(db);
+  async delivery(db: PgTx, observation: Delivery): Promise<void> {
+    await this.write(db);
     this.bounded(observation);
     const { id, recipient, request, source } = observation;
     requireEvidence([id, request, recipient, observation.conversation].every(named));
     const budget = new ReadBudget(this.host);
-    const record = this.visible(source, recipient) && this.record(source, budget);
-    requireEvidence(record && record.audience.includes(recipient) && this.host.observed(db, observation) === true, "forbidden");
+    const record = (await this.visible(source, recipient, db)) ? await this.record(source, budget, db) : undefined;
+    requireEvidence(record && record.audience.includes(recipient) && (await this.host.observed(db, observation)) === true, "forbidden");
     const body = encode(observation);
     // At most six stages exist for one id. Replaying an earlier exact stage
     // after a lost answer must neither append nor regress the latest view.
-    const old = db.query<{ body: string | null }, [number, string, string, string]>(
-      "SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM delivery WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 1"
-    ).get(budget.bytes, this.user, this.path, id);
-    const prior: Delivery | undefined = old && JSON.parse(budget.take(old.body));
+    const old = await db.get<{ body: string | null }>(
+      'SELECT CASE WHEN octet_length(body) <= $1 THEN body END AS body FROM delivery WHERE "user" = $2 AND path = $3 AND id = $4 ORDER BY seq DESC LIMIT 1',
+      [budget.bytes, this.user, this.path, id],
+    );
+    const prior: Delivery | undefined = old ? JSON.parse(budget.take(old.body)) : undefined;
     if (prior && !successors[prior.status].includes(observation.status)) {
-      requireEvidence(db.query(`SELECT 1 FROM (
-        SELECT body FROM delivery WHERE user=? AND path=? AND id=? ORDER BY seq DESC LIMIT 6
-      ) WHERE body=?`).get(this.user, this.path, id, body), "conflict");
+      requireEvidence(
+        await db.get(
+          'SELECT 1 FROM (SELECT body FROM delivery WHERE "user" = $1 AND path = $2 AND id = $3 ORDER BY seq DESC LIMIT 6) AS recent WHERE body = $4',
+          [this.user, this.path, id, body],
+        ),
+        "conflict",
+      );
       return;
     }
     validateDelivery(record.material, observation, prior);
-    const written = db.run("INSERT INTO delivery(user,path,id,recipient,request,body) VALUES(?,?,?,?,?,?)",
-      [this.user, this.path, id, recipient, request, body]);
-    this.retain(db, { table: "delivery", value: observation }, written.lastInsertRowid);
+    const written = await db.get<{ seq: number }>(
+      'INSERT INTO delivery ("user", path, id, recipient, request, body) VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq',
+      [this.user, this.path, id, recipient, request, body],
+    );
+    await this.retain(db, { table: "delivery", value: observation }, written!.seq);
   }
 
   // Persist only a fingerprint of the Pi cut. The harness owns the session data.
-  markRelease(db: Database, cut: ReleaseCut, stagedOrd: number, saved?: Ref): void {
-    this.write(db);
+  async markRelease(db: PgTx, cut: ReleaseCut, stagedOrd: number, saved?: Ref): Promise<void> {
+    await this.write(db);
     this.bounded(cut, cut.parts.length + cut.sessions.length + cut.windows.length);
     requireEvidence(same(cut.scope, this.scope.path) && cut.prepare && cut.lead && cut.sessions.length
       && validSequence(cut.high) && Number.isSafeInteger(stagedOrd) && stagedOrd >= 0
       && cut.sessions.every(s => s.key && s.incarnation && s.inbox && Number.isSafeInteger(s.entry)
         && s.entry >= 0 && Number.isSafeInteger(s.conversation) && s.conversation >= 0)
       && cut.sessions.some(s => s.key === cut.lead) && (!cut.writer || cut.sessions.some(s => s.key === cut.writer)));
-    requireEvidence(this.host.observed(db, cut) === true && (!saved || this.readable(saved)), "forbidden");
+    requireEvidence((await this.host.observed(db, cut)) === true && (!saved || (await this.readable(saved, this.host.recipient, db))), "forbidden");
     const { state, completion, ...point } = cut;
     requireEvidence(state !== "unresolved" && (state !== "complete" || completion), "unresolved");
     const proof = digest([this.scope, point, stagedOrd]);
-    const args = [this.user, this.path, cut.prepare];
     const budget = new ReadBudget(this.host);
-    const get = (mark: string) => {
-      const row = db.query<{ body: string | null }, (string | number)[]>(
-        "SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM evidence_cut WHERE user=? AND path=? AND token=? AND mark=?"
-      ).get(budget.bytes, ...args, mark);
-      return row && JSON.parse(budget.take(row.body));
+    const get = async (mark: string) => {
+      const row = await db.get<{ body: string | null }>(
+        'SELECT CASE WHEN octet_length(body) <= $1 THEN body END AS body FROM evidence_cut WHERE "user" = $2 AND path = $3 AND token = $4 AND mark = $5',
+        [budget.bytes, this.user, this.path, cut.prepare, mark],
+      );
+      return row ? JSON.parse(budget.take(row.body)) : undefined;
     };
-    const prior = get("prepared");
+    const prior = await get("prepared");
     if (state === "complete") requireEvidence(prior?.proof === proof, "unresolved");
-    const old = state === "prepared" ? prior : get(state);
+    const old = state === "prepared" ? prior : await get(state);
     if (old) {
       requireEvidence(old.proof === proof && old.completion === completion && same(old.saved, saved), "conflict");
       return;
     }
-    const high = db.query<{ high: number }, string[]>(
-      "SELECT coalesce(max(seq),0) AS high FROM evidence_revision WHERE user=? AND path=?").get(this.user, this.path)!.high;
+    const high = (await db.get<{ high: number }>(
+      'SELECT coalesce(max(seq), 0)::bigint AS high FROM evidence_revision WHERE "user" = $1 AND path = $2',
+      [this.user, this.path],
+    ))!.high;
     const body = { proof, stagedOrd, saved, completion, high: prior?.high ?? high };
     this.bounded(body);
-    const written = db.run("INSERT INTO evidence_cut VALUES(?,?,?,?,?)", [...args, state, encode(body)]);
-    this.retain(db, { table: "evidence_cut", value: cut, saved }, written.lastInsertRowid);
+    await db.run(
+      'INSERT INTO evidence_cut ("user", path, token, mark, body) VALUES ($1, $2, $3, $4, $5)',
+      [this.user, this.path, cut.prepare, state, encode(body)],
+    );
+    const gen = await db.get<{ rec: number }>("SELECT currval('public.rpe_evidence_unplaced_seq')::bigint AS rec");
+    await this.retain(db, { table: "evidence_cut", value: cut, saved }, gen!.rec);
   }
 
-  carry(cut: ReleaseCut): { stagedOrd: number; high: number; parts: Ref[]; saved?: Ref } {
-    this.check("read");
+  async carry(cut: ReleaseCut): Promise<{ stagedOrd: number; high: number; parts: Ref[]; saved?: Ref }> {
+    await this.check("read");
     this.bounded(cut, cut.parts.length + cut.sessions.length + cut.windows.length);
     requireEvidence(cut.state === "complete" && same(cut.scope, this.scope.path), "unresolved");
     const budget = new ReadBudget(this.host);
-    const row = this.db.query<{ body: string | null }, [number, string, string, string]>(
-      "SELECT CASE WHEN octet_length(body)<=? THEN body END AS body FROM evidence_cut WHERE user=? AND path=? AND token=? AND mark='complete'"
-    ).get(budget.bytes, this.user, this.path, cut.prepare);
+    const row = await this.db.get<{ body: string | null }>(
+      'SELECT CASE WHEN octet_length(body) <= $1 THEN body END AS body FROM evidence_cut WHERE "user" = $2 AND path = $3 AND token = $4 AND mark = \'complete\'',
+      [budget.bytes, this.user, this.path, cut.prepare],
+    );
     requireEvidence(row, "unresolved");
     const { state, completion, ...point } = cut;
     const { proof, stagedOrd, high, saved, completion: token } = JSON.parse(budget.take(row.body));
     requireEvidence(completion === token && proof === digest([this.scope, point, stagedOrd]), "conflict");
-    requireEvidence(cut.parts.every(r => this.visible(r)) && (!saved || this.visible(saved)), "forbidden");
+    for (const r of cut.parts) requireEvidence(await this.visible(r), "forbidden");
+    if (saved) requireEvidence(await this.visible(saved), "forbidden");
     return { stagedOrd, high, parts: structuredClone(cut.parts), saved };
   }
 
   async publish(scope: TrustedScope, event: WorkEvent): Promise<EventAck> {
     const value = structuredClone(event);
     const caller = structuredClone(scope);
-    return this.host.writes.run(db => {
-      this.check("write", caller);
+    return await this.host.writes.run(async (db) => {
+      await this.check("write", caller, undefined, undefined, db);
       this.bounded(value);
       const { sourceStore, generation, seq, id } = value;
       requireEvidence(id && sourceStore && validSequence(seq) && generation === caller.generation
-        && same(value.scope, caller.path) && this.host.producer(db, value) === true, "forbidden");
-      const args = [this.user, this.owner, sourceStore];
-      const old = db.query<{ matches: number }, string[]>(
-        "SELECT body=? AS matches FROM event_inbox WHERE user=? AND owner=? AND store=? AND id=?"
-      ).get(encode(value), ...args, id);
+        && same(value.scope, caller.path) && (await this.host.producer(db, value)) === true, "forbidden");
+      const old = await db.get<{ matches: boolean }>(
+        'SELECT (body = $1) AS matches FROM event_inbox WHERE "user" = $2 AND owner = $3 AND store = $4 AND id = $5',
+        [encode(value), this.user, this.owner, sourceStore, id],
+      );
       if (old) {
         requireEvidence(old.matches, "conflict");
         return { sourceStore, generation, seq, id, status: "duplicate" };
       }
-      requireEvidence(!db.query("SELECT 1 FROM event_inbox WHERE user=? AND owner=? AND store=? AND position=?").get(...args, seq), "conflict");
-      const written = db.run("INSERT INTO event_inbox VALUES(?,?,?,?,?,?,?,?)", [...args, generation, id, seq, digest(value.work), encode(value)]);
-      this.retain(db, { table: "event_inbox", value }, written.lastInsertRowid);
-      requireEvidence(this.host.intake(db, value) === undefined);
+      requireEvidence(
+        !(await db.get('SELECT 1 FROM event_inbox WHERE "user" = $1 AND owner = $2 AND store = $3 AND position = $4', [this.user, this.owner, sourceStore, seq])),
+        "conflict",
+      );
+      await db.run(
+        'INSERT INTO event_inbox ("user", owner, store, generation, id, position, work, body) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [this.user, this.owner, sourceStore, generation, id, seq, digest(value.work), encode(value)],
+      );
+      const gen = await db.get<{ rec: number }>("SELECT currval('public.rpe_evidence_unplaced_seq')::bigint AS rec");
+      await this.retain(db, { table: "event_inbox", value }, gen!.rec);
+      requireEvidence((await this.host.intake(db, value)) === undefined);
       return { sourceStore, generation, seq, id, status: "recorded" };
     });
   }

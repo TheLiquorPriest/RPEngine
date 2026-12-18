@@ -5,7 +5,7 @@
 // this keeps what a revision is beside them. A row is the user's alone, and is never removed: a discarded revision stays, so what he
 // asked and what came of it can still be read.
 
-import type { Database } from "bun:sqlite";
+import type { PgQueryable, PgTx } from "../app";
 import type { NotApplied, PathReport } from "../store";
 
 export const REVISION_STATUSES = ["running", "applied", "paste", "failed", "discarded"] as const;
@@ -72,43 +72,41 @@ const COLUMNS = "id, chat, turn, revises, asked, status, text, report, created, 
 const rowOf = (r: RevisionDb): RevisionRow => ({ ...r, status: r.status as RevisionStatus, report: r.report === null ? null : (JSON.parse(r.report) as RevisionReport) });
 
 /** Keeps a revision as it starts, `running`, inside a queued write. */
-export function keepRevision(into: Database, user: string, row: { id: string; chat: string; turn: string; revises: string; asked: string; created: number }): void {
-  into.run("INSERT INTO turn_revision (user, chat, id, turn, revises, asked, status, created) VALUES (?, ?, ?, ?, ?, ?, 'running', ?)", [user, row.chat, row.id, row.turn, row.revises, row.asked, row.created]);
+export async function keepRevision(into: PgTx, user: string, row: { id: string; chat: string; turn: string; revises: string; asked: string; created: number }): Promise<void> {
+  await into.run('INSERT INTO turn_revision ("user", chat, id, turn, revises, asked, status, created) VALUES ($1, $2, $3, $4, $5, $6, \'running\', $7)', [user, row.chat, row.id, row.turn, row.revises, row.asked, row.created]);
 }
 
 /** One revision; null where the user has none by that id. */
-export function revisionOf(db: Database, user: string, id: string): RevisionRow | null {
-  const r = db.query<RevisionDb, [string, string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND id = ?`).get(user, id);
+export async function revisionOf(db: PgQueryable, user: string, id: string): Promise<RevisionRow | null> {
+  const r = await db.get<RevisionDb>(`SELECT ${COLUMNS} FROM turn_revision WHERE "user" = $1 AND id = $2`, [user, id]);
   return r === null ? null : rowOf(r);
 }
 
 /** A chat's revisions, the newest first. */
-export function revisionsOf(db: Database, user: string, chat: string): RevisionRow[] {
-  return db.query<RevisionDb, [string, string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND chat = ? ORDER BY created DESC, id`).all(user, chat).map(rowOf);
+export async function revisionsOf(db: PgQueryable, user: string, chat: string): Promise<RevisionRow[]> {
+  return (await db.all<RevisionDb>(`SELECT ${COLUMNS} FROM turn_revision WHERE "user" = $1 AND chat = $2 ORDER BY created DESC, id`, [user, chat])).map(rowOf);
 }
 
 /** The revision an attempt was begun for, by the attempt's turn; null where the turn is no revision's attempt. */
-export function revisionFor(db: Database, user: string, turn: string): RevisionRow | null {
-  const r = db.query<RevisionDb, [string, string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND turn = ?`).get(user, turn);
+export async function revisionFor(db: PgQueryable, user: string, turn: string): Promise<RevisionRow | null> {
+  const r = await db.get<RevisionDb>(`SELECT ${COLUMNS} FROM turn_revision WHERE "user" = $1 AND turn = $2`, [user, turn]);
   return r === null ? null : rowOf(r);
 }
 
 /** Every revision kept as running, whoever's, the oldest first: at a start, those RPE stopped during. */
-export function runningRevisions(db: Database): (RevisionRow & { user: string })[] {
-  return db.query<RevisionDb & { user: string }, []>(`SELECT user, ${COLUMNS} FROM turn_revision WHERE status = 'running' ORDER BY created, id`).all().map((r) => ({ ...rowOf(r), user: r.user }));
+export async function runningRevisions(db: PgQueryable): Promise<(RevisionRow & { user: string })[]> {
+  return (await db.all<RevisionDb & { user: string }>(`SELECT "user", ${COLUMNS} FROM turn_revision WHERE status = 'running' ORDER BY created, id`)).map((r) => ({ ...rowOf(r), user: r.user }));
 }
 
 /**
  * The user's revisions that did not come to be applied (nor were discarded) and hold a swipe Lumiverse added, or a try of one whose answer
  * never reached RPE, the oldest first: what is left of each is finished.
  */
-export function revisionsToFinish(db: Database, user: string): RevisionRow[] {
-  return db
-    .query<RevisionDb, [string]>(
-      `SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND status IN ('running', 'paste', 'failed') AND (json_extract(report, '$.swipe') IS NOT NULL OR json_extract(report, '$.tried') IS NOT NULL) ORDER BY created, id`,
-    )
-    .all(user)
-    .map(rowOf);
+export async function revisionsToFinish(db: PgQueryable, user: string): Promise<RevisionRow[]> {
+  return (await db.all<RevisionDb>(
+    `SELECT ${COLUMNS} FROM turn_revision WHERE "user" = $1 AND status IN ('running', 'paste', 'failed') AND report IS NOT NULL AND (((report::jsonb)->'swipe' IS NOT NULL AND (report::jsonb)->'swipe' <> 'null'::jsonb) OR ((report::jsonb)->'tried' IS NOT NULL AND (report::jsonb)->'tried' <> 'null'::jsonb)) ORDER BY created, id`,
+    [user],
+  )).map(rowOf);
 }
 
 /**
@@ -116,17 +114,21 @@ export function revisionsToFinish(db: Database, user: string): RevisionRow[] {
  * not), with when it came to an end (none while it runs again, as its swipe is tried again). A discarded revision stays discarded:
  * nothing but a discard is written over it. The row as it now stands; null where the user has no revision by that id.
  */
-export function endRevision(into: Database, user: string, id: string, end: { status: RevisionStatus; text?: string | null; report?: RevisionReport | null }, now: number): RevisionRow | null {
-  const sets = ["status = ?", "ended = ?"];
+export async function endRevision(into: PgTx, user: string, id: string, end: { status: RevisionStatus; text?: string | null; report?: RevisionReport | null }, now: number): Promise<RevisionRow | null> {
   const values: (string | number | null)[] = [end.status, end.status === "running" ? null : now];
+  const sets = ["status = $1", "ended = $2"];
   if (end.text !== undefined) {
-    sets.push("text = ?");
     values.push(end.text);
+    sets.push(`text = $${values.length}`);
   }
   if (end.report !== undefined) {
-    sets.push("report = ?");
     values.push(end.report === null ? null : JSON.stringify(end.report));
+    sets.push(`report = $${values.length}`);
   }
-  into.run(`UPDATE turn_revision SET ${sets.join(", ")} WHERE user = ? AND id = ? AND (status <> 'discarded' OR ? = 'discarded')`, [...values, user, id, end.status]);
-  return revisionOf(into, user, id);
+  values.push(user, id, end.status);
+  const uIdx = values.length - 2;
+  const iIdx = values.length - 1;
+  const sIdx = values.length;
+  await into.run(`UPDATE turn_revision SET ${sets.join(", ")} WHERE "user" = $${uIdx} AND id = $${iIdx} AND (status <> 'discarded' OR $${sIdx} = 'discarded')`, values);
+  return await revisionOf(into, user, id);
 }

@@ -197,7 +197,7 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
   const steps = await reads.path(chat);
   if (!steps) throw new Error("missing_chat");
   const userStore = store.user(user);
-  const start = resume ? null : await store.afar(() => generationStart(userStore, chat, seenOf(steps), tag));
+  const start = resume ? null : await generationStart(userStore, chat, seenOf(steps), tag);
   const target = kind === "impersonate" ? null : tag.target.message;
   const { messages, left } = promptOf(tagged.prompt, false);
   const prompt = messages.map(textOf).join("\n\n");
@@ -209,14 +209,14 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
   const running = AbortSignal.any([stop.signal, stopping]);
   const abort = () => stop.abort(signal.reason);
   const attempts = (kind === "swipe" || kind === "regenerate") && target
-    ? app.db.query<{ id: string }, [string, string, string]>("SELECT id FROM turn WHERE user = ? AND chat = ? AND message = ?").all(user, chat, target).map(r => r.id)
+    ? (await app.db.all<{ id: string }>('SELECT id FROM turn WHERE "user" = $1 AND chat = $2 AND message = $3', [user, chat, target])).map(r => r.id)
     : null;
   const claimed = resume || kind === "continue"
     ? []
-    : turns.requests.forTurn(user, chat, attempts);
-  const run = await writes.run(db => {
+    : await turns.requests.forTurn(user, chat, attempts);
+  const run = await writes.run(async db => {
     preparing.throwIfAborted();
-    const begun = start ? userStore.beginTurn({ chat, kind, generation, on: start.node }) : userStore.turn(resume!.turn);
+    const begun = start ? await userStore.beginTurn({ chat, kind, generation, on: start.node }) : await userStore.turn(resume!.turn);
     if (!begun || begun.chat !== chat || begun.status === "dropped") throw new Error("turn_missing");
     const turn = begun.id;
     const id = crypto.randomUUID();
@@ -230,15 +230,18 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
       lvConnection: tag.connection, stop, over: over.promise, firstCall: null, leadCall: { failed: null, open: null },
     };
     if (!resume) {
-      if (claimed.length) turns.requests.tell(db, user, claimed.map(r => r.id), turn);
-      turns.prompts.keep(db, { user, turn, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })),
+      if (claimed.length) await turns.requests.tell(db, user, claimed.map(r => r.id), turn);
+      await turns.prompts.keep(db, { user, turn, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })),
         lore: tagged.lore, cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
-      ledger.beginTurn(db, { ...scope, turn, message: { text: lastUser ? textOf(lastUser) : null,
+      await ledger.beginTurn(db, { ...scope, turn, message: { text: lastUser ? textOf(lastUser) : null,
         id: null, kind, whole: tagged.whole === true, speaker: tag.speaker.name ?? tag.speaker.id, target, swipe: run.swipe,
         workflow: null, feedback: tagged.feedback?.found === "separated" ? tagged.feedback.text : null, received } });
     }
-    db.run("INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'lead','actor',?)",[user,turn,lead]);
-    runs.put(db, run);
+    await db.run(
+      'INSERT INTO turn_ledger_meta("user", turn, kind, key, value) VALUES ($1, $2, \'lead\', \'actor\', $3) ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value',
+      [user, turn, lead],
+    );
+    await runs.put(db, run);
     runs.hold(run);
     return run;
   }, "admitting a company turn", preparing);
@@ -264,15 +267,16 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
           try { return {actor:a.id,conversationId:a.conversationId,entryId:child.getSnapshot().view.entries.at(-1)?.id}; }
           finally { await child.close(); }
         }));
-      await writes.run(db => {
-        for (const point of points) if (point.entryId) db.run(
-          "INSERT OR IGNORE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'release_point',?,?)",
-          [user,run.turn,point.actor,JSON.stringify(point)]);
-      }, "keeping pre-release standing points",running);
+      await writes.run(async db => {
+        for (const point of points) if (point.entryId) await db.run(
+          'INSERT INTO turn_ledger_meta("user", turn, kind, key, value) VALUES ($1, $2, \'release_point\', $3, $4) ON CONFLICT ("user", turn, kind, key) DO NOTHING',
+          [user, run.turn, point.actor, JSON.stringify(point)],
+        );
+      }, "keeping pre-release standing points", running);
     }
-    await writes.run(db => {
-      runs.put(db, run);
-      db.run("UPDATE turn_ledger SET released_at=? WHERE user=? AND turn=?", [run.released, user, run.turn]);
+    await writes.run(async db => {
+      await runs.put(db, run);
+      await db.run('UPDATE turn_ledger SET released_at=$1 WHERE "user"=$2 AND turn=$3', [run.released, user, run.turn]);
     }, "recording the released draft", running);
     running.throwIfAborted();
     app.live.publish(chat,{kind:"delta",data:{run:run.id,agent:lead,call:run.usage?.calls ?? 0,text,at:now()}});
@@ -292,9 +296,11 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
       const fork = await turns.env.store.get({user}, "fork/" + chat);
       const parent = start.at?.turn;
       if (fork || kind === "swipe" || kind === "regenerate") {
-        const points = parent ? app.db.query<{ key: Actor; value: string }, [string,string]>(
-          "SELECT key,value FROM turn_ledger_meta WHERE user=? AND turn=? AND kind='company'").all(user,parent) : [];
-        await company.branch(new Map(points.map(p => [p.key,JSON.parse(p.value)])));
+        const points = parent ? await app.db.all<{ key: Actor; value: string }>(
+          'SELECT key, value FROM turn_ledger_meta WHERE "user"=$1 AND turn=$2 AND kind=\'company\'',
+          [user, parent],
+        ) : [];
+        await company.branch(new Map(points.map(p => [p.key, JSON.parse(p.value)])));
         if (fork) await turns.env.store.delete({user},"fork/" + chat);
       }
       const correction = await turns.env.store.get({user},"correct/" + chat);
@@ -308,13 +314,15 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
           const actor = id as Actor, child = await company.session.openChild(conversationId);
           try {
             const { items } = child.getSnapshot().contextInventory;
-            const point = (turn?:string|null) => {
+            const point = async (turn?: string | null) => {
               if (!turn) return 0;
-              const row = app.db.query<{value:string},string[]>(
-                "SELECT value FROM turn_ledger_meta WHERE user=? AND turn=? AND key=? AND kind='company'").get(user,turn,actor);
+              const row = await app.db.get<{ value: string }>(
+                'SELECT value FROM turn_ledger_meta WHERE "user"=$1 AND turn=$2 AND key=$3 AND kind=\'company\'',
+                [user, turn, actor],
+              );
               return row ? Number(JSON.parse(row.value).entryId) : 0;
             };
-            const low = correction ? point(before) : Infinity, high = point(cut?.turn);
+            const low = correction ? await point(before) : Infinity, high = await point(cut?.turn);
             const affected = items.filter(i => i.entryId <= high || i.entryId > low);
             const entryIds = affected.filter(i => !i.omitted).map(i=>i.entryId);
             if (entryIds.length) await company.prepare([], [{ actor, operation: { action: "let_go", entryIds } }]);
@@ -382,7 +390,7 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
       { id: lead, definition: lead, key: lead },
       { task: run.id },
     ).catch(() => null);
-    const pending = await store.afar(() => ledger.owedOnPath(user, chat, run.turn));
+    const pending = await ledger.owedOnPath(user, chat, run.turn);
     const baseInput = startView ?? (messageText && messageText.trim() !== "" ? messageText : prompt);
     const input = startView ?? (pending.length ? JSON.stringify({ prompt: baseInput, owed: pending }) : baseInput);
     const story = new Story(turns, host, company, run, running, resume?.say ?? input, release);
@@ -392,10 +400,12 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
       run.lastText = true;
       await release(answer.text, true);
     }
-    await writes.run(db => {
-      for (const [actor,point] of story.points) db.run("INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'company',?,?)",
-        [user, run.turn, actor, JSON.stringify(point)]);
-      turns.halted.drop(db, user, run.turn);
+    await writes.run(async db => {
+      for (const [actor, point] of story.points) await db.run(
+        'INSERT INTO turn_ledger_meta("user", turn, kind, key, value) VALUES ($1, $2, \'company\', $3, $4) ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value',
+        [user, run.turn, actor, JSON.stringify(point)],
+      );
+      await turns.halted.drop(db, user, run.turn);
     }, "keeping the standing conversation fork point");
     run.status = run.finished !== null ? "released" : "no-reply";
     if (run.finished === null) out.error(await import("../turns").then(m => m.turnErrorWords(turns.files, scope, "no_reply")));
@@ -404,19 +414,21 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
     const detail = error instanceof Error ? error.message : String(error);
     run.error = { code: "failed", detail };
     if (run.finished === null && !running.aborted) out.error(detail);
-    if (run.finished !== null && !running.aborted) await writes.run(db => {
-      db.run("INSERT OR REPLACE INTO turn_ledger_meta(user,turn,kind,key,value) VALUES(?,?,'owed_failed',?,?)",
-        [user, run.turn, run.id, detail]);
+    if (run.finished !== null && !running.aborted) await writes.run(async db => {
+      await db.run(
+        'INSERT INTO turn_ledger_meta("user", turn, kind, key, value) VALUES ($1, $2, \'owed_failed\', $3, $4) ON CONFLICT ("user", turn, kind, key) DO UPDATE SET value = EXCLUDED.value',
+        [user, run.turn, run.id, detail],
+      );
     }, "keeping a passive owed failure");
   } finally {
     turns.starts.delete(user, run.turn);
     signal.removeEventListener("abort", abort);
     run.ended = now();
     try {
-      await writes.run(db => {
-        runs.put(db, run);
+      await writes.run(async db => {
+        await runs.put(db, run);
         if (run.finished === null && (stopping.aborted || run.status === "failed" || run.status === "stopped"))
-          turns.halted.put(db, { ...scope, turn: run.turn, run: run.id, message: run.target, cause: stopping.aborted ? "restart" : run.status === "failed" ? "failed" : "stopped", at: now() });
+          await turns.halted.put(db, { ...scope, turn: run.turn, run: run.id, message: run.target, cause: stopping.aborted ? "restart" : run.status === "failed" ? "failed" : "stopped", at: now() });
       }, "finishing a company turn");
     } finally {
       try { await company?.close(); }

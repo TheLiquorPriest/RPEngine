@@ -49,28 +49,34 @@ function checked(job: Job, query: Selection) {
   return active && job.ended === undefined && (state !== "asking" || asks?.target !== undefined);
 }
 
-export function jobPoint(store: JobRoutesDeps["turns"]["store"], user: string, id: string, bytes: number) {
-  // Bound the value before it crosses SQLite. The lane independently
+export async function jobPoint(store: JobRoutesDeps["turns"]["store"], user: string, id: string, bytes: number) {
+  // Bound the value before it crosses PostgreSQL. The lane independently
   // validates the indexed owner, start, placement, session and turn.
-  const seek = store.db.query<{ value: string | null; matches: number | null }, [number, string, string]>(
-    `SELECT CASE WHEN octet_length(value)<=?1 THEN value END AS value,
-      CASE WHEN octet_length(value)<=?1 THEN
-        json_extract(value,'$.state')=state AND json_extract(value,'$.started')=started
-        AND json_extract(value,'$.scope.chat') IS nullif(chat,'') AND json_extract(value,'$.scope.turn') IS turn
-      END AS matches FROM job WHERE user=?2 AND id=?3 AND value IS NOT NULL`);
-  const row = seek.get(bytes, user, id);
+  const sql = `SELECT CASE WHEN octet_length(value)<=$1 THEN value END AS value,
+      CASE WHEN octet_length(value)<=$1 THEN
+        (public.rpe_json_text(value, 'state') = state
+         AND (public.rpe_try_jsonb(value)->>'started')::bigint = started
+         AND (public.rpe_try_jsonb(value)#>>'{scope,chat}') IS NOT DISTINCT FROM nullif(chat, '')
+         AND (public.rpe_try_jsonb(value)#>>'{scope,turn}') IS NOT DISTINCT FROM turn)
+      END AS matches FROM job WHERE "user"=$2 AND id=$3 AND value IS NOT NULL`;
+  const row = await store.db.get<{ value: string | null; matches: boolean | null }>(sql, [bytes, user, id]);
   if (!row) throw new RouteError(404, "absent");
   if (row.value === null) throw new RouteError(413, "oversize");
-  requireEvidence(row.matches === 1, "stale");
+  requireEvidence(row.matches === true, "stale");
   const value: unknown = JSON.parse(row.value);
   requireEvidence(isRecord(value), "unavailable");
   const { memberIds: _members, transcript: _transcript, carried: _carried, work: _work, ...job } = value;
   requireEvidence(publicJob(job) && job.id === id && job.scope.user === user, "unavailable");
   const size = Buffer.byteLength(row.value);
-  return { job, size, get stamp() { return digest(value); }, current() {
-    const end = seek.get(size, user, id);
-    return end?.matches === 1 && end.value === row.value;
-  } };
+  return {
+    job,
+    size,
+    get stamp() { return digest(value); },
+    async current() {
+      const end = await store.db.get<{ value: string | null; matches: boolean | null }>(sql, [size, user, id]);
+      return end?.matches === true && end.value === row.value;
+    },
+  };
 }
 
 export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { auth: CallAuth; user: string; signal: AbortSignal },
@@ -89,18 +95,18 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
     const input = Buffer.byteLength(JSON.stringify([id, query]));
     if (input > bytes) throw new RouteError(413, "oversize");
 
-    const point = jobPoint(store, user, id, bytes);
+    const point = await jobPoint(store, user, id, bytes);
     const { job, size, current } = point;
     const { session, chat, turn } = job.scope;
     {
-      ownerPage(turns.app, auth, user, signal);
+      await ownerPage(turns.app, auth, user, signal);
       const active = checked(job, query);
       if (!active) return bounded({ job, observation: null, lastCallError: null });
       const live = turns.harness.live.running(user).find(v => v.what === "job" && v.run === id && same(v.scope, job.scope));
       const { path, generation } = ownerScope(job.scope);
       const press = live ? livePress(live) : { generation: job.target?.generation ?? generation, rev: job.target?.rev ?? point.stamp,
         chat: chat ?? null, epoch: path.epoch, turn, run: job.target?.run ?? undefined, attempt: path.attempt };
-      requireEvidence(current(), "stale");
+      requireEvidence(await current(), "stale");
       return bounded({ job, observation: { job: id, scope: job.scope,
         press: { ...press, attempt: press.attempt ?? press.generation } }, lastCallError: null });
     }

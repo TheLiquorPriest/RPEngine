@@ -113,9 +113,9 @@ function questionOf(row: ApprovalRow): {
  */
 export function reviewOps(turns: Turns) {
   /** A turn of the chat that is not joined to another (a joined one is answered as the fact it is); a chat RPE does not hold has none. */
-  const held = (user: string, chat: string, turn: string): UserStore => {
+  const held = async (user: string, chat: string, turn: string): Promise<UserStore> => {
     const s = turns.store.user(user);
-    const row = s.turn(turn);
+    const row = await s.turn(turn);
     if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
     return s;
@@ -124,48 +124,44 @@ export function reviewOps(turns: Turns) {
   return {
     /** A turn's one review card: whether the turn was dropped with nothing saved, its changes by lane with each one's undo, and the questions asked on it. */
     async card(user: string, chat: string, turn: string) {
-      const s = held(user, chat, turn);
+      const s = await held(user, chat, turn);
       // A turn dropped with nothing saved took its staged changes with it (plan §6.3): the card says that none stands, and offers no undo.
-      const dropped = s.turn(turn)?.status === "dropped";
+      const dropped = (await s.turn(turn))?.status === "dropped";
       // What an undo would leave is said in the play answers' words, as the play page says it; each change in the GM view's words, with the names the world has where the turn stands, and each report in the engine's answers' words.
       const words = await playAnswers(RPE_GUIDANCE);
       const engine = await engineAnswers(RPE_GUIDANCE);
-      const lanes = await turns.store.afar(() => {
-        const at = s.stateAt(turn).state.world;
-        const doc = turns.store.env.worlds(at.revision);
-        return s.reviewCard(turn).map((l) => ({
-          lane: l.lane,
-          changes: l.changes.map(({ change, undo, undoneBy }) => ({
-            id: String(change.id),
-            op: change.op,
-            words: changeWords(words, turns.store.env.registry, doc, at, change),
-            applied: change.applied && !dropped,
-            by: change.by,
-            source: change.source,
-            standing: change.standing,
-            value: change.value,
-            reports: change.reports,
-            reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
-            undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
-            undoneBy: undoneBy.map(String),
-          })),
-        }));
-      });
-      const imported = turns.approvals.chipsOf(user, chat, turn);
-      return { turn, dropped, lanes, questions: turns.approvals.ofTurn(user, chat, turn).map(questionOf), imported };
+      const at = (await s.stateAt(turn)).state.world;
+      const doc = turns.store.env.worlds(at.revision);
+      const lanes = (await s.reviewCard(turn)).map((l) => ({
+        lane: l.lane,
+        changes: l.changes.map(({ change, undo, undoneBy }) => ({
+          id: String(change.id),
+          op: change.op,
+          words: changeWords(words, turns.store.env.registry, doc, at, change),
+          applied: change.applied && !dropped,
+          by: change.by,
+          source: change.source,
+          standing: change.standing,
+          value: change.value,
+          reports: change.reports,
+          reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
+          undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
+          undoneBy: undoneBy.map(String),
+        })),
+      }));
+      const imported = await turns.approvals.chipsOf(user, chat, turn);
+      return { turn, dropped, lanes, questions: (await turns.approvals.ofTurn(user, chat, turn)).map(questionOf), imported };
     },
     /** Undoes one change of a turn as the user's own (source player): records the changes that reverse it, citing it, at the chat's head; nothing recorded is taken away. */
     async undoChange(user: string, chat: string, turn: string, change: string) {
-      const s = held(user, chat, turn);
+      const s = await held(user, chat, turn);
       const id = Number(change);
-      if (!Number.isInteger(id) || !s.changes(turn).some((c) => c.op !== "cast.observe" && LANES.includes(c.lane) && c.id === id)) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
-      const turnRow = s.turn(turn);
+      if (!Number.isInteger(id) || !(await s.changes(turn)).some((c) => c.op !== "cast.observe" && LANES.includes(c.lane) && c.id === id)) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
+      const turnRow = await s.turn(turn);
       if (turnRow?.status === "dropped") throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
       if (turnRow?.status !== "open") {
-        await turns.store.afar(() => {
-          s.startOf(turn);
-          s.headState(chat);
-        });
+        await s.startOf(turn);
+        await s.headState(chat);
       }
       const undone = await turns.writes.run(() => s.undo(id), "undoing a change from the turn's card");
       return await undoAnswer(undone);
@@ -176,9 +172,10 @@ export function reviewOps(turns: Turns) {
       if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
       if (!origin) throw new RouteError(403, "forbidden");
       if (context && "call" in context && !context.press && context.call.user === user) {
-        const row = turns.store.db.query<{ chat: string; job: string | null; state: string }, [string, string]>(
-          "SELECT chat,job,state FROM approval WHERE user=? AND id=?",
-        ).get(user, approval);
+        const row = await turns.store.db.get<{ chat: string; job: string | null; state: string }>(
+          'SELECT chat, job, state FROM approval WHERE "user" = $1 AND id = $2',
+          [user, approval],
+        );
         if (!row || ("job" in origin ? row.job !== origin.job : row.chat !== origin.chat || row.job !== null))
           return { answered: false, state: "unknown" as const };
         if (row.state !== "waiting") return { answered: false, state: "settled" as const };
@@ -187,12 +184,12 @@ export function reviewOps(turns: Turns) {
       return { answered: answered === true, receipt, state: answered ? "answered" as const : settled ? "settled" as const : "unknown" as const };
     },
     /** The questions that wait for the user's word now, in whichever chat or talk they were asked, each with the chat and the turn it was asked in (none for work tied to no turn). */
-    waiting(user: string) {
-      return turns.approvals.waitingOf(user).map((row) => ({ ...questionOf(row), chat: row.chat, turn: row.turn }));
+    async waiting(user: string) {
+      return (await turns.approvals.waitingOf(user)).map((row) => ({ ...questionOf(row), chat: row.chat, turn: row.turn }));
     },
     /** The questions a job of his asked (the Assistant's lane waits for his word there), waiting first, then in the order asked. */
-    ofJob(user: string, job: string) {
-      return turns.approvals.ofJob(user, job).map(questionOf);
+    async ofJob(user: string, job: string) {
+      return (await turns.approvals.ofJob(user, job)).map(questionOf);
     },
   };
 }
@@ -213,13 +210,13 @@ async function questionsFor(turns: Turns, shared: JobRoutesDeps["shared"] | unde
     requireEvidence(typeof rows === "number" && rows > 0 && Number.isSafeInteger(rows)
       && typeof bytes === "number" && bytes > 0 && Number.isSafeInteger(bytes), "unavailable");
     if (Buffer.byteLength(id) > bytes) throw new RouteError(413, "oversize");
-    const { job, current } = jobPoint(store, user, id, bytes);
-    requireEvidence(current(), "stale");
-    const history = jobQuestions(store.db, job.scope, id, rows, bytes);
+    const { job, current } = await jobPoint(store, user, id, bytes);
+    requireEvidence(await current(), "stale");
+    const history = await jobQuestions(store.db, job.scope, id, rows, bytes);
     // A full waiting slice must fit. After settlement prefer the bounded
     // answers over expired history, without losing the omission marker.
-    let page = history ?? jobQuestions(store.db, job.scope, id, rows, bytes, "waiting");
-    if (!history && page?.length === 0) page = jobQuestions(store.db, job.scope, id, rows, bytes, "answered");
+    let page = history ?? await jobQuestions(store.db, job.scope, id, rows, bytes, "waiting");
+    if (!history && page?.length === 0) page = await jobQuestions(store.db, job.scope, id, rows, bytes, "answered");
     if (!page || !history && !page.length) throw new RouteError(413, "oversize");
     const reply = { questions: page.map(questionOf) };
     if (history && Buffer.byteLength(JSON.stringify(reply)) <= bytes) return reply;

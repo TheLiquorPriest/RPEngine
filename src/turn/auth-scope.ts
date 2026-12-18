@@ -5,21 +5,23 @@ import type { BoardPath } from "../shared/board";
 import type { Run, Runs } from "./runs";
 import { digest, requireEvidence } from "./evidence/scope";
 
-export function authenticated(app: App, auth: CallAuth): boolean {
+export async function authenticated(app: App, auth: CallAuth): Promise<boolean> {
   const { user, credential } = auth;
   if (auth.listener !== "tcp" || auth.access !== "page" || !credential || user !== app.auth.owner || user !== app.config.lumiverse.user) return false;
   const { kind, hash, madeBy, until } = credential;
-  return (kind === "web" || kind === "page") && !!madeBy && madeBy !== "mcp server"
-    && app.auth.holdOf(hash) === until && !!app.db.query(
-      "SELECT 1 FROM page_token WHERE user=? AND hash=? AND kind=? AND made_by=? AND expires IS ?"
-    ).get(user, hash, kind, madeBy, until);
+  if (!((kind === "web" || kind === "page") && !!madeBy && madeBy !== "mcp server")) return false;
+  if ((await app.auth.holdOf(hash)) !== until) return false;
+  return !!(await app.db.get(
+    'SELECT 1 FROM page_token WHERE "user"=$1 AND hash=$2 AND kind=$3 AND made_by=$4 AND expires IS NOT DISTINCT FROM $5',
+    [user, hash, kind, madeBy, until],
+  ));
 }
 
 /** The route already authenticated the caller. Recheck its lifetime at
  * each read and immediately before handing a control to Harness. */
-export function ownerPage(app: App, auth: CallAuth, user: string, signal: AbortSignal) {
+export async function ownerPage(app: App, auth: CallAuth, user: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
-  requireEvidence(user === auth.user && authenticated(app, auth), "forbidden");
+  requireEvidence(user === auth.user && (await authenticated(app, auth)), "forbidden");
   requireEvidence(!app.builds.barred && !app.builds.stopping.aborted, "unavailable");
 }
 

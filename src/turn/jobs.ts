@@ -4,12 +4,13 @@
 // it ended), so what the job recorded takes effect just before the first turn to begin after it (plan
 // §10.9); that turn is told how the job ended, and the store's record of when it ended places both alike.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable, PgTx } from "../app";
 import type { JobState, JobView } from "../app/host-contracts";
 import { type Infer, jobRow, liveKind, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { PAGE_SETTINGS } from "../app/page-settings";
 import { PAGE_SETTING_DEFS } from "../shared/page-settings";
+import { pgTextArray } from "../store/pg-sql";
 import { placeIn, placeOf } from "./kv";
 
 /** A job's change of state (started, held, paused, carried on, ended, stopped at a limit), told to every page that follows his jobs (`LIVE_JOBS`), in every chat, by its row: a page that has the job open reads it whole by its id. */
@@ -72,7 +73,7 @@ const CARRIED_STATES: Readonly<Record<CarriedJob["state"], JobState>> = { ended:
  * beside its report, its turn kept where it belonged to one. Its end is not recorded as the store's (`ended` stays empty): it recorded
  * nothing in RPE, so no turn is told of it and nothing of it is placed. A job already there is left as it is.
  */
-export function carryJob(into: Database, user: string, job: CarriedJob): void {
+export async function carryJob(into: PgTx, user: string, job: CarriedJob): Promise<void> {
   const view: JobView & { carried: true; transcript?: string } = {
     id: job.id,
     agent: job.agent,
@@ -87,28 +88,30 @@ export function carryJob(into: Database, user: string, job: CarriedJob): void {
     carried: true,
     ...(job.transcript !== null ? { transcript: job.transcript } : {}),
   };
-  into.run("INSERT INTO job (user, id, started, chat, turn, state, value) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user, id) DO NOTHING", [user, view.id, view.started, job.chat, job.turn, view.state, JSON.stringify(view)]);
+  await into.run(
+    'INSERT INTO job ("user", id, started, chat, turn, state, value) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT ("user", id) DO NOTHING',
+    [user, view.id, view.started, job.chat, job.turn, view.state, JSON.stringify(view)],
+  );
 }
 
 /** The chat's jobs whose end the store recorded at or after `from` and before `to`, the earliest end first. */
-export function jobsEndedBetween(db: Database, user: string, chat: string, from: number, to: number): EndedJob[] {
-  return db
-    .query<{ value: string; ended: number }, [string, string, number, number]>(
-      "SELECT value, ended FROM job WHERE user = ? AND chat = ? AND value IS NOT NULL AND ended >= ? AND ended < ? ORDER BY ended, id",
-    )
-    .all(user, chat, from, to)
-    .map((r) => ({ view: JSON.parse(r.value) as JobView, ended: r.ended }));
+export async function jobsEndedBetween(db: PgQueryable, user: string, chat: string, from: number, to: number): Promise<EndedJob[]> {
+  return (await db.all<{ value: string; ended: number }>(
+    'SELECT value, ended FROM job WHERE "user" = $1 AND chat = $2 AND value IS NOT NULL AND ended >= $3 AND ended < $4 ORDER BY ended, id',
+    [user, chat, from, to],
+  )).map((r) => ({ view: JSON.parse(r.value) as JobView, ended: r.ended }));
 }
 
 /**
  * The jobs started under any of these turns, the first started first, each as RPH last kept it: read through each job's own record,
  * which names the turn that started it. A carried job's transcript is left in the database, as a list of jobs leaves it.
  */
-export function jobsOfTurns(db: Database, user: string, turns: readonly string[]): JobView[] {
-  return db
-    .query<{ value: string }, [string, string]>("SELECT json_remove(value, '$.transcript') AS value FROM job WHERE user = ? AND value IS NOT NULL AND turn IN (SELECT value FROM json_each(?)) ORDER BY started, id")
-    .all(user, JSON.stringify(turns))
-    .map((r) => JSON.parse(r.value) as JobView);
+export async function jobsOfTurns(db: PgQueryable, user: string, turns: readonly string[]): Promise<JobView[]> {
+  if (turns.length === 0) return [];
+  return (await db.all<{ value: string }>(
+    `SELECT ((value::jsonb) - 'transcript')::text AS value FROM job WHERE "user" = $1 AND value IS NOT NULL AND turn = ANY(${pgTextArray("$2")}) ORDER BY started, id`,
+    [user, JSON.stringify(turns)],
+  )).map((r) => JSON.parse(r.value) as JobView);
 }
 
 /**
@@ -117,28 +120,38 @@ export function jobsOfTurns(db: Database, user: string, turns: readonly string[]
  * A job runs in a session of its own, and its records are kept under that session (in the turn's folder there, for a job a turn
  * started), apart from the records of the turn's own runs. A job a migration carried has no trace of RPE's, and is none of them.
  */
-export function jobsShortOfCalls(db: Database, user: string): JobView[] {
-  return db
-    .query<{ value: string }, [string]>(
-      `SELECT j.value AS value FROM job j WHERE j.user = ? AND j.value IS NOT NULL AND json_extract(j.value, '$.ended') IS NOT NULL AND json_extract(j.value, '$.carried') IS NULL
-         AND (SELECT count(*) FROM call c WHERE c.user = j.user AND c.run = j.id) < COALESCE(json_extract(j.value, '$.usage.calls'), 1) ORDER BY j.started, j.id`,
-    )
-    .all(user)
-    .map((r) => JSON.parse(r.value) as JobView);
+export async function jobsShortOfCalls(db: PgQueryable, user: string): Promise<JobView[]> {
+  return (await db.all<{ value: string }>(
+    `SELECT j.value AS value FROM job j
+     WHERE j."user" = $1 AND j.value IS NOT NULL
+       AND ((j.value::jsonb)->>'ended') IS NOT NULL
+       AND ((j.value::jsonb)->>'carried') IS NULL
+       AND (SELECT count(*)::bigint FROM call c WHERE c."user" = j."user" AND c.run = j.id) < COALESCE(((j.value::jsonb)->'usage'->>'calls')::bigint, 1)
+     ORDER BY j.started, j.id`,
+    [user],
+  )).map((r) => JSON.parse(r.value) as JobView);
 }
 
 /**
  * A page of the user's jobs among `ids` (one chat's bootstrap jobs), the newest started first, read from the one record in one query:
  * at most `limit` from after the place `after` names (a page's `next`, `<started>~<id>`), and the place of its last when more follow.
  */
-export function jobsAmong(db: Database, user: string, ids: readonly string[], limit: number, after?: string): { jobs: JobView[]; next: string | null } {
+export async function jobsAmong(db: PgQueryable, user: string, ids: readonly string[], limit: number, after?: string): Promise<{ jobs: JobView[]; next: string | null }> {
+  if (ids.length === 0) return { jobs: [], next: null };
   const from = after === undefined ? null : placeIn(after);
-  const rows = db
-    .query<{ value: string }, (string | number)[]>(
-      `SELECT value FROM job WHERE user = ? AND value IS NOT NULL AND id IN (SELECT value FROM json_each(?))${from === null ? "" : " AND (started < ? OR (started = ? AND id < ?))"} ORDER BY started DESC, id DESC LIMIT ?`,
-    )
-    .all(user, JSON.stringify(ids), ...(from === null ? [] : [from.started, from.started, from.id]), limit + 1)
-    .map((r) => JSON.parse(r.value) as JobView);
+  const args: (string | number)[] = [user, JSON.stringify(ids)];
+  let cursorClause = "";
+  if (from !== null) {
+    args.push(from.started, from.id);
+    const sIdx = args.length - 1;
+    const iIdx = args.length;
+    cursorClause = ` AND (started < $${sIdx} OR (started = $${sIdx} AND id < $${iIdx}))`;
+  }
+  args.push(limit + 1);
+  const rows = (await db.all<{ value: string }>(
+    `SELECT value FROM job WHERE "user" = $1 AND value IS NOT NULL AND id = ANY(${pgTextArray("$2")})${cursorClause} ORDER BY started DESC, id DESC LIMIT $${args.length}`,
+    args,
+  )).map((r) => JSON.parse(r.value) as JobView);
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return { jobs: page, next: rows.length > limit && last !== undefined ? placeOf(last) : null };

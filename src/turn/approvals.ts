@@ -6,12 +6,12 @@
 // ends (the turn stopped, a limit hit) the question is taken down, and the wait ends with the signal's reason. Of what is asked,
 // nothing is decided here: a lane set to Never is refused by RPH's gate in the file's words, a Confirm is only waited on.
 
-import type { Database } from "bun:sqlite";
+import type { PgDb, PgQueryable } from "../app";
 import type { FilesPort, JsonValue, Log } from "rp-harness/contracts";
 import type { ApprovalAnswer, ApprovalAsk, ApprovalDelivery, ApprovalSettled, ApprovalsApi, ApprovalsPort, LanePermission, RunScope } from "../app/host-contracts";
 import { ASSISTANT_LANE } from "../assistant/kit";
-import type { Writes } from "../iface/kit";
 import { isRecord } from "../shared/json";
+import type { Writes } from "./kv";
 import { turnSettings } from "./settings";
 
 /** Where a question stands. */
@@ -53,7 +53,7 @@ interface ApprovalDb {
 
 /** What the port is made of. */
 export interface ApprovalsDeps {
-  db: Database;
+  db: PgDb;
   writes: Writes;
   files: Pick<FilesPort, "layers" | "read">;
   log: Log;
@@ -79,22 +79,37 @@ function rowOf(r: ApprovalDb): ApprovalRow {
 
 // Count the exact slice before transferring any JSON. The decision writer
 // seeks only waiting calls, even when the history no longer fits a page.
-export function jobQuestions(db: Database, scope: RunScope, job: string, rows: number, bytes: number, state?: "waiting" | "answered") {
-  const selected = db.query<ApprovalDb & { overflow: number }, (string | number | null)[]>(`
+export async function jobQuestions(db: PgQueryable, scope: RunScope, job: string, rows: number, bytes: number, state?: "waiting" | "answered"): Promise<ApprovalRow[] | undefined> {
+  const args: (string | number | null)[] = [scope.user, scope.chat ?? "", scope.turn ?? null, job];
+  let stateClause = "";
+  if (state) {
+    args.push(state);
+    stateClause = `AND state = $${args.length}`;
+  }
+  args.push(rows + 1);
+  const limitParam = `$${args.length}`;
+  args.push(rows);
+  const maxRowsParam = `$${args.length}`;
+  args.push(bytes);
+  const maxBytesParam = `$${args.length}`;
+  const selected = await db.all<ApprovalDb & { overflow: boolean }>(`
     WITH cut AS MATERIALIZED (
-      SELECT rowid AS pos,
+      SELECT id,
         octet_length(id)+octet_length(chat)+coalesce(octet_length(turn),0)+octet_length(job)+octet_length(agent)
         +octet_length(call)+octet_length(tool)+octet_length(lane)+octet_length(args)+coalesce(octet_length(answer),0) AS size
-      FROM approval INDEXED BY approval_by_job
-      WHERE user=? AND chat=? AND turn IS ? AND job=? ${state ? "AND state=?" : ""} LIMIT ?
-    ), budget AS (SELECT count(*)>? OR total(size)>? AS overflow FROM cut)
-    SELECT overflow,id,chat,turn,job,agent,call,tool,lane,args,asked,state,answer,answered
-    FROM budget LEFT JOIN cut ON NOT overflow
-      LEFT JOIN approval ON approval.rowid=cut.pos
-    WHERE overflow OR pos IS NOT NULL
-    ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id
-  `).all(scope.user, scope.chat ?? "", scope.turn ?? null, job, ...(state ? [state] : []), rows + 1, rows, bytes);
+      FROM approval
+      WHERE "user" = $1 AND chat = $2 AND turn IS NOT DISTINCT FROM $3 AND job = $4 ${stateClause}
+      LIMIT ${limitParam}
+    ), budget AS (SELECT (count(*) > ${maxRowsParam} OR COALESCE(sum(size), 0) > ${maxBytesParam}) AS overflow FROM cut)
+    SELECT budget.overflow, a.id, a.chat, a.turn, a.job, a.agent, a.call, a.tool, a.lane, a.args, a.asked, a.state, a.answer, a.answered
+    FROM budget
+    LEFT JOIN cut ON NOT budget.overflow
+    LEFT JOIN approval a ON a."user" = $1 AND a.id = cut.id
+    WHERE budget.overflow OR cut.id IS NOT NULL
+    ORDER BY CASE a.state WHEN 'waiting' THEN 0 ELSE 1 END, a.asked, a.id
+  `, args);
   if (!selected[0]?.overflow) return selected.map(rowOf);
+  return undefined;
 }
 
 export class Approvals implements ApprovalsPort {
@@ -103,7 +118,7 @@ export class Approvals implements ApprovalsPort {
   constructor(private readonly deps: ApprovalsDeps) {
     this.deliver = deps.deliver;
     // Only questions an earlier build left waiting carry no RPH id (`ap-...`): RPH-backed questions keep waiting across restarts.
-    void deps.writes.run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE state = 'waiting' AND id LIKE 'ap-%'"), "taking down the questions an earlier build left waiting").catch((error) => deps.log.warn("Taking down the approval questions of an earlier build failed.", { error }));
+    void deps.writes.run(async (db) => await db.run("UPDATE approval SET state = 'taken_down' WHERE state = 'waiting' AND id LIKE 'ap-%'"), "taking down the questions an earlier build left waiting").catch((error) => deps.log.warn("Taking down the approval questions of an earlier build failed.", { error }));
   }
 
   /** Connects the harness's approvals API once the harness is built, so his answers reach the parked calls. */
@@ -133,11 +148,10 @@ export class Approvals implements ApprovalsPort {
     const job = ask.agent.job ?? null;
     // At Confirm, a turn's foreground staging asks once per turn; a background delivery (`job !== null` or `deliver` op) always waits (4.01-means §4.10, task 4.69 (h)).
     if (ask.lane === "engine" && job === null && turn !== null && isStagingAsk(ask.tool, ask.args)) {
-      const prior = this.deps.db
-        .query<{ answer: string | null; tool: string; args: string }, [string, string, string]>(
-          "SELECT answer, tool, args FROM approval WHERE user = ? AND chat = ? AND turn = ? AND job IS NULL AND lane = 'engine' AND state = 'answered'",
-        )
-        .all(scope.user, chat, turn);
+      const prior = await this.deps.db.all<{ answer: string | null; tool: string; args: string }>(
+        'SELECT answer, tool, args FROM approval WHERE "user" = $1 AND chat = $2 AND turn = $3 AND job IS NULL AND lane = \'engine\' AND state = \'answered\'',
+        [scope.user, chat, turn],
+      );
       const approvedStaging = prior.some((row) => {
         if (row.answer === null) return false;
         try {
@@ -151,11 +165,11 @@ export class Approvals implements ApprovalsPort {
       if (approvedStaging) return { go: true };
     }
     const inserted = await this.deps.writes.run(
-      (db) =>
-        db.run(
-          "INSERT OR IGNORE INTO approval (user, id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')",
+      async (db) =>
+        (await db.run(
+          'INSERT INTO approval ("user", id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \'waiting\') ON CONFLICT ("user", id) DO NOTHING',
           [scope.user, ask.id, chat, turn, job, JSON.stringify(ask.agent), ask.callId, ask.tool, ask.lane, JSON.stringify(ask.args), ask.at],
-        ).changes > 0,
+        )).changes > 0,
       "keeping a question for your word",
     );
     // A restored Assistant question may already be on disk. Its page still needs the post-write read.
@@ -164,18 +178,17 @@ export class Approvals implements ApprovalsPort {
   }
 
   async settled(scope: RunScope, id: string, how: ApprovalSettled): Promise<void> {
-    const row = this.deps.db
-      .query<{ chat: string; turn: string | null; job: string | null; state: string }, [string, string]>(
-        "SELECT chat, turn, job, state FROM approval WHERE user = ? AND id = ?",
-      )
-      .get(scope.user, id);
+    const row = await this.deps.db.get<{ chat: string; turn: string | null; job: string | null; state: string }>(
+      'SELECT chat, turn, job, state FROM approval WHERE "user" = $1 AND id = $2',
+      [scope.user, id],
+    );
     if (row === null || row.state !== "waiting") return;
     const changed = await this.deps.writes.run(
-      (db) => {
+      async (db) => {
         if ("answered" in how) {
-          return db.run("UPDATE approval SET state = 'answered', answer = ?, answered = ? WHERE user = ? AND id = ? AND state = 'waiting'", [JSON.stringify(how.answered), this.deps.now(), scope.user, id]).changes > 0;
+          return (await db.run('UPDATE approval SET state = \'answered\', answer = $1, answered = $2 WHERE "user" = $3 AND id = $4 AND state = \'waiting\'', [JSON.stringify(how.answered), this.deps.now(), scope.user, id])).changes > 0;
         }
-        return db.run("UPDATE approval SET state = 'taken_down' WHERE user = ? AND id = ? AND state = 'waiting'", [scope.user, id]).changes > 0;
+        return (await db.run('UPDATE approval SET state = \'taken_down\' WHERE "user" = $1 AND id = $2 AND state = \'waiting\'', [scope.user, id])).changes > 0;
       },
       "answered" in how ? "keeping your word on a question" : "taking a question down",
     );
@@ -187,14 +200,13 @@ export class Approvals implements ApprovalsPort {
     if (this.deliver !== undefined) {
       const done = await this.deliver(user, id, answer);
       if (done.answered) {
-        const row = this.deps.db
-          .query<{ chat: string; turn: string | null; job: string | null; state: string }, [string, string]>(
-            "SELECT chat, turn, job, state FROM approval WHERE user = ? AND id = ?",
-          )
-          .get(user, id);
+        const row = await this.deps.db.get<{ chat: string; turn: string | null; job: string | null; state: string }>(
+          'SELECT chat, turn, job, state FROM approval WHERE "user" = $1 AND id = $2',
+          [user, id],
+        );
         if (row !== null && row.state === "waiting") {
           const changed = await this.deps.writes.run(
-            (db) => db.run("UPDATE approval SET state = 'answered', answer = ?, answered = ? WHERE user = ? AND id = ? AND state = 'waiting'", [JSON.stringify(answer), this.deps.now(), user, id]).changes > 0,
+            async (db) => (await db.run('UPDATE approval SET state = \'answered\', answer = $1, answered = $2 WHERE "user" = $3 AND id = $4 AND state = \'waiting\'', [JSON.stringify(answer), this.deps.now(), user, id])).changes > 0,
             "keeping your word on a question",
           );
           if (changed) this.#told(user, row.chat, row.turn, row.job);
@@ -203,10 +215,10 @@ export class Approvals implements ApprovalsPort {
       }
       if (done.why === "closed") return { ok: false, why: "closed" };
       if (done.why === "settled") return { ok: false, why: "settled" };
-      const row = this.deps.db.query<{ state: string }, [string, string]>("SELECT state FROM approval WHERE user = ? AND id = ?").get(user, id);
+      const row = await this.deps.db.get<{ state: string }>('SELECT state FROM approval WHERE "user" = $1 AND id = $2', [user, id]);
       return { ok: false, why: row !== null && row.state !== "waiting" ? "settled" : "unknown" };
     }
-    const row = this.deps.db.query<{ state: string }, [string, string]>("SELECT state FROM approval WHERE user = ? AND id = ?").get(user, id);
+    const row = await this.deps.db.get<{ state: string }>('SELECT state FROM approval WHERE "user" = $1 AND id = $2', [user, id]);
     return { ok: false, why: row === null ? "unknown" : "settled" };
   }
 
@@ -217,43 +229,44 @@ export class Approvals implements ApprovalsPort {
   }
 
   /** The questions a job asked, waiting first, then in the order asked. */
-  ofJob(user: string, job: string): ApprovalRow[] {
-    return this.deps.db
-      .query<ApprovalDb, [string, string]>("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND job = ?2 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id")
-      .all(user, job)
-      .map(rowOf);
+  async ofJob(user: string, job: string): Promise<ApprovalRow[]> {
+    return (await this.deps.db.all<ApprovalDb>(
+      'SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE "user" = $1 AND job = $2 ORDER BY CASE state WHEN \'waiting\' THEN 0 ELSE 1 END, asked, id',
+      [user, job],
+    )).map(rowOf);
   }
 
   /** The questions of a turn (waiting first, then in the order asked), or of a chat's work tied to no turn (`turn` null). */
-  ofTurn(user: string, chat: string, turn: string | null): ApprovalRow[] {
-    const rows = this.deps.db
-      .query<ApprovalDb, [string, string, string | null]>("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND chat = ?2 AND turn IS ?3 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id")
-      .all(user, chat, turn);
+  async ofTurn(user: string, chat: string, turn: string | null): Promise<ApprovalRow[]> {
+    const rows = await this.deps.db.all<ApprovalDb>(
+      'SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE "user" = $1 AND chat = $2 AND turn IS NOT DISTINCT FROM $3 ORDER BY CASE state WHEN \'waiting\' THEN 0 ELSE 1 END, asked, id',
+      [user, chat, turn],
+    );
     return rows.map(rowOf);
   }
 
   /** The questions of a chat that wait for his word now. */
-  waitingIn(user: string, chat: string): ApprovalRow[] {
-    return this.deps.db
-      .query<ApprovalDb, [string, string]>("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND chat = ?2 AND state = 'waiting' ORDER BY asked, id")
-      .all(user, chat)
-      .map(rowOf);
+  async waitingIn(user: string, chat: string): Promise<ApprovalRow[]> {
+    return (await this.deps.db.all<ApprovalDb>(
+      'SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE "user" = $1 AND chat = $2 AND state = \'waiting\' ORDER BY asked, id',
+      [user, chat],
+    )).map(rowOf);
   }
 
   /** The questions that wait for his word now, in every chat. */
-  waitingOf(user: string): ApprovalRow[] {
-    return this.deps.db
-      .query<ApprovalDb, [string]>("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND state = 'waiting' ORDER BY asked, id")
-      .all(user)
-      .map(rowOf);
+  async waitingOf(user: string): Promise<ApprovalRow[]> {
+    return (await this.deps.db.all<ApprovalDb>(
+      'SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE "user" = $1 AND state = \'waiting\' ORDER BY asked, id',
+      [user],
+    )).map(rowOf);
   }
 
   /** The cards, chips and approvals the earlier engine kept for a turn carried in, as they were (the `chip` table, source `import`). */
-  chipsOf(user: string, chat: string, turn: string): { id: string; kind: string; at: number; data: JsonValue }[] {
-    return this.deps.db
-      .query<{ id: string; kind: string; at: number; data: string }, [string, string, string]>("SELECT id, kind, at, data FROM chip WHERE user = ?1 AND chat = ?2 AND turn = ?3 ORDER BY at, id")
-      .all(user, chat, turn)
-      .map((r) => ({ id: r.id, kind: r.kind, at: r.at, data: JSON.parse(r.data) as JsonValue }));
+  async chipsOf(user: string, chat: string, turn: string): Promise<{ id: string; kind: string; at: number; data: JsonValue }[]> {
+    return (await this.deps.db.all<{ id: string; kind: string; at: number; data: string }>(
+      'SELECT id, kind, at, data FROM chip WHERE "user" = $1 AND chat = $2 AND turn = $3 ORDER BY at, id',
+      [user, chat, turn],
+    )).map((r) => ({ id: r.id, kind: r.kind, at: r.at, data: JSON.parse(r.data) as JsonValue }));
   }
 }
 

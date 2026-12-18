@@ -1,7 +1,7 @@
 // §5.contracts. Private participants only. R holds local pins while H owns a
 // mutation. When R owns it, the H pin survives until R's durable decision is known.
 import { createHash } from "node:crypto";
-import type { Database } from "bun:sqlite";
+import type { PgQueryable, PgTx } from "../../app";
 import type {
   AcceptedPart, Span, ContractFences, EffectIntent, Fence, FenceDecision, TrustedScope,
 } from "../../app/host-contracts";
@@ -39,17 +39,17 @@ export class Participants extends Journal implements ContractFences {
   }
 
   async registry(scope: TrustedScope) {
-    this.evidence.check("read", scope);
+    await this.evidence.check("read", scope);
     const registry = await this.policy.registry(this.evidence.scope);
-    this.evidence.check("read", scope);
+    await this.evidence.check("read", scope);
     return registry;
   }
 
-  private checkProof(scope: TrustedScope, request: Request, proof: Proof): Fence {
+  private async checkProof(scope: TrustedScope, request: Request, proof: Proof, db: PgQueryable = this.db): Promise<Fence> {
     const e = this.evidence;
     requireEvidence(proof && !Array.isArray(proof) && nonblank(proof.bindingRev), "conflict");
     e.bounded([scope, request.intent, request.action, proof]);
-    e.check("recover", scope);
+    await e.check("recover", scope, undefined, undefined, db);
     const fence = this.fence(request, proof.bindingRev);
     if (Object.hasOwn(proof, "decision")) {
       const d = proof.decision;
@@ -65,23 +65,23 @@ export class Participants extends Journal implements ContractFences {
     const peer = this.connected();
     const e = this.evidence;
     const proof = structuredClone(supplied);
-    const expected = this.checkProof(caller, request, proof);
+    const expected = await this.checkProof(caller, request, proof);
     if (proof.decision) {
       const remote = await this.lookup(peer, expected);
       requireEvidence(remote?.state === "aborted", "unresolved");
       requireEvidence(same(remote, proof.decision), "conflict");
     }
-    return e.host.writes.run(db => {
-      const fence = this.checkProof(caller, request, proof);
+    return await e.host.writes.run(async (db) => {
+      const fence = await this.checkProof(caller, request, proof, db);
       requireEvidence(peer === this.connected() && same(fence, expected), "unresolved");
-      const old = this.original(request.intent);
+      const old = await this.original(request.intent, db);
       if (old) {
         // A racing affirmative is never a refusal. Only finish may release it.
         requireEvidence(same(old.request, request) && !old.decision && !old.settled && matches(old.pin, fence), "conflict");
         if (!proof.decision) {
           // Replaying an acknowledgement does not authorize another effect.
           // An inconsistent ordinary checkpoint still blocks the replay.
-          const checkpoint = this.policy.approve(db, e.scope, request);
+          const checkpoint = await this.policy.approve(db, e.scope, request);
           requireEvidence(checkpoint?.bindingRev === fence.bindingRev, "unresolved");
           e.bounded(checkpoint, checkpoint.checks.length);
           checksFor(checkpoint.checks, fence, request.intent);
@@ -90,31 +90,31 @@ export class Participants extends Journal implements ContractFences {
       }
       const denied = fence.id;
       if (proof.decision) {
-        this.refuse(request, denied, digest(proof.decision));
+        await this.refuse(db, request, denied, digest(proof.decision));
         return { prepared: false, denied, checks: [] };
       }
-      if (this.refusal(request, denied)) return { prepared: false, denied, checks: [] };
+      if (await this.refusal(request, denied, db)) return { prepared: false, denied, checks: [] };
 
       // A caller's binding cannot authenticate even an early denial. Obtain
       // the independently admitted revision before any irreversible exclusion.
-      e.write(db);
-      const admitted = this.policy.approve(db, e.scope, request);
+      await e.write(db);
+      const admitted = await this.policy.approve(db, e.scope, request);
       requireEvidence(admitted && admitted.bindingRev === fence.bindingRev, "unresolved");
       e.bounded(admitted, admitted.checks.length + admitted.pinned.length + admitted.resources.length);
       checksFor(admitted.checks, fence, request.intent);
       if (admitted.checks.some(c => c.status !== "satisfied")) {
-        this.refuse(request, denied);
+        await this.refuse(db, request, denied);
         return { prepared: false, denied, checks: admitted.checks };
       }
       let approval;
       try {
-        approval = this.assess(request, undefined, admitted);
+        approval = await this.assess(db, request, undefined, admitted);
       } catch (error) {
         if (!(error instanceof EvidenceError && error.code === "stale")) throw error;
-        this.refuse(request, denied);
+        await this.refuse(db, request, denied);
         return { prepared: false, denied, checks: [] };
       }
-      this.insert(request, approval);
+      await this.insert(db, request, approval);
       return { prepared: true, fence, checks: approval.checks };
     });
   }
@@ -122,10 +122,10 @@ export class Participants extends Journal implements ContractFences {
   // Absence on this authenticated channel has exactly one representation.
   private async lookup(peer: ContractFences, fence: Fence): Promise<FenceDecision | undefined> {
     const e = this.evidence;
-    e.check("recover");
+    await e.check("recover");
     requireEvidence(!this.db.inTransaction && peer === this.connected(), "unresolved");
     const value = structuredClone(await peer.decision(e.scope, fence.op, fence.index));
-    e.check("recover");
+    await e.check("recover");
     requireEvidence(peer === this.connected(), "unresolved");
     if (value === undefined) return;
     e.bounded(value);
@@ -134,22 +134,22 @@ export class Participants extends Journal implements ContractFences {
   }
 
   async decision(scope: TrustedScope, op: string, index: number): Promise<FenceDecision | undefined> {
-    this.evidence.check("recover", scope);
-    const entry = this.original({ op, index });
+    await this.evidence.check("recover", scope);
+    const entry = await this.original({ op, index });
     if (!entry || entry.request.mode === "local" || entry.request.mode === "external") return;
     return entry.decision ?? { state: "unresolved", fence: entry.pin.id };
   }
 
   // H calls this under its actual effect lock. Its proof is private to H. Here
   // verify the durable R reservation and current R authority for that exact work.
-  held(fence: Fence): boolean {
+  async held(fence: Fence, db: PgQueryable = this.db): Promise<boolean> {
     const e = this.evidence;
     this.connected();
-    e.check("write");
+    await e.check("write", e.scope, undefined, undefined, db);
     e.bounded(fence);
-    const entry = this.original(fence);
+    const entry = await this.original(fence, db);
     if (!entry || entry.request.mode !== "peer" || entry.decision || entry.settled || !matches(fence, entry.pin)) return false;
-    const approval = this.approval(entry.request);
+    const approval = await this.approval(db, entry.request);
     checksFor(approval.checks, entry.pin, entry.request.intent);
     return approval.bindingRev === entry.pin.bindingRev && same(approval.release, entry.release)
       && approval.checks.every(c => c.status === "satisfied")
@@ -163,9 +163,9 @@ export class Participants extends Journal implements ContractFences {
     const answer = structuredClone(decision);
     const peer = this.connected();
     const e = this.evidence;
-    e.check("recover", caller);
+    await e.check("recover", caller);
     e.bounded(answer);
-    const old = this.original({ op, index });
+    const old = await this.original({ op, index });
     requireEvidence(old && old.request.mode === "peer" && answer?.fence === old.pin.id, "conflict");
     checkDecision(answer, old.pin);
     if (answer.state === "unresolved") return old.decision ?? answer;
@@ -175,14 +175,14 @@ export class Participants extends Journal implements ContractFences {
     }
     const remote = await this.lookup(peer, old.pin);
     requireEvidence(remote && same(remote, answer), "conflict");
-    return this.confirm(peer, op, index, answer);
+    return await this.confirm(peer, op, index, answer);
   }
 
-  private confirm(peer: ContractFences, op: string, index: number, answer: FenceDecision): Promise<FenceDecision> {
-    return this.evidence.host.writes.run(() => {
-      this.evidence.check("recover");
+  private async confirm(peer: ContractFences, op: string, index: number, answer: FenceDecision): Promise<FenceDecision> {
+    return await this.evidence.host.writes.run(async (db) => {
+      await this.evidence.check("recover", this.evidence.scope, undefined, undefined, db);
       requireEvidence(peer === this.connected(), "unresolved");
-      const entry = this.original({ op, index });
+      const entry = await this.original({ op, index }, db);
       requireEvidence(entry && entry.request.mode === "peer" && answer.fence === entry.pin.id, "conflict");
       if (entry.decision) {
         requireEvidence(same(entry.decision, answer), "conflict");
@@ -190,31 +190,31 @@ export class Participants extends Journal implements ContractFences {
       }
       if (answer.state === "committed") {
         const { receipt } = answer;
-        requireEvidence(receipt.state === "committed" && this.attributed(entry, receipt), "conflict");
-        this.record(entry, { ...entry.outcome, receipt });
+        requireEvidence(receipt.state === "committed" && (await this.attributed(entry, receipt, db)), "conflict");
+        await this.record(db, entry, { ...entry.outcome, receipt });
       } else {
         requireEvidence(answer.state === "aborted" && nonblank(answer.cause));
-        this.record(entry, { ...entry.outcome, receipt: { ...entry.outcome.receipt, state: "refused", cause: answer.cause } });
+        await this.record(db, entry, { ...entry.outcome, receipt: { ...entry.outcome.receipt, state: "refused", cause: answer.cause } });
       }
-      this.decide(entry, answer);
-      this.settle(entry);
+      await this.decide(db, entry, answer);
+      await this.settle(db, entry);
       return answer;
     });
   }
 
   // The placement writer calls this inside its own idempotent write. Only the
   // verified whole UTF-16 span can be placed, once per decision and order.
-  verifyRelease(db: Database, accepted: AcceptedPart, span: Span, text: string): void {
+  async verifyRelease(db: PgTx, accepted: AcceptedPart, span: Span, text: string): Promise<void> {
     const e = this.evidence;
-    e.write(db);
+    await e.write(db);
     e.bounded(accepted);
     const { decision, part, work, order } = accepted;
-    const entry = this.original(decision.receipt);
+    const entry = await this.original(decision.receipt, db);
     requireEvidence(text.length <= e.host.bytes && Buffer.byteLength(text) <= e.host.bytes, "unavailable");
     requireEvidence(entry?.settled && entry.request.mode === "peer" && entry.release
       && same(entry.release, { part, order }) && same(decision, entry.decision)
       && same(accepted.scope, entry.scope.path) && accepted.generation === entry.scope.generation
-      && same(work, entry.request.intent.origin) && accepted.run === work.run && e.visible(part)
+      && same(work, entry.request.intent.origin) && accepted.run === work.run && (await e.visible(part, e.host.recipient, db))
       && span.from === 0 && span.to === text.length && text.isWellFormed()
       && createHash("sha256").update(text).digest("hex") === part.digest, "conflict");
   }
@@ -229,8 +229,8 @@ export class Participants extends Journal implements ContractFences {
     if (abort) {
       requireEvidence(abort.state === "aborted" && !entry.peer && !entry.settled, "conflict");
       proof.decision = abort;
-    } else e.check("write");
-    const fence = this.checkProof(entry.scope, entry.request, proof);
+    } else await e.check("write");
+    const fence = await this.checkProof(entry.scope, entry.request, proof);
     requireEvidence(!this.db.inTransaction && matches(entry.pin, fence), "conflict");
     const result = structuredClone(await peer.prepare(e.scope, structuredClone(intent), action, structuredClone(proof)));
     requireEvidence(peer === this.connected() && result && !Array.isArray(result) && Object.keys(result).length === 3
@@ -240,14 +240,14 @@ export class Participants extends Journal implements ContractFences {
     if (result.prepared === false) {
       requireEvidence(nonblank(result.denied) && result.denied === fence.id && (!result.checks.length
         || !abort && result.checks.some(c => c.status !== "satisfied")), "unresolved");
-      requireEvidence(await this.lookup(peer, fence) === undefined, "unresolved");
+      requireEvidence((await this.lookup(peer, fence)) === undefined, "unresolved");
     } else {
       requireEvidence(matches(result.fence, fence) && result.checks.every(c => c.status === "satisfied"), "conflict");
     }
-    await e.host.writes.run(db => {
-      e.check("recover");
+    await e.host.writes.run(async (db) => {
+      await e.check("recover", e.scope, undefined, undefined, db);
       requireEvidence(peer === this.connected(), "unresolved");
-      const current = this.original(intent);
+      const current = await this.original(intent, db);
       requireEvidence(current && current.id === entry.id && current.request.mode === "paired"
         && same(current.request, entry.request) && matches(current.pin, fence), "conflict");
       if (abort) requireEvidence(same(current.decision, abort), "conflict");
@@ -255,27 +255,27 @@ export class Participants extends Journal implements ContractFences {
         requireEvidence(!current.peer && current.decision?.state !== "committed", "conflict");
         if (current.settled) return;
         if (!current.decision) {
-          this.record(current, { ...current.outcome, receipt: { ...current.outcome.receipt, state: "refused", cause: "contract" } });
-          this.decide(current, { state: "aborted", fence: current.pin.id, cause: "contract" });
+          await this.record(db, current, { ...current.outcome, receipt: { ...current.outcome.receipt, state: "refused", cause: "contract" } });
+          await this.decide(db, current, { state: "aborted", fence: current.pin.id, cause: "contract" });
         }
-        this.settle(current);
+        await this.settle(db, current);
         return;
       }
       if (current.settled || current.decision?.state === "committed") return;
-      db.run("UPDATE effect_fence SET peer=1 WHERE user=? AND intent=?", [this.user, entry.id]);
+      await db.run('UPDATE effect_fence SET peer = 1 WHERE "user" = $1 AND intent = $2', [this.user, entry.id]);
     });
   }
 
   async recover(op: string, index: number): Promise<FenceDecision | undefined> {
-    this.evidence.check("recover");
-    const current = this.original({ op, index });
+    await this.evidence.check("recover");
+    const current = await this.original({ op, index });
     if (!current) return;
     const { scope, request, decision } = current;
     if (current.settled) return decision;
     if (request.mode === "peer") {
       const peer = this.connected();
       const answer = await this.lookup(peer, current.pin);
-      if (answer && answer.state !== "unresolved") return this.confirm(peer, op, index, answer);
+      if (answer && answer.state !== "unresolved") return await this.confirm(peer, op, index, answer);
     } else if (request.mode === "paired") {
       if (decision) {
         const peer = this.connected();
@@ -285,11 +285,11 @@ export class Participants extends Journal implements ContractFences {
           // Cancellation can precede a lost prepare answer. Only an exact
           // durable negative can settle without the peer acknowledging our abort.
           requireEvidence(decision.state === "aborted", "conflict");
-          this.evidence.check("recover");
-          const latest = this.original({ op, index });
+          await this.evidence.check("recover");
+          const latest = await this.original({ op, index });
           requireEvidence(latest && latest.id === current.id && same(latest.decision, decision), "conflict");
           if (!latest.peer && !latest.settled) await this.acquire(latest);
-          if (this.original({ op, index })?.settled) return decision;
+          if ((await this.original({ op, index }))?.settled) return decision;
           requireEvidence(peer === this.connected(), "unresolved");
           found = await this.lookup(peer, current.pin);
         }
@@ -300,20 +300,20 @@ export class Participants extends Journal implements ContractFences {
           found = await this.lookup(peer, current.pin);
         }
         requireEvidence(found && same(found, decision), "unresolved");
-        await this.evidence.host.writes.run(() => {
-          this.evidence.check("recover");
+        await this.evidence.host.writes.run(async (db) => {
+          await this.evidence.check("recover", this.evidence.scope, undefined, undefined, db);
           requireEvidence(peer === this.connected(), "unresolved");
-          const latest = this.original({ op, index });
+          const latest = await this.original({ op, index }, db);
           requireEvidence(latest && latest.id === current.id && same(latest.decision, decision), "conflict");
-          if (!latest.settled) this.settle(latest);
+          if (!latest.settled) await this.settle(db, latest);
         });
       } else if (!current.peer) {
         // A pending owner still needs the original binding and current admission.
-        const retry = await this.evidence.host.writes.run(() => {
-          const latest = this.original({ op, index });
+        const retry = await this.evidence.host.writes.run(async (db) => {
+          const latest = await this.original({ op, index }, db);
           requireEvidence(latest && latest.id === current.id, "conflict");
           if (latest.peer || latest.decision || latest.settled) return;
-          const approval = this.assess(latest.request, latest.id);
+          const approval = await this.assess(db, latest.request, latest.id);
           requireEvidence(approval.bindingRev === latest.pin.bindingRev && approval.checks.every(c => c.status === "satisfied")
             && same(approval.pinned, latest.pin.pinned) && same(approval.resources, latest.resources), "unresolved");
           return latest;
@@ -321,14 +321,14 @@ export class Participants extends Journal implements ContractFences {
         if (retry) await this.acquire(retry);
       }
     }
-    return this.decision(scope, op, index);
+    return await this.decision(scope, op, index);
   }
 
   // A lost external answer or a peer-owned mutation cannot be aborted here.
   async abort(op: string, index: number, cause: string): Promise<void> {
-    await this.evidence.host.writes.run(() => {
-      this.evidence.check("recover");
-      const entry = this.original({ op, index });
+    await this.evidence.host.writes.run(async (db) => {
+      await this.evidence.check("recover", this.evidence.scope, undefined, undefined, db);
+      const entry = await this.original({ op, index }, db);
       requireEvidence(entry && (entry.request.mode === "local" || entry.request.mode === "paired"), "unresolved");
       if (entry.decision) {
         requireEvidence(entry.decision.state === "aborted" && entry.decision.cause === cause, "conflict");
@@ -336,9 +336,9 @@ export class Participants extends Journal implements ContractFences {
       }
       requireEvidence(entry.outcome.receipt.state === "pending" && nonblank(cause), "conflict");
       this.evidence.bounded(cause);
-      this.record(entry, { ...entry.outcome, receipt: { ...entry.outcome.receipt, state: "refused", cause } });
-      this.decide(entry, { state: "aborted", fence: entry.pin.id, cause });
-      if (entry.request.mode === "local") this.settle(entry);
+      await this.record(db, entry, { ...entry.outcome, receipt: { ...entry.outcome.receipt, state: "refused", cause } });
+      await this.decide(db, entry, { state: "aborted", fence: entry.pin.id, cause });
+      if (entry.request.mode === "local") await this.settle(db, entry);
     });
   }
 }
