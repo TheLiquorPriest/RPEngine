@@ -172,7 +172,7 @@ async function worldSince(deps: SinceDeps, scope: Scope, sizes: SinceSizes, layo
       const key = u.stateKey(scope.chat, scope.turn ?? null);
       const w = windowOf(store, scope, moment);
       const along = changesAlong(u, w, "engine");
-      const folded = scope.turn === undefined ? u.headState(scope.chat) : u.stateAt(scope.turn);
+      const folded = scope.turn === undefined ? u.projectedHead(scope.chat) : u.stateAt(scope.turn);
       const world = folded.state.world;
       const doc = store.env.worlds(world.revision);
       const view = store.viewOf(folded.state);

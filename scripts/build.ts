@@ -187,9 +187,24 @@ function copyShipped(root: string, folder: string, into: string): void {
   }
 }
 
+/** Resolves singleton runtime packages (`preact`, `@earendil-works/chord`) to RPE's own node_modules even when `rp-harness` is symlinked to a sibling worktree. */
+const SINGLETON_PLUGIN: Bun.BunPlugin = {
+  name: "rpe-singletons",
+  setup(build) {
+    build.onResolve({ filter: /^(?:preact(?:\/.*)?|@earendil-works\/chord(?:\/.*)?)$/ }, (args) => {
+      try {
+        return { path: Bun.resolveSync(args.path, ROOT) };
+      } catch {
+        return undefined;
+      }
+    });
+  },
+};
+
 /** Bundles one entry with `config`, and fails when it doesn't build or took a file from outside `roots`; its inputs by their paths from the repository's root, and its outputs. */
 async function bundle(what: string, config: Bun.BuildConfig, roots: readonly string[]): Promise<{ inputs: string[]; outputs: string[] }> {
-  const result = await Bun.build({ external: [...LEFT_OUT], ...config, metafile: true, throw: false });
+  const plugins = [SINGLETON_PLUGIN, ...(config.plugins ?? [])];
+  const result = await Bun.build({ external: [...LEFT_OUT], ...config, plugins, metafile: true, throw: false });
   if (!result.success) fail(`${what} did not build:\n${result.logs.map((log) => `  ${String(log)}`).join("\n")}`);
   const inputs = Object.keys(result.metafile?.inputs ?? {});
   if (inputs.length === 0) fail(`Bun lists no inputs for ${what}`);

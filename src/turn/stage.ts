@@ -330,7 +330,7 @@ export function stageAt(store: Store, user: string, chat: string, turn: string |
     putBounded(memo.stages, key, cloneStage(stage));
     return stage;
   }
-  const state = u.headState(chat).state;
+  const state = u.projectedHead(chat).state;
   return stageOf(store, state, sceneOf(new StoryRecord(storyAt(u, chat, null), storySliceOf(state))), stagePeople(store, u, chat, state));
 }
 
@@ -524,7 +524,7 @@ const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L
 export function namedIn(store: Store, user: string, chat: string, turn: string | null, texts: readonly string[]): string[] {
   const u = store.user(user);
   if (u.chat(chat) === null) return [];
-  const world = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world;
+  const world = (turn === null ? u.projectedHead(chat) : u.stateAt(turn)).state.world;
   const doc = store.env.worlds(world.revision);
   const said = wordsOf(texts.join(" "));
   if (doc === undefined || said.trim() === "") return [];

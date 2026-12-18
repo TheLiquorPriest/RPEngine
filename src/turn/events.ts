@@ -186,7 +186,7 @@ function worldAt(deps: EventsDeps, scope: Scope): { doc: NonNullable<ReturnType<
   const store = deps.store.user(scope.user);
   const turn = scope.turn === undefined ? null : store.turn(scope.turn);
   if (scope.turn !== undefined && turn?.chat !== scope.chat) return null;
-  const state = turn === null ? store.headState(scope.chat).state : store.stateAt(turn.id).state;
+  const state = turn === null ? store.projectedHead(scope.chat).state : store.stateAt(turn.id).state;
   const doc = deps.store.env.worlds(state.world.revision);
   return doc === undefined ? null : { doc, state };
 }

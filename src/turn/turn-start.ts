@@ -189,7 +189,7 @@ function estimateWorldTokens(store: Store, user: string, chat: string, turn: str
   const c = u.chat(chat);
   if (c === null || c.revision === null) return undefined;
   try {
-    const folded = turn === null ? u.headState(chat) : u.stateAt(turn);
+    const folded = turn === null ? u.projectedHead(chat) : u.stateAt(turn);
     const chars = JSON.stringify(folded.state.world).length;
     return Math.max(1, Math.ceil(chars / charsPerToken));
   } catch (error) {
