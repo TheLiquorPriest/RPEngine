@@ -15,7 +15,7 @@ const say = (line: string, fields: Record<string, unknown> = {}): string => part
 
 describe("what a turn's time brought due", () => {
   test("each is shown by its name, whose it is and what, and each change is a line of its own", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const turn = await bed.turn(async (apply) => {
       await apply([{ op: "pass_time", minutes: 600, ...SAID }, { op: "move", who: "marcus_delgado", to: "alder_automotive", ...SAID }, { op: "move", who: "marcus_delgado", to: "bluebird_coffee", ...SAID }]);

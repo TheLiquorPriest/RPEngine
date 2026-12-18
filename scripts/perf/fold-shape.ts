@@ -12,27 +12,29 @@
 // the walk starts from, the ended jobs placed along each step's whole path (`jobsPlaced`), and the rest; with the slowest step.
 //
 //   bun build scripts/perf/fold-shape.ts --target bun --outfile fold-shape.js
-//   bun fold-shape.js <copy of rpe.db> <chat id> [<build id> [<turns>]]
+//   bun fold-shape.js <postgres url> <chat id> [<build id> [<turns>]]
 
-import { Database } from "bun:sqlite";
 import { createRegistry } from "../../src/engine/registry-impl";
 import { ALL_PACKS } from "../../src/packs/index";
 import { Store, storedWorlds, UserStore } from "../../src/store";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { STORE_AREAS } from "../../src/turn/store-areas";
 
-const [file, chat, build, newest] = process.argv.slice(2);
-if (file === undefined || chat === undefined) {
-  console.log(JSON.stringify({ stopped: "arguments", wants: "<copy of rpe.db> <chat id> [<build id> [<turns>]]" }));
+const [connectionUrl, chat, build, newest] = process.argv.slice(2);
+if (connectionUrl === undefined || chat === undefined) {
+  console.log(JSON.stringify({ stopped: "arguments", wants: "<postgres url> <chat id> [<build id> [<turns>]]" }));
   process.exit(2);
 }
-const db = new Database(file, { readonly: true });
-const row = db.query<{ user: string; path: string }, [string]>("SELECT user, path FROM chat WHERE id = ?").get(chat);
+const db = new PgDb(openRpePgPool(connectionUrl, { max: 2 }), true);
+const row = await db.get<{ user: string; path: string }>('SELECT "user", path FROM chat WHERE id = $1', [chat]);
 if (row === null) {
   console.log(JSON.stringify({ stopped: "no such chat" }));
+  await db.close();
   process.exit(2);
 }
-const turns = (JSON.parse(row.path) as { turn?: string | null }[]).flatMap((e) => (typeof e.turn === "string" ? [e.turn] : []));
-const changesOf = db.query<{ id: number; op: string; value: string; applied: number }, [string, string]>("SELECT id, op, value, applied FROM change WHERE user = ? AND turn = ? AND job IS NULL ORDER BY ord");
+const turns = (typeof row.path === "string" ? (JSON.parse(row.path) as { turn?: string | null }[]) : (row.path as unknown as { turn?: string | null }[])).flatMap((e) => (typeof e.turn === "string" ? [e.turn] : []));
+const changesOf = (user: string, turn: string) =>
+  db.all<{ id: number; op: string; value: string; applied: number }>('SELECT id, op, value::text AS value, applied FROM change WHERE "user" = $1 AND turn = $2 AND job IS NULL ORDER BY ord', [user, turn]);
 
 // The core types whose writes the store knows (`working.ts` `writes`); a materialize knows its own when its inner events are such.
 const KNOWN = new Set(["set", "add", "link", "unlink", "spawn", "post", "stage", "clock", "timelapse", "materialize"]);
@@ -52,7 +54,7 @@ const onCopyBy = new Map<string, number>();
 const thawBy = new Map<string, number>();
 const groupSizes = new Map<number, number>();
 for (const turn of turns) {
-  const rows = changesOf.all(row.user, turn);
+  const rows = await changesOf(row.user, turn);
   counts.changes += rows.length;
   const live = rows.filter((c) => c.applied === 1);
   counts.applied += live.length;
@@ -99,7 +101,7 @@ for (const turn of turns) {
     k = end;
   }
 }
-const snapshots = db.query<{ kind: string; n: number }, [string]>("SELECT kind, count(*) AS n FROM snapshot WHERE user = ? GROUP BY kind").all(row.user);
+const snapshots = await db.all<{ kind: string; n: number }>('SELECT kind, count(*)::int AS n FROM snapshot WHERE "user" = $1 GROUP BY kind', [row.user]);
 console.log(JSON.stringify({ ...counts, snapshots: Object.fromEntries(snapshots.map((s) => [s.kind, s.n])) }));
 console.log(JSON.stringify({ cleanThawingByType: Object.fromEntries([...thawBy].sort((a, b) => b[1] - a[1])) }));
 console.log(JSON.stringify({ unitsOnCopyByType: Object.fromEntries([...onCopyBy].sort((a, b) => b[1] - a[1])) }));
@@ -137,7 +139,28 @@ if (build !== undefined) {
   const steps = UserStore.prototype as unknown as Record<"jobsPlaced", (this: UserStore, node: string) => unknown>;
   steps.jobsPlaced = timed(steps.jobsPlaced, (took) => (ms.pathJobs += took));
   const read = storedWorlds(db);
-  const worlds = timed(read, (took) => (ms.worldDocs += took));
+  const worlds = Object.assign(
+    (revision: string) => {
+      const began = performance.now();
+      try {
+        return read(revision);
+      } finally {
+        ms.worldDocs += performance.now() - began;
+      }
+    },
+    read.load
+      ? {
+          load: async (revision: string) => {
+            const began = performance.now();
+            try {
+              return await read.load!(revision);
+            } finally {
+              ms.worldDocs += performance.now() - began;
+            }
+          },
+        }
+      : {},
+  );
   const store = new Store({ db, registry: createRegistry(ALL_PACKS), worlds, areas: STORE_AREAS, fingerprint: build, log: () => undefined, handlerFailed: () => undefined });
   const s = store.user(row.user);
   const walked = turns.slice(-Math.max(1, Number(newest ?? turns.length)));
@@ -145,7 +168,7 @@ if (build !== undefined) {
   const began = performance.now();
   for (const turn of walked) {
     const at = performance.now();
-    s.stateAt(turn);
+    await s.stateAt(turn);
     slowest = Math.max(slowest, performance.now() - at);
   }
   const total = performance.now() - began;
@@ -153,4 +176,4 @@ if (build !== undefined) {
   const round = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Math.round(v)]));
   console.log(JSON.stringify({ walk: { steps: walked.length, ms: Math.round(total), perStep: Math.round(total / walked.length), slowestStep: Math.round(slowest), ...round(ms), rest: Math.round(total - parts) } }));
 }
-db.close();
+await db.close();

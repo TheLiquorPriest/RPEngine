@@ -39,7 +39,7 @@ function holdsToType(view: StateView): void {
 
 describe("the panels of a chat", () => {
   test("are today's state view whole, with a panel from every pack that registers one", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc, revision } = await bed.plays("fantasy_town");
     await bed.turn();
     const view = await bed.state();
@@ -65,7 +65,7 @@ describe("the panels of a chat", () => {
   });
 
   test("show what a turn's payment recorded, at the head, and the state before it at the turn before", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const first = await bed.turn();
     const before = panel(await bed.state(), "economy.money");
@@ -85,7 +85,7 @@ describe("the panels of a chat", () => {
   });
 
   test("say a turn of the chat runs while one does", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("mystery_manor");
     bed.running.add(CHAT);
     expect((await bed.state()).status).toBe("in_flight");
@@ -94,7 +94,7 @@ describe("the panels of a chat", () => {
   });
 
   test("of a chat that plays no world, or that RPE never played, read as today's chat that is not a world's", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.writes.run(() => bed.store.user(USER).createChat({ id: "chat-plain" }));
     for (const chat of ["chat-plain", "chat-never-seen"]) {
       const view = await bed.state({}, USER, chat);
@@ -103,7 +103,7 @@ describe("the panels of a chat", () => {
   });
 
   test("are not another user's to read, and a turn the chat does not have is refused", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("fantasy_town");
     const played = await bed.turn();
     const theirs = await bed.state({}, OTHER);

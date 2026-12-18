@@ -20,7 +20,7 @@
 //   entries are counted under `*`. Entities by kind count only the kinds the packs define.
 // Nothing else reaches the output: the console is silenced, and an error is printed by its class's name and the part it stopped.
 
-import { Database } from "bun:sqlite";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { createRegistry } from "../../src/engine/registry-impl";
 import { historyTexts, installHistoryLines } from "../../src/iface/history-lines";
 import { shippedTexts } from "../../src/iface/texts";
@@ -254,26 +254,21 @@ function byKind(name: string, entities: unknown): void {
   say({ part: `${name}: entities by kind`, kinds: out });
 }
 
-const db = new Database(file, { readonly: true });
+const db = new PgDb(openRpePgPool(file, { max: 2 }), true);
 try {
   part = "chat";
-  const row = db.query<{ user: string; world: string | null; head: string | null; path: string }, [string]>("SELECT user, world, head, path FROM chat WHERE id = ?").get(chat);
+  const row = await db.get<{ user: string; world: string | null; head: string | null; path: string | { user?: boolean; turn?: string | null }[] }>('SELECT "user", world, head, path FROM chat WHERE id = $1', [chat]);
   if (row === null) throw new Error("no such chat");
   const { user } = row;
 
   part = "tables";
-  const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
-  let bytesOf: Map<string, number> | null = null;
-  try {
-    bytesOf = new Map(db.query<{ name: string; bytes: number }, []>("SELECT name, sum(pgsize) AS bytes FROM dbstat GROUP BY name").all().map((r) => [r.name, r.bytes]));
-  } catch {
-    bytesOf = null;
-  }
+  const tables = (await db.all<{ name: string }>("SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public'")).map((t) => t.name);
+  const bytesOf = new Map((await db.all<{ name: string; bytes: number }>("SELECT relname AS name, pg_relation_size(relid)::bigint AS bytes FROM pg_catalog.pg_statio_user_tables WHERE schemaname = 'public'")).map((r) => [r.name, Number(r.bytes)]));
   const counted: Record<string, { rows: number; bytes: number | null }> = {};
   const others = { tables: 0, rows: 0, bytes: 0 };
   for (const t of tables) {
-    const rows = db.query<{ n: number }, []>(`SELECT count(*) AS n FROM "${t.replaceAll('"', '""')}"`).get()?.n ?? 0;
-    const bytes = bytesOf?.get(t) ?? null;
+    const rows = Number((await db.get<{ n: number }>(`SELECT count(*)::bigint AS n FROM "${t.replaceAll('"', '""')}"`))?.n ?? 0);
+    const bytes = bytesOf.get(t) ?? null;
     if (TABLES.includes(t)) counted[t] = { rows, bytes };
     else {
       others.tables++;
@@ -281,13 +276,13 @@ try {
       others.bytes += bytes ?? 0;
     }
   }
-  const page = db.query<{ n: number }, []>("SELECT page_count AS n FROM pragma_page_count()").get()?.n ?? 0;
-  const pageSize = db.query<{ n: number }, []>("SELECT page_size AS n FROM pragma_page_size()").get()?.n ?? 0;
-  say({ part: "tables", fileBytes: page * pageSize, tables: counted, otherTables: others, indexBytes: bytesOf === null ? null : [...bytesOf].filter(([n]) => !tables.includes(n)).reduce((s, [, b]) => s + b, 0) });
+  const dbBytes = Number((await db.get<{ n: number }>("SELECT pg_database_size(current_database())::bigint AS n"))?.n ?? 0);
+  const indexBytes = Number((await db.get<{ n: number }>("SELECT COALESCE(sum(pg_indexes_size(relid)), 0)::bigint AS n FROM pg_catalog.pg_statio_user_tables WHERE schemaname = 'public'"))?.n ?? 0);
+  say({ part: "tables", fileBytes: dbBytes, tables: counted, otherTables: others, indexBytes });
 
   part = "turns";
-  const turns = db.query<{ id: string; kind: string; imported: number; status: string; depth: number }, [string, string]>("SELECT id, kind, imported, status, depth FROM turn WHERE user = ? AND chat = ?").all(user, chat);
-  const path = JSON.parse(row.path) as { user?: boolean; turn?: string | null }[];
+  const turns = await db.all<{ id: string; kind: string; imported: number; status: string; depth: number }>('SELECT id, kind, imported, status, depth FROM turn WHERE "user" = $1 AND chat = $2', [user, chat]);
+  const path = (typeof row.path === "string" ? JSON.parse(row.path) : row.path) as { user?: boolean; turn?: string | null }[];
   const tally = (values: string[]): Record<string, number> => values.reduce<Record<string, number>>((o, v) => ({ ...o, [v]: (o[v] ?? 0) + 1 }), {});
   say({
     part: "turns",
@@ -300,24 +295,22 @@ try {
   });
 
   part = "changes by op";
-  db.run("CREATE TEMP TABLE shape_turn (id TEXT PRIMARY KEY)");
-  const keep = db.query("INSERT INTO shape_turn (id) VALUES (?)");
-  for (const t of turns) keep.run(t.id);
-  const ops = db.query<{ op: string; n: number; total: number; max: number }, [string]>("SELECT op, count(*) AS n, sum(length(value)) AS total, max(length(value)) AS max FROM change WHERE user = ? AND turn IN (SELECT id FROM shape_turn) GROUP BY op").all(user);
+  const turnIdsJson = JSON.stringify(turns.map((t) => t.id));
+  const ops = turns.length === 0 ? [] : await db.all<{ op: string; n: number; total: number; max: number }>('SELECT op, count(*)::int AS n, COALESCE(sum(length(value::text)), 0)::bigint AS total, COALESCE(max(length(value::text)), 0)::int AS max FROM change WHERE "user" = $1 AND turn IN (SELECT jsonb_array_elements_text($2::jsonb)) GROUP BY op', [user, turnIdsJson]);
   const byOp = new Map<string, { count: number; total: number; max: number; ops: number }>();
   for (const o of ops) {
     const name = opName(o.op);
     const was = byOp.get(name) ?? { count: 0, total: 0, max: 0, ops: 0 };
-    byOp.set(name, { count: was.count + o.n, total: was.total + o.total, max: Math.max(was.max, o.max), ops: was.ops + 1 });
+    byOp.set(name, { count: was.count + Number(o.n), total: was.total + Number(o.total), max: Math.max(was.max, Number(o.max)), ops: was.ops + 1 });
   }
   for (const [op, o] of [...byOp].sort((a, b) => b[1].count - a[1].count)) say({ part: "changes by op", op, count: o.count, total: o.total, max: o.max, ...(op === "other" ? { distinctOps: o.ops } : {}) });
-  const lanes = db.query<{ lane: string; n: number }, [string]>("SELECT lane, count(*) AS n FROM change WHERE user = ? AND turn IN (SELECT id FROM shape_turn) GROUP BY lane").all(user);
-  const own = db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM change WHERE user = ? AND chat = ?").get(user, chat)?.n ?? 0;
-  const ofJobs = db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM change WHERE user = ? AND job IS NOT NULL AND turn IN (SELECT id FROM shape_turn)").get(user)?.n ?? 0;
-  say({ part: "changes: lanes", lanes: Object.fromEntries(lanes.map((l) => [fixed(["story", "engine"], l.lane), l.n])), ownChanges: own, ofJobs });
+  const lanes = turns.length === 0 ? [] : await db.all<{ lane: string; n: number }>('SELECT lane, count(*)::int AS n FROM change WHERE "user" = $1 AND turn IN (SELECT jsonb_array_elements_text($2::jsonb)) GROUP BY lane', [user, turnIdsJson]);
+  const own = Number((await db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM change WHERE "user" = $1 AND chat = $2', [user, chat]))?.n ?? 0);
+  const ofJobs = turns.length === 0 ? 0 : Number((await db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM change WHERE "user" = $1 AND job IS NOT NULL AND turn IN (SELECT jsonb_array_elements_text($2::jsonb))', [user, turnIdsJson]))?.n ?? 0);
+  say({ part: "changes: lanes", lanes: Object.fromEntries(lanes.map((l) => [fixed(["story", "engine"], l.lane), Number(l.n)])), ownChanges: own, ofJobs });
 
   part = "changes per turn";
-  const perTurn = new Map(db.query<{ turn: string; n: number }, [string]>("SELECT turn, count(*) AS n FROM change WHERE user = ? AND turn IN (SELECT id FROM shape_turn) GROUP BY turn").all(user).map((r) => [r.turn, r.n]));
+  const perTurn = new Map((turns.length === 0 ? [] : await db.all<{ turn: string; n: number }>('SELECT turn, count(*)::int AS n FROM change WHERE "user" = $1 AND turn IN (SELECT jsonb_array_elements_text($2::jsonb)) GROUP BY turn', [user, turnIdsJson])).map((r) => [r.turn, Number(r.n)]));
   const buckets = { "0": 0, "1-9": 0, "10-99": 0, "100-999": 0, "1000+": 0 };
   let largest = { id: "", n: -1 };
   for (const t of turns) {
@@ -326,57 +319,53 @@ try {
     if (n > largest.n) largest = { id: t.id, n };
   }
   const onPath = path.findIndex((e) => e.turn === largest.id);
-  const largestOps = db.query<{ op: string; n: number; total: number }, [string, string]>("SELECT op, count(*) AS n, sum(length(value)) AS total FROM change WHERE user = ? AND turn = ? GROUP BY op").all(user, largest.id);
+  const largestOps = await db.all<{ op: string; n: number; total: number }>('SELECT op, count(*)::int AS n, COALESCE(sum(length(value::text)), 0)::bigint AS total FROM change WHERE "user" = $1 AND turn = $2 GROUP BY op', [user, largest.id]);
   const largestBy: Record<string, { count: number; total: number }> = {};
   for (const o of largestOps) {
     const r = (largestBy[opName(o.op)] ??= { count: 0, total: 0 });
-    r.count += o.n;
-    r.total += o.total;
+    r.count += Number(o.n);
+    r.total += Number(o.total);
   }
   say({ part: "changes per turn", turns: buckets, largest: largest.n, largestDepth: turns.find((t) => t.id === largest.id)?.depth ?? null, largestOnPath: onPath < 0 ? null : onPath, largestImported: turns.find((t) => t.id === largest.id)?.imported ?? null, largestByOp: largestBy });
 
   part = "imported records";
   try {
-    say({ part: "imported records", ...spread(db.query<{ n: number }, [string, string]>("SELECT length(record) AS n FROM imported_record WHERE user = ? AND chat = ?").all(user, chat).map((r) => r.n)) });
+    say({ part: "imported records", ...spread((await db.all<{ n: number }>('SELECT length(record::text)::int AS n FROM imported_record WHERE "user" = $1 AND chat = $2', [user, chat])).map((r) => Number(r.n))) });
   } catch (error) {
     stopped(error);
   }
 
   part = "snapshots";
-  const prevOf = db.query<{ prev: string | null }, [string, string]>("SELECT prev FROM path_node WHERE user = ? AND key = ?");
   const nodes: string[] = [];
-  for (let at = row.head; at !== null && nodes.length < 1_000_000; at = prevOf.get(user, at)?.prev ?? null) nodes.push(at);
-  db.run("CREATE TEMP TABLE shape_node (key TEXT PRIMARY KEY)");
-  const keepNode = db.query("INSERT OR IGNORE INTO shape_node (key) VALUES (?)");
-  for (const n of nodes) keepNode.run(n);
-  const snaps = (where: string): Record<string, { count: number; total: number; fingerprints: number }> =>
-    Object.fromEntries(
-      db
-        .query<{ kind: string; n: number; total: number; prints: number }, [string]>(`SELECT kind, count(*) AS n, sum(length(state)) AS total, count(DISTINCT fingerprint) AS prints FROM snapshot WHERE user = ? ${where} GROUP BY kind`)
-        .all(user)
-        .map((s) => [fixed(SNAPSHOT_KINDS, s.kind), { count: s.n, total: s.total, fingerprints: s.prints }]),
-    );
-  const parts = db.query<{ n: number; total: number }, [string]>("SELECT count(*) AS n, sum(length(body)) AS total FROM snapshot_part WHERE user = ?").get(user);
-  say({ part: "snapshots", headNodes: nodes.length, onTheChat: snaps("AND node IN (SELECT key FROM shape_node)"), ofTheUser: snaps(""), parts: { count: parts?.n ?? 0, total: parts?.total ?? 0 } });
+  for (let at = row.head; at !== null && nodes.length < 1_000_000; at = (await db.get<{ prev: string | null }>('SELECT prev FROM path_node WHERE "user" = $1 AND key = $2', [user, at]))?.prev ?? null) nodes.push(at);
+  const snaps = async (nodeFilter: string[] | null): Promise<Record<string, { count: number; total: number; fingerprints: number }>> => {
+    if (nodeFilter !== null && nodeFilter.length === 0) return {};
+    const rows = nodeFilter === null
+      ? await db.all<{ kind: string; n: number; total: number; prints: number }>('SELECT kind, count(*)::int AS n, COALESCE(sum(length(state::text)), 0)::bigint AS total, count(DISTINCT fingerprint)::int AS prints FROM snapshot WHERE "user" = $1 GROUP BY kind', [user])
+      : await db.all<{ kind: string; n: number; total: number; prints: number }>('SELECT kind, count(*)::int AS n, COALESCE(sum(length(state::text)), 0)::bigint AS total, count(DISTINCT fingerprint)::int AS prints FROM snapshot WHERE "user" = $1 AND node IN (SELECT jsonb_array_elements_text($2::jsonb)) GROUP BY kind', [user, JSON.stringify(nodeFilter)]);
+    return Object.fromEntries(rows.map((s) => [fixed(SNAPSHOT_KINDS, s.kind), { count: Number(s.n), total: Number(s.total), fingerprints: Number(s.prints) }]));
+  };
+  const parts = await db.get<{ n: number; total: number }>('SELECT count(*)::int AS n, COALESCE(sum(length(body::text)), 0)::bigint AS total FROM snapshot_part WHERE "user" = $1', [user]);
+  say({ part: "snapshots", headNodes: nodes.length, onTheChat: await snaps(nodes), ofTheUser: await snaps(null), parts: { count: Number(parts?.n ?? 0), total: Number(parts?.total ?? 0) } });
 
   part = "world revisions";
-  const files = row.world === null ? [] : db.query<{ file: string; n: number }, [string, string]>("SELECT file, length(bytes) AS n FROM world_part WHERE user = ? AND world = ?").all(user, row.world);
+  const files = row.world === null ? [] : await db.all<{ file: string; n: number }>('SELECT file, octet_length(bytes)::int AS n FROM world_part WHERE "user" = $1 AND world = $2', [user, row.world]);
   const revs = files.filter((f) => f.file.startsWith("rev/"));
-  say({ part: "world revisions", revisions: spread(revs.map((f) => f.n)), otherFiles: spread(files.filter((f) => !f.file.startsWith("rev/")).map((f) => f.n)) });
+  say({ part: "world revisions", revisions: spread(revs.map((f) => Number(f.n))), otherFiles: spread(files.filter((f) => !f.file.startsWith("rev/")).map((f) => Number(f.n))) });
 
   part = "head state";
   await installHistoryLines(shippedTexts());
   const store = openStore({ db, registry, worlds: storedWorlds(db), areas: STORE_AREAS, ...(build === undefined ? {} : { fingerprint: build }), log: () => undefined, handlerFailed: () => undefined });
   const s = store.user(user);
   let began = performance.now();
-  const head = s.headState(chat).state;
+  const head = (await s.headState(chat)).state;
   const foldMs = Math.round(performance.now() - began);
   say({ part: "head state: folded", ms: foldMs, accounts: Object.keys(head.world.accounts).length, tracks: Object.keys(head.world.tracks).length, entities: Object.keys(head.world.entities).length });
   byKind("head state", head.world.entities);
   weightLines("state", [head]);
 
   part = "world revision";
-  const doc = store.env.worlds(head.world.revision);
+  const doc = await store.env.worlds(head.world.revision);
   if (doc !== undefined) {
     byKind("world revision", doc.entities);
     weightLines("world revision", [doc]);
@@ -387,19 +376,19 @@ try {
   const knowledge = { chat: {}, tracking: TAP_DEFAULTS.choices.tracking, narrator: TAP_DEFAULTS.choices.narrator };
   began = performance.now();
   const journal = await journalNotes(store, user, chat, TAP_DEFAULTS.journalMost, { texts, code: (c) => c, key: "shape" });
-  const view = await chatView({ store, user, chat, turn: null, turning: false, offstage: TAP_DEFAULTS.tell, map: MAP_DEFAULTS, knowledge, chips: chipsOf(db, s, user, chat), meter: null, pending: [], clocksMost: TAP_DEFAULTS.clocksMost, staged: null, notCarried: [] });
+  const view = await chatView({ store, user, chat, turn: null, turning: false, offstage: TAP_DEFAULTS.tell, map: MAP_DEFAULTS, knowledge, chips: await chipsOf(db, s, user, chat), meter: null, pending: [], clocksMost: TAP_DEFAULTS.clocksMost, staged: null, notCarried: [] });
   say({ part: "state view: built", ms: Math.round(performance.now() - began), journal: journal.length });
   weightLines("journal notes", [journal]);
   weightLines("state view", [view]);
 
   part = "org page";
   const at = { store, user, chat, turn: null, offstage: TAP_DEFAULTS.tell, map: MAP_DEFAULTS, knowledge };
-  const pages = Object.keys((view.panels[ORGS_SUMMARY_PANEL] ?? {}) as object).map((id) => chatViewItem(at, ORGS_ORG_PANEL, id));
+  const pages = await Promise.all(Object.keys((view.panels[ORGS_SUMMARY_PANEL] ?? {}) as object).map((id) => chatViewItem(at, ORGS_ORG_PANEL, id)));
   say({ part: "org pages", ...spread(pages.map((p) => JSON.stringify(p ?? null).length)) });
   weightLines("org page", pages);
 } catch (error) {
   stopped(error);
   process.exitCode = 1;
 } finally {
-  db.close();
+  await db.close();
 }

@@ -5,7 +5,6 @@
 // reader and handler. Every chat, message and user here is invented.
 
 import { expect } from "bun:test";
-import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { HostTool, ToolCtx, ToolResult } from "../../src/shared/host-contracts";
@@ -20,9 +19,9 @@ import { hashJson } from "../../src/shared/hash";
 import type { StateView } from "../../src/shared/state-view";
 import { MAP_DEFAULTS } from "../../src/shared/map-config";
 import type { WorldDoc } from "../../src/shared/world";
-import { migrateStore, openStore, readPart, type Store, storedWorlds, timeDue, type TurnRow } from "../../src/store";
+import { openStore, readPart, type Store, storedWorlds, timeDue, type TurnRow } from "../../src/store";
 import { Requests } from "../../src/turn/requests";
-import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
+import { openTestPgDb } from "../helpers/pg-test";
 import { asHarnessPasses } from "../story/rig";
 import { callRoute } from "../app/call";
 
@@ -67,6 +66,7 @@ export interface Bed {
   turn(during?: (apply: (operations: JsonObject[]) => Promise<ToolResult>) => Promise<void>, chat?: string, user?: string): Promise<TurnRow>;
   /** The chat's state view, as the page reads it. */
   state(query?: Record<string, string>, user?: string, chat?: string): Promise<StateView>;
+  close(): Promise<void>;
 }
 
 let replies = 0;
@@ -78,11 +78,9 @@ function noLumiverse(): never {
 }
 
 /** `lumiverse`: what puts a message in the chat and starts a reply as him; left out, the bed has no Lumiverse and says so. */
-export function makeBed(lumiverse: PlayDeps["lumiverse"] = noLumiverse): Bed {
-  const db = new Database(":memory:");
-  migrateStore(db);
-  // The turn lane's own tables (requests, runs and their usage, questions, carried chips), as the application has them.
-  for (const step of HARNESS_MIGRATIONS) db.run(step.sql);
+export async function makeBed(lumiverse: PlayDeps["lumiverse"] = noLumiverse): Promise<Bed> {
+  const pg = await openTestPgDb();
+  const db = pg.db;
   const store = openStore({ db, registry: registry(), worlds: storedWorlds(db) });
   // Made last: from here on the database takes writes only through the queue, as in the application.
   const writes = new WriteQueue(db, 10);
@@ -95,7 +93,6 @@ export function makeBed(lumiverse: PlayDeps["lumiverse"] = noLumiverse): Bed {
   const requests = new Requests(db, writes, () => undefined);
   const service = new PlayService({ store, writes, live, db, guidance: GUIDANCE, texts: () => shippedTexts(), turning: (_user, chat) => running.has(chat), settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), requests, lumiverse, writeChatSetting: async () => {}, log: { debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error") } });
   const [stateRoute] = playRoutes(service);
-  const call = { query: new URLSearchParams(), request: new Request("http://rpe.test/"), signal: new AbortController().signal };
 
   return {
     store,
@@ -120,9 +117,9 @@ export function makeBed(lumiverse: PlayDeps["lumiverse"] = noLumiverse): Bed {
       const doc = make(template, template);
       const revision = hashJson(doc);
       const s = store.user(user);
-      await writes.run(() => {
-        s.putWorld(revision, doc);
-        s.createChat({ id: chat, world: doc.id, revision });
+      await writes.run(async () => {
+        await s.putWorld(revision, doc);
+        await s.createChat({ id: chat, world: doc.id, revision });
       });
       return { doc, revision };
     },
@@ -144,6 +141,10 @@ export function makeBed(lumiverse: PlayDeps["lumiverse"] = noLumiverse): Bed {
     },
     async state(query = {}, user = USER, chat = CHAT) {
       return await callRoute(stateRoute, { query, params: { chat }, user });
+    },
+    async close() {
+      await writes.close();
+      await pg.close();
     },
   };
 }

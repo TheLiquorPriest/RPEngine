@@ -13,7 +13,7 @@ import { callRoute } from "../app/call";
 import { CHAT, makeBed, USER } from "./bed";
 
 async function gmRig() {
-  const bed = makeBed();
+  const bed = await makeBed();
   const { doc } = await bed.plays("modern_slice_of_life");
   const routes = gmRoutes({
     store: bed.store,

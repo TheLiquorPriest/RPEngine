@@ -62,7 +62,7 @@ afterEach(() => setSystemTime());
 
 describe("a tap that manages", () => {
   test("is recorded as the player's own, shows in the panels, and its Undo puts the state back", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const newest = await bed.turn();
     bed.listen();
@@ -88,7 +88,7 @@ describe("a tap that manages", () => {
   });
 
   test("makes nothing up: a payment opens the accounts the world gave, as the player's own and established, and its Undo takes the payment back in the books", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     await bed.turn();
     const s = bed.store.user(USER);
@@ -124,7 +124,7 @@ describe("a tap that manages", () => {
   });
 
   test("one payment tap reverses once even when the store receives every member and a repeated id", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const s = bed.store.user(USER);
     const paid = await tap(bed, PAY);
@@ -142,7 +142,7 @@ describe("a tap that manages", () => {
   });
 
   test("undoing the first of two identical payments leaves the other and an intervening GM correction in both accounts", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const s = bed.store.user(USER);
     const head = async () => (await s.headState(CHAT)).state.world;
@@ -185,7 +185,7 @@ describe("a tap that manages", () => {
   });
 
   test("pays someone the world keeps no accounts for with nothing the player did not do: the economy's bookkeeping for them is the world's own and assumed, and the Undo is whole", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await bed.plays("fantasy_town");
     await bed.turn();
     const s = bed.store.user(USER);
@@ -213,7 +213,7 @@ describe("a tap that manages", () => {
   });
 
   test("as the clock's ✎ moves the clock and decides nothing the time between did: a later time is one change, an earlier one today's set-back, and each Undo puts the clock back", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await bed.plays("modern_slice_of_life");
     await bed.turn(async (apply) => {
       await apply([{ op: "pass_time", minutes: 180, source: { from: "prose", message: "msg-reply-hours" } }]);
@@ -237,7 +237,7 @@ describe("a tap that manages", () => {
   });
 
   test("is counted by the next turn's world state among what was changed before it", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     await bed.turn();
     await tap(bed, PAY);
@@ -253,7 +253,7 @@ describe("a tap that manages", () => {
   });
 
   test("as a ✎ moves the player character, and its Undo moves them back", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await bed.plays("fantasy_town");
     await bed.turn();
     const view = await bed.state();
@@ -270,7 +270,7 @@ describe("a tap that manages", () => {
   });
 
   test("as a ✎ of cash, opens the accounts the world gave, and records the correction as the player's", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await bed.plays("mystery_manor");
     await bed.turn();
     const fixed = await tap(bed, { kind: "fix", fix: { entity: doc.pov, field: "cash", value: 5000 } });
@@ -286,7 +286,7 @@ describe("a tap that manages", () => {
   });
 
   test("as a ✎ of cash for someone the world gave no accounts, changes the cash they keep as a field and makes nothing up, and its Undo is whole", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     // The manor's guest, kept by a world made so that they hold no accounts and keep their cash as a field.
     const doc = STARTER_WORLDS.mystery_manor?.("mystery_manor", "mystery_manor");
     if (doc === undefined) throw new Error("no starter world mystery_manor");
@@ -319,7 +319,7 @@ describe("a tap that manages", () => {
   });
 
   test("names no one the player character does not know, in the file's words, and records nothing", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     await bed.turn();
     expect(await tap(bed, { ...PAY, params: { to: "stranger_nobody_knows", amount: 1500 } } as TapAsk)).toMatchObject({ applied: false, undo: null, words: words("names_no_one", { action: "Pay" }) });
@@ -327,7 +327,7 @@ describe("a tap that manages", () => {
   });
 
   test("on another user's chat is refused, and so is the Undo of another user's tap", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     await bed.turn();
     const paid = await tap(bed, PAY);
@@ -341,7 +341,7 @@ describe("a tap that manages", () => {
 
 describe("a tap that needs no turn", () => {
   test("on a chat with no turn yet is recorded all the same, kept with the chat, and shows at once (22172d938: no turn, run or branch refuses an edit of his)", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const before = banked(await bed.state());
     const paid = await tap(bed, PAY);
@@ -353,7 +353,7 @@ describe("a tap that needs no turn", () => {
   });
 
   test("while a turn of the chat runs is recorded all the same, shown now and marked pending until the run ends, and its Undo is pressed at once", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const newest = await bed.turn();
     const before = banked(await bed.state());
@@ -376,7 +376,7 @@ describe("a tap that needs no turn", () => {
   });
 
   test("in a branch with no turn of its own is recorded on the branch's own line: the chat it was branched from keeps its state, and the branch's Undo puts the branch back", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const BRANCH = "chat-foxglove";
     await bed.plays("modern_slice_of_life");
     const shared = await bed.turn();
@@ -408,7 +408,7 @@ describe("native item Undo", () => {
   const batch = (...things: JsonObject[]): TapAsk => ({ kind: "fix", fix: { things, label: "Belongings" }, tell: false });
 
   test("repeated entries for one item reverse together and a later equal write protects the entire other item", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const s = bed.store.user(USER);
     const edit = await tap(bed, batch(
@@ -438,7 +438,7 @@ describe("native item Undo", () => {
   });
 
   test("an item displaced by another item in the batch stays with it, and a GM edit stays whole", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const s = bed.store.user(USER);
     const edit = await tap(bed, batch(rename("pov_watch", "Timer"), { do: "wear", item: "pov_keys", slot: "wrist" }));
@@ -465,7 +465,7 @@ describe("native item Undo", () => {
   });
 
   for (const damage of ["request", "group", "missing", "job", "source", "link"]) test("rejects a batch with unproved " + damage, async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("modern_slice_of_life");
     const edit = await tap(bed, batch(rename("pov_keys", "Spare"), rename("pov_phone", "Handset")));
     const [first, last] = await owned(bed);

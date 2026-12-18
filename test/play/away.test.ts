@@ -20,7 +20,7 @@ const gmChange = (op: string, value: ChangeInput["value"]): ChangeInput => ({ la
 
 describe("one who travelled between realities, on the World page's tree", () => {
   test("is away in the reality left, named with where they went and apart from those at the place, and there in the one reached; home again, it turns about", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     const { doc } = await bed.plays("fantasy_town");
     // A second reality of another stored world: the same town with neither the point of view nor anything theirs or tied to them.
     const town = STARTER_WORLDS.fantasy_town?.("mirror_town", "Mirror Town");

@@ -9,9 +9,8 @@
 // it, and timed as a row of its own; run it again on the same copy and those reads are a fresh process's over the rows a run before
 // stored (the restart he feels), their rows named so. Without it nothing is written, but a copy made before the store kept such rows
 // has their table made on it, as RPE's start makes it.
-// Usage: bun scripts/perf/state-parts.ts <copy of rpe.db> <chat id> [build id the server folds under] [--keep]
+// Usage: bun scripts/perf/state-parts.ts <postgres url> <chat id> [build id the server folds under] [--keep]
 
-import { Database } from "bun:sqlite";
 import { playedWorld } from "../../src/engine/places-in-play";
 import { readPass } from "../../src/engine/read-pass";
 import { createRegistry } from "../../src/engine/registry-impl";
@@ -31,7 +30,8 @@ import { questSliceOf, questViews } from "../../src/quests/record";
 import { trailsOf } from "../../src/quests/trail";
 import { MAP_DEFAULTS } from "../../src/shared/map-config";
 import type { JsonValue } from "../../src/shared/json";
-import { openStore, STORE_MIGRATIONS, storedWorlds } from "../../src/store";
+import { openStore, storedWorlds } from "../../src/store";
+import { openRpePgPool, PgDb } from "../../src/store/postgres";
 import { storeTurnReads, type TurnReadKind, type TurnReadMade } from "../../src/store/turn-reads";
 import type { Turns } from "../../src/turn/lane";
 import { TurnMarks } from "../../src/turn/marks";
@@ -43,20 +43,14 @@ const args = process.argv.slice(2);
 const keeping = args.includes("--keep");
 const [file, chat, build] = args.filter((a) => a !== "--keep");
 if (file === undefined || chat === undefined) {
-  console.error("Usage: bun scripts/perf/state-parts.ts <copy of rpe.db> <chat id> [build id the server folds under] [--keep]");
+  console.error("Usage: bun scripts/perf/state-parts.ts <postgres url> <chat id> [build id the server folds under] [--keep]");
   process.exit(2);
 }
 await installHistoryLines(shippedTexts());
-const tableless = new Database(file, { readonly: true });
-const hasRows = tableless.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_read'").get() !== null;
-tableless.close();
-const db = new Database(file, { readonly: !keeping && hasRows });
-// The store's table of reads kept by node, from its own migration, on a copy made before it.
-const kept = STORE_MIGRATIONS.find((m) => m.version === 17);
-if (!hasRows && kept !== undefined && "sql" in kept) db.run(kept.sql);
+const db = new PgDb(openRpePgPool(file, { max: 2 }), true);
 const registry = createRegistry(ALL_PACKS);
 const store = openStore({ db, registry, worlds: storedWorlds(db), areas: STORE_AREAS, ...(build === undefined ? {} : { fingerprint: build }), log: () => undefined, handlerFailed: () => undefined });
-const user = (db.query("SELECT user FROM chat WHERE id = ?").get(chat) as { user: string } | null)?.user;
+const user = (await db.get<{ user: string }>('SELECT "user" FROM chat WHERE id = $1', [chat]))?.user;
 if (user === undefined) throw new Error(`no chat ${chat} in ${file}`);
 const s = store.user(user);
 const texts = await historyTexts(shippedTexts());
@@ -105,14 +99,18 @@ const timedHeld = async <T>(name: string, work: () => Promise<T>): Promise<T> =>
 };
 
 for (let ask = 0; ask < 2; ask++) {
-  const folded = timed("head state", () => s.headState(chat));
+  const folded = await timedAsync("head state", () => s.headState(chat));
   const state = folded.state.world;
-  const doc = store.env.worlds(state.revision);
+  const doc = await store.env.worlds(state.revision);
   if (doc === undefined) throw new Error(`the revision ${state.revision} is not kept`);
   const world = playedWorld(doc, state);
-  const at = headTurn(s, chat);
-  timed("state at the head turn's start", () => (at === null ? null : s.startOf(at).state.world.clock));
-  timed("chips", () => chipsOf(db, s, user, chat));
+  const at = await headTurn(s, chat);
+  await timedAsync("state at the head turn's start", async () => (at === null ? null : (await s.startOf(at)).state.world.clock));
+  await timedAsync("chips", () => chipsOf(db, s, user, chat));
+  const trails = await timedAsync("quest trails", () => trailsOf(s, store.env, chat, null, world.tracks, state.tracks));
+  void trails;
+  const clocks = await timedAsync("reply clocks", () => replyClocks(s, chat, world, placeOfEntity(state, world.pov), TAP_DEFAULTS.clocksMost));
+  void clocks;
   readPass(() => {
     const ctx = registry.context(world, state);
     const panels: Record<string, JsonValue> = {};
@@ -124,11 +122,9 @@ for (let ask = 0; ask < 2; ask++) {
         panels[view.panel] = { error: error instanceof Error ? error.message : String(error) };
       }
     }
-    timed("quest trails", () => trailsOf(s, store.env, chat, null, world.tracks, state.tracks));
     timed("quest views", () => questViews(world.tracks, questSliceOf(folded.state)));
     const shown = timed("scene", () => scene(world, state, 0, registry));
     timed("hud", () => hud(world, state, panels, ctx));
-    timed("reply clocks", () => replyClocks(s, chat, world, placeOfEntity(state, world.pov), TAP_DEFAULTS.clocksMost));
     timed("controls", () => controls(world, state, shown.sceneType, registry, { chat: {}, tracking: TAP_DEFAULTS.choices.tracking, narrator: TAP_DEFAULTS.choices.narrator }, TAP_DEFAULTS.tell));
     timed("palette", () => palette(world, state, registry));
   });
@@ -138,16 +134,16 @@ for (let ask = 0; ask < 2; ask++) {
 const knowledge = { chat: {}, tracking: TAP_DEFAULTS.choices.tracking, narrator: TAP_DEFAULTS.choices.narrator };
 store.dropCaches();
 for (let ask = 0; ask < 2; ask++) {
-  await timedHeld("the whole state view, the first ask with nothing held", () =>
-    chatView({ store, user, chat, turn: null, turning: false, offstage: TAP_DEFAULTS.tell, map: MAP_DEFAULTS, knowledge, chips: chipsOf(db, s, user, chat), meter: null, pending: [], clocksMost: TAP_DEFAULTS.clocksMost, staged: null, notCarried: [] }),
+  await timedHeld("the whole state view, the first ask with nothing held", async () =>
+    chatView({ store, user, chat, turn: null, turning: false, offstage: TAP_DEFAULTS.tell, map: MAP_DEFAULTS, knowledge, chips: await chipsOf(db, s, user, chat), meter: null, pending: [], clocksMost: TAP_DEFAULTS.clocksMost, staged: null, notCarried: [] }),
   );
 }
 // Each panel read apart as its sheet reads an item when it opens, after the view of the same state (`chatViewItem`): an organization's
 // page (`orgs.org`), who may use a thing (`gear.use`). Every item's first read (all of them, and the slowest alone, each one piece on
 // the thread), then a second read of the slowest, which the view's key keeps.
 const at = { store, user, chat, turn: null, offstage: TAP_DEFAULTS.tell, map: MAP_DEFAULTS, knowledge };
-const head = s.headState(chat).state.world;
-const headDoc = store.env.worlds(head.revision);
+const head = (await s.headState(chat)).state.world;
+const headDoc = await store.env.worlds(head.revision);
 for (const def of registry.views) {
   const items = def.apart === true ? def.items : undefined;
   if (items === undefined || headDoc === undefined) continue;
@@ -156,7 +152,7 @@ for (const def of registry.views) {
   let all = { ms: 0, kb: 0 };
   for (const id of ids) {
     const began = performance.now();
-    const item = chatViewItem(at, def.panel, id);
+    const item = await chatViewItem(at, def.panel, id);
     const ms = performance.now() - began;
     const kb = JSON.stringify(item).length / 1024;
     all = { ms: all.ms + ms, kb: all.kb + kb };
@@ -164,7 +160,7 @@ for (const def of registry.views) {
   }
   if (slowest.id === "") continue;
   const began = performance.now();
-  chatViewItem(at, def.panel, slowest.id);
+  await chatViewItem(at, def.panel, slowest.id);
   times.set(`${def.panel} read apart: one item, the slowest of ${ids.length}`, { cold: Math.round(slowest.ms), warm: Math.round(performance.now() - began), kb: Math.round(slowest.kb) });
   times.set(`${def.panel} read apart: every item, one read each (${ids.length})`, { cold: Math.round(all.ms), warm: null, kb: Math.round(all.kb) });
 }
@@ -172,19 +168,19 @@ for (const def of registry.views) {
 // the view (`GET …/state/journal`), and the lines under the newest 20 replies (`GET …/replies`). A first read takes each turn's from its
 // node's row, else works it out from the turn's state (the oldest's fold runs on this thread, where the server gives it a worker); the
 // second finds them in memory. With `--keep` what they worked out is stored after them, as RPE's write queue stores it.
-const over = db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM turn_read WHERE user = ?").get(user)?.n ? ", over the rows a run before stored" : "";
+const over = Number((await db.get<{ n: number }>('SELECT count(*)::int AS n FROM turn_read WHERE "user" = $1', [user]))?.n ?? 0) ? ", over the rows a run before stored" : "";
 const made: [TurnReadKind, ReadonlyMap<string, TurnReadMade>][] = [];
 const keep = keeping ? (_: unknown, __: string, kind: TurnReadKind, rows: ReadonlyMap<string, TurnReadMade>): void => void (rows.size > 0 && made.push([kind, rows])) : undefined;
 for (let ask = 0; ask < 2; ask++) await timedHeld(`the Journal's notes read apart (100 turns)${over}`, () => journalNotes(store, user, chat, TAP_DEFAULTS.journalMost, { texts, code: (c) => c, key: "probe" }, keep));
-const writes = { run: async <T>(write: (on: Database) => T): Promise<T> => write(db) };
-const turns = { store, marks: new TurnMarks(db, writes as never), runs: new Runs(db, writes) } as unknown as Pick<Turns, "store" | "marks" | "runs">;
-const newest = s
-  .path(chat)
+const writes = { run: async <T>(write: (on: PgDb) => T | Promise<T>): Promise<T> => await write(db) };
+const turns = { store, marks: new TurnMarks(db, writes as never), runs: new Runs(db, writes as never) } as unknown as Pick<Turns, "store" | "marks" | "runs">;
+const newest = (await s.path(chat))
   .filter((e) => !e.user && e.turn !== null)
   .slice(-20)
   .map((e) => e.message);
 for (let ask = 0; ask < 2; ask++) await timedHeld(`the newest 20 replies' lines read apart${over}`, () => replyLines(turns, user, chat, newest, undefined, { texts, key: "probe" }, keep));
-if (made.length > 0) timed("storing what the notes' and the lines' reads worked out", () => db.transaction(() => made.forEach(([kind, rows]) => storeTurnReads(store, user, kind, rows)))());
+if (made.length > 0) await timedAsync("storing what the notes' and the lines' reads worked out", () => db.tx(async () => { for (const [kind, rows] of made) await storeTurnReads(store, user, kind, rows); }));
 const rows = [...times].map(([part, t]) => ({ part, ...t })).sort((a, b) => (b.warm ?? b.cold) - (a.warm ?? a.cold));
 for (const row of rows) console.log(JSON.stringify(row));
-console.log(JSON.stringify({ total: { cold: rows.reduce((n, r) => n + r.cold, 0), warm: rows.reduce((n, r) => n + (r.warm ?? 0), 0) }, tracks: Object.keys(store.env.worlds(s.headState(chat).state.world.revision)?.tracks ?? {}).length }));
+console.log(JSON.stringify({ total: { cold: rows.reduce((n, r) => n + r.cold, 0), warm: rows.reduce((n, r) => n + (r.warm ?? 0), 0) }, tracks: Object.keys((await store.env.worlds((await s.headState(chat)).state.world.revision))?.tracks ?? {}).length }));
+await db.close();

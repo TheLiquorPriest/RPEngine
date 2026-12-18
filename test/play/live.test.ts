@@ -23,7 +23,7 @@ function settled(): Promise<void> {
 
 describe("the end of a run", () => {
   test("tells the chat's followers its state changed, after the run's end, once a page has read the chat", async () => {
-    const bed = makeBed();
+    const bed = await makeBed();
     await bed.plays("fantasy_town");
     bed.listen();
     bed.live.publish(CHAT, traced(RUN_ENDED));
