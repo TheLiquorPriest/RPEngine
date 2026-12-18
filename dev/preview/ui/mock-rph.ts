@@ -48,8 +48,13 @@ function view(id: string, conversationId = 1) {
 
 function conversation(id: string, child = 1) {
   const snapshot = view(id, child);
-  const items: ContextInventory["items"] = snapshot.entries.map(({ id: entryId }, i) => ({
-    entryId, tokens: [24, 108, 34, 1258, 452, 44][i], omitted: false,
+  const items: ContextInventory["items"] = snapshot.entries.map((entry, i) => ({
+    entryId: entry.id,
+    kind: entry.kind === "pi.user" ? "user" : entry.kind === "pi.assistant" ? "assistant" : "tool_result",
+    inContext: true,
+    tokens: [24, 108, 34, 1258, 452, 44][i],
+    omitted: false,
+    preview: typeof entry.model?.[0]?.content === "string" ? entry.model[0].content.slice(0, 80) : "Preview entry",
     attachment: ([undefined, "reference", undefined, "required_read", "required_outlined"] as const)[i],
   }));
   return {
@@ -218,6 +223,42 @@ const facet = defineFacet(host => host.serve(CatalogContract, () => ({
   getSession: async ({ id }) => catalog.find(row => row.id === id) ?? null,
   createSession: async ({ kind, title, scope }) => add("new-" + catalog.length, kind ?? "assistant", title ?? "", scope ?? {}),
   updateSession: unsupported, archiveSession: unsupported, deleteSession: unsupported, retryWorker: unsupported, migrateLegacy: unsupported,
+  readConversation: async ({ id, conversationId = 1 }) => {
+    const row = catalog.find(r => r.id === id);
+    if (!row) return null;
+    const snap = view(id, conversationId);
+    const conv = conversation(id, conversationId);
+    const c = company();
+    return {
+      session: row,
+      conversationId,
+      view: snap as unknown as never,
+      entries: snap.entries as unknown as never,
+      hasEarlier: Boolean(snap.before),
+      taskGraph: { tasks: {} },
+      actors: id.startsWith("story-") ? c.actors : [],
+      rooms: id.startsWith("story-") ? c.rooms.filter(r => r.id !== c.knot) : [],
+      pendingApprovals: [],
+      pendingQuestions: [],
+      contextInventory: conv.contextInventory.value,
+      activeRun: false,
+      provenance: {},
+    } as unknown as never;
+  },
+  readContextInventory: async ({ id, conversationId = 1 }) => conversation(id, conversationId).contextInventory.value,
+  readActors: async ({ id }) => (id.startsWith("story-") ? company().actors : []),
+  readRooms: async ({ id, roomId }) => {
+    const c = company();
+    const rooms = id.startsWith("story-") ? c.rooms.filter(r => r.id !== c.knot) : [];
+    return { rooms, ...(roomId ? { messages: c.messages.filter(m => m.roomId === roomId) } : {}) };
+  },
+  readStandingSummary: async () => null,
+  listCompactions: async () => [],
+  readUsageWindow: async ({ id, conversationId = 1 }) => ({
+    sessionId: id,
+    conversationId,
+    contextInventory: conversation(id, conversationId).contextInventory.value,
+  }),
 })));
 await server.load([{ name: "preview-catalog", facet }], context);
 

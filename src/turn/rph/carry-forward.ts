@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readdir, lstat } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { openLegacyReader, prepareLegacySeat, readLegacyDoc } from "rp-harness";
+import { openLegacyReader, readLegacyDoc } from "rp-harness";
 import type { App } from "../../app";
 import type { RphService } from "./service";
 
@@ -12,10 +12,8 @@ type Identity = {
 };
 type Seat = { path: string; user: string; chat: string | null; character?: string; session?: string };
 
-// Executed in the existing application worker pool. The harness verifies an existing backup,
-// VACUUMs a missing one to a temporary sibling, and commits the checkpoint and receipt together.
-export async function prepareSeat(path: string, dataDir: string) {
-  await prepareLegacySeat(path, dataDir);
+// Strictly read-only inspection of a legacy SQLite seat's rph.key bindings (never mutates SQLite).
+export async function prepareSeat(path: string, _dataDir: string) {
   const db = await openLegacyReader(path);
   try {
     const keys: Record<string, number> = Object.create(null);

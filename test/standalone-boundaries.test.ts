@@ -210,6 +210,8 @@ describe("the standalone application's boundaries", () => {
           // LumiAH is the fence's (test/removal/fence.ts), judged through every chain of what stays.
         } else if (spec.startsWith("@earendil-works/")) {
           violations.push(`${rel}: pi is reached through the harness package, not directly (${spec})`);
+        } else if (spec === "postgres") {
+          if (sandboxed) violations.push(`${rel} (${zone}): ${spec} belongs to the server`);
         } else if (spec === "preact" || spec.startsWith("preact/")) {
           if (zone !== "ui") violations.push(`${rel} (${zone}): ${spec} belongs to the pages`);
         } else if (spec === "lumiverse-spindle-types") {
