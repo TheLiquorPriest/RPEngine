@@ -37,7 +37,7 @@ describe("RPE app core on PostgreSQL (W2)", () => {
     });
     expect(res.status).toBe(200);
     const storage = (await res.json()) as { mode: string; status: string; database: string; imports: unknown[] };
-    expect(storage.mode).toBe("local");
+    expect(storage.mode).toBe(pg.handle.mode);
     expect(storage.status).toBe("healthy");
     expect(storage.database).toBe(pg.database);
     expect(Array.isArray(storage.imports)).toBe(true);
