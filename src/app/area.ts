@@ -66,9 +66,9 @@ export function appArea(takes?: AppTakes): Area {
           mount: (at: App) => {
             takes.opened(at);
             running = serviceOps(at, takes.turns);
-            kept = backupOps(at.paths, at.now, takes.stores, at.auth);
+            kept = backupOps(at.paths, at.now, takes.stores, at.auth, at.db);
             at.routes.add("service", serviceRoutes(at, takes.turns, running));
-            at.routes.add("backups", backupsRoutes(at.paths, at.now, takes.stores, kept, at.auth));
+            at.routes.add("backups", backupsRoutes(at.paths, at.now, takes.stores, kept, at.auth, at.db));
             at.routes.add("switches", switchesRoutes(at.db, () => at.hooks.listFiles()));
             at.routes.add("signin", signinRoutes(signinDeps(at, takes.accounts ?? null)));
           },

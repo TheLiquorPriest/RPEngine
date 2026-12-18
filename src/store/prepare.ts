@@ -23,18 +23,26 @@ export function letGo(): Promise<void> {
 export async function inStretches<I, T>(
   items: readonly I[],
   work: (item: I) => T | Promise<T>,
-  around: (stretch: () => Promise<void>) => Promise<void> | void = (stretch) => stretch(),
+  around?: (stretch: () => void) => void,
 ): Promise<T[]> {
   const out: T[] = [];
   let at = 0;
   while (at < items.length) {
     const began = performance.now();
     const startAt = at;
-    await around(async () => {
+    if (around) {
+      const pending: Array<T | Promise<T>> = [];
+      around(() => {
+        for (; at < items.length && (at === startAt || performance.now() - began < STRETCH_MS); at++) {
+          pending.push(work(items[at] as I));
+        }
+      });
+      for (const item of pending) out.push(await item);
+    } else {
       for (; at < items.length && (at === startAt || performance.now() - began < STRETCH_MS); at++) {
         out.push(await work(items[at] as I));
       }
-    });
+    }
     if (at < items.length) await letGo();
   }
   return out;

@@ -6,6 +6,7 @@
 import { exclusive } from "./recovery/operation";
 import { readdir, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
+import type { PgDb } from "../store/postgres";
 import type { Auth } from "./auth";
 import { walk } from "./archive";
 import { backupName, heldStore, isDatabase, makeBackup, observeBackup, sessionOfStore, type StoreCopier } from "./backup";
@@ -78,12 +79,12 @@ export const backupMade = shape.named(
 export type BackupMadeReply = Infer<typeof backupMade>;
 
 /** What `rpe backup` would put in an archive now: the database as its file stands, and every file of the tree but the links and the stores another process holds alone now (the app's own copies through RPH). */
-async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | undefined, auth?: Auth): Promise<Infer<typeof backupPlan>> {
+async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | undefined, auth?: Auth, db?: PgDb): Promise<Infer<typeof backupPlan>> {
   try {
     return await exclusive(paths.root, "backup", async () => {
-      const observer = await observeBackup(paths, auth, stores);
+      const observer = await observeBackup(paths, auth, stores, db);
       try { return await scanBackup(paths, now, observer, stores); }
-      finally { observer.close(); }
+      finally { await observer.close(); }
     });
   } catch {
     throw new RouteError(409, "unavailable");
@@ -125,9 +126,10 @@ async function scanBackup(paths: DataPaths, now: number, observer: Awaited<Retur
 }
 
 /** A backup made by the running app, at `out` or in the backups folder, as a route answers it; a refusal in words. */
-async function madeHere(paths: DataPaths, now: number, out: string | undefined, stores: StoreCopier | undefined, auth?: Auth): Promise<BackupMadeReply> {
+async function madeHere(paths: DataPaths, now: number, out: string | undefined, stores: StoreCopier | undefined, auth?: Auth, db?: PgDb): Promise<BackupMadeReply> {
   try {
-    const made = await exclusive(paths.root, "backup", () => makeBackup(paths, now, out, stores, auth));
+    const activePg = db?.connectionUrl ? { connectionUrl: db.connectionUrl, db } : undefined;
+    const made = await exclusive(paths.root, "backup", () => makeBackup(paths, now, out, stores, auth, activePg));
     return { name: basename(made.path), path: made.path, bytes: made.bytes, files: made.files, sha256: made.sha256, skipped: made.skipped };
   } catch (error) {
     const exists = error instanceof Error && "code" in error && error.code === "EEXIST";
@@ -148,11 +150,11 @@ export interface BackupOps {
   make(): Promise<BackupMadeReply>;
 }
 
-export function backupOps(paths: DataPaths, now: () => number, stores?: StoreCopier, auth?: Auth): BackupOps {
+export function backupOps(paths: DataPaths, now: () => number, stores?: StoreCopier, auth?: Auth, db?: PgDb): BackupOps {
   return {
     list: async () => ({ folder: paths.backups, items: await listBackups(paths.backups) }),
-    plan: () => planBackup(paths, now(), stores, auth),
-    make: () => madeHere(paths, now(), undefined, stores, auth),
+    plan: () => planBackup(paths, now(), stores, auth, db),
+    make: () => madeHere(paths, now(), undefined, stores, auth, db),
   };
 }
 
@@ -161,8 +163,8 @@ export function backupOps(paths: DataPaths, now: () => number, stores?: StoreCop
  * makes); and the command line's own, by which `rpe backup` beside the running app has the app make it. `stores` copies each session's
  * store through RPH, so a backup the app makes holds every one, open or not.
  */
-export function backupsRoutes(paths: DataPaths, now: () => number, stores?: StoreCopier, ops?: BackupOps, auth?: Auth) {
-  const backup = ops ?? backupOps(paths, now, stores, auth);
+export function backupsRoutes(paths: DataPaths, now: () => number, stores?: StoreCopier, ops?: BackupOps, auth?: Auth, db?: PgDb) {
+  const backup = ops ?? backupOps(paths, now, stores, auth, db);
   return [
     route({
       method: "GET",
@@ -199,7 +201,7 @@ export function backupsRoutes(paths: DataPaths, now: () => number, stores?: Stor
       does: "Makes the backup `rpe backup` asks for while RPE runs: the archive Make a backup now makes, at the file the command line names or in the backups folder, every session's store in it, open or not. Refused where a file is at that name already.",
       body: shape.named("BackupAsk", "Where the archive goes: a file that must not exist yet, its folder there; the backups folder under a name from the time where left out.", shape.object({ out: shape.optional(shape.text({ blank: false }), "The archive's absolute path.") })),
       reply: backupMade,
-      handle: ({ body }) => madeHere(paths, now(), body.out, stores, auth),
+      handle: ({ body }) => madeHere(paths, now(), body.out, stores, auth, db),
     }),
   ] as const;
 }
