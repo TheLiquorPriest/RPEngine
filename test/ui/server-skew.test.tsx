@@ -222,7 +222,9 @@ describe("the drawer against RPE 3.2.1.3.06", () => {
     const shell = await drawer(rpe);
     expect(words(shell.nav())).toContain("Live");
     // What that RPE left waiting is said, read as it sends it (no moved files, no configs to carry).
-    expect(words(shell.root.querySelector(".rpe-notices"))).toContain("An update changed a shipped file you keep your own copy of");
+    const notices = shell.root.querySelector(".rpe-notices");
+    expect(words(notices)).toContain("1 updated file to review");
+    expect(words(notices?.querySelector(".rpe-update button") ?? null)).toBe("Review");
     await shell.tap("Runtime");
     expect(shell.route.get().page).toBe("runtime");
     const runtime = shell.root.querySelector('[data-page="runtime"]');
@@ -320,6 +322,32 @@ function notes(version: string, next: string | null, text: string, caution?: str
 
 const buildsRoute = "GET /api/v1/status/builds";
 const buildsAnswer = (builds: BuildsStatus) => ({ name: "rpe", version: OLD, started: 1, builds });
+
+test("Runtime reads database health only after builds agree and stays usable without the route", async () => {
+  const rpe = oldRpe();
+  const storage = "GET /api/v1/status/storage";
+  const reads = () => rpe.asked.filter(a => a.key === storage);
+  const shell = await drawer(rpe, PAGES, { page: "runtime" });
+  const panel = () => shell.root.querySelector("[data-database-status]");
+  try {
+    expect(reads()).toHaveLength(0);
+    expect(panel()).toBeNull();
+    const current: BuildsStatus = { ...OLD_BUILDS, running: NEW, agree: true, restart: "none", update: null, words: "Updated" };
+    rpe.taken[buildsRoute] = () => ({ ...buildsAnswer(current), version: NEW, started: 2 });
+    rpe.taken[storage] = () => ({ mode: "local", status: "healthy", transport: "unix-socket", database: "rpe", imports: [] });
+    await act(() => rpe.client.reconnect());
+    await settled();
+    expect(reads()).toHaveLength(1);
+    expect(words(panel())).toContain("Local PostgreSQL (Healthy)");
+    delete rpe.taken[storage];
+    await act(() => shell.button("Refresh status").click());
+    await settled();
+    expect(reads()).toHaveLength(2);
+    expect(panel()).toBeNull();
+    expect(shell.root.querySelector("[data-page-failed]")).toBeNull();
+    expect(shell.button("Update now")).toBeDefined();
+  } finally { await shell.close(); }
+});
 
 test("page skew compares the paired Harness even at the same Engine commit", () => {
   const { running } = slots(releases());
@@ -520,8 +548,8 @@ test("the drawer recovers outside the disabled frame, leaves the draft mounted a
 });
 
 test("the compact strip stays on the first handshake, unknown relay, running relay and Direct", async () => {
-  expect(RECOVERY_CSS).toMatch(/@container drawer \(width < 680px\)\s*\{\s*\.rpe-recovery-strip\{flex-wrap:nowrap\}/);
-  expect(RECOVERY_CSS).toContain(".rpe-recovery-strip>.rpe-recovery-compact{display:block;min-width:0;white-space:nowrap");
+  expect(RECOVERY_CSS).toMatch(/^\s*\.rpe-recovery-strip\{[^}]*flex-wrap:nowrap[;}]/);
+  expect(RECOVERY_CSS).toContain(".rpe-recovery-strip .rpe-recovery-compact{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}");
   const rpe = oldRpe();
   const state = createStore<ClientState>({ phase: "connecting" });
   let reads = 0;
@@ -548,14 +576,14 @@ test("the compact strip stays on the first handshake, unknown relay, running rel
   try {
     await act(() => render(<AppContext.Provider value={app}><RecoveryStrip link={link} trigger={{ current: null }} /></AppContext.Provider>, root as unknown as HTMLElement));
     await settled();
-    expect(label()).toBe("Connecting");
+    expect(label()).toBe("Reconnecting · Unknown");
     await act(() => state.set({ phase: "relay", why: "busy" }));
     await settled();
     expect(reads).toBe(2);
-    expect(label()).toBe("Via Lumiverse · Unknown");
+    expect(label()).toBe("Relay · Unknown");
     await act(() => tick());
     await settled();
-    expect(label()).toBe("Via Lumiverse · Running");
+    expect(label()).toBe("Relay · Running");
     await act(() => state.set({ phase: "direct", address: "https://engine.example" }));
     expect(label()).toBe("Direct · Running");
     expect(elapsed).toBeLessThan(1000);

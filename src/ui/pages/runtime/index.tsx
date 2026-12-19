@@ -204,8 +204,12 @@ export function RuntimePage(props: { route?: Route }) {
   }, [restarted]);
   // Where the newest update stands, stage by stage: the service (and the room an update needs) is read again each time it moves.
   const update = JSON.stringify([builds.reply?.started, (builds.updated ?? builds.reply?.builds ?? null)?.update?.stages.map((s) => `${s.stage} ${s.state}`) ?? []]);
+  // Keep the upgrade path on the routes the running build can answer.
+  const database = builds.reply?.builds.agree === true
+    ? <DatabasePanel key={restarted} onBackup={() => app.go({ page: "storage", chat: route.chat ?? null, at: ["backup"] })} />
+    : null;
   return (
-    <RuntimeView database={<DatabasePanel key={restarted} onBackup={() => app.go({ page: "storage", chat: route.chat ?? null, at: ["backup"] })} />} builds={builds} reader={reader} onUpdate={() => reader?.update()} session={session} names={names} {...(app.build === undefined ? {} : { build: app.build })} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
+    <RuntimeView database={database} builds={builds} reader={reader} onUpdate={() => reader?.update()} session={session} names={names} {...(app.build === undefined ? {} : { build: app.build })} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
       <LogPart route={route} reload={restarted} />
       <TimingsPart chat={route.chat ?? null} />
     </RuntimeView>

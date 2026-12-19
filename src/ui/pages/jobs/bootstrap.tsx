@@ -5,11 +5,10 @@
 // a run or its state changed.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { JobView } from "../../../shared/api";
+import type { ChatsReply, JobView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Section } from "../../../frontend/components";
 import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
-import type { ChatsReply } from "../../../shared/api";
 import { useJobRead } from "./requests";
 import { type AnswerWord, type BootstrapReader, type BootstrapShown, BootstrapView, NO_BOOTSTRAP, QuestionView, readBootstrap } from "../bootstrap";
 
@@ -40,7 +39,11 @@ function ChatBootstrap(props: { chat: string }) {
 }
 
 /** The bootstrap of the chat open, or of any chat he picks. */
-export function BootstrapPart(props: { chat: string | null; chats: ChatsReply | null; problem: string | null }) {
+export function BootstrapPart(props: { chat: string | null; chats?: ChatsReply | null; problem?: string | null }) {
+  const { client } = useApp();
+  // Jobs owns the list even while it is loading (null). Only the standalone route omits it.
+  const own = useJobRead(props.chats === undefined ? signal => client.call("GET /api/v1/chats", {}, { signal, singleAttempt: true }) : null, []);
+  const { chats = own.value, problem = own.problem } = props;
   const [picked, setPicked] = useState<string | null>(null);
   const chat = picked ?? props.chat;
   return (
@@ -49,14 +52,14 @@ export function BootstrapPart(props: { chat: string | null; chats: ChatsReply | 
         <span class="label">The chat</span>
         <select class="lre-input" value={chat ?? ""} onChange={(e) => setPicked((e.currentTarget as HTMLSelectElement).value || null)}>
           <option value="">choose a chat</option>
-          {(props.chats?.chats ?? []).map((c) => (
+          {(chats?.chats ?? []).map((c) => (
             <option key={c.id} value={c.id}>
               {c.name === "" ? c.id : c.name}
             </option>
           ))}
         </select>
       </label>
-      {props.problem === null ? null : <p class="rpe-line">{props.problem}</p>}
+      {problem === null ? null : <p class="rpe-line">{problem}</p>}
       {chat === null ? <p class="lre-muted rpe-line">Pick a chat to see how far its record stands and to start a bootstrap job for it.</p> : <ChatBootstrap key={chat} chat={chat} />}
     </Section>
   );

@@ -4,6 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { Button, Section } from "../../../frontend/components";
 import type { StorageStatus } from "../../../shared/api";
 import { useApp } from "../../app";
+import { NoSuchRoute } from "../../client";
 import { useRead } from "../../reading";
 import { bytesWords, counted } from "../../words";
 import { Skeleton, wallTime } from "../usage/presentation";
@@ -72,9 +73,14 @@ export function DatabaseView(props: {
 export function DatabasePanel(props: { inventory?: { bytes: number | undefined; failed: boolean }; onBackup(): void }) {
   const { client } = useApp();
   const [measure, setMeasure] = useState(false);
-  const status = useRead(() => client.call("GET /api/v1/status/storage", {}), [client]);
+  const status = useRead(() => client.call("GET /api/v1/status/storage", {}).catch((error: unknown) => {
+    // Older servers can agree on a build without having this optional status route.
+    if (error instanceof NoSuchRoute) return undefined;
+    throw error;
+  }), [client]);
   const size = useRead(measure ? () => client.call("GET /api/v1/storage", {}, { query: { limit: 1 } }) : null, [measure, client]);
   useEffect(() => client.onReset(status.again), [client, status.again]);
+  if (status.value === undefined) return null;
   return (
     <DatabaseView status={status.value} failed={status.problem !== null}
       bytes={props.inventory?.bytes ?? size.value?.database} sizeFailed={props.inventory?.failed ?? (size.problem !== null)}

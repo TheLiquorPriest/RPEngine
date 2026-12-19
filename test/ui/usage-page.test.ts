@@ -338,7 +338,7 @@ describe("where a turn's tokens went, on the Turn page", () => {
     expect(first).toContain("Call 1");
     expect(first).toContain("leading the turn");
     expect(first).toContain("model-gull on conn-harbor, high effort");
-    expect(first).toContain("9,000 in (8,200 written to it for its long lifetime) · 300 out (120 reasoning) · weighs 18,700 · Unpriced (cost not recorded) · asked the cache's long lifetime");
+    expect(first).toContain("9,000 in (8,200 written to it for its long lifetime) · 300 out (120 reasoning) · 18,700 weighted tokens · Unpriced (cost not recorded) · asked the cache's long lifetime");
     expect(first).toContain("its opening block 1,500 · the chat's prompt: lore 2,000 · the briefing: world-state 1,900 (tokens by RPH's own estimate)");
     // The Author's second call went out after the reply was released, and read nothing from a cache it had written: both are marked, the cold write with why.
     expect(calls.map((e) => [e.props["data-call"], e.props["data-after-reply"] ?? "no", e.props["data-cold"] ?? "no"])).toEqual([
@@ -371,7 +371,7 @@ describe("where a turn's tokens went, on the Turn page", () => {
     expect(text).not.toContain("$0.00");
     expect(textOf(elements(tree).find((e) => e.props["data-weighs"] !== undefined)?.props.children)).toBe("31,270");
     expect(text).toContain("The jobs its runs started, each with its own use, which is not among the turn's.");
-    expect(text).toContain("Completed2,500 in · 800 out · weighs 6,500 · Unpriced (cost not recorded)1 call");
+    expect(text).toContain("Completed2,500 in · 800 out · 6,500 weighted tokens · Unpriced (cost not recorded)1 call");
   });
 
   test("a turn none of whose calls is kept says so, and one whose rows were read in says each call carries its totals alone", async () => {
@@ -398,8 +398,8 @@ describe("where a turn's tokens went, on the Turn page", () => {
     const tree = expand(h(TurnsView, { turns: [row], more: false, loading: false, problem: null, onOpen: () => undefined, onMore: () => undefined }));
     const line = elements(tree).find((e) => e.props["data-turn"] === TURN);
     const words = textOf(line?.props.children).replace(/\s+/g, " ");
-    expect(words).toContain("weighs 31,270");
-    expect(textOf(elements(tree).find((e) => e.props["data-turn-jobs"] !== undefined)?.props.children)).toBe("The job it started: 1 call · 2,500 in · 800 out · weighs 6,500 · Unpriced (cost not recorded)");
+    expect(words).toContain("31,270 weighted tokens");
+    expect(textOf(elements(tree).find((e) => e.props["data-turn-jobs"] !== undefined)?.props.children)).toBe("The job it started: 1 call · 2,500 in · 800 out · 6,500 weighted tokens · Unpriced (cost not recorded)");
     expect(words).not.toContain("historian");
     expect(row.weighted).toEqual({ runs: 31_270, jobs: { [JOB]: 6_500 } });
   });
@@ -477,7 +477,7 @@ describe("the preview's stand-in answers", () => {
     turn.usage = { calls: 3, input: 7_000, cacheRead: 1_500, cacheWrite: 500, output: 340, cost: { input: 0.007, cacheRead: 0.00045, cacheWrite: 0.001875, output: 0.0036, total: 0.032925, billed: 1 } };
     const { text: turnText } = turnView(turn, { use });
     expect(turnText).toContain("$0.0329");
-    expect(turnText).toContain("provider-billed $0.02 (1 call), reckoned $0.0129 (2 calls)");
+    expect(turnText).toContain("provider-billed $0.02 (1 call), estimated $0.0129 (2 calls)");
     expect(turnText).toContain("answer ($0.0030)");
 
     // Pre-build turn with `preBuildUsage: true` and `costKnown: false` never prints "$0.00" and explicitly says Pre-build.

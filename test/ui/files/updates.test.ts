@@ -49,13 +49,13 @@ describe("what an update left waiting, on the pages", () => {
   test("the notice above every page says how many copies stand behind and opens the list; it says nothing while none waits", () => {
     let opened = 0;
     const many = expand(h(UpdatesNotice, { waiting: 3, onList: () => opened++ }));
-    expect(textOf(many)).toContain("An update changed 3 shipped files you keep your own copy of");
-    expect(textOf(many)).toContain("Your copies stand as you left them, so what the update brought does not reach your agents until you take it.");
-    press(many, "See them");
+    expect(textOf(many)).toContain("3 updated files to review");
+    expect(elements(many)[0]?.props.title).toContain("Your copies are unchanged.");
+    press(many, "Review");
     expect(opened).toBe(1);
     const one = textOf(expand(h(UpdatesNotice, { waiting: 1, onList: () => undefined })));
-    expect(one).toContain("An update changed a shipped file you keep your own copy of");
-    expect(one).toContain("Your copy stands as you left it");
+    expect(one).toContain("1 updated file to review");
+    expect(one).toContain("Review");
     expect(textOf(expand(h(UpdatesNotice, { waiting: 0, onList: () => undefined })))).toBe("");
     // On the list itself the notice offers no way to it.
     expect(elements(expand(h(UpdatesNotice, { waiting: 2, onList: null }))).some((e) => e.type === "button")).toBe(false);
@@ -208,8 +208,10 @@ describe("what an update left waiting, on the pages", () => {
     const TAKEN = waits("@global/SWIPE.md", { shipped: null, gone: true, moved: { ...moved, to: "@global/.workflows/swipe.md", taken: true, configs: [], readBy: ["author"] } });
     const BLOCKED = waits("@character/SWIPE.md", { chat: CHAT, chats: [CHAT], level: "character", character: "wren-alder-charwren", shipped: null, gone: true, moved: { ...moved, to: "@character/workflows/swipe.md", blocked: "RPE cannot change stack.off without losing your comments." } });
     const TURN = waits("@global/TURN.md", { splitInto: ["@shipped/workflows/full.md", "@shipped/workflows/direct.md"] });
-    const notice = textOf(expand(h(UpdatesNotice, { waiting: 4, moved: 3, onList: () => undefined })));
-    expect(notice).toContain("An update changed 4 shipped files you keep your own copy of; 3 of them moved to a new name");
+    const notice = expand(h(UpdatesNotice, { waiting: 4, moved: 3, onList: () => undefined }));
+    expect(textOf(notice)).toContain("4 updated files to review");
+    expect(textOf(notice)).toContain("Review");
+    expect(elements(notice)[0]?.props.title).toContain("3 renamed files");
 
     const { client, asked } = askingClient();
     let last: FilesShown = NO_FILES;
@@ -263,9 +265,11 @@ describe("what an update left waiting, on the pages", () => {
   test("a config whose settings name a file that moved is its own row, counted in the notice, and carried at his press or with every clean one", async () => {
     const CONFIG = { chat: null, chats: [], path: "@global/RPE-global.yml", level: "global" as const, character: null, folder: null, hash: "hash-of-config", names: [{ key: "stack.off" as const, entry: "SWIPE", to: "workflows/swipe", from: "@shipped/SWIPE.md", moved: "@shipped/workflows/swipe.md" }] };
     const notice = textOf(expand(h(UpdatesNotice, { waiting: 0, settings: 1, onList: () => undefined })));
-    expect(notice).toContain("The settings of one of your configs name a shipped file that moved to a new name");
-    expect(notice).toContain("no longer reach it under its new name until you carry them");
-    expect(textOf(expand(h(UpdatesNotice, { waiting: 2, settings: 3, onList: () => undefined })))).toContain("An update changed 2 shipped files you keep your own copy of; the settings of 3 of your configs name shipped files that moved to new names");
+    expect(notice).toContain("1 changed setting to review");
+    expect(notice).toContain("Review");
+    const mixed = expand(h(UpdatesNotice, { waiting: 2, settings: 3, onList: () => undefined }));
+    expect(textOf(mixed)).toContain("2 updated files to review");
+    expect(elements(mixed)[0]?.props.title).toContain("3 settings to review");
 
     const { client, asked } = askingClient();
     let last: FilesShown = NO_FILES;
