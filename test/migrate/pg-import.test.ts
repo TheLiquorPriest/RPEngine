@@ -178,6 +178,61 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("converts legacy NUL key separators, strips stray text NULs and preserves binary zeros", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rpe-pg-nul-"));
+    try {
+      const sqlitePath = join(dir, "rpe.db");
+      const bytes = new Uint8Array([0, 65, 0, 255, 0]);
+      const indexTable = "CREATE TABLE index_doc (id TEXT PRIMARY KEY, scope TEXT NOT NULL)";
+      {
+        using legacy = new Database(sqlitePath, { create: true });
+        legacy.exec(`
+          CREATE TABLE migration_put (user TEXT, what TEXT, print TEXT, PRIMARY KEY (user, what));
+          CREATE TABLE turn_ledger_meta (user TEXT, turn TEXT, kind TEXT, key TEXT, value TEXT, PRIMARY KEY (user, turn, kind, key));
+          CREATE TABLE turn_read (user TEXT, node TEXT, kind TEXT, fingerprint TEXT, key TEXT, value TEXT, PRIMARY KEY (user, node, kind));
+          CREATE TABLE world_part (user TEXT, world TEXT, file TEXT, bytes BLOB, sha256 TEXT, created INTEGER, PRIMARY KEY (user, world, file));
+          ${indexTable};
+        `);
+        // Stripping the separators would collapse the first two primary keys.
+        legacy.run("INSERT INTO migration_put VALUES ('u1', ?, '1'), ('u1', ?, '2'), ('u1', ?, '3'), ('u1', ?, '4')",
+          ["chat setting cfg\0k1", "chat setting cf\0gk1", "pin cfg\0f\0a", "value c1\0name"]);
+        legacy.run("INSERT INTO turn_ledger_meta VALUES ('u1', 't1', 'overwritten_later', ?, ?)",
+          ["who\u0000t1\u0000100\u0000abcd", "pré\0fix\0"]);
+        legacy.run("INSERT INTO turn_read VALUES ('u1', 'n1', 'notes', 'fp', ?, '[]')", ["wording\0m1\0words"]);
+        legacy.run("INSERT INTO index_doc VALUES (?, ?)", ["state\0c1\0facts\0f1", "c1\0facts"]);
+        legacy.run("INSERT INTO world_part VALUES ('u1', 'w1', 'map.bin', ?, ?, 100)", [bytes, sha256Of(bytes)]);
+      }
+      const before = await sha256(sqlitePath);
+      const pg = await openTestPgDb();
+      try {
+        // The current schema uses rpe_fts_* tables. Exercise both legacy index columns when present.
+        await pg.db.exec(indexTable);
+        const imported = await importSqliteRpeToPostgres({ sqlitePath, db: pg.db });
+        expect(imported).toMatchObject({
+          skipped: false, warnings: [], totalRows: 8,
+          counts: { migration_put: 4, turn_ledger_meta: 1, turn_read: 1, index_doc: 1, world_part: 1 },
+        });
+        expect(await pg.db.all("SELECT what FROM migration_put ORDER BY print")).toEqual([
+          { what: "chat setting cfg\u001fk1" }, { what: "chat setting cf\u001fgk1" },
+          { what: "pin cfg\u001ff\u001fa" }, { what: "value c1\u001fname" },
+        ]);
+        expect(await pg.db.get("SELECT key, value FROM turn_ledger_meta")).toEqual({
+          key: "who\u001ft1\u001f100\u001fabcd", value: "préfix",
+        });
+        expect(await pg.db.get("SELECT key FROM turn_read")).toEqual({ key: "wording\u001fm1\u001fwords" });
+        expect(await pg.db.get("SELECT id, scope FROM index_doc")).toEqual({ id: "state\u001fc1\u001ffacts\u001ff1", scope: "c1\u001ffacts" });
+        const part = await pg.db.get<{ bytes: Uint8Array }>("SELECT bytes FROM world_part");
+        expect(Buffer.from(bytes).equals(part!.bytes)).toBeTrue();
+        expect(await sha256(sqlitePath)).toBe(before);
+      } finally {
+        await pg.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("hashes rpe.db in 1 MiB chunks and imports large world revisions in 4 MiB batches", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rpe-pg-parts-"));
     try {

@@ -54,6 +54,14 @@ export interface PgMigrationImportRecord {
 
 const RAW_TITLE_RE = /^(?:talk|chat|session|assistant|thread|standing|actor|room|conv|conversation|run|job|work|item)[-_]?[0-9a-f-]{6,}$/i;
 const CHILD_FK_TABLES = new Set(["dependency_choice", "effect_receipt"]);
+// In these columns a legacy NUL separates key parts. Dropping it can merge distinct keys.
+const COMPOSITE_KEY_COLUMNS = new Set([
+  "migration_put.what",
+  "turn_ledger_meta.key",
+  "turn_read.key",
+  "index_doc.id",
+  "index_doc.scope",
+]);
 const BATCH_ROWS = 400;
 const BATCH_BYTES = 4 * 1024 * 1024;
 
@@ -94,7 +102,7 @@ function orderImportTables(tables: string[]): string[] {
   return [...parents, ...children];
 }
 
-function normalizePgValue(value: unknown, pgType: string): PgParam {
+function normalizePgValue(value: unknown, pgType: string, table: string, col: string): PgParam {
   if (value === null || value === undefined) return null;
   if (value instanceof Uint8Array) return value;
   if (typeof value === "boolean") return pgType === "boolean" ? value : value ? 1 : 0;
@@ -115,9 +123,10 @@ function normalizePgValue(value: unknown, pgType: string): PgParam {
       const n = Number(value);
       return Number.isFinite(n) ? n : 0;
     }
-    return value;
   }
-  return String(value);
+  const text = typeof value === "string" ? value : String(value);
+  if (!text.includes("\0")) return text;
+  return text.replaceAll("\0", COMPOSITE_KEY_COLUMNS.has(`${table}.${col}`) ? "\u001f" : "");
 }
 
 async function importTable(
@@ -151,7 +160,7 @@ async function importTable(
     const values: PgParam[] = [];
     let rowBytes = columns.length * 4; // Length prefix for each parameter.
     for (const col of columns) {
-      const value = normalizePgValue(row[col], colTypes.get(col) ?? "text");
+      const value = normalizePgValue(row[col], colTypes.get(col) ?? "text", table, col);
       values.push(value);
       rowBytes += value instanceof Uint8Array ? value.byteLength
         : typeof value === "string" ? Buffer.byteLength(value, "utf8") : 16;
