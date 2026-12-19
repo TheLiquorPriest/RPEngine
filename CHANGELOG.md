@@ -2,6 +2,22 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.3.02 "Camellia" (alpha), 19 Dec 2026
+
+Carries RPH 2.1.1.12.01 "Nobottle" on Pi 1.10.0.
+
+### Changed
+
+- Re-engineered the one-way SQLite-to-PostgreSQL importer for multi-gigabyte databases: each table now imports inside its own checkpointed PostgreSQL transaction so restarts resume where an interrupted import stopped instead of re-reading earlier tables, and warm restarts check the saved import receipt and file size before hashing `rpe.db`, skipping completed imports in milliseconds.
+- Recorded a durable completion receipt for legacy session carry-forward so warm restarts skip re-scanning legacy session folders and files, while direct upgrades from `3.2.2` import newly discovered legacy session partitions into PostgreSQL automatically.
+- Optimized the harness SQLite migrator for multi-gigabyte shared session databases by indexing lightweight document headers without loading document bodies up front, skipping unowned `rph.read-index` cache rows, streaming selected partition documents in bounded `<= 4 MiB` pages, and batching revision replay.
+
+### Mended
+
+- Authorized previously approved (`on` and `off`) rows in the `switch` table strictly inside the `switch` import transaction so upgrading an installation with active CLI-approved switches succeeds without weakening the switch guard on any subsequent operation.
+- Sealed `0`-conversation and unmatched legacy session seats cleanly during migration so both seat and index receipts finish with zero errors and subsequent restarts skip re-import immediately.
+- Added read-only legacy SQLite preflight checks to `rpe check` so schema constraint issues or unreadable legacy indexes are caught before swapping onto an update.
+
 ## 4.1.1.3.01 "Camellia" (alpha), 19 Dec 2026
 
 Carries RPH 2.1.1.12.00 "Nobottle" on Pi 1.10.0.
