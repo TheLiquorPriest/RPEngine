@@ -30,6 +30,91 @@ Each row says when a change is in force: at the setting's next use, from the nex
 
 What each agent thinks at and may spend, its tools, and how its sessions are kept and compacted.
 
+### What each agent runs on
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.connection` | none (as the profile in force, else its definition, says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Connection: The connection this agent runs on, by its name or id, in place of the profile's and its definition's; default for your default connection. |
+| `agents.<definition>.model` | none (its connection's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Model: The model this agent is sent on its connection, by the model's id, in place of the profile's and the connection's own. |
+
+### The profile in force
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `profile` | none (no profile in force) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Profile: The profile in force at this level, supplying default connection, model, and effort rows for agents that do not set their own. |
+
+### Profiles: what many agents run on
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `profiles.<profile>.<selector>.connection` | none (the definition's or default connection) | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Profile row connection: The connection a profile row selects for matching agents. |
+| `profiles.<profile>.<selector>.model` | none (the connection's own model) | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Profile row model: The model a profile row selects for matching agents. |
+| `profiles.<profile>.<selector>.effort` | none (the connection's own effort) | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Profile row effort: The reasoning effort a profile row selects for matching agents. |
+
+### Effort and limits, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.effort` | none (its connection's) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Effort: How hard this agent's model reasons, in place of the profile's and its definition's effort: off to max; a level its model does not have is the nearest it has. |
+| `agents.<definition>.limits.calls` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Calls: Model calls this agent may make in one stretch of its work; past it its work ends at this limit. Below 1: At 0 this agent makes no call: its work ends as it starts. |
+| `agents.<definition>.limits.tokensIn` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tokens sent: Tokens this agent's calls may send in one stretch of its work. Below 1: At 0 no call of this agent can be sent. |
+| `agents.<definition>.limits.tokensOut` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tokens written: Tokens this agent's model may write in one stretch of its work. Below 1: At 0 this agent's model can write nothing. |
+| `agents.<definition>.limits.seconds` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Time: Seconds one stretch of this agent's work may take. Below 1: At 0 this agent's work ends as it starts. |
+| `agents.<definition>.limits.callTokensIn` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tokens sent in a call: Tokens one call of this agent may send, as estimated before it is sent. Below 1: At 0 no call of this agent can be sent. |
+| `agents.<definition>.limits.callTokensOut` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tokens written in a call: Tokens the answer to one call of this agent may take. Below 1: At 0 no answer of this agent can be written. |
+| `agents.<definition>.limits.callSeconds` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Time for a call: Seconds one call of this agent may take, apart from the wait on a silent answer. Below 1: At 0 every call of this agent ends as it starts. |
+| `agents.<definition>.limits.toolRounds` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tool rounds: Answers of this agent that call tools, in one stretch of its work. Below 1: At 0 this agent's work ends at its first answer that calls a tool. |
+| `agents.<definition>.limits.toolsPerAnswer` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tool calls in an answer: Tool calls one answer of this agent may make; the calls past it are answered and not run. Below 1: At 0 no tool call of this agent is run. |
+| `agents.<definition>.limits.toolsAtOnce` | none (as limits.toolsAtOnce says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tool calls at once: This agent's tool calls of one answer that run at the same time; one more waits for a place. |
+| `agents.<definition>.limits.messages` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Messages after its first answer: Messages this agent may be sent after its first answer, as a sub-agent; one past it is answered and the agent is not run. |
+
+### Jobs, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.jobs.profile` | none (no profile of its own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Profile as a job's agent: The profile this agent runs on as a job's first agent, over the agent's own settings and the profile in force; a name no profile has is no profile. |
+| `agents.<definition>.jobs.atOnce` | none (no limit of its own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Jobs of this agent at once: Jobs whose first agent is this agent that run at the same time, across all your chats; a job started past it waits for a place. |
+
+### Sampling, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.sampling.temperature` | none (the provider's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Temperature: The temperature every call of this agent is made with; unset, its provider's own. Above 2: Most providers take a temperature of at most 2; one that takes less refuses the call. |
+| `agents.<definition>.sampling.topP` | none (the provider's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Top P: The top P every call of this agent is made with, where its provider takes one; unset, its provider's own. |
+| `agents.<definition>.sampling.topK` | none (the provider's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Top K: The top K every call of this agent is made with, where its provider takes one; unset, its provider's own. |
+| `agents.<definition>.sampling.frequencyPenalty` | none (the provider's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Frequency penalty: The frequency penalty every call of this agent is made with, where its provider takes one; unset, its provider's own. Below -2: Most providers take a frequency penalty from -2 to 2; one that takes less refuses the call. Above 2: Most providers take a frequency penalty from -2 to 2; one that takes less refuses the call. |
+| `agents.<definition>.sampling.presencePenalty` | none (the provider's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Presence penalty: The presence penalty every call of this agent is made with, where its provider takes one; unset, its provider's own. Below -2: Most providers take a presence penalty from -2 to 2; one that takes less refuses the call. Above 2: Most providers take a presence penalty from -2 to 2; one that takes less refuses the call. |
+| `agents.<definition>.sampling.repetitionPenalty` | none (the provider's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Repetition penalty: The repetition penalty every call of this agent is made with, where its provider takes one; unset, its provider's own. |
+
+### The prompt cache, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.cacheRetention` | none (as its connection's, else calls.cacheRetention) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Prompt cache retention of an agent: How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. |
+
+### Deferred answers, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.deferred` | none (as its connection's, else calls.deferred) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Ask for deferred answers for an agent: Whether this agent's background calls ask for a deferred answer (on or off), in place of its connection's setting and calls.deferred. |
+
+### Standing sessions, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.hearsAtWork` | none (as its definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Hears words while at work: On: words someone waits on reach this agent's session at its next request while at work. Off: they wait for its next piece of work. |
+| `agents.<definition>.sizes.thinkingCrosses` | none (as its definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Thinking carried to the next piece: On: this agent's own thinking carries into its next piece of work. Off: thinking is kept by name and each new piece starts without it. |
+| `agents.<definition>.sizes.tellTokens` | none (never told) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Told its size at: The tokens past which this agent's session is told what it holds and its largest things, once in a turn. |
+| `agents.<definition>.sizes.tellAtSceneEnd` | none (as its definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Shown what it holds when a scene closes: On: when a scene closes, this agent's session is shown once what it holds, each thing with its size. |
+| `agents.<definition>.sizes.compactAtCloseTokens` | none (nothing summarized at a close) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Older work summarized at a turn's close, above: The tokens above which, at a turn's close, the oldest pieces of this agent's work are summarized until it is under. |
+| `agents.<definition>.sizes.compactAtWorkTokens` | none (only when a request would not fit its model) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Older work summarized in the middle of work, above: The tokens above which, in the middle of work, the oldest pieces of this agent's work are summarized until it is under. |
+
+### Skills, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.skills` | none (as its definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Skills: How each skill stands before this agent by name, * for every skill not named: off, listed, brief, always, or when. |
+
 ### Limits on a turn's work
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |

@@ -89,6 +89,7 @@ export async function readRecord(client: Pick<RpeClient, "call">, id: string, si
     signal, singleAttempt: true, query: { chat, turn, session, generation },
   });
   signal.throwIfAborted();
+  if ("joined" in reply) throw new RpeError(409, "stale");
   const job = reply.job;
   const target = jobTarget(job);
   if (!job?.scope || !job.usage || job.id !== id || scope && !matches(job, scope) || generation && target?.generation !== generation)
