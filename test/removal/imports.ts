@@ -272,7 +272,7 @@ export function scan(source: string): { loads: Load[]; unread: Unread[] } {
       }
       continue;
     }
-    if (tok.text === "require" && is(t[k + 1], "punct", "(") && !is(prev, "id", "function")) dynamicArg(k + 1, "require");
+    if (tok.text === "require" && is(t[k + 1], "punct", "(") && !(prev?.kind === "id" && ["function", "private", "public", "protected", "static", "async", "override"].includes(prev.text))) dynamicArg(k + 1, "require");
   }
   return { loads, unread };
 }
