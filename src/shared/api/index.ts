@@ -6796,6 +6796,30 @@ export interface WorldIndexRow {
   draftVersion?: number;
 }
 
+/** A world with its current working copy counts and active chats. */
+export interface WorldIndexSummaryRow {
+  /** The world's id. */
+  id: string;
+  /** Its name. */
+  name: string;
+  /** Its head revision. */
+  head: string;
+  /** The World Info book an earlier build kept for it; null for none. */
+  loreBookId: string | null;
+  /** Every revision, oldest first. */
+  revisions: string[];
+  /** The count of its working copy while no draft is stored. */
+  draftVersion?: number;
+  /** Last edit in milliseconds since 1970. */
+  editedAt?: number;
+  /** Entities in the working copy. */
+  entityCount?: number;
+  /** Places in the working copy. */
+  placeCount?: number;
+  /** Chats currently playing this world. */
+  activeChats?: number;
+}
+
 /** One row of Browse: its ref and id, its name, its kind's label (a quest's kind; null for a place), the level it sits in (ref and name; null for a quest), the nearest place above it (ref and name; null where none is), its tier (people, things, groups and records), whether it is gone, and for a quest whether it is open and the stage a world's quest stands on (null for a quest the story opened, and for anything else). */
 export interface WorldKindRow {
   ref: string;
@@ -10853,7 +10877,7 @@ export interface ApiRoutes {
     params: Record<string, never>;
     query: Record<string, never>;
     body: undefined;
-    reply: { worlds: WorldIndexRow[] };
+    reply: { worlds: WorldIndexSummaryRow[] };
     paged: false;
     long: false;
     joined: false;

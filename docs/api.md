@@ -4384,7 +4384,7 @@ His worlds, by name.
 | Params | none |
 | Query | none |
 | Body | none |
-| Reply | `{ worlds: WorldIndexRow[] }` |
+| Reply | `{ worlds: WorldIndexSummaryRow[] }` |
 
 ### `POST /api/v1/worlds`
 
@@ -16286,6 +16286,35 @@ export interface WorldIndexRow {
   revisions: string[];
   /** The count of its working copy while no draft is stored. */
   draftVersion?: number;
+}
+```
+
+### `WorldIndexSummaryRow`
+
+A world with its current working copy counts and active chats.
+
+```ts
+export interface WorldIndexSummaryRow {
+  /** The world's id. */
+  id: string;
+  /** Its name. */
+  name: string;
+  /** Its head revision. */
+  head: string;
+  /** The World Info book an earlier build kept for it; null for none. */
+  loreBookId: string | null;
+  /** Every revision, oldest first. */
+  revisions: string[];
+  /** The count of its working copy while no draft is stored. */
+  draftVersion?: number;
+  /** Last edit in milliseconds since 1970. */
+  editedAt?: number;
+  /** Entities in the working copy. */
+  entityCount?: number;
+  /** Places in the working copy. */
+  placeCount?: number;
+  /** Chats currently playing this world. */
+  activeChats?: number;
 }
 ```
 
