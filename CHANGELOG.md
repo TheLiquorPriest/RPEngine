@@ -4,7 +4,7 @@ What each published build of RPE added, changed and mended, newest first, in the
 
 ## 4.1.1.3.00 "Camellia" (alpha), 19 Dec 2026
 
-Carries RPH 2.1.1.11.00 "Scary" on Pi 1.10.0.
+Carries RPH 2.1.1.12.00 "Nobottle" on Pi 1.10.0.
 
 ### Added
 
