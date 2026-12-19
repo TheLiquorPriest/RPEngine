@@ -1,0 +1,523 @@
+// CORE §§5.2, 6–7, API ch. 3 and RPH §§2–3. Real branch, multiplex and projected read paths.
+import { expect, test } from "bun:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createSession } from "@earendil-works/pi-durable";
+import { bindLineage, createChannel, initSessionLineage, MuxArtifactDocFamily, MuxArtifactPartDocFamily,
+  MuxSeatsDocToken, registerSeat } from "pi-multiplex";
+import { openPostgresStorage } from "rp-harness";
+import { openV5TestDb } from "../helpers/pg-v5";
+import { KernelSupervisor } from "../../src/supervisor";
+import type { TurnSituation } from "../../src/kernel/types";
+import { runPhaseA0Barrier, runPhaseA1Turn, drainSettlement, runPhaseB1Settlement, runPhaseB2Consolidation,
+  parseFiveChannelInput, inputForSeat, sanitizeProseAndExtractSpeakers, compileSeatPrompt, type SeatPrompt,
+  runAcpPersonaIsolationProbe, assertAcpSeatAllowed, assertSeatRoomAllowed,
+  assertSeatToolAllowed, assertSeatLayerAllowed, SEAT_EPISTEMIC_MATRIX,
+  dispatchTurnSituation, registerPipelineReads, readChronicleWindow, readTurnForensics, compareTakes, selectTake,
+  starTake, pruneUnstarredTakes, reviseTurn, swipeTurn, runUnplayedCatchup, deleteTurnFromSeq,
+  recoverTurn, recordInterruptedTurn, recoverPhaseA1Turn, type SituationAction, type TurnInput,
+  type TurnHost, type Beat } from "../../src/pipeline";
+
+const branch = { worldId: "isles", branchId: "east" };
+const start = { ...branch, expectedHeadSeq: 0 };
+const narrator = (prose: string, partName = "dock"): Beat => ({ prose, partName, authorSeatId: "narrator", placeId: "pier" });
+const cast = [{ canonicalName: "Reed", entityId: "reed", speakerColor: "#369" }];
+async function fixture() {
+  const db = await openV5TestDb();
+  const { sql } = db;
+  try {
+    await sql`INSERT INTO rpe_v5.rpe_world(world_id,title,forged_sovereignty,default_sovereignty,created_at,updated_at)
+      VALUES('isles','Isles','{}','{}',1,1)`;
+    await sql`INSERT INTO rpe_v5.rpe_branch(world_id,branch_id,lineage_path,disposition,label,sovereignty_profile,rph_session_id,created_at,updated_at)
+      VALUES('isles','east','east','live','East','{"master":0.5}','room',1,1)`;
+    await sql`INSERT INTO rpe_v5.rpe_reality(world_id,branch_id,reality_id,label,source_kind,source_world_id,clock_epoch_ms)
+      VALUES('isles','east','r1','Here','world_revision','isles',1000)`;
+    const storage = await openPostgresStorage(sql, "room");
+    const session = createSession(storage);
+    await session.commit(async tx => {
+      await initSessionLineage(tx, { sessionId: "room" });
+      const members = ["author", "keeper", "clerk", "narrator"];
+      for (const id of members) await registerSeat(tx, { id, name: id, kind: "pi_agent" });
+      await createChannel(tx, { id: "company", archetype: "backstage", members });
+    }, BACKGROUND_CONTEXT);
+    const host: TurnHost = {
+      session, context: BACKGROUND_CONTEXT, author: "author", keeper: "keeper", clerk: "clerk", company: "company",
+      multiplex: { id: "room", async bind(tx, ctx) { await bindLineage(tx, storage, ctx); } },
+      async canonCheck(plan) {
+        const [lock] = await sql`SELECT 1 FROM rpe_v5.rpe_protected_unknown WHERE world_id=${plan.worldId}
+          AND status='locked' AND subject=${plan.prefix ?? ""} LIMIT 1`;
+        return lock ? "LOCKED_UNKNOWN" : "clear";
+      },
+      play: plan => [narrator(`At ${plan.endClock}, the bell rang.`)],
+    };
+    return { sql, host, session, async [Symbol.asyncDispose]() {
+      try { await session.close(BACKGROUND_CONTEXT); } finally { await db.close(); }
+    } };
+  } catch (error) { await db.close(); throw error; }
+}
+
+test("production releases edited parts before later play, records media and friction, settles ticks and indexes beats", async () => {
+  await using f = await fixture();
+  const { sql, session, host } = f;
+  await sql`INSERT INTO rpe_v5.rpe_wiki_article(world_id,branch_id,slug,title,entity_id,markdown_template,activation_rule,updated_at)
+    VALUES('isles','east','reed','Reed','reed','[[pier#bell|Bell]]','{}',0)`;
+  await sql`INSERT INTO rpe_v5.rpe_media_asset VALUES('abc','image/png',1,1,1,NULL,'abc',1)`;
+  const order: string[] = [];
+  const schedule = { entityId: "reed", blueprintId: "weather", scheduleId: "noon", periodKey: "day1",
+    componentId: "wind", semver: "1.0.0", changes: { speed: 3 } };
+  const turn = await runPhaseA1Turn(sql, { ...start, rawInput: "**wait** Ring it.", advanceMs: 20, cast,
+    outline: ["First", "Last"], schedules: [schedule, schedule], pictures: [
+      { mediaSha256: "abc", state: "kept", visibility: { public: true } },
+      { mediaSha256: "abc", state: "lost", visibility: {} }],
+    friction: [{ actor: "author", surface: "wind", needed: "gust", instead: "breeze" }],
+  }, { ...host, async *play(plan) {
+    expect((await session.snapshot(MuxArtifactDocFamily, plan.outlineId!, host.context))?.locked).toBe(true);
+    yield { ...narrator("Reed: \"Listen.\""), mode: "campfire" };
+    order.push("last played");
+    yield { ...narrator("Wind.", "wind"), witnesses: [{ actorId: "reed", clarity: "muffled", perceivedText: "Wind" }] };
+  }, editor: async part => part.prose.replace("Listen", "Hush"),
+  async onRelease(part, doc) {
+    order.push(part.partName);
+    const durable = await session.snapshot(MuxArtifactPartDocFamily, doc.id + ":" + part.partName, host.context);
+    expect(durable?.content).toBe(part.prose);
+    expect(doc.releasedThroughPart).toBe(part.partName);
+  } });
+  expect(order).toEqual(["dock", "last played", "wind"]);
+  expect(turn.workflow).toBe("production");
+  expect(turn.artifact).toMatchObject({ locked: true, signOffs: ["author"], revision: 8 });
+  expect(turn.beats[0].speakerSpans[0].speakerColor).toBe("#369");
+  expect(await sql`SELECT picture_ledger_state FROM rpe_v5.rpe_media_binding`).toHaveLength(2);
+  expect((await sql`SELECT summary FROM rpe_v5.rpe_engine_friction`)[0].summary).toBe("gust");
+  expect(await drainSettlement(host,"post_release_b1")).toHaveLength(1);
+  const b1 = await runPhaseB1Settlement(sql, turn);
+  console.log("B1 ms", b1.elapsedMs);
+  expect(b1).toMatchObject({ status: "settled", ticks: 1, articles: 1 });
+  expect(b1.elapsedMs).toBeLessThan(500);
+  expect((await runPhaseB1Settlement(sql, turn)).ticks).toBe(0);
+  expect((await sql`SELECT to_slug,section_anchor FROM rpe_v5.rpe_wiki_backlink`)[0])
+    .toMatchObject({ to_slug: "pier", section_anchor: "bell" });
+  expect(await drainSettlement(host,"post_release_b2")).toHaveLength(1);
+  const hooks: string[] = [];
+  const b2 = await runPhaseB2Consolidation(sql, turn, {
+    reflect: async rows => { hooks.push(rows[0].perceivedText); },
+    embed: async rows => { hooks.push(String(rows.length)); },
+  });
+  expect(hooks).toEqual(["Wind", "2"]);
+  expect(b2).toMatchObject({ indexed: 2, sensory: 1, status: "settled" });
+  expect((await sql`SELECT body_text FROM rpe_v5.rpe_search_chunk WHERE body_text LIKE 'Reed%'`)[0].body_text).toContain("Hush");
+});
+
+test("prior B1 drains, adjacency, actor and inspected entity settle selectively at A.0", async () => {
+  await using f = await fixture();
+  const { sql, host } = f;
+  await sql`INSERT INTO rpe_v5.rpe_portal VALUES ('isles','east','gate',0,'r1','inn','r1','pier',NULL,true,'{}',NULL,false)`;
+  const first = await runPhaseA1Turn(sql, { ...start,
+    promises: ["pier", "hill", "road"].map(placeId => ({ placeId, summary: placeId, entityIds: [placeId+"-key"],
+      delivery: { available: true } })) }, { ...host, play: () => [ { ...narrator("The bell."),
+        witnesses: [{ actorId: "reed", clarity: "clear", perceivedText: "Bell" }] } ] });
+  const next = { ...branch, expectedHeadSeq: 1 };
+  expect((await runPhaseA0Barrier(sql, next)).promises).toBe(0);
+  await sql`INSERT INTO rpe_v5.rpe_cast_sensory_inbox
+    SELECT gen_random_uuid(),'east','r1',name,1,0,NULL,'clear','Waves','heard_waiting' FROM unnest(ARRAY['jay','fin']) name`;
+  const barrier = await runPhaseA0Barrier(sql, { ...next, placeIds: ["inn"], actorIds: ["jay"], entityIds: ["road-key"] });
+  console.log("A.0 SQL ms", barrier.intersectionMs, "total ms", barrier.elapsedMs);
+  expect(barrier).toMatchObject({ promises: 2, sensory: 2 });
+  expect(barrier.intersectionMs).toBeLessThan(5);
+  expect((await sql`SELECT actor_id FROM rpe_v5.rpe_cast_sensory_inbox WHERE encoding_state='heard_waiting'`)
+    .map(r => r.actor_id)).toEqual(["fin"]);
+  expect(await runPhaseB2Consolidation(sql, first)).toMatchObject({ promises: 1, sensory: 1 });
+  await expect(runPhaseA1Turn(sql, start, host)).rejects.toThrow("head_seq_conflict");
+});
+
+test("A.1 keeps Channel 1 private and pure OOC is a ruling even with a contrary override", async () => {
+  const parsed = parseFiveChannelInput('**"Not yet."** "Go!" moves [Close POV] (((OOC: faster)))');
+  expect(parsed.thought).toEqual({ text: '"Not yet."', firewalledToPov: true });
+  expect(parsed.oocMode).toBe("turn_direction");
+  expect(parseFiveChannelInput("(((OOC)))").oocMode).toBe("pure_ruling");
+  expect(inputForSeat(parsed,"Ensemble")).toEqual({ story: '"Go!" moves' });
+  expect(inputForSeat(parsed,"Narrator",true).thought).toBe('"Not yet."');
+  expect(inputForSeat(parsed,"Author").proseGuidance).toBe("Close POV");
+  expect(parseFiveChannelInput("moves", { action: "stops" },undefined,"directive").directive).toBe("stops");
+  expect(parseFiveChannelInput("moves",{},undefined,"leave_out").diegeticText).toBe("");
+  await using f = await fixture();
+  const turn = await runPhaseA1Turn(f.sql,{ ...start, rawInput: "(((OOC: Tide?)))", advanceMs: 9000,
+    workflowOverride: "production" }, { ...f.host, play() { throw new Error("diegetic"); },
+    ruling: async query => ({ answer: query + " Low.", canon: { tide: "low" } }) });
+  expect(turn).toMatchObject({ workflow: "ruling", answer: "Tide? Low.", beats: [], worldClockMs: 1000 });
+  const page = await readChronicleWindow(f.sql,branch);
+  expect(page.items[0]).toMatchObject({ beats: [], rulingAnswer: "Tide? Low." });
+  expect((await f.sql`SELECT clock_epoch_ms FROM rpe_v5.rpe_reality`)[0].clock_epoch_ms).toBe(1000);
+  expect(await f.sql`SELECT * FROM rpe_v5.rpe_chronicle_beat`).toHaveLength(0);
+});
+
+test("clean Markdown, semantic color offsets and four monotonic prompt zones with exact break", () => {
+  const clean = sanitizeProseAndExtractSpeakers('⚓ <thinking>test<internal>hidden</internal></thinking><font color="#369">“Here.”</font>',cast);
+  expect(clean.proseLiteral).toBe("⚓ “Here.”");
+  const span = clean.speakerSpans[0];
+  expect(clean.proseLiteral.slice(span.start,span.end)).toBe("“Here.”");
+  expect(span).toMatchObject({ speakerColor: "#369",speakerEntityId: "reed" });
+  expect(Object.isFrozen(span)).toBe(true);
+  const input: SeatPrompt = { roleGuidance: "Voice", guidanceFragments: ["Sails"], toolSchemas: ["say"],
+    identity: { originLens: "Sea", tier3Self: "Steady" }, sceneFrame: "Inn", topology: "Pier", digests: ["Day"],
+    wiki: [{ id: "law",promptSlot: "WORLD_LAW",content: "Tradition" },
+      { id: "crowd",promptSlot: "OUTLET:local",content: "Crew" },
+      { id: "tone",promptSlot: "POST_HISTORY_CRAFT",content: "Hint" }],
+    tier1Slots: Array(20).fill("Want"), tier2Memories: Array(20).fill("Yesterday"), worldClockMs: 12,
+    sensoryReceipts: ["Bell"], newestBeat: "Now" };
+  const first = compileSeatPrompt(input,{ provider: "anthropic" });
+  expect(first.breakdown.map(b => b.cacheBreakpointApplied)).toEqual([true,true,true,false]);
+  expect(first.blocks.filter(b => b.slot === "tier1")).toHaveLength(12);
+  expect(first.blocks.filter(b => b.slot === "tier2")).toHaveLength(8);
+  expect(first.blocks.filter(b => b.id.startsWith("wiki/")).map(b => b.zone)).toEqual([1,2,3]);
+  expect(compileSeatPrompt({ ...input, sceneFrame: "Loft" },{}, first).prefixBreak)
+    .toMatchObject({ zone: 2, blockIds: ["scene/0"] });
+  expect(compileSeatPrompt({ ...input, newestBeat: "Now!" },{}, first).prefixBreak?.zone).toBe(3);
+  expect(() => compileSeatPrompt({ ...input,wiki: [{ ...input.wiki[0],volatility: "volatile" }] })).toThrow();
+});
+
+test("16 role ceilings and the three ACP cases fail closed", async () => {
+  expect(Object.keys(SEAT_EPISTEMIC_MATRIX)).toHaveLength(16);
+  for (const role of ["character","ensemble","understudy"] as const) {
+    for (const tool of ["world_graph_query","epistemic_query","mcp:mail","desk"]) {
+      expect(() => assertSeatToolAllowed(role,tool,{ actorId: "reed", who: "reed", member: true,
+        targetActorId: "jay", understudy: "free" })).toThrow("membrane_forbidden");
+    }
+    expect(() => assertSeatLayerAllowed(role,4)).toThrow("membrane_forbidden");
+  }
+  assertSeatToolAllowed("character:reed","desk",{ targetActorId: "reed" });
+  expect(() => assertSeatRoomAllowed("character:reed","knot",{ member:false })).toThrow("membrane_forbidden");
+  expect(() => assertSeatLayerAllowed("Narrator",3)).toThrow("membrane_forbidden");
+  assertSeatLayerAllowed("Narrator",3,{ briefed:true });
+  expect(() => assertSeatToolAllowed("character","epistemic_query")).toThrow("membrane_forbidden");
+  assertSeatToolAllowed("GM","epistemic_query");
+  const id = { connectionId: "alpha",harnessVersion: "1",modelId: "writer" };
+  const probe = async (intro = "Aye.", offer = "No. Double it.", mode = 0o700) =>
+    runAcpPersonaIsolationProbe(async test => ({ text: test === "persona" ? intro : test === "lowball" ? offer : "Here.",
+      speaker: "Reed", jail: { mode,entries: [],transport: "unix",tools: ["pov_actor"] },
+      provenance: Object.freeze({ provider: "acp/Example",model: id.modelId,effort: "high",timestamp: 1800000000000 }) }),id);
+  expect((await probe()).provenance).toMatch(/^Reed · ACP\/Example · writer · high · \d\d\/\d\d\/\d{4}, \d+:\d\d [AP]M$/);
+  assertAcpSeatAllowed("Narrator",id,true);
+  expect(() => assertAcpSeatAllowed("Narrator",{ ...id,harnessVersion:"2" },true)).toThrow("membrane_forbidden");
+  expect(() => assertAcpSeatAllowed("Narrator",id,false)).toThrow("membrane_forbidden");
+  expect((await probe("As an AI")).passed).toBe(false);
+  expect(() => assertAcpSeatAllowed("Narrator",id,true)).toThrow("membrane_forbidden");
+  expect((await probe(undefined,"Of course.")).passed).toBe(false);
+  expect((await probe(undefined,undefined,0o755)).passed).toBe(false);
+});
+
+test("play_carry reuses outcomes, afresh replays and persisted feedback survives selection and pruning", async () => {
+  await using f = await fixture();
+  const { sql, host } = f;
+  const first = await runPhaseA1Turn(sql,start,{ ...host, resolve: async rng => ({ roll: rng.nextUint32() }) });
+  await runPhaseB1Settlement(sql,first);
+  const head = { ...branch,turnSeq: 1,expectedHeadSeq: 1 };
+  const next = await swipeTurn(sql,{ ...head,mode: "another_telling",feedback: "Quieter",play: async plan => {
+    expect(plan.rng).toBeUndefined();
+    expect(plan.outcomes).toEqual(first.outcomes);
+    expect(await plan.readAttempt(plan.priorAttempts[0])).toEqual([{ beatIndex:0,prose:first.beats[0].prose }]);
+    return { beats: [narrator("Hush.")] };
+  } });
+  expect(next.prngSeed).toBe(first.prngSeed);
+  const fresh = await swipeTurn(sql,{ ...head,mode: "afresh",feedback: "Later",play: async plan => {
+    expect(plan.baseTurnSeq).toBe(0);
+    expect(plan.feedback).toEqual(["Quieter","Later"]);
+    return { beats: [narrator("Later.")],outcomes: { roll: plan.rng!.nextUint32() } };
+  } });
+  expect(fresh.prngSeed).not.toBe(next.prngSeed);
+  const diff = await compareTakes(sql,{ ...head,left: first.takeId,right: fresh.takeId });
+  expect(diff.proseChanges).toHaveLength(1);
+  expect(diff.stateDeltas.left).not.toEqual(diff.stateDeltas.right);
+  await starTake(sql,{ ...next,starred: true });
+  await selectTake(sql,{ ...head,takeId: first.takeId });
+  expect(await pruneUnstarredTakes(sql,{ ...head,confirmed: true })).toBe(1);
+  expect((await readChronicleWindow(sql,branch)).items[0]).toMatchObject({ takeCount: 2,activeTakeId: first.takeId });
+});
+
+test("sparse revision, read-only preview, passive rebase, unplayed encoding and CoW truncation", async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  const first = await runPhaseA1Turn(sql,{ ...start,outline: ["a","b","c"],advanceMs: 9 },{ ...host,
+    play: () => [narrator("A","a"),narrator("B","b"),{ ...narrator("C","c"),
+      witnesses: [{ actorId: "reed",clarity: "clear",perceivedText: "C" }] }] });
+  const head = { ...branch,turnSeq: 1,expectedHeadSeq: 1 };
+  const [a,b] = (await readChronicleWindow(sql,branch)).items[0].beats;
+  const revised = await reviseTurn(sql,{ ...head,fromBeatIndex: 2,replacement: [narrator("D","d")] });
+  expect(await sql`SELECT beat_index FROM rpe_v5.rpe_chronicle_beat WHERE take_id=${revised.takeId}`).toHaveLength(1);
+  expect((await readChronicleWindow(sql,branch)).items[0].beats.slice(0,2)).toEqual([a,b]);
+  expect(await pruneUnstarredTakes(sql,{ ...head,confirmed: true })).toBe(1);
+  expect((await readChronicleWindow(sql,branch)).items[0].beats.slice(0,2)).toEqual([a,b]);
+  const second = await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq: 1,advanceMs: 300 },host);
+  const history = { ...head,expectedHeadSeq: 2,editedProse: "Kept." };
+  expect(await reviseTurn(sql,{ ...history,previewOnly:true })).toMatchObject({ downstreamTurns: 1,takeId: revised.takeId });
+  expect((await readChronicleWindow(sql,{ ...branch,limit: 1 })).nextCursor).toBe("2");
+  const changed = await reviseTurn(sql,history);
+  expect(changed).toMatchObject({ historical:true,wake:false,dropped:3 });
+  const report = await readTurnForensics(sql,first);
+  for (const op of ["revision_drop","turn:lived"]) {
+    expect(report.receipts.some((r: { op_kind:string; after_slice:{ wake:boolean } }) =>
+      r.op_kind === op && r.after_slice.wake === false)).toBe(true);
+  }
+  expect((await sql`SELECT provenance FROM rpe_v5.rpe_chronicle_take WHERE turn_seq=2`)[0].provenance.previousTakeId)
+    .toBe(changed.takeId);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_sensory_inbox WHERE perceived_text IN ('C','D')`).toHaveLength(0);
+  const [imported] = await sql`UPDATE rpe_v5.rpe_chronicle_beat SET receipt_ids='{}' WHERE turn_seq=2 RETURNING prose_literal`;
+  expect(await runUnplayedCatchup(sql,second,async beat => ({ summary: "Arrival",entities: ["reed"],
+    witnesses: [{ actorId: "reed",clarity: "clear",perceivedText: beat.prose_literal }] }))).toBe(1);
+  expect((await readChronicleWindow(sql,branch)).items[0].beats[0].proseLiteral).toBe(imported.prose_literal);
+  await sql`INSERT INTO rpe_v5.rpe_cast_tier2_memory(memory_id,world_id,branch_id,actor_id,turn_seq,world_clock_ms,
+    subjective_text,emotional_charge,retention,source_receipt_ids,provenance)
+    SELECT gen_random_uuid(),'isles','east','reed',1,10,'Bell',0.8,'scar',receipt_ids,'{}'
+    FROM rpe_v5.rpe_chronicle_beat WHERE turn_seq=2`;
+  const result = await deleteTurnFromSeq(sql,{ ...branch,turnSeq:2,expectedHeadSeq:2 });
+  expect(result.headSeq).toBe(1);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_tier2_memory WHERE branch_id='east'`).toHaveLength(0);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE branch_id='east' AND turn_seq=2`).toHaveLength(0);
+  expect((await readChronicleWindow(sql,{ ...branch,branchId: result.undoBranchId })).items).toHaveLength(2);
+  expect((await readChronicleWindow(sql,branch)).items).toHaveLength(1);
+  expect((await sql`SELECT clock_epoch_ms FROM rpe_v5.rpe_reality WHERE branch_id='east'`)[0].clock_epoch_ms).toBe(1009);
+});
+
+test("all 20 situation transitions use the same branch and enforce player and growth authority", async () => {
+  await using f = await fixture();
+  const { sql } = f;
+  await sql`INSERT INTO rpe_v5.rpe_cast_tier3_self(branch_id,actor_id,seat_tier,cast_line_trusted,payload_jsonb,updated_at_turn_seq)
+    VALUES('east','reed','principal',true,'{"actorId":"reed","voiceFingerprint":"soft","coreConvictions":[],
+      "scarsAndTraumas":[],"instinctiveReflexes":[],"originLensIds":[],"standingGraph":{},"pendingGrowthProposals":[]}',0)`;
+  let reconciled = 0;
+  const seen = new Set<TurnSituation>();
+  const history: string[] = [];
+  const host: TurnHost = { ...f.host,
+    async *play(plan) {
+      history.push(plan.workflow);
+      if (plan.workflow === "line") yield { ...narrator('"Wait."'), authorSeatId: "character:reed" };
+      else if (plan.workflow === "production") {
+        yield { ...narrator("One."), mode: "tabletop" };
+        history.push("second");
+        yield narrator("Two.","second");
+      } else yield narrator(plan.prefix ? " the wind." : "The wind.");
+    },
+    verifyLine: async prose => prose === '"Wait."',
+    onRelease: part => { history.push("released-" + part.partName); },
+    ruling: async query => ({ answer: query.toUpperCase() }),
+    skip: async plan => ({ weather: "rain", due: plan.endClock }),
+  };
+  async function dispatch(action: SituationAction) {
+    const result = await dispatchTurnSituation(sql,host,action);
+    seen.add(action.situation);
+    if (result && typeof result === "object" && "settlement" in result)
+      expect(await result.settlement).toMatchObject({ status: "settled" });
+    return result;
+  }
+  const send = (n: number): TurnInput => ({ ...branch,expectedHeadSeq:n,rawInput:"Wait.",advanceMs:1 });
+  expect(await dispatch({ situation:"no-premise",input: send(0),
+    open: async () => ({ premise:"Arrival",contract:"Here",places:["pier"] }) }))
+    .toMatchObject({ outcomes:{ opening:{ premise:"Arrival" } } });
+  await dispatch({ situation:"new",input:send(1) });
+  expect(await dispatch({ situation:"line",input:{ ...send(2),lineActorId:"reed",rawInput:'"Hello."' } }))
+    .toMatchObject({ workflow:"line" });
+  await dispatch({ situation:"scene",input:send(3) });
+  await dispatch({ situation:"production",input:{ ...send(4),outline:["One","Two"],pacingPolicy:"full_table_before_release" } });
+  expect(history.slice(-3)).toEqual(["second","released-dock","released-second"]);
+  expect(await dispatch({ situation:"skip",input:send(5) })).toMatchObject({ outcomes:{ weather:"rain" } });
+  await dispatch({ situation:"ruling",input:{ ...send(6),rawInput:"(((OOC: What?)))" } });
+  await dispatch({ situation:"prefill",input:{ ...send(7),prefillPrefix:"Into" } });
+  expect((await readChronicleWindow(sql,branch)).items[0].beats[0].proseLiteral).toBe("Into the wind.");
+  const group = { situation:"group" as const,input:send(8),order:[{ seatId:"jay",muted:true },{ seatId:"reed",muted:false }],
+    principalSeatId:"reed",actingSeatId:"reed" };
+  await expect(dispatch({ ...group,actingSeatId:"jay" })).rejects.toThrow("seat_forbidden");
+  await dispatch(group);
+  expect(await dispatch({ situation:"request",input:send(9),verb:"act",execute:async verb => ({ verb }) }))
+    .toMatchObject({ outcomes:{ verb:"act" } });
+  await dispatch({ situation:"base-older",input:send(10),reconcile:async ref => { reconciled=ref.turnSeq; } });
+  expect(reconciled).toBe(11);
+  const head = { ...branch,turnSeq:11,expectedHeadSeq:11 };
+  expect(await dispatch({ situation:"continue",input:head,narrate:async prose => narrator(prose+" Again.","after") }))
+    .toMatchObject({ joined:true,beatIndex:1 });
+  const impersonate = { situation:"impersonate" as const,input:{ ...branch,actorId:"reed",intent:"Leave." },
+    understudy:async (_mode:"spirit"|"free",intent:string) => "I " + intent.toLowerCase() };
+  expect(await dispatch(impersonate)).toEqual({ parked:true,actorId:"reed" });
+  await sql`UPDATE rpe_v5.rpe_cast_tier3_self SET understudy_mode='spirit'`;
+  expect(await dispatch(impersonate)).toMatchObject({ playedBy:"understudy",prose:"I leave." });
+  await dispatch({ situation:"swipe",input:{ ...head,mode:"another_telling",play:async () => ({ beats:[narrator("Tide.")] }) } });
+  await dispatch({ situation:"revise",input:{ ...head,replacement:[narrator("Surf.")] } });
+  await dispatch({ situation:"edited",input:{ ...head,editedProse:"Still water." } });
+  await dispatch({ situation:"earlier",input:{ ...head,turnSeq:9,editedProse:"Salt." } });
+  const [proposal] = await sql`INSERT INTO rpe_v5.rpe_growth_proposal(proposal_id,world_id,branch_id,actor_id,turn_seq,
+    target_pillar,proposed_text,justification) VALUES(gen_random_uuid(),'isles','east','reed',10,'conviction','Trust','Evidence')
+    RETURNING proposal_id`;
+  const accept = { ...branch,decision:"accept" as const,proposalId:proposal.proposal_id };
+  await expect(dispatch({ situation:"growth",input:accept })).rejects.toThrow("seat_forbidden");
+  expect(await dispatch({ situation:"growth",input:{ ...accept,decidedBy:"Author" } })).toBe("accepted");
+  expect((await sql`SELECT payload_jsonb FROM rpe_v5.rpe_cast_tier3_self`)[0].payload_jsonb.coreConvictions).toEqual(["Trust"]);
+  await sql`UPDATE rpe_v5.rpe_chronicle_beat SET receipt_ids='{}' WHERE turn_seq=8`;
+  expect(await dispatch({ situation:"unplayed",input:{ ...branch,turnSeq:8 },
+    extract:async b => ({ summary:b.prose_literal,entities:["reed"],witnesses:[] }) })).toBe(1);
+  expect(await dispatch({ situation:"delete",input:head })).toMatchObject({ headSeq:10 });
+  expect(seen.size).toBe(20);
+});
+
+test("Pi interruption preserves completed text and refused request, caps auto-mend and scopes seat swaps", async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  let artifactId = "";
+  try {
+    await runPhaseA1Turn(sql,start,{ ...host, async *play() {
+      yield narrator("Already played.");
+      throw Object.assign(new Error("refused"),{ preservedRequestId:"request-A" });
+    } });
+  } catch (error) { artifactId = (error as { artifactId:string }).artifactId; }
+  expect(artifactId).toBeTruthy();
+  const mend = { artifactId,action:"auto_mend" as const,autoMendOnFault:true };
+  const fail = async () => { throw new Error("disconnected"); };
+  await expect(recoverTurn(host,{ ...mend,autoMendOnFault:false },fail)).rejects.toThrow("auto_mend_unavailable");
+  for (let i=0;i<2;i++) await expect(recoverTurn(host,mend,fail)).rejects.toThrow("disconnected");
+  await expect(recoverTurn(host,mend,fail)).rejects.toThrow("auto_mend_unavailable");
+  await expect(recoverTurn(host,{ artifactId,action:"switch_model_retry",modelId:"second" },async p => {
+    expect(p.attempt.modelId).toBe("second");
+    throw new Error("unavailable");
+  })).rejects.toThrow("unavailable");
+  const point = await recoverTurn(host,{ artifactId,action:"fallback_connection_retry",replacementConnectionId:"other" },
+    async saved => saved);
+  expect(point).toMatchObject({ preservedRequestId:"request-A",nextBeat:1,attempt:{ autoMends:2,connectionId:"other" } });
+  expect(point.attempt.modelId).toBeUndefined();
+  expect(point.completedParts[0].prose).toBe("Already played.");
+  await expect(recoverTurn(host,{ artifactId,action:"continue_from_here" },fail)).rejects.toThrow("head_seq_conflict");
+  const fault = { ...branch,turnSeq:1,takeId:"other",artifactId:"second",seed:"2",outcomes:{ roll:4 },
+    seatFault:{ seatId:"narrator",code:"transport_lost" as const,message:"Interrupted",retryable:true,at:10 } };
+  await recordInterruptedTurn(host,fault);
+  expect((await host.session.snapshot(MuxSeatsDocToken,"roster",host.context))!.seats.narrator.status).toBe("faulted");
+  const swap = { artifactId:"second",action:"swap_seat_connection" as const,seatId:"narrator",replacementConnectionId:"backup" };
+  await expect(recoverTurn(host,{ ...swap,seatId:"author" },fail)).rejects.toThrow("seat_forbidden");
+  await expect(recoverTurn(host,{ artifactId:"second",action:"retry_seat",seatId:"narrator" },fail)).rejects.toThrow("disconnected");
+  expect((await host.session.snapshot(MuxSeatsDocToken,"roster",host.context))!.seats.narrator.status).toBe("faulted");
+  expect(await recoverTurn(host,swap,async p => p.attempt.connectionId)).toBe("backup");
+  expect((await host.session.snapshot(MuxSeatsDocToken,"roster",host.context))!.seats.narrator.status).toBe("idle");
+});
+
+test("faults roll back only B1 and never undo released prose", async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  const tick = { entityId:"reed",blueprintId:"calendar",scheduleId:"dawn",periodKey:"day1",componentId:"sun",
+    semver:"1.0.0",changes:{ brightness:5 } };
+  const released = await runPhaseA1Turn(sql,{ ...start,schedules:[tick] },host);
+  await sql`ALTER TABLE rpe_v5.rpe_blueprint_component ADD CONSTRAINT reject_tick CHECK (blueprint_id <> 'calendar')`;
+  expect((await runPhaseB1Settlement(sql,released)).status).toBe("faulted");
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_tick_ledger`).toHaveLength(0);
+  expect((await readChronicleWindow(sql,branch)).items[0].phaseB1Status).toBe("faulted");
+  await sql`ALTER TABLE rpe_v5.rpe_blueprint_component DROP CONSTRAINT reject_tick`;
+  expect((await runPhaseB1Settlement(sql,released)).status).toBe("settled");
+  await expect(runPhaseB2Consolidation(sql,released,{ embed:async () => { throw new Error("offline"); } })).rejects.toThrow("offline");
+  expect((await readChronicleWindow(sql,branch)).items[0].phaseB2Status).toBe("faulted");
+  expect((await runPhaseB2Consolidation(sql,released)).status).toBe("settled");
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_search_chunk`).toHaveLength(1);
+});
+
+test("Continue From Here finishes the very same partially released artifact without replaying a table", async () => {
+  await using f = await fixture();
+  let rolls = 0;
+  const released: string[] = [];
+  const host: TurnHost = { ...f.host,
+    resolve: async rng => { rolls++; return { roll:rng.nextInt(1,20) }; },
+    onRelease: part => { released.push(part.prose); },
+    async *play(plan) {
+      if (!plan.recovery) {
+        yield narrator("First.");
+        throw new Error("connection lost");
+      }
+      expect(plan.recovery.nextBeat).toBe(1);
+      expect(plan.recovery.completedParts[0].prose).toBe("First.");
+      yield narrator("Last.","end");
+    },
+  };
+  let interrupted = "";
+  try { await runPhaseA1Turn(f.sql,start,host); }
+  catch (e) { interrupted = (e as { artifactId:string }).artifactId; }
+  expect((await readChronicleWindow(f.sql,branch)).items).toHaveLength(0);
+  const resumed = await recoverPhaseA1Turn(f.sql,host,{ artifactId:interrupted,action:"continue_from_here" });
+  expect(resumed.artifact).toMatchObject({ id:interrupted, locked:true, partOrder:["dock","end"] });
+  expect(rolls).toBe(1);
+  expect(released).toEqual(["First.","Last."]);
+  expect((await readChronicleWindow(f.sql,branch)).items[0].beats.map(b => b.proseLiteral)).toEqual(released);
+});
+
+
+test("a failed picture binding rolls back the whole Chronicle commit and retry keeps the locked draft", async () => {
+  await using f = await fixture();
+  const { sql } = f;
+  let plays = 0, releases = 0;
+  const host: TurnHost = { ...f.host,
+    play: () => { plays++; return [narrator("Kept.")]; },
+    onRelease: () => { releases++; },
+  };
+  let interrupted = "";
+  try {
+    await runPhaseA1Turn(sql,{ ...start,advanceMs:20,
+      pictures:[{ mediaSha256:"missing",state:"kept",visibility:{ public:true } }] },host);
+  } catch (error) {
+    expect(error).toMatchObject({ code:"23503" });
+    interrupted = (error as { artifactId:string }).artifactId;
+  }
+  expect(interrupted).toBeTruthy();
+  expect((await sql`SELECT b.head_seq::float8,r.clock_epoch_ms FROM rpe_v5.rpe_branch b
+    JOIN rpe_v5.rpe_reality r USING(world_id,branch_id)`)[0]).toMatchObject({ head_seq:0,clock_epoch_ms:1000 });
+  for (const name of ["rpe_chronicle_turn","rpe_chronicle_take","rpe_chronicle_beat","rpe_kernel_receipt"])
+    expect(await sql`SELECT 1 FROM ${sql.identifier("rpe_v5",name)}`).toHaveLength(0);
+  await sql`INSERT INTO rpe_v5.rpe_media_asset VALUES('missing','image/png',1,1,1,NULL,'missing',1)`;
+  const saved = await recoverPhaseA1Turn(sql,host,{ artifactId:interrupted,action:"retry_beat" });
+  expect(saved.artifact).toMatchObject({ id:interrupted,locked:true });
+  expect([plays,releases]).toEqual([1,1]);
+  expect((await readChronicleWindow(sql,branch)).items[0].turnPictures).toEqual([{ mediaSha256:"missing",state:"kept" }]);
+});
+
+test("concurrent B2 flushes share one reflection and a retry after a failed embedding retains that work", async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  const turn = await runPhaseA1Turn(sql,start,{ ...host,play: () => [{ ...narrator("Look."),
+    witnesses:[{ actorId:"reed",clarity:"clear",perceivedText:"Look." }] }] });
+  await runPhaseB1Settlement(sql,turn);
+  let reflections = 0;
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const hooks = {
+    reflect:async () => { reflections++; entered.resolve(); await finish.promise; },
+    embed:async () => { throw new Error("embedding offline"); },
+  };
+  const first = runPhaseB2Consolidation(sql,turn,hooks);
+  await entered.promise;
+  const second = runPhaseB2Consolidation(sql,turn,hooks);
+  await sql`SELECT 1`;
+  finish.resolve();
+  expect((await Promise.allSettled([first,second])).map(r => r.status)).toEqual(["rejected","rejected"]);
+  await runPhaseB2Consolidation(sql,turn,{ reflect:hooks.reflect });
+  expect(reflections).toBe(1);
+});
+
+test("per-seat prompt receipts survive to the next turn and measure warm Chronicle and forensic reads", async () => {
+  await using f = await fixture();
+  const { sql } = f;
+  const host: TurnHost = { ...f.host, async play(plan) {
+    const { prompt,recordUsage } = plan.preparePrompt("narrator",{
+      roleGuidance:"Narrator",guidanceFragments:[],toolSchemas:["write_reply"],
+      identity:{ world:"Isles",writing:"Plain",simulation:"Clocks" },sceneFrame:"Pier",topology:"Dock",wiki:[],
+      digests:[],tier2Memories:[],tier1Slots:[],worldClockMs:plan.startClock,sensoryReceipts:[],newestBeat:"Wind",
+    });
+    await recordUsage({ weightedTokens:prompt.totalEstimatedTokens,source:"estimated",modelId:"example",effort:"high",cacheHitRatio:0 });
+    return [narrator("A bell.")];
+  } };
+  await runPhaseA1Turn(sql,{ ...start,advanceMs:1 },host);
+  const second = await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq:1 },host);
+  await using supervisor = new KernelSupervisor();
+  const ops = registerPipelineReads(supervisor,sql,{ timeoutMs:1000,memoryBudgetMiB:16,maxInputBytes:262144 });
+  const ref = { ...branch,turnSeq:second.turnSeq };
+  expect((await supervisor.runAsync(ops.forensics,ref)).calls[0].prefixBreak.zone).toBe(3);
+  await supervisor.runAsync(ops.chronicle,branch);
+  const t0 = performance.now();
+  const rows = await supervisor.runAsync(ops.chronicle,branch);
+  const t1 = performance.now();
+  const report = await supervisor.runAsync(ops.forensics,ref);
+  const t2 = performance.now();
+  console.log("Chronicle ms",t1-t0,"forensics ms",t2-t1);
+  expect(rows.items).toHaveLength(2);
+  expect(report.calls[0].breakdown).toHaveLength(4);
+  expect(t1-t0).toBeLessThan(15);
+  expect(t2-t1).toBeLessThan(15);
+});
