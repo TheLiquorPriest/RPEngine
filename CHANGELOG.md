@@ -2,6 +2,14 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.3.01 "Camellia" (alpha), 19 Dec 2026
+
+Carries RPH 2.1.1.12.00 "Nobottle" on Pi 1.10.0.
+
+### Mended
+
+- Automatic systemd service updates from `4.1.1.2.00` and earlier `3.2.2.5` installations now recognize the previous pre-start guard script across the PostgreSQL upgrade, allowing managed updates to complete and subsequent updates to refresh the guard script cleanly.
+
 ## 4.1.1.3.00 "Camellia" (alpha), 19 Dec 2026
 
 Carries RPH 2.1.1.12.00 "Nobottle" on Pi 1.10.0.
