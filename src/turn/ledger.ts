@@ -13,7 +13,7 @@ import { PLACE_OPS, placeSliceOf } from "../places/fold";
 import { isRecord } from "../shared/json";
 import { normalizeSourceKind } from "../shared/moves";
 
-import { JoinedTurnError, type Store, StoreInputError } from "../store";
+import { type ChangeRow, JoinedTurnError, type Store, StoreInputError } from "../store";
 import type { Writes } from "./kv";
 import { digest } from "./evidence/scope";
 import { traceSelection } from "./usage";
@@ -174,10 +174,10 @@ export function mergeCallsUsage(rows: readonly CallLedgerRow[]): { usage: Usage;
   if (estimated !== undefined) usage.estimated = estimated;
   return { usage, cutShort };
 }
-async function stagedPromisesOfTurn(store: Store, user: string, turn: string): Promise<{ byRef: Map<string, LedgerPromise>; createdByRef: Map<string, number> } | null> {
+async function stagedPromisesOfTurn(store: Store, user: string, turn: string, rows?: readonly ChangeRow[]): Promise<{ byRef: Map<string, LedgerPromise>; createdByRef: Map<string, number> } | null> {
   const u = store.user(user);
-  if ((await u.turn(turn)) === null) return null;
-  const changes = await u.changes(turn);
+  const changes = rows ?? await u.changes(turn);
+  if (!changes.length) return null;
   const byRef = new Map<string, LedgerPromise>();
   const createdByRef = new Map<string, number>();
   const formatSettled = (raw: unknown): string | null => {
@@ -222,7 +222,7 @@ async function stagedPromisesOfTurn(store: Store, user: string, turn: string): P
       at: createdByRef.get(ref),
     });
   }
-  return { byRef, createdByRef };
+  return createdByRef.size ? { byRef, createdByRef } : null;
 }
 async function foldPromisesInto(
   store: Store,
@@ -233,10 +233,10 @@ async function foldPromisesInto(
   createdByRef: ReadonlyMap<string, number>,
 ): Promise<void> {
   const u = store.user(user);
-  const atTurn = (await u.stateAt(turn)).state;
-  const onChatPath = (await u.chat(chat)) !== null && (await u.path(chat)).some((e) => e.turn === turn);
-  const atHead = onChatPath ? (await store.projections.state(user, chat)) ?? atTurn : atTurn;
-  const headDoc = await store.env.worlds(atHead.world.revision);
+  const [folded, path] = await Promise.all([u.stateAt(turn), u.path(chat)]);
+  const atTurn = folded.state;
+  const atHead = path.some(e => e.turn === turn) ? await store.projections.scene(user, chat) ?? (await u.headState(chat)).state : atTurn;
+  const headDoc = await store.loadWorld(atHead.world.revision);
   const headCtx = headDoc !== undefined ? store.env.registry.context(headDoc, atHead.world) : null;
   const isLiveAtHead = (ref: string): boolean => {
     if (headCtx === null) return true;
@@ -288,12 +288,11 @@ export async function promisesOfTurn(store: Store, user: string, chat: string, t
   }
   return [...byRef.values()];
 }
-export async function promisesOfTurnOffThread(store: Store, user: string, chat: string, turn: string): Promise<LedgerPromise[]> {
-  const staged = await stagedPromisesOfTurn(store, user, turn);
+export async function promisesOfTurnOffThread(store: Store, user: string, chat: string, turn: string, rows?: readonly ChangeRow[]): Promise<LedgerPromise[]> {
+  const staged = await stagedPromisesOfTurn(store, user, turn, rows);
   if (staged === null) return [];
   const { byRef, createdByRef } = staged;
   try {
-    if (!(await store.projections.isCurrent(user, chat))) await store.projections.backfillChat(user, chat);
     const copy = new Map<string, LedgerPromise>([...byRef.entries()].map(([k, v]) => [k, { ...v, owed: [...v.owed] }]));
     await foldPromisesInto(store, user, chat, turn, copy, createdByRef);
     return [...copy.values()];
@@ -379,29 +378,75 @@ export class TurnLedgerStore extends TurnFacts {
     );
     return rows.length === 1 ? rows[0]! : null;
   }
+  async readPromises(user: string, chat: string, turn: string, rows?: readonly ChangeRow[]): Promise<LedgerPromise[]> {
+    const promises = await (this.d.readPromises?.(user, chat, turn) ?? promisesOfTurnOffThread(this.d.store, user, chat, turn, rows));
+    if (promises.length) {
+      const [begun, failed, waiting] = await Promise.all([
+        this.begunDeliveriesOfChat(user, chat), this.deliveryFailuresOfChat(user, chat),
+        this.d.db.all<{ args: string }>(
+          `SELECT args FROM approval WHERE "user"=$1 AND chat=$2 AND lane='engine' AND state='waiting' AND job IS NOT NULL AND tool='world_apply'`,
+          [user, chat]),
+      ]);
+      const deliveries = new Set<string>();
+      for (const row of waiting) {
+        const args = parseJson<unknown>(row.args, null);
+        if (isRecord(args) && Array.isArray(args.operations)) for (const op of args.operations) {
+          if (isRecord(op) && op.op === "deliver" && typeof op.name === "string") deliveries.add(op.name);
+        }
+      }
+      for (const promise of promises) {
+        const keys = [promise.ref, promise.name, promise.ref.replace(/^(?:place|entity):/, "")];
+        if (keys.some(k => deliveries.has(k))) promise.waitingConfirm = true;
+        if (promise.delivered) continue;
+        if (keys.some((k) => begun.has(k))) promise.begun = true;
+        promise.error = keys.map((k) => failed.get(k)).find(Boolean);
+      }
+    }
+    return promises;
+  }
   async read(user: string, chat: string, turn: string, partition?: string): Promise<TurnLedger> {
     await this.settled();
-    const runs = await this.d.runs.ofTurn(user, turn);
+    const [runs, header] = await Promise.all([
+      this.d.runs.ofTurn(user, turn),
+      this.d.db.get<LedgerRow>('SELECT session, message, released_at FROM turn_ledger WHERE "user" = $1 AND turn = $2', [user, turn]),
+    ]);
     const latest = runs.at(-1) ?? null;
     const under = playedUnder(turn, runs);
     const underJson = JSON.stringify(under);
-    const header = await this.d.db.get<LedgerRow>('SELECT turn, chat, session, message, released_at, created FROM turn_ledger WHERE "user" = $1 AND turn = $2', [user, turn]);
     const session = header?.session ?? latest?.session ?? "";
     const scope: Scope & { turn: string } = { user, chat, session, turn };
-    const settings = await turnSettings(this.d.files, scope, this.d.log).catch(() => null);
+    const [settings, filter] = await Promise.all([
+      turnSettings(this.d.files, scope, this.d.log).catch(() => null), traceSelection(this.d.db, user, underJson, partition),
+    ]);
     const outlineName = settings?.outlineWindow ?? "outline";
     const hoursName = settings?.hoursWindow ?? "sandbox";
     const windows = this.d.windows();
-    const [outlineView, hoursView] = await Promise.all([
+    const u = this.d.store.user(user);
+    const changeRows = u.changes(turn);
+    const selected = ` WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")})` + (filter.args.length > 0 ? " AND trace_scope = $3" : "");
+    const [pieceRows, callData, speechRows, partRows, metaRows, trialRows, namer, promises, wholeFiles, changes, outlineView, hoursView] = await Promise.all([
+      this.d.db.all<PieceRow>("SELECT * FROM turn_ledger_piece" + selected + " ORDER BY started, run, agent, trace_scope", [user, underJson, ...filter.args]),
+      this.d.db.all<CallDbRow>("SELECT * FROM turn_ledger_call" + selected + " ORDER BY at, call", [user, underJson, ...filter.args]),
+      this.d.db.all<SpeechDbRow>(
+        'SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech' + selected + " ORDER BY seq",
+        [user, underJson, ...filter.args],
+      ),
+      this.d.db.all<PartDbRow>(
+        `SELECT part, ord, by_ref, beats, released_at, length, writer_words, played_for_user FROM turn_ledger_part WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")}) ORDER BY ord, part`,
+        [user, underJson],
+      ),
+      this.d.db.all<MetaDbRow>(
+        `SELECT kind, key, value, extra FROM turn_ledger_meta WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")}) AND kind NOT LIKE 'scene:%'`,
+        [user, underJson],
+      ),
+      u.trials.allOfTurns(under), ChatSessionNamer.createOffThread(this.d.store, user, chat),
+      changeRows.then(rows => this.readPromises(user, chat, turn, rows)),
+      turnWholeFiles(this.d.db, user, turn), changeRows,
       session !== "" ? windows.read(scope, outlineName).catch(() => undefined) : Promise.resolve(undefined),
       session !== "" ? windows.read(scope, hoursName).catch(() => undefined) : Promise.resolve(undefined),
     ]);
     const outline = parseOutline(outlineName, outlineView);
     const beatNameSet = new Set(outline.beats.map((b) => b.part));
-    const metaRows = await this.d.db.all<MetaDbRow>(
-      `SELECT kind, key, value, extra FROM turn_ledger_meta WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")}) AND kind NOT LIKE 'scene:%'`,
-      [user, underJson],
-    );
     const hoursByBeat = new Map<string, LedgerHour>();
     for (const h of parseHoursWindow(hoursName, hoursView, beatNameSet)) hoursByBeat.set(h.beat, h);
     const spots: LedgerSpot[] = [];
@@ -421,11 +466,7 @@ export class TurnLedgerStore extends TurnFacts {
       beat.hour = hoursByBeat.get(beat.part)?.hour ?? null;
       beat.spot = beatSpot.get(beat.part) ?? null;
     }
-    const filter = await traceSelection(this.d.db, user, underJson, partition);
-    const selected = ` WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")})` + (filter.args.length > 0 ? " AND trace_scope = $3" : "");
-    const pieceRows = await this.d.db.all<PieceRow>("SELECT * FROM turn_ledger_piece" + selected + " ORDER BY started, run, agent, trace_scope", [user, underJson, ...filter.args]);
-    const callRows = (await this.d.db.all<CallDbRow>("SELECT * FROM turn_ledger_call" + selected + " ORDER BY at, call", [user, underJson, ...filter.args])).map(callRowOf);
-
+    const callRows = callData.map(callRowOf);
     const keyOf = (scope: string | undefined, run: string, agent: string) => JSON.stringify([scope, run, agent]);
     const calls = Map.groupBy(callRows, (c) => keyOf(c.traceScope, c.run, c.agent));
     const now = this.d.now();
@@ -446,18 +487,12 @@ export class TurnLedgerStore extends TurnFacts {
       };
     });
     const turnUsage = callRows.length > 0 ? mergeCallsUsage(callRows).usage : (partition ? { ...NO_USAGE } : latest?.usage ?? { ...NO_USAGE });
-    const said: LedgerSpeech[] = (await this.d.db.all<SpeechDbRow>(
-      'SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech' + selected + " ORDER BY seq",
-      [user, underJson, ...filter.args],
-    )).map((s) => ({ from: s.from, to: s.to, window: s.is_window === 1, text: s.text, wait: s.wait === 1, wake: s.wake === 1, at: s.at, run: s.run }));
+    const said: LedgerSpeech[] = speechRows.map((s) => ({ from: s.from, to: s.to, window: s.is_window === 1, text: s.text, wait: s.wait === 1, wake: s.wake === 1, at: s.at, run: s.run }));
     const metaPlayedFor = new Map<string, string>();
     for (const m of metaRows) {
       if (m.kind === "played_for_user" && m.value.trim() !== "") metaPlayedFor.set(m.key, m.value.trim());
     }
-    const parts: LedgerReplyPart[] = (await this.d.db.all<PartDbRow>(
-      `SELECT part, ord, by_ref, beats, released_at, length, writer_words, played_for_user FROM turn_ledger_part WHERE "user" = $1 AND turn = ANY(${pgTextArray("$2")}) ORDER BY ord, part`,
-      [user, underJson],
-    )).map((p) => ({
+    const parts: LedgerReplyPart[] = partRows.map((p) => ({
       part: p.part,
       order: p.ord,
       by: parseJson<AgentRef | null>(p.by_ref, null),
@@ -467,35 +502,11 @@ export class TurnLedgerStore extends TurnFacts {
       writerWords: p.writer_words,
       playedForUser: p.played_for_user ?? metaPlayedFor.get(p.part) ?? null,
     }));
-    const u = this.d.store.user(user);
     const started = new Set(metaRows.filter((m) => m.kind === "owed_delivery_begun").map((m) => m.key));
     for (const piece of pieces) if (piece.owed && piece.ended === null) started.add(piece.definition);
     const owed = await this.obligations(user, chat, turn, started);
-    const promises = await (this.d.readPromises?.(user, chat, turn) ?? promisesOfTurnOffThread(this.d.store, user, chat, turn));
-    if (promises.length) {
-      const begun = await this.begunDeliveriesOfChat(user, chat);
-      const failed = await this.deliveryFailuresOfChat(user, chat);
-      const waiting = await this.d.db.all<{ args: string }>(
-        `SELECT args FROM approval WHERE "user"=$1 AND chat=$2 AND lane='engine' AND state='waiting' AND job IS NOT NULL AND tool='world_apply'`,
-        [user, chat],
-      );
-      const deliveries = new Set<string>();
-      for (const row of waiting) {
-        const args = parseJson<unknown>(row.args, null);
-        if (isRecord(args) && Array.isArray(args.operations)) for (const op of args.operations) {
-          if (isRecord(op) && op.op === "deliver" && typeof op.name === "string") deliveries.add(op.name);
-        }
-      }
-      for (const promise of promises) {
-        const keys = [promise.ref, promise.name, promise.ref.replace(/^(?:place|entity):/, "")];
-        if (keys.some(k => deliveries.has(k))) promise.waitingConfirm = true;
-        if (promise.delivered) continue;
-        if (keys.some((k) => begun.has(k))) promise.begun = true;
-        promise.error = keys.map((k) => failed.get(k)).find(Boolean);
-      }
-    }
     const enginePermission = settings?.permissions.engine;
-    const trials: LedgerTrial[] = (await u.trials.allOfTurns(under)).map((t) => ({
+    const trials: LedgerTrial[] = trialRows.map((t) => ({
       name: t.name,
       who: t.who,
       status: t.status,
@@ -512,7 +523,6 @@ export class TurnLedgerStore extends TurnFacts {
     const message: LedgerMessage = header !== null
       ? parseJson<LedgerMessage>(header.message, fallbackMessage(latest, now))
       : fallbackMessage(latest, now);
-    const namer = await ChatSessionNamer.createOffThread(this.d.store, user, chat);
     const names: Record<string, LedgerNameEntry> = {};
     const name = (key: string) => {
       const { displayName, characterId, isUnderstudy } = namer.resolveRef(key);
@@ -551,14 +561,14 @@ export class TurnLedgerStore extends TurnFacts {
         improvised.push({ id, op, lane, what, who, near: near ?? null, box: box ?? null, kind, status });
       }
     }
-    if (await u.turn(turn)) for (const c of await u.changes(turn)) {
+    for (const c of changes) {
       if (!c.applied || !c.source || c.op === "cast.observe" || covered.has(c.id) || normalizeSourceKind(c.source) !== "improvised") continue;
       const v = isRecord(c.value) ? c.value : {};
       const what = [isRecord(v.entity) && v.entity.name, v.name, v.text, v.title].find((x) => typeof x === "string" && x.trim());
       improvised.push({ id: c.id, op: c.op, lane: c.lane, what: typeof what === "string" ? what : c.op, who: c.by ?? c.lane, status: "open", near: typeof v.near === "string" ? v.near : null, box: typeof v.box === "string" ? v.box : null });
     }
     return {
-      turn, chat, state, active, releasedAt, wholeFiles: await turnWholeFiles(this.d.db, user, turn), engineOff: enginePermission === "never",
+      turn, chat, state, active, releasedAt, wholeFiles, engineOff: enginePermission === "never",
       message, outline, pieces, usage: turnUsage, said, saidToPeople, parts, hours, spots, owed, objections, promises, trials, improvised,
       landedOtherwise, overwrittenLater, faults, names, enginePermission,
     };

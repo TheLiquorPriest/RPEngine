@@ -250,7 +250,10 @@ const heldBy = (state: Readonly<WorldState>): { packs: WorldState["packs"]; enti
 /** The unit's events played one after another on a copy of the world just before it, each with the paths it changed; none where the world's revision is not known. */
 function simulate(unit: readonly ChangeRow[], before: StoreState, env: Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>): Sim | null {
   const { worlds } = env;
-  if (!worlds?.(before.world.revision)) return null;
+  if (!worlds?.(before.world.revision) || !unit.some(c => {
+    const ev = c.applied && eventOf(c.op, c.value);
+    return ev && !["post", "link", "unlink", "set", "add", "stage", "clock"].includes(ev.type);
+  })) return null;
   const scratch = draft(before);
   const wrote = new Map<LedgerEvent, { paths: string[][]; outside: boolean }>();
   for (const c of unit) {
@@ -507,8 +510,9 @@ function partsOf(c: Pick<ChangeRow, "op" | "value">, env: Pick<FoldEnv, "registr
 type Later = Pick<ChangeRow, "op" | "value" | "applied">;
 type ReverseEnv = Pick<FoldEnv, "registry" | "areas"> & Partial<Pick<FoldEnv, "worlds">>;
 
-function writtenSince(c: ChangeRow, parts: Parts, now: StoreState, later: Map<string, Set<string>>): boolean {
-  return parts.some(({ ref, part }) => (now.marks[ref]?.[part]?.turn ?? c.turn) !== c.turn || later.get(ref)?.has(part));
+type Written = (ref: string, part: string) => boolean;
+function writtenSince(c: ChangeRow, parts: Parts, now: StoreState, later: Written): boolean {
+  return parts.some(({ ref, part }) => (now.marks[ref]?.[part]?.turn ?? c.turn) !== c.turn || later(ref, part));
 }
 
 /** Undoing an area's change: the reverse its area gives, read against its slice just before it and now. */
@@ -536,7 +540,7 @@ export function reversal(unit: readonly ChangeRow[], before: StoreState, now: St
       written.set(ref, fields);
     }
   }
-  const reverse = (rows: readonly ChangeRow[]) => reverseUnit(rows, before, now, env, written, exact);
+  const reverse = (rows: readonly ChangeRow[]) => reverseUnit(rows, before, now, env, (ref, part) => written.get(ref)?.has(part) === true, exact);
   if (!items) return reverse(unit);
 
   // A fix can affect several things (for example, moving one into another).
@@ -583,7 +587,31 @@ export function reversal(unit: readonly ChangeRow[], before: StoreState, now: St
   return { inputs, origins, left };
 }
 
-function reverseUnit(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: ReverseEnv, written: Map<string, Set<string>>, exact: boolean): UndoPlan {
+/** The last two distinct units writing each part suffice to exclude the unit under review. */
+export function turnReversals(changes: readonly ChangeRow[], env: ReverseEnv) {
+  const group = (c: ChangeRow) => isRecord(c.value) && typeof c.value.group === "string" ? c.value.group : c.id;
+  const units = Map.groupBy(changes, group);
+  const last = new Map<string, ChangeRow[]>();
+  for (const row of changes) {
+    if (!row.applied || row.job !== null) continue;
+    const scope = env.areas?.of(row.op) ? "*" : [row.reality];
+    for (const { ref, part } of partsOf(row, env, true)) {
+      const key = JSON.stringify([scope, ref, part]);
+      const other = last.get(key)?.find(prior => group(prior) !== group(row));
+      last.set(key, other ? [row, other] : [row]);
+    }
+  }
+  return {
+    unit: (row: ChangeRow) => units.get(group(row))!,
+    plan(unit: ChangeRow[], before: StoreState, now: StoreState) {
+      const first = unit[0]!;
+      return reverseUnit(unit, before, now, env, (ref, part) => ["*", [first.reality]].some(scope =>
+        last.get(JSON.stringify([scope, ref, part]))?.some(row => row.ord > first.ord && group(row) !== group(first))), false);
+    },
+  };
+}
+
+function reverseUnit(unit: readonly ChangeRow[], before: StoreState, now: StoreState, env: ReverseEnv, written: Written, exact: boolean): UndoPlan {
   const group = `undo:${unit[0]?.id ?? 0}`;
   const out: UndoPlan = { inputs: [], left: [] };
   const unlinked = new Set<string>();

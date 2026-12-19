@@ -119,7 +119,7 @@ export async function turnDue(store: Store, user: string, turn: string, most: nu
   const to = end.world.clock;
   if (to <= from) return { turn, span: null, items: [], more: 0 };
   const changes = await s.changes(turn);
-  const world = store.env.worlds(saved?.revision ?? start!.world.revision);
+  const world = await store.loadWorld(saved?.revision ?? start!.world.revision);
   const listing = indexed ? indexed.listing : (await timeDue(store).due(start!, { from, to }, null, most));
   const schedules = new Set(saved?.schedules ?? (world === undefined ? [] : chatSchedulesIn(store.env.registry.context(world, start!.world)).map((schedule) => schedule.id)));
   const name = (id: string) => (saved ? own(saved.names, id) : own(start!.world.entities, id)?.name) ?? plain(id);

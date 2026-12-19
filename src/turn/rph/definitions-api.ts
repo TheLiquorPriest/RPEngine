@@ -1,14 +1,15 @@
 // PLAN §§1,3. Read the same mounted tree the Files page edits, including per-key
 // overrides in agent folders, profiles, settings, skills, workflows, and Read-Plane
 // open-session snapshots. Never resolve a path supplied by the caller on disk.
+import * as harness from "rp-harness";
 import type * as Api from "../../shared/api";
 import { earlierSettings, compareSettings } from "./carried-settings";
-import type { GeneralRunView, RunAs, UnreadKey } from "../../shared/host-contracts";
+import type { GeneralRunView, RunAs } from "../../shared/host-contracts";
 import { YAML } from "bun";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SHIPPED_GUIDANCE, parseDefinition, readList } from "rp-harness/helpers";
-import { McpClientManager, OwnerGate, builtinProviders, createCredentialStore, createRphModels, getSupportedThinkingLevels, tokens, type McpHost } from "rp-harness";
+import { McpClientManager, OwnerGate, tokens, type McpHost } from "rp-harness";
 import type { FilesPort, LayerLevel, RunScope } from "rp-harness/contracts";
 import { OneAtATime } from "../../app/disk";
 import type { App } from "../../app";
@@ -16,7 +17,7 @@ import { loadGuidance } from "../../app/guidance";
 import { isRecord } from "../../shared/json";
 import { NO_CHAT } from "../../tree";
 import { BG_CONTEXT } from "../../tree/ranged";
-import { connectionDocuments } from "./models-api";
+import { connectionDocuments, piModels } from "./models-api";
 import type { RphService } from "./service";
 
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly Api.Effort[];
@@ -35,19 +36,11 @@ function findRphService(app: App, explicit?: RphService | (() => RphService | nu
   for (const get of serviceProviders) { const svc = get(); if (svc && svc.dataDir === target) return svc; }
   return undefined;
 }
-let piInstance: ReturnType<typeof createRphModels> | undefined;
-function piModels() { if (!piInstance) { const pi = createRphModels({ credentials: createCredentialStore() }); for (const p of builtinProviders()) pi.setProvider(p); piInstance = pi; } return piInstance; }
 function clampEffort(provider: string | undefined, model: string | null, effort: Api.Effort | null): Api.Effort | null {
   if (!provider || !model || effort === null) return null;
-  const m = piModels().getModel(provider === "openai-compatible" ? "openai" : provider, model);
-  if (!m) return effort;
-  const available = getSupportedThinkingLevels(m);
-  if (available.includes(effort)) return effort;
-  const idx = EFFORTS.indexOf(effort);
-  if (idx === -1) return available[0] ?? "off";
-  for (let i = idx; i < EFFORTS.length; i++) if (available.includes(EFFORTS[i]!)) return EFFORTS[i]!;
-  for (let i = idx - 1; i >= 0; i--) if (available.includes(EFFORTS[i]!)) return EFFORTS[i]!;
-  return available[0] ?? "off";
+  const m = piModels().getModel(provider, model);
+  return m && "clampThinkingLevel" in harness && typeof harness.clampThinkingLevel === "function"
+    ? harness.clampThinkingLevel(m, effort) : effort;
 }
 let toolNames: Promise<string[]> | undefined;
 export function harnessTools() { return toolNames ??= readdir(join(SHIPPED_GUIDANCE, ".tools")).then(fs => fs.flatMap(n => /^[\w-]+\.md$/.test(n) ? [n.slice(0, -3)] : [])); }
@@ -445,7 +438,7 @@ export function definitionReads(
         reads: on(header.reads ?? context.reads),
         given: Array.isArray(header.given) ? strings(header.given) : [...on(given), ...on(given, "first")],
         outOfReach: [...new Set([...on(tools.families, "out"), ...on(toolsOf, "out")])],
-        model: defModel ?? defConn, effort: defEffort, ...(hasLimits ? { limits } : {}), toolsAs: TOOLS_AS.find(t => t === config.toolsAs),
+        model: defModel, effort: defEffort, ...(hasLimits ? { limits } : {}), toolsAs: TOOLS_AS.find(t => t === config.toolsAs),
         runsOn: { connection: c ? { id: c.id, name: c.name } : null, model, effort, sent: clampEffort(c?.provider, model, effort), ...(hasLimits ? { limits } : {}), profile: activeProfile, from: { connection: connFrom, model: modelFrom, effort: effortFrom } },
       };
     });
@@ -573,6 +566,21 @@ export function definitionReads(
   }
 
   const definitions = {
+    async definitionNames(scope: RunScope) {
+      const names = new Set<string>();
+      await Promise.all((await layersOf(scope)).map(async layer => {
+        if (!layer.folders?.agents) return;
+        const root = layer.mount + layer.folders.agents;
+        const result = await files.find(at(scope), { by: "list", path: root, depth: 2, limit: Infinity });
+        if (result.status !== "found") return;
+        for (const f of result.hits) {
+          if (f.type !== "file") continue;
+          const match = /^([^_/][^/]*?)(?:\/agent)?\.(?:md|ya?ml)$/.exec(f.path.slice(root.length + 1));
+          if (match) names.add(match[1]!);
+        }
+      }));
+      return [...names].sort();
+    },
     list, get, stack, declared, workflows, apply: list, handed, handedAll,
     async compareAll(scope: { user: string; chat?: string; session?: string }): Promise<{ compared: number; differing: import("../../shared/host-contracts").RunsOnCompared[] }> {
       const s = { ...scope, session: scope.session ?? "none" }, { items } = await read(s, "agents"), { prior } = await earlierSettings(files, at(s), items);
@@ -584,7 +592,7 @@ export function definitionReads(
       const { unread } = await earlierSettings(files, at(scope), results[0]!.items);
       return [...results.flatMap(r => r.unread), ...unread.flatMap(({ level, path, reason }) => reason ? [{ level, path, reason }] : [])];
     },
-    async unread(scope: RunScope): Promise<UnreadKey[]> { return (await earlierSettings(files, at(scope), (await read(scope, "agents")).items)).unread; },
+    async unread(scope: RunScope) { return (await earlierSettings(files, at(scope))).unread; },
     async tools(scope: RunScope) {
       const [host, owner] = await Promise.all([registered(scope), read(scope, "tools")]);
       const tools: Api.RegisteredTool[] = host.map(({ name, family }) => ({ name, family, from: "host" as const }));

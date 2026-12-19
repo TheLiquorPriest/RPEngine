@@ -3,6 +3,7 @@
 // the search finds what `world_search` finds; Browse lists one sort of the tree, filtered and paged. Every name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { hashJson } from "../../src/shared/hash";
 import type { ApiRoutes } from "../../src/shared/api";
 import { replyProblems } from "../app/call";
 import { inventedWorld, POV } from "../store/fixtures";
@@ -31,11 +32,21 @@ describe("the world routes", () => {
   test("the overview at the head shows his edit since the newest turn, the overview at that turn does not, and Between lists it only through the head", async () => {
     const b = await openTurnBed({ answers: [replying("The lamp turns."), replying("The tide comes in.")] });
     beds.push(b);
+    await playsWorld(b, inventedWorld());
     const first = await played(b, "I climb the stairs.");
     const second = await played(b, "I look out to sea.");
     const store = b.turns.store.user(USER);
     await b.app.writes.run(() => store.addOwnerChanges(CHAT, [EDIT]));
 
+    await b.app.writes.run(async () => {
+      const world = inventedWorld();
+      for (let i = 0; i < 12; i++) {
+        const doc = { ...world, name: "Harbour " + i };
+        const revision = hashJson(doc);
+        await store.putWorld(revision, doc);
+        await b.turns.store.loadWorld(revision);
+      }
+    });
     const head = await b.page<Overview>("GET", `/api/v1/chats/${CHAT}/state/overview`);
     expect(head.status).toBe(200);
     expect(replyProblems(b.app, "GET /api/v1/chats/:chat/state/overview", head.body)).toEqual([]);

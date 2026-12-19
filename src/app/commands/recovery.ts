@@ -2,7 +2,7 @@
 // one verified runtime. The monitor never opens the runtime or writes secrets.
 import { deniedFile, eraseId, lease, stagingFile } from "../recovery/lease";
 import { constants, unlinkSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { lstat, readFile, rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../../shared/json";
 import { type RecoveryBinding } from "../../shared/recovery";
@@ -402,23 +402,42 @@ export async function revoke(paths: DataPaths, config: AppConfig, io: CliIO, c: 
 export async function monitorCommand(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory) {
   await loadManagedConfig(paths, io.env, config);
   const data = resolve(paths.root);
-  const raw = await readFile(consentFile(data), "utf8");
-  safePath(consentFile(data), process.getuid?.() ?? 0);
-  const c = JSON.parse(raw) as Consent;
+  const permission = fragment(consentFile(data));
+  const record = permission ?? fragment(deniedFile(data));
+  if (!record) throw new Error("This monitor has no recovery enrollment.");
+  const c = JSON.parse(record.text) as Consent;
   // A manually invoked or stale command must never take the lifetime lock.
   await verifyMonitor(paths, io, config, c);
-  const lock = await takeFolderLock(join(operationRoot(data), "instance"), "monitor", { waitMs: 0 });
-  try { return await runMonitor(paths, config, io, start, raw, c); }
-  finally { lock.release(); }
+  const stopped = io.stopped();
+  if (permission) {
+    const lock = await takeFolderLock(join(operationRoot(data), "instance"), "monitor", { waitMs: 0 });
+    try { await runMonitor(paths, config, io, start, permission.text, c, stopped); }
+    finally { lock.release(); }
+  }
+  if (existsSync(deniedFile(data))) await awaitMonitorRemoval(data, c, stopped, config.service.heartbeatMs);
+  return 0;
 }
 
-async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory, raw: string, c: Consent) {
+// Withdrawal renames permission before it can acquire the operation lock and
+// stop the unit. Exiting first makes Restart=always relaunch a revoked monitor.
+// Wait with no transport, journal or lock, including after a manager restart.
+export async function awaitMonitorRemoval(data: string, c: Consent, stopped: Promise<void>, heartbeatMs: number) {
+  stillWithdrawn(data, c);
+  const retired = Promise.withResolvers<void>();
+  const timer = setInterval(() => {
+    if (!existsSync(deniedFile(data)) || existsSync(consentFile(data))) retired.resolve();
+  }, heartbeatMs);
+  try { await Promise.race([stopped, retired.promise]); }
+  finally { clearInterval(timer); }
+}
+
+async function runMonitor(paths: DataPaths, config: AppConfig, io: CliIO, start: RecoveryFactory, raw: string, c: Consent, stopped: Promise<void>) {
   const data = resolve(paths.root);
   const { uid, binding, runtime, bun } = c;
   checkOwner(data, process.getuid?.() ?? 0, c, io);
   const secrets = new SecretsFile(paths.secrets);
   const stop = new AbortController();
-  void io.stopped().then(() => stop.abort());
+  void stopped.then(() => stop.abort());
   const permission = () => {
     try { return !stop.signal.aborted && readFileSync(consentFile(data), "utf8") === raw && !existsSync(deniedFile(data)); }
     catch { return false; }

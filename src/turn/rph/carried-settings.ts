@@ -11,9 +11,30 @@ const validFolder = (name: string) => safeKey(name) && /^[\w-]+(?:\.[\w-]+)*$/.t
 type Item = UnreadKey & { reason?: string };
 type Part = { header: Record<string, unknown> };
 
-export async function earlierSettings(files: FilesPort, scope: RunScope, items: Map<string, Part>) {
+export async function earlierSettings(files: FilesPort, scope: RunScope, items?: Map<string, Part>) {
   const [layers, carried, moved] = await Promise.all([files.layers(scope), files.carried?.(scope), files.moved?.(scope)]);
   const moves = movesOf(moved);
+  // A standing override alone needs its own agent header. Do not load other
+  // definitions, tools or guidance when inspecting config keys.
+  async function isStanding(key: string) {
+    if (/^(character|ensemble):.+$/.test(key)) return true;
+    if (items) return !!items.get(key + "/agent")?.header.standing;
+    if (!validFolder(key)) return false;
+    for (const layer of [...layers].reverse()) {
+      if (!layer.folders?.agents) continue;
+      const path = layer.mount + layer.folders.agents + "/" + key + "/agent";
+      for (const ext of [".yml", ".yaml", ".md"]) {
+        const row = await files.read(scope, path + ext);
+        if (row.status !== "read") continue;
+        try {
+          const raw = ext === ".md" ? /^---\r?\n([\s\S]*?)\r?\n---/.exec(row.text)?.[1] ?? "" : row.text;
+          const header = fields(Bun.YAML.parse(raw));
+          if ("standing" in header) return !!header.standing;
+        } catch { /* The tree reports invalid YAML. */ }
+      }
+    }
+    return false;
+  }
   const unread: Item[] = [];
   const prior = new Map<string, Record<string, unknown>>();
   for (const { level, config, mount } of layers) {
@@ -59,7 +80,7 @@ export async function earlierSettings(files: FilesPort, scope: RunScope, items: 
     }
     for (const [key, entry] of Object.entries(fields(root.standing))) {
       const profile = fields(entry).profile;
-      const standing = items.get(key + "/agent")?.header.standing || /^(character|ensemble):.+$/.test(key);
+      const standing = await isStanding(key);
       note(["standing", key], entry, standing && safeKey(key) && (profile === null || typeof profile === "string")
         ? [{ file: "_all/config.yml", key: "session." + key + ".profile", value: profile }] : undefined,
         "has no standing agent or valid profile to carry.");

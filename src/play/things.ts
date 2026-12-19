@@ -22,9 +22,11 @@ export async function chatContext(store: Store, user: string, chat: string, real
   const s = store.user(user);
   const row = await store.db.get<{ world: string | null; revision: string | null }>('SELECT world, revision FROM chat WHERE "user"=$1 AND id=$2', [user, chat]);
   if (row === null || row.world === null) throw new RouteError(404, `Chat ${chat} plays no world of yours.`);
-  const head = snapshot?.() ?? (await s.projectedHead(chat)).state;
-  const state = stateIn(head, chat, reality, store.env.worlds).world;
-  const doc = store.env.worlds(state.revision) ?? (row.revision === null || state !== head.world ? undefined : store.env.worlds(row.revision));
+  const scene = !snapshot && reality === null ? await store.projections.scene(user, chat) : undefined;
+  const head = scene ? undefined : snapshot?.() ?? (await s.projectedHead(chat)).state;
+  if (head && reality !== null) await store.loadWorld(head.world.revision);
+  const state = scene?.world ?? stateIn(head!, chat, reality, store.env.worlds).world;
+  const doc = await store.loadWorld(state.revision) ?? (row.revision === null || head && state !== head.world ? undefined : await store.loadWorld(row.revision));
   if (doc === undefined) throw new RouteError(404, `Chat ${chat}'s world is not kept.`);
   return store.env.registry.context(playedWorld(doc, state), state);
 }

@@ -13,7 +13,7 @@ import { sha256, STATEMENT_FILE, statementOf, statementText } from "../../src/ap
 import { SIGN_IN_PART } from "../../src/app/command-routes";
 import { inspect, safeOwnership } from "../../src/app/recovery/unit";
 import { deniedFile, eraseId, stagingFile } from "../../src/app/recovery/lease";
-import { reconcileUpdate, removeManaged, revoke, withdraw, stillWithdrawn } from "../../src/app/commands/recovery";
+import { awaitMonitorRemoval, reconcileUpdate, removeManaged, revoke, withdraw, stillWithdrawn } from "../../src/app/commands/recovery";
 import { startRecoveryTransport } from "../../src/adapter/lumiverse/recovery";
 import { recoveryPage } from "../../src/adapter/lumiverse/recovery-page";
 import { KEEP_EVERY_MS } from "../../src/adapter/lumiverse/session";
@@ -191,6 +191,12 @@ test("two public pins coexist, a changed key conflicts and extension replacement
     expect(await Bun.file(join(operationRoot(data), "revoked.json")).exists()).toBeTrue();
   });
   const originalSelection = withdraw(bed.paths, io, "one")!;
+  const stopped = Promise.withResolvers<void>();
+  const disarmed = awaitMonitorRemoval(data, originalSelection, stopped.promise, 10);
+  await expect(awaitMonitorRemoval(data, { ...originalSelection, binding: b }, stopped.promise, 10)).rejects.toThrow();
+  expect(await Promise.race([disarmed.then(() => "exited"), Bun.sleep(15).then(() => "waiting")])).toBe("waiting");
+  stopped.resolve();
+  await disarmed;
   const wedged = await takeFolderLock(data, "serve", { waitMs: 0 });
   try {
     expect(await run()).toBe(1);

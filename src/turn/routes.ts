@@ -62,7 +62,7 @@ import { worldRoutes } from "./world-routes";
 import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, improvisedActionAsk, improvisedActionReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, objectionActionAsk, objectionActionReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, strikeFaultReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, understudySeenReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
 import { turnWholeFiles } from "./whole-files";
 import { haltedShownOf } from "./resume";
-import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
+import { realitiesShown, stateIn } from "../play/realities";
 import { awayTo } from "../engine/scope";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
 
@@ -312,8 +312,11 @@ export async function projectTurnPage(store: Store, _head: () => Promise<StoreSt
     [user, chat, selected],
   );
   const page = { messages: new Map(messages.map((r) => [r.id, r.message])), path: new Set(path.map((r) => r.id)), marks: await marks.of(user, ids) };
-  const world = await db.get<{ world: string | null }>('SELECT world FROM chat WHERE "user" = $1 AND id = $2', [user, chat]);
-  const held = world?.world == null ? undefined : realitiesHeld(await projected(store, user, chat));
+  const held = await db.get<{ count: number; scene: string }>(
+    `SELECT count(*)::int AS count, max(m.reality) FILTER (WHERE m.scene = 1) AS scene
+     FROM store_proj_mark m JOIN chat c ON c."user" = m."user" AND c.id = m.chat AND m.node = COALESCE(c.head, '~')
+     WHERE m."user" = $1 AND m.chat = $2 AND c.world IS NOT NULL HAVING count(*) > 1 AND max(m.scene) = 1`,
+    [user, chat]);
   const turns = [];
   for (const id of ids) {
     const all = runs.get(id)!;
@@ -323,7 +326,7 @@ export async function projectTurnPage(store: Store, _head: () => Promise<StoreSt
       runs: all.map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE, ...(run.usageCostKnown === false ? { preBuildUsage: true as const } : {}) })),
     });
   }
-  return { turns, more, ...(held === undefined ? {} : { realities: held }) };
+  return { turns, more, ...(held === null ? {} : { realities: held }) };
 }
 
 /**
@@ -344,12 +347,13 @@ export function turnOps(deps: TurnRoutesDeps) {
   };
 
   /** The turn of the chat as kept (its latest run); a 404 for a turn the chat does not have, a run whose turn the store no longer holds among them. */
-  const turnOf = async (user: string, chat: string, turn: string): Promise<RunRecord> => {
-    await notJoined(user, chat, turn);
-    const r = await turns.runs.record(user, turn);
-    if (r === null || r.chat !== chat || (await turns.store.user(user).turn(turn)) === null) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
-    return r;
+  const checkedTurn = async (user: string, chat: string, turn: string) => {
+    const [row, r] = await Promise.all([turns.store.user(user).turn(turn), turns.runs.record(user, turn)]);
+    if (row && row.chat === chat && row.joined !== null) throw new JoinedTurnError(turn, row.joined);
+    if (!row || row.chat !== chat || !r || r.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
+    return { row, r };
   };
+  const turnOf = async (user: string, chat: string, turn: string) => (await checkedTurn(user, chat, turn)).r;
 
   /** The scope a turn's folder is read in, and the folder in the agents' view; null for a turn that has none (a carried turn's run, which RPE never played). */
   const folderOf = async (r: Pick<RunRecord, "user" | "chat" | "session" | "turn">): Promise<{ scope: Scope & { turn: string }; folder: string | null }> => {
@@ -505,8 +509,8 @@ export function turnOps(deps: TurnRoutesDeps) {
   };
 
   /** One turn of the chat as its route gives it, read on from record `from` of the run `run` names. */
-  const turnRead = async (user: string, chat: string, turn: string, run: string | undefined, from: number, traceMode: TurnTraceMode | "selected" = "all") => {
-    const r = await turnOf(user, chat, turn);
+  const turnRead = async (user: string, chat: string, turn: string, run: string | undefined, from: number, traceMode: TurnTraceMode | "selected" = "all", newest = false) => {
+    const { r, row: turnRow } = await checkedTurn(user, chat, turn);
     const turnRuns = await turns.runs.ofTurn(user, r.turn);
     // Its runs' records, each kept in the folder it played in: a continue that joined this turn played in its own held turn's.
     const folders = playedUnder(r.turn, turnRuns);
@@ -560,41 +564,38 @@ export function turnOps(deps: TurnRoutesDeps) {
     }
     // What went to the chat is the reply's: a Settle now run writes nothing there.
     const said = turnRuns.findLast(run => run.kind !== "settle") ?? r;
-    const weighed = await weighedUnder(user, folders);
-    const { scope, folder } = await folderOf(r);
-    const toldRowsList = await toldOf(turns.store.db, user, r.turn);
-    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows: toldRowsList, files: turns.files, verifyFiles: traceMode === "all" });
-    const ledgerSnap = await turns.ledger.read(user, r.chat, r.turn).catch(() => null);
-    const enginePermission =
-      ledgerSnap?.enginePermission ??
-      (await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => undefined));
     const u = turns.store.user(user);
-    const story = await StoryRecord.read(turns.store, user, await storyAt(u, r.chat, r.turn));
-    const turnRow = await u.turn(r.turn);
+    const [turnSummary, inventory, promises, enginePermission, story, record, open, turnChanges, turnTold, turnCarried, requests, feedback,
+      turnWhole, emptyReply, lore, runViews, prompt] = await Promise.all([
+      Promise.all([jobsUnder(user, folders), weighedUnder(user, folders), callsByTurn(user, folders)]).then(
+        ([jobs, weighed, calls]) => summary(user, chat, r, turnRuns, jobs, weighed, calls)),
+      Promise.all([folderOf(r), toldOf(turns.store.db, user, r.turn)]).then(([{ scope, folder }, toldRows]) =>
+        collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows,
+          files: turns.files, verifyFiles: !newest && traceMode === "all" })),
+      turns.ledger.readPromises(user, r.chat, r.turn).catch(() => []),
+      turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log)
+        .then(s => s.permissions.engine).catch(() => undefined),
+      storyAt(u, r.chat, r.turn).then(at => StoryRecord.read(turns.store, user, at)),
+      turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn }),
+      u.unsettledOf(r.chat, r.turn), changesByLane(user, r.turn), toldTo(user, { turn: r.turn }), carriedOf(user, r.turn),
+      turns.requests.ofTurn(user, r.turn, turnRow.message), feedbackAsked(user, r.chat, r.turn),
+      turnWholeFiles(turns.store.db as PgDb, user, r.turn), turns.lane.emptyReplyLeft(user, r.turn), keptLore(r),
+      runsOf(turnRuns, runs, within), turns.prompts.located(user, r.turn),
+    ]);
     const quests = questsTouchedOf(story, r.turn);
     const threads = threadsTouchedOf(story, r.turn);
-    const record = await turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn });
-    const unsettled = turnRow === null ? [] : (await u.unsettledOf(r.chat, r.turn)).map((item) => ({ change: changeOf(item.change), lane: item.change.lane, turn: item.turn, about: item.about, why: item.why }));
-    const [turnSummary, turnChanges, turnTold, turnCarried, turnAsked, turnWhole] = await Promise.all([
-      summary(user, chat, r, turnRuns, await jobsUnder(user, folders), weighed, await callsByTurn(user, folders)),
-      changesByLane(user, r.turn),
-      toldTo(user, { turn: r.turn }),
-      carriedOf(user, r.turn),
-      (async () => [...(await turns.requests.ofTurn(user, r.turn, turnRow?.message ?? null)), ...(await feedbackAsked(user, r.chat, r.turn))])(),
-      turnWholeFiles(turns.store.db as PgDb, user, r.turn),
-    ]);
+    const unsettled = open.map(item => ({ change: changeOf(item.change), lane: item.change.lane, turn: item.turn, about: item.about, why: item.why }));
+    const runsInReply = new Set(runViews.map(row => row.run));
     return {
       ...turnSummary,
       chat: r.chat,
       intent: turnRow?.intent ?? null,
       reply: { text: said.reply, progress: [...said.progress] },
-      emptyReply: await turns.lane.emptyReplyLeft(user, r.turn),
+      emptyReply,
       error: said.error,
-      trace: records.filter(within),
-      lore: await keptLore(r),
-      runs: await runsOf(turnRuns, runs, within),
-      prompt: await turns.prompts.located(user, r.turn),
-      asked: turnAsked,
+      // On newest, the run records already carry each trace event. Keep any unassigned events here.
+      trace: newest ? records.filter(rec => within(rec) && !runsInReply.has(rec.run)) : records.filter(within),
+      lore, runs: runViews, prompt, asked: [...requests, ...feedback],
       record,
       found: foundTools(records),
       todos: openTodos(records),
@@ -625,7 +626,7 @@ export function turnOps(deps: TurnRoutesDeps) {
       },
       wholeFiles: turnWhole,
       ...(enginePermission !== undefined ? { enginePermission } : {}),
-      promises: ledgerSnap?.promises ?? [],
+      promises,
     };
   };
 
@@ -943,21 +944,15 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       query: runQuery,
       reply: turnReply,
       handle: async ({ user, params, query }) => {
-        const store = turns.store.user(user);
         const going = turns.runs.ofChat(user, params.chat).sort((a, b) => b.received - a.received)[0];
-        let newest = going?.turn;
-        if (newest === undefined) {
-          const line = await store.line(params.chat);
-          for (let i = line.length - 1; i >= 0; i--) {
-            const candidate = line[i]!.turn;
-            if ((await store.turn(candidate))?.chat === params.chat) {
-              newest = candidate;
-              break;
-            }
-          }
-        }
+        const newest = going?.turn ?? (await turns.store.db.get<{ id: string }>(
+          `SELECT t.id FROM chat c
+           CROSS JOIN LATERAL jsonb_array_elements(public.rpe_try_jsonb(c.path)) WITH ORDINALITY AS p(entry, n)
+           JOIN turn t ON t."user" = c."user" AND t.chat = c.id AND t.id = p.entry->>'turn'
+           WHERE c."user" = $1 AND c.id = $2 AND p.entry->>'node' IS NOT NULL ORDER BY p.n DESC LIMIT 1`,
+          [user, params.chat]))?.id;
         if (newest === undefined) throw new RouteError(404, `Chat ${params.chat} has no turn of its own on its path.`);
-        return turnRead(user, params.chat, newest, query.run, query.from ?? 1, query.trace ?? "all");
+        return turnRead(user, params.chat, newest, query.run, query.from ?? 1, query.trace ?? "all", true);
       },
     }),
     route({
@@ -1134,7 +1129,9 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         const values: ValuesShown = query.values ?? WORLD_VIEW.values;
         const depth = query.depth ?? WORLD_VIEW.depth;
         const state = turn === null ? await projected(turns.store, user, params.chat) : (await store.stateAt(turn)).state;
-        const view = turns.store.viewOf(query.reality === undefined ? state : stateIn(state, params.chat, query.reality, turns.store.env.worlds));
+        const shown = query.reality === undefined ? state : stateIn(state, params.chat, query.reality, turns.store.env.worlds);
+        await store.loadWorld(shown.world.revision);
+        const view = turns.store.viewOf(shown);
         const at = query.at ?? WORLD_VIEW.at;
         const ref = view.resolve(at);
         if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);

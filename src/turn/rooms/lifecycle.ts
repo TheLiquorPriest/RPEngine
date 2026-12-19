@@ -296,7 +296,7 @@ export class Intake implements TurnPlayer, ChatChanges {
       if ((await store.chat(chat)) === null && (await store.chat(from)) !== null) await store.branchChat({ id: chat, from, map: ids });
     }, "making a chat forked from another");
     const { host, turns } = this.d.mounted();
-    await branchCompany(host, turns.app, { user, chat }, from);
+    await branchCompany(host, { user, chat }, from);
     await turns.env.store.set({user}, "fork/" + chat, true);
   }
   async #loreHeard(user: string, chat: string, lore: readonly TagLore[]): Promise<void> {

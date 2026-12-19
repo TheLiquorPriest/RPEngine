@@ -4,9 +4,22 @@
 
 import { expect, test } from "bun:test";
 import type { ChangeInput } from "../../src/store";
-import { engine, make, play, shown, testStore } from "./fixtures";
+import { engine, goTo, hand, POV, make, play, shown, testStore } from "./fixtures";
 
 const JOB = "job-lamp";
+
+test("the incremental card agrees with individual previews for grouped and overwritten changes", async () => {
+  const { s, revision, close } = await testStore();
+  try {
+    await s.createChat({ id: "c", revision });
+    const turn = await play(s, "c", "m1", "She takes the lantern.", 1, engine(
+      make("lamp", "Lamp", "odile"), ...hand("lamp", "odile", POV), goTo(POV, "market_square"), goTo(POV, "lamp_ladle")));
+    await s.sync("c", shown(["m1", "She takes the lantern.", 1]));
+    const rows = (await s.reviewCard(turn.id)).flatMap(lane => lane.changes);
+    expect(rows).toHaveLength(5);
+    for (const row of rows) expect(row.undo).toEqual(await s.undoPreview(row.change.id));
+  } finally { await close(); }
+});
 
 test("a job's change can be undone while its turn is in the story, and is taken back by nothing once a swipe took that turn out", async () => {
   let now = 0;

@@ -83,27 +83,28 @@ export function switchesListing(deps: SwitchesListingDeps): SwitchesListing {
     );
     return whole ? { user, names } : null;
   };
-  // One look at a time. A call that comes while one is under way may have written its file after that look read it: it waits for a look that starts after it, which every call that comes meanwhile shares.
-  let under: Promise<NamedNow | null> | null = null;
-  let after: Promise<NamedNow | null> | null = null;
+  // A write invalidates the current look even if it has not completed yet.
+  let cached: { user: string; until: number; result: Promise<NamedNow | null> } | undefined;
   const look = (): Promise<NamedNow | null> => {
-    if (under === null) {
-      const done = lookAll().finally(() => {
-        under = null;
-      });
-      under = done;
-      return done;
-    }
-    after ??= under.then(() => {
-      after = null;
-      return look();
+    const user = deps.owner();
+    if (user === null) return Promise.resolve(null);
+    if (cached?.user === user && performance.now() < cached.until) return cached.result;
+    const result = lookAll().then(value => {
+      if (cached?.result === result) cached.until = value ? performance.now() + 1_000 : 0;
+      return value;
+    }, error => {
+      if (cached?.result === result) cached = undefined;
+      throw error;
     });
-    return after;
+    cached = { user, until: Infinity, result };
+    return result;
   };
   return {
     look,
     written: async (saved) => {
-      if (namesWhatRuns(saved.path)) await list(saved.user, saved.chat);
+      if (!namesWhatRuns(saved.path)) return;
+      cached = undefined;
+      await list(saved.user, saved.chat);
     },
   };
 }

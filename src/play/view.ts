@@ -256,7 +256,7 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
       const f = input.turn === null ? await s.projectedHead(chat) : await s.stateAt(input.turn);
       const looked = stateIn(f.state, chat, reality, store.env.worlds);
       const wState = looked.world;
-      const doc = store.env.worlds(wState.revision) ?? (latest.revision === null || wState !== f.state.world ? undefined : store.env.worlds(latest.revision));
+      const doc = await store.loadWorld(wState.revision) ?? (latest.revision === null || wState !== f.state.world ? undefined : await store.loadWorld(latest.revision));
       if (doc === undefined) return notWorldView(chat);
       const at = input.turn ?? (await headTurn(s, chat));
       const worldId = looked.reality?.world.id ?? latest.world;
@@ -361,7 +361,7 @@ export async function chatViewItem(input: ViewKeyInput, panel: PanelId, id: stri
   const view = built.get(key);
   let world = view?.world;
   if (world === undefined) {
-    const doc = store.env.worlds(state.revision) ?? (row.revision === null ? undefined : store.env.worlds(row.revision));
+    const doc = await store.loadWorld(state.revision) ?? (row.revision === null ? undefined : await store.loadWorld(row.revision));
     if (doc === undefined) return null;
     world = playedWorld(doc, state);
   }

@@ -27,6 +27,12 @@ function provider(mode: { refuse: boolean }): string {
     fetch(request) {
       const key = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
       if (mode.refuse) return Response.json({ error: { message: `Incorrect API key provided: ${key.slice(0, 6)}${"*".repeat(20)}${key.slice(-4)}. You can find your key in your account. (Sent: ${key})`, type: "invalid_request_error", code: "invalid_api_key" } }, { status: 401 });
+      if (request.url.endsWith("/models")) return Response.json({ data: [
+        { id: MODEL, context_length: 12345, top_provider: { max_completion_tokens: 2345 },
+          architecture: { input_modalities: ["text", "image", "audio"] },
+          pricing: { prompt: "0.000002", completion: "0.000004", input_cache_read: "0.000001" } },
+        { id: "gpt-6.3-astra", name: "Local alias" },
+      ] });
       const chunk = (delta: Record<string, string>, finish: string | null): string => `data: ${JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
       return new Response(`${chunk({ role: "assistant", content: "Here." }, null)}${chunk({}, "stop")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
     },
@@ -58,7 +64,19 @@ test("a connection is shown with its model's limits, the user's override first, 
 
   mode.refuse = false;
   const answered = await b.page<ConnectionTested>("POST", `/api/v1/connections/${made.body.id}/test`);
-  expect(answered.body).toMatchObject({ ok: true, model: MODEL, limits: override });
+  expect(answered.body).toMatchObject({ ok: true, model: MODEL, limits: { ...override, audio: { takes: true }, asked: [] } });
+  type Choices = import("../../src/shared/api").ConnectionModelsReply;
+  const saved = await b.page<Choices>("GET", `/api/v1/connections/${made.body.id}/models`);
+  const draft = await b.page<Choices>("POST", "/api/v1/connections/models", { provider: "openai-compatible", baseUrl });
+  expect(saved.body.models.find(m => m.id === MODEL)?.limits).toMatchObject(override);
+  expect(draft.body.models.find(m => m.id === MODEL)?.limits).toMatchObject({
+    contextWindow: { tokens: 12345, from: "connection" }, maxTokens: { tokens: 2345, from: "connection" },
+    pictures: { takes: true }, audio: { takes: true }, video: { takes: false }, asked: [],
+    cost: { input: 2, output: 4, cacheRead: 1 },
+  });
+  expect(draft.body.models.find(m => m.id === "gpt-6.3-astra")).toMatchObject({
+    name: "Local alias", efforts: expect.arrayContaining(["xhigh"]), limits: { contextWindow: { from: "pi" }, asked: [] },
+  });
 });
 
 test("a catalogue that throws shows its reason, not 'no limit known', and is logged", async () => {

@@ -227,7 +227,7 @@ export function openAppStore(app: Pick<App, "db" | "log" | "live" | "paths" | "w
       });
     });
   };
-  const store = openStore({ db: app.db, registry: createRegistry(ALL_PACKS), worlds, handlerFailed, log: (message, data) => app.log.warn(message, data as Record<string, JsonValue>), areas: STORE_AREAS, heldWaiting, ...global.numbers(STORE_SETTING_DEFS) });
+  const store = openStore({ db: app.db, offloadFold: input => app.workers.run("offloadFold", input), registry: createRegistry(ALL_PACKS), worlds, handlerFailed, log: (message, data) => app.log.warn(message, data as Record<string, JsonValue>), areas: STORE_AREAS, heldWaiting, ...global.numbers(STORE_SETTING_DEFS) });
   return store;
 }
 export interface TurnsOptions {

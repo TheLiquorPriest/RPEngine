@@ -5,6 +5,8 @@
 // or warning.
 
 import { describe, expect, test } from "bun:test";
+import { Workers } from "../../src/app/workers/pool";
+import { lineLog } from "../../src/app";
 import { hashJson } from "../../src/shared/hash";
 import type { OffloadFoldInput } from "../../src/store/away";
 import { foldSteps } from "../../src/store/fold";
@@ -17,6 +19,7 @@ import { engine, goTo, make, play, POV, registry, testStore, tick, USER } from "
 describe("async PostgreSQL folding and offloadFold", () => {
   test("folds over workerFoldAt delegate to offloadFold with plain data and match inline folding", async () => {
     const offloads: OffloadFoldInput[] = [];
+    const pool = new Workers({ threads: 1, name: "fold", log: lineLog(() => undefined) });
     const ts = await testStore({
       workerFoldAt: 5,
       snapshotEvery: 1000,
@@ -25,8 +28,7 @@ describe("async PostgreSQL folding and offloadFold", () => {
         // Pure data only: no database handle passed to the worker callback.
         expect("db" in (input as unknown as Record<string, unknown>)).toBe(false);
         offloads.push(input);
-        const res = foldSteps(ts.store.envOf(input.user), input.start, input.steps);
-        return { ...res, snapshots: [] };
+        return pool.run("offloadFold", input);
       },
     });
     try {
@@ -56,6 +58,7 @@ describe("async PostgreSQL folding and offloadFold", () => {
       const inline = await inlineStore.user(USER).headState("c");
       expect(hashJson(offloaded.state)).toBe(hashJson(inline.state));
     } finally {
+      await pool.close();
       await ts.close();
     }
   });

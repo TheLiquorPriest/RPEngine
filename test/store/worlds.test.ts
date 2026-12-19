@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { hashJson } from "../../src/shared/hash";
 import { openTestPgDb, type TestPgDatabase } from "../helpers/pg-test";
 import { openStore } from "../../src/store/store";
-import { sha256Of, storedWorlds, type WorldChange } from "../../src/store/worlds";
+import { applyUnchecked } from "../../src/store/fold";
+import { WORLD_DOCS_DEFAULTS, sha256Of, storedWorlds, type WorldChange } from "../../src/store/worlds";
 import { engine, goTo, inventedWorld, POV, registry, tick, USER } from "./fixtures";
 
 const world = inventedWorld();
@@ -89,6 +90,27 @@ describe("world documents by revision", () => {
     expect((await s.worlds.part(world.id, `rev/${revision}.json`))?.sha256).toBe(sha256Of(bytes));
     expect((await s.worlds.putRevision(world.id, JSON.stringify(world))).added).toBe(false);
     expect(await s.worlds.revisionBytes(revision)).toEqual(bytes);
+  });
+
+  test("a fold holds more revisions than the LRU and missing marker inputs are reports", async () => {
+    expect(WORLD_DOCS_DEFAULTS.kept).toBe(256);
+    const db = pg.db, worlds = storedWorlds(db, { kept: 2 });
+    const store = openStore({ db, registry: registry(), worlds }), s = store.user(USER);
+    const ids = [];
+    for (let i = 0; i < 12; i++) ids.push((await s.worlds.putRevision(world.id, JSON.stringify({ ...world, name: "Island " + i }))).revision);
+    await s.createChat({ id: "harbor", world: world.id, revision: ids[0]! });
+    const { state } = await s.headState("harbor");
+    const held = await store.ensureWorlds(ids);
+    expect(held.size).toBeGreaterThanOrEqual(12);
+    worlds.drop();
+    expect((await store.projections.after(USER, "harbor"))?.view.state.world.revision).toBe(ids[0]!);
+    const marker = { op: "store.marker", value: { kind: "time", control: "pause", scope: { all: true }, to: true }, turn: "t", n: 1, by: null };
+    for (const missing of [ids[0]!, "lost"]) {
+      const copy = structuredClone(state);
+      copy.world.packs.engine = { definitions: "lost" };
+      const [result] = applyUnchecked({ ...store.env, worlds: id => id === missing ? undefined : held.get(id) }, copy, [marker]);
+      expect(result).toMatchObject({ applied: false, reports: [{ code: "unknown_revision", values: { revision: missing } }] });
+    }
   });
 
   test("past worldsKept the oldest revision is read again from PostgreSQL", async () => {

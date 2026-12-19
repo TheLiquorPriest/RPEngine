@@ -86,16 +86,21 @@ export class OwedWork {
   turnLeft(user: string, _chat: string, turn: string): void {
     this.#leftTurns.add(`${user}\0${turn}`);
   }
-  protected async closingTurnStands(user: string, _chat: string, ownerTurn: string, closingTurn: string, onPath: ReadonlySet<string>): Promise<boolean> {
-    if (this.#leftTurns.has(`${user}\0${closingTurn}`)) return false;
-    const u = this.d.store.user(user);
-    const row = await u.turn(closingTurn);
-    if (row !== null && row.status === "dropped") return false;
+  private async turnStatuses(user: string, ids: Iterable<string>) {
+    const turns = [...new Set(ids)];
+    const rows = turns.length ? await this.d.db.all<{ id: string; status: string }>(
+      `SELECT id, status FROM turn WHERE "user" = $1 AND id = ANY(${pgTextArray("$2")})`,
+      [user, JSON.stringify(turns)]) : [];
+    return new Map(rows.map(row => [row.id, row.status]));
+  }
+
+  private closingTurnStands(user: string, statuses: ReadonlyMap<string, string>, ownerTurn: string, closingTurn: string, onPath: ReadonlySet<string>) {
+    if (this.#leftTurns.has(`${user}\0${closingTurn}`) || statuses.get(closingTurn) === "dropped") return false;
     // A closure by a piece of the turn itself stands while this turn itself hasn't been dropped.
     if (closingTurn === ownerTurn) return true;
     // A closure by a later turn stands iff that later turn is on the chat's current path (or still open/running before being tied).
     if (onPath.has(closingTurn)) return true;
-    if (row !== null && row.status === "open" && this.d.runs.running(user, closingTurn) !== undefined) return true;
+    if (statuses.get(closingTurn) === "open" && this.d.runs.running(user, closingTurn) !== undefined) return true;
     return false;
   }
 
@@ -114,12 +119,12 @@ export class OwedWork {
     const path = new Set(closes.length ? (await u.path(chat)).flatMap((p) => p.turn ?? []) : []);
     const byItem = Map.groupBy(closes, (c) => c.item);
     const out: LedgerOwedItem[] = [];
-    const turnRow = await u.turn(turn);
+    const statuses = await this.turnStatuses(user, [turn, ...closes.map(c => c.closing_turn)]);
     for (const { item, lane, person } of items) {
       let valid: OwedCloseDbRow | undefined;
-      if (!(item.startsWith("landed:") && !path.has(turn) && turnRow?.status !== "open")) {
+      if (!(item.startsWith("landed:") && !path.has(turn) && statuses.get(turn) !== "open")) {
         for (const c of byItem.get(item) ?? []) {
-          if (await this.closingTurnStands(user, chat, turn, c.closing_turn, path)) {
+          if (this.closingTurnStands(user, statuses, turn, c.closing_turn, path)) {
             valid = c;
             break;
           }
@@ -228,11 +233,12 @@ export class OwedWork {
     const u = this.d.store.user(user);
     const owner = await u.turn(turn);
     if (owner === null || owner.status === "dropped" || this.#leftTurns.has(`${user}\0${turn}`)) return null;
+    const statuses = await this.turnStatuses(user, jobsByTurn.keys());
     let path: Set<string> | undefined;
     for (const [writerTurn, jobs] of jobsByTurn) {
       if (writerTurn !== turn) {
         path ??= (await this.#activeTurnsOnPath(user, owner.chat, turn)).onPath;
-        if (!(await this.closingTurnStands(user, owner.chat, turn, writerTurn, path))) continue;
+        if (!(this.closingTurnStands(user, statuses, turn, writerTurn, path))) continue;
       }
       for (const c of await u.changes(writerTurn)) {
         if (c.op === "cast.observe") continue;
@@ -285,8 +291,9 @@ export class OwedWork {
     );
     const key = (r: { turn: string; item: string }) => JSON.stringify([r.turn, r.item]);
     const closed = new Set<string>();
+    const statuses = await this.turnStatuses(user, closes.map(c => c.closing_turn));
     for (const c of closes) {
-      if (await this.closingTurnStands(user, chat, c.turn, c.closing_turn, onPath)) closed.add(key(c));
+      if (this.closingTurnStands(user, statuses, c.turn, c.closing_turn, onPath)) closed.add(key(c));
     }
     const order = new Map(turns.map((turn, i) => [turn, i]));
     return items.filter((o) => !closed.has(key(o))).sort((a, b) => order.get(a.turn)! - order.get(b.turn)!);
@@ -306,20 +313,23 @@ export class OwedWork {
     const onPath = (await u.chat(chat)) !== null
       ? new Set((await u.path(chat)).flatMap((e) => (e.turn === null ? [] : [e.turn])))
       : new Set<string>();
-    await this.d.store.projections.ensureReady(user, chat);
-    const head = await u.projectedHead(chat);
+    const records = metaRows.flatMap(({ kind, value, extra }) => {
+      if (kind !== "landed_otherwise") return [];
+      const record = parseJson<{ who: string; what: string; writer?: string; target: string; source: string } | null>(value, null);
+      return record ? [{ record, extra }] : [];
+    });
+    const [head, statuses] = await Promise.all([
+      u.headState(chat), this.turnStatuses(user, records.flatMap(({ record: r }) => r.writer ? [r.writer, r.target] : [])),
+    ]);
     let rank: Map<string, number> | undefined;
     let jobItems: Map<string, Set<string>> | undefined;
-    for (const { kind, value, extra } of metaRows) {
-      if (kind !== "landed_otherwise") continue;
-      const record = parseJson<{ who: string; what: string; writer?: string; target: string; source: string } | null>(value, null);
-      if (!record) continue;
+    for (const { record, extra } of records) {
       const { who, writer, target, source } = record;
       const characterId = extra ?? name(who).characterId;
       const account: LedgerLandedOtherwise = { who: name(who).displayName, what: record.what, characterId };
       if (typeof writer === "string" && typeof target === "string" && typeof source === "string") {
-        if (!onPath.has(target) && (await u.turn(target))?.status !== "open") continue;
-        if (!(await this.closingTurnStands(user, chat, target, writer, onPath))) continue;
+        if (!onPath.has(target) && statuses.get(target) !== "open") continue;
+        if (!(this.closingTurnStands(user, statuses, target, writer, onPath))) continue;
         if (!characterId) continue;
         const item = landedItem(target, source, characterId);
         const folded = onPath.has(writer) ? head : await u.stateAt(writer);

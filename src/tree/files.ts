@@ -840,21 +840,32 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       if (at.is === "folder" && at.disk !== null) {
         const depth = query.depth ?? 1;
         walkedDirs.push({ disk: at.disk, stamp: statStamp(at.info ?? (await d.info(at.disk).catch(() => undefined))) });
+        const batch: Walked[] = [];
+        const flush = async () => {
+          const entries = batch.splice(0);
+          const infos = await Promise.all(entries.map(e =>
+            (e.folder ? depth > 1 : e.bytes === undefined || (trackFiles && walkedFiles.length < 16))
+              ? d.info(e.disk).catch(() => undefined) : undefined));
+          for (const [i, e] of entries.entries()) {
+            const info = infos[i];
+            if (e.folder) {
+              if (depth > 1) walkedDirs.push({ disk: e.disk, stamp: statStamp(info) });
+              hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf(at.level, e.rest) });
+            } else {
+              const size = e.bytes ?? info?.size;
+              if (size === undefined) continue;
+              hits.push(fileHit(at.level, e.rest, size));
+              if (trackFiles && walkedFiles.length <= 16) walkedFiles.push({ disk: e.disk, stamp: statStamp(info) });
+            }
+          }
+        };
         for await (const e of walk(loc, at.level, at.rest, at.disk, depth, d)) {
-          if (hits.length >= room) break;
           if (query.after && viewPath(at.level, e.rest) + (e.folder ? "/" : "") <= query.after) continue;
-          if (e.folder) {
-            if (depth > 1) walkedDirs.push({ disk: e.disk, stamp: statStamp(await d.info(e.disk).catch(() => undefined)) });
-            hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf(at.level, e.rest) });
-            continue;
-          }
-          const info = e.bytes === undefined || (trackFiles && walkedFiles.length < 16) ? await d.info(e.disk).catch(() => undefined) : undefined;
-          const size = e.bytes ?? info?.size;
-          if (size !== undefined) {
-            hits.push(fileHit(at.level, e.rest, size));
-            if (trackFiles && walkedFiles.length <= 16) walkedFiles.push({ disk: e.disk, stamp: statStamp(info) });
-          }
+          batch.push(e);
+          if (batch.length === 16 || hits.length + batch.length >= room) await flush();
+          if (hits.length >= room) break;
         }
+        if (batch.length) await flush();
       }
       // The root shows where the other levels are mounted.
       if (root) {

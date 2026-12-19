@@ -3,11 +3,11 @@
 // (with their Cast sheet id, or `"Your character's understudy"` for the user's own character),
 // an ensemble's group name, or its lane's canonical name through `4.62`'s moves helper.
 
-import { groupsOn, isUserCharacter, type Group } from "../cast/ensemble";
+import { groupsOn, type Group } from "../cast/ensemble";
 import { castAt } from "../cast/path";
-import { bindingsOf, CastRecord, charactersOf, chatLine, type Character } from "../cast/record";
-import { worldAt } from "../cast/secrets";
-import type { ReadContext } from "../engine/registry";
+import { CastRecord, charactersOf, chatLine, type Character } from "../cast/record";
+import { personOfCharacter, worldAt } from "../cast/secrets";
+import { pgTextArray } from "../store/pg-sql";
 import { canonicalDefinitionName, laneDisplayName, standingRoleOf, type StandingRole, UNDERSTUDY_NAME } from "../shared/session-name";
 import type { Store } from "../store";
 
@@ -29,30 +29,33 @@ export class ChatSessionNamer {
   /** Constructs a `ChatSessionNamer` loading chat metadata asynchronously from PostgreSQL. */
   static async createOffThread(store: Store, user: string, chat: string): Promise<ChatSessionNamer> {
     const u = store.user(user);
-    const chatRow = await u.chat(chat);
+    const [chatRow, chats] = await Promise.all([u.chat(chat), chatLine(u, chat)]);
     const namer = new ChatSessionNamer();
-    const chats = await chatLine(u, chat);
     const chars = await charactersOf(store.db, user, chats);
-    const doc = chatRow !== null && chatRow.revision !== null ? store.env.worlds(chatRow.revision) : undefined;
-    let ctx: ReadContext | null | undefined;
+    if (!chars.length) return namer;
+    const [bindings, doc, head] = await Promise.all([
+      store.db.all<{ character: string }>(`SELECT DISTINCT "character" FROM cast_binding
+        WHERE "user" = $1 AND kind = 'persona' AND "character" = ANY(${pgTextArray("$2")})`,
+        [user, JSON.stringify(chars.map(c => c.id))]),
+      store.loadWorld(chatRow?.revision ?? null),
+      chatRow ? store.projections.scene(user, chat, chars.map(c => c.id))
+        .then(scene => scene ?? u.headState(chat).then(folded => folded.state)) : undefined,
+    ]);
+    const ctx = head ? await worldAt(store, user, null, null, chat, head) : null;
+    for (const row of bindings) namer.#understudyIds.add(row.character);
     for (const c of chars) {
       namer.#byId.set(c.id, c);
       namer.#byNameLower.set(c.name.trim().toLowerCase(), c);
-      if ((await bindingsOf(store.db, user, c.id)).some((b) => b.kind === "persona")) {
-        namer.#understudyIds.add(c.id);
-        continue;
+      const pov = ctx?.world.pov ?? doc?.pov;
+      if (pov && (c.person === pov || c.id === pov || doc && (c.person === doc.pov || c.id === doc.pov))) namer.#understudyIds.add(c.id);
+      else if (ctx) {
+        const person = personOfCharacter(ctx, c);
+        if (person && "id" in person && person.id === pov) namer.#understudyIds.add(c.id);
       }
-      if (chatRow === null) continue;
-      if (doc !== undefined && (c.person === doc.pov || c.id === doc.pov)) {
-        namer.#understudyIds.add(c.id);
-        continue;
-      }
-      if (ctx === undefined) ctx = await worldAt(store, user, null, null, chat);
-      if (await isUserCharacter(store, user, chat, c, null, ctx)) namer.#understudyIds.add(c.id);
     }
-    if (chatRow !== null && chars.length > 0) {
+    if (head) {
       try {
-        const castRec = await CastRecord.read(store, user, await castAt(u, chat, null));
+        const castRec = await CastRecord.read(store, user, await castAt(u, chat, null, 1), null, head, chars);
         for (const [key, g] of groupsOn(castRec, chars)) {
           namer.#groups.set(key, g);
           namer.#groups.set(g.name.trim().toLowerCase(), g);

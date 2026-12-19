@@ -354,9 +354,9 @@ export function compose(options: ComposeOptions = {}): Composition {
         return {
           levels: settingLevels,
           everyLevel,
-          connections: async () => (await made().harness.models.list(owner)).connections.map((c) => ({ id: c.id, name: c.name })),
+          connections: async () => made().harness.models.connectionNames(owner),
           // The definitions in force for a chat (none: as a new chat takes them), whose names the settings set per agent are listed under.
-          definitions: async (user: string, chat: string | null) => (await made().harness.definitions.list(scope(user, chat ?? NO_CHAT))).map((d) => d.name),
+          definitions: async (user: string, chat: string | null) => made().harness.definitions.definitionNames(scope(user, chat ?? NO_CHAT)),
           unread: (user: string, chat: string | null) => unreadSettingsFor(made().harness, chat === null ? { user } : scope(user, chat)),
           carry: async (user: string, chat: string | null, only) => {
             const own = carryOwn();

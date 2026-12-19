@@ -16,6 +16,9 @@
 // One check is stricter than the host's, because the light extension holds nothing but what Spindle
 // gives it (STANDALONE-PLAN §4.3): no `node:` import of any module.
 
+import { readFileSync } from "node:fs";
+import { posix } from "node:path";
+
 type Span = readonly [start: number, end: number];
 
 interface Scannable {
@@ -348,4 +351,35 @@ export function installScan(js: string): ScanHit[] {
 /** What Lumiverse would refuse in the extension's frontend or widget. */
 export function frontendInstallScan(js: string): ScanHit[] {
   return scanBundle(js, scanFrontend);
+}
+
+/** Server and worker closure is independent of the extension sandbox. A loader
+ * declaration is insufficient. Its bundled registration must actually be called. */
+export function runtimeScan(file: string, js: string, manifest: ReadonlySet<string>): ScanHit[] {
+  const hits: ScanHit[] = [];
+  for (const [loader, registration] of [["importOAuthModule", "registerBunOAuthFlows"], ["importNodeOnlyApi", "setBedrockProviderModule"]] as const) {
+    const call = new RegExp("\\b" + loader + "\\d*\\s*\\(").exec(js);
+    if (call && !new RegExp("(?<!function )\\b" + registration + "\\d*\\s*\\(").test(js))
+      hits.push({ what: file + " has no call to " + registration, near: call[0] });
+  }
+  const relative = /\bimport\s*\(\s*(?:[\w$]+\(\s*)?new\s+URL\s*\(\s*["'`](\.\.?\/[^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/g;
+  for (const match of js.matchAll(relative)) {
+    const target = posix.join(posix.dirname(file), match[1]!.split(/[?#]/)[0]!);
+    if (target.startsWith("../") || !manifest.has(target))
+      hits.push({ what: file + " imports unstaged " + target, near: match[0] });
+  }
+  return hits;
+}
+
+export function scanRuntimeStage(dir: string) {
+  const { files } = JSON.parse(readFileSync(posix.join(dir, "rpe.files.json"), "utf8")) as { files: Record<string, string> };
+  const bundles = ["rpe.js", "workers/rph-worker.js", "workers/codemode-worker.js", "workers/pi-images-worker.js", "agent-kit.js", "lumirpengine.js"];
+  const manifest = new Set([...Object.keys(files), ...bundles]);
+  return bundles.flatMap(file => runtimeScan(file, readFileSync(posix.join(dir, file), "utf8"), manifest));
+}
+
+if (import.meta.main) {
+  const hits = scanRuntimeStage(process.argv[2] ?? "dist");
+  for (const hit of hits) console.error(hit.what, hit.near);
+  if (hits.length) process.exitCode = 1;
 }

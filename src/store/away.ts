@@ -5,9 +5,11 @@
 // supply `StoreOptions.offloadFold`, which receives plain data and ZERO database handles.
 
 import type { ChangeLimits } from "./change-units";
-import type { FoldStep, Outcome } from "./fold";
+import type { WorldDoc } from "../shared/world";
+import type { WalkLimits } from "../engine/scope";
+import type { FoldStep, Outcome, FoldFailure } from "./fold";
 import type { SnapshotRows } from "./snapshot";
-import type { ChangeInput, Folded, Report, StoreState } from "./types";
+import type { ChangeInput, Folded, Report, StoreState, RealityState } from "./types";
 
 export type ChangeRead =
   | { kind: "words"; ids: readonly number[]; bytes?: number }
@@ -38,6 +40,10 @@ export interface OffloadFoldInput {
   };
   steps: FoldStep[];
   snapshotEvery: number;
+  worlds: Map<string, WorldDoc>;
+  realities: Map<number, RealityState>;
+  took: Map<string, ReadonlySet<string>>;
+  walks: WalkLimits;
 }
 
 /** Result returned by `offloadFold`, containing the final folded state and any derived snapshot rows to buffer. */
@@ -46,6 +52,7 @@ export interface OffloadFoldOutput {
   upto: number;
   notApplied: Folded["notApplied"];
   rebased: string[];
+  failures?: FoldFailure[];
   snapshots: [node: string, upto: number, rows: SnapshotRows][];
 }
 

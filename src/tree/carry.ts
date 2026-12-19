@@ -33,7 +33,7 @@ import { type ChatLocation, levelBase, treeLayers, viewPath } from "./view";
 /** What the carry asks of the harness: `unread` and `compareAll` on definitions, and `problems` for the harness's own sentences. */
 export interface CarryHarness {
   definitions: {
-    unread(scope: Scope | UserScope): Promise<UnreadKey[]>;
+    unread(scope: Scope | UserScope): Promise<(UnreadKey & { reason?: string })[]>;
     compareAll(scope: Scope | UserScope): Promise<{ compared: number; differing: RunsOnCompared[] }>;
   };
   problems(scope: Scope | UserScope): Promise<FileProblem[]>;
@@ -718,19 +718,15 @@ export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats;
 
 /**
  * Unread per-agent keys of a scope's config files (excluding `shipped`), each paired with the harness's own
- * problem sentence from `harness.problems(scope)` and whether it has a place to carry to.
+ * problem sentence for that key and whether it has a place to carry to.
  */
 export async function unreadSettingsFor(harness: CarryHarness, scope: Scope | UserScope): Promise<UnreadSetting[]> {
-  const [unread, problems] = await Promise.all([harness.definitions.unread(scope), harness.problems(scope)]);
+  const unread = await harness.definitions.unread(scope);
   return unread
     .filter((u) => u.level !== "shipped")
     .map((u) => {
       const key = u.key.join(".");
-      const prefix = `\`${key}\``;
-      const matched =
-        problems.find((p) => p.level === u.level && p.path === u.path && p.line === u.line && p.message.startsWith(prefix)) ??
-        problems.find((p) => p.level === u.level && p.path === u.path && p.message.startsWith(prefix));
-      const message = matched?.message ?? `\`${key}\` is set here, where it is no longer read.`;
+      const message = u.reason ?? `\`${key}\` is set here, where it is no longer read.`;
       return {
         level: u.level,
         file: u.path,

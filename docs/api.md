@@ -4088,7 +4088,7 @@ Finishes a sign-in with what the user pasted back, and says how it stands; the t
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `id` |
 | Query | none |
-| Body | `{ flow: string; code: string }` |
+| Body | `{ flow: string; code: string; stepId?: string }` |
 | Reply | [`SignInState`](#signinstate) |
 | Long | over TCP it answers at once, status 202, with `{ answer: <id> }`, and its reply is read from `GET /api/v1/answers/:id` once ready |
 
@@ -4273,7 +4273,7 @@ The values in force of the settings whose keys begin with `under` (a page's own:
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | none |
-| Query | `under`: `string`, The start of the keys whose values are given, such as `pages.`<br>`chat` (may be left out): `string`, The chat whose levels are read; left out or empty, the levels every chat shares |
+| Query | `under`: `string`, A prefix or comma-separated prefixes, such as `engine.,taps.,things.`<br>`meta` (may be left out): `boolean`, Include names, units, meanings of null and accepted values<br>`chat` (may be left out): `string`, The chat whose levels are read; left out or empty, the levels every chat shares |
 | Body | none |
 | Reply | [`SettingsValues`](#settingsvalues) |
 
@@ -11212,6 +11212,7 @@ export interface ModelChoice {
   id: string;
   name: string;
   efforts?: Effort[];
+  limits?: { contextWindow: ModelLimit | null; maxTokens: ModelLimit | null; pictures: ModelPictures | null; audio: ModelMedia | null; video: ModelMedia | null; cost: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number; imageOutput?: number; from: "user" | "pi" | "earlier" | "connection"; tiers?: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number; imageOutput?: number; inputTokensAbove: number }[] } | null; asked: ModelFigure[] };
   /** Effective longest reply in output tokens. */
   maxReply?: number;
   maxReplySource?: "override" | "provider" | "catalog";
@@ -13547,6 +13548,9 @@ The values in force of the settings whose keys begin with what was asked, by key
 export interface SettingsValues {
   values: { [key: string]: JsonValue };
   facts: InstallFact[];
+  /** Explicit values at the chat level. */
+  own?: { [key: string]: JsonValue };
+  meta?: { [key: string]: { name: string; unit: string | null; none: string | null; takes: Takes } };
 }
 ```
 
@@ -13723,6 +13727,9 @@ export interface SignInStart {
   paste: "code" | "address" | null;
   code?: string;
   note: string;
+  step?: "prompt" | "auth_url" | "device_code" | "progress" | "done" | "error" | "cancelled";
+  stepId?: string;
+  prompt?: { id: string; kind: "select" | "text" | "secret" | "manual_code"; message: string; placeholder?: string; options?: { value: string; label: string; hint?: string }[] };
 }
 ```
 
@@ -13737,6 +13744,13 @@ export interface SignInState {
   until: number | null;
   flow: string | null;
   ended: string | null;
+  url?: string;
+  code?: string;
+  paste?: "code" | "address" | null;
+  note?: string;
+  step?: "prompt" | "auth_url" | "device_code" | "progress" | "done" | "error" | "cancelled";
+  stepId?: string;
+  prompt?: { id: string; kind: "select" | "text" | "secret" | "manual_code"; message: string; placeholder?: string; options?: { value: string; label: string; hint?: string }[] };
 }
 ```
 

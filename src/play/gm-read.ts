@@ -61,7 +61,7 @@ const parseJson = (raw: string | null): unknown => { if (!raw) return null; try 
 const reasonText = (op: string, codes: readonly string[]) => (codes.length ? `${op}: ${codes.join(", ")}` : op);
 async function refusedWrites(store: Store, user: string, chat: string): Promise<GmView["refused"]> {
   const out = new Map<string, string>();
-  for (const n of (await store.user(user).projectedHead(chat)).notApplied) out.set(String(n.change), reasonText(n.op, n.reports.map((r) => r.code)));
+  for (const n of await store.projections.notApplied(user, chat)) out.set(String(n.change), reasonText(n.op, n.reports.map((r) => r.code)));
   for (const r of await store.db.all<{ id: number; op: string; reports: string | null }>(
     'SELECT id, op, reports FROM change WHERE "user"=$1 AND chat=$2 AND applied=0 ORDER BY ord DESC LIMIT $3',
     [user, chat, GM_EDITS],
@@ -128,11 +128,11 @@ export async function pathEventsAtHead(s: UserStore, chat: string, missedCache?:
  * undone one is left out: an Undo records the reversal of one change of each unit of the edit (the store takes the rest of the unit with
  * it), citing it, so one change of the edit cited by an Undo is the edit undone, by whichever road the Undo came.
  */
-async function editTaps(store: Store, user: string, chat: string) {
+function tapQuery() {
   // Seek backwards by first occurrence, the insertion order of the old tap map.
   // Only a tap with a marker/event and no reversed member reaches the limit.
   const tap = TAP.replaceAll("cite", "c.cite");
-  return await store.db.all<{ tap: string }>(`
+  return `
     SELECT ${tap} AS tap FROM change c
     WHERE c."user"=$1 AND c.chat=$2 AND public.rpe_json_type(c.cite,'tap')='string'
       AND c.ord=(SELECT min(ord) FROM change
@@ -144,7 +144,20 @@ async function editTaps(store: Store, user: string, chat: string) {
         WHERE m."user"=$1 AND m.chat=$2 AND ${TAP} IS NOT NULL AND ${TAP}=${tap}
         AND EXISTS (SELECT 1 FROM change
           WHERE "user"=$1 AND chat=$2 AND ${UNDOES} IS NOT NULL AND ${UNDOES}=m.id AND public.rpe_json_type(cite,'undoes')='number'))
-    ORDER BY c.ord DESC LIMIT $4`, [user, chat, STORE_OPS.marker, GM_EDITS]);
+    ORDER BY c.ord DESC LIMIT $4`;
+}
+
+/** Outline counts need no edited values, full approval bodies or rendered history lines. */
+async function journalCounts(store: Store, user: string, chat: string) {
+  const [edits, missed, refused, approvals, requests] = await Promise.all([
+    store.db.get<{ n: number }>(`SELECT count(*)::int n FROM (${tapQuery()}) taps`, [user, chat, STORE_OPS.marker, GM_EDITS]),
+    store.projections.notApplied(user, chat),
+    store.db.all<{ id: number }>('SELECT id FROM change WHERE "user"=$1 AND chat=$2 AND applied=0 ORDER BY ord DESC LIMIT $3', [user, chat, GM_EDITS]),
+    store.db.get<{ n: number }>(`SELECT count(*)::int n FROM approval WHERE "user"=$1 AND chat=$2 AND state='waiting'`, [user, chat]),
+    store.db.get<{ n: number }>(`SELECT count(*)::int n FROM request WHERE "user"=$1 AND chat=$2 AND turn IS NULL AND played=0`, [user, chat]),
+  ]);
+  return { edits: edits?.n ?? 0, held: Math.min(GM_EDITS, (approvals?.n ?? 0) + (requests?.n ?? 0)),
+    refused: Math.min(GM_EDITS, new Set([...missed.map(m => m.change), ...refused.map(r => r.id)]).size) };
 }
 
 async function editsOf(store: Store, user: string, chat: string, ctx: ReadContext, taps: { tap: string }[]): Promise<GmView["edits"]> {
@@ -154,14 +167,14 @@ async function editsOf(store: Store, user: string, chat: string, ctx: ReadContex
     [user, chat],
   ))?.last ?? "";
   const out: GmView["edits"] = [];
+  const changes = Map.groupBy(await store.db.all<{ tap: string; op: string; value: string }>(
+    `SELECT ${TAP} tap, op, value FROM change WHERE "user"=$1 AND chat=$2 AND ${TAP} IS NOT NULL
+      AND ${TAP} = ANY(ARRAY(SELECT jsonb_array_elements_text(($3::text)::jsonb))) ORDER BY ord`,
+    [user, chat, JSON.stringify(taps.map(row => row.tap))]), row => row.tap);
   for (const [seq, { tap }] of taps.entries()) {
     const markers: MarkerBody[] = [];
     const events: LedgerEvent[] = [];
-    const rows = await store.db.all<{ op: string; value: string }>(
-      `SELECT op,value FROM change WHERE "user"=$1 AND chat=$2 AND ${TAP} IS NOT NULL AND ${TAP}=$3 ORDER BY ord`,
-      [user, chat, tap],
-    );
-    for (const c of rows) {
+    for (const c of changes.get(tap) ?? []) {
       const value = JSON.parse(c.value) as JsonValue;
       if (c.op === STORE_OPS.marker && isRecord(value)) markers.push(value as unknown as MarkerBody);
       const event = eventOf(c.op, value);
@@ -274,15 +287,12 @@ export async function gmPart(store: Store, user: string, chat: string, ask: GmPa
   const headSync = headState ? () => headState : undefined;
   const ctx = await chatContext(store, user, chat, reality, headSync);
   const { registry, world, state } = ctx;
-  const active = await editTaps(store, user, chat);
-  const refused = await refusedWrites(store, user, chat);
-  const heldList = await heldWrites(store, user, chat);
-  const editsCtx = part === "edits" || part === GM_OUTLINE
-    ? (reality === null ? ctx : await chatContext(store, user, chat, null, headSync))
-    : ctx;
-  const editsList = part === "edits" || (part === GM_OUTLINE && ask.bytes === true)
-    ? await editsOf(store, user, chat, editsCtx, active)
-    : [];
+  const counts = part === GM_OUTLINE ? await journalCounts(store, user, chat) : undefined;
+  const refused = part === "refused" ? await refusedWrites(store, user, chat) : [];
+  const heldList = part === "held" ? await heldWrites(store, user, chat) : [];
+  const editsList = part === "edits" ? await editsOf(store, user, chat,
+    reality === null ? ctx : await chatContext(store, user, chat, null, headSync),
+    await store.db.all<{ tap: string }>(tapQuery(), [user, chat, STORE_OPS.marker, GM_EDITS])) : [];
   const slimEntities = (opts: Pick<GmPartQuery, "kind" | "includeGone" | "q" | "limit" | "after">) => {
     const matched = entityIdsForList(ctx, opts);
     const start = opts.after !== undefined ? matched.filter((id) => id > opts.after!) : matched;
@@ -305,10 +315,23 @@ export async function gmPart(store: Store, user: string, chat: string, ask: GmPa
       const outline: GmOutline = [GM_PARTS[0], GM_ROSTER, ...GM_PARTS.slice(1)]
         .filter((p) => !NOT_HERE.includes(p))
         .map((p) => {
-          const count = p === "edits" ? active.length : p === "refused" ? refused.length : p === "held" ? heldList.length
+          const count = p === "edits" || p === "refused" || p === "held" ? counts![p]
             : p === "entities" ? Math.min(entityIdsForList(ctx, {}).length, GM_ENTITIES_DEFAULT_LIMIT)
             : countWorld(ctx, p === GM_ROSTER ? "entities" : p as GmWorldPart);
-          return { part: p, count, ...(ask.bytes === true ? { bytes: Buffer.byteLength(JSON.stringify(whole(p)), "utf8") } : {}) };
+          if (!ask.bytes) return { part: p, count };
+          if (p === GM_ROSTER) {
+            const ids = Object.keys(state.entities).slice(0, GM_ENTITIES_MAX_LIMIT);
+            const sample = buildGmRoster(registry, world, state, { ids });
+            const size = Buffer.byteLength(JSON.stringify(sample));
+            return { part: p, count, bytes: count === ids.length ? size : 1 + Math.ceil((size - 1) * count / ids.length) };
+          }
+          // These parts can represent whole journals or pack views even at a count of one.
+          // Estimate from their row shapes, without fetching a single body or traversing a pack.
+          const unit = p === "held" || p === "refused" || p === "edits" ? 160
+            : p === "money" || p === "orgs" || p === "encounter" && count > 0 ? 1024
+            : p === "routineRoles" || count > GM_ENTITIES_DEFAULT_LIMIT ? 128 : 0;
+          if (unit) return { part: p, count, bytes: 2 + count * unit };
+          return { part: p, count, bytes: Buffer.byteLength(JSON.stringify(whole(p))) };
         });
       return { part: GM_OUTLINE, id: null, value: outline };
     }

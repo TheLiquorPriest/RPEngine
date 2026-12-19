@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRphDaemon } from "rp-harness";
-import { COMPANY, openCompany, type Company } from "../../src/turn/rooms/company";
+import { branchCompany, companyId, COMPANY, openCompany, type Company } from "../../src/turn/rooms/company";
 
 const place = { user: "test-owner", chat: "test-chat" };
 type Faux = NonNullable<Parameters<typeof createRphDaemon>[0]>["faux"];
@@ -40,6 +40,27 @@ test("only members of a knot can speak or read, even after leaving a shared stag
   try { expect(JSON.stringify(gm.getSnapshot().view)).not.toContain("under the boat"); }
   finally { await gm.close(); }
 }), 60000);
+
+test("a branched company retains agent, actor, room and provenance documents", () =>
+  play(["A light."], async (company, host) => {
+    const stage = await company.stage("quay", ["author", "gm"]);
+    await company.say(stage, "gm", "High tide.", "author");
+    await stretch(company, { actor: "author", text: "Look.", requestId: "look", signal: AbortSignal.timeout(30000) });
+    const child = { ...place, chat: "child" };
+    const { sql } = host.daemon.catalog;
+    const read = (id: string) => sql`SELECT d.kind, d.id, r.seq, r.content FROM rph_documents d JOIN rph_document_revisions r
+      ON r.session_id = d.session_id AND r.document_id = d.id WHERE d.session_id = ${id}
+      AND d.kind IN ('pi.agent','rph.actors','rph.rooms','rph.provenance') ORDER BY d.id, r.seq`;
+    // The worker commits assistant provenance after the reply event.
+    let source = await read(companyId(place));
+    for (let i = 0; i < 100 && !source.some(r => r.kind === "rph.provenance"); i++) {
+      await Bun.sleep(20);
+      source = await read(companyId(place));
+    }
+    expect([...new Set(source.map(r => r.kind))].sort()).toEqual(["pi.agent", "rph.actors", "rph.provenance", "rph.rooms"]);
+    await branchCompany(host, child, place.chat);
+    expect([...(await read(companyId(child)))]).toEqual([...source]);
+  }), 60000);
 
 test("outline and reply reject stale part edits", () => play(true, async company => {
   for (const draft of ["outline", "reply"] as const) {

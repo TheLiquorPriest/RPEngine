@@ -25,6 +25,7 @@ import { normalizeSourceKind } from "../shared/moves";
 import type { Registry } from "../engine/registry-impl";
 import { setWalkLimits, WALK_DEFAULTS, WALK_SETTINGS, walkLimits } from "../engine/scope";
 import type { WorldState } from "../engine/state";
+import { definitionsLag } from "../engine/upgrade";
 import { validMarkerBody } from "../engine/events";
 import { Areas, type Away, type StoreArea } from "./areas";
 import type { ChangeRead, ChangeResult, OffloadFoldFn, PreparedUndo } from "./away";
@@ -42,7 +43,7 @@ import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
 import { KEPT_BY_NODE, missingStoreTables } from "./schema";
 import { readSnapshot, snapshotRows, type SnapshotDoc, type SnapshotRows } from "./snapshot";
 import { TrialStore } from "./trials";
-import { reversal, type ItemProof, type UndoPlan } from "./undo";
+import { reversal, turnReversals, type ItemProof, type UndoPlan } from "./undo";
 import { TreeView } from "./view";
 import { baseOf, draft } from "./working";
 import { UserWorlds, type WorldChange, type WorldRevisionRow } from "./worlds";
@@ -438,6 +439,10 @@ export function openStore(options: StoreOptions): Store {
   return new Store(options);
 }
 
+function stateRevisions(state: StoreState) {
+  return [state, ...Object.values(state.others ?? {})].flatMap(({ world }) => [world.revision, definitionsLag(world)]);
+}
+
 /** Collects revision ids referenced by `state` (scene + others) and any `store.marker` `migrate` changes. */
 function migrateRevisionsOf(changes: Iterable<{ op: string; value: JsonValue }>): string[] {
   const revs: string[] = [];
@@ -569,46 +574,30 @@ export class Store {
     return undefined;
   }
 
-  /** Preloads every world revision referenced by `revisions` before synchronous folding. */
-  async ensureWorlds(revisions: Iterable<string | null | undefined>): Promise<void> {
-    if (!this.worldLoader) return;
-    const needed = new Set<string>();
-    for (const r of revisions) {
-      if (r && r !== BLANK_REVISION && !this.env.worlds(r)) needed.add(r);
+  /** Retain this batch independently of the LRU, including hits that a later load could evict. */
+  async ensureWorlds(revisions: Iterable<string | null | undefined>) {
+    const docs = new Map<string, WorldDoc>([[BLANK_REVISION, this.blank]]);
+    const missing: string[] = [];
+    for (const id of new Set(revisions)) {
+      if (!id) continue;
+      const doc = this.env.worlds(id);
+      if (doc) docs.set(id, doc);
+      else missing.push(id);
     }
-    if (needed.size === 0) return;
-    await Promise.all([...needed].map((r) => this.worldLoader!(r)));
+    for (let i = 0; i < missing.length; i += 8) await Promise.all(missing.slice(i, i + 8).map(async id => {
+      const doc = await this.loadWorld(id);
+      if (doc) docs.set(id, doc);
+    }));
+    return docs;
   }
 
-  /** Preloads world revisions, reality snapshots, and turn chats needed by pure sync `foldSteps()`. */
-  async prepareFoldContext(
-    user: string,
-    state: StoreState | undefined,
-    changes: readonly { op: string; value: JsonValue; cite?: JsonValue | null; reality?: string | null }[],
-  ): Promise<{ realities: Map<number, RealityState>; took: Map<string, ReadonlySet<string>> }> {
-    const revs = new Set<string>(migrateRevisionsOf(changes));
-    if (state) {
-      revs.add(state.world.revision);
-      for (const other of Object.values(state.others ?? {})) revs.add(other.world.revision);
-    }
-    await this.ensureWorlds(revs);
-    const realities = new Map<number, RealityState>();
-    const took = new Map<string, ReadonlySet<string>>();
-    const env = this.envOf(user);
-    for (const c of changes) {
-      const id = "id" in c && typeof (c as { id?: unknown }).id === "number" ? (c as { id: number }).id : null;
-      if (id !== null && c.op === STORE_OPS.realityOpen && isRecord(c.value) && isRecord(c.value.from)) {
-        const slice = await this.realityOf(user, id);
-        if (slice) realities.set(id, slice);
-      }
-      if (c.reality && c.reality !== FIRST_REALITY && !took.has(c.reality)) {
-        const set = await this.tookAt(user, c.reality);
-        if (set) took.set(c.reality, set);
-      }
-    }
-    // Warm `env.reality` / `env.took` synchronous maps for the current fold pass.
-    void env;
-    return { realities, took };
+  async prepareFoldContext(user: string, state: StoreState,
+    changes: readonly { id?: number; op: string; value: JsonValue; reality?: string | null }[], head?: StoreState) {
+    const { realities, took } = await this.preloadRealitiesForFold(user, changes);
+    const docs = await this.ensureWorlds([...stateRevisions(state), ...migrateRevisionsOf(changes),
+      ...(head ? stateRevisions(head) : []), ...[...realities.values()].flatMap(r => [r.world.revision, definitionsLag(r.world)])]);
+    const env: FoldEnv = { ...this.envOf(user), worlds: id => docs.get(id) };
+    return { env, docs, realities, took };
   }
 
   private readonly loadedRealities = new Map<string, RealityState>();
@@ -682,42 +671,40 @@ export class Store {
   async preloadRealitiesForFold(
     user: string,
     changes: readonly { id?: number; op: string; value: JsonValue; reality?: string | null }[],
-  ): Promise<void> {
+  ) {
     const realityIds: number[] = [];
     const tookNames = new Set<string>();
     for (const c of changes) {
       if (typeof c.id === "number" && c.op === STORE_OPS.realityOpen && isRecord(c.value) && isRecord(c.value.from)) {
-        const key = `${user}\0${c.id}`;
-        if (!this.loadedRealities.has(key)) realityIds.push(c.id);
+        realityIds.push(c.id);
       }
       if (c.reality && c.reality !== FIRST_REALITY) {
-        const key = `${user}\0${c.reality}`;
-        if (!this.loadedTook.has(key)) tookNames.add(c.reality);
+        tookNames.add(c.reality);
       }
       if (c.op === STORE_OPS.realityOpen && isRecord(c.value) && typeof c.value.id === "string") {
-        const key = `${user}\0${c.value.id}`;
-        if (!this.loadedTook.has(key)) tookNames.add(c.value.id);
+        tookNames.add(c.value.id);
       }
       if (c.op === STORE_OPS.travel && isRecord(c.value)) {
         for (const field of ["from", "to"] as const) {
           const val = c.value[field];
           if (typeof val === "string" && val !== FIRST_REALITY) {
-            const key = `${user}\0${val}`;
-            if (!this.loadedTook.has(key)) tookNames.add(val);
+            tookNames.add(val);
           }
         }
       }
     }
+    const realities = new Map<number, RealityState>(), took = new Map<string, ReadonlySet<string>>();
     await Promise.all([
       ...realityIds.map(async (id) => {
-        const slice = await this.realityOf(user, id);
-        if (slice) this.loadedRealities.set(`${user}\0${id}`, slice);
+        const slice = this.loadedRealities.get(`${user}\0${id}`) ?? await this.realityOf(user, id);
+        if (slice) { this.loadedRealities.set(`${user}\0${id}`, slice); realities.set(id, slice); }
       }),
       ...[...tookNames].map(async (name) => {
-        const set = await this.tookAt(user, name);
-        if (set) this.loadedTook.set(`${user}\0${name}`, set);
+        const set = this.loadedTook.get(`${user}\0${name}`) ?? await this.tookAt(user, name);
+        if (set) { this.loadedTook.set(`${user}\0${name}`, set); took.set(name, set); }
       }),
     ]);
+    return { realities, took };
   }
 
   /** The store for one user: every call reads and writes that user's rows only. */
@@ -848,6 +835,7 @@ export class Store {
     node: string,
     start: { state: StoreState; upto: number; notApplied: Folded["notApplied"]; rebased: string[] },
     steps: FoldStep[],
+    context: Awaited<ReturnType<Store["prepareFoldContext"]>>,
     changeCount: number,
     onSnapshot: (step: FoldStep, state: StoreState, upto: number, notApplied: readonly Folded["notApplied"][number][], rebased: readonly string[]) => void,
   ): Promise<{ state: StoreState; upto: number; notApplied: Folded["notApplied"]; rebased: string[]; offloadedSnapshots?: [string, number, SnapshotRows][] }> {
@@ -858,13 +846,12 @@ export class Store {
         node,
         start,
         steps,
-        snapshotEvery: this.snapshotEvery,
+        snapshotEvery: this.snapshotEvery, worlds: context.docs, realities: context.realities, took: context.took, walks: walkLimits(),
       });
+      for (const failure of out.failures ?? []) context.env.failed?.(failure);
       return { state: out.state, upto: out.upto, notApplied: out.notApplied, rebased: out.rebased, offloadedSnapshots: out.snapshots };
     }
-    const result = foldSteps(this.envOf(user), start, steps, onSnapshot);
-    await this.flushFailures(user);
-    return result;
+    return foldSteps(context.env, start, steps, onSnapshot);
   }
 
   /** No-op close hook; the caller owns the PostgreSQL pool (`PgDb.close()`). */
@@ -2385,8 +2372,7 @@ export class UserStore {
     const baseState = own === null ? inside.folded.state : (await this.stateFor(turnId, own)).state;
     const state = draft(baseState);
     const { inputs, slices } = await this.inRealities(given, state, turn.node);
-    await this.store.ensureWorlds([state.world.revision, ...Object.values(state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(inputs)]);
-    await this.store.preloadRealitiesForFold(this.id, inputs);
+    const context = await this.store.prepareFoldContext(this.id, state, inputs);
     const existing = await this.changes(turnId);
     const fell = new Set(existing.filter((c) => !c.applied).flatMap((c) => (isRecord(c.value) && typeof c.value.group === "string" ? [c.value.group] : [])));
     const stand = inputs.flatMap((_, i) => (refused?.has(i) === true ? [] : [i]));
@@ -2394,7 +2380,7 @@ export class UserStore {
       const c = inputs[i] as ChangeInput;
       return { op: c.op, value: structuredClone(c.value), turn: turnId, n: turn.depth + 1, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: normSource(c.source), reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) };
     });
-    const done = applyChecked(this.store.envOf(this.id), state, items, fell);
+    const done = applyChecked(context.env, state, items, fell);
     await this.store.flushFailures(this.id);
     const landed = new Map(stand.map((i, k) => [i, done[k]] as const));
     const outcomes: Outcome[] = inputs.map((_, i) => (refused?.has(i) === true ? { applied: false, reports: [refused.get(i) as Report] } : (landed.get(i) ?? { applied: false, reports: [] })));
@@ -2520,22 +2506,19 @@ export class UserStore {
     }
     const base = await this.headState(chat);
     const n = row.head === null ? 1 : ((await this.db.get<{ depth: number }>('SELECT depth FROM path_node WHERE "user" = ? AND key = ?', [this.id, row.head]))?.depth ?? -1) + 2;
-    const env = this.store.envOf(this.id);
     const state = draft(base.state);
     if (job !== null) {
       const mine = (await this.db.all<ChangeDb>(
         'SELECT * FROM change WHERE "user" = ? AND chat = ? AND job = ? AND applied = 1 ORDER BY ord',
         [this.id, chat, job],
       )).map(changeOf);
-      await this.store.ensureWorlds([state.world.revision, ...migrateRevisionsOf(mine)]);
-      await this.store.preloadRealitiesForFold(this.id, mine);
-      applyChecked(env, state, mine.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
+      const context = await this.store.prepareFoldContext(this.id, state, mine);
+      applyChecked(context.env, state, mine.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
     }
     const { inputs, slices } = await this.inRealities(given, state, row.head);
-    await this.store.ensureWorlds([state.world.revision, ...Object.values(state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(inputs)]);
-    await this.store.preloadRealitiesForFold(this.id, inputs);
+    const context = await this.store.prepareFoldContext(this.id, state, inputs);
     const items: Item[] = inputs.map((c, i) => ({ op: c.op, value: structuredClone(c.value), turn: "", n, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: normSource(c.source), reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) }));
-    const outcomes = applyChecked(env, state, items, new Set());
+    const outcomes = applyChecked(context.env, state, items, new Set());
     await this.store.flushFailures(this.id);
     return { inputs, items, outcomes, slices, state };
   }
@@ -2851,11 +2834,10 @@ export class UserStore {
   private async landing(into: TurnRow, own: readonly ChangeRow[], moved: readonly ChangeRow[]): Promise<Outcome[]> {
     const folded = await this.foldNode(into.node);
     const state = draft(folded.folded.state);
-    await this.store.ensureWorlds([state.world.revision, ...Object.values(state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(own), ...migrateRevisionsOf(moved)]);
-    await this.store.preloadRealitiesForFold(this.id, [...own, ...moved]);
+    const context = await this.store.prepareFoldContext(this.id, state, [...own, ...moved]);
     const fell = new Set(own.filter((c) => !c.applied).flatMap((c) => (isRecord(c.value) && typeof c.value.group === "string" ? [c.value.group] : [])));
     const item = (c: ChangeRow): Item => ({ op: c.op, value: structuredClone(c.value), turn: into.id, n: into.depth + 1, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality });
-    const env = this.store.envOf(this.id);
+    const { env } = context;
     const out: Outcome[] = [];
     for (let i = 0; i < moved.length; ) {
       const job = moved[i]?.job ?? null;
@@ -2963,10 +2945,9 @@ export class UserStore {
       [this.id, turnId, job],
     )).map(changeOf);
     if (own.length === 0) return at;
-    await this.store.ensureWorlds([at.state.world.revision, ...Object.values(at.state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(own)]);
-    await this.store.preloadRealitiesForFold(this.id, own);
+    const context = await this.store.prepareFoldContext(this.id, at.state, own);
     const state = draft(at.state);
-    applyChecked(this.store.envOf(this.id), state, own.map((c): Item => ({ op: c.op, value: c.value, turn: turnId, n: turn.depth + 1, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
+    applyChecked(context.env, state, own.map((c): Item => ({ op: c.op, value: c.value, turn: turnId, n: turn.depth + 1, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
     await this.store.flushFailures(this.id);
     return { ...at, state };
   }
@@ -2982,8 +2963,7 @@ export class UserStore {
     const before = prev === null ? await this.initial((await this.chatOrThrow(t.chat)).revision) : (await this.foldNode(prev)).folded;
     const { jobs, owner } = (await this.placedAt([t])).get(t.id) ?? { jobs: [], owner: [] };
     if (jobs.length === 0 && owner.length === 0) return before;
-    await this.store.ensureWorlds([before.state.world.revision, ...Object.values(before.state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(jobs), ...migrateRevisionsOf(owner)]);
-    await this.store.preloadRealitiesForFold(this.id, [...jobs, ...owner]);
+    const context = await this.store.prepareFoldContext(this.id, before.state, [...jobs, ...owner]);
     const state = draft(before.state);
     const done = await this.store.runFoldSteps(
       this.id,
@@ -2991,9 +2971,10 @@ export class UserStore {
       t.node,
       { state, upto: 0, notApplied: [], rebased: [] },
       [{ node: t.node, turn: t.id, n: t.depth + 1, own: true, changes: [], jobs, owner }],
-      jobs.length + owner.length,
+      context, jobs.length + owner.length,
       () => {},
     );
+    await this.store.flushFailures(this.id);
     const folded: Folded = { ...before, state: done.state, notApplied: [...before.notApplied, ...done.notApplied] };
     this.store.keep(startKey, folded, 0, this.id, t.chat, mark);
     return folded;
@@ -3113,8 +3094,7 @@ export class UserStore {
       this.store.keep(key, base, 0, this.id, chat, mark);
       return base;
     }
-    await this.store.ensureWorlds([base.state.world.revision, ...Object.values(base.state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(after), ...migrateRevisionsOf(pending)]);
-    await this.store.preloadRealitiesForFold(this.id, [...after, ...pending]);
+    const context = await this.store.prepareFoldContext(this.id, base.state, [...after, ...pending]);
     const state = draft(base.state);
     const n = (rows.at(-1)?.depth ?? -1) + 2;
     const notApplied = [...base.notApplied];
@@ -3125,13 +3105,13 @@ export class UserStore {
         end ?? "~",
         { state, upto: 0, notApplied: [], rebased: [] },
         [{ node: end ?? "", turn: "", n, own: true, changes: [], jobs: pending }],
-        pending.length,
+        context, pending.length,
         () => {},
       );
       notApplied.push(...done.notApplied);
       Object.assign(state, done.state);
     }
-    notApplied.push(...applyOwner(this.store.envOf(this.id), state, after, n));
+    notApplied.push(...applyOwner(context.env, state, after, n));
     await this.store.flushFailures(this.id);
     const folded: Folded = { ...base, state, notApplied };
     this.store.keep(key, folded, 0, this.id, chat, mark);
@@ -3411,8 +3391,8 @@ export class UserStore {
     const key = `${this.id}\u0000~${from}`;
     const hit = this.store.cached(key);
     if (hit) return hit.folded;
-    if (from !== BLANK_REVISION) await this.store.loadWorld(from);
-    const state = initialStoreState(this.store.env, from);
+    const doc = await this.store.loadWorld(from);
+    const state = doc && initialStoreState({ ...this.store.env, worlds: id => id === from ? doc : undefined }, from);
     if (!state) throw new StoreInputError(`the world revision ${from} is not available`);
     const folded: Folded = { node: null, state, notApplied: [], rebased: [] };
     this.store.keep(key, folded, 0, this.id, null, null);
@@ -3576,11 +3556,11 @@ export class UserStore {
     if (late.length > 0) steps.unshift(await stepOf(first, late));
 
     const allChanges = steps.flatMap((s) => [...s.changes, ...(s.jobs ?? []), ...(s.owner ?? [])]);
-    await this.store.ensureWorlds([start.state.world.revision, ...Object.values(start.state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(allChanges)]);
-    await this.store.preloadRealitiesForFold(this.id, allChanges);
+    const context = await this.store.prepareFoldContext(this.id, start.state, allChanges);
 
     const every = this.store.snapshotEvery;
     const snaps: [string, number, SnapshotRows, string, string][] = [];
+    if (steps.some(step => step.n % every === 0)) await new Promise<void>(resolve => setImmediate(resolve));
     const began = performance.now();
     const lastStep = steps.at(-1);
     const cacheSnap = pgBool(own.cacheSnap);
@@ -3590,7 +3570,7 @@ export class UserStore {
       node,
       start,
       steps,
-      allChanges.length,
+      context, allChanges.length,
       (step, state, upto, notApplied, rebased) => {
         const periodic = step.n % every === 0;
         const costly = !periodic && step === lastStep && steps.length >= COSTLY_FOLD_STEPS && performance.now() - began >= LONG_FOLD_MS;
@@ -3608,7 +3588,8 @@ export class UserStore {
         snaps.push([sn, upto, rows, of.chat, of.mark]);
       }
     }
-    this.saidLong(began, own.chat, node, steps.length);
+    if (!result.offloadedSnapshots) this.saidLong(began, own.chat, node, steps.length);
+    await this.store.flushFailures(this.id);
     this.store.hold(this.id, snaps);
     const same = base !== null && steps.every((s) => s.changes.length === 0 && (s.jobs?.length ?? 0) === 0 && (s.owner?.length ?? 0) === 0);
     const folded: Folded = { node, state: same && base !== null ? base : result.state, notApplied: [...start.notApplied, ...result.notApplied], rebased: [...start.rebased, ...result.rebased] };
@@ -3673,19 +3654,19 @@ export class UserStore {
       steps.push({ node: key, turn: t, n: depth + 1, own: isOwn, changes: byTurn.get(t) ?? [], jobs: placed.get(key) ?? [], owner: owner.get(key) ?? [], ...(away === undefined ? {} : { away }) });
     }
     const allChanges = steps.flatMap((s) => [...s.changes, ...(s.jobs ?? []), ...(s.owner ?? [])]);
-    await this.store.ensureWorlds([base.folded.state.world.revision, ...Object.values(base.folded.state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(allChanges)]);
-    await this.store.preloadRealitiesForFold(this.id, allChanges);
+    const context = await this.store.prepareFoldContext(this.id, base.folded.state, allChanges);
     const every = this.store.snapshotEvery;
     const snaps: [string, number, SnapshotRows, string, string][] = [];
+    if (steps.some(step => step.n % every === 0)) await new Promise<void>(resolve => setImmediate(resolve));
     const began = performance.now();
     const lastStep = steps.at(-1);
     const result = await this.store.runFoldSteps(
       this.id,
       chat,
       end,
-      { state: draft(base.folded.state), upto: base.upto, notApplied: [], rebased: [] },
+      { state: draft(base.folded.state), upto: base.upto, notApplied: base.folded.notApplied, rebased: base.folded.rebased },
       steps,
-      allChanges.length,
+      context, allChanges.length,
       (step, state, upto, notApplied, rebased) => {
         const periodic = step.n % every === 0;
         const costly = !periodic && step === lastStep && steps.length >= COSTLY_FOLD_STEPS && performance.now() - began >= LONG_FOLD_MS;
@@ -3695,6 +3676,8 @@ export class UserStore {
         snaps.push([step.node, upto, snapshotRows(doc), of, marks.get(of) ?? mark]);
       },
     );
+    if (!result.offloadedSnapshots) this.saidLong(began, chat, end, steps.length);
+    await this.store.flushFailures(this.id);
     // Resolve accurate marks for snapshot chats.
     for (const s of snaps) {
       const step = steps.find((st) => st.node === s[0]);
@@ -3708,7 +3691,6 @@ export class UserStore {
         snaps.push([sn, upto, rows, of, await markFor(of)]);
       }
     }
-    this.saidLong(began, chat, end, steps.length);
     this.store.hold(this.id, snaps);
     const folded: Folded = { node: end, state: result.state, notApplied: [...base.folded.notApplied, ...result.notApplied], rebased: [...base.folded.rebased, ...result.rebased] };
     this.store.keep(this.cacheKey(end), folded, result.upto, this.id, chat, mark);
@@ -3970,6 +3952,7 @@ export class UserStore {
   async afterHead(chat: string): Promise<HeadRead> {
     const row = await this.chatRead(chat);
     const state = await this.withOwner(chat, row.head, row.revision, true);
+    await this.loadWorld(state.state.world.revision);
     const view = this.store.viewOf(state.state);
     if (row.head === null) return { turn: null, state, view, placed: [] };
     const turn = (await this.db.get<{ turn: string }>('SELECT turn FROM path_node WHERE "user" = ? AND key = ?', [this.id, row.head]))?.turn ?? null;
@@ -4097,8 +4080,8 @@ export class UserStore {
     const was = inReality(placement.before, first.reality);
     const now = inReality(head.state, first.reality);
     if (!was || !now) return problem("unknown_reality");
-    await this.store.ensureWorlds([was.world.revision, now.world.revision]);
-    const plan = reversal(unit, was, now, this.store.env, placement.later, true);
+    const { env } = await this.store.prepareFoldContext(this.id, was, unit, now);
+    const plan = reversal(unit, was, now, env, placement.later, true);
     if (plan.left.length) return plan.left.length > limits.members || Buffer.byteLength(JSON.stringify(plan.left)) > limits.bytes ? oversized() : refuse(plan.left);
     if (plan.inputs.length > limits.members) return oversized();
     if (!plan.inputs.length) return problem("not_reversible");
@@ -4154,14 +4137,12 @@ export class UserStore {
       const base = prev ? await this.foldNode(prev.key) : null;
       const startState = base?.folded ?? (await this.initial(row.revision));
       before = draft(startState.state);
-      const env = this.store.envOf(this.id);
       if (step) {
         const changes = (await this.changesOf([step.turn])).get(step.turn) ?? [];
         const prefix = source ? changes.slice(0, at) : [];
         if (prefix.some((c) => missed.has(c.id))) return null;
-        await this.store.ensureWorlds([before.world.revision, ...migrateRevisionsOf(prefix), ...migrateRevisionsOf(work), ...migrateRevisionsOf(placed)]);
-        await this.store.preloadRealitiesForFold(this.id, [...prefix, ...work, ...placed]);
-        const folded = foldSteps(env, { state: before, upto: base?.upto ?? 0 }, [{
+        const context = await this.store.prepareFoldContext(this.id, before, [...prefix, ...work, ...placed]);
+        const folded = foldSteps(context.env, { state: before, upto: base?.upto ?? 0 }, [{
           node: step.key,
           turn: step.turn,
           n: step.depth + 1,
@@ -4175,9 +4156,8 @@ export class UserStore {
         after(list, at + unit.length);
         if (!source) after(changes);
       } else {
-        await this.store.ensureWorlds([before.world.revision, ...migrateRevisionsOf(placed)]);
-        await this.store.preloadRealitiesForFold(this.id, placed);
-        if (applyOwner(env, before, placed.slice(0, at), (prev?.depth ?? -1) + 2).length) return null;
+        const context = await this.store.prepareFoldContext(this.id, before, placed);
+        if (applyOwner(context.env, before, placed.slice(0, at), (prev?.depth ?? -1) + 2).length) return null;
         await this.store.flushFailures(this.id);
         after(list, at + unit.length);
       }
@@ -4230,11 +4210,11 @@ export class UserStore {
       const was = inReality(before, first.reality);
       const is = inReality(now, first.reality);
       if (was === undefined || is === undefined) return { inputs: [], left: [{ code: "unknown_reality", values: { change: c.id, op: c.op, reality: first.reality } }] };
-      await this.store.ensureWorlds([was.world.revision, is.world.revision]);
-      if (!items) return reversal(unit, was, is, this.store.env, later);
+      const { env } = await this.store.prepareFoldContext(this.id, was, unit, is);
+      if (!items) return reversal(unit, was, is, env, later);
       const owners = tapped && selected ? items(unit, was.world) : null;
       if (!owners || unit.some((x) => !owners.has(x.id))) return refused.plan;
-      return reversal(unit, was, is, this.store.env, later, false, owners);
+      return reversal(unit, was, is, env, later, false, owners);
     };
     if (turn === null) {
       const chat = c.chat ?? "";
@@ -4247,9 +4227,8 @@ export class UserStore {
     if (!pathOf(chat.path).some((e) => e.turn === turn.id && e.own && e.node === turn.node)) return offPath;
     const before = draft((await this.startOf(turn.id)).state);
     const earlier = own.filter((x) => x.applied && x.job === null && x.ord < first.ord);
-    await this.store.ensureWorlds([before.world.revision, ...migrateRevisionsOf(earlier)]);
-    await this.store.preloadRealitiesForFold(this.id, earlier);
-    applyUnchecked(this.store.envOf(this.id), before, earlier.map((x): Item => ({ op: x.op, value: x.value, turn: turn.id, n: turn.depth + 1, by: x.by, cite: x.cite, change: x.id, precision: x.precision, standing: x.standing, source: x.source, reality: x.reality })));
+    const context = await this.store.prepareFoldContext(this.id, before, earlier);
+    applyUnchecked(context.env, before, earlier.map((x): Item => ({ op: x.op, value: x.value, turn: turn.id, n: turn.depth + 1, by: x.by, cite: x.cite, change: x.id, precision: x.precision, standing: x.standing, source: x.source, reality: x.reality })));
     await this.store.flushFailures(this.id);
     const members = new Set(unit.map((x) => x.id));
     const later = own.filter((x) => x.ord > first.ord && x.job === null && (x.reality === first.reality || this.store.env.areas?.of(x.op)) && !members.has(x.id));
@@ -4260,7 +4239,6 @@ export class UserStore {
     const row = await this.chatOrThrow(chat);
     const run = row.head === null ? [] : await this.chainRows(row.head);
     const { before, after } = await this.placeOwner(run, false, chat);
-    const env = this.store.envOf(this.id);
     for (const [i, s] of run.entries()) {
       const list = before.get(s.key) ?? [];
       const k = list.findIndex((x) => x.id === first);
@@ -4270,9 +4248,8 @@ export class UserStore {
       const state = draft(base.state);
       const jobsHere = (await this.jobsPlaced(s.key)).get(s.key) ?? [];
       const ownerSlice = list.slice(0, k);
-      await this.store.ensureWorlds([state.world.revision, ...migrateRevisionsOf(jobsHere), ...migrateRevisionsOf(ownerSlice)]);
-      await this.store.preloadRealitiesForFold(this.id, [...jobsHere, ...ownerSlice]);
-      foldSteps(env, { state, upto: 0 }, [{ node: s.key, turn: s.turn, n: s.depth + 1, own: true, changes: [], jobs: jobsHere, owner: ownerSlice }]);
+      const context = await this.store.prepareFoldContext(this.id, state, [...jobsHere, ...ownerSlice]);
+      foldSteps(context.env, { state, upto: 0 }, [{ node: s.key, turn: s.turn, n: s.depth + 1, own: true, changes: [], jobs: jobsHere, owner: ownerSlice }]);
       await this.store.flushFailures(this.id);
       return state;
     }
@@ -4281,9 +4258,8 @@ export class UserStore {
     const base = row.head === null ? await this.initial(row.revision) : (await this.foldNode(row.head)).folded;
     const state = draft(base.state);
     const ownerSlice = after.slice(0, k);
-    await this.store.ensureWorlds([state.world.revision, ...migrateRevisionsOf(ownerSlice)]);
-    await this.store.preloadRealitiesForFold(this.id, ownerSlice);
-    applyOwner(env, state, ownerSlice, (run.at(-1)?.depth ?? -1) + 2);
+    const context = await this.store.prepareFoldContext(this.id, state, ownerSlice);
+    applyOwner(context.env, state, ownerSlice, (run.at(-1)?.depth ?? -1) + 2);
     await this.store.flushFailures(this.id);
     return state;
   }
@@ -4322,16 +4298,43 @@ export class UserStore {
     return { ops: plan.inputs.map((i) => i.op), left: plan.left };
   }
 
-  async reviewCard(turnId: string): Promise<{ lane: Lane; changes: { change: ChangeRow; undo: { ops: string[]; left: Report[] }; undoneBy: number[] }[] }[]> {
-    const turn = await this.turnToWrite(turnId);
+  async reviewCard(turnId: string | TurnRow): Promise<{ lane: Lane; changes: { change: ChangeRow; undo: { ops: string[]; left: Report[] }; undoneBy: number[] }[] }[]> {
+    const turn = typeof turnId === "string" ? await this.turnToWrite(turnId) : turnId;
     const own = await this.changes(turn.id);
-    const undoneRows = await this.db.all<{ id: number; undoes: number }>(
-      `SELECT c.id, rpe_change_undoes(c.cite) AS undoes
-       FROM change c LEFT JOIN turn t ON t."user" = c."user" AND t.id = c.turn
-       WHERE c."user" = ?1 AND COALESCE(c.chat, t.chat) = ?2 AND rpe_change_undoes(c.cite) IS NOT NULL
+    if (!own.some(row => row.op !== "cast.observe")) return [];
+    const plans = new Map<number, UndoPlan>();
+    const planChanges = async () => {
+      if (turn.status === "open" || turn.status === "dropped") return;
+      const path = await this.path(turn.chat);
+      if (!path.some(e => e.turn === turn.id && e.own && e.node === turn.node)) return;
+      const [start, head] = await Promise.all([this.startOf(turn.id), this.headState(turn.chat)]);
+      const before = draft(start.state);
+      const { env } = await this.store.prepareFoldContext(this.id, before, own, head.state);
+      const reverse = turnReversals(own, env);
+      for (const c of own) {
+        const unit = reverse.unit(c);
+        if (unit[0] === c) {
+          const invalid = unit.some(x => x.reality !== c.reality || x.job !== c.job || !validStoredChange(x, env.areas));
+          const was = inReality(before, c.reality), now = inReality(head.state, c.reality);
+          const plan = !invalid && was && now ? reverse.plan(unit, was, now) : undefined;
+          for (const row of unit) plans.set(row.id, plan ?? { inputs: [], left: [{
+            code: invalid ? "not_reversible" : "unknown_reality",
+            values: { change: row.id, op: row.op, ...(invalid ? {} : { reality: c.reality }) },
+          }] });
+        }
+        if (c.applied && c.job === null) applyUnchecked(env, before, [{ ...c, turn: turn.id, n: turn.depth + 1, change: c.id }]);
+      }
+      await this.store.flushFailures(this.id);
+    };
+    const [undoneRows] = await Promise.all([this.db.all<{ id: number; undoes: number }>(
+      `SELECT c.id, rpe_change_undoes(c.cite) AS undoes FROM change c
+       WHERE c."user" = $1 AND rpe_change_undoes(c.cite) IS NOT NULL
+         AND rpe_change_undoes(c.cite) = ANY(${pgBigintArray("$3")})
+         AND (c.chat = $2 OR (c.chat IS NULL AND EXISTS (
+           SELECT 1 FROM turn t WHERE t."user" = c."user" AND t.id = c.turn AND t.chat = $2)))
        ORDER BY c.id`,
-      [this.id, turn.chat],
-    );
+      [this.id, turn.chat, JSON.stringify(own.map(row => row.id))],
+    ), planChanges()]);
     const undone = new Map<number, number[]>();
     for (const r of undoneRows) undone.set(r.undoes, [...(undone.get(r.undoes) ?? []), r.id]);
     const out: { lane: Lane; changes: { change: ChangeRow; undo: { ops: string[]; left: Report[] }; undoneBy: number[] }[] }[] = [];
@@ -4339,9 +4342,9 @@ export class UserStore {
       const entries: { change: ChangeRow; undo: { ops: string[]; left: Report[] }; undoneBy: number[] }[] = [];
       for (const change of own) {
         if (change.lane !== lane || change.op === "cast.observe") continue;
-        const { plan } = turn.status === "open"
-          ? { plan: { inputs: [], left: [{ code: "staged", values: { change: change.id, op: change.op } }] } }
-          : await this.undoPlan(change, turn, own);
+        const plan = plans.get(change.id) ?? { inputs: [], left: [{
+          code: turn.status === "open" ? "staged" : "not_on_path", values: { change: change.id, op: change.op },
+        }] };
         entries.push({ change: shownChange(change), undo: { ops: plan.inputs.map((i) => i.op), left: plan.left }, undoneBy: undone.get(change.id) ?? [] });
       }
       if (entries.length > 0) out.push({ lane, changes: entries });
@@ -4352,15 +4355,21 @@ export class UserStore {
   // ------------------------------------------------------------ the tree view
 
   async view(chat: string): Promise<TreeView> {
-    return this.store.viewOf((await this.projectedHead(chat)).state);
+    const { state } = await this.projectedHead(chat);
+    await this.loadWorld(state.world.revision);
+    return this.store.viewOf(state);
   }
 
   async viewAt(turn: string): Promise<TreeView> {
-    return this.store.viewOf((await this.stateAt(turn)).state);
+    const { state } = await this.stateAt(turn);
+    await this.loadWorld(state.world.revision);
+    return this.store.viewOf(state);
   }
 
   async viewFor(turn: string, job: string | null): Promise<TreeView> {
-    return this.store.viewOf((await this.stateFor(turn, job)).state);
+    const { state } = await this.stateFor(turn, job);
+    await this.loadWorld(state.world.revision);
+    return this.store.viewOf(state);
   }
 
   viewIn(state: StoreState): TreeView {
@@ -4377,16 +4386,17 @@ export class UserStore {
     if (mine.length === 0) return base;
     const head = (await this.chatOrThrow(chat)).head;
     const n = head === null ? 1 : ((await this.db.get<{ depth: number }>('SELECT depth FROM path_node WHERE "user" = ? AND key = ?', [this.id, head]))?.depth ?? -1) + 2;
-    await this.store.ensureWorlds([base.state.world.revision, ...Object.values(base.state.others ?? {}).map((o) => o.world.revision), ...migrateRevisionsOf(mine)]);
-    await this.store.preloadRealitiesForFold(this.id, mine);
+    const context = await this.store.prepareFoldContext(this.id, base.state, mine);
     const state = draft(base.state);
-    applyChecked(this.store.envOf(this.id), state, mine.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
+    applyChecked(context.env, state, mine.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
     await this.store.flushFailures(this.id);
     return { ...base, state };
   }
 
   async viewHeadFor(chat: string, job: string | null): Promise<TreeView> {
-    return this.store.viewOf((await this.headFor(chat, job)).state);
+    const { state } = await this.headFor(chat, job);
+    await this.loadWorld(state.world.revision);
+    return this.store.viewOf(state);
   }
 
   async playsWorld(chat: string, world: WorldId): Promise<boolean> {

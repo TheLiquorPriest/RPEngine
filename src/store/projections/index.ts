@@ -53,6 +53,11 @@ export class Projections extends Queries {
     return (await this.store.db.get(`SELECT 1 FROM store_proj_mark WHERE ${scoped} AND native_turn = ?`, [...scopeOf(mark), turn])) !== null;
   }
 
+  async notApplied(user: string, chat: string) {
+    const mark = await this.mark(user, chat);
+    return mark ? (await this.metadata(mark)).notApplied : [];
+  }
+
   async missed(user: string, chat: string): Promise<Set<number> | undefined> {
     const mark = await this.mark(user, chat);
     if (!mark) return;
@@ -87,6 +92,7 @@ export class Projections extends Queries {
     const state: Folded = pending
       ? JSON.parse((await this.store.db.get<{ other_refs: string }>(`SELECT other_refs FROM store_proj_mark WHERE ${scoped}`, scopeOf(mark)))!.other_refs).pending
       : folded;
+    await this.store.loadWorld(state.state.world.revision);
     return { turn, placed, state, view: this.store.viewOf(state.state), ...(since && { since }) };
   }
 
@@ -131,6 +137,29 @@ export class Projections extends Queries {
       else next.push(timed);
     }
     this.bindDue(state, slots, next);
+  }
+
+  /** The current scene for world, promise and cast reads. A missing mark lets
+   * historical readers use the cached fold without scheduling a backfill. */
+  async scene(user: string, chat: string, characters?: readonly string[]): Promise<Pick<StoreState, "world" | "areas"> | undefined> {
+    const { db } = this.store;
+    if (db.inTransaction) return;
+    const mark = await this.mark(user, chat);
+    if (!mark) return;
+    const scope = scopeOf(mark);
+    const [root, entities, cast] = await Promise.all([
+      db.get<{ context: string }>(`SELECT context FROM store_proj_mark WHERE ${scoped}`, scope),
+      db.all<{ id: string; doc_json: string }>(
+        `SELECT id, doc_json FROM store_proj_entity WHERE ${scoped} AND id LIKE 'entity:%' ORDER BY ord`, scope),
+      characters ? db.all<{ character_id: string; doc_json: string }>(
+        `SELECT character_id, doc_json FROM store_proj_cast WHERE ${scoped}
+         AND character_id = ANY(ARRAY(SELECT jsonb_array_elements_text((?::text)::jsonb)))`, [...scope, JSON.stringify(characters)]) : [],
+    ]);
+    if (!root) return;
+    const { world, areas }: StoreState = JSON.parse(root.context);
+    world.entities = Object.fromEntries(entities.map(e => [e.id.slice(7), JSON.parse(e.doc_json)]));
+    if (characters && areas?.cast) areas.cast.items = Object.fromEntries(cast.map(c => [c.character_id, JSON.parse(c.doc_json)]));
+    return { world, areas };
   }
 
   async state(user: string, chat: string, character?: string | readonly string[]): Promise<StoreState | undefined> {
@@ -223,6 +252,7 @@ export class Projections extends Queries {
         castRows.flatMap((r) => (r && Object.keys(r.doc).length ? [[r.characterId, r.doc]] : [])),
       );
     }
+    await this.store.loadWorld(state.world.revision);
     return state;
   }
 }

@@ -3415,6 +3415,7 @@ export interface ModelChoice {
   id: string;
   name: string;
   efforts?: Effort[];
+  limits?: { contextWindow: ModelLimit | null; maxTokens: ModelLimit | null; pictures: ModelPictures | null; audio: ModelMedia | null; video: ModelMedia | null; cost: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number; imageOutput?: number; from: "user" | "pi" | "earlier" | "connection"; tiers?: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number; imageOutput?: number; inputTokensAbove: number }[] } | null; asked: ModelFigure[] };
   /** Effective longest reply in output tokens. */
   maxReply?: number;
   maxReplySource?: "override" | "provider" | "catalog";
@@ -4915,6 +4916,9 @@ export interface SettingsReply {
 export interface SettingsValues {
   values: { [key: string]: JsonValue };
   facts: InstallFact[];
+  /** Explicit values at the chat level. */
+  own?: { [key: string]: JsonValue };
+  meta?: { [key: string]: { name: string; unit: string | null; none: string | null; takes: Takes } };
 }
 
 /** A key written at a level, a chat's or a character's naming the chat (a character's: any chat of that character; left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`. */
@@ -5041,6 +5045,9 @@ export interface SignInStart {
   paste: "code" | "address" | null;
   code?: string;
   note: string;
+  step?: "prompt" | "auth_url" | "device_code" | "progress" | "done" | "error" | "cancelled";
+  stepId?: string;
+  prompt?: { id: string; kind: "select" | "text" | "secret" | "manual_code"; message: string; placeholder?: string; options?: { value: string; label: string; hint?: string }[] };
 }
 
 /** Where a provider's sign-in stands: signed in or not, until when its token holds (RPH renews it when a call needs it), the flow open for it, and why its last flow ended without signing in. */
@@ -5050,6 +5057,13 @@ export interface SignInState {
   until: number | null;
   flow: string | null;
   ended: string | null;
+  url?: string;
+  code?: string;
+  paste?: "code" | "address" | null;
+  note?: string;
+  step?: "prompt" | "auth_url" | "device_code" | "progress" | "done" | "error" | "cancelled";
+  stepId?: string;
+  prompt?: { id: string; kind: "select" | "text" | "secret" | "manual_code"; message: string; placeholder?: string; options?: { value: string; label: string; hint?: string }[] };
 }
 
 /** Lays a skill before everyone who plays, leads, settles, tells or reads people (`always` in `_tier.cast`, `director`, `co-writer`, `narrator`, `editor`, and `listed` in `_all`, at `level`). */
@@ -9456,7 +9470,7 @@ export interface ApiRoutes {
   "POST /api/v1/connections/:id/signin/finish": {
     params: { id: string };
     query: Record<string, never>;
-    body: { flow: string; code: string };
+    body: { flow: string; code: string; stepId?: string };
     reply: SignInState;
     paged: false;
     long: true;
@@ -10605,7 +10619,7 @@ export interface ApiRoutes {
   /** The values in force of the settings whose keys begin with `under` (a page's own: `pages.`), for a chat or for every chat, and the install's facts: what a page reads of its own settings at its start, without each setting's words, levels and advice. */
   "GET /api/v1/settings/values": {
     params: Record<string, never>;
-    query: { under: string; chat?: string };
+    query: { under: string; meta?: boolean; chat?: string };
     body: undefined;
     reply: SettingsValues;
     paged: false;

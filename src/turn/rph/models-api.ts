@@ -1,12 +1,13 @@
 // RPE connection documents and the Pi provider registry used by pages and Chord (PLAN §§1,3).
 import { builtinProviders, createCredentialStore, createRphModels, estimateMessageChars, getSupportedThinkingLevels, tokens } from "rp-harness";
+import * as harness from "rp-harness";
 import { placeOf } from "rp-harness/helpers";
 import type { HostModelDefault, HostModelDefaultAsk, HostModelInfo, HostModelResolved } from "rp-harness/contracts";
 import type { App } from "../../app";
 import type { ConnectionInput, ConnectionList, ConnectionsApi, ConnectionView, ModelLimits, SignInStart } from "../../app/connections";
 import { OneAtATime, readText } from "../../app/disk";
 import { yamlMapping } from "../../app/yaml";
-import { isRecord } from "../../shared/json";
+import { isRecord, safeKey } from "../../shared/json";
 
 type Stored = Omit<ConnectionView, "headers" | "default" | "key" | "signedIn"> & { headers?: string[] };
 type Credential = Awaited<ReturnType<ReturnType<typeof createRphModels>["login"]>>;
@@ -31,6 +32,8 @@ function registry(credentials = createCredentialStore()) {
   return pi;
 }
 const pi = registry();
+type AnyModel = ReturnType<typeof pi.getAllModels>[number];
+export function piModels() { return pi; }
 
 export async function connectionDocuments(app: App, user = app.auth.owner ?? app.config.lumiverse.user ?? ""): Promise<Docs> {
   const [doc, scoped] = await Promise.all([app.models.loadConnections({ user }), app.models.loadSecrets({ user })]);
@@ -82,29 +85,36 @@ function view(d: Docs, c: Stored): ConnectionView {
 
 async function authFor(app: App, d: Docs, c: Stored) {
   if (d.waiting.has(c.id) || (c.auth === "signin" && c.baseUrl)) throw new Error("Connection awaiting approval.");
-  let apiKey = c.auth === "key" ? d.secrets.keys[c.id] : undefined;
-  if (c.auth === "signin") {
-    apiKey = await writes.run(async () => {
+  const key = c.auth === "key" ? d.secrets.keys[c.id] : undefined;
+  const credentials = createCredentialStore();
+  const session = c.auth === "signin" ? registry(credentials) : pi;
+  const resolved = c.auth !== "signin" ? await session.getAuth(c.provider, { apiKey: key, env: c.settings })
+    : await writes.run(async () => {
       const { secrets } = await connectionDocuments(app, d.user);
       const stored = secrets.signins[c.provider];
-      if (!stored) return undefined;
-      const credentials = createCredentialStore();
-      const session = registry(credentials);
+      if (!stored) throw new Error("Missing credentials.");
       await credentials.modify(c.provider, async () => stored);
-      const auth = await session.getAuth(c.provider);
+      const result = await session.getAuth(c.provider, { env: c.settings });
       const next = await credentials.read(c.provider);
       if (next && JSON.stringify(stored) !== JSON.stringify(next)) {
         secrets.signins[c.provider] = next;
         await app.models.saveSecrets({ user: d.user }, secrets);
       }
-      return auth?.auth.apiKey;
+      if (!result) throw new Error("Missing credentials.");
+      return result;
     });
-  }
-  const headers = Object.fromEntries((c.headers ?? []).flatMap(name => {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(resolved?.auth.headers ?? {})) if (value !== null) headers.set(name, value);
+  for (const name of c.headers ?? []) {
     const value = d.secrets.headers[c.id]?.[name];
-    return typeof value === "string" ? [[name, value]] : [];
-  }));
-  return { apiKey, ...(Object.keys(headers).length ? { headers } : {}) };
+    if (typeof value === "string") headers.set(name, value);
+  }
+  const apiKey = resolved?.auth.apiKey ?? key, baseUrl = resolved?.auth.baseUrl ?? c.baseUrl;
+  const env = { ...resolved?.env, ...c.settings };
+  const authKind = c.auth === "signin" ? "oauth" as const : key ? "api_key" as const
+    : resolved || Object.keys(env).length ? "env" as const : "none" as const;
+  return { session, auth: { authKind, ...(baseUrl ? { baseUrl } : {}), ...(apiKey ? { apiKey } : {}),
+    ...(Object.keys(env).length ? { env } : {}), ...(headers.keys().next().done ? {} : { headers: Object.fromEntries(headers) }) } };
 }
 
 function hostModelInfo(c: Stored, modelId: string): HostModelInfo {
@@ -112,26 +122,21 @@ function hostModelInfo(c: Stored, modelId: string): HostModelInfo {
   const targetProvider = compatible ? c.provider : providerId(c.provider);
   const limits = modelLimits(c, modelId);
   const catalog = pi.getModel(providerId(c.provider), modelId);
+  const rates = ({ from, ...cost }: NonNullable<ModelLimits["cost"]>) => cost;
+  const efforts = catalog ? getSupportedThinkingLevels(catalog) : undefined;
   return {
     provider: c.id,
     targetProvider,
     modelId,
     name: c.name ? `${c.name} · ${modelId}` : modelId,
     connectionName: c.name,
+    ...(efforts?.length ? { efforts } : {}),
     ...(compatible ? { api: "openai-completions" } : c.api ? { api: c.api } : catalog?.api ? { api: catalog.api } : {}),
-    ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}),
     ...(limits.contextWindow ? { contextWindow: limits.contextWindow.tokens } : {}),
     ...(limits.maxTokens ? { maxTokens: limits.maxTokens.tokens } : {}),
     ...(limits.pictures ? { supportsImages: limits.pictures.takes } : {}),
     ...(catalog?.reasoning !== undefined ? { reasoning: catalog.reasoning } : {}),
-    ...(limits.cost ? {
-      cost: {
-        input: limits.cost.input,
-        output: limits.cost.output,
-        cacheRead: limits.cost.cacheRead,
-        cacheWrite: limits.cost.cacheWrite,
-      },
-    } : {}),
+    ...(limits.cost ? { cost: rates(limits.cost) } : {}),
     ...(c.effort ? { thinkingLevel: c.effort } : {}),
   };
 }
@@ -175,28 +180,31 @@ export async function defaultHostModel(
 
 export async function resolveConnectionSecret(app: App, provider: string, modelId: string, user?: string): Promise<HostModelResolved | null> {
   const d = await connectionDocuments(app, user);
-  const c = d.connections.find(c => c.id === provider)
-    ?? d.connections.find(c => c.provider === provider && c.model === modelId && c.id === d.default)
-    ?? d.connections.find(c => c.provider === provider && c.model === modelId)
-    ?? d.connections.find(c => c.provider === provider && c.id === d.default)
-    ?? d.connections.find(c => c.provider === provider) ?? find(d, provider);
+  const cleanProvider = provider.replace(/^connection:/, "");
+  const exact = d.connections.find(c => c.id === cleanProvider);
+  if (!exact && (provider !== cleanProvider || /^(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.test(cleanProvider))) return null;
+  const c = exact
+    ?? d.connections.find(c => c.provider === cleanProvider && c.model === modelId && c.id === d.default)
+    ?? d.connections.find(c => c.provider === cleanProvider && c.model === modelId)
+    ?? d.connections.find(c => c.provider === cleanProvider && c.id === d.default)
+    ?? d.connections.find(c => c.provider === cleanProvider) ?? find(d, cleanProvider);
   if (!c) {
     if (process.env.NODE_ENV !== "test") return null;
-    const apiKey = d.secrets.keys[provider];
-    return typeof apiKey === "string" ? { provider, targetProvider: providerId(provider), modelId, apiKey } : null;
+    const apiKey = d.secrets.keys[cleanProvider];
+    return typeof apiKey === "string" ? { provider: cleanProvider, targetProvider: providerId(cleanProvider), modelId, apiKey } : null;
   }
-  if (d.waiting.has(c.id)) return null;
+  if (d.waiting.has(c.id) || c.auth === "signin" && (!d.secrets.signins[c.provider] || c.baseUrl)) return null;
   const resolvedModelId = modelId || c.model || "";
   const info = hostModelInfo(c, resolvedModelId);
   return {
     ...info,
-    provider: provider === c.id ? c.id : info.targetProvider ?? providerId(c.provider),
-    ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}),
-    ...await authFor(app, d, c),
+    provider: cleanProvider === c.id ? c.id : info.targetProvider ?? providerId(c.provider),
+    ...(await authFor(app, d, c)).auth,
   };
 }
 
 function requiredSettings(provider: string) {
+  if (provider === "cloudflare-workers-ai") return [{ name: "CLOUDFLARE_ACCOUNT_ID", label: "Cloudflare account ID" }];
   if (provider === "cloudflare-ai-gateway") return [
     { name: "CLOUDFLARE_ACCOUNT_ID", label: "Cloudflare account ID" },
     { name: "CLOUDFLARE_GATEWAY_ID", label: "AI Gateway ID" },
@@ -215,10 +223,47 @@ function offers(): ConnectionList["providers"] {
   return result;
 }
 
-function modelLimits(c: Stored, id = c.model ?? ""): ModelLimits {
-  const own = c.limits?.[id], remote = c.reported?.[id], catalog = pi.getModel(c.provider, id);
+type Report = NonNullable<Stored["reported"]>[string];
+
+function reportedLimits(m: Record<string, unknown>): Report {
+  const result: Report = {};
+  const count = (...values: unknown[]) => values.map(v => typeof v === "string" ? Number(v) : v)
+    .find((v): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0);
+  const context = count(m.context_length, m.contextWindow, m.max_context_tokens);
+  const output = count(m.max_output_tokens, m.max_completion_tokens, isRecord(m.top_provider) && m.top_provider.max_completion_tokens);
+  if (context) result.contextWindow = context;
+  if (output) result.maxTokens = output;
+  const inputs = isRecord(m.architecture) && m.architecture.input_modalities;
+  if (Array.isArray(inputs) && inputs.length && inputs.every(v => typeof v === "string")) {
+    result.pictures = inputs.includes("image");
+    result.audio = inputs.includes("audio");
+    result.video = inputs.includes("video");
+  }
+  if (isRecord(m.pricing)) {
+    const p = m.pricing;
+    // OpenRouter quotes prompt/completion per token. input/output quotes use the catalog unit.
+    const rate = (raw: unknown, scale = 1_000_000) => {
+      const n = typeof raw === "string" && raw.trim() ? Number(raw) : raw;
+      if (typeof n === "number" && n >= 0 && Number.isFinite(n * scale)) return n * scale;
+    };
+    const input = rate(p.prompt) ?? rate(p.input, 1), output = rate(p.completion) ?? rate(p.output, 1);
+    if (input !== undefined && output !== undefined) {
+      result.cost = { input, output };
+      const read = rate(p.input_cache_read), write = rate(p.input_cache_write);
+      if (read !== undefined) result.cost.cacheRead = read;
+      if (write !== undefined) result.cost.cacheWrite = write;
+    }
+  }
+  return result;
+}
+
+function modelLimits(c: Pick<Stored, "provider" | "model" | "limits" | "reported">, id = c.model ?? "",
+  catalog: AnyModel | null | undefined = pi.getModel(providerId(c.provider), id)): ModelLimits {
+  const own = c.limits?.[id], remote = c.reported?.[id];
+  const known = { contextWindow: catalog && "contextWindow" in catalog ? catalog.contextWindow : undefined,
+    maxTokens: catalog && "maxTokens" in catalog ? catalog.maxTokens : undefined };
   const figure = (key: "contextWindow" | "maxTokens") => own?.[key] != null ? { tokens: own[key], from: "user" as const }
-    : catalog?.[key] ? { tokens: catalog[key], from: "pi" as const }
+    : known[key] ? { tokens: known[key], from: "pi" as const }
     : remote?.[key] != null ? { tokens: remote[key], from: "connection" as const } : null;
   const media = (key: "pictures" | "video" | "audio") => own?.[key] != null ? { takes: own[key], from: "user" as const }
     : remote?.[key] != null ? { takes: remote[key], from: "connection" as const } : null;
@@ -233,63 +278,176 @@ function modelLimits(c: Stored, id = c.model ?? ""): ModelLimits {
   return limits;
 }
 
-function signIns(app: App, login: typeof pi) {
-  const ended = new Map<string, string>();
-  const flows = new Map<string, { user: string; provider: string; controller: AbortController; answer(code: string): void; done: Promise<void> }>();
-  return (user: string) => {
+function signIns(app: App, providers: Parameters<typeof pi.setProvider>[0][]) {
+  type Input = { id: string; legacy: boolean; answer: PromiseWithResolvers<string> };
+  type Flow = { screen: SignInStart; controller: AbortController; changed: PromiseWithResolvers<void>; input?: Input };
+  const flows = new Map<string, Flow>();
+  const ended = new Map<string, { step: "done" | "cancelled" | "error"; ended: string | null }>();
+  return (user: string): ReturnType<ConnectionsApi["signIn"]> => {
     const key = (provider: string) => JSON.stringify([user, provider]);
     const state = async (provider: string) => {
       const cred = (await connectionDocuments(app, user)).secrets.signins[provider];
-      const flow = [...flows].find(([, f]) => f.provider === provider && f.user === user)?.[0] ?? null;
-      return { provider, signedIn: !!cred, until: cred?.type === "oauth" ? cred.expires : null, flow, ended: ended.get(key(provider)) ?? null };
+      const screen = flows.get(key(provider))?.screen;
+      return { provider, signedIn: !!cred, until: cred?.type === "oauth" ? cred.expires : null,
+        flow: null, ended: null, ...ended.get(key(provider)), ...screen };
     };
-    const save = (provider: string, cred?: Credential) => writes.run(async () => {
+    const save = (provider: string, cred?: Credential, signal?: AbortSignal) => writes.run(async () => {
       const { secrets } = await connectionDocuments(app, user);
+      signal?.throwIfAborted();
       if (cred) secrets.signins[provider] = cred;
       else delete secrets.signins[provider];
       await app.models.saveSecrets({ user }, secrets);
     });
-    const lookup = (flow: string) => {
-      const f = flows.get(flow);
-      if (!f || f.user !== user) throw new Error("Sign-in expired.");
+    const lookup = (provider: string, flow: string) => {
+      const f = flows.get(key(provider));
+      if (!f || f.screen.flow !== flow) throw new Error("Sign-in expired.");
       return f;
     };
+    function cancel(flow: string, provider: string) {
+      const f = lookup(provider, flow);
+      flows.delete(key(provider));
+      ended.set(key(provider), { step: "cancelled", ended: "Sign-in cancelled." });
+      f.controller.abort();
+      f.input?.answer.reject(f.controller.signal.reason);
+      f.changed.resolve();
+    }
     return {
       state,
-      async start(provider: string) {
+      async start(provider) {
+        const k = key(provider), prior = flows.get(k);
+        if (prior) cancel(prior.screen.flow, provider);
         const flow = crypto.randomUUID(), controller = new AbortController();
-        const first = Promise.withResolvers<SignInStart>(), input = Promise.withResolvers<string>();
+        const f: Flow = { screen: { flow, url: "", paste: null, note: "" }, controller, changed: Promise.withResolvers() };
+        flows.set(k, f);
+        ended.delete(k);
+        const publish = (fields: Partial<SignInStart>) => {
+          f.screen = { ...f.screen, ...fields };
+          f.changed.resolve();
+          f.changed = Promise.withResolvers();
+        };
+        let prompts = 0, stage = "preparing this installation";
+        const run = async () => {
+          const device = await writes.run(async () => {
+            const prior = await app.secrets.read("provider-device");
+            if (typeof prior === "string") return prior;
+            const id = crypto.randomUUID();
+            await app.secrets.write("provider-device", id);
+            return id;
+          });
+          const login = registry();
+          for (const p of providers) login.setProvider(p);
+          stage = "opening the provider";
+          const cred = await login.login(provider, "oauth", {
+            signal: controller.signal,
+            async prompt(p) {
+              controller.signal.throwIfAborted();
+              p.signal?.throwIfAborted();
+              const id = crypto.randomUUID(), answer = Promise.withResolvers<string>();
+              const abort = () => answer.reject(p.signal?.reason);
+              f.input = { id, answer, legacy: ++prompts === 1 && p.type === "manual_code" && !!f.screen.url };
+              p.signal?.addEventListener("abort", abort, { once: true });
+              publish({ step: "prompt", stepId: id, prompt: { id, kind: p.type, message: p.message,
+                ...(p.type === "select" ? { options: p.options.map(o => ({ value: o.id, label: o.label, hint: o.description })) }
+                  : { placeholder: p.placeholder }) } });
+              try { return await answer.promise; }
+              finally {
+                p.signal?.removeEventListener("abort", abort);
+                if (f.input?.id === id) { f.input = undefined; publish({ step: "progress", stepId: undefined, prompt: undefined }); }
+              }
+            },
+            notify(event) {
+              if (event.type === "auth_url") {
+                stage = "authorizing with the provider";
+                publish({ step: event.type, url: event.url, note: event.instructions ?? "",
+                  paste: new URL(event.url).searchParams.has("redirect_uri") ? "address" : "code" });
+              } else if (event.type === "device_code") {
+                stage = "confirming the device";
+                publish({ step: event.type, url: event.verificationUri, code: event.userCode, note: "", paste: null });
+              } else publish({ step: f.input ? "prompt" : "progress", note: event.message });
+            },
+          }, { getDeviceId: () => device });
+          stage = "saving the sign-in";
+          await save(provider, cred, controller.signal);
+        };
+        const first = f.changed.promise;
+        void run().then(() => {
+          if (!controller.signal.aborted) ended.set(k, { step: "done", ended: null });
+        }, error => {
+          if (controller.signal.aborted) return;
+          const reason = providerProblem(error);
+          ended.set(k, { step: "error", ended: "Sign-in failed while " + stage + "." + (reason ? " " + reason : "") });
+        }).finally(() => {
+          if (flows.get(k) === f) flows.delete(k);
+          f.changed.resolve();
+        });
+        await first;
+        controller.signal.throwIfAborted();
+        const result = ended.get(k);
+        return result ? { ...f.screen, step: result.step, note: result.ended ?? "" } : f.screen;
+      },
+      async finish(flow, code, provider, stepId) {
+        const f = lookup(provider, flow), input = f.input;
+        if (!input || (stepId !== input.id && !(stepId === undefined && input.legacy))) throw new Error("Sign-in step expired.");
+        const choices = f.screen.prompt?.options;
+        if (choices && !choices.some(o => o.value === code)) throw new Error("Choose an offered sign-in option.");
+        const next = f.changed.promise;
+        f.input = undefined;
+        f.screen = { flow, step: "progress", url: "", note: "", paste: null };
+        input.answer.resolve(code);
+        await next;
+        return state(provider);
+      },
+      async cancel(flow, provider) { cancel(flow, provider); },
+      out(provider) {
+        const f = flows.get(key(provider));
+        if (f) cancel(f.screen.flow, provider);
         ended.delete(key(provider));
-        const done = login.login(provider, "oauth", {
-          signal: controller.signal, prompt: () => input.promise,
-          notify(event) {
-            if (event.type === "auth_url") first.resolve({ flow, url: event.url, note: event.instructions ?? "", paste: new URL(event.url).searchParams.has("redirect_uri") ? "address" : "code" });
-            if (event.type === "device_code") first.resolve({ flow, url: event.verificationUri, code: event.userCode, note: "", paste: null });
-          },
-        }).then(cred => { if (!controller.signal.aborted) return save(provider, cred); })
-          .catch(() => {
-            if (!controller.signal.aborted) ended.set(key(provider), "Provider sign-in failed.");
-            first.reject(new Error("Provider sign-in failed."));
-          }).finally(() => { flows.delete(flow); });
-        flows.set(flow, { user, provider, controller, answer: input.resolve, done });
-        return first.promise;
+        return save(provider);
       },
-      async finish(flow: string, code: string) {
-        const f = lookup(flow);
-        f.answer(code);
-        await f.done;
-        return state(f.provider);
-      },
-      async cancel(flow: string) {
-        const f = lookup(flow);
-        ended.set(key(f.provider), "Sign-in cancelled.");
-        f.controller.abort();
-        f.answer("");
-        flows.delete(flow);
-      },
-      out: (provider: string) => save(provider),
     };
   };
+}
+
+// Errors raised before credentials resolve can contain arbitrary OAuth bodies. Only
+// recognize known causes there. Never print an exception, request or header dump.
+/** Errors during credential resolution can include raw responses or token URLs.
+ * Report the failure class only until we have the values needed to redact. */
+function providerProblem(cause: unknown) {
+  const message = isRecord(cause) && typeof cause.message === "string" ? cause.message : typeof cause === "string" ? cause : "";
+  if (/(?:cannot find|failed to load) (?:module|package)/i.test(message)) return "Could not load a required provider module.";
+  if (/OAuth refresh failed/i.test(message)) return "The provider could not refresh this sign-in.";
+  if (/timeout|timed out/i.test(message)) return "The provider did not respond in time.";
+  if (/ECONNREFUSED|connection refused/i.test(message)) return "The provider refused the connection.";
+  if (/ENOTFOUND|EAI_AGAIN|DNS lookup/i.test(message)) return "The provider address could not be resolved.";
+  if (/certificate|TLS handshake/i.test(message)) return "The secure connection to the provider failed.";
+}
+
+function connectionError(cause: unknown, secrets: string[], provider = false): string {
+  const problem = providerProblem(cause);
+  if (problem) return problem;
+  let message = isRecord(cause) && typeof cause.message === "string" ? cause.message : typeof cause === "string" ? cause : "";
+  const redact = (text: string) => {
+    for (const secret of secrets) if (secret) {
+      text = text.replaceAll(secret, "[redacted]");
+      const token = /^(?:bearer|basic)\s+(.+)$/i.exec(secret)?.[1];
+      if (token) text = text.replaceAll(token, "[redacted]");
+    }
+    return text;
+  };
+  if (!provider && !secrets.length && !/^(?:Connection (?:not found|awaiting approval)|Unknown provider|Missing credentials|Invalid connection(?: document| secrets)?)\.$/.test(message))
+    return "Could not load the credentials for this connection.";
+  const status = /^(\d{3}):?\s+/.exec(message);
+  message = message.slice(status?.[0].length ?? 0);
+  if (message.startsWith("{")) {
+    try {
+      const body: unknown = JSON.parse(message);
+      const detail = isRecord(body) && isRecord(body.error) ? body.error : body;
+      message = isRecord(detail) && typeof detail.message === "string" ? detail.message : "";
+    } catch { message = ""; }
+  }
+  message = redact(message).split(/[\r\n]/)[0]!.replace(/https?:\/\/\S+/gi, "[address]")
+    .replace(/(?:authorization|x-api-key|api[_-]?key|(?:access|refresh|id)[_-]?token|cookie)["']?\s*[:=].*|(?:bearer|basic)\s+\S+/gi, "[redacted]").slice(0, 512);
+  return (status ? status[1] + ": " : "") + (message || "The provider did not return an answer.");
 }
 
 type Context = Parameters<typeof pi.completeSimple>[1];
@@ -301,9 +459,7 @@ type PassSink = {
 };
 
 export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>[0][] = []) {
-  const login = registry();
-  for (const provider of providers) login.setProvider(provider);
-  const signIn = signIns(app, login);
+  const signIn = signIns(app, providers);
   const requireConnection = (d: Docs, id: string | null) => {
     const c = find(d, id);
     if (!c) throw new Error("Connection not found.");
@@ -331,9 +487,11 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
     const compatible = c.provider === "openai-compatible" && c.api !== "openai-responses";
     const model = { ...base, id: c.model ?? base.id, provider: compatible ? c.provider : provider,
       api: compatible ? "openai-completions" : c.api ?? base.api, baseUrl: c.baseUrl ?? base.baseUrl };
-    const auth = await authFor(app, d, c);
-    if (c.auth !== "none" && !auth.apiKey) throw new Error("Missing credentials.");
-    return { model, options: { ...auth, env: c.settings, apiKey: auth.apiKey ?? "local" } };
+    const { session, auth } = await authFor(app, d, c);
+    if (c.auth === "key" && auth.authKind === "none") throw new Error("Missing credentials.");
+    return { c, model: { ...model, baseUrl: auth.baseUrl ?? model.baseUrl }, session, auth,
+      options: { env: auth.env, headers: auth.headers, apiKey: auth.authKind === "oauth" ? undefined :
+        auth.apiKey ?? (auth.authKind === "none" && c.provider === "openai-compatible" ? "local" : undefined) } };
   }
   async function configured(user: string, key: string) {
     const file = app.paths.globalConfig;
@@ -342,7 +500,47 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
     const d = await connectionDocuments(app, user);
     const c = requireConnection(d, settings.connection);
     const model = typeof settings.model === "string" ? settings.model : c.model;
-    if (model) return { c, model, auth: await authFor(app, d, c) };
+    if (model) return { c, model, ...await authFor(app, d, c) };
+  }
+  async function remember(user: string, source: Stored, reports: Map<string, Report>) {
+    if (!reports.size || [...reports].every(([id, entry]) => {
+      const prior = source.reported?.[id];
+      return prior && Bun.deepEquals(prior, { ...prior, ...entry });
+    })) return;
+    await writes.run(async () => {
+      const d = await connectionDocuments(app, user);
+      const c = d.connections.find(item => item.id === source.id);
+      if (!c || c.provider !== source.provider || destination(c) !== destination(source)) return;
+      const before = JSON.stringify(c.reported);
+      c.reported ??= {};
+      for (const [id, entry] of reports) c.reported[id] = { ...c.reported[id], ...entry };
+      if (JSON.stringify(c.reported) !== before) {
+        try {
+          await app.models.saveConnections({ user }, { v: 1, default: d.default, connections: d.connections });
+        } catch {
+          app.log.warn("The model list was read, but its reported limits could not be saved.");
+        }
+      }
+    });
+  }
+  async function remoteModels(url: string, auth: { apiKey?: string; headers?: Record<string, string> }, signal?: AbortSignal) {
+    const names = new Map<string, string | undefined>(), reports = new Map<string, Report>();
+    const headers = new Headers(auth.headers);
+    if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", "Bearer " + auth.apiKey);
+    try {
+      const res = await fetch(url.replace(/\/$/, "") + "/models", { redirect: "error",
+        signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
+        headers });
+      if (!res.ok) { await res.body?.cancel(); return { names, reports }; }
+      const data: unknown = await res.json();
+      if (isRecord(data) && Array.isArray(data.data)) for (const m of data.data) {
+        if (!isRecord(m) || !safeKey(m.id)) continue;
+        names.set(m.id, typeof m.name === "string" ? m.name : undefined);
+        const entry = reportedLimits(m);
+        if (Object.keys(entry).length) reports.set(m.id, entry);
+      }
+    } catch { /* A provider may offer completions without a model index. */ }
+    return { names, reports };
   }
   const core: ConnectionsApi = {
     async list(user) {
@@ -400,56 +598,89 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
       });
     },
     setDefault: (user, id) => change(user, d => { d.default = requireConnection(d, id).id; }),
-    async limits(user, id, model) { return modelLimits(requireConnection(await connectionDocuments(app, user), id), model); },
+    async limits(user, id, model, snapshot) {
+      const limits = modelLimits(snapshot ?? requireConnection(await connectionDocuments(app, user), id), model);
+      // Only model choices expose extended pricing. Keep the saved-connection contract exact.
+      if (limits.cost) {
+        const { input, output, cacheRead, cacheWrite, from } = limits.cost;
+        limits.cost = { input, output, cacheRead, cacheWrite, from };
+      }
+      return limits;
+    },
     async test(user, id, signal) {
       const start = Date.now();
+      const secrets: string[] = [];
       try {
-        const { model, options } = await request(user, id);
-        const answer = await pi.completeSimple(model, { messages: [{ role: "user", content: "1", timestamp: start }] }, { ...options, signal });
-        if (!["error", "aborted"].includes(answer.stopReason)) return { ok: true, ms: Date.now() - start, model: model.id };
-        if (answer.errorMessage) {
-          // Pi retains the provider's refusal. Remove every credential sent with the request,
-          // including configured header values, before returning it to either caller.
-          const status = /^(\d{3}):?\s+/.exec(answer.errorMessage);
-          let error = answer.errorMessage.slice(status?.[0].length ?? 0);
-          if (error.startsWith("{")) {
-            const body: unknown = JSON.parse(error);
-            const detail = isRecord(body) && isRecord(body.error) ? body.error : body;
-            if (!isRecord(detail) || typeof detail.message !== "string") throw new Error("Missing provider message.");
-            error = detail.message;
-          }
-          const secrets = [options.apiKey, ...Object.values(options.headers ?? {})];
-          for (const secret of secrets) if (secret) error = error.replaceAll(secret, "[redacted]");
-          return { ok: false, ms: Date.now() - start, error: status ? `${status[1]}: ${error}` : error };
+        const { c, model, options, session, auth } = await request(user, id);
+        secrets.push(auth.apiKey ?? "", ...Object.values(auth.headers ?? {}), ...Object.values(auth.env ?? {}));
+        const answer = await session.completeSimple(model, { messages: [{ role: "user", content: "1", timestamp: start }] }, { ...options, signal });
+        if (["error", "aborted"].includes(answer.stopReason)) {
+          const error = connectionError(answer.errorMessage ?? answer.stopReason, secrets, true);
+          return { ok: false, ms: Date.now() - start, error };
         }
-      } catch { /* Transport exceptions may include request details. */ }
-      return { ok: false, ms: Date.now() - start, error: "Connection test failed." };
+        if (c.baseUrl) {
+          const { reports } = await remoteModels(c.baseUrl, { ...options, apiKey: c.auth === "none" ? undefined : options.apiKey }, signal);
+          await remember(user, c, reports);
+        }
+        return { ok: true, ms: Date.now() - start, model: model.id };
+      } catch (cause) {
+        return { ok: false, ms: Date.now() - start, error: connectionError(cause, secrets) };
+      }
     },
     async models(user, ref, of = "chat") {
       const d = await connectionDocuments(app, user);
       const draft = typeof ref === "object" && ref !== null ? ref : undefined;
       const c = draft ? draft.connection ? find(d, draft.connection) : undefined : requireConnection(d, typeof ref === "string" ? ref : null);
-      const provider = draft?.provider ?? c!.provider, baseUrl = draft?.baseUrl ?? c?.baseUrl;
-      const result = new Map<string, Awaited<ReturnType<ConnectionsApi["models"]>>[number]>();
-      if (of !== "embedding") for (const m of pi.getModelsOfType(of === "picture" ? "image" : of, provider)) {
-        const chat = pi.getModel(provider, m.id);
-        const maxReply = c?.limits?.[m.id]?.maxTokens ?? chat?.maxTokens;
-        result.set(m.id, { id: m.id, name: m.name, efforts: chat ? getSupportedThinkingLevels(chat) : undefined,
-          ...(maxReply ? { maxReply, maxReplySource: c?.limits?.[m.id]?.maxTokens ? "override" : "catalog" } : {}) });
-      }
-      if (baseUrl && (provider === "openai-compatible" || of === "embedding" || !result.size)) {
-        const saved = c && c.provider === provider && c.baseUrl === baseUrl ? await authFor(app, d, c) : undefined;
-        const key = draft?.key ?? saved?.apiKey;
-        try {
-          const res = await fetch(baseUrl.replace(/\/$/, "") + "/models", { redirect: "error", headers: { ...saved?.headers, ...(key ? { Authorization: "Bearer " + key } : {}) } });
-          const data = await res.json();
-          if (isRecord(data) && Array.isArray(data.data)) for (const m of data.data) {
-            if (isRecord(m) && typeof m.id === "string") result.set(m.id, { id: m.id, name: typeof m.name === "string" ? m.name : m.id });
+      const provider = draft?.provider ?? c!.provider;
+      const baseUrl = draft?.baseUrl !== undefined ? draft.baseUrl ?? undefined : c?.provider === provider ? c.baseUrl : undefined;
+      const saved = c?.provider === provider && c.baseUrl === baseUrl ? c : undefined;
+      const names = new Map<string, string>(), available = new Map<string, AnyModel>();
+      const purpose = of === "picture" ? "image" : of;
+      const sameAuth = saved && (!draft?.auth || draft.auth === saved.auth) && draft?.key === undefined;
+      const offer = pi.getProvider(provider);
+      if (purpose !== "embedding") {
+        let models: readonly AnyModel[] = pi.getModelsOfType(purpose, provider);
+        if (offer && (offer.refreshModels || offer.filterAllModels || offer.filterModels || provider === "openrouter")) {
+          const signal = AbortSignal.timeout(5000);
+          const key = draft?.key ?? (sameAuth && saved.auth === "key" ? d.secrets.keys[saved.id] : undefined);
+          let credential: Credential | undefined = key ? { type: "api_key", key } : undefined;
+          if (sameAuth && saved.auth === "signin" && d.secrets.signins[provider]) {
+            await authFor(app, d, saved);
+            credential = (await connectionDocuments(app, user)).secrets.signins[provider];
           }
-        } catch { /* Keep the local catalogue when offline. */ }
+          if (credential && (!saved || !d.waiting.has(saved.id))) {
+            const credentials = createCredentialStore(), scoped = registry(credentials);
+            await credentials.modify(provider, async () => credential);
+            if (!baseUrl && offer.refreshModels) await scoped.refresh({ providers: [provider], signal });
+            try {
+              models = await scoped.getAvailableOfType(purpose, provider, { signal });
+              if (provider === "openrouter" && "personalizeOpenRouterCatalog" in harness &&
+                typeof harness.personalizeOpenRouterCatalog === "function") models = await harness.personalizeOpenRouterCatalog(models, {
+                credential, signal, baseUrl, allowNetwork: true, async publish(entry: { update?: () => void }) { signal.throwIfAborted(); entry.update?.(); return true; },
+              });
+            } catch { /* An unavailable refresh leaves the last catalog usable. */ }
+          }
+        }
+        for (const m of models) { names.set(m.id, m.name); available.set(m.id, m); }
       }
-      if (of === "chat" && c?.model && !result.has(c.model)) result.set(c.model, { id: c.model, name: c.model });
-      return [...result.values()];
+      const reported = { ...saved?.reported };
+      if (baseUrl) {
+        const auth = sameAuth ? (await authFor(app, d, saved)).auth : undefined;
+        const remote = await remoteModels(baseUrl, { headers: auth?.headers, apiKey: draft?.key ?? auth?.apiKey });
+        for (const [id, name] of remote.names) names.set(id, name ?? names.get(id) ?? id);
+        for (const [id, entry] of remote.reports) reported[id] = { ...reported[id], ...entry };
+        if (!draft && saved) await remember(user, saved, remote.reports);
+      }
+      if (of === "chat" && saved?.model && !names.has(saved.model)) names.set(saved.model, saved.model);
+      return [...names].map(([id, name]) => {
+        const catalog = available.get(id) ?? (purpose === "chat" ? pi.getModel(providerId(provider), id)
+          : purpose === "embedding" ? undefined : pi.getModelOfType(purpose, provider, id));
+        const limits = modelLimits({ provider, reported, limits: saved?.limits }, id, catalog ?? null);
+        const max = limits.maxTokens;
+        return { id, name, limits, efforts: catalog && "maxTokens" in catalog ? getSupportedThinkingLevels(catalog) : undefined,
+          ...(max ? { maxReply: max.tokens, maxReplySource: max.from === "user" ? "override" as const
+            : max.from === "connection" ? "provider" as const : "catalog" as const } : {}) };
+      });
     },
     signIn,
     async draw(user, ask, signal) {
@@ -458,7 +689,8 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
         if (!cfg) return { status: "none" };
         const model = pi.getModelOfType("image", cfg.c.provider, cfg.model);
         if (!model) return { status: "failed", failure: { code: "unknown_model" } };
-        const reply = await pi.generateImages({ ...model, baseUrl: cfg.c.baseUrl ?? model.baseUrl }, { input: [{ type: "text", text: ask.prompt }] }, { ...cfg.auth, signal });
+        const reply = await cfg.session.generateImages({ ...model, baseUrl: cfg.auth.baseUrl ?? model.baseUrl }, { input: [{ type: "text", text: ask.prompt }] },
+          { ...cfg.auth, apiKey: cfg.auth.authKind === "oauth" ? undefined : cfg.auth.apiKey, signal });
         const pictures = reply.output.flatMap(x => x.type === "image"
           ? [{ mimeType: x.mimeType, data: Buffer.from(x.data, "base64") }] : []);
         if (pictures.length) return { status: "drawn", connection: cfg.c.id, model: model.id, pictures };
@@ -468,6 +700,7 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
   };
   return {
     ...core, providers: offers, offers,
+    async connectionNames(user: string) { return (await connectionDocuments(app, user)).connections.map(({ id, name }) => ({ id, name })); },
     startSignIn: (user: string, provider: string) => signIn(user).start(provider),
     endSignIn: (user: string, provider: string) => signIn(user).out(provider),
     async get(user: string, id: string) {
@@ -484,7 +717,7 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
         const cfg = await configured(user, "embedding");
         if (!cfg) return { status: "none", words: "No embedding connection configured." };
         const { c, model, auth } = cfg;
-        const url = c.baseUrl ?? pi.getModels(c.provider)[0]?.baseUrl;
+        const url = auth.baseUrl ?? pi.getModels(c.provider)[0]?.baseUrl;
         if (!url) throw new Error();
         const reply = await fetch(url.replace(/\/$/, "") + "/embeddings", { method: "POST", signal, redirect: "error",
           headers: { "Content-Type": "application/json", ...auth.headers, ...(auth.apiKey ? { Authorization: "Bearer " + auth.apiKey } : {}) },
@@ -495,11 +728,11 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
     },
     async pass(user: string, ask: import("../../shared/host-contracts").PassRequest, sink: PassSink, signal: AbortSignal) {
       try {
-        const { model, options } = await request(user, ask.connection);
+        const { model, options, session } = await request(user, ask.connection);
         const messages: unknown = ask.body.messages;
         if (!Array.isArray(messages) || !messages.every(m => isRecord(m) && typeof m.role === "string"))
           throw new Error("Invalid messages.");
-        const stream = pi.streamSimple(model, { messages }, { ...options, signal });
+        const stream = session.streamSimple(model, { messages }, { ...options, signal });
         for await (const e of stream) {
           if (e.type === "text_delta") sink.content(e.delta);
           if (e.type === "thinking_delta") sink.reasoning(e.delta);

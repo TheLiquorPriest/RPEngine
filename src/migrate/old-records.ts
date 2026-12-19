@@ -4,7 +4,7 @@
 // transcripts; LumiAH's segments, transcripts, summaries, kept segments and jobs' reports), word for
 // word, so an old reply's Turn page shows what the old engine did. A text today's clean-up had removed
 // is kept as missing, by its path, and the report lists it. Nothing here writes outside the migration's
-// own table, and the table's columns stay as they were: the record column holds the record with its
+// own table, and the record column holds the original record with its
 // `texts` laid beside it.
 
 import type { PgQueryable } from "../app";
@@ -139,20 +139,16 @@ export interface OldListed {
 /** A chat's imported turns, in the order the run imported them (a reply's swipes after the replies before it), `limit` of them from the `from`th. */
 export async function oldRecords(db: PgQueryable, user: string, chat: string, page: { from: number; limit: number }): Promise<{ turns: OldListed[]; total: number }> {
   if (!(await hasRecords(db))) return { turns: [], total: 0 };
-  const total = (await db.get<{ n: number }>(
-    'SELECT count(*)::bigint AS n FROM imported_record WHERE "user" = $1 AND chat = $2',
-    [user, chat],
-  ))?.n ?? 0;
-  const rows = await db.all<{ turn: string; chat: string; message: string; swipe: number; record: string }>(
-    'SELECT turn, chat, message, swipe, record FROM imported_record WHERE "user" = $1 AND chat = $2 ORDER BY message, swipe, turn LIMIT $3 OFFSET $4',
-    [user, chat, page.limit, page.from],
-  );
-  const turns: OldListed[] = [];
-  for (const r of rows) {
-    const o = await oldOf(db, user, r);
-    turns.push({ turn: o.turn, message: o.message, swipe: o.swipe, engine: o.engine, unplayed: o.unplayed, departures: o.departures.length, texts: o.texts.length });
-  }
-  return { total, turns };
+  const [count, rows, carried] = await Promise.all([
+    db.get<{ n: number }>('SELECT count(*)::bigint AS n FROM imported_record WHERE "user" = $1 AND chat = $2', [user, chat]),
+    db.all<Omit<OldListed, "engine">>(`SELECT turn, message, swipe, summary->>'unplayed' AS unplayed,
+        (summary->>'departures')::integer AS departures, (summary->>'texts')::integer AS texts
+      FROM imported_record WHERE "user" = $1 AND chat = $2 ORDER BY message, swipe, turn LIMIT $3 OFFSET $4`,
+      [user, chat, page.limit, page.from]),
+    chatRecord(db, user, chat),
+  ]);
+  const engine = carried?.carried.engine ?? null;
+  return { total: count?.n ?? 0, turns: rows.map(row => ({ ...row, engine })) };
 }
 
 /** Whether the database holds the migration's records at all (a database no migration touched holds none). */

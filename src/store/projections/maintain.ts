@@ -91,7 +91,9 @@ export async function prepare(store: Store, user: string, chat: string): Promise
   if (!head) throw new StoreInputError(`no chat ${chat}`);
   const reader = store.user(user);
   const folded = await reader.headState(chat);
-  const data = extract(store, folded, await members(store.db, user, chat));
+  const [cast] = await Promise.all([members(store.db, user, chat),
+    store.ensureWorlds([folded.state.world.revision, ...Object.values(folded.state.others ?? {}).map(s => s.world.revision)])]);
+  const data = extract(store, folded, cast);
   const messages = await reader.path(chat);
   let visible = 0;
   const line = (await reader.line(chat)).map((item) => {
@@ -132,6 +134,7 @@ export async function prepare(store: Store, user: string, chat: string): Promise
   });
   if (start && head.turn && (await reader.turn(head.turn))?.node === head.node && (await reader.stateAt(head.turn)).state === folded.state) {
     for (const d of data) d.nativeTurn = head.turn;
+    await store.loadWorld(start.state.world.revision);
     elapsed(store, head.turn, start.state, folded.state, scene);
   }
   return { head, data, line, fingerprint: store.fingerprint };

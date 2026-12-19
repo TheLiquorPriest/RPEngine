@@ -92,7 +92,7 @@ export async function isUserCharacter(
   const chatRow = await u.chat(chat);
   if (chatRow === null) return false;
   if (preReadCtx === undefined && chatRow.revision !== null) {
-    const doc = store.env.worlds(chatRow.revision);
+    const doc = await store.loadWorld(chatRow.revision);
     if (doc !== undefined && (character.person === doc.pov || character.id === doc.pov)) return true;
   }
   const atTurn = turn !== null && (await u.turn(turn)) !== null ? turn : null;

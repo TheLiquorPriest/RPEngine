@@ -195,6 +195,7 @@ export async function compiledSpot(
       : trialCandidate !== null
         ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
         : (await store.stateFor(turn, null)).state;
+  await store.loadWorld(state.world.revision);
   const view = atHead || turn === null || trialCandidate !== null ? store.viewIn(state) : await store.viewFor(turn, null);
 
   const targets: SpotTarget[] =
@@ -253,7 +254,7 @@ export async function compiledPromises(
   const env = deps.store.envOf(scope.user);
   const atHead = options.head && scope.turn === undefined;
   const foldedState = atHead ? (await store.projectedHead(scope.chat)).state : (await store.stateFor(turn, null)).state;
-  const doc = env.worlds(foldedState.world.revision);
+  const doc = await store.loadWorld(foldedState.world.revision);
   const read = doc === undefined
     ? null
     : {

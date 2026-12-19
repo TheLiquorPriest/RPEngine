@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { formatChordError } from "rp-harness";
 import { connectRphDaemon, type Link } from "rp-harness/client";
 import { HostGuidanceContract, HostModelsContract, HostToolsContract } from "rp-harness/contracts";
 import { placeOf } from "rp-harness/helpers";
@@ -14,11 +15,22 @@ import { compose } from "../../src/app/compose";
 import { CHORD_PROTOCOL } from "../../src/turn/rph/routes";
 import { TOKEN_PROTOCOL_PREFIX } from "../../src/app/live";
 import { bindHostTools } from "../../src/turn/rph/host-tools";
-import { createRphService, listHostModels, resolveConnectionSecret } from "../../src/turn/rph/service";
+import { createRphService, listHostModels, reportDaemonError, resolveConnectionSecret } from "../../src/turn/rph/service";
 import { connectRpeDaemon } from "../../src/ui/rph/relay-link";
 import type { LiveUpdate, Road } from "../../src/ui/roads";
 
 const OWNER = "rph-test-owner";
+
+test("only child heartbeat closures are debug events", () => {
+  const lines: string[] = [];
+  const log = lineLog(line => lines.push(line));
+  for (const role of ["child", "route"]) reportDaemonError(log, { kind: "link_closed", role, message: "heartbeat lost" });
+  reportDaemonError(log, { kind: "bad_message", role: "child" });
+  expect(lines[0]).toContain(" debug ");
+  expect(lines[1]).toContain(" error ");
+  expect(lines[1]).toContain(formatChordError({ kind: "link_closed", role: "route", message: "heartbeat lost" }));
+  expect(lines[2]).toContain(" error ");
+});
 
 function createMemoryLinkPair(): [Link, Link] {
   const listenersA = new Set<(bytes: Uint8Array) => void>();
@@ -465,6 +477,7 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
             effort: "medium",
             limits: {
               "deepseek-v4-flash": { contextWindow: 1000000, maxTokens: 384000 },
+              "deepseek-v4-pro": { maxTokens: 8192 },
             },
           },
           {
@@ -515,9 +528,15 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
         apiKey: "local-test-secret",
       });
 
+      expect(await resolveConnectionSecret(app, "connection:" + connId, "deepseek-v4-flash", OWNER)).toEqual(resolvedDs);
+      expect(await resolveConnectionSecret(app, "connection:deepseek", "deepseek-v4-flash", OWNER)).toBeNull();
+      expect(await resolveConnectionSecret(app, "connection:" + connId, "deepseek-v4-flash", "another")).toBeNull();
       const listedModels = await listHostModels(app, OWNER);
+      expect(listedModels[1]).toMatchObject({ efforts: expect.arrayContaining(["high"]) });
+      expect(listedModels[2]).not.toHaveProperty("baseUrl");
       expect(listedModels.map(m => [m.provider, m.targetProvider, m.modelId])).toEqual([
         [connId, "deepseek", "deepseek-v4-flash"],
+        [connId, "deepseek", "deepseek-v4-pro"],
         [compatId, "openai-compatible", "qwen-custom-72b"],
       ]);
 
@@ -545,7 +564,7 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
           expect(agent?.model).toEqual({ provider: connId, modelId: "deepseek-v4-flash" });
           expect(agent?.thinkingLevel).toBe("medium");
           const choices = await session.listModels?.();
-          expect(choices?.map(c => c.connectionName)).toEqual(["Deepseek", "Local Gateway"]);
+          expect(choices?.map(c => c.connectionName)).toEqual(["Deepseek", "Deepseek", "Local Gateway"]);
         } finally {
           await session.close();
         }

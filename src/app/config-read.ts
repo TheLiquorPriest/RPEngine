@@ -151,7 +151,7 @@ export class ConfigRead {
    * their records, and anything else each level's value in a list.
    */
   read(def: Declared & { readonly joined?: true }, names?: Names): SettingRead {
-    this.#unread(def);
+    if (this.#log !== null) this.#unread(def);
     if (def.joined === true) return this.#joined(def, names);
     const path = pathOf(def, names);
     let at: JsonValue = this.configOf(def);

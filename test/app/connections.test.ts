@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { OAuthCredential, ProviderAuthInteraction, ProviderStreams } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import { YAML } from "bun";
-import { modelsApi } from "../../src/turn/rph/models-api";
+import { modelsApi, resolveConnectionSecret } from "../../src/turn/rph/models-api";
 import type { App, ConnectionShown, ConnectionsShown, RunningServer } from "../../src/app";
 import type { SignInStart, SignInState } from "../../src/shared/api";
 import { connectionRoutes, prepareDataFolder } from "../../src/app";
@@ -241,13 +241,19 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
     const ADDR_ACCESS = "invented-addr-access-secret-7711";
 
     const providers = [
+      scriptedOAuthProvider("github-copilot", "Copilot", async interaction => {
+        await interaction.prompt({ type: "select", message: "Choose method", options: [{ id: "browser", label: "Browser" }] });
+        interaction.notify({ type: "auth_url", url: "https://scripted.example/login" });
+        await interaction.prompt({ type: "manual_code", message: "Paste the confirmation" });
+        return { type: "oauth", access: CODE_ACCESS, refresh: "invented-refresh", expires: Date.UTC(2031, 0, 1) };
+      }),
       scriptedOAuthProvider("openai-codex", "OpenAI Codex", async (interaction) => {
         interaction.notify({ type: "device_code", verificationUri: "https://scripted.example/device", userCode: "WREN-4242" });
         const grant = Promise.withResolvers<void>();
         deviceGrants.push(grant);
         interaction.signal.addEventListener("abort", () => grant.reject(interaction.signal.reason ?? new Error("aborted")), { once: true });
         await grant.promise;
-        return { type: "oauth", access: DEVICE_ACCESS, refresh: DEVICE_REFRESH, expires: Date.UTC(2027, 0, 1) };
+        return { type: "oauth", access: DEVICE_ACCESS, refresh: DEVICE_REFRESH, expires: Date.UTC(2099, 0, 1) };
       }),
       scriptedOAuthProvider("anthropic", "Anthropic", async (interaction) => {
         interaction.notify({ type: "auth_url", url: "https://scripted.example/authorize?client=test" });
@@ -328,6 +334,9 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
       expect(savedCf.status).toBe(200);
       expect(savedCf.body.settings).toEqual({ CLOUDFLARE_ACCOUNT_ID: "acct-123", CLOUDFLARE_GATEWAY_ID: "gw-alpha" });
       expect(savedCf.text).not.toContain(KEY);
+      expect(await resolveConnectionSecret(app, savedCf.body.id, "example", OWNER)).toMatchObject({
+        authKind: "api_key", apiKey: KEY, env: savedCf.body.settings,
+      });
       const afterCf = await call<ConnectionsShown>("GET", "/api/v1/connections");
       expect(afterCf.body.connections.find((c) => c.id === savedCf.body.id)?.settings).toEqual({ CLOUDFLARE_ACCOUNT_ID: "acct-123", CLOUDFLARE_GATEWAY_ID: "gw-alpha" });
       expect(await readFile(app.paths.globalConfig, "utf8")).toContain("CLOUDFLARE_ACCOUNT_ID");
@@ -361,7 +370,9 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
         await Bun.sleep(10);
       }
       expect(deviceDone).toMatchObject({ provider: "openai-codex", signedIn: true, flow: null, ended: null });
-      expect(deviceDone?.until).toBe(Date.UTC(2027, 0, 1));
+      expect(deviceDone?.until).toBe(Date.UTC(2099, 0, 1));
+      expect(await resolveConnectionSecret(app, "connection:" + codex.body.id, "gpt-6.3-astra", OWNER))
+        .toMatchObject({ authKind: "oauth", apiKey: DEVICE_ACCESS });
 
       // Cancel a second open device-code flow cleanly.
       const deviceStart2 = await call<SignInStart>("POST", `/api/v1/connections/${codex.body.id}/signin`);
@@ -398,6 +409,21 @@ describe("provider offers, provider settings, and sign-in routes over RPH's mode
       expect(addrDone.status).toBe(200);
       expect(addrDone.body).toMatchObject({ provider: "openai", signedIn: true, flow: null });
       expect(receivedPastes.openai).toEqual(["http://127.0.0.1:1455/callback?code=xyz"]);
+
+      const copilot = await call<ConnectionShown>("POST", "/api/v1/connections", {
+        connection: { name: "Select first", provider: "github-copilot", auth: "signin" },
+      });
+      const path = `/api/v1/connections/${copilot.body.id}/signin`;
+      const { body: selection } = await call<SignInStart>("POST", path);
+      expect(selection.prompt).toMatchObject({ kind: "select", options: [{ value: "browser", label: "Browser" }] });
+      const choice = { flow: selection.flow, stepId: selection.prompt!.id, code: "browser" };
+      expect((await call("POST", `/api/v1/connections/${anth.body.id}/signin/finish`, choice)).status).toBe(400);
+      const manual = await call<SignInState>("POST", path + "/finish", choice);
+      expect(manual.body).toMatchObject({ step: "prompt", url: "https://scripted.example/login", prompt: { kind: "manual_code" } });
+      expect((await call("POST", path + "/finish", choice)).status).toBe(400);
+      const done = await call<SignInState>("POST", path + "/finish", { ...choice, stepId: manual.body.stepId, code: "answer" });
+      expect(done.body).toMatchObject({ signedIn: true, step: "done", flow: null });
+      expect(await app.secrets.read("provider-device")).toMatch(/^[a-f0-9-]{36}$/);
 
       // 6. Provider without sign-in is refused on sign-in routes, and secrets never leak into logs or file tree.
       const keyed = await call<ConnectionShown>("POST", "/api/v1/connections", {

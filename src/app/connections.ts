@@ -180,14 +180,14 @@ export interface ConnectionsApi {
   remove(user: string, id: string): Promise<void>;
   setDefault(user: string, id: string): Promise<void>;
   test(user: string, id: string, signal?: AbortSignal): Promise<ConnectionTest>;
-  limits(user: string, id: string, model?: string): Promise<ModelLimits>;
+  limits(user: string, id: string, model?: string, snapshot?: ConnectionView): Promise<ModelLimits>;
   models(user: string, ref: string | null | ModelPreviewAsk, of?: ModelListPurpose): Promise<ModelChoice[]>;
   draw(user: string, ask: { prompt: string }, signal?: AbortSignal): Promise<Drawn>;
   signIn(user: string): {
     state(provider: string): Promise<SignInState>;
     start(provider: string): Promise<SignInStart>;
-    finish(flow: string, code: string): Promise<SignInState>;
-    cancel(flow: string): Promise<void>;
+    finish(flow: string, code: string, provider: string, stepId?: string): Promise<SignInState>;
+    cancel(flow: string, provider: string): Promise<void>;
     out(provider: string): Promise<void>;
   };
 }
@@ -331,10 +331,14 @@ const tagCheckStarted = shape.named(
 );
 
 const modelListPurpose = shape.oneOf("chat", "picture", "classifier", "embedding");
+const choiceRates = { input: N, output: N, cacheRead: N, cacheWrite: N, cacheWrite1h: opt(N), imageOutput: opt(N) };
+const choiceCost = shape.object({ ...choiceRates, from: figureFrom, tiers: opt(shape.list(shape.object({ ...choiceRates, inputTokensAbove: N }))) });
 const modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, with supported efforts and longest reply when known.", shape.object({
   id: T,
   name: T,
   efforts: opt(shape.list(effort)),
+  limits: opt(shape.object({ contextWindow: shape.nullable(limit), maxTokens: shape.nullable(limit), pictures: shape.nullable(pictures),
+    audio: shape.nullable(media), video: shape.nullable(media), cost: shape.nullable(choiceCost), asked: shape.list(figure) })),
   maxReply: opt(N, "Effective longest reply in output tokens."),
   maxReplySource: opt(shape.oneOf("override", "provider", "catalog")),
 }));
@@ -366,8 +370,9 @@ type ModelChoice = Omit<ModelChoiceShown, "efforts"> & { efforts?: Readonly<NonN
 /** Keep only the public picker fields and give the route its own efforts array. */
 async function listModels(api: ConnectionsApi, user: string, connection: string | null | ModelPreviewAsk, of?: ModelListPurpose): Promise<ModelChoiceShown[]> {
   const listed = await api.models(user, connection, of);
-  return listed.map(({ id, name, efforts, maxReply, maxReplySource }) => ({
+  return listed.map(({ id, name, efforts, limits, maxReply, maxReplySource }) => ({
     id, name,
+    ...(limits ? { limits } : {}),
     ...(efforts === undefined ? {} : { efforts: [...efforts] }),
     ...(maxReply === undefined ? {} : { maxReply, maxReplySource }),
   }));
@@ -420,9 +425,9 @@ function pictureTestOf(result: Drawn): Infer<typeof pictureTestReply> {
 }
 
 /** A model's limits as RPH uses them, or why they could not be read (a provider no longer offered, a catalogue that failed), which is logged. */
-async function limitsOf(api: ConnectionsApi, log: Log, user: string, id: string, model?: string): Promise<{ limits: ModelLimits | null; problem: string | null }> {
+async function limitsOf(api: ConnectionsApi, log: Log, user: string, id: string, model?: string, snapshot?: ConnectionView): Promise<{ limits: ModelLimits | null; problem: string | null }> {
   try {
-    return { limits: await api.limits(user, id, model), problem: null };
+    return { limits: await api.limits(user, id, model, snapshot), problem: null };
   } catch (error) {
     const problem = error instanceof Error ? error.message : String(error);
     log.warn("a connection's model limits could not be read", { connection: id, ...(model === undefined ? {} : { model }), error: problem });
@@ -432,7 +437,7 @@ async function limitsOf(api: ConnectionsApi, log: Log, user: string, id: string,
 
 async function shown(api: ConnectionsApi, log: Log, user: string, view: ConnectionView, checks: readonly TagCheck[]): Promise<ConnectionShown> {
   const { key, ...rest } = view;
-  const read = view.model === undefined ? { limits: null, problem: null } : await limitsOf(api, log, user, view.id);
+  const read = view.model === undefined ? { limits: null, problem: null } : await limitsOf(api, log, user, view.id, view.model, view);
   return { ...rest, key: key === null ? null : { set: key.set, waiting: key.waiting }, limitsInForce: read.limits, limitsProblem: read.problem, tagCheck: checks.find((c) => c.connection === view.id) ?? null };
 }
 
@@ -456,15 +461,25 @@ async function layer<T>(call: () => Promise<T>): Promise<T> {
 // Signing in to a provider (plan §13.2 "sign-in for Anthropic and OpenAI"), over RPH's `SignInApi`: the token is kept in the
 // secrets file by the model layer and is in no answer and no log (§16); a page is given only the flow, the address to open,
 // and how the sign-in stands.
+const interaction = {
+  step: opt(shape.oneOf("prompt", "auth_url", "device_code", "progress", "done", "error", "cancelled")),
+  stepId: opt(T),
+  prompt: opt(shape.object({
+    id: T, kind: shape.oneOf("select", "text", "secret", "manual_code"), message: T, placeholder: opt(T),
+    options: opt(shape.list(shape.object({ value: T, label: T, hint: opt(T) }))),
+  })),
+};
+const paste = shape.nullable(shape.oneOf("code", "address"));
 const signInStart = shape.named(
   "SignInStart",
   "A sign-in started: its flow, the address the user opens to sign in, what he pastes back (or null when the flow finishes by itself), any device code to enter, and what to know first.",
-  shape.object({ flow: T, url: T, paste: shape.nullable(shape.oneOf("code", "address")), code: opt(T), note: T }),
+  shape.object({ flow: T, url: T, paste, code: opt(T), note: T, ...interaction }),
 );
 const signInState = shape.named(
   "SignInState",
   "Where a provider's sign-in stands: signed in or not, until when its token holds (RPH renews it when a call needs it), the flow open for it, and why its last flow ended without signing in.",
-  shape.object({ provider: T, signedIn: shape.yesNo(), until: shape.nullable(N), flow: shape.nullable(T), ended: shape.nullable(T) }),
+  shape.object({ provider: T, signedIn: shape.yesNo(), until: shape.nullable(N), flow: shape.nullable(T), ended: shape.nullable(T),
+    url: opt(T), code: opt(T), paste: opt(paste), note: opt(T), ...interaction }),
 );
 
 /** The provider a connection signs in to; refused for a connection that does not sign in, or whose provider has no sign-in. */
@@ -702,14 +717,14 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       access: "page",
       group: "connections",
       does: "Finishes a sign-in with what the user pasted back, and says how it stands; the token is kept by the model layer and never answered.",
-      body: shape.object({ flow: shape.text({ blank: false }), code: shape.text({ blank: false }) }),
+      body: shape.object({ flow: shape.text({ blank: false }), code: T, stepId: opt(shape.text({ blank: false })) }),
       reply: signInState,
       // The provider is asked to trade the code for a token, which may take longer than the relay waits.
       long: true,
       handle: async ({ params, body }) => {
         const user = owner();
-        await signInProvider(api, user, params.id);
-        return await layer(() => api.signIn(user).finish(body.flow, body.code));
+        const provider = await signInProvider(api, user, params.id);
+        return await layer(() => api.signIn(user).finish(body.flow, body.code, provider, body.stepId));
       },
     }),
     route({
@@ -722,8 +737,8 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       reply: shape.nothing(),
       handle: async ({ params, body }) => {
         const user = owner();
-        await signInProvider(api, user, params.id);
-        await layer(() => api.signIn(user).cancel(body.flow));
+        const provider = await signInProvider(api, user, params.id);
+        await layer(() => api.signIn(user).cancel(body.flow, provider));
       },
     }),
     route({

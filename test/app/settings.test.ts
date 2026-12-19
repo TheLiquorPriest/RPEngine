@@ -121,6 +121,12 @@ test("a value set at a chat's level is in force at the chat's next turn, over th
   const set = await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "history.window", value: 5 });
   expect(set.status).toBe(200);
   expect(setting(set.body, "history.window")).toMatchObject({ value: 5, from: "chat", file: "RPE.yml" });
+  const narrow = await settings<import("../../src/shared/api").SettingsValues>(b, "GET", "/values?chat=" + CHAT + "&under=history.,pages.&meta=true");
+  expect(narrow.body.values["history.window"]).toBe(5);
+  expect(narrow.body.own).toEqual({ "history.window": 5 });
+  expect(narrow.body.meta?.["history.window"]?.takes).toEqual(setting(set.body, "history.window").takes);
+  expect(narrow.body.meta?.["pages.briefChars"]?.name).toBeTruthy();
+  expect(Object.keys(narrow.body.values).every(k => /^(history|pages)\./.test(k))).toBeTrue();
   expect(await windowAtNextTurn(b)).toBe(5);
 
   const none = await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "history.window", none: true });

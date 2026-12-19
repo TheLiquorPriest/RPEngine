@@ -507,11 +507,11 @@ function itemOf(character: string, id: string, part: RowPart, rows: readonly Row
  * chat plays no world the store can read (`readable`), since a filing then writes neither (`mindsCarry`), and no plan of a person the
  * world no longer holds, since the pack's event that would close it is refused.
  */
-async function mindsOf(db: PgQueryable, user: string, chats: readonly string[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }, readable: boolean): Promise<Map<string, MindsCarried>> {
+function mindsOf(characters: readonly Character[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }, readable: boolean): Map<string, MindsCarried> {
   const slice = world.packs.minds;
   const out = new Map<string, MindsCarried>();
   if (slice === undefined) return out;
-  for (const c of await charactersOf(db, user, chats)) {
+  for (const c of characters) {
     const held = mindsCarried(slice, c.person, (id) => nameKey(world.entities[id]?.name ?? "") === nameKey(c.name));
     if (held === null) continue;
     const writes = readable && held.entity !== null;
@@ -548,11 +548,12 @@ export class CastRecord {
    * The record at `at`, from the store's held state: at the chat's head, or at a turn with its own writes (and, for `job`, what that
    * job wrote so far, at once; another job's take effect where the store places them, §10.9). Never reads or parses a stored change.
    */
-  static async read(store: Store, user: string, at: CastAt, job: string | null = null, projected?: import("../store").StoreState): Promise<CastRecord> {
+  static async read(store: Store, user: string, at: CastAt, job: string | null = null, projected?: Pick<import("../store").StoreState, "world" | "areas">, characters?: readonly Character[]): Promise<CastRecord> {
     const u = store.user(user);
     const folded = projected ? { state: projected } : at.turn === null ? await u.headFor(at.chat, job) : job === null ? await u.stateAt(at.turn) : await u.stateFor(at.turn, job);
     const world = folded.state.world;
-    return new CastRecord(at, sliceOf(folded.state.areas), await mindsOf(store.db, user, await chatLine(u, at.chat), world, store.env.worlds(world.revision) !== undefined));
+    const all = characters ?? (world.packs.minds ? await charactersOf(store.db, user, await chatLine(u, at.chat)) : []);
+    return new CastRecord(at, sliceOf(folded.state.areas), mindsOf(all, world, await store.loadWorld(world.revision) !== undefined));
   }
 
   /**

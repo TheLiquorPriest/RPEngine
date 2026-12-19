@@ -10,7 +10,8 @@ import { QUEST_STORE_AREA } from "../quests";
 import type { StoreArea } from "../store";
 import { Areas } from "../store/areas";
 import type { OffloadFoldInput, OffloadFoldOutput } from "../store/away";
-import { foldSteps } from "../store/fold";
+import { setWalkLimits } from "../engine/scope";
+import { foldSteps, type FoldEnv, type FoldFailure } from "../store/fold";
 import { snapshotRows } from "../store/snapshot";
 import { STORY_STORE_AREA } from "../story";
 
@@ -18,14 +19,18 @@ export const STORE_AREAS: readonly StoreArea[] = [CAST_STORE_AREA, STORY_STORE_A
 
 /** Pure-CPU fold pass executed on a worker thread (`StoreOptions.offloadFold`) with zero DB handles. */
 export function runOffloadFold(input: OffloadFoldInput): OffloadFoldOutput {
-  const env = { registry: createRegistry(ALL_PACKS), worlds: () => undefined, areas: new Areas(STORE_AREAS) };
+  const registry = createRegistry(ALL_PACKS), failures: FoldFailure[] = [];
+  setWalkLimits(input.walks);
+  const env: FoldEnv = {
+    registry, areas: new Areas(STORE_AREAS, type => registry.get(type) !== undefined),
+    worlds: id => input.worlds.get(id), took: id => input.took.get(id), reality: id => input.realities.get(id),
+    failed: f => failures.push({ ...f, error: f.error instanceof Error ? f.error.message : String(f.error) }),
+  };
   const snapshots: OffloadFoldOutput["snapshots"] = [];
-  let count = 0;
   const { state, upto, notApplied, rebased } = foldSteps(env, input.start, input.steps, (step, st, u, na, rb) => {
-    count++;
-    if (input.snapshotEvery > 0 && count % input.snapshotEvery === 0) {
-      snapshots.push([step.node, u, snapshotRows({ state: st, notApplied: [...na], rebased: [...rb] })]);
+    if (input.snapshotEvery > 0 && step.n % input.snapshotEvery === 0) {
+      snapshots.push([step.node, u, snapshotRows({ state: st, notApplied: [...input.start.notApplied, ...na], rebased: [...input.start.rebased, ...rb] })]);
     }
   });
-  return { state, upto, notApplied, rebased, snapshots };
+  return { state, upto, notApplied, rebased, snapshots, failures };
 }

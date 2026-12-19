@@ -6,7 +6,7 @@
 
 import { type Infer, route, RouteError, shape } from "../app";
 import { leftLines, playAnswers } from "../play/service";
-import { JoinedTurnError, LANES, type Report, type UserStore } from "../store";
+import { JoinedTurnError, LANES, type Report } from "../store";
 import { RPE_GUIDANCE } from "../tree";
 import { authenticated } from "./auth-scope";
 import { relaySteer, type SteerContext } from "./rooms/controls";
@@ -113,26 +113,26 @@ function questionOf(row: ApprovalRow): {
  */
 export function reviewOps(turns: Turns) {
   /** A turn of the chat that is not joined to another (a joined one is answered as the fact it is); a chat RPE does not hold has none. */
-  const held = async (user: string, chat: string, turn: string): Promise<UserStore> => {
+  const held = async (user: string, chat: string, turn: string) => {
     const s = turns.store.user(user);
     const row = await s.turn(turn);
     if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
     if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
-    return s;
+    return { s, row };
   };
 
   return {
     /** A turn's one review card: whether the turn was dropped with nothing saved, its changes by lane with each one's undo, and the questions asked on it. */
     async card(user: string, chat: string, turn: string) {
-      const s = await held(user, chat, turn);
-      // A turn dropped with nothing saved took its staged changes with it (plan §6.3): the card says that none stands, and offers no undo.
-      const dropped = (await s.turn(turn))?.status === "dropped";
-      // What an undo would leave is said in the play answers' words, as the play page says it; each change in the GM view's words, with the names the world has where the turn stands, and each report in the engine's answers' words.
-      const words = await playAnswers(RPE_GUIDANCE);
-      const engine = await engineAnswers(RPE_GUIDANCE);
-      const at = (await s.stateAt(turn)).state.world;
-      const doc = turns.store.env.worlds(at.revision);
-      const lanes = (await s.reviewCard(turn)).map((l) => ({
+      const { s, row } = await held(user, chat, turn);
+      const dropped = row.status === "dropped";
+      const [words, engine, folded, card, imported, questions] = await Promise.all([
+        playAnswers(RPE_GUIDANCE), engineAnswers(RPE_GUIDANCE), s.stateAt(turn), s.reviewCard(row),
+        turns.approvals.chipsOf(user, chat, turn), turns.approvals.ofTurn(user, chat, turn),
+      ]);
+      const at = folded.state.world;
+      const doc = await s.loadWorld(at.revision);
+      const lanes = card.map((l) => ({
         lane: l.lane,
         changes: l.changes.map(({ change, undo, undoneBy }) => ({
           id: String(change.id),
@@ -149,15 +149,13 @@ export function reviewOps(turns: Turns) {
           undoneBy: undoneBy.map(String),
         })),
       }));
-      const imported = await turns.approvals.chipsOf(user, chat, turn);
-      return { turn, dropped, lanes, questions: (await turns.approvals.ofTurn(user, chat, turn)).map(questionOf), imported };
+      return { turn, dropped, lanes, questions: questions.map(questionOf), imported };
     },
     /** Undoes one change of a turn as the user's own (source player): records the changes that reverse it, citing it, at the chat's head; nothing recorded is taken away. */
     async undoChange(user: string, chat: string, turn: string, change: string) {
-      const s = await held(user, chat, turn);
+      const { s, row: turnRow } = await held(user, chat, turn);
       const id = Number(change);
       if (!Number.isInteger(id) || !(await s.changes(turn)).some((c) => c.op !== "cast.observe" && LANES.includes(c.lane) && c.id === id)) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
-      const turnRow = await s.turn(turn);
       if (turnRow?.status === "dropped") throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
       if (turnRow?.status !== "open") {
         await s.startOf(turn);

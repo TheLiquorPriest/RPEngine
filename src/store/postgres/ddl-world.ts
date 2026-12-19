@@ -439,7 +439,19 @@ export const PG_DDL_WORLD: readonly string[] = [
   run TEXT NOT NULL,
   PRIMARY KEY ("user", world, file)
 )`,
-  `CREATE INDEX IF NOT EXISTS imported_record_chat ON imported_record ("user", chat)`,
+  // Parse once on import or update, including rows already carried by an earlier build.
+  `CREATE OR REPLACE FUNCTION public.rpe_record_summary(raw TEXT) RETURNS JSONB
+   LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+   DECLARE doc JSONB := public.rpe_try_jsonb(raw);
+   BEGIN
+     RETURN jsonb_build_object(
+       'unplayed', CASE WHEN jsonb_typeof(doc #> '{harness,unplayed}') = 'string' THEN doc #>> '{harness,unplayed}' END,
+       'departures', CASE WHEN jsonb_typeof(doc #> '{harness,departures}') = 'array'
+         THEN jsonb_array_length(jsonb_path_query_array(doc, '$.harness.departures[*] ? (@.type() == "string")')) ELSE 0 END,
+       'texts', CASE WHEN jsonb_typeof(doc->'texts') = 'array' THEN jsonb_array_length(doc->'texts') ELSE 0 END);
+   END; $$`,
+  `ALTER TABLE imported_record ADD COLUMN IF NOT EXISTS summary JSONB GENERATED ALWAYS AS (public.rpe_record_summary(record)) STORED`,
+  `CREATE INDEX IF NOT EXISTS imported_record_page ON imported_record ("user", chat, message, swipe, turn)`,
   `CREATE INDEX IF NOT EXISTS migration_person_character ON migration_person ("user", "character")`,
   `CREATE TABLE IF NOT EXISTS build_job (
   "user" TEXT NOT NULL,

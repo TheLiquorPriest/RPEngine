@@ -52,10 +52,10 @@ export function secretFact(said: string): FactId | null {
  * holding; for a job's call, with the job's own changes so far on top (`stateFor`), so a job sees what it recorded. Null when the chat
  * plays no world the store can read.
  */
-export async function worldAt(store: Store, user: string, turn: string | null, job: string | null = null, chat = "", projected?: import("../store").StoreState): Promise<ReadContext | null> {
+export async function worldAt(store: Store, user: string, turn: string | null, job: string | null = null, chat = "", projected?: Pick<import("../store").StoreState, "world">): Promise<ReadContext | null> {
   const u = store.user(user);
   const state = projected?.world ?? (turn === null ? await u.headFor(chat, job) : await u.stateFor(turn, job)).state.world;
-  const doc = store.env.worlds(state.revision);
+  const doc = await store.loadWorld(state.revision);
   return doc === undefined ? null : store.env.registry.context(doc, state);
 }
 

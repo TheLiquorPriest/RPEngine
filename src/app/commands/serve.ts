@@ -1,5 +1,6 @@
 // `rpe serve`: RPE in the foreground.
 
+import { isRecord } from "../../shared/json";
 import { acquire, expectReturn, finishReturn, pendingOperation } from "../recovery/operation";
 import { driver, planSwap, type PlannedSwap } from "../recovery/unit-install";
 import { transition } from "../recovery/unit-transition";
@@ -166,7 +167,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   if (managed) await loadManagedConfig(paths, io.env, config);
   await beginRun(paths.root, options.version, io.now());
   const started = startedLine(previous, options.version, managed, fresh);
-  const failed = (error: unknown): EndingAsk => ({ why: "failed", error: error instanceof Error ? error.message : String(error) });
+  const failed = (error: unknown): EndingAsk => ({ why: "failed", error: isRecord(error) && typeof error.message === "string" ? error.message : String(error) });
   let app: App;
   try {
     app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started, signal: life.signal, check: io.env[CHECK_ENV] === "1" });
@@ -212,8 +213,8 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
       });
       // The old monitor's challenge can race the return reservation. Release
       // it first and never wait for Lumiverse on the runtime readiness path.
-      void after.renew?.().catch(() => {
-        if (!life.signal.aborted) log.warn("RPE could not verify the recovery pairing after Update.");
+      void after.renew?.().catch((error) => {
+        if (!life.signal.aborted) log.warn("RPE could not verify the recovery pairing after Update.", { error: error instanceof Error ? error.message : String(error) });
       });
     } else if (!pendingOperation(paths.root)) {
       await app.builds.cameUp();

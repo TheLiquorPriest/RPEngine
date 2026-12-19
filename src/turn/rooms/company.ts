@@ -162,36 +162,11 @@ export class Company {
   close() { return this.session.close(); }
 }
 
-export async function branchCompany(host: Host, app: import("../../app").App, child: Required<Place>, from: string) {
+export async function branchCompany(host: Host, child: Required<Place>, from: string) {
   const { catalog } = host.daemon, id = companyId(child), source = companyId({ ...child, chat: from });
   const row = await catalog.getSession(source);
-  if (!row || row.scope.user !== child.user || row.scope.chat !== from || await catalog.getSession(id)) return;
-  const now = Date.now();
-  await app.db.tx(async (tx) => {
-    await tx.run(
-      `INSERT INTO rph_conversations (session_id, id, parent_id, fork_entry_id, forked_at, created_at, updated_at, head_entry_id, meta_json, active_run_id, active_run_token)
-       SELECT $1, id, parent_id, fork_entry_id, forked_at, created_at, $2, head_entry_id, meta_json, NULL, NULL
-       FROM rph_conversations WHERE session_id = $3 ON CONFLICT DO NOTHING`,
-      [id, now, source],
-    );
-    await tx.run(
-      `INSERT INTO rph_entries (session_id, id, conversation_id, parent_id, seq, kind, payload_json, created_at)
-       SELECT $1, id, conversation_id, parent_id, seq, kind, payload_json, created_at
-       FROM rph_entries WHERE session_id = $2 ON CONFLICT DO NOTHING`,
-      [id, source],
-    );
-    await tx.run(
-      `INSERT INTO rph_artifacts (session_id, id, conversation_id, path, created_at, updated_at, current_version, meta_json)
-       SELECT $1, id, conversation_id, path, created_at, $2, current_version, meta_json
-       FROM rph_artifacts WHERE session_id = $3 ON CONFLICT DO NOTHING`,
-      [id, now, source],
-    );
-    await tx.run(
-      `INSERT INTO rph_artifact_versions (session_id, artifact_id, version, content, created_at, meta_json)
-       SELECT $1, artifact_id, version, content, created_at, meta_json
-       FROM rph_artifact_versions WHERE session_id = $2 ON CONFLICT DO NOTHING`,
-      [id, source],
-    );
-  });
-  await catalog.upsertSession({ id, kind: "story", title: child.chat, createdAt: now, updatedAt: now, archived: false, scope: child, dbPath: `pg:${id}`, meta: {} }, true);
+  if (!row || row.scope.user !== child.user || row.scope.chat !== from) return;
+  if (!("cloneSession" in catalog) || typeof catalog.cloneSession !== "function")
+    throw new Error("The installed harness cannot copy the session and its documents.");
+  await catalog.cloneSession(row, { id, scope: child, title: child.chat });
 }

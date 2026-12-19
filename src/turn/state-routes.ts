@@ -190,7 +190,7 @@ export function stateRoutes(turns: Turns) {
         const s = await held(user, params.chat);
         const chat = await s.chatOrUntouched(params.chat);
         const { state } = await s.projectedHead(params.chat);
-        const doc = turns.store.env.worlds(state.world.revision);
+        const doc = await turns.store.loadWorld(state.world.revision);
         if (doc === undefined) throw new RouteError(404, `The world revision ${state.world.revision} of chat ${params.chat} is not held.`);
         return { chat: chat.id, world: chat.world, revision: state.world.revision, engine: ENGINE_VERSION, seed: chat.seed, clock: state.world.clock, worldDoc: doc as unknown as JsonValue, state: state.world as unknown as JsonValue };
       },

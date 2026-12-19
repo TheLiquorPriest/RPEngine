@@ -89,6 +89,11 @@ describe("the Turn page's routes", () => {
     const ownRun = detail.body.runs[0]!.run;
     const seqs = detail.body.trace.filter((r) => r.run === ownRun).map((r) => r.seq);
     expect(seqs.length).toBeGreaterThan(2);
+    const newest = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/newest`);
+    expect(replyProblems(b.app, "GET /api/v1/chats/:chat/newest", newest.body)).toEqual([]);
+    expect(newest.body.id).toBe(played[0]!);
+    expect(newest.body.trace.filter(r => r.run === ownRun)).toEqual([]);
+    expect(newest.body.runs[0]?.trace.map(r => r.seq)).toEqual(seqs);
     const from = seqs[2]!;
     const later = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${played[0]}?from=${from}`);
     expect(later.body.trace.filter((r) => r.run === ownRun).map((r) => r.seq)).toEqual(seqs.filter((s) => s >= from));

@@ -16,7 +16,7 @@ import { StoreInputError, StoreSchemaError } from "./types";
 /** Defaults for reading world documents. */
 export const WORLD_DOCS_DEFAULTS = Object.freeze({
   /** Revisions held in memory once read, the least recently used going first. */
-  kept: 8,
+  kept: 256,
 });
 
 /** A kept revision, as the store lists it. */
@@ -75,6 +75,7 @@ export interface StoredWorlds {
 export function storedWorlds(db: PgQueryable | (() => PgQueryable), options: { kept?: number } = {}): StoredWorlds {
   const kept = Math.max(1, Math.floor(options.kept ?? WORLD_DOCS_DEFAULTS.kept));
   const held = new Map<RevisionId, WorldDoc>();
+  const pending = new Map<RevisionId, Promise<WorldDoc | undefined>>();
   const getDb = (): PgQueryable => (typeof db === "function" ? db() : db);
 
   const touch = (revision: RevisionId, doc: WorldDoc): WorldDoc => {
@@ -95,19 +96,22 @@ export function storedWorlds(db: PgQueryable | (() => PgQueryable), options: { k
 
   lookup.has = (revision: RevisionId): boolean => held.has(revision);
   lookup.drop = (revision?: RevisionId): void => {
-    if (revision === undefined) held.clear();
-    else held.delete(revision);
+    if (revision === undefined) { held.clear(); pending.clear(); }
+    else { held.delete(revision); pending.delete(revision); }
   };
   lookup.load = async (revision: RevisionId): Promise<WorldDoc | undefined> => {
     const hit = held.get(revision);
     if (hit) return touch(revision, hit);
-    const row = await getDb().get<{ bytes: Uint8Array }>(
-      "SELECT bytes FROM world_part WHERE file = ? LIMIT 1",
-      [`rev/${revision}.json`],
-    );
-    const doc = row ? readWorldDoc(decoder.decode(row.bytes)) : null;
-    if (!doc) return undefined;
-    return touch(revision, doc);
+    const loading = pending.get(revision);
+    if (loading) return loading;
+    const read: Promise<WorldDoc | undefined> = getDb().get<{ bytes: Uint8Array }>(
+      "SELECT bytes FROM world_part WHERE file = ? LIMIT 1", [`rev/${revision}.json`],
+    ).then(row => {
+      const doc = row ? readWorldDoc(decoder.decode(row.bytes)) : null;
+      return doc && pending.get(revision) === read ? touch(revision, doc) : undefined;
+    }).finally(() => { if (pending.get(revision) === read) pending.delete(revision); });
+    pending.set(revision, read);
+    return read;
   };
 
   return lookup;

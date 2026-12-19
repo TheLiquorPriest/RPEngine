@@ -22,13 +22,20 @@ import type {
   HostToolCall,
   HostToolResult,
   HostToolSpec,
-  JsonObject,
 } from "rp-harness/contracts";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
+import { isRecord } from "../../shared/json";
 import type { App } from "../../app";
 import { connectionDocuments, defaultHostModel, listHostModels, resolveConnectionSecret } from "./models-api";
 export { defaultHostModel, listHostModels, resolveConnectionSecret } from "./models-api";
 import { RPE_GUIDANCE } from "../../tree";
+
+export function reportDaemonError(log: App["log"], error: unknown) {
+  const detail = { error: formatChordError(error) };
+  if (isRecord(error) && error.kind === "link_closed" && error.role === "child")
+    log.debug?.("RPH client disconnected.", detail);
+  else log.error("Embedded RPH daemon error.", detail);
+}
 
 export interface RphHostToolBinding {
   definitions(ask: { sessionId: string; scope?: Record<string, string> }): Promise<HostToolSpec[]>;
@@ -208,11 +215,7 @@ export async function createRphService(options: RphServiceOptions): Promise<RphS
       namespace: "rpe",
       actions: domainActions,
     },
-    onError(error) {
-      app.log.error("Embedded RPH daemon error.", {
-        error: formatChordError(error),
-      } as JsonObject);
-    },
+    onError: error => reportDaemonError(app.log, error),
   });
   daemonRef = daemon;
 

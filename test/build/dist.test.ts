@@ -5,11 +5,11 @@
 // its name, or a key.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { join, relative } from "node:path";
 import { DIST, OUT, SERVER } from "../../scripts/build";
-import { installScan } from "../../scripts/install-scan";
+import { installScan, runtimeScan, scanRuntimeStage } from "../../scripts/install-scan";
 import { STATUS_PATH } from "../../src/app/app";
 
 const APP = join(DIST, OUT.app);
@@ -31,7 +31,7 @@ function versionAlone(): { code: number; out: string; err: string } {
   if (!existsSync(APP)) throw new Error(`${relative(process.cwd(), APP)} is not there: run \`bun run build\``);
   const alone = folder("rpe-alone-");
   copyFileSync(APP, join(alone, OUT.app));
-  const ran = Bun.spawnSync([process.execPath, OUT.app, "--version"], { cwd: alone, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" });
+  const ran = Bun.spawnSync([process.execPath, OUT.app, "--version"], { cwd: alone, env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir() }, stdout: "pipe", stderr: "pipe" });
   return { code: ran.exitCode, out: ran.stdout.toString().trim(), err: ran.stderr.toString().trim() };
 }
 
@@ -89,7 +89,7 @@ describe("dist/, as built", () => {
     for (const name of SERVER) if (existsSync(join(DIST, name))) cpSync(join(DIST, name), join(server, name), { recursive: true });
     const data = folder("rpe-data-");
     // Nothing of this machine's environment: no Lumiverse to reach, no data folder but the one given, any free port, and the user the install names (RPE writes nothing before it has one).
-    const proc = Bun.spawn([process.execPath, join(server, OUT.app), "serve", "--data", data], { cwd: server, env: { PATH: process.env.PATH ?? "", HOME: data, RPE_PORT: "0", RPE_LUMIVERSE_USER: "build-test-user" }, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([process.execPath, join(server, OUT.app), "serve", "--data", data], { cwd: server, env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), HOME: data, RPE_PORT: "0", RPE_LUMIVERSE_USER: "build-test-user" }, stdout: "pipe", stderr: "pipe" });
     try {
       const listening = await said(proc.stdout, /listens on (http:\/\/\S+) \(/, START_MS);
       expect({ listening: listening !== null, err: listening === null ? await new Response(proc.stderr).text() : "" }).toEqual({ listening: true, err: "" });
@@ -109,7 +109,7 @@ describe("dist/, as built", () => {
     const unrelatedCwd = folder("rpe-empty-cwd-");
     const proc = Bun.spawn([process.execPath, join(server, OUT.app), "serve", "--data", data], {
       cwd: unrelatedCwd,
-      env: { PATH: process.env.PATH ?? "", HOME: data, RPE_PORT: "0", RPE_LUMIVERSE_USER: "build-test-user" },
+      env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), HOME: data, RPE_PORT: "0", RPE_LUMIVERSE_USER: "build-test-user" },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -124,6 +124,31 @@ describe("dist/, as built", () => {
     }
     expect(await proc.exited).toBe(0);
   }, START_MS + 10_000);
+
+  test("the isolated server loads bundled OAuth and Bedrock without a package install", () => {
+    const stage = folder("rpe-runtime-");
+    cpSync(DIST, stage, { recursive: true });
+    expect(existsSync(join(stage, "node_modules"))).toBeFalse();
+    expect(scanRuntimeStage(stage)).toEqual([]);
+    // The bundle has no public module exports. Exercise its loader bindings in
+    // the same module, after normal --version initializes the application.
+    const probe = join(stage, OUT.app);
+    appendFileSync(probe, `
+      if (!await loadOpenAICodexOAuth() || !await bedrockModuleLoader()) throw Error("provider loader missing");
+      console.log("providers ready");
+    `);
+    const run = Bun.spawnSync([process.execPath, "--no-install", probe, "--version"], {
+      cwd: stage, env: { PATH: process.env.PATH, TMPDIR: tmpdir(), HOME: stage }, stdout: "pipe", stderr: "pipe",
+    });
+    expect({ code: run.exitCode, err: run.stderr.toString() }).toEqual({ code: 0, err: "" });
+    expect(run.stdout.toString()).toContain("providers ready");
+  });
+
+  test("the closure scan rejects unregistered Pi loaders and missing relative targets", () => {
+    const js = 'function registerBunOAuthFlows() {} importOAuthModule("./flow.ts"); importNodeOnlyApi("./api.ts"); import(new URL("./missing.js", import.meta.url))';
+    expect(runtimeScan("workers/run.js", js, new Set())).toHaveLength(3);
+    expect(runtimeScan("workers/run.js", js + "; registerBunOAuthFlows(); setBedrockProviderModule(module)", new Set(["workers/missing.js"]))).toEqual([]);
+  });
 
   test("the extension's backend holds nothing Lumiverse's install scan refuses", () => {
     expect(installScan(readFileSync(join(DIST, OUT.backend), "utf8"))).toEqual([]);

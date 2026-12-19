@@ -232,15 +232,14 @@ export type SettingsWriteMany = Infer<typeof settingsWriteMany>;
 
 /** Every setting as the levels' files stand now, for a chat's levels (null: those every chat shares). */
 async function settingsNow(deps: SettingsDeps, user: string, chat: string | null): Promise<SettingsReply> {
-  const files = await deps.levels(chat);
-  // A page's read logs nothing: what it finds is in the reply.
-  const read = readConfig(await diskTexts(files), null, deps.settings);
-  const [connections, definitions, unread, folders] = await Promise.all([
+  const [texts, connections, definitions, unread, folders] = await Promise.all([
+    deps.levels(chat).then(diskTexts),
     deps.connections(),
     deps.definitions(user, chat),
     deps.unread ? deps.unread(user, chat) : Promise.resolve([]),
     deps.folderSettings ? deps.folderSettings.read(user, chat) : Promise.resolve(null),
   ]);
+  const read = readConfig(texts, null, deps.settings);
   const extraUnread: UnreadSetting[] = [];
   let carriedUnderstudy: { value: "spirit" | "off"; level: LayerLevel; file: string } | null = null;
   for (const l of read.levels) {
@@ -659,15 +658,30 @@ export async function changeProfile(deps: Pick<SettingsDeps, "levels" | "everyLe
 const settingsValues = shape.named(
   "SettingsValues",
   "The values in force of the settings whose keys begin with what was asked, by key, and the install's facts: what a page reads of its own settings, without the rest of each setting.",
-  shape.object({ values: shape.record(shape.json()), facts: shape.list(installFact) }),
+  shape.object({
+    values: shape.record(shape.json()), facts: shape.list(installFact),
+    own: shape.optional(shape.record(shape.json()), "Explicit values at the chat level."),
+    meta: shape.optional(shape.record(shape.object({ name: T, unit: shape.nullable(T), none: shape.nullable(T), takes }))),
+  }),
 );
 
 /** The values in force of the settings under `under` (a prefix of their keys), each set once for all (none set per connection or per agent), for a chat's levels (null: those every chat shares). */
-async function valuesNow(deps: SettingsDeps, chat: string | null, under: string): Promise<Infer<typeof settingsValues>> {
+async function valuesNow(deps: SettingsDeps, chat: string | null, under: string, withMeta = false): Promise<Infer<typeof settingsValues>> {
   const read = readConfig(await diskTexts(await deps.levels(chat)), null, deps.settings);
-  const values: Record<string, JsonValue> = {};
-  for (const def of deps.settings) if (def.key.startsWith(under) && setFor(def) === null) values[def.key] = read.read(def).value;
-  return { values, facts: deps.facts() };
+  const prefixes = under.split(",").map(p => p.trim()).filter(Boolean);
+  const result: Infer<typeof settingsValues> = { values: {}, facts: deps.facts() };
+  if (chat) result.own = {};
+  if (withMeta) result.meta = {};
+  for (const def of deps.settings) {
+    if (!prefixes.some(p => def.key.startsWith(p)) || setFor(def) !== null) continue;
+    result.values[def.key] = read.read(def).value;
+    if (result.meta) result.meta[def.key] = { name: def.name, unit: unitOf(def), none: def.none ?? null, takes: def.takes };
+    if (result.own) {
+      const entry = read.setAt(def).find(e => e.level === "chat");
+      if (entry) result.own[def.key] = entry.value;
+    }
+  }
+  return result;
 }
 
 /** What the Settings page's routes do, as functions: for the parts of RPE that read and write settings as the user would (the Assistant's tools). */
@@ -709,11 +723,12 @@ export function settingsRoutes(deps: SettingsDeps) {
       group: "settings",
       does: "The values in force of the settings whose keys begin with `under` (a page's own: `pages.`), for a chat or for every chat, and the install's facts: what a page reads of its own settings at its start, without each setting's words, levels and advice.",
       query: {
-        under: shape.field(shape.text({ blank: false }), "The start of the keys whose values are given, such as `pages.`."),
+        under: shape.field(shape.text({ blank: false }), "A prefix or comma-separated prefixes, such as `engine.,taps.,things.`."),
+        meta: shape.optional(shape.yesNo(), "Include names, units, meanings of null and accepted values."),
         chat: shape.optional(T, "The chat whose levels are read; left out or empty, the levels every chat shares."),
       },
       reply: settingsValues,
-      handle: ({ query }) => valuesNow(deps, query.chat || null, query.under),
+      handle: ({ query }) => valuesNow(deps, query.chat || null, query.under, query.meta),
     }),
     route({
       method: "PUT",

@@ -28,6 +28,7 @@ import type { ReadContext, Touch } from "../engine/registry";
 import { own } from "../engine/pack-kit";
 import type { Registry } from "../engine/registry-impl";
 import type { WorldState } from "../engine/state";
+import { definitionsLag } from "../engine/upgrade";
 import { forgetWhereabouts } from "../engine/whereabouts";
 import { initialState, minutesBetween } from "../engine/world-state";
 import { kindsNotDefined, travel, type Travelled, type TravelRefused } from "../engine/realities";
@@ -524,6 +525,9 @@ function applyStoreOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
       if (!body) return { applied: false, reports: [{ code: "bad_marker" }] };
       if (body.kind === "migrate" && !env.worlds(body.to)) return { applied: false, reports: [noWorld(body.to)] };
       const was = state.world.revision;
+      const lag = definitionsLag(state.world);
+      if (!env.worlds(was)) return { applied: false, reports: [noWorld(was)] };
+      if (lag && !env.worlds(lag)) return { applied: false, reports: [noWorld(lag)] };
       const stages = Object.fromEntries(Object.entries(state.world.tracks).map(([id, t]) => [id, t.stage]));
       // A marker may write anything of the world, and move anyone.
       thawWorld(state.world);

@@ -36,6 +36,7 @@ import { type Fields, type GuidanceFiles, textOf } from "../iface/texts";
 import type { LedgerEvent } from "../shared/ledger";
 import { calendarOf, formatClock, formatDay, placeOffset } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
+import { pgTextArray } from "../store/pg-sql";
 import { clockRecorded, JoinedTurnError, type Store, type StoreState, type UserStore } from "../store";
 import { IMPORTED_KIND } from "./carried";
 import { fileName, importedFiles, importedText, isFiled } from "./imported";
@@ -209,6 +210,7 @@ export interface Reading {
   chats: string[];
   state?: StoreState;
   record: CastRecord;
+  characters: Character[];
   clock: CastClock | null;
   imported(turn: string): boolean;
 }
@@ -229,19 +231,20 @@ function deskClock(store: Store, state: StoreState): CastClock | null {
 export async function readingAt(store: Store, user: string, chat: string, turn: string | null, state?: StoreState, path?: ReturnType<typeof castAt> extends Promise<infer T> ? T : never): Promise<Reading> {
   const s = store.user(user);
   if (turn === null && !state) state = (await s.projectedHead(chat)).state;
-  const known = new Map<string, boolean>();
-  const resolvedPath = path ?? (await castAt(s, chat, turn));
-  for (const t of resolvedPath.turns) known.set(t, (await s.turn(t))?.imported === true);
+  const [resolvedPath, chats] = await Promise.all([path ?? castAt(s, chat, turn), chatLine(s, chat)]);
+  const [rows, characters] = await Promise.all([
+    store.db.all<{ id: string }>(`SELECT id FROM turn WHERE "user" = $1 AND imported = 1 AND id = ANY(${pgTextArray("$2")})`,
+      [user, JSON.stringify([...resolvedPath.turns])]),
+    charactersOf(store.db, user, chats),
+  ]);
+  const known = new Set(rows.map(row => row.id));
   return {
-    store,
-    user,
-    s,
-    chats: await chatLine(s, chat),
+    store, user, s, chats, characters,
     ...(state && { state }),
-    record: await CastRecord.read(store, user, resolvedPath, null, state),
+    record: await CastRecord.read(store, user, resolvedPath, null, state, characters),
     clock: state ? deskClock(store, state) : await castClock(store, user, chat, turn),
     imported(t) {
-      return known.get(t) === true;
+      return known.has(t);
     },
   };
 }
@@ -435,7 +438,7 @@ async function membersOf(r: Reading, characters: readonly Character[], size: Siz
   }
   const { at } = r.record;
   const played = await r.s.playedOf(at.turns);
-  const all = await charactersOf(r.store.db, r.user, r.chats);
+  const all = r.characters;
   const waiting = new Map(recordWaits(r.record, characters, played, jobs, size === null ? null : { tokens: size.tokens, mindTokens: size.mindTokens, clock: r.clock }).map((w) => [w.character.id, w]));
   return characters.map((c) => {
     const casting = castingInForce(r.record, c);
@@ -681,7 +684,8 @@ export function castOps(deps: CastRoutesDeps) {
         if (at === null) await deps.store.projections.ensureReady(user, chat);
         const r = await readingAt(deps.store, user, chat, at,
           at === null ? await deps.store.projections.state(user, chat) : undefined);
-        return { chat, turn: at, characters: await membersOf(r, await charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await jobsAtReading(deps, r)) };
+        const [size, jobs] = await Promise.all([sizedBy(deps, user, chat), jobsAtReading(deps, r)]);
+        return { chat, turn: at, characters: await membersOf(r, r.characters, size, jobs) };
       }),
     /** Everything on one character's record, by kind; each list bounded by cast.queryItems, read further back with `part` and `skip`. */
     character: (user: string, chat: string, who: string, ask: { turn?: string | undefined; part?: CharacterList | undefined; skip?: number | undefined }) =>
