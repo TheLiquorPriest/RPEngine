@@ -23,9 +23,10 @@ import {
 import { CHAT, USER, openTurnBed, type TurnBed } from "../turn/bed";
 
 const beds: TurnBed[] = [];
+// The mounted service has a 20-second shutdown window before the bed drops its database.
 afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
-});
+}, 30_000);
 
 describe("1. cast.understudy, cast.objections, and cast.playerMind carry (§4.2, 4.73 (a) & (d))", () => {
   test("cast.understudy and cast.objections are declared with exact §4.2 defaults/choices/groups; cast.playerMind is retired", () => {

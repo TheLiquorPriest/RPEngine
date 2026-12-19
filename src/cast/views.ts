@@ -36,7 +36,7 @@ import { memoriesNow, type MemoryNow, strongestFirst, type Tier, touches, untake
 import { perceivedTurn, perceptionView } from "./perceive";
 import type { MemorySearch } from "./search";
 import { type SourceReader, sourcesNow } from "./sources";
-import { carriedToward, filesListed, filesWaiting, firstLine, foldedSide, leafOf, mindSized, newestWithin, type OwnMind, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
+import { activeIntentions, carriedToward, type CarriedTowardPerson, filesListed, filesWaiting, firstLine, foldedSide, leafOf, mindSized, newestWithin, type OwnMind, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, ownPressure, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
 
 /** What a view's layout is asked: to lay its fields out as text. The guidance's template part is one. */
 export interface Layout {
@@ -68,6 +68,7 @@ export const CAST_VIEWS = {
   role: "cast-role",
   // What a character carries toward those present when a scene opens (`4.01-means.md` §3.5, task 4.71 (d)).
   carried: "cast-carried",
+  stakes: "cast-stakes",
 } as const;
 export type CastViewName = keyof typeof CAST_VIEWS;
 
@@ -81,7 +82,7 @@ export interface CastViewInput {
   job?: string | null;
   /** The character the views are of, by name or id. */
   character: string;
-  /** Who is on stage, by name, for `relationships:present` and `what-comes-to-mind`. Who that is, is the caller's to say. */
+  /** Who is on stage, by name, for relationships, memories, carried intentions and stakes. The caller supplies the stage. */
   present: readonly string[];
   /** What else is present, in words, for `what-comes-to-mind`: the place, the things at hand, the topic. What that is, is the caller's to say. */
   cues?: readonly string[];
@@ -145,6 +146,32 @@ type Listed = { items: JsonObject[] };
 
 /** Fields of a layout. */
 type ViewFields = Record<string, JsonValue | undefined>;
+
+/** A single recorded fragment, at most 80 Unicode characters including the ellipsis. */
+function compact(value: string): string {
+  const text = value.trim().replace(/\s+/gu, " ");
+  const clipped = /^(.{79})../u.exec(text);
+  return clipped ? clipped[1]!.trimEnd() + "…" : text;
+}
+
+interface SceneReading {
+  ctx: ReadContext | null;
+  intentions: ReturnType<typeof activeIntentions>;
+  carried: CarriedTowardPerson[];
+}
+
+/** Scene entry (4.1.1.3 W7). Two current intentions in mind order, visible game-side values and
+ * one tie apiece for the first two people carrying a stake, in stage order. No heading on its own. */
+function stakesFields(character: Character, { ctx, intentions, carried }: SceneReading): ViewFields | null {
+  const stakes = intentions.slice(0, 2).map(({ fields }) => compact(String(fields.text))).join(" · ");
+  const pressure = ownPressure(ctx, character).map(compact).join(" · ");
+  const friction = carried.slice(0, 2).map((person) => {
+    const tie = person.regard ?? person.wants[0]?.text ?? person.plans[0]?.text;
+    return tie ? compact(`${person.who}: ${tie}`) : "";
+  }).filter(Boolean).join(" · ");
+  if (!stakes && !pressure && !friction) return null;
+  return { name: character.name, stakes: stakes || undefined, pressure: pressure || undefined, friction: friction || undefined };
+}
 
 /**
  * Items the layout shows under one heading, or nothing for none. A list an item holds is put in as
@@ -239,7 +266,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
   const user = input.store.user(input.user);
   const chats = await chatLine(user, input.chat);
   const character = await findCharacter(db, input.user, chats, input.character);
-  if (character === null) return asked.map((name) => ({ name, text: "" }));
+  if (character === null) return asked.filter((name) => name !== "stakes").map((name) => ({ name, text: "" }));
   const record = await CastRecord.read(input.store, input.user, await castAt(user, input.chat, input.turn), input.job ?? null);
   const clock = await castClock(input.store, input.user, input.chat, input.turn);
   const settings: CastViewSettings = { ...CAST_VIEW_DEFAULTS, ...(input.settings ?? {}) };
@@ -278,6 +305,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
     return (cut = { whole: all.slice(all.length - held), waiting: all.slice(0, all.length - held) });
   };
 
+  let scene: SceneReading | undefined;
   const out: CastView[] = [];
   for (const name of asked) {
     let fields: ViewFields | null = null;
@@ -384,9 +412,18 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // Who is with the character now, as the stage has them, each with what the character can see of them (`zoom.ts`).
       const people = await presentSeen(reading, character, input.present);
       if (people.length > 0) fields = { ...head, present: listed(people) };
-    } else if (name === "carried") {
-      const carried = await carriedToward(reading, character, input.present);
-      if (carried.length > 0) {
+    } else if (name === "carried" || name === "stakes") {
+      if (name === "stakes" && (input.layouts.stakes === undefined || (input.own !== undefined && own === null))) continue;
+      if (scene === undefined) {
+        const ctx = await worldAt(input.store, input.user, input.turn, reading.job, input.chat);
+        const intentions = activeIntentions(record, character.id);
+        scene = { ctx, intentions, carried: await carriedToward(reading, character, input.present, { ctx, intentions }) };
+      }
+      const { carried } = scene;
+      if (name === "stakes") {
+        fields = stakesFields(character, scene);
+        if (fields === null) continue;
+      } else if (carried.length > 0) {
         fields = {
           ...head,
           people: carried.map((p): JsonObject => ({

@@ -478,6 +478,8 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
     if (!group || !plays || !(await jobMembers(deps, scope, group, agent.job)).some((m) => m.character.id === plays)) return null;
   }
   const itsOwn = agent.plays !== undefined && (await ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref));
+  const allowed = agent.plays !== undefined && !itsOwn ? names.filter((name) => name !== "stakes") : names;
+  if (allowed.length === 0) return null;
   let perceivedApart = false;
   if (names.includes("outline") && character !== undefined) {
     for (const who of apart) {
@@ -488,7 +490,7 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
       }
     }
   }
-  return await castText(deps, scope, agent, ensemble && plays !== undefined ? plays : character, names, moment, { itsOwn, plays, perceivedApart });
+  return await castText(deps, scope, agent, ensemble && plays !== undefined ? plays : character, allowed, moment, { itsOwn, plays, perceivedApart });
 }
 async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, character: string | undefined, names: readonly string[], moment: AttachMoment, of: { itsOwn: boolean; plays: string | undefined; perceivedApart: boolean; name?: string }): Promise<string | null> {
   const guidance = of.itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
@@ -496,15 +498,15 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
   const none = (fields: Fields): string | null => {
     const words = names.flatMap((name) => {
       const layout = name === TAKE_IN_VIEW ? (plan?.format === "template" ? plan : undefined) : layouts[name as keyof typeof layouts];
-      return layout === undefined ? [] : [nothing(layout, fields)];
+      // Empty stakes are a resolved view with zero tokens, including the character's heading.
+      return layout === undefined ? [] : [name === "stakes" ? "" : nothing(layout, fields)];
     });
     return words.length === 0 ? null : words.filter((w) => w !== "").join("\n\n");
   };
   if (character === undefined) return none({});
   const turn = scope.turn ?? null;
-  const st = await stageAt(deps.store, scope.user, scope.chat, turn);
-  const stage = st;
-  const cues = [...new Set([...(st === null ? [] : stageCues(st)), ...(await namedIn(deps.store, scope.user, scope.chat, turn, [moment.task, moment.message ?? ""]))])];
+  const stage = await stageAt(deps.store, scope.user, scope.chat, turn);
+  const cues = names.includes("what-comes-to-mind") ? [...new Set([...(stage === null ? [] : stageCues(stage)), ...(await namedIn(deps.store, scope.user, scope.chat, turn, [moment.task, moment.message ?? ""]))])] : [];
   const read = { store: deps.store, user: scope.user, chat: scope.chat, turn, job: agent.job ?? null, character, tokens: tokenCount(settings.charsPerToken), settings: settings.cast };
   const { stretch } = moment;
   const views = await castViews(names, {
@@ -534,19 +536,22 @@ async function jobMembers(deps: EventsDeps, scope: Scope, group: Group, id: stri
   return members;
 }
 async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, names: readonly string[], moment: AttachMoment, apart: readonly string[]): Promise<string | null> {
+  const stakesOnly = names.length === 1 && names[0] === "stakes";
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
   if (layout?.format !== "template") return null;
   const here = agent.plays === undefined ? null : await castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null);
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
-  if (here === null || group === undefined) return nothing(layout);
+  if (here === null || group === undefined) return stakesOnly ? "" : nothing(layout);
   const stage = await stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
   const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);
   const perceivedApart = names.includes("outline") && apart.includes(MEMBERS);
   const shown: JsonObject[] = [];
   for (const m of playing) {
     const views = await castText(deps, scope, agent, m.character.id, names, moment, { itsOwn: true, plays: m.character.id, perceivedApart, name: m.character.name });
+    if (stakesOnly && !views) continue;
     shown.push({ name: m.character.name, ...(views !== null && views !== "" ? { views } : {}) });
   }
+  if (stakesOnly && shown.length === 0) return "";
   const others = agent.job !== undefined || !names.some((name) => PERCEPTIONS_APART.includes(name)) ? [] : group.members.filter((m) => !playing.includes(m)).map((m): JsonObject => {
     const waiting = untakenPerceptions(here.record, m.character.id).length;
     return { name: m.character.name, ...(m.line !== null ? { line: m.line } : {}), ...(waiting > 0 ? { waiting, one: waiting === 1 } : {}) };

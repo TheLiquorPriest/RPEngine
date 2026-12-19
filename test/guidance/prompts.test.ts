@@ -134,6 +134,25 @@ function described(name: string): string {
 }
 
 describe("a row each of E.6: present, laid out as its row says, asking for nothing", () => {
+  test("the three cast-stakes layouts render only the lines supplied", async () => {
+    for (const path of ["cast-stakes", "character/cast-stakes", "ensemble/cast-stakes"]) {
+      const part = await template(path);
+      const fields = { name: "Wren", stakes: "Recover the toll", pressure: "Twisted ankle", friction: "Bram: unpaid fare" };
+      const full = part.render(fields);
+      expect(full.missing).toEqual([]);
+      const lines = full.text.trim().split("\n");
+      expect(lines).toHaveLength(4);
+      expect(lines[0]).toContain(path.startsWith("character/") ? "you" : fields.name);
+      expect(lines.slice(1).map((line) => line.slice(line.indexOf(": ") + 2))).toEqual([fields.stakes, fields.pressure, fields.friction]);
+      for (const [i, key] of (["stakes", "pressure", "friction"] as const).entries()) {
+        const single = part.render({ name: fields.name, [key]: fields[key] });
+        expect(single.missing).toEqual([]);
+        expect(single.text.trim().split("\n")).toEqual([lines[0], lines[i + 1]]);
+      }
+      expect(part.render().text.trim()).toBe("");
+    }
+  });
+
   test("reply-contract.md marks a reply and an intent record and says what ends a run, in each form, with the tags' names set here", async () => {
     const part = await template("reply-contract");
     expect(part.header["tags"]).toEqual({ reply: "reply", intent: "intent" });

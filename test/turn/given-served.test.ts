@@ -11,9 +11,10 @@ import { inventedWorld } from "../store/fixtures";
 import { CHAT, CONNECTION, openTurnBed, PRESET, playsWorld, replying, settledTurn, type TurnBed } from "./bed";
 
 const beds: TurnBed[] = [];
+// The mounted service has a 20-second shutdown window before the bed drops its database.
 afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
-});
+}, 30_000);
 
 const SHIPPED = (await readdir(join(import.meta.dir, "../../guidance/.agents"), { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith("_")).map((e) => e.name);
 
@@ -26,6 +27,11 @@ test("at a chat's newest turn, every name of RPE's a shipped definition is given
   expect(given.status).toBe(200);
   const shipped = given.body.definitions.filter((d) => SHIPPED.includes(d.name));
   expect(shipped.map((d) => d.name).sort()).toEqual([...SHIPPED].sort());
+  // A preview without a player or group resolves both stakes views without charging for an empty heading.
+  for (const [definition, ref] of [["character", "cast:self(stakes)"], ["ensemble", "cast:members(stakes)"]]) {
+    const views = shipped.find((d) => d.name === definition)?.given;
+    expect(views?.find((g) => g.name === ref)).toMatchObject({ found: true, tokens: 0 });
+  }
   // A start for one batch is handed nothing; one that puts a record in order is handed what waits, the whole mind and the outline, each found.
   const purposes = new Map(shipped.find((d) => d.name === "character")?.purposes.map((p) => [p.name, p.given]) ?? []);
   expect(purposes.get("batch")).toEqual([]);

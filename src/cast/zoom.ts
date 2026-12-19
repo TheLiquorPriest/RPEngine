@@ -17,9 +17,11 @@
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { ReadContext } from "../engine/registry";
 import { lifeKnownTo } from "../engine/life";
+import { optionalQuery } from "../engine/pack-kit";
 import { fieldDef, isGone } from "../engine/scope";
 import { contentsOf } from "../engine/things";
 import { canSeeEntity, canSeeField, canSeePlace, entityVisibility, isDiscoverable, namesAny, visibilityOf } from "../engine/visibility";
+import { cashAccount } from "../packs/economy/core/pay";
 import { isRecord } from "../shared/json";
 import { ALIVE, type FieldDef, formatMoney, lifeStateOf } from "../shared/world";
 import type { Store } from "../store";
@@ -30,7 +32,7 @@ import { type CastClock, datedAt } from "./kit";
 import { knownOf } from "./knowledge";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
-import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
+import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, charactersOf, characterTarget, findCharacter, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
 import { towardName } from "./refs";
 import { personNamed, personOfCharacter, worldAt } from "./secrets";
 import type { Layout } from "./views";
@@ -107,17 +109,27 @@ export interface OwnMind {
   tokens: number;
 }
 
+/** The last effective write, whether it added a thought or changed one already held. */
+function newestThoughtFirst(a: CastItem, b: CastItem): number {
+  return (b.rows.at(-1)?.s ?? -1) - (a.rows.at(-1)?.s ?? -1);
+}
+
+export function activeIntentions(record: CastRecord, character: string): CastItem[] {
+  return record.of(character, "mind")
+    .filter(({ fields }) => (fields.kind === "want" || fields.kind === "plan") && typeof fields.text === "string" && fields.text.trim() !== "")
+    .sort(newestThoughtFirst);
+}
+
 /**
  * What is on a character's mind now, of the kinds a mind holds (a file carried from an older telling is none of them), the newest
  * touched first: the thing whose latest write took effect last leads. Each whole as `self_read` gives it, and sized as it is: what
  * the `mind` view lays out, cuts at its size and lists, and what a line's count and size are made of, so that they agree.
  */
 export function mindSized(reading: Pick<OwnReading, "record" | "clock">, character: string, tokens: Tokens): OwnMind[] {
-  const latest = (item: CastItem): number => item.rows.at(-1)?.s ?? -1;
   return reading.record
     .of(character, "mind")
     .filter((item) => (MIND_KINDS as readonly unknown[]).includes(item.fields.kind))
-    .sort((a, b) => latest(b) - latest(a))
+    .sort(newestThoughtFirst)
     .map((item) => {
       const whole: JsonObject = { id: item.id, ...item.fields, ...datedAt(reading.clock, item.at) };
       return { item, whole, tokens: tokens(JSON.stringify(whole)) };
@@ -253,6 +265,25 @@ export async function sideFields(reading: OwnReading, character: Character): Pro
   return side === null && !there ? null : { ...(side ?? {}), ...(there ? { away } : {}) };
 }
 
+/** Scene-entry pressure (4.1.1.3 W7). Read the game side at its source, before the tree mixes in inherited
+ * values. Only active sheet labels and the visible wallet's recorded amount belong in this character's view. */
+export function ownPressure(ctx: ReadContext | null, character: Character): string[] {
+  if (ctx === null) return [];
+  const person = personOfCharacter(ctx, character);
+  if (!("id" in person)) return [];
+  const { id } = person;
+  const visible = (entity: string, key: string) => canSeeField(ctx.registry, ctx.world, ctx.state, id, entity, key);
+  const conditions = visible(id, "conditions") ? optionalQuery(ctx, "sheets.conditions")?.(ctx, id) ?? [] : [];
+  const values = conditions.filter((label) => label.trim() !== "").slice(-2);
+  const account = cashAccount(ctx, id);
+  if (account !== null && visible(id, "coin") && visible(account, "opening") && visible(account, "posted") &&
+      (typeof ctx.state.entities[account]?.fields.opening === "number" || ctx.state.accounts[account] !== undefined)) {
+    const cash = optionalQuery(ctx, "economy.carried_cash")?.(ctx, id);
+    if (cash != null) values.push(formatMoney(cash, ctx.world.currency));
+  }
+  return values;
+}
+
 /**
  * Each person the stage names, but the character itself, once, in the stage's order, by the name the stage gives them, with their
  * casting where the cast holds them, and what the character can see of them as the world state holds them: the life state the
@@ -293,13 +324,18 @@ export async function presentSeen(reading: OwnReading, character: Character, pre
   return out;
 }
 
+/** A stranger may be seen without being identifiable. Neither a name nor a tie to them may give them away. */
+function identifiable({ registry, world, state }: ReadContext, viewer: string | null, id: string): boolean {
+  return viewer !== null ? canSeeEntity(registry, world, state, viewer, id) : Object.hasOwn(state.entities, id) && !isGone(state, id) && !isDiscoverable(world, state, id) && entityVisibility(world, state, id) === "public";
+}
+
 /**
  * What `viewer` (null: nobody the world holds) can see of the world's person `them`, as layout fields: all the world shows it of
  * someone it knows; of a stranger, marked so, only what shows who is there and not who they are; null where it may not see them.
  */
 function seenOf(ctx: ReadContext, viewer: string | null, them: string): JsonObject | null {
   const { registry, world, state } = ctx;
-  const sees = (id: string): boolean => (viewer !== null ? canSeeEntity(registry, world, state, viewer, id) : Object.hasOwn(state.entities, id) && !isGone(state, id) && !isDiscoverable(world, state, id) && entityVisibility(world, state, id) === "public");
+  const sees = (id: string): boolean => identifiable(ctx, viewer, id);
   const person = state.entities[them];
   if (person === undefined || isGone(state, them)) return null;
   const known = sees(them);
@@ -387,32 +423,26 @@ function regardLine(item: CastItem): string | undefined {
  * naming them in `about`/`toward`/`with`/`who` or mentioning their name/first name/alias in `text`
  * or `because`). Only present people toward whom something is carried are returned, in `present`'s order.
  */
-export async function carriedToward(reading: OwnReading, character: Character, present: readonly string[]): Promise<CarriedTowardPerson[]> {
+export async function carriedToward(reading: OwnReading, character: Character, present: readonly string[], scene?: { ctx: ReadContext | null; intentions: CastItem[] }): Promise<CarriedTowardPerson[]> {
+  if (present.length === 0) return [];
   const { store, user, chats, record } = reading;
-  const ctx = await worldAt(store, user, reading.turn, reading.job, reading.chat);
+  const ctx = scene === undefined ? await worldAt(store, user, reading.turn, reading.job, reading.chat) : scene.ctx;
+  const characters = await charactersOf(store.db, user, chats);
   const selfPerson = ctx === null ? null : personOfCharacter(ctx, character);
   const selfEntityId = selfPerson !== null && "id" in selfPerson ? selfPerson.id : null;
 
-  interface Target {
-    who: string;
-    said: string;
-    castId: string | null;
-    entityId: string | null;
-    names: string[];
-    keys: Set<string>;
-  }
-
   const seen = new Set<string>([nameKey(character.name), character.id]);
   if (selfEntityId !== null) seen.add(selfEntityId);
-  const targets: Target[] = [];
+  const targets: { who: string; names: string[]; keys: Set<string> }[] = [];
   for (const raw of present) {
     const said = raw.trim();
     if (said === "" || seen.has(nameKey(said))) continue;
-    const cast = await findCharacter(store.db, user, chats, said);
-    if (cast?.id === character.id) continue;
+    const cast = characterTarget(characters, said);
+    if (typeof cast === "string" || cast?.id === character.id) continue;
     const found = ctx === null ? null : cast !== null ? personOfCharacter(ctx, cast) : personNamed(ctx, said);
+    if (found !== null && "many" in found) continue;
     const entityId = found !== null && "id" in found ? found.id : null;
-    if (entityId !== null && entityId === selfEntityId) continue;
+    if (entityId !== null && (entityId === selfEntityId || (ctx !== null && !identifiable(ctx, selfEntityId, entityId)))) continue;
     if (cast !== null && seen.has(cast.id)) continue;
     if (entityId !== null && seen.has(entityId)) continue;
 
@@ -424,9 +454,10 @@ export async function carriedToward(reading: OwnReading, character: Character, p
 
     const names = new Set<string>([who, said]);
     const entity = entityId !== null ? ctx?.state.entities[entityId] : undefined;
-    if (entity !== undefined) {
+    if (entity !== undefined && entityId !== null && ctx !== null) {
       names.add(entity.name);
-      const aliases = entity.fields.aliases;
+      const visible = selfEntityId !== null ? canSeeField(ctx.registry, ctx.world, ctx.state, selfEntityId, entityId, "aliases") : visibilityOf(fieldDef(ctx.registry, ctx.world, entity.kind, "aliases")?.visibility) === "public";
+      const aliases = visible ? entity.fields.aliases : undefined;
       if (typeof aliases === "string" && aliases.trim() !== "") names.add(aliases.trim());
       else if (Array.isArray(aliases)) {
         for (const a of aliases) if (typeof a === "string" && a.trim() !== "") names.add(a.trim());
@@ -434,25 +465,24 @@ export async function carriedToward(reading: OwnReading, character: Character, p
     }
     const keys = new Set<string>([...names].map(nameKey));
     if (cast !== null) keys.add(cast.id);
-    if (entityId !== null) keys.add(entityId);
-    targets.push({ who, said, castId: cast?.id ?? null, entityId, names: [...names], keys });
+    if (entityId !== null) {
+      keys.add(entityId);
+      keys.add(`entity:${entityId}`);
+    }
+    targets.push({ who, names: [...names], keys });
   }
   if (targets.length === 0) return [];
 
   const rels = record.of(character.id, "relationship");
-  const minds = record.of(character.id, "mind").filter((m) => m.fields.kind === "want" || m.fields.kind === "plan");
+  const minds = scene?.intentions ?? activeIntentions(record, character.id);
 
   const out: CarriedTowardPerson[] = [];
   for (const target of targets) {
     let regard: string | undefined;
     for (const r of rels) {
-      const towardRef = typeof r.fields.toward === "string" ? r.fields.toward : null;
-      const towardLabel = await towardName(store.db, user, chats, ctx, r);
-      const matchesRel =
-        (towardRef !== null && target.keys.has(towardRef)) ||
-        (towardLabel !== null && target.keys.has(nameKey(towardLabel))) ||
-        (typeof r.fields.with === "string" && target.keys.has(nameKey(r.fields.with)));
-      if (!matchesRel) continue;
+      // Match the reference itself. The name kept beside it can now belong to someone else.
+      const ref = r.fields.toward ?? r.fields.with;
+      if (typeof ref !== "string" || !(target.keys.has(ref) || target.keys.has(nameKey(ref)))) continue;
       const line = regardLine(r);
       if (line !== undefined) {
         regard = line;
@@ -466,9 +496,11 @@ export async function carriedToward(reading: OwnReading, character: Character, p
       const explicit = entryTargets(m.fields);
       const text = typeof m.fields.text === "string" ? m.fields.text.trim() : "";
       const because = typeof m.fields.because === "string" && m.fields.because.trim() !== "" ? m.fields.because.trim() : undefined;
-      const matchesExplicit = explicit.some((ref) => target.keys.has(ref) || target.keys.has(nameKey(ref)) || namesAny(ref, target.names));
-      const matchesWords = !matchesExplicit && (namesAny(text, target.names) || (because !== undefined && namesAny(because, target.names)));
-      if (!matchesExplicit && !matchesWords) continue;
+      // An explicit target takes precedence over a shared first name or a passing mention.
+      const matches = explicit.length > 0
+        ? explicit.some((ref) => target.keys.has(ref) || target.keys.has(nameKey(ref)))
+        : namesAny(text, target.names) || (because !== undefined && namesAny(because, target.names));
+      if (!matches) continue;
       const entry: CarriedItem = { id: m.id, text, ...(because !== undefined ? { because } : {}) };
       if (m.fields.kind === "want") wants.push(entry);
       else plans.push(entry);

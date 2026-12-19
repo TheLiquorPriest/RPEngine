@@ -19,6 +19,7 @@ import type { Lore } from "../../src/lore/lore";
 import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import { placesOf } from "../../src/tree/view";
 import { type EventsDeps, givenViews } from "../../src/turn/events";
+import { inventedWorld } from "../store/fixtures";
 import { type Bench, CHAT, dataOf, openBench, texts, USER } from "./rig";
 
 const HOUSEHOLD = "The Harlow Household";
@@ -193,7 +194,7 @@ describe("the members' views", () => {
   });
 
   /** What RPE gives the household's session by each name, read through the shipped guidance as the shipped level of a folder host, its definition holding self_read. */
-  async function given(b: Bench, refs: string[], task: string): Promise<Map<string, string | null>> {
+  async function given(b: Bench, refs: string[], task: string, agent: AgentRef = ENSEMBLE): Promise<Map<string, string | null>> {
     const dir = mkdtempSync(join(tmpdir(), "rpe-ensemble-views-"));
     dirs.push(dir);
     cpSync(SHIPPED_GUIDANCE, join(dir, "files", "defaults"), { recursive: true });
@@ -203,9 +204,57 @@ describe("the members' views", () => {
     const files = guidanceFiles(dir, USER);
     const quiet = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
     const deps = { store: b.t.store, files, sources: b.t.shelf.reader, tools: async () => ["self_read"], log: quiet } as unknown as EventsDeps;
-    const out = await givenViews(deps, { user: USER, chat: CHAT, session: "s-1" }, ENSEMBLE, refs, { task });
+    const out = await givenViews(deps, { user: USER, chat: CHAT, session: "s-1" }, agent, refs, { task });
     return new Map(out.map(({ ref, text }) => [ref, text]));
   }
+
+  test("cast:self(stakes) gives the latest two active intentions, active conditions and coin, and only ties on stage", async () => {
+    const world = inventedWorld();
+    world.realism.levels.sheets = 4;
+    world.entities.wren!.fields.conditions = [{ id: "cold", label: "Old chill", until: 0 }, { id: "hurt", label: "Sprained ankle" }];
+    const b = await openBench({}, world);
+    const wren = { id: "wren-1", definition: "character", plays: "Wren" };
+    const turn = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Wren", as: "principal" }] }, turn.id)).error).toBeUndefined();
+    const added = await b.play("mind_set", { entries: [
+      { kind: "want", text: "Keep the job" }, { kind: "plan", text: "Read the ledger" },
+      { kind: "plan", text: "Leave before dusk" }, { kind: "want", text: "Close the door" },
+    ] }, turn.id, wren);
+    const entries = dataOf(added).entries as JsonObject[];
+    expect((await b.play("mind_set", { entries: [
+      { id: entries[0]!.id, text: "Keep\n  the wages" }, { id: entries[3]!.id, drop: true },
+      { kind: "hiding", text: "False seal" },
+    ] }, turn.id, wren)).error).toBeUndefined();
+    expect((await b.play("relate", { relationships: [
+      { with: "Odile", text: "She knows the route" }, { with: "Bram", text: "He owes me the toll" },
+    ] }, turn.id, wren)).error).toBeUndefined();
+    await b.t.tie(turn);
+    const ref = "cast:self(stakes)";
+    const views = await given(b, [ref], "Odile sent a note.", wren);
+    expect(views.get(ref)?.split("\n")).toEqual([
+      "### What is on the line for you right now",
+      "- Your stakes: Keep the wages · Leave before dusk",
+      "- Material pressure: Sprained ankle · $12.00",
+      "- Friction in this room: Bram: He owes me the toll",
+    ]);
+  });
+
+  test("empty stakes cost no heading for a character, a group, or an empty member beside one with stakes", async () => {
+    const b = await household();
+    const self = "cast:self(stakes)";
+    const members = "cast:members(stakes)";
+    const odile = { id: "odile-1", definition: "character", plays: "Odile" };
+    expect((await given(b, [self], "", odile)).get(self)).toBe("");
+    expect((await given(b, [members], "Ada and Bram")).get(members)).toBe("");
+    const turn = await b.t.begin();
+    expect((await b.play("mind_set", { who: "Ada", entries: [{ kind: "plan", text: "Hide the will" }] }, turn.id, ENSEMBLE)).error).toBeUndefined();
+    await b.t.tie(turn);
+    const text = (await given(b, [members], "Ada and Bram")).get(members);
+    expect(text).toContain("### What is on the line for Ada right now\n- Stakes: Hide the will");
+    expect(text).not.toContain("Bram");
+    const outside = "cast:Ada(stakes)";
+    expect((await given(b, [outside], "", odile)).get(outside)).toBeNull();
+  });
 
   test("the rest of the group is a line each only beside what reached a member or waits; a member's mind past its size names the member in the call that reads the rest", async () => {
     const b = await household();

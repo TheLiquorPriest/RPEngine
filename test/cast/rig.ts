@@ -3,6 +3,7 @@
 // shown, a turn begun after it, its reply tied and shown; a swipe; a delete). Lumiverse's sources are
 // an invented shelf whose revisions a test can change. Every name here is made up.
 
+import { onTestFinished } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -179,6 +180,8 @@ export async function openTable(world: WorldDoc | null = inventedWorld(), option
       await pg.close();
     },
   };
+  // Release this test's connections before the next cast opens its own database on the shared cluster.
+  onTestFinished(() => table.close());
   return table;
 }
 

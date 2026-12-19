@@ -148,6 +148,38 @@ function seenWorld(): WorldDoc {
   return world;
 }
 
+test("stakes omit hidden game fields, unseen and absent ties, and anyone else's record", async () => {
+  const world = seenWorld();
+  world.realism.levels.sheets = 4;
+  world.kinds.character!.fields.conditions = { type: "list", label: "Conditions", visibility: "secret" };
+  world.entities.wren!.fields.conditions = [{ id: "curse", label: "Hidden curse" }];
+  world.entities.acct_wren!.visibility = "secret";
+  const b = await openBench({}, world);
+  const wren = { id: "wren-1", definition: "character", plays: "Wren" };
+  const read = input(b, { character: "Wren", own: own({ plays: "Wren" }), present: ["Wren", "Shade", "CORVIN-SENTINEL", "Bram"] });
+  const turn = await b.t.begin();
+  expect((await b.call("cast_update", { operations: [{ op: "cast", who: "Wren", as: "principal" }, { op: "cast", who: "Bram", as: "principal" }] }, turn.id)).error).toBeUndefined();
+  expect((await b.call("mind_set", { entries: [{ kind: "want", text: "Bram alone knows this" }] }, turn.id, BRAM)).error).toBeUndefined();
+  const relationships = ["Shade", "CORVIN-SENTINEL", "Odile"].map((withWho) => ({ with: withWho, text: "I want the key back" }));
+  expect((await b.call("relate", { relationships }, turn.id, wren)).error).toBeUndefined();
+  await b.t.tie(turn);
+  expect(await castViews(["stakes"], read)).toEqual([]);
+  expect(await castViews(["stakes"], { ...read, character: "Bram" })).toEqual([]);
+
+  const next = await b.t.begin();
+  const text = "Press for the toll " + "again ".repeat(80);
+  expect((await b.call("mind_set", { entries: [
+    { kind: "want", text: "Meet at the quay", about: ["Bram North"] }, { kind: "plan", text, about: ["Bram"] },
+  ] }, next.id, wren)).error).toBeUndefined();
+  await b.t.tie(next);
+  const [view] = await castViews(["stakes"], read);
+  expect(view?.text.split("\n")).toEqual([
+    "### Personal stakes and material pressure (Wren)",
+    `- Stakes: ${text.slice(0, 79).trimEnd()}… · Meet at the quay`,
+    `- Friction here: ${("Bram: " + text).slice(0, 79).trimEnd()}…`,
+  ]);
+});
+
 describe("present", () => {
   test("who is here, by name and casting, with what Bram can see of them; a stranger unnamed; nobody absent, hidden or of Bram's own", async () => {
     const b = await openBench({ tokens: tokensOf }, seenWorld());

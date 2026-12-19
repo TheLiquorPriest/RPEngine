@@ -1742,9 +1742,9 @@ describe("4.72 (d) writes overwriting a later turn emit replaced_later, apply wi
 
     const rendered = vnodeText(expand(h(LedgerTurnView, { ledger: t1Ledger, now: 5000, onBack() {} })));
     expect(rendered).toContain("Written over a later turn");
-    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's mood (was: furious)`);
-    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: premise premise (tone) (was: grim)`);
-    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's away (intention) (was: flee north)`);
-    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's mind (text) (was: Trust no one.)`);
+    expect(rendered).toContain(`clerk replaced a later value for Bram's mood (was: furious)Technical IDsTurn ${t2.id}`);
+    expect(rendered).toContain(`keeper replaced a later value for premise premise (tone) (was: grim)Technical IDsTurn ${t2.id}`);
+    expect(rendered).toContain(`keeper replaced a later value for Bram's away (intention) (was: flee north)Technical IDsTurn ${t2.id}`);
+    expect(rendered).toContain(`character replaced a later value for Bram's mind (text) (was: Trust no one.)Technical IDsTurn ${t2.id}`);
   });
 });

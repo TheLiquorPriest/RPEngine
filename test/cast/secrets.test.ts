@@ -133,7 +133,7 @@ describe("striking what gave a holding", () => {
     expect(wordsFromFiles(r)).toBe(true);
     expect((dataOf(r).operations as JsonObject[])[0]?.lets_go).toEqual([SECRET]);
     const done = await b.t.tie(third);
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual([]);
     expect(heldSecrets(await minds(b), "odile").lore).toEqual([]);
     const known = dataOf(await b.call("cast_query", { who: "Odile", part: "knowledge" }, null)).knowledge as JsonObject[];
     expect(known).toEqual([]);
@@ -141,7 +141,7 @@ describe("striking what gave a holding", () => {
     await b.t.tie(await b.t.swipe());
     expect(knowersOf((await minds(b)) as never, SECRET)).toEqual(["odile"]);
     await b.t.showSwipe(done);
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual([]);
   });
 
   test("correcting a perception with what they now know, or the secrets they hold, strikes the knowledge the old version gave and no longer gives, lets its secret go, and says so", async () => {
@@ -175,7 +175,7 @@ describe("striking what gave a holding", () => {
     // Who holds no secret is answered with its rows alone.
     expect(dataOf(await b.call("cast_query", { who: "Wren", part: "knowledge" }, null)).knowledge).toEqual([]);
     expect(heldSecrets(await minds(b), "bram").lore).toEqual([KEY_LIVE]);
-    expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
+    expect(knowersOf((await minds(b)) as never, SECRET)).toEqual([]);
 
     // A correction that sends neither leaves their knowledge as it stands.
     const third = await b.t.begin();
