@@ -1,0 +1,149 @@
+// API §§1, 11–12. Single owner for the shared kernel, daemon, Chord links and PG cluster.
+import { realpath, stat } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { createRphDaemon, ensurePostgresConnection, formatChordError, type RphDaemonHandle } from "rp-harness";
+import { ensureRpeV5Schema } from "../../kernel/ddl";
+import { KernelSupervisor } from "../../supervisor";
+import { authentication, authorizeRequest, ownerKey } from "../auth";
+import { chordBridge } from "../chord";
+import { mcp } from "../mcp";
+import { branchKey, bytes, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
+import { execute, lookup, type RpeV5ServiceHooks } from "./operations";
+
+export interface RpeV5Options {
+  dataDir: string;
+  host?: string;
+  port?: number;
+  databaseUrl?: string;
+  uiDir?: string;
+  ownerKey?: string;
+  services?: RpeV5ServiceHooks;
+  log?: (line: string) => void;
+}
+const version = process.env.LRE_BUILD_ID ?? "dev";
+const source = import.meta.url.endsWith(".ts");
+const security = {
+  "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store",
+};
+async function studio(dir: string, url: URL) {
+  if (url.pathname === "/" || url.pathname === "/ui") return new Response(null, { status: 302, headers: { location: "/ui/" } });
+  const suffix = url.pathname.slice(4).replace(/\/$/, "");
+  const path = suffix ? pathParts("/" + suffix) : ["index.html"];
+  const root = await realpath(dir).catch(missing);
+  let file = await realpath(join(root, ...path)).catch(() => undefined);
+  if (!file && !path.at(-1)?.includes(".")) file = await realpath(join(root, "index.html")).catch(missing);
+  if (!file || !file.startsWith(root + sep) || !(await stat(file)).isFile()) missing();
+  return new Response(Bun.file(file));
+}
+async function pgBin() {
+  const target = (process.arch === "arm64" ? "aarch64" : "x86_64") + (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-gnu");
+  const path = join(homedir(), ".local/share/rpe/pg-bin", "17.12.0-" + target, "bin");
+  return process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || (await Bun.file(join(path, "postgres")).exists() ? path : undefined);
+}
+
+export async function createRpeV5Server(options: RpeV5Options) {
+  const { dataDir, databaseUrl, port = 7891, host = "127.0.0.1", services = {} } = options;
+  const uiDir = options.uiDir ?? resolve(import.meta.dir, source ? "../../../dist/ui" : "ui");
+  const log = (e: unknown) => (options.log ?? console.error)(formatChordError(e));
+  const secret = await ownerKey(dataDir, options.ownerKey);
+  const pg = await ensurePostgresConnection({ dataDir, databaseUrl, pgBinDir: await pgBin(), pgCacheDir: join(dataDir, "pg-bin") });
+  let kernel: KernelSupervisor | undefined, rph: RphDaemonHandle | undefined, bridge: Awaited<ReturnType<typeof chordBridge>> | undefined;
+  const entries: string[] = [];
+  function entry(name: "startActor" | "startTerminal") {
+    const module = "import { " + name + " } from " + JSON.stringify(import.meta.url) + "; await " + name + "();";
+    const url = URL.createObjectURL(new Blob([module], { type: "text/javascript" }));
+    entries.push(url);
+    return new URL(url);
+  }
+  let http: Bun.Server<Viewer> | undefined, closing: Promise<void> | undefined;
+  const close = () => closing ??= (async () => {
+    const stop = http?.stop(true);
+    try { await bridge?.close(); } finally {
+      try { await stop; } finally {
+        try { await kernel?.close(); } finally {
+          for (const url of entries) URL.revokeObjectURL(url);
+          try { await rph?.close(); } finally { await pg.close(); }
+        }
+      }
+    }
+  })();
+  try {
+    const pgvector = await ensureRpeV5Schema(pg.sql);
+    const supervisor = kernel = new KernelSupervisor(source ? {} : {
+      actors: { maxActors: 4, idleTtlMs: 60000, heartbeatMs: 5000, maxRssMiB: 512, workerUrl: entry("startActor") },
+      terminal: { workerUrl: entry("startTerminal") },
+    });
+    const daemon = rph = await createRphDaemon({ dataDir, pg, listen: false, onError: log });
+    await daemon.migrateLegacy();
+    const chord = bridge = await chordBridge(daemon, log);
+    const auth = authentication(pg.sql, secret, chord.disconnect);
+    async function fetch(req: Request, server: Bun.Server<Viewer>) {
+      const url = new URL(req.url), path = url.pathname, method = req.method;
+      if (method === "GET" && (path === "/" || path === "/ui" || path.startsWith("/ui/"))) return studio(uiDir, url);
+      const origin = req.headers.get("origin");
+      if (origin && origin !== url.origin) denied();
+      if (method === "GET" && path === "/api/v1/status") {
+        if (url.search) invalid();
+        const { mode, status, pgVersion } = pg.status(), ready = !closing && status === "healthy";
+        const resources = supervisor.resources();
+        const activeWorkers = Object.keys(daemon.workers.state()).length + (resources["worker-actor"]?.actors.length ?? 0)
+          + (resources["worker-terminal"]?.workers ?? 0) + (resources["worker-blueprint"].workers ?? 0);
+        return json({ ok: ready, ready, version, storage: { mode, status, pgVersion, pgvector }, supervisor: {
+          activeTasks: resources["control-main"].activeTasks, rssMiB: resources["control-main"].rssMiB }, activeWorkers });
+      }
+      if (path === "/mcp") return mcp(req, daemon, (await auth.authenticate(req)).viewer);
+      if (!path.startsWith("/api/v1/")) missing();
+      const parts = pathParts(path.slice(7));
+      const response = await auth.handle(req, url, parts);
+      if (response) return response;
+      const ws = path === "/api/v1/rph/chord-ws" && method === "GET";
+      const { viewer } = await auth.authenticate(req, ws);
+      if (ws || path === "/api/v1/rph/chord" && method === "POST") {
+        authorizeRequest(viewer, "play", {}, {});
+        if (url.search) invalid();
+        if (!ws) return chord.relay(viewer, await readInput(req, url, true));
+        const protocols = req.headers.get("sec-websocket-protocol")?.split(",").map(s => s.trim());
+        if (protocols && !protocols.includes("rpe.chord")) invalid();
+        if (server.upgrade(req, { data: viewer, headers: protocols ? { "sec-websocket-protocol": "rpe.chord" } : {} })) return;
+        invalid("Open a WebSocket connection to use this address.");
+      }
+      if (method === "GET" && path === "/api/v1/runtime/resources") {
+        authorizeRequest(viewer, "owner", {}, {});
+        if (url.search) invalid();
+        return json(supervisor.resources());
+      }
+      const found = lookup(method, parts);
+      if (!found) {
+        if (viewer.principalKind !== "owner") denied();
+        missing();
+      }
+      const { route, params } = found;
+      const input = await readInput(req, url);
+      authorizeRequest(viewer, route.access, params, input);
+      for (const [name, value] of Object.entries(params)) {
+        if (name === "docPath" ? value.length > 1024 : !checkId(value)) invalid();
+        if (name === "turnSeq" && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
+      }
+      const data = await execute(daemon, supervisor, services, route, params, viewer, input, req.signal);
+      if (method !== "GET" && params.branchId) chord.changed(branchKey(params.worldId, params.branchId));
+      if (method === "DELETE" && (parts.length === 2 || parts.length === 4 && parts[2] === "branches")) chord.disconnect(params);
+      return json(data);
+    }
+    const listener = http = Bun.serve<Viewer>({
+      hostname: host, port, websocket: chord.websocket, maxRequestBodySize: bytes,
+      async fetch(req, server) {
+        const result = await fetch(req, server).catch(e => failure(e, log));
+        if (result) for (const [name, value] of Object.entries(security)) result.headers.set(name, value);
+        return result;
+      },
+      error: error => failure(error, log),
+    });
+    const url = listener.url.origin;
+    return { url, port: listener.port!, host, pg, daemon, supervisor, close, [Symbol.asyncDispose]: close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

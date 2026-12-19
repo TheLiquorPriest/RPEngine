@@ -1,0 +1,194 @@
+// API §§1.3–1.4, 12.3 and CORE §12. One authentication boundary for HTTP, both Chord roads and MCP.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmod, link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { compile, num, obj, opt, str } from "@earendil-works/pi-schema";
+import type { Sql } from "postgres";
+import { ApiFault, branch, branchKey, checkId, denied, empty, id, invalid, json, key, label, locked,
+  match, missing, one, readInput, required, shortId, wire, world, type Access, type Params, type Viewer } from "../server/wire";
+
+const random = () => randomBytes(32).toString("base64url");
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const equals = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const sid = "rpe_sid";
+const hour = 3600000;
+const bootstrap: Viewer = { authenticated: true, principalKind: "owner",
+  allowedPostures: ["play", "table", "showrun", "workshop", "system"], veilPolicy: "open" };
+
+export async function ownerKey(dataDir: string, initial?: string) {
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const file = join(dataDir, "owner-key.txt");
+  if (initial !== undefined && (!initial.trim() || initial.trim() !== initial || /\s/.test(initial))) invalid();
+  if (!await Bun.file(file).exists()) {
+    const temp = file + "." + key();
+    await writeFile(temp, initial ?? random(), { flag: "wx", mode: 0o600 });
+    try { await link(temp, file); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally { await unlink(temp); }
+  }
+  await chmod(file, 0o600);
+  const value = (await readFile(file, "utf8")).trim();
+  if (!value || (initial && !equals(hash(value), hash(initial)))) throw new Error("Check the owner key for this data folder.");
+  return value;
+}
+
+export function authorizeRequest(viewer: Viewer, access: Access, params: Params, input: Record<string, unknown>) {
+  const player = viewer.principalKind === "seat_player";
+  if (viewer.principalKind === "hud_companion" && access !== "hud" && access !== "session") denied();
+  if (player && (access === "owner" || access === "hud" || access === "open")) denied();
+  for (const field of ["worldId", "branchId"] as const) {
+    if (viewer[field] && [params[field], input[field]].some(v => v !== undefined && v !== viewer[field])) denied();
+  }
+  if (viewer.veilPolicy === "open") return;
+  const refuse = () => player ? denied() : locked();
+  if (access === "owner" || access === "open") refuse();
+  if (access === "mind" && params.actorId !== viewer.seatId) refuse();
+  if (access === "desk" && params.actorId !== viewer.seatId) {
+    if (player) denied();
+    throw new ApiFault("membrane_forbidden", "Only this character can open their private desk.");
+  }
+  if (access === "desk" && player) throw new ApiFault("membrane_forbidden", "A player can’t open a character’s private desk.");
+  if (input.lens === "omniscient" || input.branchScope === "all" ||
+    input.lens === "character" && (!viewer.seatId || input.characterSeatId !== viewer.seatId) ||
+    input.characterSeatId && input.characterSeatId !== viewer.seatId ||
+    input.viewerSeatId && input.viewerSeatId !== viewer.seatId ||
+    Array.isArray(input.layers) && input.layers.some(v => v !== 2 && v !== 3) ||
+    Array.isArray(input.audiences) && input.audiences.some(a => a !== "spoiler_safe" &&
+      (!viewer.seatId || a !== "character:" + viewer.seatId))) refuse();
+}
+
+const signin = compile(obj({ ownerKey: opt(str()), key: opt(str()), deviceLabel: opt(label) }));
+const invite = compile(obj({ seatId: id, label, expiresInHours: opt(num({ exclusiveMinimum: 0, maximum: 24 * 3650 })) }));
+const pair = compile(obj({ worldId: id, branchId: id, seatId: opt(id), registrationSecret: opt(str()) }));
+const none = compile(empty);
+const device = compile(obj({ deviceLabel: opt(label) }));
+
+export function authentication(sql: Sql, secret: string, disconnect: (scope: Partial<Viewer>) => void) {
+  const digest = hash(secret);
+  const csrf = (token: string) => createHmac("sha256", secret).update(token).digest("base64url");
+  const cookie = (url: URL, token: string, age: number) =>
+    `${sid}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(age / 1000)}${url.protocol === "https:" ? "; Secure" : ""}`;
+
+  async function issue(url: URL, kind: Viewer["principalKind"], name: string,
+    scope?: { world_id: string; branch_id: string; seat_id?: string; grant_id?: string; expires_at?: string }) {
+    const now = Date.now(), token = random(), sessionId = key(), csrfToken = csrf(token);
+    const expiresAt = Math.min(now + (kind === "hud_companion" ? hour / 4 : 30 * 24 * hour), Number(scope?.expires_at ?? Infinity));
+    await sql`insert into rpe_v5.rpe_auth_session
+      (session_id,token_sha256,csrf_sha256,principal_kind,grant_id,world_id,branch_id,seat_id,device_label,created_at,last_seen_at,expires_at)
+      values (${sessionId},${hash(token)},${hash(csrfToken)},${kind},${scope?.grant_id ?? null},${scope?.world_id ?? null},
+        ${scope?.branch_id ?? null},${scope?.seat_id ?? null},${name},${now},${now},${expiresAt})`;
+    const fields = { authenticated: true, sessionId, principalKind: kind, expiresAt, worldId: scope?.world_id,
+      branchId: scope && shortId(scope.branch_id), seatId: scope?.seat_id };
+    if (kind === "hud_companion") return json({ ...fields, token });
+    return json({ ...fields, csrfToken }, { "set-cookie": cookie(url, token, expiresAt - now), "x-rpe-csrf": csrfToken });
+  }
+
+  async function authenticate(req: Request, ws = false) {
+    const h = req.headers, auth = h.get("authorization");
+    const protocol = ws && h.get("sec-websocket-protocol")?.split(",").map(s => s.trim()).find(s => s.startsWith("rpe.token."));
+    const bearer = auth?.match(/^Bearer (\S+)$/i)?.[1] ?? (protocol ? protocol.slice(10) : undefined);
+    if (auth && !bearer) required();
+    const token = bearer ?? h.get("cookie")?.match(/(?:^|;\s*)rpe_sid=([^;]+)/)?.[1];
+    if (!token) required();
+    const step = h.get("x-rpe-step-into-seat"), veil = h.get("x-rpe-veil");
+    if (step !== null && !checkId(step) || veil !== null && veil !== "down" && veil !== "open") invalid();
+    const owner: Viewer = { ...bootstrap, veilPolicy: step || veil === "down" ? "down" : "open",
+      ...(step && { seatId: step }) };
+    if (bearer && equals(digest, hash(bearer))) return { viewer: owner };
+    const now = Date.now();
+    const [r] = await sql`select s.session_id,s.csrf_sha256,s.principal_kind,s.expires_at,s.grant_id,s.world_id,s.branch_id,s.seat_id,
+      s.last_seen_at,g.expires_at as grant_expiry from rpe_v5.rpe_auth_session s
+      left join rpe_v5.rpe_seat_grant g using(grant_id)
+      where s.token_sha256=${hash(token)} and s.revoked_at is null and s.expires_at>${now}
+      and (s.principal_kind<>'seat_player' or (g.revoked_at is null and (g.expires_at is null or g.expires_at>${now})
+      and g.allowed_posture='table_player' and (g.world_id,g.branch_id,g.seat_id)=(s.world_id,s.branch_id,s.seat_id))) limit 1`;
+    if (!r) required();
+    if (r.principal_kind !== "owner" && (veil === "open" || (step && step !== r.seat_id))) denied();
+    if (!bearer && req.method !== "GET" &&
+      !equals(hash(h.get("x-rpe-csrf") ?? h.get("x-csrf-token") ?? ""), r.csrf_sha256)) denied();
+    if (now - Number(r.last_seen_at) > 60000)
+      await sql`update rpe_v5.rpe_auth_session set last_seen_at=${now} where session_id=${r.session_id} and last_seen_at<${now - 60000}`;
+    const viewer: Viewer = { ...(r.principal_kind === "owner" ? owner : {
+      authenticated: true, principalKind: r.principal_kind, veilPolicy: "down", seatId: r.seat_id ?? undefined,
+      allowedPostures: [r.principal_kind === "seat_player" ? "table_player" : "hud"], worldId: r.world_id,
+      branchId: shortId(r.branch_id), grantId: r.grant_id ?? undefined,
+    }), sessionId: r.session_id, expiresAt: Math.min(Number(r.expires_at), Number(r.grant_expiry ?? Infinity)) };
+    return { viewer, csrfToken: bearer ? undefined : csrf(token) };
+  }
+
+  async function handle(req: Request, url: URL, parts: string[]) {
+    const path = "/" + parts.join("/"), method = req.method;
+    const join = match("/auth/join/:token", parts), revoke = match("/auth/sessions/:sessionId", parts);
+    const mint = match(branch + "/invites", parts), drop = match(world + "/invites/:grantId", parts);
+    if (!mint && !drop && !join && !revoke && !["/auth/signin","/auth/signout","/auth/session","/auth/sessions","/hud/pair"].includes(path)) return;
+    const input = await readInput(req, url);
+    if (path === "/auth/signin" && method === "POST") {
+      if (!signin.check(input) || (input.key && input.ownerKey)) invalid();
+      const value = input.key ?? input.ownerKey ?? req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+      if (!value || !equals(hash(value), digest)) required();
+      return issue(url, "owner", input.deviceLabel ?? "Browser");
+    }
+    if (join && method === "POST") {
+      if (!device.check(input)) invalid();
+      const [grant] = await sql`select world_id,branch_id,seat_id,grant_id,expires_at,label from rpe_v5.rpe_seat_grant
+        where token_sha256=${hash(join.token)} and revoked_at is null and allowed_posture='table_player'
+        and (expires_at is null or expires_at>${Date.now()}) limit 1`;
+      if (!grant) required();
+      return issue(url, "seat_player", input.deviceLabel ?? grant.label,
+        { world_id: grant.world_id, branch_id: grant.branch_id, seat_id: grant.seat_id, grant_id: grant.grant_id, expires_at: grant.expires_at });
+    }
+    if (path === "/hud/pair" && method === "POST") {
+      if (!pair.check(input)) invalid();
+      if (input.registrationSecret !== undefined) {
+        if (!equals(hash(input.registrationSecret), digest)) required();
+      } else authorizeRequest((await authenticate(req)).viewer, "owner", {}, input);
+      const b = branchKey(input.worldId, input.branchId);
+      one(await sql`select 1 from rpe_v5.rpe_branch where world_id=${input.worldId} and branch_id=${b} and disposition='live'`);
+      return issue(url, "hud_companion", "Companion", { world_id: input.worldId, branch_id: b, seat_id: input.seatId });
+    }
+    const { viewer, csrfToken } = await authenticate(req);
+    if (!mint && !none.check(input)) invalid();
+    if (path === "/auth/session" && method === "GET") return json({ ...viewer, csrfToken });
+    if (path === "/auth/signout" && method === "POST") {
+      if (!viewer.sessionId) required();
+      await sql`update rpe_v5.rpe_auth_session set revoked_at=${Date.now()} where session_id=${viewer.sessionId}`;
+      disconnect({ sessionId: viewer.sessionId });
+      return json({ authenticated: false }, { "set-cookie": cookie(url, "", 0) });
+    }
+    authorizeRequest(viewer, "owner", {}, input);
+    if (path === "/auth/sessions" && method === "GET") {
+      return json((await sql`select s.session_id,s.principal_kind,s.device_label,s.world_id,s.branch_id,s.seat_id,s.created_at,s.last_seen_at,s.expires_at
+        from rpe_v5.rpe_auth_session s left join rpe_v5.rpe_seat_grant g using(grant_id)
+        where s.revoked_at is null and s.expires_at>${Date.now()} and g.revoked_at is null and (g.expires_at is null or g.expires_at>${Date.now()})
+        order by s.last_seen_at desc,s.session_id limit 200`).map(wire));
+    }
+    if (revoke && method === "DELETE") {
+      one(await sql`update rpe_v5.rpe_auth_session set revoked_at=${Date.now()} where session_id=${revoke.sessionId}
+        and revoked_at is null returning session_id`);
+      disconnect({ sessionId: revoke.sessionId });
+      return json({ revoked: revoke.sessionId });
+    }
+    if (mint && method === "POST") {
+      if (!invite.check(input)) invalid();
+      const token = random(), grantId = key(), now = Date.now();
+      one(await sql`insert into rpe_v5.rpe_seat_grant (grant_id,token_sha256,world_id,branch_id,seat_id,label,expires_at,created_at)
+        select ${grantId},${hash(token)},world_id,branch_id,${input.seatId},${input.label},
+          ${input.expiresInHours ? now + Math.ceil(input.expiresInHours * hour) : null},${now}
+        from rpe_v5.rpe_branch where world_id=${mint.worldId} and branch_id=${branchKey(mint.worldId,mint.branchId)}
+          and disposition='live' returning grant_id`);
+      return json({ grantId, joinUrl: "#/join/" + token, token });
+    }
+    if (drop && method === "DELETE") {
+      const now = Date.now();
+      await sql.begin(async tx => {
+        one(await tx`update rpe_v5.rpe_seat_grant set revoked_at=${now} where world_id=${drop.worldId}
+          and grant_id=${drop.grantId} and revoked_at is null returning grant_id`);
+        await tx`update rpe_v5.rpe_auth_session set revoked_at=${now} where grant_id=${drop.grantId} and revoked_at is null`;
+      });
+      disconnect({ grantId: drop.grantId });
+      return json({ revoked: drop.grantId });
+    }
+    missing();
+  }
+  return { authenticate, handle };
+}
