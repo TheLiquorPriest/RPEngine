@@ -49,7 +49,7 @@ export function rphArea(options: RphAreaOptions): RphAreaHandle {
         closeLinks = mounted.closeLinks;
         app.routes.add("rph", mounted.routes);
         ready = carryForwardLegacySessions({ app, service: current }).then(async carried => {
-          if (carried.indexed) await options.finishImport(app, current, true);
+          if (carried.indexed > 0) await options.finishImport(app, current, true);
         }).catch(error => {
           app.log.warn("Legacy session indexing failed.", { error: String(error) });
         });

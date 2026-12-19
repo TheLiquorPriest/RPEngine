@@ -1,5 +1,14 @@
 // Native PostgreSQL DDL for RPE core areas (`app`, `store`), immutable JSON helpers,
-// `rpe_pg_migration_import`, and contentless `TSVECTOR` + `GIN` FTS tables (plan 4.1.1.3 W2).
+// import receipts and checkpoints, and contentless `TSVECTOR` + `GIN` FTS tables (plan 4.1.1.3 W2, D173).
+export const PG_MIGRATION_TABLE_DDL = `CREATE TABLE IF NOT EXISTS rpe_pg_migration_table (
+  source_path TEXT NOT NULL,
+  source_sha256 TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  row_count BIGINT NOT NULL,
+  imported_at BIGINT NOT NULL,
+  PRIMARY KEY (source_path, source_sha256, table_name)
+)`;
+
 export const PG_DDL_CORE: readonly string[] = [
   `CREATE OR REPLACE FUNCTION public.rpe_try_jsonb(raw TEXT) RETURNS JSONB
 LANGUAGE plpgsql IMMUTABLE STRICT AS $$
@@ -542,6 +551,7 @@ $$`,
   `CREATE INDEX IF NOT EXISTS chat_active_world ON chat ("user", world) WHERE deleted IS NULL AND world IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS world_list ON world_part ("user", world) WHERE file = 'index.json'`,
   `CREATE INDEX IF NOT EXISTS world_part_file ON world_part (file)`,
+  PG_MIGRATION_TABLE_DDL,
   `CREATE TABLE IF NOT EXISTS rpe_pg_migration_import (
   source_kind TEXT NOT NULL,
   source_path TEXT NOT NULL,

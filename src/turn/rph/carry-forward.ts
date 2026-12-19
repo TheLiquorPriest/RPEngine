@@ -1,7 +1,7 @@
-// PLAN §§1,3. RPE owns historical locations and identities. Pi alone rewrites a seat.
+// PLAN §§1,3, D173. RPE discovers historical identities once. RPH imports their partitions.
 import { createHash } from "node:crypto";
 import { readdir, lstat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { openLegacyReader, readLegacyDoc } from "rp-harness";
 import type { App } from "../../app";
 import type { RphService } from "./service";
@@ -78,9 +78,17 @@ async function* identities(app: App) {
 }
 
 export async function carryForwardLegacySessions({ app, service }: { app: App; service: RphService }) {
+  const sourcePath = resolve(app.paths.files);
+  const started = performance.now();
+  const existing = await app.db.get<{ status: string }>(
+    "SELECT status FROM rpe_pg_migration_import WHERE source_kind = 'carry-forward' AND source_path = $1",
+    [sourcePath],
+  );
+  const report = { prepared: 0, indexed: 0, failed: 0 };
+  if (existing?.status === "imported") return { ...report, skipped: true };
+
   const owner = app.auth.owner ?? app.config.lumiverse.user ?? "";
   const catalog = service.daemon.catalog;
-  const report = { prepared: 0, indexed: 0, failed: 0 };
   const bySession = new Map<string, Identity[]>();
   const byChat = new Map<string, Identity[]>();
   const group = (user: string, chat: string | null) => JSON.stringify([user, chat]);
@@ -161,5 +169,22 @@ export async function carryForwardLegacySessions({ app, service }: { app: App; s
     }
     await Bun.sleep(0);
   }
-  return report;
+  // On direct 3.2.2 upgrades, only this pass knows the seats outside RPH's own folder.
+  if (report.indexed > 0) {
+    const migrated = await service.daemon.migrateLegacy();
+    report.failed += migrated.errors.length;
+    for (const error of migrated.errors) app.log.warn("A legacy session could not be imported.", error);
+  }
+  if (report.failed === 0) {
+    await app.db.run(
+      `INSERT INTO rpe_pg_migration_import (
+         source_kind, source_path, source_sha256, source_bytes, imported_at, elapsed_ms, status, counts, warnings
+       ) VALUES ('carry-forward', $1, '', 0, $2, $3, 'imported', $4, '[]')
+       ON CONFLICT (source_kind, source_path) DO UPDATE SET
+         imported_at = EXCLUDED.imported_at, elapsed_ms = EXCLUDED.elapsed_ms, status = EXCLUDED.status,
+         counts = EXCLUDED.counts, warnings = EXCLUDED.warnings`,
+      [sourcePath, app.now(), Math.round(performance.now() - started), JSON.stringify(report)],
+    );
+  }
+  return { ...report, skipped: false };
 }

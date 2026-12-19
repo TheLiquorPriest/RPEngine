@@ -250,6 +250,9 @@ test("startup carries each historical identity once, preserves backups and rever
       await db.run('INSERT INTO talk_change("user",talk,change,tool,call,at) VALUES($1,$2,$3,$4,$5,$6)', [user, "thread", change, "world_apply", "before", 1]);
       return change;
     });
+    // Simulate the first upgrade from a build that never recorded a carry-forward pass.
+    await until(async () => !!await initial.app.db.get("SELECT 1 FROM rpe_pg_migration_import WHERE source_kind = 'carry-forward'"));
+    await initial.app.db.run("DELETE FROM rpe_pg_migration_import WHERE source_kind = 'carry-forward'");
     await initial.close();
     const keys = ["talk:thread:assistant", "job:task", "standing:keeper"];
     for (const [i, path] of paths.entries()) await seed(path, keys[i]!);

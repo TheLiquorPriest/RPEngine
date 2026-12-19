@@ -10,7 +10,7 @@ import { APP_MIGRATIONS } from "../../src/app/schema";
 import { openTestPgDb } from "../helpers/pg-test";
 import { type Bed, makeBed, OWNER } from "./helpers";
 
-const SYSTEM_META_TABLES = new Set(["rpe_pg_migration_import", "rpe_idx_meta"]);
+const SYSTEM_META_TABLES = new Set(["rpe_pg_migration_import", "rpe_pg_migration_table", "rpe_idx_meta"]);
 
 describe("every table carries the user", () => {
   test("PostgreSQL schema holds no user-data table without a user column", async () => {

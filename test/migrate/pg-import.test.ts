@@ -1,4 +1,4 @@
-// W2. Exercise both import orders against the embedded harness's PostgreSQL schema.
+// W2, D173. Exercise both import orders, checkpoints and warm restarts against PostgreSQL.
 import { describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
@@ -7,15 +7,19 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionCatalog } from "rp-harness";
-import { makeBed } from "../app/helpers";
+import { cliIo, makeBed } from "../app/helpers";
 import { openTestPgDb } from "../helpers/pg-test";
 import { inventedWorld } from "../store/fixtures";
 import { compose } from "../../src/app/compose";
+import { checkCommand } from "../../src/app/commands/check";
 import { openRpePostgres } from "../../src/app/postgres";
-import { importSqliteRpeToPostgres, postProcessImportedSessions, readPgMigrationImports } from "../../src/migrate/postgres";
+import { guardSwitches } from "../../src/app/switches";
+import { Workers } from "../../src/app/workers/pool";
+import { importSqliteRpeToPostgres, postProcessImportedSessions, preflightLegacySqlite, readPgMigrationImports } from "../../src/migrate/postgres";
 import { hashJson } from "../../src/shared/hash";
 import { ensureRpePostgresSchema, PgTx } from "../../src/store/postgres";
 import { sha256Of } from "../../src/store/worlds";
+import * as carry from "../../src/turn/rph/carry-forward";
 
 async function sha256(file: string): Promise<string> {
   const hash = createHash("sha256");
@@ -63,13 +67,18 @@ function seedLegacyRpeSqlite(legacy: Database): void {
 }
 
 describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () => {
-  test("imports populated rpe.db readonly without mutation, syncs BIGSERIAL sequences, canonicalizes sessions, and skips restarts in <10ms", async () => {
+  test("imports rpe.db read-only, preserves the switch guard, syncs sequences, canonicalizes sessions and skips rehashing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rpe-pg-import-"));
     try {
-      // 1. Build a real legacy SQLite rpe.db spanning core, world, cast, talk, and FK effect tables.
+      // Build a real legacy SQLite rpe.db spanning core, world, cast, talk, and FK effect tables.
       const sqlitePath = join(dir, "rpe.db");
       const legacy = new Database(sqlitePath, { create: true });
       seedLegacyRpeSqlite(legacy);
+      legacy.exec(`
+        CREATE TABLE "switch" (user TEXT, name TEXT, digest TEXT, kind TEXT, what TEXT, state TEXT, listed INTEGER);
+        INSERT INTO "switch" VALUES ('u1', 'a', 'x', 'hook', 'one', 'on', 1),
+          ('u1', 'b', 'y', 'hook', 'two', 'off', 2), ('u1', 'c', 'z', 'hook', 'three', 'waiting', 3);
+      `);
 
       // Seed representative rows across multiple areas including BIGSERIAL + FK tables.
       legacy.run(
@@ -97,9 +106,11 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
 
       const beforeHash = await sha256(sqlitePath);
 
-      // 2. Boot a real zero-DBA PostgreSQL cluster and apply all 134 RPE tables.
-      const rt = await openRpePostgres({ dataDir: dir });
+      // Reuse the same PostgreSQL connection after the switch transaction.
+      const rt = await openRpePostgres({ dataDir: dir, maxConnections: 1 });
       try {
+        await guardSwitches(rt.db);
+        await rt.db.exec("DROP TABLE rpe_pg_migration_table"); // Cluster from before D173.
         // SessionCatalog.open installs both RPH's durable and catalog tables on this handle.
         const catalog = await SessionCatalog.open(dir, { pg: rt.handle });
         const talk = "talk-a1b2c3d4-1234-4078-bcab-123456789abc";
@@ -118,7 +129,6 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
             [talk, entry.id, JSON.stringify(entry)]);
         }
 
-        // 3. Run one-way non-destructive import.
         const first = await importSqliteRpeToPostgres({ sqlitePath, db: rt.db });
         expect(first.skipped).toBe(false);
         expect(first.warnings).toEqual([]);
@@ -128,6 +138,9 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
         expect(first.counts.character).toBe(1);
         expect(first.counts.effect_intent).toBe(1);
         expect(first.counts.effect_receipt).toBe(1);
+        expect(await rt.db.all('SELECT state FROM "switch" ORDER BY name')).toEqual([{ state: "on" }, { state: "off" }, { state: "waiting" }]);
+        await expect(rt.db.run(`INSERT INTO "switch" ("user", name, digest, kind, what, state, listed)
+          VALUES ('u1', 'd', 'w', 'hook', 'four', 'on', 4)`)).rejects.toThrow("Only the command line on the server (rpe allow, rpe deny) changes a switch.");
         expect(first.canonicalizedCharacters).toBe(2);
         expect(first.autoTitledSessions).toBe(1);
 
@@ -162,15 +175,19 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
         expect(await rt.db.tx(tx => postProcessImportedSessions(tx))).toEqual({ canonicalizedCharacters: 0, autoTitledSessions: 0 });
         await catalog.close();
 
-        // 4. Re-running import skips immediately based on rpe_pg_migration_import marker.
+        using reads = spyOn(fs, "readSync");
         const second = await importSqliteRpeToPostgres({ sqlitePath, db: rt.db });
-        expect(second.skipped).toBe(true);
-        expect(second.elapsedMs).toBeLessThan(100);
+        expect(reads).not.toHaveBeenCalled();
+        expect(second).toEqual({ ...first, skipped: true, canonicalizedCharacters: 0, autoTitledSessions: 0, elapsedMs: expect.any(Number) });
+        expect(second.elapsedMs).toBeLessThan(20);
 
         const records = await readPgMigrationImports(rt.db);
         expect(records).toHaveLength(1);
         expect(records[0]?.status).toBe("imported");
         expect(records[0]?.sourceSha256).toBe(beforeHash);
+        await rt.db.run("UPDATE rpe_pg_migration_import SET source_bytes = 0");
+        expect((await importSqliteRpeToPostgres({ sqlitePath, db: rt.db })).skipped).toBeTrue();
+        expect(reads).toHaveBeenCalled(); // Mismatched size falls back to the digest.
       } finally {
         await rt.close();
       }
@@ -178,6 +195,90 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("resumes committed tables by digest after a later table fails, then clears checkpoints", async () => {
+    const pg = await openTestPgDb();
+    const dir = mkdtempSync(join(tmpdir(), "rpe-pg-resume-"));
+    try {
+      const sqlitePath = join(dir, "rpe.db");
+      const { db } = pg;
+      {
+        using legacy = new Database(sqlitePath, { create: true });
+        seedLegacyRpeSqlite(legacy);
+        legacy.exec(`
+          INSERT INTO chat (user, id, created) VALUES ('u', 'c', 1);
+          INSERT INTO effect_intent VALUES (7, 'u', 't', 'write', 0, 'file', '{}');
+          INSERT INTO talk VALUES ('u', 'thread', 'c', 2);
+        `);
+      }
+      await db.exec(`INSERT INTO chat ("user", id, created) VALUES ('u', 'c', 1);
+        ALTER TABLE talk ADD CONSTRAINT interrupt CHECK (opened <> 2)`);
+      await db.run(`INSERT INTO rpe_pg_migration_table VALUES ($1, $2, 'chat', 1, 1), ($1, 'stale', 'talk', 5, 1)`,
+        [sqlitePath, await sha256(sqlitePath)]);
+      using writes = spyOn(PgTx.prototype, "run");
+      await expect(importSqliteRpeToPostgres({ db, sqlitePath })).rejects.toThrow("interrupt");
+      expect(await db.get("SELECT id FROM effect_intent")).toEqual({ id: 7 });
+      expect(await db.get("SELECT * FROM rpe_pg_migration_import")).toBeNull();
+      expect(await db.get("SELECT row_count FROM rpe_pg_migration_table WHERE table_name = 'change'")).toEqual({ row_count: -1 });
+      expect(await db.get("SELECT * FROM rpe_pg_migration_table WHERE table_name = 'talk'")).toBeNull();
+      await db.exec("ALTER TABLE talk DROP CONSTRAINT interrupt");
+      const imported = await importSqliteRpeToPostgres({ db, sqlitePath });
+      expect(imported.counts).toEqual({ chat: 1, effect_intent: 1, talk: 1 });
+      expect(imported.totalRows).toBe(3);
+      expect(writes.mock.calls.filter(([sql]) => sql.startsWith("INSERT INTO chat "))).toHaveLength(0);
+      expect(writes.mock.calls.filter(([sql]) => sql.startsWith("INSERT INTO effect_intent "))).toHaveLength(1);
+      expect(await db.get("SELECT id FROM talk")).toEqual({ id: "thread" });
+      expect(await db.all("SELECT * FROM rpe_pg_migration_table")).toEqual([]);
+      // A failed forced run must invalidate the old success receipt, even with an unchanged size.
+      await db.run("INSERT INTO rpe_pg_migration_table VALUES ($1, $2, 'chat', 1, 1)", [sqlitePath, imported.sourceSha256]);
+      await db.exec("ALTER TABLE talk ADD CONSTRAINT interrupt CHECK (opened <> 2) NOT VALID");
+      await expect(importSqliteRpeToPostgres({ db, sqlitePath, force: true })).rejects.toThrow("interrupt");
+      expect(writes.mock.calls.some(([sql]) => sql.startsWith("INSERT INTO chat "))).toBeTrue();
+      await db.exec("ALTER TABLE talk DROP CONSTRAINT interrupt");
+      const retried = await importSqliteRpeToPostgres({ db, sqlitePath });
+      expect(retried.skipped).toBeFalse();
+      expect(retried.counts).toEqual({ chat: 0, effect_intent: 0, talk: 0 });
+    } finally {
+      await pg.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("both check paths validate legacy constraints before startup without modifying SQLite", async () => {
+    const bed = await makeBed();
+    try {
+      const { paths } = bed;
+      mkdirSync(join(paths.root, "rph"), { recursive: true });
+      const index = join(paths.root, "rph", "index.sqlite");
+      {
+        using db = new Database(paths.database, { create: true });
+        db.exec(`CREATE TABLE "switch" (state TEXT); INSERT INTO "switch" VALUES ('on');
+          CREATE TABLE page_token (kind TEXT); INSERT INTO page_token VALUES ('extension');
+          CREATE TABLE provider_key (taken INTEGER); INSERT INTO provider_key VALUES (0), (1)`);
+        using catalog = new Database(index, { create: true });
+        catalog.run("CREATE TABLE sessions (id TEXT)");
+      }
+      const hashes = () => Promise.all([sha256(paths.database), sha256(index)]);
+      const before = await hashes();
+      preflightLegacySqlite(paths);
+      expect(await hashes()).toEqual(before);
+      using legacy = new Database(paths.database);
+      legacy.run("UPDATE provider_key SET taken = NULL");
+      expect(() => preflightLegacySqlite(paths)).toThrow("provider_key.taken");
+      legacy.exec("UPDATE provider_key SET taken = 0; UPDATE page_token SET kind = 'unknown'");
+      expect(() => preflightLegacySqlite(paths)).toThrow("page_token.kind");
+      legacy.exec(`UPDATE page_token SET kind = 'web'; UPDATE "switch" SET state = 'unknown'`);
+      expect(() => preflightLegacySqlite(paths)).toThrow("switch.state");
+      for (const appFile of [undefined, "unreachable.js"]) {
+        await expect(checkCommand(paths, bed.config(), undefined, undefined, cliIo(), { version: "test", appFile })).rejects.toThrow("switch.state");
+      }
+      legacy.run(`UPDATE "switch" SET state = 'waiting'`);
+      fs.writeFileSync(index, "invalid SQLite index");
+      expect(() => preflightLegacySqlite(paths)).toThrow();
+    } finally {
+      await bed.remove();
+    }
+  });
 
   test("imports seconds from SQLite world clocks declared as INTEGER without truncating them", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rpe-pg-clocks-"));
@@ -361,7 +462,7 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
     }
   }, 30_000);
 
-  test("default startup canonicalizes the legacy index that RPH imports after rpe.db", async () => {
+  test("default startup canonicalizes the legacy index and reopens without preparing any seats", async () => {
     const bed = await makeBed();
     try {
       const dir = join(bed.paths.root, "rph");
@@ -379,6 +480,12 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       }
       db.close();
       const before = await sha256(index);
+      const chat = join(bed.paths.files, "chats", "actor", "room");
+      mkdirSync(chat, { recursive: true });
+      {
+        using seat = new Database(join(chat, "rph.sqlite"), { create: true });
+        seat.run("CREATE TABLE documents (id INTEGER, key_value TEXT, scope_kind TEXT, owner_id INTEGER, kind TEXT, retired_at INTEGER)");
+      }
       const composed = compose();
       const app = await bed.open({ areas: composed.areas });
       const catalog = composed.rph()!.daemon.catalog;
@@ -387,6 +494,14 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       await app.close();
       expect(app.settled).toBeTrue();
       expect(await sha256(index)).toBe(before);
+      using carries = spyOn(carry, "carryForwardLegacySessions");
+      using runs = spyOn(Workers.prototype, "run");
+      const reopened = await bed.open({ areas: compose().areas });
+      const receipt = (await readPgMigrationImports(reopened.db)).find(row => row.sourceKind === "carry-forward");
+      expect(receipt).toMatchObject({ sourcePath: bed.paths.files, status: "imported", counts: { prepared: 1, failed: 0 } });
+      expect(carries).toHaveBeenCalledTimes(1);
+      expect(await carries.mock.results[0].value).toEqual({ skipped: true, prepared: 0, indexed: 0, failed: 0 });
+      expect(runs.mock.calls.filter(([task]) => task === "prepareLegacy")).toHaveLength(0);
     } finally {
       await bed.remove();
     }

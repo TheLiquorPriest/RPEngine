@@ -11,6 +11,7 @@ export {
   type PgQueryable,
   type PgTxOptions,
 } from "./client";
+export { PG_MIGRATION_TABLE_DDL } from "./ddl-core";
 export {
   ensureRpePostgresSchema,
   PG_RESERVED_IDENTIFIERS,

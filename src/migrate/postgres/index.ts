@@ -4,6 +4,7 @@ export {
   importSqliteRpeToPostgres,
   openSqliteReadOnly,
   postProcessImportedSessions,
+  preflightLegacySqlite,
   readPgMigrationImports,
   type PgMigrationImportRecord,
   type SqliteImportOptions,

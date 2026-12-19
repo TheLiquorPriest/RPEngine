@@ -1,14 +1,16 @@
-// Non-destructive one-way SQLite (`rpe.db`) -> PostgreSQL importer (plan 4.1.1.3 W2, D168/D170).
+// Non-destructive one-way SQLite (`rpe.db`) -> PostgreSQL importer (plan 4.1.1.3 W2, D168/D170/D173).
 // Opens `rpe.db` strictly `{ readonly: true }` (`?immutable=1` fallback), imports all 11 areas in
 // FK-safe order, syncs every BIGSERIAL sequence, canonicalizes duplicate standing character keys,
 // auto-titles `talk-<uuid>` sessions, and writes an atomic `rpe_pg_migration_import` marker.
 
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
-import { resolve } from "node:path";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { DataPaths } from "../../app/config";
 import { isRecord } from "../../shared/json";
 import {
+  PG_MIGRATION_TABLE_DDL,
   quotePgIdent,
   syncRpeSequences,
   type PgParam,
@@ -23,7 +25,7 @@ export interface SqliteImportOptions {
   db: PgQueryable;
   /** Clock for timestamps (default `Date.now`). */
   now?: () => number;
-  /** Force re-check even when the marker matches the file SHA-256 (default `false`). */
+  /** Re-read every table even when the file size or digest matches a receipt. */
   force?: boolean;
 }
 
@@ -85,14 +87,47 @@ function sha256File(path: string): { sha256: string; bytes: number } {
 
 /** Opens a legacy SQLite database strictly read-only, falling back to `immutable=1` if `-wal`/`-shm` cannot be created. */
 export function openSqliteReadOnly(sqlitePath: string): Database {
+  let reader: Database | undefined;
   try {
-    const reader = new Database(sqlitePath, { readonly: true });
+    reader = new Database(sqlitePath, { readonly: true });
     // Probe read access right away so unreadable WAL states fall back cleanly.
     reader.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
     return reader;
   } catch {
+    reader?.close();
     const uri = `file:${encodeURI(resolve(sqlitePath))}?mode=ro&immutable=1`;
     return new Database(uri, { readonly: true });
+  }
+}
+
+/** Check legacy SQLite sources before either PostgreSQL startup check (D173). */
+export function preflightLegacySqlite(paths: Pick<DataPaths, "root" | "database">): void {
+  if (existsSync(paths.database)) {
+    const db = openSqliteReadOnly(paths.database);
+    try {
+      const tables = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
+      if (tables.has("switch") && db.query(`SELECT state FROM "switch" WHERE state IS NULL OR state NOT IN ('waiting', 'on', 'off') LIMIT 1`).get()) {
+        throw new Error("Invalid switch.state in rpe.db. Expected waiting, on or off.");
+      }
+      if (tables.has("page_token") && db.query("SELECT kind FROM page_token WHERE kind IS NULL OR kind NOT IN ('page', 'web', 'extension') LIMIT 1").get()) {
+        throw new Error("Invalid page_token.kind in rpe.db. Expected page, web or extension.");
+      }
+      if (tables.has("provider_key") && db.query("SELECT taken FROM provider_key WHERE taken IS NULL OR taken NOT IN (0, 1) LIMIT 1").get()) {
+        throw new Error("Invalid provider_key.taken in rpe.db. Expected 0 or 1.");
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  const index = join(paths.root, "rph", "index.sqlite");
+  if (existsSync(index)) {
+    const db = openSqliteReadOnly(index);
+    try {
+      db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    } finally {
+      db.close();
+    }
   }
 }
 
@@ -313,57 +348,64 @@ export async function postProcessImportedSessions(
 
 /**
  * Performs a non-destructive, idempotent one-way import of a legacy `rpe.db` SQLite file
- * into PostgreSQL. Restarts skip re-import when the file SHA-256 matches the recorded digest.
+ * into PostgreSQL. A completed, same-size source needs no reads. An interrupted import
+ * resumes only from checkpoints for the exact file digest.
  */
 export async function importSqliteRpeToPostgres(options: SqliteImportOptions): Promise<SqliteImportReport> {
   const started = performance.now();
   const sourcePath = resolve(options.sqlitePath);
   const now = options.now ?? Date.now;
 
-  if (!existsSync(sourcePath)) {
+  function skipped(sourceBytes: number, receipt?: { source_sha256: string; counts: string; warnings: string }): SqliteImportReport {
+    const counts = JSON.parse(receipt?.counts || "{}") as Record<string, number>;
     return {
       sourcePath,
-      sourceSha256: "",
-      sourceBytes: 0,
+      sourceSha256: receipt?.source_sha256 ?? "",
+      sourceBytes,
       skipped: true,
       elapsedMs: Math.round(performance.now() - started),
-      totalRows: 0,
-      counts: {},
+      totalRows: Object.values(counts).reduce((sum, n) => sum + n, 0),
+      counts,
       canonicalizedCharacters: 0,
       autoTitledSessions: 0,
-      warnings: [],
+      warnings: JSON.parse(receipt?.warnings || "[]") as string[],
     };
   }
 
-  const { sha256, bytes } = sha256File(sourcePath);
-
-  if (!options.force) {
-    const existing = await options.db.get<{
-      source_sha256: string;
-      status: string;
-      counts: string;
-      warnings: string;
-    }>(
-      "SELECT source_sha256, status, counts, warnings FROM rpe_pg_migration_import WHERE source_kind = 'rpe.db' AND source_path = $1",
-      [sourcePath],
-    );
-    if (existing && existing.status === "imported" && existing.source_sha256 === sha256) {
-      const counts = JSON.parse(existing.counts || "{}") as Record<string, number>;
-      const totalRows = Object.values(counts).reduce((sum, n) => sum + n, 0);
-      return {
-        sourcePath,
-        sourceSha256: sha256,
-        sourceBytes: bytes,
-        skipped: true,
-        elapsedMs: Math.round(performance.now() - started),
-        totalRows,
-        counts,
-        canonicalizedCharacters: 0,
-        autoTitledSessions: 0,
-        warnings: JSON.parse(existing.warnings || "[]") as string[],
-      };
-    }
+  if (!existsSync(sourcePath)) return skipped(0);
+  const fileSize = statSync(sourcePath).size;
+  const existing = await options.db.get<{
+    source_sha256: string; source_bytes: number; status: string; counts: string; warnings: string;
+  }>(
+    "SELECT source_sha256, source_bytes, status, counts, warnings FROM rpe_pg_migration_import WHERE source_kind = 'rpe.db' AND source_path = $1",
+    [sourcePath],
+  );
+  if (!options.force && existing?.status === "imported" && Number(existing.source_bytes) === fileSize && existing.source_sha256.length === 64) {
+    return skipped(fileSize, existing);
   }
+  const { sha256, bytes } = sha256File(sourcePath);
+  if (!options.force && existing?.status === "imported" && existing.source_sha256 === sha256) return skipped(bytes, existing);
+
+  // A savepoint would keep both the checkpoints and switch authorization in the caller's transaction.
+  if (options.db.inTransaction) throw new Error("SQLite import requires its own PostgreSQL transactions.");
+  const lock = { lockKey: "rpe:sqlite:import" };
+  const checkpointed = await options.db.tx(async tx => {
+    await tx.exec(PG_MIGRATION_TABLE_DDL);
+    if (options.force) {
+      await tx.run("DELETE FROM rpe_pg_migration_table WHERE source_path = $1", [sourcePath]);
+    } else {
+      await tx.run("DELETE FROM rpe_pg_migration_table WHERE source_path = $1 AND source_sha256 <> $2", [sourcePath, sha256]);
+    }
+    // A failed forced import must not leave an older same-size receipt eligible for a warm skip.
+    if (existing?.status === "imported") {
+      await tx.run("UPDATE rpe_pg_migration_import SET status = 'importing' WHERE source_kind = 'rpe.db' AND source_path = $1", [sourcePath]);
+    }
+    const saved = await tx.all<{ table_name: string; row_count: number }>(
+      "SELECT table_name, row_count FROM rpe_pg_migration_table WHERE source_path = $1 AND source_sha256 = $2",
+      [sourcePath, sha256],
+    );
+    return new Map(saved.map(row => [row.table_name, Number(row.row_count)]));
+  }, lock);
 
   const reader = openSqliteReadOnly(sourcePath);
   const warnings: string[] = [];
@@ -393,31 +435,50 @@ export async function importSqliteRpeToPostgres(options: SqliteImportOptions): P
     }
     const sqliteCols = reader.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)");
 
-    const post = await options.db.tx(async (tx) => {
-      for (const table of orderImportTables(tablesToImport)) {
-        const pgColMap = pgColsByTable.get(table)!;
-        const sharedCols: string[] = [];
-        for (const { name } of sqliteCols.iterate(table)) {
-          if (pgColMap.has(name)) sharedCols.push(name);
+    for (const table of orderImportTables(tablesToImport)) {
+      const saved = checkpointed.get(table);
+      if (saved !== undefined) {
+        if (saved >= 0) {
+          counts[table] = saved;
+          totalRows += saved;
         }
-        if (sharedCols.length === 0) continue;
+        continue;
+      }
+      const pgColMap = pgColsByTable.get(table)!;
+      const sharedCols: string[] = [];
+      for (const { name } of sqliteCols.iterate(table)) {
+        if (pgColMap.has(name)) sharedCols.push(name);
+      }
+      if (sharedCols.length === 0) continue;
 
-        const qSqliteTable = `"${table.replace(/"/g, '""')}"`;
-        const qSqliteCols = sharedCols.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ");
-        let rows: Iterable<Record<string, unknown>>;
-        try {
-          rows = reader.query<Record<string, unknown>, []>(`SELECT ${qSqliteCols} FROM ${qSqliteTable}`).iterate();
-        } catch (error) {
-          warnings.push(`Skipped table ${table}: ${error instanceof Error ? error.message : String(error)}`);
-          continue;
-        }
-        // A cursor failure after a flush must roll back the import and its marker.
+      const qSqliteTable = `"${table.replace(/"/g, '""')}"`;
+      const qSqliteCols = sharedCols.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ");
+      let rows: Iterable<Record<string, unknown>>;
+      try {
+        rows = reader.query<Record<string, unknown>, []>(`SELECT ${qSqliteCols} FROM ${qSqliteTable}`).iterate();
+      } catch (error) {
+        warnings.push(`Skipped table ${table}: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      const inserted = await options.db.tx(async tx => {
+        if (table === "switch") await tx.get("SELECT set_config('rpe.switch_command', '1', true)");
         const inserted = await importTable(tx, table, sharedCols, pgColMap, rows);
-        if (inserted === undefined) continue;
+        // Commit the rows and checkpoint together. Empty sources differ from all-conflict batches.
+        await tx.run(
+          `INSERT INTO rpe_pg_migration_table (source_path, source_sha256, table_name, row_count, imported_at)
+           VALUES ($1, $2, $3, $4, $5) ON CONFLICT (source_path, source_sha256, table_name)
+           DO UPDATE SET row_count = EXCLUDED.row_count, imported_at = EXCLUDED.imported_at`,
+          [sourcePath, sha256, table, inserted ?? -1, now()],
+        );
+        return inserted;
+      }, lock);
+      if (inserted !== undefined) {
         counts[table] = inserted;
         totalRows += inserted;
       }
+    }
 
+    const post = await options.db.tx(async (tx) => {
       await syncRpeSequences(tx);
       const sessionCleanup = await postProcessImportedSessions(tx, warnings);
       const elapsedMs = Math.round(performance.now() - started);
@@ -447,8 +508,9 @@ export async function importSqliteRpeToPostgres(options: SqliteImportOptions): P
         ],
       );
 
+      await tx.run("DELETE FROM rpe_pg_migration_table WHERE source_path = $1", [sourcePath]);
       return { ...sessionCleanup, elapsedMs };
-    }, { lockKey: "rpe:sqlite:import" });
+    }, lock);
 
     return {
       sourcePath,

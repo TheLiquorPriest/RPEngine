@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { preflightLegacySqlite } from "../../migrate/postgres";
 import { isRecord } from "../../shared/json";
 import type { CliIO, CliOptions } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
@@ -68,6 +69,7 @@ async function startsForReal(work: string, paths: DataPaths, config: AppConfig, 
 }
 
 export async function checkCommand(paths: DataPaths, config: AppConfig, into: string | undefined, within: number | undefined, io: CliIO, options: CliOptions): Promise<number> {
+  preflightLegacySqlite(paths);
   const work = await mkdtemp(join(into ?? tmpdir(), "rpe-check-"));
   try {
     if (options.appFile !== undefined) {
