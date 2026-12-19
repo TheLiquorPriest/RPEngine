@@ -3,6 +3,7 @@
 export {
   importSqliteRpeToPostgres,
   openSqliteReadOnly,
+  postProcessImportedSessions,
   readPgMigrationImports,
   type PgMigrationImportRecord,
   type SqliteImportOptions,

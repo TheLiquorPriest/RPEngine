@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { isRecord } from "../../shared/json";
 import {
   quotePgIdent,
   syncRpeSequences,
@@ -152,14 +153,26 @@ function deriveShortTitle(text: string): string {
   return firstLine.length <= 64 ? firstLine : `${firstLine.slice(0, 61).trimEnd()}…`;
 }
 
+function userTitle(entry: unknown): string {
+  if (!isRecord(entry)) return "";
+  const first = Array.isArray(entry.model) ? entry.model[0] : undefined;
+  const message = isRecord(first) ? first : undefined;
+  if (entry.kind !== "pi.user" && message?.role !== "user") return "";
+  const content = message?.content;
+  const text = typeof content === "string" ? content : Array.isArray(content)
+    ? content.flatMap(block => isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ")
+    : "";
+  return deriveShortTitle(text) || (isRecord(entry.data) && typeof entry.data.text === "string" ? deriveShortTitle(entry.data.text) : "");
+}
+
 /**
  * Canonicalizes duplicate standing character sessions in `rph_catalog_sessions` (if RPH tables exist)
- * and replaces raw `talk-<uuid>` titles with human titles from imported `talk` or `rph_entries` rows.
+ * and replaces raw `talk-<uuid>` titles with human titles from imported user entries.
  */
-async function postProcessImportedSessions(
+export async function postProcessImportedSessions(
   tx: PgTx,
-  warnings: string[],
-): Promise<{ canonicalizedCharacters: number; autoTitledSessions: number }> {
+  warnings: string[] = [],
+): Promise<{ canonicalizedCharacters: number; autoTitledSessions: number; changedSession?: { id: string; updatedAt: number } }> {
   const hasCatalog = await tx.get<{ ok: number }>(
     "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'rph_catalog_sessions'",
   );
@@ -167,6 +180,8 @@ async function postProcessImportedSessions(
 
   let canonicalizedCharacters = 0;
   let autoTitledSessions = 0;
+  // The live catalog needs one notification after this transaction commits.
+  let changedSession: { id: string; updatedAt: number } | undefined;
 
   // 1. Canonicalize standing character session keys & display names against `"character"` rows.
   const characters = await tx.all<{ user: string; chat: string; id: string; name: string; name_key: string }>(
@@ -191,78 +206,77 @@ async function postProcessImportedSessions(
     }
   }
 
-  const sessions = await tx.all<{ id: string; kind: string; title: string | null; scope_json: string; archived: number; updated_at: number }>(
-    "SELECT id, kind, title, scope_json, archived, updated_at FROM rph_catalog_sessions ORDER BY updated_at DESC",
+  const hasEntries = await tx.get<{ ok: number }>(
+    "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'rph_entries'",
+  );
+  const sessions = await tx.all<{ id: string; kind: string; title: string | null; scope: unknown; archived: boolean; updated_at: number }>(
+    "SELECT id, kind, title, scope, archived, updated_at FROM rph_catalog_sessions ORDER BY updated_at DESC",
   );
   const seenCanonical = new Set<string>();
   for (const row of sessions) {
-    let scope: Record<string, string> = {};
-    try {
-      const parsed = JSON.parse(row.scope_json);
-      if (parsed && typeof parsed === "object") scope = parsed as Record<string, string>;
-    } catch {
-      continue;
+    let scope = row.scope;
+    if (typeof scope === "string") {
+      try {
+        scope = JSON.parse(scope);
+      } catch {
+        warnings.push(`Could not parse scope for session ${row.id}.`);
+        continue;
+      }
     }
-    const user = scope.user;
-    const chat = scope.chat;
-    if (row.kind === "standing" && user && chat) {
+    if (!isRecord(scope)) continue;
+    const { user, chat } = scope;
+    if (row.kind === "standing" && typeof user === "string" && typeof chat === "string" &&
+        (!scope.definition || scope.definition === "character")) {
       const rawKey = scope.key ?? scope.entity ?? row.id;
-      const match = byChatLookup.get(`${user}\0${chat}\0${rawKey.toLowerCase()}`);
+      if (typeof rawKey !== "string") continue;
+      const key = rawKey.toLowerCase().replace(/^st-/, "");
+      const match = byChatLookup.get(`${user}\0${chat}\0${key}`);
       if (match) {
         const canonicalKey = `character:${match.id}`;
         const dedupKey = `${user}\0${chat}\0${canonicalKey}`;
-        const nextScope = { ...scope, key: canonicalKey, entity: match.id, definition: scope.definition ?? "character" };
-        const needsScopeUpdate = scope.key !== canonicalKey || scope.entity !== match.id;
-        const needsTitleUpdate = !row.title || RAW_TITLE_RE.test(row.title) || row.title.toLowerCase() === rawKey.toLowerCase();
-        const nextTitle = needsTitleUpdate ? match.name : row.title;
-        const shouldArchiveDup = seenCanonical.has(dedupKey) && row.archived === 0;
-        seenCanonical.add(dedupKey);
-        if (needsScopeUpdate || nextTitle !== row.title || shouldArchiveDup) {
+        const nextScope = { ...scope, key: canonicalKey, entity: match.id, definition: "character" };
+        const nextTitle = !row.title || RAW_TITLE_RE.test(row.title) || row.title.toLowerCase().replace(/^st-/, "") === key
+          ? match.name : row.title;
+        // Only a newer live session can displace an active one.
+        const archived = Boolean(row.archived);
+        const nextArchived = archived || seenCanonical.has(dedupKey);
+        if (!archived) seenCanonical.add(dedupKey);
+        if (scope.key !== canonicalKey || scope.entity !== match.id || scope.definition !== "character" ||
+            nextTitle !== row.title || nextArchived !== archived) {
           await tx.run(
-            "UPDATE rph_catalog_sessions SET scope_json = $1, title = $2, archived = $3 WHERE id = $4",
-            [JSON.stringify(nextScope), nextTitle ?? match.name, shouldArchiveDup ? 1 : row.archived, row.id],
+            "UPDATE rph_catalog_sessions SET scope = ($1::text)::jsonb, title = $2, archived = $3 WHERE id = $4",
+            [JSON.stringify(nextScope), nextTitle, nextArchived, row.id],
           );
+          changedSession ??= { id: row.id, updatedAt: row.updated_at };
           canonicalizedCharacters++;
         }
+        continue;
       }
     }
 
-    // 2. Auto-title raw `talk-<uuid>` / untitled sessions from the first user message in `rph_entries`.
+    // 2. Inspect only the first twelve durable records, preserving any human title.
     const rawTitle = (row.title ?? "").trim();
-    if (!rawTitle || RAW_TITLE_RE.test(rawTitle) || (RAW_TITLE_RE.test(row.id) && rawTitle === row.id)) {
-      let humanTitle = "";
-      const hasEntries = await tx.get<{ ok: number }>(
-        "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'rph_entries'",
-      );
-      if (hasEntries) {
-        const firstEntries = await tx.all<{ data_json: string }>(
-          "SELECT data_json FROM rph_entries WHERE session_id = $1 AND kind = 'pi.message' ORDER BY id ASC LIMIT 8",
-          [row.id],
-        ).catch(() => []);
-        for (const entry of firstEntries) {
-          try {
-            const parsed = JSON.parse(entry.data_json) as { role?: string; content?: unknown };
-            if (parsed.role && parsed.role !== "user") continue;
-            if (typeof parsed.content === "string") {
-              humanTitle = deriveShortTitle(parsed.content);
-            } else if (Array.isArray(parsed.content)) {
-              const textBlock = parsed.content.find((b) => b && typeof b === "object" && (b as { type?: string }).type === "text") as { text?: string } | undefined;
-              if (textBlock?.text) humanTitle = deriveShortTitle(textBlock.text);
-            }
-            if (humanTitle) break;
-          } catch {
-            warnings.push(`Could not parse entry JSON while auto-titling session ${row.id}.`);
-          }
-        }
+    if (!hasEntries || (rawTitle && !RAW_TITLE_RE.test(rawTitle))) continue;
+    const entries = await tx.all<{ record: string }>(
+      "SELECT record FROM rph_entries WHERE session_id = $1 ORDER BY id ASC LIMIT 12",
+      [row.id],
+    );
+    for (const entry of entries) {
+      let title: string;
+      try {
+        title = userTitle(JSON.parse(entry.record));
+      } catch {
+        warnings.push(`Could not parse entry JSON while auto-titling session ${row.id}.`);
+        continue;
       }
-      if (humanTitle) {
-        await tx.run("UPDATE rph_catalog_sessions SET title = $1 WHERE id = $2", [humanTitle, row.id]);
-        autoTitledSessions++;
-      }
+      if (!title) continue;
+      await tx.run("UPDATE rph_catalog_sessions SET title = $1 WHERE id = $2", [title, row.id]);
+      changedSession ??= { id: row.id, updatedAt: row.updated_at };
+      autoTitledSessions++;
+      break;
     }
   }
-
-  return { canonicalizedCharacters, autoTitledSessions };
+  return { canonicalizedCharacters, autoTitledSessions, ...(changedSession && { changedSession }) };
 }
 
 /**

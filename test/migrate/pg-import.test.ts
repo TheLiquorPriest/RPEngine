@@ -1,11 +1,15 @@
+// W2. Exercise both import orders against the embedded harness's PostgreSQL schema.
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SessionCatalog } from "rp-harness";
+import { makeBed } from "../app/helpers";
+import { compose } from "../../src/app/compose";
 import { openRpePostgres } from "../../src/app/postgres";
-import { importSqliteRpeToPostgres, readPgMigrationImports } from "../../src/migrate/postgres";
+import { importSqliteRpeToPostgres, postProcessImportedSessions, readPgMigrationImports } from "../../src/migrate/postgres";
 
 function sha256(file: string): string {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -73,7 +77,7 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
         `INSERT INTO "character" (n, user, chat, id, name, name_key, created) VALUES (7, 'u1', 'chat-1', 'c-20', 'Bram Holloway', 'bram holloway', 1700000000400)`,
       );
       legacy.run(
-        "INSERT INTO talk (user, id, chat, opened) VALUES ('u1', 'talk-a1b2c3d4', 'chat-1', 1700000000500)",
+        "INSERT INTO talk (user, id, chat, opened) VALUES ('u1', 'talk-a1b2c3d4-1234-4078-bcab-123456789abc', 'chat-1', 1700000000500)",
       );
       legacy.run(
         "INSERT INTO effect_intent (id, user, owner, op, idx, path, body) VALUES (15, 'u1', 'turn-1', 'write', 0, '/world', '{\"ok\":true}')",
@@ -88,40 +92,23 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       // 2. Boot a real zero-DBA PostgreSQL cluster and apply all 134 RPE tables.
       const rt = await openRpePostgres({ dataDir: dir });
       try {
-        // Seed RPH catalog table to test character canonicalization + talk auto-titling.
-        await rt.db.exec(`
-          CREATE TABLE IF NOT EXISTS rph_catalog_sessions (
-            id TEXT PRIMARY KEY,
-            kind TEXT NOT NULL,
-            title TEXT,
-            scope_json TEXT NOT NULL,
-            archived BIGINT NOT NULL DEFAULT 0,
-            updated_at BIGINT NOT NULL DEFAULT 0
-          );
-          CREATE TABLE IF NOT EXISTS rph_entries (
-            session_id TEXT NOT NULL,
-            id BIGINT NOT NULL,
-            kind TEXT NOT NULL,
-            data_json TEXT NOT NULL,
-            PRIMARY KEY (session_id, id)
-          );
-        `);
-        await rt.db.run(
-          "INSERT INTO rph_entries (session_id, id, kind, data_json) VALUES ($1, 1, 'pi.message', $2)",
-          ["talk-a1b2c3d4", JSON.stringify({ role: "user", content: "Investigating the harbor vault" })],
-        );
-        await rt.db.run(
-          "INSERT INTO rph_catalog_sessions (id, kind, title, scope_json, archived, updated_at) VALUES ($1, 'standing', $2, $3, 0, 200)",
-          ["sess-char-primary", "character-c-20", JSON.stringify({ user: "u1", chat: "chat-1", key: "character-c-20" })],
-        );
-        await rt.db.run(
-          "INSERT INTO rph_catalog_sessions (id, kind, title, scope_json, archived, updated_at) VALUES ($1, 'standing', $2, $3, 0, 100)",
-          ["sess-char-dup", "bram-holloway", JSON.stringify({ user: "u1", chat: "chat-1", key: "bram-holloway" })],
-        );
-        await rt.db.run(
-          "INSERT INTO rph_catalog_sessions (id, kind, title, scope_json, archived, updated_at) VALUES ($1, 'assistant', $2, $3, 0, 300)",
-          ["talk-a1b2c3d4", "talk-a1b2c3d4", JSON.stringify({ user: "u1", chat: "chat-1", talk: "talk-a1b2c3d4" })],
-        );
+        // SessionCatalog.open installs both RPH's durable and catalog tables on this handle.
+        const catalog = await SessionCatalog.open(dir, { pg: rt.handle });
+        const talk = "talk-a1b2c3d4-1234-4078-bcab-123456789abc";
+        const scope = { user: "u1", chat: "chat-1" };
+        const base = { archived: false, createdAt: 10, dbPath: sqlitePath, meta: {} };
+        for (const [id, key, updatedAt] of [["sess-char-primary", "character-c-20", 200], ["sess-char-dup", "bram-holloway", 100]] as const) {
+          await catalog.upsertSession({ ...base, id, kind: "standing", title: key, scope: { ...scope, key }, updatedAt });
+        }
+        await catalog.upsertSession({ ...base, id: talk, kind: "assistant", title: talk, scope: { ...scope, talk }, updatedAt: 300 });
+        const entries = [
+          { id: 1, kind: "pi.assistant", model: [{ role: "assistant", content: "A different message" }] },
+          { id: 2, kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Investigating the harbor vault" }] }] },
+        ];
+        for (const entry of entries) {
+          await rt.db.run("INSERT INTO rph_entries (session_id, id, conversation_id, commit_seq, record) VALUES ($1, $2, 1, $2, $3)",
+            [talk, entry.id, JSON.stringify(entry)]);
+        }
 
         // 3. Run one-way non-destructive import.
         const first = await importSqliteRpeToPostgres({ sqlitePath, db: rt.db });
@@ -147,23 +134,25 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
         expect(insertedChange?.id).toBe(43);
 
         // Verify character session canonicalization and duplicate archival.
-        const primarySess = await rt.db.get<{ title: string; scope_json: string; archived: number }>(
-          "SELECT title, scope_json, archived FROM rph_catalog_sessions WHERE id = 'sess-char-primary'",
-        );
-        expect(primarySess?.title).toBe("Bram Holloway");
-        expect(JSON.parse(primarySess!.scope_json).key).toBe("character:c-20");
-        expect(primarySess?.archived).toBe(0);
-
-        const dupSess = await rt.db.get<{ archived: number }>(
-          "SELECT archived FROM rph_catalog_sessions WHERE id = 'sess-char-dup'",
-        );
-        expect(dupSess?.archived).toBe(1);
-
-        // Verify talk-<uuid> session auto-titled from talk row.
-        const talkSess = await rt.db.get<{ title: string }>(
-          "SELECT title FROM rph_catalog_sessions WHERE id = 'talk-a1b2c3d4'",
-        );
-        expect(talkSess?.title).toBe("Investigating the harbor vault");
+        expect(await catalog.getSession("sess-char-primary")).toMatchObject({
+          title: "Bram Holloway", scope: { ...scope, key: "character:c-20", entity: "c-20", definition: "character" }, archived: false,
+        });
+        expect(await catalog.getSession("sess-char-dup")).toMatchObject({ scope: { key: "character:c-20" }, archived: true });
+        expect((await catalog.getSession(talk))?.title).toBe("Investigating the harbor vault");
+        // A more recently archived alias must not displace the one live session.
+        await catalog.updateSession("sess-char-dup", { archived: true });
+        for (const [id, entry, title] of [
+          ["talk-bacdef", { kind: "message", model: [{ role: "user", content: "The keeper's map" }] }, "The keeper's map"],
+          ["talk-abcdef", { kind: "pi.user", data: { text: "A quiet crossing" } }, "A quiet crossing"],
+        ] as const) {
+          await catalog.upsertSession({ ...base, id, kind: "assistant", title: id, scope, updatedAt: 400 });
+          await rt.db.run("INSERT INTO rph_entries (session_id, id, conversation_id, commit_seq, record) VALUES ($1, 1, 1, 1, $2)", [id, JSON.stringify({ id: 1, ...entry })]);
+          expect((await rt.db.tx(tx => postProcessImportedSessions(tx))).autoTitledSessions).toBe(1);
+          expect((await catalog.getSession(id))?.title).toBe(title);
+        }
+        expect((await catalog.getSession("sess-char-primary"))?.archived).toBeFalse();
+        expect(await rt.db.tx(tx => postProcessImportedSessions(tx))).toEqual({ canonicalizedCharacters: 0, autoTitledSessions: 0 });
+        await catalog.close();
 
         // 4. Re-running import skips immediately based on rpe_pg_migration_import marker.
         const second = await importSqliteRpeToPostgres({ sqlitePath, db: rt.db });
@@ -179,6 +168,36 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+  test("default startup canonicalizes the legacy index that RPH imports after rpe.db", async () => {
+    const bed = await makeBed();
+    try {
+      const dir = join(bed.paths.root, "rph");
+      mkdirSync(dir, { recursive: true });
+      const legacy = new Database(join(bed.paths.root, "rpe.db"), { create: true });
+      seedLegacyRpeSqlite(legacy);
+      legacy.run(`INSERT INTO "character" (user, chat, id, name, name_key, created) VALUES ('u1', 'chat-1', 'c-20', 'Bram Holloway', 'bram holloway', 100)`);
+      legacy.close();
+      const index = join(dir, "index.sqlite");
+      const db = new Database(index, { create: true });
+      db.run("CREATE TABLE sessions (id TEXT, kind TEXT, title TEXT, scope_json TEXT, db_path TEXT, archived INTEGER, created_at INTEGER, updated_at INTEGER, meta_json TEXT)");
+      for (const [key, updated] of [["character-c-20", 200], ["bram-holloway", 100]] as const) {
+        db.run("INSERT INTO sessions VALUES (?, 'standing', ?, ?, ?, 0, 10, ?, '{}')",
+          [key, key, JSON.stringify({ user: "u1", chat: "chat-1", key }), join(dir, key, "session.sqlite"), updated]);
+      }
+      db.close();
+      const before = sha256(index);
+      const composed = compose();
+      const app = await bed.open({ areas: composed.areas });
+      const catalog = composed.rph()!.daemon.catalog;
+      expect(await catalog.getSession("character-c-20")).toMatchObject({ title: "Bram Holloway", scope: { key: "character:c-20" }, archived: false });
+      expect((await catalog.getSession("bram-holloway"))?.archived).toBeTrue();
+      await app.close();
+      expect(app.settled).toBeTrue();
+      expect(sha256(index)).toBe(before);
+    } finally {
+      await bed.remove();
     }
   }, 30_000);
 });

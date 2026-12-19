@@ -84,7 +84,7 @@ describe("the generated types and the API reference", () => {
     const { types, reference } = await generateApi();
     expect(types).toContain('export interface LiveAsk {\n  op: "follow" | "unfollow";\n  chat: string;\n}');
     expect(types).toContain('export type LiveMessage = { type: "following"; chat: string; seq: number } | { type: "events"; chat: string; events: LiveEvent[]; missed?: LiveMissed } | { type: "refused"; message: string };');
-    expect(types).toContain("export interface LiveMissed {\n  from: number;\n  to: number;\n}");
+    expect(types).toContain("/** Inclusive bounds of possible loss. Refresh the named stream or the whole follow when no stream is named. */\nexport interface LiveMissed {\n  from: number;\n  to: number;\n  run?: string;\n  agent?: string;\n  talk?: string;\n  generation?: string;\n}");
     expect(types).toContain("export interface LiveBatch {\n  chat: string;\n  events: LiveEvent[];\n  missed?: LiveMissed;\n}");
     expect(types).toContain('kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } }');
     for (const line of ['export const LIVE_PATH = "/api/v1/live";', 'export const LIVE_PROTOCOL = "rpe.live";', 'export const TOKEN_PROTOCOL_PREFIX = "rpe.token.";', "export const LIVE_TOKEN_ENDED = 4401;"]) expect(types).toContain(line);
@@ -111,7 +111,7 @@ describe("the generated types and the API reference", () => {
     }
     expect(doubled).toEqual([]);
     // Every file that reads the live socket is among them.
-    expect(takers).toEqual(expect.arrayContaining(["src/ui/client.ts", "src/ui/roads.ts", "src/ui/live-model.ts", "src/ui/live-watch.ts", "src/ui/pages/connections/index.tsx", "src/ui/pages/settings/index.tsx"]));
+    expect(takers).toEqual(expect.arrayContaining(["src/ui/client.ts", "src/ui/roads.ts", "src/ui/live/chat-refresh.ts", "src/ui/kept/play/source.ts", "src/ui/kept/play/activity.ts", "src/ui/pages/connections/index.tsx", "src/ui/pages/settings/index.tsx"]));
     // No page keeps a hand copy of a route's shape beside it.
     expect(existsSync(join(ROOT, "src/ui/api.ts"))).toBe(false);
   });

@@ -38,6 +38,7 @@ import { LORE_PROPOSAL_SETTING_DEFS } from "../lore/settings";
 import { MIGRATED_NOTICE, MIGRATED_PART, migratedChat } from "../migrate/briefing";
 import { oldRecord } from "../migrate/old-records";
 import { migrateArea } from "../migrate/area";
+import { postProcessImportedSessions } from "../migrate/postgres";
 import { lastReport } from "../migrate/tables";
 import { goingBackArea } from "../migrate/engine-book";
 import { playArea } from "../play/area";
@@ -108,6 +109,24 @@ export function compose(options: ComposeOptions = {}): Composition {
     settings: reader,
   });
   const rph = rphArea({
+    async finishImport(at, service, changed) {
+      // First startup may have stopped between RPH's import receipt and our cleanup.
+      // A completed pass with no new imports must not read every session again.
+      const owner = at.config.lumiverse.user!;
+      const key = "migration.rphSessions";
+      const warnings: string[] = [];
+      const result = await at.db.tx(async tx => {
+        if (!changed && await tx.get('SELECT 1 FROM meta WHERE "user" = $1 AND key = $2', [owner, key])) return;
+        const report = await postProcessImportedSessions(tx, warnings);
+        await tx.run('INSERT INTO meta ("user", key, value) VALUES ($1, $2, $3) ON CONFLICT ("user", key) DO NOTHING', [owner, key, "done"]);
+        return report;
+      }, { lockKey: "rpe:sqlite:import" });
+      if (!result) return;
+      const { changedSession, ...counts } = result;
+      // Publish the committed catalog to Chord followers without moving it in recency order.
+      if (changedSession) await service.daemon.catalog.touchSession(changedSession.id, { updatedAt: changedSession.updatedAt });
+      at.log.info("Processed imported RPH sessions.", { ...counts, warnings: warnings.length });
+    },
     faux: Array.isArray(options.harness?.models) ? options.harness.models : undefined,
     resolveChatFolders: (user, chat) => turn.turns()?.chats.folders(user, chat) ?? null,
     resolveDefaultModel: async (ask) => {

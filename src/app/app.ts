@@ -3,9 +3,11 @@
 // data folder, migrating the database and mounting every area, and `start` makes it listen. An area
 // reaches the app through `App` and nothing else.
 
+import { lstat, mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { RuntimeControl } from "./recovery/runtime";
 import { operationRoot } from "./recovery/operation";
-import { ownerOnlyFolder } from "./disk";
+import { OWNER_ONLY_FOLDER, ownerOnlyFolder, writeWhole } from "./disk";
 import type { JsonValue, Log } from "rp-harness/contracts";
 import type { PgDb } from "../store/postgres";
 import { openRpePostgres, type PostgresHandle, type PostgresStorageStatus, type RpePostgresRuntime } from "./postgres";
@@ -349,6 +351,15 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   let migrated: MigrationOutcome;
   try {
     migrated = await migrate(db, migrations, { user, version, backups: options.check === true ? null : paths.backups, now });
+    // The independent service pre-start script must not rely on a frozen legacy rpe.db.
+    const folder = join(paths.root, "pg");
+    await mkdir(folder, { recursive: true, mode: OWNER_ONLY_FOLDER });
+    const info = await lstat(folder);
+    if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) throw new Error("Unsafe PostgreSQL state folder.");
+    await ownerOnlyFolder(folder);
+    const row = await db.get<{ version: number }>("SELECT COALESCE(MAX(version), 0) AS version FROM migration");
+    const build = runningBuild.state === "verified" && runningBuild.id === version ? runningBuild.identity.version : version;
+    await writeWhole(join(folder, "schema-state.json"), JSON.stringify({ schemaVersion: row!.version, build }));
     await guardSwitches(db);
   } catch (error) {
     await pg.close();
@@ -569,8 +580,12 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
         };
         try {
           if (starting !== null) await wait(starting, "start");
+          let rphStopped: Promise<void> | undefined;
           for (const area of [...mounted].reverse()) {
-            if (area.stopping !== undefined) await wait(hook(area, "stopping"), "stopping", area.name);
+            if (area.stopping === undefined) continue;
+            const stopped = hook(area, "stopping");
+            if (area.name === "rph") rphStopped = stopped;
+            await wait(stopped, "stopping", area.name);
           }
           const server = running;
           running = null;
@@ -581,16 +596,17 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
           if (recovery) await wait(recovery.drained(), "runtime control");
           await wait(builds.drained(), "update");
           answers.close();
-          // Even after expiry, fence both writers now. A queued write may still need the pool for a
-          // fold. Only the queue's own settlement releases its database and the pool.
-          const database = writes.close().then(async () => {
+          // Expiry bounds close(), but the shared cluster must outlive both outstanding
+          // writes and RPH's catalog refreshes, session migration and worker shutdown.
+          const indexStopped = index.close();
+          const database = Promise.all([writes.close(), rphStopped, indexStopped]).then(async () => {
             try {
               await pg.close();
             } finally {
               await workers.close();
             }
           });
-          await Promise.all([wait(database, "database and workers"), wait(index.close(), "index")]);
+          await Promise.all([wait(database, "database and workers"), wait(indexStopped, "index")]);
           settled = !elapsed && !failed && performance.now() < deadline;
         } finally {
           builds.withdraw();

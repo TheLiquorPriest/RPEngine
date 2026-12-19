@@ -4,9 +4,9 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const RELEASE_SH = resolve(import.meta.dir, "../../scripts/release.sh");
 const TEST_AUTHOR_NAME = "Example Maintainer";
@@ -66,7 +66,18 @@ async function makeTempRepo(options: { withReleaseFiles?: boolean } = {}): Promi
 
   await writeFile(join(repo, "VERSION"), "1.2.3.4.00\n");
   await writeFile(join(repo, "CHANGELOG.md"), "## 1.2.3.4.00\n\n- Added pre-build hygiene scan.\n");
+  // Exercise the real release gates in the synthetic repository, including their source inputs.
+  const sources = [
+    "scripts/check-plan-manifest.ts", "src/turn/ledger.ts", "src/store/store.ts",
+    "src/store/projections/index.ts", "src/story/routes.ts", "src/play/due.ts", "src/turn/rooms/controls.ts",
+  ];
   if (options.withReleaseFiles) {
+    sources.push("scripts/build-identity.ts", "scripts/proof/gate/pin.ts", "scripts/proof/route/pin.ts",
+      "src/shared/build-identity.ts", "src/shared/json.ts");
+    const harness = join(repo, "node_modules/rp-harness");
+    await mkdir(harness, { recursive: true });
+    await writeFile(join(harness, "CHANGELOG.md"), '## 1.2.3.4.00 "Tide" (alpha), 1 Nov 2026\n\nA change.\n');
+    await writeFile(join(harness, "names.json"), JSON.stringify({ series: { "1.2": "Harbour" }, releases: { "1.2.3": "Coast" }, builds: ["Tide"] }));
     await writeFile(join(repo, ".gitignore"), ".verify/\n.verify.last-cut\ndist/\n");
     await mkdir(join(repo, "docs"), { recursive: true });
     await writeFile(join(repo, "docs", "guide.md"), "# Guide\n");
@@ -77,9 +88,14 @@ async function makeTempRepo(options: { withReleaseFiles?: boolean } = {}): Promi
     await writeFile(join(repo, "spindle.json"), JSON.stringify({ name: "example-ext", version: "0.0.0" }, null, 2) + "\n");
     await writeFile(join(repo, "package.json"), JSON.stringify({ name: "example-pkg", version: "0.0.0", type: "module", engines: { bun: ">=1.0.0" }, bin: {} }, null, 2) + "\n");
   }
+  for (const path of sources) {
+    await mkdir(dirname(join(repo, path)), { recursive: true });
+    await copyFile(resolve(import.meta.dir, "../..", path), join(repo, path));
+  }
   git(repo, ["add", "."]);
   git(repo, ["commit", "-q", "-m", "Initial release commit"]);
 
+  if (options.withReleaseFiles) git(repo, ["tag", "-a", "v1.2.3.4.00-alpha", "-m", "Tide"]);
   const hookPath = join(repo, ".git", "hooks", "pre-push");
   await rm(hookPath, { force: true });
   return { root, repo, hookPath };
@@ -246,7 +262,7 @@ done
 
     for (const noRg of ["", "1"]) {
       const poisoned = run([RELEASE_SH, "cut", "alpha", "--dry-run"], repo, {
-        BUN: fakeBun,
+        BUN: fakeBun, RPH_REPO: repo,
         TEST_DIST_POISON: join(homeDir, "secret-project"),
         LRE_NO_RG: noRg || undefined,
       });
@@ -256,11 +272,11 @@ done
     }
 
     const clean = run([RELEASE_SH, "cut", "alpha", "--dry-run"], repo, {
-      BUN: fakeBun,
+      BUN: fakeBun, RPH_REPO: repo,
       TEST_DIST_POISON: "",
       TEST_DS_STORE_POISON: join(homeDir, "ignored-finder-meta"),
     });
-    expect(clean.code).toBe(0);
+    expect(clean.code, clean.err).toBe(0);
     expect(clean.out).toContain("dry run: the tree is in");
     expect(existsSync(join(repo, ".verify", ".tree", "dist", "rpe.js"))).toBe(true);
     expect(existsSync(join(repo, ".verify", ".tree", "LICENSE"))).toBe(true);

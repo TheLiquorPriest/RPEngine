@@ -93,15 +93,34 @@ function compareBuilds(a, b) {
   return 0;
 }
 function assertNoSchemaDowngrade(targetDir, targetBuild, expectedSchema) {
-  const stored = readSchemaVersion(join(data, "rpe.db"));
+  const state = read(join(data, "pg", "schema-state.json"));
+  const stored = state === null ? readSchemaVersion(join(data, "rpe.db")) : JSON.parse(state);
+  if (state !== null) {
+    check(stored && Number.isSafeInteger(stored.schemaVersion) && stored.schemaVersion >= 0 &&
+      typeof stored.build === "string" && stored.build.trim().length > 0);
+  }
   if (!stored) return;
   if (typeof expectedSchema === "number" && Number.isSafeInteger(expectedSchema) && stored.schemaVersion > expectedSchema) {
     throw Error("Refusing unsafe schema downgrade.");
   }
   const manifestRaw = stat(targetDir) ? read(join(targetDir, "rpe.files.json")) : null;
-  const targetSchema = manifestRaw ? JSON.parse(manifestRaw).schemaVersion : undefined;
+  const manifest = manifestRaw ? JSON.parse(manifestRaw) : null;
+  const targetSchema = manifest?.schemaVersion;
   if (typeof targetSchema === "number" && Number.isSafeInteger(targetSchema) && stored.schemaVersion > targetSchema) {
     throw Error("Refusing unsafe schema downgrade.");
+  }
+  // A packaged release's build id is a commit prefix. Its ordered version is in
+  // the identity covered by the target's own statement.
+  const header = "ui/_runtime/identity.json";
+  if (state !== null && manifest?.files?.[header] && /^[0-9a-f]{8,40}$/.test(targetBuild)) {
+    const raw = read(join(targetDir, header));
+    check(manifest.build === targetBuild && raw && sha(raw) === manifest.files[header]);
+    const release = JSON.parse(raw);
+    if (release.state === "verified") {
+      check(release.id === targetBuild && release.identity.commit.startsWith(targetBuild));
+      targetBuild = release.identity.version;
+      check(typeof targetBuild === "string" && /^\d+\.\d+\.\d+\.\d+\.\d{2}$/.test(targetBuild));
+    }
   }
   const cmp = stored.build && targetBuild ? compareBuilds(stored.build, targetBuild) : null;
   if (cmp !== null && cmp > 0) {

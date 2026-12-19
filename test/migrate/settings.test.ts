@@ -40,7 +40,7 @@ const LUMIAH_OWN = [
 ];
 
 /** Today's settings files in the fixture, as a user who changed `own` of LumiAH's left them: and the engine's Settings → Time with its conversation tick at one minute. */
-async function changeToday(fixture: Fixture, own: readonly { path: string[]; value: unknown }[] = LUMIAH_OWN): Promise<void> {
+async function changeToday(fixture: Fixture, own: readonly { path: string[]; value: unknown }[] = LUMIAH_OWN, progressMs = 45_000): Promise<void> {
   const lumiah = join(fixture.userFolder, "harness/settings.json");
   await writeFile(lumiah, JSON.stringify({ ...(JSON.parse(await readFile(lumiah, "utf8")) as object), own }));
   const engine = join(fixture.userFolder, "settings.json");
@@ -57,7 +57,7 @@ async function changeToday(fixture: Fixture, own: readonly { path: string[]; val
   // The runtime's tuning: a time in milliseconds, one the old link kept, and one RPE's stop has no wait for.
   const config = join(fixture.sources.runtime?.configDir ?? "", `${RUNTIME}.json`);
   const doc = JSON.parse(await readFile(config, "utf8")) as { runtime: Record<string, unknown> };
-  doc.runtime.tuning = { buildStartMs: 90_000, commentMs: 8_000, progressMs: 45_000, stallMs: 5_000, stopGraceMs: 1_000 };
+  doc.runtime.tuning = { buildStartMs: 90_000, commentMs: 8_000, progressMs, stallMs: 5_000, stopGraceMs: 1_000 };
   await writeFile(config, JSON.stringify(doc));
 }
 
@@ -87,29 +87,48 @@ describe("today's settings into RPE's config", () => {
       const report = await run(fixture, data, 9);
 
       // In RPE-global.yml: each value as RPE's setting takes it; milliseconds as seconds; every message kept as ~; today's update choice as RPE's.
-      const carriedKeys = { "history.hiddenReadable": true, "limits.turn.tokensIn": 300_000, "limits.turn.tokensOut": 20_000, "limits.turn.toolRounds": 30, "limits.turn.seconds": 180, "limits.turn.depth": 1, "limits.turn.agents": null, "limits.turn.agentsAtOnce": 2, "limits.cachedWeight": 0.2, "results.clipChars": 9_000, "compaction.keepTurns": 5, "jobs.atOnce": 3, "jobs.perRun": 4, "jobs.tokensPerDay": 5_000_000, "jobs.run.tokensIn": 400_000, "jobs.run.tokensOut": 40_000, "history.window": null, "update.restart": true, "service.memory": "1G", "secrets.tracked": true, "secrets.threshold": 0.5, "secrets.narrator.knowledge": "pov", "secrets.narrator.secrets": "omit", "lore.books": ["book-a"], "update.versionWaitSeconds": 90, "lumiverse.stream.commentSeconds": 8, "progress.silenceSeconds": 45 };
+      const retired = {
+        "core.delegation.atOnce": "limits.turn.agentsAtOnce",
+        "core.delegation.depth": "limits.turn.depth",
+        "core.delegation.perRun": "limits.turn.agents",
+        "core.jobs.atOnce": "jobs.atOnce",
+        "core.jobs.budget.tokensIn": "jobs.run.tokensIn",
+        "core.jobs.budget.tokensOut": "jobs.run.tokensOut",
+        "core.jobs.perRun": "jobs.perRun",
+        "core.jobs.tokensPerDay": "jobs.tokensPerDay",
+        "core.loop.clipChars": "results.clipChars",
+        "core.spend.cachedWeight": "limits.cachedWeight",
+        "core.turn.tokensIn": "limits.turn.tokensIn",
+        "core.turn.tokensOut": "limits.turn.tokensOut",
+        "core.turn.toolTurns": "limits.turn.toolRounds",
+        "core.turn.wallMs": "limits.turn.seconds",
+        "core.jobs.budget.wallMs": "jobs.run.seconds"
+      };
+      const carriedKeys = {
+        "history.hiddenReadable": true,
+        "compaction.keepTurns": 5,
+        "history.window": null,
+        "update.restart": true,
+        "service.memory": "1G",
+        "secrets.tracked": true,
+        "secrets.threshold": 0.5,
+        "secrets.narrator.knowledge": "pov",
+        "secrets.narrator.secrets": "omit",
+        "lore.books": [
+          "book-a"
+        ],
+        "update.versionWaitSeconds": 90,
+        "lumiverse.stream.commentSeconds": 8,
+        "progress.silenceSeconds": 45
+      };
       for (const [key, value] of Object.entries(carriedKeys)) expect({ key, value: await setIn(data, key) }).toEqual({ key, value });
-      for (const key of ["limits.turn.calls", "jobs.run.calls", "jobs.run.seconds", "progress.show"]) expect({ key, value: await setIn(data, key) }).toEqual({ key, value: undefined });
+      for (const key of ["limits.turn.calls", "jobs.run.calls", ...Object.values(retired), "progress.show"]) expect({ key, value: await setIn(data, key) }).toEqual({ key, value: undefined });
 
       const settings = report.carried?.settings;
       if (settings === undefined) throw new Error("a real run carries the settings");
       expect([...settings.carried].sort((a, b) => a.from.localeCompare(b.from))).toEqual([
-        { from: lumiah("core.delegation.atOnce"), to: global("limits.turn.agentsAtOnce") },
-        { from: lumiah("core.delegation.depth"), to: global("limits.turn.depth") },
-        { from: lumiah("core.delegation.perRun"), to: global("limits.turn.agents") },
-        { from: lumiah("core.jobs.atOnce"), to: global("jobs.atOnce") },
-        { from: lumiah("core.jobs.budget.tokensIn"), to: global("jobs.run.tokensIn") },
-        { from: lumiah("core.jobs.budget.tokensOut"), to: global("jobs.run.tokensOut") },
-        { from: lumiah("core.jobs.perRun"), to: global("jobs.perRun") },
-        { from: lumiah("core.jobs.tokensPerDay"), to: global("jobs.tokensPerDay") },
-        { from: lumiah("core.loop.clipChars"), to: global("results.clipChars") },
         { from: lumiah("core.session.keepTurns"), to: global("compaction.keepTurns") },
-        { from: lumiah("core.spend.cachedWeight"), to: global("limits.cachedWeight") },
         { from: lumiah("core.story.hidden"), to: global("history.hiddenReadable") },
-        { from: lumiah("core.turn.tokensIn"), to: global("limits.turn.tokensIn") },
-        { from: lumiah("core.turn.tokensOut"), to: global("limits.turn.tokensOut") },
-        { from: lumiah("core.turn.toolTurns"), to: global("limits.turn.toolRounds") },
-        { from: lumiah("core.turn.wallMs"), to: global("limits.turn.seconds") },
         { from: lumiah("transport.connections.oneToolAtATime"), to: global("models, serialTools on each connection named") },
         { from: lumiah("transport.history.count"), to: global("history.window") },
         { from: lumiah("transport.history.keep"), to: global("history.window") },
@@ -124,12 +143,12 @@ describe("today's settings into RPE's config", () => {
         { from: "settings.json: narrator.knowledge", to: global("secrets.narrator.knowledge") },
         { from: "settings.json: narrator.secrets", to: global("secrets.narrator.secrets") },
       ]);
-      // Not carried: today's counts the answers that called tools where RPE's jobs count every model call, and a time of 90.5 seconds is no whole number.
+      // The current registry has no counterpart for retired turn, job, and clipping limits.
       expect([...(settings.notCarried ?? [])].sort((a, b) => a.from.localeCompare(b.from))).toEqual([
         { from: lumiah("core.jobs.budget.toolTurns"), to: "jobs.run.calls", why: "the previous build's counted the answers that called tools; RPE's counts every model call" },
-        { from: lumiah("core.jobs.budget.wallMs"), to: "jobs.run.seconds", why: "jobs.run.seconds takes a whole number, at least 0, or ~ for no limit, not 90.5." },
+        ...Object.entries(retired).map(([path, to]) => ({ from: lumiah(path), to, why: "RPE declares no setting " + to })),
         { from: lumiah("core.reply.progress"), to: "progress.show", why: "the previous build's, off, showed no progress line; RPE's least still shows the one that keeps a silent turn alive" },
-      ]);
+      ].sort((a, b) => a.from.localeCompare(b.from)));
       // Archived: what steered only an old engine, named with why; the runtime's stop wait is named as having no counterpart.
       expect([...(settings.archived ?? [])].map((s) => s.from).sort()).toEqual([lumiah("core.session.summarizeAtTokens"), lumiah("transport.mcp.callMs"), "runtime home: tuning.stallMs", "settings.json: agents", "settings.json: defaults", "settings.json: helper"].sort());
 
@@ -150,10 +169,10 @@ describe("today's settings into RPE's config", () => {
       expect(settings.noHome).toContain("settings.json: time");
 
       const text = reportText(report);
-      expect(text).toContain("  harness/settings.json: core.turn.wallMs → RPE-global.yml: limits.turn.seconds");
+      expect(text).toContain("  harness/settings.json: core.turn.wallMs (RPE's limits.turn.seconds: RPE declares no setting limits.turn.seconds)");
       expect(text).toContain("\nSettings RPE has a like setting for that means something else or takes no such value, not carried (kept in the backup):\n");
       expect(text).toContain(`\n  harness/settings.json: core.jobs.budget.toolTurns (RPE's jobs.run.calls: the previous build's counted the answers that called tools; RPE's counts every model call)\n`);
-      expect(text).toContain("Your settings: RPE-global.yml: 29 setting(s) carried; 3 not carried, as RPE's like setting means something else or takes no such value; 6 archived in the backup, as they steered only an old engine, each named with why; ");
+      expect(text).toContain("Your settings: RPE-global.yml: 15 setting(s) carried; 17 not carried, as RPE's like setting means something else or takes no such value; 6 archived in the backup, as they steered only an old engine, each named with why; ");
     } finally {
       await fixture.remove();
     }
@@ -163,27 +182,27 @@ describe("today's settings into RPE's config", () => {
     const fixture = await buildFixture("operator");
     try {
       await rm(join(fixture.userFolder, STRAY));
-      await changeToday(fixture);
+      await changeToday(fixture, LUMIAH_OWN.filter((p) => p.path.join(".") !== "transport.history.keep"));
       const data = join(fixture.root, "rpe-data");
       await run(fixture, data, 9);
-      // In RPE since: the tool answers clipped shorter.
+      expect(await setIn(data, "history.window")).toBe(30);
+      // The user changed the progress interval locally. The source now keeps all history.
       const config = dataPaths(data).globalConfig;
-      await writeFile(config, withKeyAt(await readFile(config, "utf8"), ["results", "clipChars"], 5_000, config));
-      // On today's side since: the clip, the summaries' kept turns and the turn's time, each changed; the turn's time lifted.
+      await writeFile(config, withKeyAt(await readFile(config, "utf8"), ["progress", "silenceSeconds"], 5, config));
       await changeToday(fixture, [
-        ...LUMIAH_OWN.filter((p) => !["core.loop.clipChars", "core.session.keepTurns", "core.turn"].includes(p.path.join("."))),
-        { path: ["core", "loop", "clipChars"], value: 8_000 },
+        ...LUMIAH_OWN.filter((p) => p.path.join(".") !== "core.session.keepTurns"),
         { path: ["core", "session", "keepTurns"], value: 4 },
-        { path: ["core", "turn"], value: { tokensIn: 300_000, tokensOut: 20_000, toolTurns: 30, wallMs: null } },
-      ]);
+      ], 8_000);
       const second = await run(fixture, data, 10);
 
-      // RPH's limits.turn.seconds takes `~`, so the turn's time lifted today is written as `~`.
-      expect({ clip: await setIn(data, "results.clipChars"), keepTurns: await setIn(data, "compaction.keepTurns"), time: await setIn(data, "limits.turn.seconds") }).toEqual({ clip: 5_000, keepTurns: 4, time: null });
+      expect(await setIn(data, "progress.silenceSeconds")).toBe(5);
+      expect(await setIn(data, "compaction.keepTurns")).toBe(4);
+      expect(await setIn(data, "history.window")).toBeNull();
+      expect(await setIn(data, "limits.turn.seconds")).toBeUndefined();
       const settings = second.carried?.settings;
-      expect(settings?.keptInRpe).toEqual([{ from: lumiah("core.loop.clipChars"), to: global("results.clipChars") }]);
-      expect(settings?.carried).toEqual(expect.arrayContaining([{ from: lumiah("core.session.keepTurns"), to: global("compaction.keepTurns") }, { from: lumiah("core.turn.wallMs"), to: global("limits.turn.seconds") }]));
-      expect(reportText(second)).toContain("  RPE-global.yml: results.clipChars (the previous build's harness/settings.json: core.loop.clipChars)");
+      expect(settings?.keptInRpe).toEqual([{ from: "runtime home: tuning.progressMs", to: global("progress.silenceSeconds") }]);
+      expect(settings?.carried).toEqual(expect.arrayContaining([{ from: lumiah("core.session.keepTurns"), to: global("compaction.keepTurns") }, { from: lumiah("transport.history.keep"), to: global("history.window") }]));
+      expect(reportText(second)).toContain("  RPE-global.yml: progress.silenceSeconds (the previous build's runtime home: tuning.progressMs)");
     } finally {
       await fixture.remove();
     }

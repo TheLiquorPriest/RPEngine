@@ -2,13 +2,14 @@
 // Mounts cleanly on default compose() with zero opt-in startup flags and drains on app.close().
 import type { McpDomainAction } from "rp-harness";
 import { carryForwardLegacySessions } from "./carry-forward";
-import type { Area } from "../../app";
+import type { App, Area } from "../../app";
 import { RPH_CHORD_KIND, rphRoutes } from "./routes";
 import { createRphService, type RphHostToolBinding, type RphService } from "./service";
 
 export type { RphService } from "./service";
 
 export interface RphAreaOptions {
+  finishImport(app: App, service: RphService, changed: boolean): Promise<void>;
   faux?: import("./service").RphServiceOptions["faux"];
   resolveChatFolders?: (user: string, chat: string) => Promise<{ character: string; chat: string } | null> | { character: string; chat: string } | null;
   resolveDefaultModel?: import("./service").RphServiceOptions["resolveDefaultModel"];
@@ -22,7 +23,7 @@ export interface RphAreaHandle {
   service(): RphService | null;
 }
 
-export function rphArea(options: RphAreaOptions = {}): RphAreaHandle {
+export function rphArea(options: RphAreaOptions): RphAreaHandle {
   let ready = Promise.resolve();
   let service: RphService | null = null;
   let closeLinks: (() => void) | undefined;
@@ -31,7 +32,7 @@ export function rphArea(options: RphAreaOptions = {}): RphAreaHandle {
     name: "rph",
     liveKinds: [RPH_CHORD_KIND],
     async mount(app) {
-      service = await createRphService({
+      const current = await createRphService({
         app,
         faux: options.faux,
         resolveChatFolders: options.resolveChatFolders,
@@ -39,12 +40,26 @@ export function rphArea(options: RphAreaOptions = {}): RphAreaHandle {
         hostTools: options.hostTools,
         domainMcpActions: options.domainMcpActions,
       });
-      ready = carryForwardLegacySessions({ app, service }).then(() => {}, error => {
-        app.log.warn("Legacy session indexing failed.", { error: String(error) });
-      });
-      const mounted = rphRoutes(() => service, app.live);
-      closeLinks = mounted.closeLinks;
-      app.routes.add("rph", mounted.routes);
+      service = current;
+      try {
+        // Join the daemon's in-flight SQLite scan before competing for the same catalog ids.
+        const native = await current.daemon.migrateLegacy();
+        await options.finishImport(app, current, native.indexed > 0 || (native.imported ?? 0) > 0);
+        const mounted = rphRoutes(() => service, app.live);
+        closeLinks = mounted.closeLinks;
+        app.routes.add("rph", mounted.routes);
+        ready = carryForwardLegacySessions({ app, service: current }).then(async carried => {
+          if (carried.indexed) await options.finishImport(app, current, true);
+        }).catch(error => {
+          app.log.warn("Legacy session indexing failed.", { error: String(error) });
+        });
+      } catch (error) {
+        // The app only stops areas whose mount completed.
+        closeLinks?.();
+        await current.close();
+        service = null;
+        throw error;
+      }
     },
     async stopping() {
       closeLinks?.();

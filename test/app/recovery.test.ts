@@ -1517,3 +1517,59 @@ test("before-start.mjs refuses unsafe schema downgrade on rollback and allows eq
   expect(await readFile(join(places.current, "rpe.js"), "utf8")).toBe("// old build");
   expect(await Bun.file(places.swapped).exists()).toBeFalse();
 });
+
+test("before-start uses the owner's current PostgreSQL state even with a stale rpe.db and rejects invalid state", async () => {
+  const { preStart } = await import("../../src/app/recovery/unit-prestart");
+  const { realpathSync } = await import("node:fs");
+  const root = realpathSync(bed.paths.root);
+  const build = "4.1.1.3.00";
+  const app = await bed.open({ version: build, areas: compose().areas });
+  const row = await app.db.get<{ v: number }>("SELECT MAX(version) AS v FROM migration");
+  const schemaVersion = row!.v;
+  expect(schemaVersion).toBeGreaterThan(0);
+  await app.close();
+  const state = join(root, "pg", "schema-state.json");
+  expect((await lstat(state)).mode & 0o777).toBe(0o600);
+  expect(await Bun.file(state).json()).toEqual({ schemaVersion, build });
+
+  const places = appCopyPlaces(root);
+  const target = "1234abcd";
+  const header = "ui/_runtime/identity.json";
+  await mkdir(places.current, { recursive: true });
+  await mkdir(dirname(join(places.knownGood, header)), { recursive: true });
+  await writeFile(places.beforeStart, preStart("0".repeat(64)));
+  await writeFile(join(places.current, "rpe.js"), "// current");
+  await writeFile(join(places.knownGood, "rpe.js"), "// rollback");
+  await writeFile(places.swapped, JSON.stringify({ from: target, to: build, starts: 2, at: Date.now() }));
+  const prepare = async (version: string, schema?: number) => {
+    const raw = JSON.stringify({ state: "verified", id: target, identity: { commit: target.padEnd(40, "0"), version } });
+    await writeFile(join(places.knownGood, header), raw);
+    await writeFile(join(places.knownGood, STATEMENT_FILE), JSON.stringify({ build: target, schemaVersion: schema, files: { [header]: sha256(raw) } }));
+  };
+  const attempt = async (reason?: string) => {
+    const proc = Bun.spawn([process.execPath, places.beforeStart, root, "2"], { stdout: "ignore", stderr: "pipe" });
+    const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    if (reason) {
+      expect(code).not.toBe(0);
+      expect(err).toContain(reason);
+    } else expect(code, err).toBe(0);
+    expect(await Bun.file(places.swapped).exists()).toBe(!!reason);
+    expect(await readFile(join(places.current, "rpe.js"), "utf8")).toBe(reason ? "// current" : "// rollback");
+  };
+
+  await prepare(build, schemaVersion - 1);
+  await attempt("Refusing unsafe schema downgrade");
+  const legacy = new Database(join(root, "rpe.db"), { create: true });
+  legacy.run("PRAGMA user_version = 1");
+  legacy.close();
+  await attempt("Refusing unsafe schema downgrade");
+  await prepare("4.1.1.2.00");
+  await attempt("Refusing unsafe schema downgrade");
+  await prepare(build, schemaVersion);
+  for (const invalid of [{ schemaVersion: 1.5, build }, { schemaVersion, build: 2 }, null]) {
+    await writeFile(state, JSON.stringify(invalid));
+    await attempt("Unsafe service transition");
+  }
+  await writeFile(state, JSON.stringify({ schemaVersion, build }));
+  await attempt();
+}, 30_000);
