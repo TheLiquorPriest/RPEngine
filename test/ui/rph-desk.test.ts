@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { connectRphDaemon, type EntryRecord, type PendingApproval, type SessionSnapshot, type SessionSummary } from "rp-harness/client";
-import { useConversationRead } from "rp-harness/ui";
+import { EntryRow, useConversationRead } from "rp-harness/ui";
 import { CHAT } from "./recorded";
 import { previewLink } from "../../dev/preview/ui/mock-rph";
 import { handTimers } from "./kept/bed";
@@ -32,9 +32,9 @@ test("a worded receipt undoes once and the preview identifies the affected recor
     },
   };
   const slots = rpeSlots(client);
-  const session = {} as SessionSnapshot;
+  const session = { view: { docs: {} } } as SessionSnapshot;
   const receipt = { changes: [7], worded: [{ change: 7, op: "rename", words: "Named the lighthouse" }] };
-  const entry = { id: 3, model: [{ role: "toolResult", toolName: "places", details: { receipt } }] } as unknown as EntryRecord;
+  const entry = { id: 3, model: [{ role: "toolResult", toolName: "places", content: [], details: { receipt } }] } as unknown as EntryRecord;
   const call = { id: 2, model: [{ role: "assistant", content: [{ type: "toolCall", id: "a", name: "places" }] }] } as unknown as EntryRecord;
   expect(slots.renderToolCard!(call, session, new Map())).toBeNull();
   expect(slots.renderToolCard!({ ...entry, model: [] }, session)).toBeNull();
@@ -60,6 +60,43 @@ test("a worded receipt undoes once and the preview identifies the affected recor
   } finally {
     await act(() => render(null, root));
     dom.close();
+  }
+});
+
+test("a receipt keeps both paired steps and their raw output alongside Undo", async () => {
+  const catalog = await connectRphDaemon({ openLink: previewLink });
+  const client = await catalog.openSession("lamp-" + CHAT);
+  const dom = openPage();
+  const slots = rpeSlots({ async rawJson<T>() { return { change: 7, undone: false } as T; } });
+  const entry = { id: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [
+    { type: "toolCall", id: "read", name: "world_search", arguments: { query: "beacon" } },
+    { type: "toolCall", id: "write", name: "world_apply", arguments: { title: "West light" } },
+  ] }] } as unknown as EntryRecord;
+  const result = (id: number, toolCallId: string, toolName: string, text: string, details?: unknown) =>
+    ({ id, kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId, toolName, details,
+      content: [{ type: "text", text }] }] }) as unknown as EntryRecord;
+  const pairedResults = new Map([
+    ["read", result(2, "read", "world_search", "One beacon found.")],
+    ["write", result(3, "write", "world_apply", "Renamed the beacon.", { receipt: { changes: [7], summary: "Harbor chart" } })],
+  ]);
+  try {
+    await act(() => render(h(EntryRow, { client, session: client.getSnapshot(), slots, entry, pairedResults }), document.body));
+    const steps = dom.document.querySelectorAll("details.tool.tool-step");
+    expect(steps.map(step => step.querySelector(".tool-title")?.textContent)).toEqual(["World search: beacon", "World apply: West light"]);
+    expect(steps.map(step => step.querySelector(".tool-status")?.textContent)).toEqual(["Completed", "Completed"]);
+    expect(steps[0].querySelector(".tool-raw")?.textContent).toContain("One beacon found.");
+    const raw = steps[1].querySelector("details.tool-raw")!;
+    expect(raw.querySelector("summary")?.textContent).toBe("Request & raw output");
+    expect(raw.querySelectorAll("pre").map(pre => pre.textContent)).toEqual(['{\n  "title": "West light"\n}', "Renamed the beacon."]);
+    const receipt = dom.document.querySelector(".rpe-receipt")!;
+    expect(receipt.closest("details")).toBeNull();
+    expect(receipt.textContent).toContain("It changed: Harbor chart");
+    expect(receipt.querySelector("button")?.textContent).toBe("Undo");
+  } finally {
+    await act(() => render(null, document.body));
+    dom.close();
+    await client.close();
+    await catalog.close();
   }
 });
 

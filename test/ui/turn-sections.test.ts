@@ -5,13 +5,14 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import { sectionListSource, sectionModules } from "../../scripts/ui/pages";
-import type { HaltedTurn, TurnReply } from "../../src/shared/api";
+import type { HaltedTurn, TurnLedgerReply, TurnReply } from "../../src/shared/api";
 import type { RpeClient } from "../../src/ui/client";
 import { HaltedOffer } from "../../src/ui/halted";
 import { applyRead, EMPTY_HISTORY, type RunNode, runsOf } from "../../src/ui/live/types";
 import { parseNoticeLines } from "../../src/ui/notice-words";
 import { NO_FOLDER, readCarried, readTurns, TurnsView, type TurnsViewProps, TURN_SECTIONS, turnKindWords, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
 import { turnRunTitle } from "../../src/ui/pages/turns/parts";
+import { LedgerTurnView } from "../../src/ui/pages/turns/ledger-view";
 import { spansOf } from "../../src/ui/turn-model";
 import { AUTHOR, CHAT, EARLIER, earlierTurn, T0, turnAt } from "./recorded";
 import { expand, textOf } from "./vnodes";
@@ -24,6 +25,22 @@ function view(turn: TurnReply, over: Partial<TurnViewProps> = {}): string {
 const change = (id: number, op: string, over: Partial<TurnReply["changes"][number]["changes"][number]> = {}) => ({ id, ord: id, op, value: { coin: 2 }, by: "gm", applied: true, reports: [], source: "gm" as const, standing: "established" as const, precision: "exact" as const, job: null, ...over });
 
 describe("the Turn page's sections", () => {
+  test("the reply credits only parts with a recorded writer", () => {
+    const opening = { part: "Opening", order: 1, by: null, beats: [], releasedAt: T0, length: 7, writerWords: "At sea.", playedForUser: null };
+    const ledger: TurnLedgerReply = {
+      chat: CHAT, turn: "turn-1", state: "settled", releasedAt: T0, usage: turnAt().usage, wholeFiles: [], engineOff: false,
+      message: { id: "msg-1", kind: "new", text: "Look for the light.", whole: false, workflow: null, target: null, feedback: null, received: T0, speaker: null, swipe: null },
+      outline: { window: "outline", present: false, locked: false, beats: [] }, names: { author: { displayName: "The Author" } },
+      parts: [opening, { ...opening, part: "Crossing", order: 2, by: { id: "a", definition: "author" } }],
+      pieces: [], said: [], saidToPeople: [], hours: [], spots: [], owed: [], objections: [], promises: [], trials: [],
+      improvised: [], landedOtherwise: [], overwrittenLater: [], faults: [],
+    };
+    const text = textOf(expand(h(LedgerTurnView, { ledger, now: T0, onBack() {} })));
+    expect(text).toContain("Opening · out at");
+    expect(text).toContain("Crossing, by The Author");
+    expect(text).not.toContain("by Unknown");
+  });
+
   test("a section file added appears in the list, and the list stands in the order the sections declare", () => {
     const source = sectionListSource([...sectionModules(), "lanes-extra"]);
     expect(source).toContain('import { section as lanesExtraSection } from "./lanes-extra";');

@@ -50,7 +50,7 @@ test("the work that stands is counted, with how much of the reply went out and w
 });
 
 test("a point names its call and the tools it called; Discard says what it drops before it does, by what went out", () => {
-  expect(pointWords({ call: 3, at: Date.UTC(2031, 2, 4, 9, 28), tools: ["world_query", "world_apply"] })).toMatch(/^Call 3 · .+ · world_query, world_apply$/);
+  expect(pointWords({ call: 3, at: new Date(2031, 2, 4, 21, 28).getTime(), tools: ["world_query", "world_apply"] })).toBe("Call 3 · 03/04/2031, 9:28 PM · world_query, world_apply");
   expect(pointWords({ call: 4, at: Date.UTC(2031, 2, 4, 9, 29), tools: [] })).toMatch(/· wrote$/);
   expect(discardWords(halted({}))).toBe("Discarding drops this turn's work and its changes that were not yet applied.");
   expect(discardWords(halted({ shown: "The lamp turns." }))).toBe("Discarding ends this offer: the reply as far as it went out, and its changes, stand.");

@@ -11,7 +11,7 @@ import type { ConnectionShown, Effort, GoOnAsk, GoOnReply, HaltedTurn, ResumePoi
 import { replyOf, type RpeClient } from "./client";
 import { EffortSelect, effortsForModel, ModelPicker, type ModelPickerModel } from "./model-picker";
 import { replyErrorWords } from "./live/turn-words";
-import { clock, counted, duration, errorWords, limitCount, limitName, num } from "./words";
+import { counted, duration, errorWords, limitCount, limitName, num, when } from "./words";
 
 /** The line that heads the offer: why the turn stopped before it finished. */
 export function haltedHead(h: HaltedTurn): string {
@@ -46,7 +46,7 @@ export function haltedWork(h: HaltedTurn): string {
 
 /** A point to go back to: its call, when, and the tools it called. */
 export function pointWords(p: ResumePoint): string {
-  return `Call ${p.call} · ${clock(p.at)} · ${p.tools.length === 0 ? "wrote" : p.tools.join(", ")}`;
+  return `Call ${p.call} · ${when(p.at)} · ${p.tools.length === 0 ? "wrote" : p.tools.join(", ")}`;
 }
 
 /** What Discard this attempt does, said in place before it does it. */

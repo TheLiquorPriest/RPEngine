@@ -22,6 +22,7 @@ export const COMPONENTS_CSS = `
 .lre-btn.danger:hover:not(:disabled){background:var(--lre-neg-soft)}
 .lre-btn.ghost{background:transparent;border-color:transparent}
 .lre-btn.ghost:hover:not(:disabled){background:var(--lre-hover);border-color:transparent}
+.lre-btn[aria-current=page]{background:var(--lre-accent-soft);color:var(--lre-accent-text);border-color:color-mix(in srgb,var(--lre-accent) 45%,transparent);font-weight:600}
 .lre-btn.block{width:100%}
 .lre-btn.small{padding:var(--lre-s1) 10px;font-size:var(--lre-fs-sm)}
 .lre-btn[aria-busy=true]{cursor:progress}

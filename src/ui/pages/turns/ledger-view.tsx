@@ -630,12 +630,12 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
         <Section id="the-reply" title="The reply">
           <ul class="rpe-plain lre-stack" data-reply-parts>
             {ledger.parts.map((part) => {
-              const by = part.by === null ? "Unknown" : nameEntryOf(ledger, part.by.key ?? part.by.definition, { definition: part.by.definition, plays: part.by.plays ?? null }).displayName;
+              const by = part.by === null ? null : nameEntryOf(ledger, part.by.key ?? part.by.definition, { definition: part.by.definition, plays: part.by.plays ?? null }).displayName;
               const tables = tablesForPart(ledger, part);
               return (
                 <li key={part.part} class="rpe-entry" data-reply-part={part.part}>
                   <p class="rpe-line">
-                    <strong>{`${part.part}, by ${by}`}</strong>
+                    <strong>{part.part}{by === null ? "" : `, by ${by}`}</strong>
                     {" · "}
                     <span>{part.releasedAt !== null ? `out at ${when(part.releasedAt)}` : "not out yet"}</span>
                     {tables.length > 0 ? tables.map((t) => <span key={t}>{` · Played at ${t}`}</span>) : null}

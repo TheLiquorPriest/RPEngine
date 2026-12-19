@@ -41,8 +41,13 @@ test("a mounted stage releases the whisper when the reader changes and never exp
   const session = await client.openSession("story-" + CHAT);
   const page = openPage();
   const root = document.body;
+  const names = new Map([["character:pilot", "West Pier Pilot"]]);
+  const scene = { ...session, async listRoomsForActor(ask: Parameters<SessionClient["listRoomsForActor"]>[0]) {
+    const rooms = await session.listRoomsForActor(ask);
+    return ask.actorId === director.id ? [...rooms, room("play/director/character:pilot", ["director", "character:pilot"])] : rooms;
+  } };
   const mount = async (actor: typeof director) => {
-    await act(() => render(<Stage key={actor.id} {...{ actor, session, director, author }}
+    await act(() => render(<Stage key={actor.id} session={scene} {...{ actor, names, director, author }}
       chat={CHAT} revision={0} table={false} />, root));
     for (let i = 0; i < 3; i++) await act(async () => { await Bun.sleep(0); });
   };
@@ -52,6 +57,7 @@ test("a mounted stage releases the whisper when the reader changes and never exp
     expect(root.textContent).toContain("Spot the cut");
     expect(root.textContent).toContain("Private whisper · Members only");
     expect(root.textContent).toContain("Director & Referee");
+    expect(page.document.querySelectorAll("select option").map(o => o.textContent)).toEqual(["Referee", "West Pier Pilot"]);
     expect(root.textContent).toContain("In character · Table speech");
     expect(root.textContent).toContain("The ferryman is still out of sight.");
     expect(root.textContent).toContain("Let the fog lift");
@@ -59,6 +65,7 @@ test("a mounted stage releases the whisper when the reader changes and never exp
     await mount(author);
     expect(root.textContent).toContain("The second bell");
     expect(root.textContent).not.toContain("Private whisper");
+    expect(root.textContent).not.toContain("West Pier Pilot");
     expect(root.textContent).not.toContain("ferryman");
     const child = await session.openChild(author.conversationId);
     const side = child;
@@ -242,5 +249,7 @@ test("only five named people on this stage lead the perspective list", () => {
   expect(shown.more).toContain(director);
   expect(shown.more).toContain(cast[0]);
   expect([shown.onStage, shown.inWorld, shown.more.length]).toEqual([7, 28, 25]);
-  expect(perspectives(actors, stage, []).primary).toEqual([]);
+  const changing = perspectives(actors, room("play/quay", cast.slice(2, 8).map(a => a.id)), []);
+  expect(changing.primary).toEqual(cast.slice(2, 7));
+  expect(changing.onStage).toBe(6);
 });

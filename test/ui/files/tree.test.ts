@@ -200,7 +200,7 @@ describe("the earlier versions of deleted files, and the pins of every level", (
     // A pin of a file that is gone is listed, not dropped, and has no way to open it; a character's pin is not unpinned here.
     expect(elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Open it")).toHaveLength(3);
     expect(elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Unpin")).toHaveLength(3);
-    press(tree, "Read them again");
+    press(tree, "Refresh");
     expect(calls).toEqual(["read"]);
 
     const { client, asked } = askingClient();

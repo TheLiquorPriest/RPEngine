@@ -103,9 +103,23 @@ function cards(client: Client, entry: EntryRecord, name: string) {
   return cards;
 }
 
+// EntryRow replaces its entire tool section when the slot returns a card.
+// Keep each call paired by id, including siblings that have no receipt.
+function toolStepSummary(name: string, args: Record<string, unknown>, result: EntryRecord | undefined, running: boolean) {
+  const label = name.replace(/[_.-]+/g, " ").trim().replace(/^./, c => c.toUpperCase());
+  const subject = Object.values(args).find((v): v is string => typeof v === "string" && !!v.trim());
+  const title = subject ? label + ": " + cut(subject.trim().replace(/\s+/g, " "), 48) : label;
+  const message = result?.model?.[0];
+  const output = message?.role === "toolResult" ? message : undefined;
+  const status = result ? output?.isError ? "Failed" : "Completed" : running ? "Running…" : "Interrupted";
+  const tone = output?.isError ? " err" : !result && !running ? " warn" : "";
+  const text = output?.content.map(block => block.type === "text" ? block.text : "[Image]").join("\n").trim();
+  return { title, status, tone, text, data: result?.data ?? output?.details };
+}
+
 export function rpeSlots(client: Client, extra?: ComponentChildren): RphUiSlots<ComponentChildren> {
   return {
-    renderToolCard(entry, _session, pairedResults) {
+    renderToolCard(entry, session, pairedResults) {
       const message = entry.model?.[0];
       const calls = message?.role === "assistant" ? message.content.filter(part => part.type === "toolCall") : [];
       const found = cards(client, entry, calls.map(c => c.name).join(", ") || "Tool");
@@ -113,7 +127,32 @@ export function rpeSlots(client: Client, extra?: ComponentChildren): RphUiSlots<
         const result = pairedResults?.get(call.id);
         if (result) found.push(...cards(client, result, call.name));
       }
-      return found.length ? found : null;
+      if (!found.length) return null;
+      if (!calls.length) return found;
+      const live = session.view.docs["pi.live"];
+      const running = isRecord(live) && !!live.run;
+      return <>
+        <div class="tool-steps">{calls.map(call => {
+          const result = pairedResults?.get(call.id);
+          const args = call.arguments ?? {};
+          const step = toolStepSummary(call.name, args, result, running);
+          return <details class="tool tool-step" key={call.id} data-rph="tool-step">
+            <summary>
+              <span class="tool-title">{step.title}</span>
+              <small class={"tool-status" + step.tone}>{step.status}</small>
+            </summary>
+            <div class="tool-body">
+              {step.text && <div class="tool-result-preview">{step.text}</div>}
+              <details class="tool-raw">
+                <summary>Request &amp; raw output</summary>
+                <pre>{JSON.stringify(args, null, 2)}</pre>
+                {result && <pre>{step.text || JSON.stringify(step.data ?? {}, null, 2)}</pre>}
+              </details>
+            </div>
+          </details>;
+        })}</div>
+        {found}
+      </>;
     },
     renderApprovalPreview: item => <Preview item={item} />,
     renderHeaderBadges: () => extra ?? null,

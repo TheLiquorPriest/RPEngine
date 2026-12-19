@@ -1508,7 +1508,7 @@ export function CastView(props: CastViewProps) {
           {part("uncast", "Not cast yet", of(null))}
         </>
       )}
-      {shown.list === null ? null : <p class="rpe-meta">{counted(characters.length, "character")}</p>}
+      {characters.length > 0 && <p class="rpe-meta">{counted(characters.length, "character")}</p>}
     </div>
   );
 }

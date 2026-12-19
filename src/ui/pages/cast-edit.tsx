@@ -185,7 +185,6 @@ export function SourceLine(props: FormProps & { source: SourceBindingRow }) {
           Take it away
         </Button>
       </div>
-      <span class="rpe-meta">{s.ref}</span>
       <div class="lre-inline rpe-wrap">
         <label class="lre-field">
           <span class="label">The side of it that it defines</span>

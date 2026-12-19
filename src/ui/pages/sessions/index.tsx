@@ -71,8 +71,9 @@ function Library({ chat, catalog, open }: { chat: string; catalog: CatalogClient
   const page = useRead(() => studioPage(catalog, chat, kind, limit, before), [catalog, chat, kind, limit, before, revision]);
   const rows = page.value?.filter(row => row.kind === kind && row.scope.chat === chat);
   const last = rows?.at(-1);
-  const current = new Set(seats?.map(a => a.id));
-  const earlier = rows?.filter(row => row.scope.key && current.has(row.scope.key));
+  const current = new Set(seats?.map(a => castKey(a.id)));
+  const hasSeat = (row: SessionSummary) => current.has(castKey(row.scope.key || row.id));
+  const earlier = rows?.filter(hasSeat);
   return <>
     <div class="lre-inline rpe-wrap" role="group" aria-label="Session kind">
       {(Object.keys(titles) as Kind[]).map(k => <Button key={k} current={kind === k}
@@ -80,7 +81,7 @@ function Library({ chat, catalog, open }: { chat: string; catalog: CatalogClient
     </div>
     {page.problem && <p role="alert">{page.problem}</p>}
     {page.loading ? <p role="status">Reading sessions…</p> : <ul class="rpe-plain lre-list">
-      {rows?.filter(row => !row.scope.key || !current.has(row.scope.key)).map(row => row.kind === "standing" ? <StandingSessionCard key={row.id} row={row} open={open} names={names} /> :
+      {rows?.filter(row => !hasSeat(row)).map(row => row.kind === "standing" ? <StandingSessionCard key={row.id} row={row} open={open} names={names} /> :
         <li key={row.id} class="lre-listrow">
         <button class="lre-listrow-hit" onClick={() => open(row.id)}>
           <span class="lre-listrow-content"><span class="lre-listrow-text"><strong class="lre-listrow-title">

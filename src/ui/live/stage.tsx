@@ -23,7 +23,7 @@ export function perspectives(actors: ActorSummary[], room: RoomSummary | undefin
   const cast = actors.filter(a => /^(character|ensemble):/.test(castKey(a.id)));
   const members = new Set(room?.members);
   const listed = new Set(people?.flatMap(p => p.character ? ["character:" + p.character] : [p.name]));
-  const seated = cast.filter(a => people ? listed.has(castKey(a.id)) || listed.has(a.name) : members.has(a.id));
+  const seated = cast.filter(a => people?.length ? listed.has(castKey(a.id)) || listed.has(a.name) : members.has(a.id));
   const referee = actors.find(a => a.id === "referee");
   const primary = seated.filter(a => !a.name.startsWith("Unnamed ")).slice(0, 5);
   const more = actors.filter(a => a !== referee && !primary.includes(a));
@@ -280,7 +280,7 @@ export function Stage({ session, catalog, names, people, actor, director, author
       {knots.length > 1 && <select aria-label="Whisper with" value={whisper?.id}
         onChange={e => focus(e.currentTarget.value)}>{knots.map(room =>
           <option value={room.id}>{room.members.filter(id => id !== actor.id).map(id =>
-            actorName(snapshot.actors.find(a => a.id === id), names)).join(" & ")}</option>)}</select>}
+            actorLabel(id, names, snapshot.actors.find(a => a.id === id)?.name)).join(" & ")}</option>)}</select>}
       {whisper && speech(whisper)}
       <Outline compact {...{ session, snapshot, author, turn, chat, revision }} />
     </div>

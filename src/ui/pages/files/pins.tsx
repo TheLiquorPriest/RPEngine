@@ -158,7 +158,7 @@ export function PinsSection(props: PinsActions & { pins: PinsShown | null; busy:
         </ul>
       )}
       <Button size="sm" variant="ghost" onClick={props.onReadPins}>
-        Read them again
+        Refresh
       </Button>
     </div>
   );

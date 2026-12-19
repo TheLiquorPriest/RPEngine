@@ -68,6 +68,12 @@ const RICH: CharacterReply = {
 };
 
 describe("the Cast page", () => {
+  test("an empty cast has one empty state without a redundant count", () => {
+    const { text } = view({ list: { ...CAST, characters: [] } });
+    expect(text).toContain("No character yet");
+    expect(text).not.toContain("0 characters");
+  });
+
   test("lists every character with its casting, where its record came from and what it holds, struck counted apart", () => {
     const { tree, text, pressed } = view({ list: CAST });
     expect(text).toContain("Odile Holt");
@@ -414,6 +420,9 @@ describe("the Cast page", () => {
       ["entry:e-9", "gone"],
     ]);
     expect(section(tree, "lore")).toContain("changed since the base was drawn");
+    expect(section(tree, "lore")).toContain("Odile Holt");
+    expect(section(tree, "lore")).not.toContain("card-odile");
+    expect(section(tree, "lore")).toContain("e-9");
     expect(section(tree, "lore")).toContain("gone from Lumiverse");
     expect(section(tree, "owns")).toContain("At the toll house.");
     expect(section(tree, "owns")).toContain("Wait for the reeve to leave.");
