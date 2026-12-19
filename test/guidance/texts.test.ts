@@ -1,272 +1,393 @@
-// The words of the shipped guidance (`4.01-tasks.md` §4.76 (d), plan §10.3, §17.2): `TURN.md` reads
-// intent first, then what the Author begins from, then decides how the turn is run, in that order;
-// each shipped behaviour is asked for once, in the one home `homes.ts` gives it. Each row's marker
-// phrase stands on one line of its home and in no other shipped file (except lines that name the
-// home), and is shown to fail on a scratch copy that repeats the ask elsewhere or loses it.
+// CORE-LOGIC-SPEC §§4–7, 9 and 11. Read the shipped definitions through RPH,
+// keeping the expected grants independent of the files and of each other.
+import { afterAll, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createGuidanceResolver, guidanceText, parseFrontmatter, parseYaml, renderTemplate, resolveShippedGuidanceDir } from "rp-harness";
+import { API } from "typescript/unstable/async";
+import * as ts from "typescript/unstable/ast";
+import {
+  BLUEPRINT_SKILLS, CANONICAL_16_ROLES, CANONICAL_20_WORKFLOWS, CANONICAL_40_SKILLS,
+  CORE_SKILLS, RPE_V5_TOOL_NAMES, RPH_BUILTIN_TOOL_NAMES, STUDIO_SKILLS,
+} from "./rpe-v5-tools";
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { changed, openSet, type OpenSet, shippedTexts } from "./set";
-import { HOMES, type Row } from "./homes";
+const GUIDANCE_ROOT = process.env.RPE_GUIDANCE_DIR ?? resolve(import.meta.dir, "../../guidance");
+const project = resolve(import.meta.dir, "../..");
+const guidance = createGuidanceResolver({ shipped: GUIDANCE_ROOT });
+afterAll(() => guidance.close());
 
-const SHIPPED = shippedTexts();
+function inventory(pattern: string, cwd = GUIDANCE_ROOT) {
+  return [...new Bun.Glob(pattern).scanSync({ cwd, dot: true, onlyFiles: true })].sort();
+}
 
-/** A text as the checks compare it: lower case, every run of white space one space. */
-const flat = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+const files = inventory("**/*");
+const read = (path: string) => readFileSync(resolve(GUIDANCE_ROOT, path), "utf8");
+const all = files.map(path => path + "\n" + read(path)).join("\n");
+const exact = (folder: string, expected: string[]) =>
+  expect(files.filter(path => path.startsWith(folder + "/"))).toEqual(expected.map(path => folder + "/" + path).sort());
 
-/** The lines of a text, flattened, none empty. */
-const linesOf = (text: string): string[] => text.split("\n").map(flat).filter((line) => line !== "");
+function includes(path: string, ...phrases: string[]) {
+  const body = read(path);
+  for (const phrase of phrases) expect(body.includes(phrase), path + " needs " + phrase).toBe(true);
+}
 
-/** What a home is called in a line that names it, so that the line may repeat what the home asks. */
-const NAMES: Record<string, string[]> = {
-  "TURN.md": ["turn.md"],
-  "WRITING.md": ["writing.md"],
-  "SIMULATION.md": ["simulation.md"],
-  "ALL-AGENTS.md": ["all-agents.md", "file for every agent"],
-  "PRESET.md": ["preset.md"],
-  ".agents/author/system-prompt.md": ["author's definition", "author/system-prompt.md"],
-  ".agents/co-writer/system-prompt.md": ["co-writer's definition", "co-writer/system-prompt.md"],
-  ".agents/gm/system-prompt.md": ["gm's definition", "gm/system-prompt.md"],
-  ".agents/co-gm/system-prompt.md": ["co-gm's definition", "co-gm/system-prompt.md"],
-  ".agents/director/system-prompt.md": ["director's definition", "director/system-prompt.md"],
-  ".agents/clerk/system-prompt.md": ["clerk's definition", "clerk/system-prompt.md"],
-  ".agents/keeper/system-prompt.md": ["keeper's definition", "keeper/system-prompt.md"],
-  ".agents/narrator/system-prompt.md": ["narrator's definition", "narrator/system-prompt.md"],
-  ".agents/editor/system-prompt.md": ["editor's definition", "editor/system-prompt.md"],
-  ".agents/character/system-prompt.md": ["character's definition", "character/system-prompt.md"],
-  ".agents/ensemble/system-prompt.md": ["ensemble's definition", "ensemble/system-prompt.md"],
-  ".agents/historian/system-prompt.md": ["historian's definition", "historian/system-prompt.md"],
-  ".agents/indexer/system-prompt.md": ["indexer's definition", "indexer's instructions", "indexer/system-prompt.md"],
-  ".agents/assistant/system-prompt.md": ["assistant's definition", "assistant/system-prompt.md"],
-  ".prompts/skills.md": ["skills.md"],
-  ".rules/improvising.md": ["improvising rule", "improvising.md"],
-  ".rules/perceptions.md": ["perceptions rule", "perceptions.md"],
-  "workflows/line.md": ["line.md", "workflow `line`"],
-  "workflows/scene.md": ["scene.md", "workflow `scene`"],
-  "workflows/production.md": ["production.md", "workflow `production`"],
-  "workflows/skip.md": ["skip.md", "workflow `skip`"],
-  "workflows/ruling.md": ["ruling.md", "workflow `ruling`"],
-  ".skills/outline/SKILL.md": ["skill `outline`"],
-  ".skills/table/SKILL.md": ["skill `table`"],
-  "workflows/edited.md": ["edited.md", "workflow `edited`"],
-  "workflows/earlier.md": ["earlier.md", "workflow `earlier`"],
-  "workflows/unplayed.md": ["unplayed.md", "workflow `unplayed`"],
-  "workflows/no-premise.md": ["no-premise.md", "workflow `no-premise`"],
-  "workflows/base-older.md": ["base-older.md", "workflow `base-older`"],
-  "workflows/swipe.md": ["swipe.md", "workflow `swipe`"],
-  "workflows/delete.md": ["delete.md", "workflow `delete`"],
-};
+function document(path: string) {
+  const doc = parseFrontmatter(read(path));
+  expect(doc.disabled, path).toBe(false);
+  expect(doc.body.trim(), path).toMatch(/\w+\s+\w+/);
+  return doc;
+}
 
-/**
- * Each worded row of `homes.ts` by the start of its behaviour, with a marker phrase unique to one
- * line of its home file in the shipped set.
- */
-const WORDED: { row: string; markers: string[] }[] = [
-  { row: "The intent record, first", markers: ["write it down as your intent record, marked the way the reply contract says"] },
-  { row: "Saying how the turn is run in one line", markers: ["say how the turn is run, in one line after your intent record"] },
-  { row: "Choosing how a turn is run by what its reply carries", markers: ["choose by what the reply carries for the story, not by habit"] },
-  { row: "A turn the story turns on is planned", markers: ["the story turns on this reply - a choice that will be carried"] },
-  { row: "A reply that is dialogue alone", markers: ["from someone on stage whose words may go out as the reply"] },
-  { row: "Before the reply, the GM and referees", markers: ["before the reply, the gm and the referees write what decides the story"] },
-  { row: "Reading the reply as it went out and bringing the story's record", markers: ["your work comes after a reply: the turn owes you its record, and nobody waits on you"] },
-  { row: "Adding to the player model", markers: ["what you learned of what the player enjoys or will not accept, in the player model"] },
-  { row: "Keeping where the story is going in the Author's notebook", markers: ["where the story is going, in your notebook's part `course`"] },
-  { row: "When a scene ends, and when a chapter turns", markers: ["a scene ends when the place, the time or the company changes", "a chapter turns when the story would turn a page"] },
-  { row: "Starting the mapping, indexing and summarizing jobs", markers: ["mapping the prompt, with the agent `mapper`", "indexing lore, with the agent `indexer`"] },
-  { row: "Writing a turn's steps down with `todo`", markers: ["write the steps down with `todo` and tick them as you go"] },
-  { row: "Composing what others are sent", markers: ["what others are sent** is yours to compose"] },
-  { row: "Settling a turn once the reply is out", markers: ["when the reply is out, say what the turn owes and to whom (`say` with `for: owed`)"] },
-  { row: "The Author's record of the turn", markers: ["your record of the turn: the intent you read, the workflow you chose"] },
-  { row: "When the player goes on before the last turn is recorded", markers: ["the player has written again, and the last turn's record is not finished"] },
-  { row: "Who writes a reply", markers: ["who writes a reply is yours to decide, reply by reply", "the narrator writes it where this chat's notes on writing, above, ask for a separate voice"] },
-  { row: "Handing a part to the narrator with `write_reply`", markers: ["hand a part over with `write_reply`, naming the beats it tells (`beats`)"] },
-  { row: "One voice, a part at a time", markers: ["a reply of more than one movement is written in parts, by the one narrator"] },
-  { row: "Reading what goes out once", markers: ["read it once as the person it is for will read it. are these people living this moment"] },
-  { row: "What leads when story, lore and rules disagree", markers: ["when the story as told and the recorded game state disagree", "apply it anyway and let the report stand"] },
-  { row: "When whoever rules rolls", markers: ["whoever rules rolls when an outcome is uncertain and it matters, so that chance decides it"] },
-  { row: "Improvising: look first every time", markers: ["improvising is what you do after you have looked, never in place of looking"] },
-  { row: "Perceptions: for every principal", markers: ["a person's whole inner life is built from what they perceive"] },
-  { row: "Saying where a recorded thing comes from", markers: ["when you record something, say in one word where it comes from"] },
-  { row: "The player's character: the player plays", markers: ["the player plays their own character. how far anyone else may play that character is the player's setting, and your start names it"] },
-  { row: "What a window is and how it is kept", markers: ["`let_go` takes a thing out of your later calls and leaves one line"] },
-  { row: "Handing on what an agent holds by its name", markers: ["a retelling loses the words, and is one more copy for you to carry"] },
-  { row: "Asking for one thing out of a long text", markers: ["a reading tool that takes `question` has a reader read the whole and answer you"] },
-  { row: "Splitting work that falls into pieces", markers: ["work that falls into pieces that do not wait on each other is started together"] },
-  { row: "Notes are notes", markers: ["your notes are notes. if something should last"] },
-  { row: "The narrator across turns", markers: ["they are the contract for the reply and the voice of the chat: keep them whole"] },
-  { row: "The GM as the head of Simulation", markers: ["what you ruled, built, set in motion and kept before is before you"] },
-  { row: "The Co-GM as the GM's second", markers: ["your brief says which piece of the world's work is yours, and whom you answer"] },
-  { row: "The Clerk as keeper of the world's record", markers: ["your window `clerk/desk` is yours across turns"] },
-  { row: "The Co-writer leading Story", markers: ["your window `plot` is yours across turns"] },
-  { row: "The director leading Roleplay", markers: ["your window `director/tables` is yours across turns"] },
-  { row: "How a character plays in a scene", markers: ["you are the same person each time you are called on, and you go on from where you left off"] },
-  { row: "An ensemble plays each member as themselves", markers: ["let go of one member's things while you play another"] },
-  { row: "How a table is played", markers: ["a table is where people of the story are played together, each by their own session"] },
-  { row: "The outline: worked back from the end", markers: ["start from where the reply ends, as the part `end`"] },
-  { row: "What an index line holds", markers: ["one of character, place, item, faction, rule, event, concept, style"] },
-  { row: "How a prompt is mapped, with the kinds", markers: ["one slice for each thing a reader would call one thing"] },
-  { row: "Settling both lanes against an edited reply", markers: ["saved differently from what you released"] },
-  { row: "After the player edits an earlier message", markers: ["an earlier reply now shows another swipe"] },
-  { row: "A stretch played without the Author", markers: ["a stretch was played without you"] },
-  { row: "A past nobody has read closely", markers: ["a past nobody has read closely.** when a turn touches it"] },
-  { row: "On a chat with no premise yet", markers: ["a chat with no premise yet.** the story's brief shows none"] },
-  { row: "Redrawing the part of a principal's base", markers: ["a principal's base is older than its source"] },
-  { row: "What is tracked closely and what loosely", markers: ["a level never decides whether a change is applied"] },
-  { row: "Where things are for the Author", markers: ["keep where the story is going in its part `course`, in a line or two"] },
-  { row: "Reading a range for a stated purpose", markers: ["you read the past so that the story can stand on it"] },
-  { row: "Reading and changing the record on the user's word", markers: ["before you say how rpe works, look it up: `docs_search`"] },
-  { row: "Reading a draft as a reader first", markers: ["a draft has been written, and before it goes to the player you read it"] },
-  { row: "On a swipe or regenerate", markers: ["the player wants this reply again. first read what they asked with it"] },
-  { row: "After a deletion", markers: ["do not refer to what was deleted. it did not happen"] },
-  { row: "A skill set out whole before an agent", markers: ["these skills are how this table does each kind of work"] },
-  { row: "Someone who was away comes back", markers: ["someone who was away comes back,** or a long time has passed for them"] },
-  { row: "The company, for the Author", markers: ["you do not do the turn; you run it"] },
-  { row: "What a person may know when spoken to by the Author", markers: ["whatever you say to a person's session is what that person perceived, or could"] },
-  { row: "A moment in which something must be right", markers: ["with no choice at stake that the story will carry"] },
-  { row: "Time passing", markers: ["how far time goes and who spends it with whom; the span tried by the gm"] },
-  { row: "A question out of character", markers: ["answer them plainly, out of character, and leave the story where it is"] },
-  { row: "Lines from a played table", markers: ["do not put a meaning in someone's mouth that they did not have"] },
-  { row: "At a table: whoever referees rules", markers: ["a person says what they attempt, never whether it succeeds"] },
-  { row: "The company, for every agent", markers: ["each concern has one keeper, and yours is you"] },
-  { row: "A session that lasts", markers: ["do it at the end of your work and not between two calls of it"] },
-  { row: "What waits for a session without waking it", markers: ["it is what changed while you were away, so read it before the work you were woken for"] },
-];
+function fields(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Expected a YAML mapping");
+  return Object.fromEntries(Object.entries(value));
+}
 
-const THIS_WAVE = Object.keys(NAMES);
-
-const rowOf = (start: string): Row => {
-  const found = HOMES.filter((row) => row.behaviour.startsWith(start));
-  if (found.length !== 1 || found[0] === undefined) throw new Error(`homes.ts has ${found.length} rows that start "${start}"`);
-  return found[0];
-};
-
-/** Where a marker stands wrongly: not once in its home, or on a line of another file that does not name the home. */
-function misplaced(texts: ReadonlyMap<string, string>, home: string, marker: string): string[] {
-  const out: string[] = [];
-  const inHome = linesOf(texts.get(home) ?? "").filter((line) => line.includes(marker)).length;
-  if (inHome !== 1) out.push(`${home}: "${marker}" is on ${inHome} lines, not one`);
-  for (const [path, text] of texts) {
-    if (path === home || !path.endsWith(".md")) continue;
-    for (const line of linesOf(text)) if (line.includes(marker) && !(NAMES[home] ?? []).some((name) => line.includes(name))) out.push(`${path}: repeats "${marker}"`);
+test("each RPE tool has exactly one guide, and built-ins come from RPH", () => {
+  expect(new Set(RPE_V5_TOOL_NAMES).size).toBe(28);
+  exact(".tools", RPE_V5_TOOL_NAMES.map(name => name + ".md"));
+  const reader = guidanceText(GUIDANCE_ROOT, resolveShippedGuidanceDir());
+  for (const name of RPE_V5_TOOL_NAMES) {
+    const { header, body } = document(".tools/" + name + ".md");
+    expect(header.name).toBe(name);
+    expect(reader.tool(name)).toBe(body.trim());
+    expect(header.description).toMatch(/\S+ \S+/);
+    expect(header.doing).toMatch(/\S/);
+    expect(body.trim().split(/\s+/).length, name).toBeGreaterThan(20);
   }
-  return out;
-}
-
-/** Every worded row against the set. */
-function repeats(texts: ReadonlyMap<string, string>): string[] {
-  return WORDED.flatMap((worded) => {
-    const row = rowOf(worded.row);
-    return worded.markers.flatMap((marker) => misplaced(texts, row.home, marker));
-  });
-}
-
-let set: OpenSet;
-beforeAll(async () => {
-  set = await openSet(SHIPPED);
-});
-afterAll(() => set.close());
-
-describe("TURN.md reads intent, what you begin from, and how the turn is run, in order", () => {
-  const turn = SHIPPED.get("TURN.md") ?? "";
-  const part = (n: number): string => {
-    const at = turn.indexOf(`## ${n}. `);
-    const next = turn.indexOf(`\n## ${n + 1}. `, at);
-    return turn.slice(at, next < 0 ? undefined : next);
-  };
-
-  test("holds patch 4.01's eleven parts in order", () => {
-    const heads = [...turn.matchAll(/^## (\d+)\. (.+)$/gm)].map((m) => [Number(m[1]), m[2]]);
-    expect(heads).toEqual([
-      [1, "Understand what the player wants"],
-      [2, "What you begin from"],
-      [3, "Decide how the turn is run"],
-      [4, "The company"],
-      [5, "The plan"],
-      [6, "The reply"],
-      [7, "The close"],
-      [8, "When the player goes on before the last turn is recorded"],
-      [9, "Scenes and chapters"],
-      [10, "What can wait"],
-      [11, "When the turn is not an ordinary one"],
-    ]);
-  });
-
-  test("the intent record's lines are patch 4.01's six (Wants, Leaves, Scope, Story lane, Engine lane, Needs)", () => {
-    const block = /```\n([\s\S]*?)```/.exec(part(1))?.[1] ?? "";
-    expect(block.split("\n").filter((line) => line !== "").map((line) => line.split(":")[0])).toEqual(["Wants", "Leaves", "Scope", "Story lane", "Engine lane", "Needs"]);
-  });
-
-  test("the workflow is said in one line after the record, and the parts stand in order", () => {
-    expect(flat(part(3))).toContain("say how the turn is run, in one line after your intent record");
-    expect(turn.indexOf("## 3. ")).toBeGreaterThan(turn.indexOf("## 2. "));
-    expect(turn.indexOf("## 2. ")).toBeGreaterThan(turn.indexOf("## 1. "));
-  });
-
-  test("a stretch played without the Author is read and recorded, in passing or as a job, and rules on neither consent nor sources", () => {
-    const stretch = linesOf(SHIPPED.get("workflows/unplayed.md") ?? "").find((line) => line.startsWith("**a stretch was played without you.**")) ?? "";
-    expect(stretch).toContain("in passing or as a job");
-    for (const word of ["gap check", "consent", "source", "invent"]) expect(stretch).not.toContain(word);
-  });
-
-  test("closing a scene and summarizing a stretch are each asked once", () => {
-    expect(linesOf(turn).filter((line) => line.includes("say to the keeper and to the co-writer that the scene has closed"))).toHaveLength(1);
-    expect(linesOf(turn).filter((line) => line.includes("summarizing a stretch of the past that has beats and no summary"))).toHaveLength(1);
-  });
-
-  test("the chapter's turn gives its reason", () => {
-    const lines = linesOf(turn);
-    expect(lines.find((line) => line.includes("a chapter turns when"))).toContain("so that no chapter outgrows");
-  });
+  for (const name of RPH_BUILTIN_TOOL_NAMES) {
+    const path = resolve(resolveShippedGuidanceDir(), ".tools", name + ".md");
+    expect(parseFrontmatter(readFileSync(path, "utf8")).header.description, name).toBeTruthy();
+    expect(files).not.toContain(".tools/" + name + ".md");
+  }
 });
 
-describe("the Author's and company's files are true to patch 4.01", () => {
-  test("the Author's writer is the narrator, whose folder reads ALL-AGENTS, rules, AGENTS and WRITING", async () => {
-    expect((await set.guidance().definition("author"))?.writer).toBe("narrator");
-    const narrator = await set.guidance().definition("narrator");
-    expect(narrator?.reads).toEqual(expect.arrayContaining(["ALL-AGENTS", "rules", "AGENTS", "WRITING"]));
-  });
-
-  test("ALL-AGENTS.md points to the improvising rule and explains every workspace folder", () => {
-    const all = flat(SHIPPED.get("ALL-AGENTS.md") ?? "");
-    expect(all).not.toContain("already in front of you");
-    expect(all).toContain("the improvising rule");
-    const lines = linesOf(SHIPPED.get("ALL-AGENTS.md") ?? "");
-    const line = (start: string): string => lines.find((l) => l.startsWith(start)) ?? "";
-    expect(line("- **this turn's folder**")).toContain("these last as long as their turn or session and no longer");
-    expect(line("- **`persistent-workspace/`**")).toContain("they follow the turn: a swipe or a deleted turn takes back what that turn wrote there");
-    expect(line("- **`workspace/`**")).toContain("they outlast swipes, deleted turns and sessions");
-  });
-
-  test("SIMULATION.md gives the dice their reason", () => {
-    expect(linesOf(SHIPPED.get("SIMULATION.md") ?? "").find((line) => line.startsWith("whoever rules rolls"))).toContain(", so that");
-  });
-
-  test("the GM is called the GM in every shipped file", () => {
-    expect([...SHIPPED].filter(([path, text]) => path.endsWith(".md") && /game master/i.test(text)).map(([path]) => path)).toEqual([]);
-  });
-});
-
-describe("one home for each behaviour", () => {
-  test("every row of homes.ts whose home this wave words has its markers covered", () => {
-    const mine = HOMES.filter((row) => THIS_WAVE.includes(row.home));
-    const covered = new Set(WORDED.map((w) => rowOf(w.row).behaviour));
-    expect(mine.filter((row) => !covered.has(row.behaviour)).map((row) => row.behaviour)).toEqual([]);
-    expect(WORDED.filter((w) => !THIS_WAVE.includes(rowOf(w.row).home)).map((w) => w.row)).toEqual([]);
-  });
-
-  test("each ask is on one line of its home and in no other shipped file but on a line that names the home", () => {
-    expect(repeats(SHIPPED)).toEqual([]);
-  });
-
-  for (const worded of WORDED) {
-    test(`${rowOf(worded.row).home}: "${worded.row}" is found on a scratch copy that repeats it in another file, and when the home loses it`, () => {
-      const row = rowOf(worded.row);
-      const elsewhere = ".skills/economy/SKILL.md";
-      for (const marker of worded.markers) {
-        const repeated = changed(SHIPPED, { [elsewhere]: `${SHIPPED.get(elsewhere)}\n${marker}\n` });
-        expect(misplaced(repeated, row.home, marker)).toEqual([`${elsewhere}: repeats "${marker}"`]);
-        const lost = changed(SHIPPED, { [row.home]: (SHIPPED.get(row.home) ?? "").replace(new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), "xxxx") });
-        expect(misplaced(lost, row.home, marker)).toEqual([`${row.home}: "${marker}" is on 0 lines, not one`]);
-      }
+const listed = [...CORE_SKILLS, ...STUDIO_SKILLS.map(name => "studio/" + name)];
+test("40 distinct craft guides, with active Blueprint fragments outside standing skill lists", () => {
+  expect(new Set(CANONICAL_40_SKILLS).size).toBe(40);
+  const paths = [...listed, ...Object.keys(BLUEPRINT_SKILLS).map(name => "blueprints/" + name)];
+  exact(".skills", paths.map(path => path + "/SKILL.md"));
+  const bodies = new Set<string>();
+  for (const path of paths) {
+    const { body, header } = document(".skills/" + path + "/SKILL.md");
+    expect(header.name).toBe(path.split("/").at(-1)!);
+    expect(header.description).toMatch(/\S+ \S+/);
+    const prose = body.replace(/^#.*$/gm, "").trim();
+    expect(prose.split(/\s+/).length, path).toBeGreaterThan(80);
+    bodies.add(prose);
+  }
+  expect(bodies.size).toBe(40);
+  for (const [name, blueprints] of Object.entries(BLUEPRINT_SKILLS)) {
+    const markdownPath = ".skills/blueprints/" + name + "/SKILL.md";
+    expect(document(markdownPath).header).toMatchObject({
+      blueprints, fragmentId: name, markdownPath, loadCondition: "scene_entity_present",
+      audiences: ["gm_steward", "author_horizon", "workshop_architect"],
     });
+  }
+  includes(".skills/verse/SKILL.md", "scansion", "Invent no facts");
+  includes(".skills/studio/bootstrap/SKILL.md", "AttendanceGraph", "RumorTransmissionGraph");
+  includes(".skills/studio/rpe-rules-hooks/SKILL.md", "evolveState", "BlueprintBudgetFault");
+});
+
+type Role = typeof CANONICAL_16_ROLES[number];
+const company = "say listen window tool_search ";
+const studio = "window tool_search file_read file_write ";
+const gm = company + "world_graph_query canon_check epistemic_query reality_link reality_shift pose_move item_transfer " +
+  "portal_set trial_roll clock_advance bp_invoke picture_draw friction";
+const cast = "recall say listen whisper_bid desk_read desk_write cast_objection write_reply bp_invoke";
+const grants: Record<Role, string> = {
+  author: company + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check write_reply " +
+    "reply_edit reply_release lore_propose picture_draw friction macro_eval bp_invoke desk_read desk_write",
+  "co-writer": company + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check lore_propose friction",
+  gm, "co-gm": gm,
+  narrator: company + "write_reply chronicle_span picture_draw friction",
+  editor: company + "reply_edit chronicle_search canon_check friction",
+  keeper: company + "chronicle_search chronicle_span epistemic_query mind_consolidate growth_propose friction",
+  clerk: company + "world_graph_query canon_check bp_invoke wiki_edit friction",
+  director: company + "epistemic_query pose_move portal_set friction",
+  referee: company + "trial_roll canon_check friction",
+  character: cast, ensemble: cast, understudy: cast,
+  assistant: studio + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check lore_propose " +
+    "macro_eval bp_invoke wiki_edit friction desk_read picture_draw",
+  "workshop-architect": studio + "bp_invoke wiki_edit canon_check world_graph_query macro_eval lore_propose friction",
+  "corpus-excavator": "file_read file_write",
+};
+
+const override = ".agents/character/understudy.md";
+const castSeat = { tier: "cast", layers: [1, 3], rooms: ["play"], presence: "required", canon: "public", desk: "self" };
+const studioSeat = { tier: "studio", rooms: [], outboundMcp: "OwnerGate" };
+const briefed = { layers: [1, 2, 3], scope: "briefed", desk: "read_briefed" };
+const assigned = "assigned_domain_or_place";
+const seats: Record<Role, object> = {
+  author: { rooms: ["company", "table", "play"], knots: "all", desk: "write_all", writer: "narrator" },
+  "co-writer": {},
+  gm: { rooms: ["company", "table"], outboundMcp: "OwnerGate" },
+  "co-gm": { layers: [1, 2, 4], rooms: ["company", "table"], scope: assigned },
+  narrator: briefed, editor: briefed,
+  keeper: { phase: "post_reply", desk: "write_all" },
+  clerk: { layers: [1, 2], phase: "post_reply" },
+  director: { rooms: ["company", "play"], knots: "all" },
+  referee: { layers: [1, 2, 3], rooms: ["table", "play"], scope: "active_scene", knots: "active_scene", desk: "read_scene_cast" },
+  character: { ...castSeat, knots: "own", scope: "self", canon: "public_origin", understudy: override },
+  ensemble: { ...castSeat, knots: "member", scope: "memberEntityId", who: "memberEntityId", desk: "active_who" },
+  understudy: { ...castSeat, knots: "player", scope: "player", understudy: override, modes: ["off", "mind", "spirit", "free"] },
+  assistant: { ...studioSeat, session: "showrunner_desk", scope: "veil", mutations: "approvalPolicy" },
+  "workshop-architect": { ...studioSeat, layers: [1, 2, 4], session: "workshop_forge" },
+  "corpus-excavator": { tier: "studio", layers: ["SourceCorpus", "Staging"], rooms: [], desk: "staging",
+    session: "ingestion", scope: "staging", plane: "worker-terminal" },
+};
+
+const actorLimits = { write_reply: { mode: "line", trusted: true }, bp_invoke: { audience: "pov_actor" } };
+const steward = { bp_invoke: { audience: "gm_steward" } };
+const limits: Partial<Record<Role, object>> = {
+  author: { bp_invoke: { audience: "author_horizon" } },
+  gm: steward, "co-gm": { ...steward, epistemic_query: { scope: assigned, minds: false } },
+  narrator: { chronicle_span: { purpose: "voice" } }, editor: { reply_edit: { released: false } },
+  keeper: { mind_consolidate: { scope: "actor_receipts" } },
+  clerk: { bp_invoke: { audience: "gm_steward", scope: "bookkeeping" } },
+  character: actorLimits, ensemble: actorLimits, understudy: actorLimits,
+  assistant: { bp_invoke: { scope: "read_only" }, file_write: { scope: "drafts" } },
+  "workshop-architect": { bp_invoke: { audience: "workshop_architect" }, file_write: { scope: "workshop" } },
+  "corpus-excavator": { file_read: { scope: "source_and_staging" }, file_write: { scope: "staging" } },
+};
+
+test("16 seats resolve with exact layers, rooms, desks, outbound gates, verbs and restrictions", async () => {
+  const definitions = ["agent.yml", "tools.yml", "skills.yml", "system-prompt.md"];
+  expect(new Set(CANONICAL_16_ROLES).size).toBe(16);
+  exact(".agents", ["character/understudy.md", ...CANONICAL_16_ROLES.flatMap(role => definitions.map(f => role + "/" + f))]);
+  const offered = new Set<string>();
+  const used = new Set<string>();
+  for (const agent of CANONICAL_16_ROLES) {
+    const [identity, tools, skills, prompt] = await Promise.all(definitions.map(async file => {
+      const doc = await guidance.resolve(file, { agent });
+      if (!doc || doc.disabled) throw Error(agent + "/" + file + " missing or disabled");
+      if (file.endsWith(".yml")) expect(doc.header).toEqual(parseYaml(read(".agents/" + agent + "/" + file)));
+      return doc;
+    }));
+    expect(identity.header, agent).toEqual({
+      role: agent, tier: "company", enabled: true, thinkingLevel: expect.stringMatching(/^(medium|high)$/),
+      layers: [1, 2, 3, 4], rooms: ["company"], knots: "none", desk: "read_all", outboundMcp: false, ...seats[agent],
+    });
+    // A Pi AgentDoc.tools array is a closed selection. Unmentioned map keys can inherit grants.
+    const expected = grants[agent].split(" ");
+    const restrictions = limits[agent];
+    const allowed = tools.header.tools;
+    if (!Array.isArray(allowed)) throw Error(agent + " needs a closed tool list");
+    expect(tools.header, agent).toEqual(restrictions ? { tools: allowed, restrictions } : { tools: allowed });
+    expect([...allowed].sort(), agent).toEqual(expected.sort());
+    for (const name of allowed) used.add(name);
+    const entries = fields(skills.header.skills);
+    expect(skills.header).toEqual({ skills: entries });
+    expect(Object.keys(entries).length, agent).toBeGreaterThan(0);
+    for (const [name, level] of Object.entries(entries)) {
+      expect(listed, agent).toContain(name);
+      expect(level).toMatch(/^(listed|always)$/);
+      offered.add(name);
+    }
+    expect(renderTemplate(prompt.body)).toEqual(prompt.body);
+    expect(prompt.body.trim().split(/\s+/).length, agent).toBeGreaterThan(60);
+  }
+  expect([...offered].sort()).toEqual([...listed].sort());
+  expect([...used].sort()).toEqual([...RPE_V5_TOOL_NAMES, ...RPH_BUILTIN_TOOL_NAMES].sort());
+});
+
+test("D165 belongs to independent lives and yields to player agency", async () => {
+  for (const role of ["character", "ensemble"]) {
+    includes(".agents/" + role + "/system-prompt.md", "D165", "Protagonist-Ego", "main character of your own lived life",
+      "pride", "grudges", "leverage", "whisper_bid", "understudy.md");
+  }
+  includes(".agents/ensemble/system-prompt.md", "who = memberEntityId", "carry nothing across", "promotion");
+  includes(".agents/understudy/system-prompt.md", override, "overrides D165");
+  includes(override, "supersedes D165 unconditionally", "off | mind | spirit | free", "No model call",
+    "Interiority only", "@player", "stated words and intent", "delegated open span", 'playedBy: "understudy"',
+    "Channel-1 Thought Firewall", "telepathy_intercept");
+  expect(await guidance.prompt("cast-stakes", {})).toBe("");
+  expect(guidanceText(GUIDANCE_ROOT).prompt("cast-stakes", {})).toBe("");
+  expect(await guidance.prompt("cast-stakes", { pressure: "rent" })).toBe("Material pressure · rent");
+  expect(await guidance.prompt("cast-stakes", { stakes: "home", pressure: "rent", friction: "credit" }))
+    .toBe("Personal stakes · home\nMaterial pressure · rent\nFriction here · credit");
+  includes(".prompts/salience-gate.md", "stateless", "read-only", "raw SensoryReceipt", "trippedStake", "only its raw");
+  includes(".prompts/skills.md", "SKILL.md", "guidanceFragments", "only while active");
+});
+
+test("copy-on-override, company profiles and stable prompt slots", () => {
+  const config = parseYaml(read("RPE-global.yml"));
+  expect(config.schema).toBe("rpe_v5");
+  exact("chat-defaults", ["WORLD.md", "WRITING.md", "SIMULATION.md", "TURN.md", "AGENTS.md"]);
+  exact(".prompts", ["cast-stakes.md", "salience-gate.md", "skills.md"]);
+  exact(".rules", ["perceptions.md", "improvising.md", "sovereignty.md"]);
+  expect(config.stack).toMatchObject({ layered: ["AGENTS"], off: [] });
+  expect(config.promptSlots).toEqual({
+    WORLD_LAW: 1, CRAFT_VOICE: 1, SCENE_FRAME: 2, ACTIVE_CANON: 2, PERSONA: 2, DIRECTOR_NOTE: 2,
+    "OUTLET:*": 2, POST_HISTORY_CRAFT: 3,
+  });
+  const profiles = fields(config.profiles);
+  expect(Object.keys(profiles).sort()).toEqual(["balanced-chapter", "fast-rehearsal", "max-literary"]);
+  const selectors = ["author", "narrator", "gm", "principal_cast", "ensemble", "salience_gate", "excavator"];
+  for (const profile of Object.values(profiles)) {
+    expect(Object.keys(fields(profile)).sort()).toEqual([...selectors].sort());
+    for (const setting of Object.values(fields(profile))) {
+      expect(setting).toEqual({ connectionId: null, modelId: null, effort: expect.stringMatching(/^(low|medium|high|xhigh|max)$/) });
+    }
+  }
+  includes("ALL-AGENTS.md", "0 Shipped Read-Only", "1 User Global", "2 World", "3 Branch/Rehearsal",
+    "Copy-on-Override", "D39", "D58", "off:", "layered:", "D98", "let_go", "drop_to_ref", "bring_back", "handoff");
+  includes("chat-defaults/AGENTS.md", "layered:");
+  includes("chat-defaults/WORLD.md", "Hard Limits (What Never Happens Here)");
+  const truth = read("chat-defaults/SIMULATION.md");
+  expect(truth).toMatch(/1\. Established Story Prose & Settled Rolls.*\n2\. Layer-1 Enduring Canon.*\n3\. Active Tier-1 Blueprint Rules.*\n4\. World-Bound Common Sense/);
+  includes("chat-defaults/SIMULATION.md", "Cold World (0.0)", "Plausible Drama (0.50", "Story First (1.0)",
+    "off | narrative | detailed | simulation", "trial_roll", "TrialCard");
+  includes(".rules/sovereignty.md", "Sovereignty Dial", "Per-Blueprint Granularity", "Settled Rolls");
+});
+
+test("the perceptual membrane applies to improvisation, secrets, memory and literary voice", () => {
+  includes("ALL-AGENTS.md", "Enduring Canon", "Branch History", "Minds & Rumors", "Living Horizons",
+    "Perceptual Membrane", "ProtectedUnknownLock", "{{#secret}}", "unclosed", "twin");
+  includes(".rules/improvising.md", "canon_check", "ProtectedUnknownLock", "LOCKED_UNKNOWN", "spatial_conflict",
+    "conservation", "provisional -> established -> canon");
+  includes(".rules/perceptions.md", ">= 38 dB", "24 dB <= sound < 38 dB", "visual_only", "Channel-1 Thought Firewall",
+    "CognitiveProvenance", "sourceReceiptIds", "syntheticOrigin", "agendaLens", "epistemicChain", "fidelityState",
+    "scar | oath | secret", "warpedFrom");
+  for (const path of ["ALL-AGENTS.md", "chat-defaults/WRITING.md", ".skills/voice/SKILL.md", ".skills/prose-craft/SKILL.md"]) {
+    includes(path, "Anti-Exposition", "Anti-Clinical Voice");
+  }
+  includes("chat-defaults/WRITING.md", "speakerSpans", "speakerEntityId");
+});
+
+test("each of the 20 situations is reachable from TURN and carries its own obligations", () => {
+  expect(new Set(CANONICAL_20_WORKFLOWS).size).toBe(20);
+  exact("workflows", CANONICAL_20_WORKFLOWS.map(name => name + ".md"));
+  const turn = "chat-defaults/TURN.md";
+  includes(turn, "Phase A", "A.0", "A.1", "Phase B1", "Phase B2", "D63", "D64", "ReplyDraft", "write_reply",
+    "reply_edit", "expectedRevision", "reply_release", "through", "Dual-mode", "(((OOC)))", "Inline 5a", "Standalone 5b");
+  const obligations: Record<typeof CANONICAL_20_WORKFLOWS[number], string[]> = {
+    new: ["D63", "A.0", "B1", "B2"], line: ["cast.line", "write_reply", "Keeper"], scene: ["one or two", "Narrator"],
+    production: ["Beat Outline", "campfire", "tabletop", "ReplyDraft"], skip: ["weather", "hinges", "told"],
+    ruling: ["0 ms", "zero diegetic beats"], swipe: ["another_telling", "play_carry", "afresh", "feedback"],
+    revise: ["verbatim", "revision_drop", "Rebase", "wake: false"], continue: ["joined", "same turn"],
+    prefill: ["prefix", "canon_check"], impersonate: ["off", "mind", "spirit", "free", "@player"],
+    edited: ["absolute canon", "wake: false"], earlier: ["downstream", "wake: false"], delete: ["parent turn", "ghost memories"],
+    unplayed: ["Keeper", "Clerk", "B2"], group: ["muted", "seat_forbidden"], request: ["pass_time", "before narration"],
+    "no-premise": ["Co-Writer", "Opening Contract"], "base-older": ["Keeper", "Layer 3"], growth: ["accept or strike", "Tier 3"],
+  };
+  for (const name of CANONICAL_20_WORKFLOWS) {
+    includes(turn, "`" + name + "`");
+    const path = "workflows/" + name + ".md";
+    expect(document(path).header).toMatchObject({ situations: [name], when: expect.stringMatching(/\S/) });
+    includes(path, ...obligations[name]);
+  }
+  expect(document("workflows/production.md").header.requires).toEqual({ outline: "locked" });
+});
+
+test("shipped prose contains no retired host or tool language, scaffolding or speaker markup", () => {
+  const retired = /wi_state|bulk[-_]hide|lumiverse|minds_carried|gm_parts|world_search|game\s+master|world_(?:query|apply)|cast_(?:query|update)|chat_(?:read|search)|4\.1\.1/i;
+  const unwanted = /<\s*\/?font\b|\b(?:TODO|TBD|FIXME|placeholder|as you know|as an AI|processing trauma|attachment style|emotional boundary)\b/i;
+  expect(files.filter(path => [retired, unwanted].some(pattern => pattern.test(path + "\n" + read(path))))).toEqual([]);
+});
+
+test("private vocabulary stays out of guidance and its checks, including linked worktrees", () => {
+  if (!existsSync(resolve(project, ".git"))) return;
+  const git = Bun.spawnSync(["git", "rev-parse", "--git-common-dir"], { cwd: project });
+  expect(git.exitCode).toBe(0);
+  const terms = resolve(project, git.stdout.toString().trim(), "info/private-terms.regex");
+  if (!existsSync(terms)) return;
+  const tests = ["texts.test.ts", "rpe-v5-tools.ts"].map(name => readFileSync(resolve(import.meta.dir, name), "utf8"));
+  // Match the local pre-push vocabulary without emitting a term or a matching passage.
+  const cmd = Bun.which("rg") ? ["rg", "--no-config", "-aiq", "-f", terms, "-"] : ["grep", "-aiEq", "-f", terms];
+  const result = Bun.spawnSync(cmd, { stdin: Buffer.from([all, ...tests].join("\n")) });
+  expect(result.exitCode, "private terms scan must find no match").toBe(1);
+});
+
+// Inspect syntax rather than comments or serialized schemas. Carry the prompt
+// destination through arrays, joins, branches, template spans and message parts.
+function promptLines(source: ts.SourceFile) {
+  const findings = new Set<number>();
+  const target = /(?:prompt(?:s|text|parts?|template)?|instructions?|system|systemMessage|developerMessage|guidanceText|craftVoice)$/i;
+  const destination = (name: string) => target.test(name.replace(/['"_-]/g, ""));
+  const direct = /^(?:you (?:are|must|should|will)\b|your (?:role|task|job)\b|act as\b|stay in character\b|never (?:reveal|break|invent)\b)/i;
+  // Follow file-local constants used as prompt fragments, including aliases.
+  const constants = new Map<string, ts.Expression>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const decl of statement.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.initializer) constants.set(decl.name.text, decl.initializer);
+    }
+  }
+  const examined = new Set<string>();
+  function visit(node: ts.Node, writing = false) {
+    if (writing && ts.isIdentifier(node) && !examined.has(node.text)) {
+      const init = constants.get(node.text);
+      if (init && node.parent && (!ts.isPropertyAssignment(node.parent) || node.parent.name !== node)
+          && !ts.isPropertyAccessExpression(node.parent)) {
+        examined.add(node.text);
+        visit(init, true);
+      }
+    }
+    if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isPropertyAssignment(node)
+        || ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) {
+      writing ||= destination(node.name?.getText(source) ?? "");
+    }
+    if (ts.isCallExpression(node)) writing ||= destination(node.expression.getText(source));
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      writing ||= destination(node.left.getText(source));
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      writing ||= node.properties.some(prop => ts.isPropertyAssignment(prop) && prop.name.getText(source).replace(/['"]/g, "") === "role"
+        && ts.isStringLiteralLikeNode(prop.initializer) && /^(system|developer|user|assistant)$/.test(prop.initializer.text));
+    }
+    if (ts.isStringLiteralLikeNode(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
+      const text = node.text.trim();
+      if (direct.test(text) || (writing && /\p{L}\s+\p{L}|\p{L}[!?.。]$/u.test(text))) {
+        findings.add(source.text.slice(0, node.getStart(source)).split("\n").length);
+      }
+    }
+    node.forEachChild(child => visit(child, writing));
+  }
+  visit(source);
+  return [...findings];
+}
+
+test("active kernel, macros, minds, pipeline, wiki and API have no embedded model prompts", async () => {
+  const active = inventory("src/{kernel,macros,minds,pipeline,wiki,api}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", project);
+  // A virtual source exercises the detector even on a branch awaiting its first
+  // source merge. TypeScript 7 parses just these files, without a dependency walk.
+  const config = resolve(project, "tsconfig.guidance.json");
+  const probe = resolve(project, "guidance-probe.ts");
+  const virtual = new Map([
+    [config, JSON.stringify({ compilerOptions: { noLib: true, noResolve: true, allowJs: true, types: [] }, files: [probe, ...active] })],
+    [probe, [
+      '// const systemPrompt = "one two";',
+      'const reference = { prompt: ".prompts/cast-stakes.md", message: "missing record" };',
+      'const systemPrompt = "one two";',
+      'const msg = { role: "system", content: [{ text: "three four" }] };',
+      'const instructions = `${name} five six`;',
+      'const part = "seven eight";',
+      'const SYSTEM_PROMPT_TEXT = [part].join("");',
+    ].join("\n")],
+  ]);
+  const api = new API({ cwd: project, fs: {
+    fileExists: path => virtual.has(path) || undefined,
+    readFile: path => virtual.get(path),
+  } });
+  try {
+    const snapshot = await api.updateSnapshot({ openProjects: [config] });
+    try {
+      const program = snapshot.getProject(config)?.program;
+      if (!program) throw Error("Missing guidance scan project");
+      const violations: string[] = [];
+      for (const file of [probe, ...active]) {
+        const source = await program.getSourceFile(resolve(project, file));
+        if (!source) throw Error("Unparsed source " + file);
+        const lines = promptLines(source);
+        if (file === probe) expect(lines).toEqual([3, 4, 5, 6]);
+        else for (const line of lines) violations.push(file + ":" + line);
+      }
+      expect(violations).toEqual([]);
+    } finally {
+      await snapshot.dispose();
+    }
+  } finally {
+    await api.close();
   }
 });
