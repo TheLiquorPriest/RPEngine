@@ -167,7 +167,7 @@ test("rule_test runs a rule against a turn already played and says whether it wo
   }
 
   // A turn joined to another is answered, as the page's route answers it, with the turn it joined.
-  await b.app.writes.run(() => void b.turns.store.db.run("UPDATE turn SET joined = ? WHERE id = ?", ["turn-elsewhere", turn]));
+  await b.app.writes.run(() => b.turns.store.db.run("UPDATE turn SET joined = ? WHERE id = ?", ["turn-elsewhere", turn]));
   const joined = await offer.call("rule_test", { rule: RULE, turn });
   expect(joined?.error).toBe(true);
   expect(linesOf(joined)).toEqual([`Turn ${turn} was joined to turn turn-elsewhere: test the rule against turn turn-elsewhere.`]);

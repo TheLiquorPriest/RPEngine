@@ -12,7 +12,7 @@ import { definitionsApi } from "../rph/definitions-api";
 import { charactersOf, chatLine, CastRecord } from "../../cast/record";
 import { groupsOn } from "../../cast/ensemble";
 import { castAt } from "../../cast/path";
-import { COMPANY, type Actor, type Company, type Seat } from "./company";
+import { COMPANY, compactKey, type Actor, type Company, type Seat } from "./company";
 import { configure } from "./session-state";
 import { obligations, stretch } from "./turn-engine";
 
@@ -100,6 +100,10 @@ export class Story {
     }
     const conversationId = this.actors.get(lead)!;
     if (resume) await configure(company.session, conversationId, resume.options);
+    else if (await this.turns.env.store.get(scope, compactKey(scope.session))) {
+      await company.session.compact({ conversationId: this.actors.get("author") ?? conversationId });
+      await this.turns.env.store.delete(scope, compactKey(scope.session));
+    }
     const child = await company.session.openChild(conversationId);
     try {
       const after = child.getSnapshot().view.entries.at(-1)?.id ?? 0;

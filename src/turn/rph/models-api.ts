@@ -108,16 +108,17 @@ async function authFor(app: App, d: Docs, c: Stored) {
 }
 
 function hostModelInfo(c: Stored, modelId: string): HostModelInfo {
-  const targetProvider = providerId(c.provider);
+  const compatible = c.provider === "openai-compatible" && c.api !== "openai-responses";
+  const targetProvider = compatible ? c.provider : providerId(c.provider);
   const limits = modelLimits(c, modelId);
-  const catalog = pi.getModel(targetProvider, modelId);
+  const catalog = pi.getModel(providerId(c.provider), modelId);
   return {
     provider: c.id,
     targetProvider,
     modelId,
     name: c.name ? `${c.name} · ${modelId}` : modelId,
     connectionName: c.name,
-    ...(c.api ? { api: c.api } : catalog?.api ? { api: catalog.api } : {}),
+    ...(compatible ? { api: "openai-completions" } : c.api ? { api: c.api } : catalog?.api ? { api: catalog.api } : {}),
     ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}),
     ...(limits.contextWindow ? { contextWindow: limits.contextWindow.tokens } : {}),
     ...(limits.maxTokens ? { maxTokens: limits.maxTokens.tokens } : {}),
@@ -204,7 +205,7 @@ function requiredSettings(provider: string) {
 }
 
 function offers(): ConnectionList["providers"] {
-  const result = pi.getProviders().map<ConnectionList["providers"][number]>(p => ({
+  const result = pi.getProviders().filter(p => p.id !== "openai-compatible").map<ConnectionList["providers"][number]>(p => ({
     id: p.id, name: p.name, auth: [...(p.auth?.oauth ? ["signin" as const] : []), ...(p.auth?.apiKey ? ["key" as const] : [])],
     apis: [...new Set(pi.getModels(p.id).map(m => m.api))], needsBaseUrl: false,
     draws: !!p.generateImages, classifies: !!p.classify, writes: !!p.stream, embeds: p.id === "openai", settings: requiredSettings(p.id),
@@ -327,7 +328,9 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
     const known = c.model && pi.getModel(provider, c.model);
     const base = known || pi.getModels(provider).find(m => m.api === (c.api ?? "openai-completions")) || pi.getModels(provider)[0];
     if (!base) throw new Error("Unknown provider.");
-    const model = { ...base, id: c.model ?? base.id, api: c.api ?? base.api, baseUrl: c.baseUrl ?? base.baseUrl };
+    const compatible = c.provider === "openai-compatible" && c.api !== "openai-responses";
+    const model = { ...base, id: c.model ?? base.id, provider: compatible ? c.provider : provider,
+      api: compatible ? "openai-completions" : c.api ?? base.api, baseUrl: c.baseUrl ?? base.baseUrl };
     const auth = await authFor(app, d, c);
     if (c.auth !== "none" && !auth.apiKey) throw new Error("Missing credentials.");
     return { model, options: { ...auth, env: c.settings, apiKey: auth.apiKey ?? "local" } };
@@ -404,7 +407,22 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
         const { model, options } = await request(user, id);
         const answer = await pi.completeSimple(model, { messages: [{ role: "user", content: "1", timestamp: start }] }, { ...options, signal });
         if (!["error", "aborted"].includes(answer.stopReason)) return { ok: true, ms: Date.now() - start, model: model.id };
-      } catch { /* Provider errors can echo headers. */ }
+        if (answer.errorMessage) {
+          // Pi retains the provider's refusal. Remove every credential sent with the request,
+          // including configured header values, before returning it to either caller.
+          const status = /^(\d{3}):?\s+/.exec(answer.errorMessage);
+          let error = answer.errorMessage.slice(status?.[0].length ?? 0);
+          if (error.startsWith("{")) {
+            const body: unknown = JSON.parse(error);
+            const detail = isRecord(body) && isRecord(body.error) ? body.error : body;
+            if (!isRecord(detail) || typeof detail.message !== "string") throw new Error("Missing provider message.");
+            error = detail.message;
+          }
+          const secrets = [options.apiKey, ...Object.values(options.headers ?? {})];
+          for (const secret of secrets) if (secret) error = error.replaceAll(secret, "[redacted]");
+          return { ok: false, ms: Date.now() - start, error: status ? `${status[1]}: ${error}` : error };
+        }
+      } catch { /* Transport exceptions may include request details. */ }
       return { ok: false, ms: Date.now() - start, error: "Connection test failed." };
     },
     async models(user, ref, of = "chat") {

@@ -506,7 +506,8 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
       const resolvedCompat = await resolveConnectionSecret(app, compatId, "qwen-custom-72b", OWNER);
       expect(resolvedCompat).toMatchObject({
         provider: compatId,
-        targetProvider: "openai",
+        targetProvider: "openai-compatible",
+        api: "openai-completions",
         modelId: "qwen-custom-72b",
         baseUrl: "http://127.0.0.1:18080/v1",
         contextWindow: 131072,
@@ -517,7 +518,7 @@ describe("embedded RPH 2.1.1 daemon & dual-mode Chord transport", () => {
       const listedModels = await listHostModels(app, OWNER);
       expect(listedModels.map(m => [m.provider, m.targetProvider, m.modelId])).toEqual([
         [connId, "deepseek", "deepseek-v4-flash"],
-        [compatId, "openai", "qwen-custom-72b"],
+        [compatId, "openai-compatible", "qwen-custom-72b"],
       ]);
 
       const service = await createRphService({ app, workerMode: "prebuilt" });

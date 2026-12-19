@@ -90,6 +90,7 @@ async function follow(company: Company, client: SessionClient, ask: Stretch) {
       const message = entry.model?.find(m => m.role === "assistant");
       if (!message) continue;
       ask.onCall?.(message,entry.id);
+      if (paused || signal.aborted) return;
       reason(message.content.map(b => b.type === "thinking" ? b.thinking : "").join(""));
       thinking = "";
       if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -177,9 +178,10 @@ import { Story } from "./story";
 
 type Input = { now():number; turns: Turns; host: RphService; tagged: TaggedTurn; out: ReplyStream; signal: AbortSignal;
   stopping: AbortSignal; reads: import("../../adapter/lumiverse/reads").LumiverseReads;
+  path(): ReturnType<Input["reads"]["path"]>;
   admitted(): void; resume?: { turn: string; base: string; lead:string; options:import("../../app/host-contracts").ResumeOptions; say?: string } };
 
-export async function playStory({ turns, host, now, tagged, reads, out, signal, stopping, admitted, resume }: Input) {
+export async function playStory({ turns, host, now, tagged, reads, path, out, signal, stopping, admitted, resume }: Input) {
   const { tag } = tagged, { user, chat, generation, kind } = tag;
   const { app, store, writes, runs, ledger } = turns;
   const received = now();
@@ -194,7 +196,7 @@ export async function playStory({ turns, host, now, tagged, reads, out, signal, 
   if (!resume) await turns.nextMessage.gate(user, chat, settings.onNextMessage, preparing);
   await Promise.all(runs.ofChat(user, chat).map(r => r.over));
   preparing.throwIfAborted();
-  const steps = await reads.path(chat);
+  const steps = await path();
   if (!steps) throw new Error("missing_chat");
   const userStore = store.user(user);
   const start = resume ? null : await generationStart(userStore, chat, seenOf(steps), tag);

@@ -2,7 +2,7 @@
 // approval_answer, and each calls what the Live page and a turn's card call: the runs at work with the questions waiting for the user's
 // word, a turn's run held, let go, spoken to and stopped, and the user's yes or no to a question a lane set to Confirm is waiting on. A
 // turn that is not running, a question already answered and one that was never asked are told as they are. Played through the stand-in
-// Lumiverse on the scripted model, a run held while reading its workflow. Every name is invented.
+// Lumiverse on the scripted model, a run waiting on a player question. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
@@ -11,9 +11,7 @@ import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type Turn
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
 const beds: TurnBed[] = [];
-const releases: (() => void)[] = [];
 afterEach(async () => {
-  for (const release of releases.splice(0)) release();
   for (const b of beds.splice(0)) await b.close();
 });
 
@@ -34,35 +32,25 @@ function receiptOf(answer: ToolResult | undefined): unknown {
   return typeof details === "object" && details !== null && "receipt" in details ? details.receipt : undefined;
 }
 
-/** Hold the real workflow read until the controls have acted on this turn. */
+/** Park the admitted Pi submission on its own question. A definition read can happen before the lead has a submission to control. */
 async function atWork() {
-  const b = await openTurnBed({ answers: [replying("The light holds.")] });
-  const hold = Promise.withResolvers<void>();
-  const files = b.turns.env.files;
-  const read = files.read;
-  let waiting = false;
-  files.read = async (scope, path, ...options) => {
-    if (path.endsWith("/workflows/ruling.md")) {
-      waiting = true;
-      await hold.promise;
-    }
-    return read.call(files, scope, path, ...options);
-  };
-  const release = () => {
-    files.read = read;
-    hold.resolve();
-  };
-  releases.push(release);
+  const b = await openTurnBed({ answers: [
+    { actor: "author", calls: [{ name: "ask_user", args: { question: "Shall I go on?" } }] },
+    replying("The light holds."),
+  ] });
   beds.push(b);
   b.host.send(CHAT, "I light the lamp.");
-  // The reply streams to the chat as it is written, so the generation answers only when the run has written it.
   const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-  const turn = await b.until("the workflow read", () => waiting && b.turns.harness.live.running(USER).find(r => r.scope.chat === CHAT)?.scope.turn);
+  const active = await b.until("the lead to ask", () => b.turns.harness.live.running(USER).find(r => r.scope.chat === CHAT && r.asking?.length));
+  const ask = active.asking![0]!;
   return {
     b,
-    turn,
+    turn: active.scope.turn!,
     release: async () => {
-      release();
+      if (b.turns.harness.live.running(USER).some(r => r.asking?.some(q => q.id === ask.id))) {
+        const answered = await (await talkOffer(b, TALK_OF_CHAT)).call("ask_answer", { run: ask.run, agent: ask.agent.id, call: ask.call, text: "" });
+        expect(answered?.error).toBeUndefined();
+      }
       return await generating;
     },
   };
@@ -87,8 +75,8 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
 
   const listed = await offer.call("runs_list");
   expect(listed?.error).toBeUndefined();
-  expect(linesOf(listed)).toEqual(["1 run at work; 0 questions wait for the user's word."]);
-  expect(held(listed)).toMatchObject({ asks: [], items: [], sessions: expect.any(Array) });
+  expect(linesOf(listed)).toEqual(["1 run at work; 1 question waits for the user's word."]);
+  expect(held(listed)).toMatchObject({ asks: [expect.objectContaining({ kind: "player" })], items: [expect.objectContaining({ kind: "player" })], sessions: expect.any(Array) });
   expect((await offer.call("run_pause", { turn, lane: "story" }))?.error).toBeTrue();
   expect((await offer.call("ask_answer", { run: "absent", agent: "author-1", call: "absent", text: "" }))?.error).toBeTrue();
   const runs = held(listed).runs;
@@ -100,7 +88,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
 
   // Pause: the page's live state says it is held; resume lets it go; a second resume finds it not held.
   const paused = await offer.call("run_pause", { turn });
-  expect(paused?.error).toBeUndefined();
+  expect(paused?.error, linesOf(paused).join(" ")).toBeUndefined();
   expect(linesOf(paused)).toEqual([`Turn ${turn}'s run is held before its next model call; the call in flight finishes.`]);
   expect(held(paused)).toEqual({ chat: CHAT, turn, done: true });
   expect(receiptOf(paused)).toEqual({ changed: [`turn:${turn}`], changes: [] });
@@ -108,13 +96,13 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   expect(linesOf(await offer.call("runs_list"))[0]).toContain("1 held by the user's pause");
 
   const said = await offer.call("run_say", { turn, text: "Keep the scene in the lamp room." });
-  expect(said?.error).toBeUndefined();
+  expect(said?.error, linesOf(said).join(" ")).toBeUndefined();
   expect(linesOf(said)).toEqual([`What was said reaches the lead of turn ${turn}'s run at its next model call.`]);
   const empty = await offer.call("run_say", { turn, text: "" });
   expect(empty?.error).toBe(true);
 
   const resumed = await offer.call("run_pause", { turn, resume: true });
-  expect(resumed?.error).toBeUndefined();
+  expect(resumed?.error, linesOf(resumed).join(" ")).toBeUndefined();
   expect(linesOf(resumed)).toEqual([`Turn ${turn}'s run goes on.`]);
   expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toMatchObject({ running: true, paused: false });
   const again = await offer.call("run_pause", { turn, resume: true });
@@ -135,7 +123,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
 
 test("the Assistant answers only the selected open player call, including an explicit Go on", async () => {
   const b = await openTurnBed({ answers: [
-    { actor: "author", calls: [{ name: "say", id: "question", args: { to: "@player", text: "Shall I go on?", wait: true } }] },
+    { actor: "author", calls: [{ name: "ask_user", id: "question", args: { question: "Shall I go on?" } }] },
     replying("The light holds."),
   ] });
   beds.push(b);
@@ -157,7 +145,7 @@ test("run_stop stops a turn's run where it stands, as Stop does, and a turn that
   const { b, turn, release } = await atWork();
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const stopped = await offer.call("run_stop", { turn });
-  expect(stopped?.error).toBeUndefined();
+  expect(stopped?.error, linesOf(stopped).join(" ")).toBeUndefined();
   expect(linesOf(stopped)).toEqual([`Turn ${turn}'s run is told to stop; it ends where it stands, and what it recorded stays.`]);
   expect(held(stopped)).toEqual({ chat: CHAT, turn, stopped: true });
   expect(receiptOf(stopped)).toEqual({ changed: [`turn:${turn}`], changes: [] });
@@ -238,10 +226,11 @@ test("chat_settle begins Settle now on the chat's newest turn as the Turns page 
   expect((await b.page<{ error: string }>("POST", `/api/v1/chats/${CHAT}/settle`)).body.error).toBe("A turn of this chat is going on. Settle it once that turn is over.");
   expect(receiptOf(running)).toBeUndefined();
 
-  expect((await release()).error).toBeNull();
-  await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+  const completed = await release();
+  expect(completed.error).toBeNull();
+  await settledTurn(b, completed.generationId!);
   const settled = await offer.call("chat_settle", {});
-  expect(settled?.error).toBeUndefined();
+  expect(settled?.error, linesOf(settled).join(" ")).toBeUndefined();
   expect(held(settled)).toEqual({ chat: CHAT, turn, run: expect.any(String) });
   expect(linesOf(settled)).toEqual([`Settle now is begun on the chat's newest turn ${turn}: the run ${held(settled).run} writes nothing into the chat.`]);
   expect(receiptOf(settled)).toEqual({ changed: [`turn:${turn}`], changes: [] });

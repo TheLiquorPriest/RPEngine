@@ -5,6 +5,7 @@
 // invented.
 
 import { afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import type { ToolResult } from "../../src/shared/host-contracts";
 import type { Answer } from "../turn/bed";
@@ -17,7 +18,7 @@ afterEach(async () => {
 });
 
 /** An answer that makes one call, after an intent record. */
-const calling = (name: string, args: JsonObject, text: string): Answer => ({ text, calls: [{ name, args }] });
+const calling = (name: string, args: JsonObject, text: string): Answer => ({ actor: "author", text, calls: [{ name, args }] });
 
 /** A bed whose first turn records a scene (a change of the story record) and whose later turns only reply. */
 async function bed(): Promise<TurnBed> {
@@ -33,6 +34,24 @@ async function play(b: TurnBed, said: string): Promise<string> {
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
   expect(out.error).toBeNull();
   return (await settledTurn(b, out.generationId!)).id;
+}
+
+// Native Pi conversations live in the catalog. Exercise the retained request reader on
+// an earlier turn folder, including the exact hash the request rebuilder verifies.
+async function withRequest(b: TurnBed, turn: string) {
+  const { session, id: run, received: at } = (await b.turns.runs.record(USER, turn))!;
+  const scope = { user: USER, chat: CHAT, session, turn };
+  const disk = (await b.turns.files.turnDisk(scope))!;
+  const request = "transcripts/author.json";
+  const body = { messages: [{ role: "user", text: "The sea is loud tonight. ".repeat(300) }], tools: [] };
+  const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(body)).digest("hex");
+  const agent = { id:"author", definition:"author" };
+  await Bun.write(join(disk,request), JSON.stringify({ ...body,hash }));
+  await Bun.write(join(disk,"turn.json"), JSON.stringify(scope));
+  await Bun.write(join(disk,"trace.jsonl"), [
+    { kind:"run_started", run:"turn", lead:"author" },
+    { kind:"call_started", call:1, request },
+  ].map((event,i) => JSON.stringify({ scope, agent, run, at:at+i, seq:i+1, event })).join("\n"));
 }
 
 function isObject(value: JsonValue | undefined): value is JsonObject {
@@ -76,6 +95,7 @@ test("turns_list and turn_read give what the Turns page's routes give: the turns
   const second = await play(b, "The lamp throws its light.");
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
+  await withRequest(b, second);
   const route = await page<{ turns: { id: string }[]; more: boolean }>(b, `/api/v1/chats/${CHAT}/turns`);
   expect(route.body.turns.map((t) => t.id)).toEqual([second, first]);
   const listed = await offer.call("turns_list");
@@ -178,7 +198,7 @@ test("turn_change_undo undoes one change of a turn as the user's own, refuses wh
   expect(receiptOf(missing)).toBeUndefined();
 
   // A turn joined to another is answered as the fact it is, whichever tool asks for it.
-  await b.app.writes.run(() => void b.turns.store.db.run("UPDATE turn SET joined = ? WHERE id = ?", ["turn-elsewhere", first]));
+  await b.app.writes.run(db => db.run("UPDATE turn SET joined = ? WHERE id = ?", ["turn-elsewhere", first]));
   for (const [name, args] of [["turn_read", { turn: first }], ["turn_usage", { turn: first }], ["turn_change_undo", { turn: first, change: String(change?.id) }], ["turns_list", { before: first }]] as const) {
     const joined = await offer.call(name, args);
     expect({ name, error: joined?.error, lines: linesOf(joined) }).toEqual({ name, error: true, lines: [`Turn ${first} was joined to turn turn-elsewhere: ask for turn turn-elsewhere instead.`] });
@@ -192,6 +212,7 @@ test("turn_file_read reads a file of a turn's folder as the page does, in pieces
   expect({ name: "turn_file_read", family: offer.family("turn_file_read") }).toEqual({ name: "turn_file_read", family: "turn-reads" });
   for (const name of ["turn_request_read", "usage_read_in"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turns" });
 
+  await withRequest(b, turn);
   const record = await page<{ runs: { requests: { file: string }[] }[] }>(b, `/api/v1/chats/${CHAT}/turns/${turn}`);
   const file = record.body.runs[0]?.requests[0]?.file ?? "";
   expect(file).toStartWith("transcripts/");
@@ -222,6 +243,7 @@ test("turn_file_read reads a file of a turn's folder as the page does, in pieces
   const request = await offer.call("turn_request_read", { turn, path: file, at: "/same" });
   expect(request?.error).toBeUndefined();
   const rebuilt = await page<{ name: string; same: boolean }>(b, `/api/v1/chats/${CHAT}/turns/${turn}/requests/${file}`);
+  expect(rebuilt.body.same).toBe(true);
   expect(held(request)).toEqual({ chat: CHAT, turn, path: file, at: "/same", value: rebuilt.body.same });
   expect(linesOf(await offer.call("turn_request_read", { turn, path: "transcripts/none.json" }))[0]).toBe(`RPE did not do it, and nothing was changed: Turn ${turn}'s folder has no request transcripts/none.json.`);
 

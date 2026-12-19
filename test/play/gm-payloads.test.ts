@@ -39,8 +39,8 @@ describe("GM payload slimming, real refused/held reads, and pickers split", () =
   test("gm/parts/entities paginates, filters by q and includeGone, returns slim cards, and keeps full detail on ?id=", async () => {
     const r = await gmRig();
     const goneId = Object.keys(r.doc.entities).find((id) => id !== r.doc.pov)!;
-    await r.bed.writes.run(() => {
-      r.bed.store.user(USER).addOwnerChanges(CHAT, [
+    await r.bed.writes.run(async () => {
+      await r.bed.store.user(USER).addOwnerChanges(CHAT, [
         { lane: "engine", op: "set", value: { type: "set", entity: goneId, field: GONE_FIELD, value: true }, by: "gm", source: "gm" },
       ]);
     });
@@ -96,23 +96,17 @@ describe("GM payload slimming, real refused/held reads, and pickers split", () =
 
   test("gm/parts refused and held read real store/approval/request rows with matching outline counts", async () => {
     const r = await gmRig();
-    await r.bed.writes.run((db) => {
-      db.run(
-        "CREATE TABLE IF NOT EXISTS approval (user TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, turn TEXT, job TEXT, agent TEXT NOT NULL, call TEXT NOT NULL, tool TEXT NOT NULL, lane TEXT NOT NULL, args TEXT NOT NULL, asked INTEGER NOT NULL, state TEXT NOT NULL, answer TEXT, answered INTEGER, PRIMARY KEY (user, id))",
-      );
-      db.run(
-        "CREATE TABLE IF NOT EXISTS request (user TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, asked TEXT NOT NULL, played INTEGER NOT NULL DEFAULT 0, message TEXT, turn TEXT, at INTEGER NOT NULL, PRIMARY KEY (user, id))",
-      );
-      db.run(
-        "INSERT INTO approval (user, id, chat, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    await r.bed.writes.run(async (db) => {
+      await db.run(
+        "INSERT INTO approval (\"user\", id, chat, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [USER, "app-1", CHAT, "author", "c-1", "world_edit", "confirm", "{}", 1_000, "waiting"],
       );
-      db.run(
-        "INSERT INTO request (user, id, chat, kind, asked, played, turn, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      await db.run(
+        "INSERT INTO request (\"user\", id, chat, kind, asked, played, turn, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [USER, "req-1", CHAT, "panel", JSON.stringify({ action: "walk" }), 0, null, 2_000],
       );
-      db.run(
-        "INSERT INTO change (user, chat, turn, ord, lane, op, value, applied, reports, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      await db.run(
+        "INSERT INTO change (\"user\", chat, turn, ord, lane, op, value, applied, reports, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [USER, CHAT, "", 99, "engine", "set", "{}", 0, JSON.stringify([{ code: "bad_field" }]), 3_000],
       );
     });

@@ -72,6 +72,6 @@ test("a fork of a chat the store holds is a branch once it is heard; a fork of a
   b.turns.lane.changed({ kind: "chat-forked", from: CHAT, chat: "chat-branch", ids });
   b.turns.lane.changed({ kind: "chat-forked", from: "chat-unseen", chat: "chat-unseen-branch", ids: {} });
   await b.turns.lane.settled();
-  expect(store.chat("chat-branch")).toMatchObject({ id: "chat-branch", sourceChat: CHAT });
-  expect(store.chat("chat-unseen-branch")).toBeNull();
+  expect(await store.chat("chat-branch")).toMatchObject({ id: "chat-branch", sourceChat: CHAT });
+  expect(await store.chat("chat-unseen-branch")).toBeNull();
 });

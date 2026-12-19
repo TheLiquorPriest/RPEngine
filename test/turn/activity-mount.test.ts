@@ -171,7 +171,7 @@ test("a job interrupted at restart forks from the selected Pi entry without repl
     expect(options.points.some(p => p.tools.includes("listen"))).toBe(true);
     expect(await jobs.resume(USER,job.id,{from:-1})).toMatchObject({refused:"point"});
     expect(await actor()).toBe(prior);
-    expect(await jobs.resume(USER,job.id,{from:options.points[0].call})).toMatchObject({state:"queued"});
+    expect(await jobs.resume(USER,job.id,{from:options.points[0].call})).toMatchObject({state:"running"});
     const end = await b.until("resumed job end",async () => {
       const saved = await jobs.get(USER,job.id);
       return saved?.ended && saved;

@@ -296,9 +296,9 @@ describe("a tap that manages", () => {
     guest.fields.cash = 4000;
     const s = bed.store.user(USER);
     const revision = hashJson(doc);
-    await bed.writes.run(() => {
-      s.putWorld(revision, doc);
-      s.createChat({ id: CHAT, world: doc.id, revision });
+    await bed.writes.run(async () => {
+      await s.putWorld(revision, doc);
+      await s.createChat({ id: CHAT, world: doc.id, revision });
     });
     await bed.turn();
     const before = (await s.headState(CHAT)).state.world;

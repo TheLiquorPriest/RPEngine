@@ -8,12 +8,16 @@ import { presetAdjudication } from "../../src/shared/adjudication";
 import { makeBed, USER, worldsOn } from "../build-mode/bed";
 import { GUIDANCE } from "./bed";
 
-test.skip("a rule set is said first, then put on; its Undo takes the revision and the level back, and a chat behind its world is refused in words", async () => { // hardening
+test("a rule set is said first, then put on; its Undo takes the revision and the level back, and a chat behind its world is refused in words", async () => {
   const bed = await makeBed();
   const worlds = worldsOn(bed);
   const made = await worlds.create(USER, "Fernwick", "fantasy_town");
   const s = bed.store.user(USER);
-  await bed.writes.run(() => s.createChat({ id: "c", world: made.world.id, revision: made.revision }));
+  await bed.writes.run(async () => {
+    await s.createChat({ id: "c", world: made.world.id, revision: made.revision });
+    await s.addOwnerChanges("c", [{ lane: "engine", op: "store.marker", by: "player", source: "player",
+      value: { kind: "resolve", domain: "d20", scope: { all: true }, to: 0 } }]);
+  });
   const rules = new RulesService({ worlds, store: bed.store, writes: bed.writes, guidance: GUIDANCE });
   const level = async (): Promise<number | undefined> => (await s.headState("c")).state.world.realism.levels.d20;
 
@@ -25,7 +29,7 @@ test.skip("a rule set is said first, then put on; its Undo takes the revision an
   const done = await rules.put(USER, "c", { rules: "classic" });
   expect(done.made).toBe(true);
   expect(done.words.join(" ")).toContain("new revision");
-  expect(done.words.join(" ")).toContain("no sheet yet");
+  expect(done.words.join(" ")).toContain("The tabletop rules are on for this chat now.");
   expect(await level()).toBe(1);
   expect((await s.headState("c")).state.world.revision).not.toBe(made.revision);
 

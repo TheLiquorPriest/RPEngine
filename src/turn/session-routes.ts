@@ -570,8 +570,8 @@ export function sessionOps(deps: SessionRoutesDeps) {
       if (view.state !== "open") throw new RouteError(409, `Session ${view.id} is closed: only an open session is compacted.`);
       const scope = { user, chat, session: view.id };
       // RPH marks the session only when it finds turns to summarize (all but the newest `compaction.keepTurns` it holds without a summary); a session it does not mark is told as it is.
-      const after = await asked(() => sessions.compact(scope));
       const kept = Number(readConfig(await portTexts(turns.files, scope), deps.log, [KEEP_TURNS]).value(KEEP_TURNS));
+      const after = await asked(() => sessions.compact(scope, kept));
       const name = harnessSettings().find((s) => s.key === KEEP_TURNS.key)?.name ?? KEEP_TURNS.key;
       if (after.compactAsked === true) {
         const words = view.compactAsked === true ? "Compaction was asked for already: it runs at the session's next turn." : "Compaction is asked for: it runs at the session's next turn, the Author first given its chance to save what it wants kept.";

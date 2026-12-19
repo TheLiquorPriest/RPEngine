@@ -444,7 +444,7 @@ export function jobOps(deps: JobRoutesDeps) {
   };
 
   /** A control of RPH's jobs on one of his jobs: its answer, or its refusal as the route's. */
-  const control = async (answer: Promise<JobView | JobRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
+  const control = async (answer: JobRefusal | Promise<JobView | JobRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
 
   // Return a .13 job view only when the same generation is still visible
   // at the command boundary. An uncertain outcome still has its receipt.
@@ -958,7 +958,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       access: "page",
       group: "jobs",
       does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart.",
-      query: recordQuery,
+      query: recordQuery, joined: true,
       reply: recordReply,
       handle: call => readJobRecord(deps, call, call.params.job, call.query),
     }),

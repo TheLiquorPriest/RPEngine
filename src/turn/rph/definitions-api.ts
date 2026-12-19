@@ -237,7 +237,7 @@ async function tree(files: Port, scope: RunScope, kind: string, getLayers?: () =
       } catch { unread.push({ level, path, reason: "yaml" }); }
     }));
   }
-  return { items, off, unread };
+  return { items: new Map([...items].sort(([a], [b]) => a.localeCompare(b))), off, unread: unread.sort((a, b) => a.path.localeCompare(b.path)) };
 }
 
 function scenarioSteps(run?: ScenarioRun) {
@@ -408,16 +408,16 @@ export function definitionReads(
       const connRef = run?.connection ?? text(bag?.get("connection")?.value) ?? profConn ?? (defConn && defConn !== "default" ? defConn : undefined) ?? d.default;
       const c = d.connections.find(x => x.id === connRef || x.name === connRef);
       const connFrom: Api.RunSource = run?.connection ? { by: "given" } : text(bag?.get("connection")?.value) ? { by: "setting" } : profConn ? profSource("connection")
-        : defConn && defConn !== "default" && keyConn ? (keyConn.level !== "shipped" ? { by: "key", source: keyConn, ours: true } : { by: "definition" }) : { by: "default" };
+        : defConn && defConn !== "default" && keyConn ? (keyConn.level !== "shipped" ? { by: "key", source: keyConn, ours: false } : { by: "definition" }) : { by: "default" };
       const defModel = text(config.model), profModel = text(profileRow?.fields.model), keyModel = findSrc("model");
       const model = text(bag?.get("model")?.value) ?? profModel ?? defModel ?? c?.model ?? null;
       const modelFrom: Api.RunSource = text(bag?.get("model")?.value) ? { by: "setting" } : profModel ? profSource("model")
-        : defModel && keyModel ? (keyModel.level !== "shipped" ? { by: "key", source: keyModel, ours: true } : { by: "definition" }) : c?.model ? { by: "connection" } : { by: "provider" };
+        : defModel && keyModel ? (keyModel.level !== "shipped" ? { by: "key", source: keyModel, ours: false } : { by: "definition" }) : c?.model ? { by: "connection" } : { by: "provider" };
       const defEffort = asEffort(config.effort), profEffort = asEffort(profileRow?.fields.effort), keyEffort = findSrc("effort");
       const connSetEff = c ? (cfg.connectionEffort.get(c.id) ?? cfg.connectionEffort.get(c.name)) : undefined;
       const effort = asEffort(bag?.get("effort")?.value) ?? profEffort ?? asEffort(connSetEff?.value) ?? defEffort ?? c?.effort ?? null;
       const effortFrom: Api.RunSource = asEffort(bag?.get("effort")?.value) ? { by: "setting" } : profEffort ? profSource("effort") : connSetEff ? { by: "connection-setting" }
-        : defEffort && keyEffort ? (keyEffort.level !== "shipped" ? { by: "key", source: keyEffort, ours: true } : { by: "definition" }) : c?.effort ? { by: "connection" } : { by: "provider" };
+        : defEffort && keyEffort ? (keyEffort.level !== "shipped" ? { by: "key", source: keyEffort, ours: false } : { by: "definition" }) : c?.effort ? { by: "connection" } : { by: "provider" };
       const limits: Api.DefinitionLimitsView = {};
       for (const lk of LIMIT_KEYS) {
         const val = num(bag?.get(`limits.${lk}`)?.value) ?? num(map(config.limits)[lk]);
@@ -527,7 +527,7 @@ export function definitionReads(
 
   async function handedWithMemo(scope: RunScope, agentName: string, run: ScenarioRun | undefined, memo: Memo, agent?: Api.AgentShown): Promise<Api.Handed> {
     const [parts, toolInfo, cfg] = await Promise.all([stackWithMemo(scope, agentName, run ? { run } : undefined, memo, agent), declaredWithMemo(scope, agentName, run, memo, agent), configOf(scope, memo)]);
-    const openingParts = parts.map(({ text: body, situations, ...p }) => ({ ...p, ...(situations ? { situations } : {}), chars: body.length, tokens: countTokens(body.length, cfg.charsPerToken) }));
+    const openingParts = parts.map(({ text: body, situations, hash: _hash, ...p }) => ({ ...p, ...(situations ? { situations } : {}), chars: body.length, tokens: countTokens(body.length, cfg.charsPerToken) }));
     const openingChars = openingParts.filter(p => p.where === "opening").reduce((n, p) => n + p.chars, 0);
     const openingTokens = countTokens(openingChars, cfg.charsPerToken);
     const kept = getKept ? await getKept(scope, agentName, cfg.charsPerToken).catch(() => undefined) : undefined;
@@ -702,7 +702,7 @@ export function definitionsApi(app: App, env: Record<string, any>, explicitServi
     rules: {
       list: rules,
       async test(scope: RunScope, rule: string, turn: string) {
-        if (!(await rules(scope)).some(r => r.name === rule)) throw new Error("missing_rule");
+        if (!(await rules(scope)).some(r => r.name === rule)) throw new Error(`No rule named ${rule} is in this stack.`);
         const rows = await app.db.all<{ body: string }>(
           'SELECT body FROM rule_firing WHERE "user"=$1 AND chat=$2 AND turn=$3 AND rule=$4 ORDER BY seq',
           [scope.user, scope.chat!, turn, rule],

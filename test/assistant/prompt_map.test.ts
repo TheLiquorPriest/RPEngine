@@ -103,7 +103,7 @@ test("prompt_map_edit makes the user's five edits as the page does, answers the 
 
   // A rename, in the chat's newest turn's prompt: the answer is the map the page then shows.
   const renamed = await offer.call("prompt_map_edit", { edit: "rename", marker: "preset.main", to: "preset.narration" });
-  expect(renamed?.error).toBeUndefined();
+  expect(renamed?.error, linesOf(renamed).join(" ")).toBeUndefined();
   expect(linesOf(renamed)).toEqual(["The edit (rename) is made to the prompt map of the preset Lamp, kept as the user's for every chat on it. The map as found again is in the data."]);
   const shown = await b.page("GET", `/api/v1/chats/${CHAT}/prompt`);
   expect(held(renamed)).toEqual({ chat: CHAT, map: shown.body as never });
@@ -117,6 +117,10 @@ test("prompt_map_edit makes the user's five edits as the page does, answers the 
   const split = await offer.call("prompt_map_edit", { edit: "split", marker: "preset.narration", at: "one scene", second: "preset.scene", turn: played[0] });
   expect(split?.error).toBeUndefined();
   expect(markers(held(split).map)).toEqual(["preset.narration", "preset.scene"]);
+  expect(held(split).map).toMatchObject({ slices: [
+    { marker: "preset.narration", found: "block" },
+    { marker: "preset.scene", found: "signature", text: expect.stringMatching(/^one scene/) },
+  ] });
   const merged = await offer.call("prompt_map_edit", { edit: "merge", markers: ["preset.narration", "preset.scene"], as: "preset.main", turn: played[0] });
   expect(merged?.error).toBeUndefined();
   expect(markers(held(merged).map)).toEqual(["preset.main"]);
@@ -149,7 +153,7 @@ test("prompt_map_edit makes the user's five edits as the page does, answers the 
   expect(markers(held(await offer.call("prompt_map_edit", { edit: "kind", marker: "preset.main", to: "instructions" })).map)).toEqual(["preset.main"]);
 
   // A turn that was joined to another is answered with the turn it joined.
-  await b.app.writes.run(() => void b.turns.store.db.run("UPDATE turn SET joined = ? WHERE id = ?", ["turn-elsewhere", played[0]]));
+  await b.app.writes.run(() => b.turns.store.db.run("UPDATE turn SET joined = ? WHERE id = ?", ["turn-elsewhere", played[0]]));
   const joined = await offer.call("prompt_map_edit", { edit: "rename", marker: "preset.main", to: "x", turn: played[0] });
   expect(joined?.error).toBe(true);
   expect(linesOf(joined)).toEqual([`Turn ${played[0]} was joined to turn turn-elsewhere: ask for turn turn-elsewhere instead.`]);

@@ -1,5 +1,6 @@
 // PLAN §3. A bounded page of run summaries beside the worker's live signals.
 // An imported turn can have a run without a Pi session.
+import { refuseJoined } from "../store";
 import { pgTextArray } from "../store/pg-sql";
 import { route, RouteError, runViewShape, shape, usage } from "../app";
 import { authenticated, livePress, turnAttempt } from "./auth-scope";
@@ -32,7 +33,9 @@ export function activityRoutes(turns: Turns) {
     query:{ turn:opt(shape.turnId()), limit:opt(shape.whole({ least:1 })), cursor:opt(text) }, reply,
     async handle({ auth, user, params:{ chat }, query:{ turn,limit = app.config.live.boardReadRows,cursor } }) {
       if (auth.user !== user || !(await authenticated(app,auth))) throw new RouteError(403,"forbidden");
-      if ((await turns.store.user(user).chat(chat))?.deleted != null) throw new RouteError(404,"missing");
+      const store = turns.store.user(user);
+      if ((await store.chat(chat))?.deleted != null) throw new RouteError(404,"missing");
+      if (turn) await refuseJoined(turns.store.db, user, turn, chat);
       const live = harness.live.running(user).filter(v => v.scope.chat === chat && (!turn || v.scope.turn === turn));
       const active = live.map(v => {
         const held = turnAttempt(runs,v), { pendingApprovals,pendingQuestions } = harness.live.pending(v);

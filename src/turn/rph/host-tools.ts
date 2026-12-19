@@ -105,7 +105,7 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
       }
     }
     const destination = scope.chat ?? (typeof call.args.chat === "string" ? call.args.chat : undefined);
-    if (destination && !turns.store.projections.isCurrent(user, destination)) {
+    if (destination && !(await turns.store.projections.isCurrent(user, destination))) {
       await turns.store.projections.ensureReady(user, destination);
     }
     const hostDesk: DeskWrite | undefined = !story && deskTool(tool.name) ? {
@@ -120,7 +120,7 @@ export function bindHostTools(service: RphService, turns: Turns, app: App) {
         const { changes, undo, advised } = await app.writes.run(async () => {
           await this.authorize(owner, chat);
           return await perform();
-        }, "applying a desk edit", signal);
+        }, "applying a desk edit", signal, `${owner}:${chat}`);
         this.ids = changes.map(c => c.id);
         return { undo, advised };
       },

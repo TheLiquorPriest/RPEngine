@@ -532,9 +532,7 @@ describe("4.69 (c), (d): deliver builds from settled, records since facts withou
     expect(allPromises((await r.s.stateFor(r.turn.id, null)).state).some((m) => m.name === "Watchtower")).toBe(true);
 
     // Tie the turn to message m-1 (hash h-1) so it joins the chat path
-    await r.writes.run(() => {
-      r.s.tieTurn(r.turn.id, { message: "m-1", hash: "h-1" });
-    });
+    await r.writes.run(() => r.s.tieTurn(r.turn.id, { message: "m-1", hash: "h-1" }));
 
     // Branch / next turn from this turn carries the Promise
     const child = await r.writes.run(() => r.s.beginTurn({ chat: CHAT, kind: "new" }));

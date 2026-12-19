@@ -5,6 +5,7 @@ import { effort, type Exactly, type Holds, type Infer, route, RouteError, shape 
 import type { SteerPress, SteerReply } from "../../shared/steer";
 import { configure, signal } from "./session-state";
 import type { Turns } from "../lane";
+import { refuseJoined } from "../../store";
 
 const id = shape.text({ blank: false });
 const opt = shape.optional;
@@ -189,6 +190,7 @@ export function steerOps(turns: Turns) {
     const held = view && turnAttempt(runs, view);
     const chat = "chat" in a ? a.chat : view?.scope.chat ?? job?.job.scope.chat;
     if (chat) check((await turns.store.user(user).chat(chat))?.deleted == null, "forbidden");
+    if ("turn" in a) await refuseJoined(turns.store.db, user, a.turn, chat);
     if (!view && !job && !p && (a.kind === "pauseTurn" || a.kind === "letGoTurn" ||
       a.kind === "pauseSession" || a.kind === "letGoSession" || a.kind === "stopSession"))
       throw new RouteError(404, "missing");

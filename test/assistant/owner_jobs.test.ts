@@ -26,7 +26,7 @@ async function bed(answers: Answer[], global = "", contextWindow?: number): Prom
 const holding = (text: string): Answer => ({ text, calls: [{ name: "listen", args: { from: "director" } }] });
 
 /** A job's call that sends and writes past a limit of 1,000 tokens between them: the job is held and asks whether to go on. */
-const PAST_THE_LIMIT: Answer = { text: "Tallied the first nights.", calls: [{ name: "chat_read", args: { from: 0, to: 1 } }] };
+const PAST_THE_LIMIT: Answer = { text: "Tallied the first nights. ".repeat(200), calls: [{ name: "chat_read", args: { from: 0, to: 1 } }] };
 
 const BRIEF = "Tally the keeper's log for the storm nights.";
 
@@ -141,11 +141,17 @@ test("owner_job_start starts the user's own job, owner_jobs_list and owner_job_r
 test("owner_job_answer answers a job that asks whether to go on: it goes on to the point it asks at next, or ends with what it has", async () => {
   const b = await bed([PAST_THE_LIMIT, "Read on, and done.", PAST_THE_LIMIT, "Never read."]);
   const offer = await talkOffer(b, TALK_OF_CHAT);
-  const asks = async (id: string) => await b.until("the job to ask", async () => ((await stateOf(b, id)) === "asking" ? true : null));
+  const asks = async (id: string) => await b.until("the job to ask", async () => {
+    const job = await b.turns.harness.jobs.get(USER, id);
+    if (job?.ended) throw new Error(`Job ended in state ${job.state} before asking.`);
+    return job?.state === "asking";
+  });
 
   const first = jobOf(await offer.call("owner_job_start", { agent: "historian", brief: BRIEF, limits: { askAt: 1000 } }));
   await asks(first.id);
-  expect((await b.turns.harness.jobs.get(USER, first.id))?.asks).toEqual({ at: 1000, tokens: 1100 });
+  const asking = (await b.turns.harness.jobs.get(USER, first.id))!;
+  expect(asking.asks).toMatchObject({ at: 1000, tokens: asking.usage.input + asking.usage.output, target: { job: first.id, rev: asking.target!.rev } });
+  expect(asking.asks!.tokens).toBeGreaterThanOrEqual(1000);
   // A job that is not asking is refused: this one is, so go on, asking no more.
   const on = await offer.call("owner_job_answer", { job: first.id, go: "on" });
   expect(on?.error).toBeUndefined();

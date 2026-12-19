@@ -13,7 +13,7 @@ import type { JobPage, JobQuery, JobRecords, JobView, StorePort } from "../app/h
 
 /** How RPE's database takes a write: the application's write queue. */
 export interface Writes {
-  run<T>(write: (tx: PgTx) => Promise<T> | T, label?: string): Promise<T>;
+  run<T>(write: (tx: PgTx) => Promise<T> | T, label?: string, signal?: AbortSignal, lockKey?: string): Promise<T>;
 }
 
 const SEGMENT = /^[A-Za-z0-9._-]+$/;
@@ -82,7 +82,7 @@ function jobRecords(db: PgDb, writes: Writes, commit?: Commit): JobRecords {
           );
           await commit?.(into, job, fresh);
         },
-        "keeping a job's record",
+        "keeping a job's record", undefined, `jobs:${user}`,
       );
     },
     async list(scope, query: JobQuery): Promise<JobPage> {

@@ -61,8 +61,8 @@ async function acting(call: AssistantCall, work: () => Promise<Reply>): Promise<
 const TARGETS = { turn: TEXT, run: TEXT, session: TEXT, lane: TEXT };
 const targets = ["turn", "run", "session", "lane"] as const;
 
-function privateCall(call: AssistantCall) {
-  return !call.company && (isTalk(call.scope) || !!call.deps.turns().receipts.scopeOf(call.scope.user,call.scope.session)) && !call.scope.turn && call.scope.user === call.deps.app.auth.owner
+async function privateCall(call: AssistantCall) {
+  return !call.company && (isTalk(call.scope) || !!(await call.deps.turns().receipts.scopeOf(call.scope.user,call.scope.session))) && !call.scope.turn && call.scope.user === call.deps.app.auth.owner
     && call.agent.definition === "assistant" && !call.signal.aborted;
 }
 
@@ -99,7 +99,7 @@ function stopRun(view: RunView): SteerAction | undefined {
 
 async function control(args: JsonObject, call: AssistantCall, stop: boolean) {
   const named = targets.filter(k => args[k] !== undefined);
-  if (!privateCall(call)) return call.reply().line("run_private").fail();
+  if (!(await privateCall(call))) return call.reply().line("run_private").fail();
   if (named.length !== 1 || !text(args[named[0]])) return call.reply().line("run_target").fail();
   const [key] = named;
   const id = text(args[key]);
@@ -189,7 +189,7 @@ export const family: AssistantFamily = {
       required: ["text"], example: { to: "@gm", text: "Keep the scene in the lamp room." },
       async run(args, call) {
         return acting(call, async () => {
-          if (!privateCall(call)) return call.reply().line("run_private").fail();
+          if (!(await privateCall(call))) return call.reply().line("run_private").fail();
           const chat = chatOf(call);
           const named = targets.filter(k => args[k] !== undefined);
           const words = typeof args.text === "string" ? args.text : "";
@@ -233,7 +233,7 @@ export const family: AssistantFamily = {
       example: { run: "a-run-id", agent: "author-1", call: "a-call-id", text: "Keep the door open." },
       async run(args, call) {
         return acting(call, async () => {
-          if (!privateCall(call)) return call.reply().line("run_private").fail();
+          if (!(await privateCall(call))) return call.reply().line("run_private").fail();
           const run = text(args.run), agent = text(args.agent), id = text(args.call);
           const views = runsIn(call).filter(r => r.run === run);
           const asks = views.length === 1 ? views[0].asking?.filter(q => q.run === run && q.agent.id === agent && q.call === id && q.state === "open") : [];
@@ -258,7 +258,7 @@ export const family: AssistantFamily = {
           const approval = text(args.approval);
           const go = args.go === true;
           const reason = text(args.reason);
-          if (!privateCall(call)) return call.reply().line("run_private").fail();
+          if (!(await privateCall(call))) return call.reply().line("run_private").fail();
           const turns = call.deps.turns();
           const target = await turns.store.db.get<{ chat: string; job: string | null; state: string }>(
             'SELECT chat, job, state FROM approval WHERE "user" = $1 AND id = $2',

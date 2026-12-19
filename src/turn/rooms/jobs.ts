@@ -22,9 +22,12 @@ const meta = (job: JobView) => ({ id: job.id, actor: actorOf(job), title: job.br
 const applies: JobView["state"][] = ["interrupted","cancelled","failed"];
 type Resume = JobResumeOptions & { conversationId: number; parked: boolean };
 const resumeKey = (id: string) => "jobs/resume/" + id;
-type Observer = { job: JobView; company?: Company; stop: AbortController; done?: Promise<void> };
+type Observer = { ready: PromiseWithResolvers<void>; job: JobView; company?: Company; stop: AbortController; done?: Promise<void> };
 const limits: Setting[] = ["atOnce","perDay"].map(name => ({ key: "jobs." + name, default: null,
   takes: { type: "whole", least: 1 }, perConnection: false, name, about: "Jobs", effect: "use" }));
+
+const resumeJobs: Setting = { key: "durable.resumeJobs", default: true, takes: { type: "yesNo" },
+  perConnection: false, name: "Resume jobs", about: "Jobs", effect: "use" };
 
 export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounted: () => Turns,
   changed: (job: JobView) => void, owns: (user: string) => boolean) {
@@ -35,6 +38,10 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
   async function switches(user: string) {
     const settings = await env.store.get({ user }, "jobs/switches");
     return { off: isRecord(settings) && settings.off === true, held: isRecord(settings) && settings.held === true };
+  }
+  async function mayResume(scope: Source) {
+    const read = readConfig(await portTexts(env.files, { ...scope, session: scope.session ?? "none" }), app.log, [resumeJobs]);
+    return read.value(resumeJobs) !== false;
   }
   async function bounds(scope: Source) {
     const read = readConfig(await portTexts(env.files, { ...scope, session: scope.session ?? "none" }), app.log, limits);
@@ -53,13 +60,13 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
     return job;
   }
   async function save(job: JobView) {
-    const value = { ...job };
+    const value = structuredClone(job);
     await records.set({ user: job.scope.user }, value);
     changed(value);
   }
   function watch(job: JobView, company: Company) {
     const update = () => {
-      if (job.state !== "running" && job.state !== "asking") return;
+      if (job.state !== "running" && job.state !== "asking" || job.asks?.target?.question.startsWith("budget:")) return;
       const snapshot = company.session.getSnapshot(), gate = snapshot.pendingApprovals[0] ?? snapshot.pendingQuestions[0];
       const questionRev = gate && digest(gate);
       if (questionRev === job.asks?.target?.questionRev) return;
@@ -81,6 +88,38 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
     let detached = false;
     let detach: (() => void) | undefined;
     let calls = Promise.resolve();
+    const limits = job.limits;
+    const counted = { ...job.usage };
+    const started = app.now();
+    const boundary = (message: PiReply, entry: number) => {
+      if (!limits || !message.content.some(b => b.type === "toolCall") || signal.aborted) return;
+      const {input,output,cacheRead,cacheWrite} = callUsage(message);
+      addUsage(counted, { calls:1, input,output,cacheRead,cacheWrite });
+      const tokens = counted.input + counted.output;
+      const values = { calls: counted.calls, tokensIn: counted.input, tokensOut: counted.output, tokens,
+        time: Math.floor((app.now() - started) / 1000) };
+      for (const limit of ["calls", "tokensIn", "tokensOut", "tokens", "time"] as const) {
+        const max = limits[limit];
+        if (max && values[limit] >= max) {
+          job.limit = { limit, per:"job", max, value:values[limit] };
+          job.stoppedBy = {by:"engine", reason:"limit"};
+          stop.abort();
+          return;
+        }
+      }
+      const at = limits.askAt;
+      if (!at || tokens < at || job.state !== "running") return;
+      const stretch = observer.company?.stretches.get(actor);
+      if (!stretch) return;
+      const question = "budget:" + entry;
+      const paused = stretch.control("pause");
+      calls = calls.then(async () => {
+        if (!await paused || signal.aborted || job.state !== "running") return;
+        revise(job,"asking");
+        job.asks = { at, tokens, target: { ...job.target!, run:job.id, question, questionRev:digest([job.target,question,at,tokens]) } };
+        await save(job);
+      }).catch(report);
+    };
     const onCall = (message: PiReply, entry: number) => {
       calls = calls.then(async () => {
         const wrote = await app.writes.run(db => keepCall(db,{...job.scope,run:job.id,job:job.id,actor},message,entry,app.now()),
@@ -90,6 +129,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
           addUsage(job.usage,{calls:1,...tokens,...(cost && {cost})});
         }
       }).catch(report);
+      if (!recover) boundary(message, entry);
     };
     try {
       const company = observer.company = await openCompany(host, job.scope, meta(job));
@@ -130,7 +170,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
       signal.throwIfAborted();
       detach = watch(job, company);
       if (check) job.report = JSON.stringify(await check.play(company,job.id,signal,onCall));
-      else job.report = (await stretch(company, { actor, requestId, text: requestId === job.id ? job.brief : undefined, signal, recover, onCall, leaveRunning })).text;
+      else job.report = (await stretch(company, { actor, requestId, text: requestId === job.id ? job.brief : undefined, signal, recover, onCall, leaveRunning, admitted: async () => observer.ready.resolve() })).text;
       signal.throwIfAborted();
       revise(job, "done");
     } catch (error) {
@@ -140,6 +180,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
         job.report = error instanceof Error ? error.message : String(error);
       }
     } finally {
+      observer.ready.resolve();
       detach?.();
       await calls;
       if (!detached) job.ended = app.now();
@@ -166,7 +207,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
       const claimed = await app.writes.run(async db => {
         if (closing.signal.aborted || app.builds.stopping.aborted) return false;
         const occupied = async (filter = "", args: (string | number)[] = []) => {
-          const row = await db.get<{ n: number }>(`SELECT count(*)::bigint AS n FROM job WHERE "user"=$1 AND state IN ('running','asking','held')${filter}`, [user, ...args]);
+          const row = await db.get<{ n: number }>(`SELECT count(*)::bigint AS n FROM job WHERE "user"=$1 AND (state IN ('running','asking') OR (state='held' AND public.rpe_try_jsonb(value)#>>'{target,run}' IS NOT NULL))${filter}`, [user, ...args]);
           return row?.n ?? 0;
         };
         if (max && (await occupied()) >= max || group && (await occupied(" AND chat=$2 AND public.rpe_json_text(value,'for')=$3", [chat!, group.group])) >= group.atOnce) return false;
@@ -174,11 +215,11 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
           AND public.rpe_try_jsonb(value)#>>'{target,rev}' IS NOT DISTINCT FROM $4 AND NOT EXISTS
           (SELECT 1 FROM kv WHERE "user"=$2 AND key='jobs/switches' AND (coalesce((public.rpe_try_jsonb(value)->>'held')::boolean, false) OR coalesce((public.rpe_try_jsonb(value)->>'off')::boolean, false)))`,
           [JSON.stringify(job), user, job.id, expected ?? null])).changes;
-      }, "claiming a catalog job");
+      }, "claiming a catalog job", undefined, `jobs:${user}`);
       if (!claimed) return;
       changed({ ...job });
     }
-    const observer: Observer = { job, stop: new AbortController() };
+    const observer: Observer = { ready: Promise.withResolvers<void>(), job, stop: new AbortController() };
     observing.set(job.id, observer);
     observer.done = play(observer, recover);
     void observer.done.catch(report);
@@ -200,12 +241,17 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
     if (!owns(user) || settings.off || settings.held) return { refused: "off" };
     if (chat) await mounted().place(user, chat);
     const def = check ?? await mounted().harness.definitions.get({ ...scope, session: scope.session ?? "none" }, spec.agent);
-    if (!def || def.off) return { refused: "off" };
+    if (!def || def.off) return { refused: "agent", agent: spec.agent };
+    for (const limit of ["calls","tokensIn","tokensOut","tokens","time","askAt"] as const) {
+      const value = spec.limits?.[limit];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) return { refused:"limit",limit,value };
+    }
     const id = previous?.id ?? crypto.randomUUID(), session = companyId(scope,id);
     const job: JobView = { ...spec, ...(check?.runsOn.connection && { check:{ connection:check.runsOn.connection.id } }),
       id, state:"queued", startedBy:"user", startedIn:scope.session, started:app.now(),
       usage:{ calls:0,input:0,cacheRead:0,cacheWrite:0,output:0 }, scope:chat ? { user,chat,turn:scope.turn,session } : { user,session } };
-    if (previous) Object.assign(job,previous,{ ended:undefined, report:undefined, stoppedBy:undefined });
+    if (previous) Object.assign(job,previous,{ ended:undefined, report:undefined, stoppedBy:undefined, limit:undefined });
+    if (!await mayResume(scope)) job.afterRestart = "interrupted";
     revise(job,"queued");
     if (previous) job.target!.generation = crypto.randomUUID();
     const [,max] = await bounds(scope);
@@ -223,7 +269,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
           [user, resumeKey(id), JSON.stringify({...resume, generation:job.target!.generation})]);
       } else await db.run('INSERT INTO job("user", id, started, chat, turn, state, value) VALUES ($1, $2, $3, $4, $5, \'queued\', $6)',
         [user, id, job.started, chat ?? "", job.scope.turn ?? null, JSON.stringify(job)]);
-    }, "admitting a job within the daily allowance");
+    }, "admitting a job within the daily allowance", undefined, `jobs:${user}`);
     if (refused) return refused;
     own?.();
     try { await registerCompany(host,scope,meta(job)); }
@@ -234,8 +280,10 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
       throw error;
     }
     changed(job);
-    void admit({ ...job }).catch(report);
-    return job;
+    await admit({ ...job });
+    const current = await get(user,id);
+    if (!current) return { refused:"no-job",id };
+    return current;
   }
   async function resume(user: string, id: string, options: JobResumeOptions = {}): Promise<JobView|JobRefusal> {
     const job = await get(user,id);
@@ -253,11 +301,25 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
   async function hold(user: string, id: string, action: "pause"|"resume"): Promise<JobView|JobRefusal> {
     const job = await get(user,id), observer = observing.get(id);
     if (!job) return { refused:"no-job",id };
-    if (job.state === "held" && !observer && action === "resume") return start(job.scope,job,undefined,job);
+    if (!observer && (job.state === "queued" && action === "pause" || job.state === "held" && action === "resume")) {
+      const next = revise({...job},action === "pause" ? "held" : "queued");
+      const changedRow = await app.writes.run(async db => (await db.run(
+        `UPDATE job SET state=$1, value=$2 WHERE "user"=$3 AND id=$4 AND state=$5 AND public.rpe_try_jsonb(value)#>>'{target,rev}' IS NOT DISTINCT FROM $6`,
+        [next.state, JSON.stringify(next), user, id, job.state, job.target?.rev ?? null],
+      )).changes, "changing a queued job hold", undefined, `jobs:${user}`);
+      if (!changedRow) return { refused:"state",id,state:job.state,applies:[job.state] };
+      changed(next);
+      if (next.state === "queued") await admit({...next});
+      return (await get(user,id)) ?? {refused:"no-job",id};
+    }
+    if (observer) await observer.ready.promise;
     const state = action === "pause" ? "running" : "held";
-    if (job.state !== state || !observer || !await observer.company?.stretches.get(actorOf(job))?.control(action))
+    if (job.state !== state || !observer || observer.job.target?.rev !== job.target?.rev ||
+        !await observer.company?.stretches.get(actorOf(job))?.control(action))
       return { refused:"state",id,state:job.state,applies:[state] };
-    await save(revise(observer.job, action === "pause" ? "held" : "running"));
+    revise(observer.job, action === "pause" ? "held" : "running");
+    observer.job.target!.run = id;
+    await save(observer.job);
     return { ...observer.job };
   }
   return {
@@ -266,7 +328,26 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
     async answer(user: string, id: string, answer: JobAnswer, key?: string, rev?: string): Promise<JobView|JobRefusal> {
       const job = await get(user,id);
       if (!job) return { refused:"no-job",id };
-      const client = observing.get(id)?.company?.session, snapshot = client?.getSnapshot();
+      const observer = observing.get(id);
+      if (observer && key?.startsWith("budget:")) {
+        const active = observer.job;
+        const target = active.asks?.target;
+        if (active.state !== "asking" || !target || key !== target.question || rev !== target.questionRev || target.rev !== job.target?.rev)
+          return { refused:"state",id,state:job.state,applies:["asking"] };
+        if (answer.go === "end") {
+          observer.stop.abort();
+          await observer.done;
+          return active;
+        }
+        const stretch = observer.company?.stretches.get(actorOf(active));
+        if (!stretch?.paused) return { refused:"state",id,state:job.state,applies:["asking"] };
+        if (active.limits) active.limits.askAt = answer.askAt;
+        revise(active,"running");
+        await save(active);
+        if (!await stretch.control("resume")) return { refused:"state",id,state:active.state,applies:["asking"] };
+        return active;
+      }
+      const client = observer?.company?.session, snapshot = client?.getSnapshot();
       const gate = snapshot?.pendingApprovals[0] ?? snapshot?.pendingQuestions[0];
       if (!client || !gate || job.state !== "asking" || gate.key !== key || digest(gate) !== rev ||
         !await signal(client,actorOf(job),key,String(gate.taskId),answer.go,answer.go === "on"))
@@ -284,7 +365,7 @@ export function nativeJobs(app: App, env: Turns["env"], host: RphService, mounte
       const stopped = await app.writes.run(async db => (await db.run(
         `UPDATE job SET state='cancelled', value=$1 WHERE "user"=$2 AND id=$3 AND state=$4 AND public.rpe_try_jsonb(value)#>>'{target,rev}' IS NOT DISTINCT FROM $5`,
         [JSON.stringify(job), user, id, before, revision ?? null],
-      )).changes, "cancelling a queued job");
+      )).changes, "cancelling a queued job", undefined, `jobs:${user}`);
       if (!stopped) return { refused:"missing" as const };
       changed(job);
       void dispatch(user).catch(report);

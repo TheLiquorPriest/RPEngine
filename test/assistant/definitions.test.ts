@@ -109,7 +109,7 @@ test("agent_read, agent_tools, agent_stack, and agents_given answer by scenario 
   await writeFile(join(agentDir, "agent.yml"), 'description: "Watches the harbor."\nstanding: true\n');
   await writeFile(
     join(agentDir, "config.yml"),
-    ['effort: "medium"', "as:", "  job:", '    effort: "low"', "for:", "  table:", '    effort: "high"', ""].join("\n"),
+    ["connection: Harbour", "model: watch", 'effort: "medium"', "as:", "  job:", '    effort: "low"', "for:", "  table:", '    effort: "high"', ""].join("\n"),
   );
   await writeFile(
     join(agentDir, "tools.yml"),
@@ -124,6 +124,8 @@ test("agent_read, agent_tools, agent_stack, and agents_given answer by scenario 
   expect(asJob?.error).toBeUndefined();
   const jobAgent = held(asJob).agent as JsonObject;
   expect(jobAgent.effort).toBe("low");
+  const userKey = { by: "key", ours: false, source: { level: "global" } };
+  expect(jobAgent.runsOn).toMatchObject({ from: { connection: userKey, model: userKey, effort: userKey } });
 
   const forTable = await offer.call("agent_read", { agent: "harbor-watch", for: "table", level: "global" });
   expect(forTable?.error).toBeUndefined();

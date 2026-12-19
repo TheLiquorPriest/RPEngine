@@ -38,6 +38,86 @@ export interface Received {
   at: number;
 }
 
+export function messageText({content}: PassedMessage): string {
+  return typeof content === "string" ? content : content.flatMap(b => isRecord(b) && typeof b.text === "string" ? [b.text] : []).join("");
+}
+
+/** Match the preset against the adapter's source offsets. Preserve the played
+ * locations independently of later edits to the preset. */
+export function locatePrompt(layout: RawLayout, prompt: readonly PassedMessage[], map?: PromptMap): LocatedSlices {
+  const result: LocatedSlices = { preset: layout.preset, slices: [], unclaimed: [], notices: [], front: {length:0} };
+  if (!map) result.notices.push({kind:"unmapped"});
+  if (!layout.complete) result.notices.push({kind:"incomplete"});
+  if (!map?.slices.length) {
+    result.unclaimed = layout.messages.map((m, message) => ({ message, start: 0, end: m.length }));
+    return result;
+  }
+  const texts = prompt.map(messageText);
+  type Position = LocatedSlices["unclaimed"][number];
+  const named = new Map<string, Position[]>();
+  const history: Position[] = [];
+  const slices = map.slices;
+  // A signature split inside a named block ends at the same block boundary.
+  for (const [message, raw] of layout.messages.entries()) {
+    const body = texts[message] ?? "";
+    const ranges = raw.parts.flatMap(part => part.blocks.map(b => ({ ...b, name: layout.blocks[b.block]?.name })));
+    for (const part of raw.parts) if (part.kind === "history") history.push({ message, start: part.start, end: part.end });
+    for (const { marker, find } of slices) {
+      if (find.role && find.role !== raw.role || named.has(marker)) continue;
+      const block = find.block && ranges.find(b => b.name === find.block);
+      const signature = find.signature ? body.indexOf(find.signature) : -1;
+      const start = block ? block.start : signature;
+      if (start < 0 || raw.parts.some(p => p.kind === "history" && p.start <= start && start < p.end)) continue;
+      const end = block ? block.end : ranges.find(b => b.start <= start && start < b.end)?.end ?? raw.length;
+      named.set(marker, [{ message, start, end }]);
+    }
+  }
+  // A moving part can have no stable text. Place it between the named
+  // neighbours, excluding history even when its words match a signature.
+  const at = (key: string) => key === "history" ? history : named.get(key);
+  for (const { marker, find } of slices) {
+    if (named.has(marker) || !find.after && !find.before) continue;
+    const left = find.after ? at(find.after)?.at(-1) : { message: 0, end: 0 };
+    const right = find.before ? at(find.before)?.[0] : { message: texts.length - 1, start: texts.at(-1)?.length ?? 0 };
+    if (!left || !right) continue;
+    const positions: Position[] = [];
+    for (let message = left.message; message <= right.message; message++) {
+      const raw = layout.messages[message];
+      if (!raw || find.role && find.role !== raw.role) continue;
+      for (const part of raw.parts) {
+        if (part.kind === "history") continue;
+        const start = Math.max(part.start, message === left.message ? left.end : 0);
+        const end = Math.min(part.end, message === right.message ? right.start : raw.length);
+        if (start < end) positions.push({ message, start, end });
+      }
+    }
+    if (positions.length) named.set(marker, positions);
+  }
+  const ordered = [...named.values()].flat().sort((a, b) => a.message - b.message || a.start - b.start);
+  let next = 0;
+  for (const [message, raw] of layout.messages.entries()) {
+    let from = 0;
+    while (ordered[next]?.message === message) {
+      const pos = ordered[next++]!;
+      if (ordered[next]?.message === message) pos.end = Math.min(pos.end, ordered[next]!.start);
+      if (pos.start > from) result.unclaimed.push({ message, start: from, end: pos.start });
+      from = pos.end;
+    }
+    if (from < raw.length) result.unclaimed.push({ message, start: from, end: raw.length });
+  }
+  for (const { marker, kind } of slices) {
+    const positions = named.get(marker)?.filter(p => p.start < p.end);
+    if (!positions?.length) {
+      result.notices.push({ kind: "gone", marker });
+      continue;
+    }
+    const text = positions.map(p => texts[p.message]?.slice(p.start, p.end)).join("");
+    const hash = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+    result.slices.push({ marker, kind, at: positions, length: text.length, hash });
+  }
+  return result;
+}
+
 export interface TurnPrompts extends PromptPort {
   /** Keeps what a turn's request carried; inside a queued write. */
   keep(db: PgTx, received: Received): Promise<void>;
@@ -62,7 +142,7 @@ export interface TurnPrompts extends PromptPort {
   /** Where the slices of the chat's prompts were found, by turn, as RPH saved it; null for a turn that has none kept. */
   located(user: string, turn: string): Promise<LocatedSlices | null>;
   /** What a turn's request carried as kept: its raw layout, the receipt's cut (`Cut`, as JSON) and the prompt as passed on (null for a turn kept before it was); null for a turn whose prompt is not kept. */
-  carried(user: string, turn: string): Promise<{ layout: RawLayout; cut: unknown; prompt: PassedMessage[] | null } | null>;
+  carried(user: string, turn: string, chat?: string): Promise<{ layout: RawLayout; cut: unknown; prompt: PassedMessage[] | null } | null>;
   /**
    * The chat's turns whose prompt slices are kept, newest first: `limit` of them, after the place `after` (`<received>~<turn>`) when
    * named; each with when its request came, where its slices were and the receipt's cut.
@@ -138,6 +218,27 @@ export function turnPrompts(db: PgDb, writes: Writes, now: () => number, writeMa
           r.prompt === undefined ? null : JSON.stringify(r.prompt),
         ],
       );
+      if (r.prompt) {
+        const layout = names?.(r.chat,r.layout,r.prompt) ?? r.layout;
+        const preset = layout.preset?.id;
+        const row = preset && await into.get<{map:string}>('SELECT map FROM prompt_map WHERE "user"=$1 AND preset=$2',[r.user,preset]);
+        const located = locatePrompt(layout,r.prompt,row ? JSON.parse(row.map) as PromptMap : undefined);
+        const prior = await into.get<{layout:string}>(
+          'SELECT layout FROM turn_prompt WHERE "user"=$1 AND chat=$2 AND turn<>$3 ORDER BY received DESC LIMIT 1',[r.user,r.chat,r.turn]);
+        if (prior) {
+          const before = JSON.parse(prior.layout) as RawLayout;
+          for (const [i,m] of layout.messages.entries()) {
+            if (m.hash !== before.messages[i]?.hash) {
+              const broken = located.slices.find(s => s.at.some(a => a.message === i));
+              if (broken) located.front.brokenBy = broken.marker;
+              break;
+            }
+            located.front.length += m.length;
+          }
+        }
+        await into.run('INSERT INTO prompt_located ("user",turn,located,saved) VALUES ($1,$2,$3,$4) ON CONFLICT ("user", turn) DO UPDATE SET located=EXCLUDED.located, saved=EXCLUDED.saved',
+          [r.user,r.turn,JSON.stringify(located),now()]);
+      }
     },
     async answered(into, user, turn, m) {
       await into.run('UPDATE turn_prompt SET answered = $1, answered_hash = $2, answered_text = $3 WHERE "user" = $4 AND turn = $5', [m.message, m.hash, m.text, user, turn]);
@@ -199,9 +300,13 @@ export function turnPrompts(db: PgDb, writes: Writes, now: () => number, writeMa
       return row === null ? null : (JSON.parse(row.located) as LocatedSlices);
     },
 
-    async carried(user, turn) {
+    async carried(user, turn, chat) {
       const row = await db.get<{ layout: string; cut: string; prompt: string | null }>('SELECT layout, cut, prompt FROM turn_prompt WHERE "user" = $1 AND turn = $2', [user, turn]);
-      return row === null ? null : { layout: JSON.parse(row.layout) as RawLayout, cut: JSON.parse(row.cut) as unknown, prompt: row.prompt === null ? null : (JSON.parse(row.prompt) as PassedMessage[]) };
+      if (!row) return null;
+      const prompt = row.prompt === null ? null : JSON.parse(row.prompt) as PassedMessage[];
+      const raw = JSON.parse(row.layout) as RawLayout;
+      const layout = chat && prompt && names ? names(chat, raw, prompt) : raw;
+      return { layout, cut: JSON.parse(row.cut) as unknown, prompt };
     },
 
     async locatedPage(user, chat, limit, after) {
@@ -232,11 +337,9 @@ export function turnPrompts(db: PgDb, writes: Writes, now: () => number, writeMa
 
     async layout(scope) {
       if (scope.turn === undefined) throw new Error("A prompt's layout is asked for a turn, and this scope names none.");
-      const row = await db.get<{ layout: string; prompt: string | null }>('SELECT layout, prompt FROM turn_prompt WHERE "user" = $1 AND turn = $2', [scope.user, scope.turn]);
-      if (row === null) throw new Error(`RPE received no prompt for turn ${scope.turn}.`);
-      const layout = JSON.parse(row.layout) as RawLayout;
-      // A dry run goes on beside a turn whose prompt had no names for its blocks: what it found is the mapping job's to read, in this turn's layout.
-      return names === undefined || row.prompt === null ? layout : names(scope.chat, layout, JSON.parse(row.prompt) as PassedMessage[]);
+      const kept = await this.carried(scope.user, scope.turn, scope.chat);
+      if (!kept) throw new Error(`RPE received no prompt for turn ${scope.turn}.`);
+      return kept.layout;
     },
 
     async map(scope) {

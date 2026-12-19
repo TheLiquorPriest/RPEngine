@@ -73,7 +73,7 @@ test("service_status says what the Runtime page and rpe status say, and names no
     expect(objectAt(data.data).files).toBeGreaterThan(0);
     expect(objectAt(data.data).bytes).toBeGreaterThan(0);
     const database = objectAt(data.database);
-    expect(database.file).toBe(b.app.paths.database);
+    expect(database.file).toBe(b.app.pg.status().transport === "unix-socket" ? b.app.pg.handle.socketDir! : b.app.pg.handle.database);
     expect(database.bytes).toBeGreaterThan(0);
     expect(database.tables).toContainEqual({ area: "app", version: expect.any(Number) });
     expect(database.ranAtStart).toHaveLength(b.app.migrated.applied.length);
@@ -175,7 +175,10 @@ test("update_check says what RPE knows of its builds, reads no file and restarts
 
   const none = await offer.call("update_check");
   expect(none?.error).toBeUndefined();
-  expect(held(none)).toEqual({ newer: false, ...route } as never);
+  // The runtime route additionally probes file identities. This read uses the cached build status.
+  const { identities, ...status } = route;
+  expect(identities).toBeDefined();
+  expect(held(none)).toEqual({ newer: false, ...status } as never);
   expect(linesOf(none)).toEqual([`RPE runs build ${String(route.running)} and knows of no newer one: ${String(route.words)}`]);
 
   // The extension says it is another build: a newer one is known, and RPE is told nothing to restart onto.

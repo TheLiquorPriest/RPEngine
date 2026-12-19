@@ -127,7 +127,7 @@ test("play_chips lists the questions waiting on the user's word, and play_chip_a
   expect(first).toBe("approval:rph-chip-1");
 
   const go = await offer.call("play_chip_answer", { chip: first, choice: "go" });
-  expect(go?.error).toBeUndefined();
+  expect(go?.error, linesOf(go).join(" ")).toBeUndefined();
   expect(linesOf(go)).toEqual([`The user's go-ahead reaches the question ${first}; the write goes ahead.`]);
   expect(receiptOf(go)).toEqual({ changed: [`chat:${CHAT}:chip:${first}`], changes: [] });
   expect(delivered.get("rph-chip-1")).toEqual({ go: true });
@@ -252,6 +252,7 @@ test("play_journal, play_due, play_org and play_thing_use read what the Play pag
   await offer.call("play_action", { action: "look_at_pontoon", params: option?.params ?? {} });
   await b.until("the reply to be written", () => (said(b).at(-1)?.content === "The lake goes quiet." ? true : null));
 
+  await b.until("the reply to be tied to the chat", async () => (await b.turns.store.user(USER).line(CHAT)).at(-1)?.turn);
   const notes = (await b.page<{ notes: JsonValue[] }>("GET", `/api/v1/chats/${CHAT}/state/journal`)).body.notes;
   const journal = await offer.call("play_journal", {});
   expect(journal?.error).toBeUndefined();
@@ -260,7 +261,7 @@ test("play_journal, play_due, play_org and play_thing_use read what the Play pag
   expect(held(await offer.call("play_journal", { at: "/notes" })).value).toEqual(notes);
 
   const due = await offer.call("play_due", {});
-  expect(due?.error).toBeUndefined();
+  expect(due?.error, linesOf(due).join(" ")).toBeUndefined();
   expect(held(due)).toEqual({ chat: CHAT, at: "", value: (await b.page("GET", `/api/v1/chats/${CHAT}/state/due`)).body as never });
   expect(linesOf(await offer.call("play_due", { turn: "turn-nowhere" }))[0]).toStartWith("RPE did not do it, and nothing was changed:");
 

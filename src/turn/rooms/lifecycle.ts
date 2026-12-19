@@ -165,13 +165,11 @@ export class Intake implements TurnPlayer, ChatChanges {
         if (lost.length) {
           const path = await reads.path(chat);
           for (const r of lost) {
-            const candidates: LvStep[] = [];
-            for (const m of path ?? []) {
-              if (m.role !== "assistant") continue;
-              if (r.target ? m.id === r.target : (await store.swipes(chat, m.id)).length === 0 && m.shown.hash === textHash(r.base + r.reply)) {
-                candidates.push(m);
-              }
-            }
+            const hash = textHash(r.base + r.reply);
+            const matching = (path ?? []).filter(m => m.role === "assistant" &&
+              (r.target ? m.id === r.target : m.shown.hash === hash));
+            const ties = r.target ? undefined : await store.tiedTo(chat, matching.map(m => m.id));
+            const candidates = matching.filter(m => !ties?.get(m.id)?.some(t => t.status === "done" || t.status === "cut"));
             if (candidates.length !== 1) continue;
             const [saved] = await reads.messagesById(chat, [candidates[0]!.id]);
             if (saved && joinOf(shownText(saved), r.base, r.reply) !== null)
@@ -179,13 +177,16 @@ export class Intake implements TurnPlayer, ChatChanges {
           }
         }
       }
-      if (!resuming && (await store.chat(chat)) && (await store.editsHeard(chat))) {
+      // Generation may have overtaken the insert notification. Compare the same
+      // path we admit, after placement and the preceding run, excluding the draft.
+      const path = async () => {
         const heard = await store.heardCount(chat), steps = await reads.path(chat);
         const { kind, target } = tagged.tag;
-        if (steps) await this.compare(user, chat, steps, kind === "new" ? target.message : null,
+        if (steps && !resuming) await this.compare(user, chat, steps, kind === "new" ? target.message : null,
           kind === "swipe" || kind === "regenerate" ? target.message : null, heard);
-      }
-      await playStory({ ...this.d.mounted(), now: () => this.d.clock.now(), admitted: ready.resolve, reads, tagged, out, signal, stopping: this.#stop.signal,
+        return steps;
+      };
+      await playStory({ ...this.d.mounted(), now: () => this.d.clock.now(), admitted: ready.resolve, reads, path, tagged, out, signal, stopping: this.#stop.signal,
         resume: resuming ?? undefined });
       const early = this.#early.get(generation);
       if (early) await this.#ended(user, early);
@@ -388,10 +389,11 @@ export class Intake implements TurnPlayer, ChatChanges {
     const shown: ShownMessage[] = steps
       .filter((s) => s.id !== writing)
       .map((s) => (s.id === replaced && before !== undefined ? { id: s.id, user: false, hash: before.hash, date: before.date, hidden: s.hidden } : { id: s.id, user: s.role !== "assistant", hash: s.shown.hash, date: s.shown.date, hidden: s.hidden }));
-    const ties: ShownMessage[] = [];
-    for (const s of shown) {
-      if (!s.user && (await store.swipes(chat, s.id)).some((t) => t.date === s.date && t.hash !== s.hash)) ties.push(s);
-    }
+    const prior = new Map(was.map(e => [e.message, e]));
+    const changed = shown.filter(s => !s.user && (prior.get(s.id)?.hash !== s.hash || prior.get(s.id)?.date !== s.date));
+    const turns = await store.tiedTo(chat, changed.map(s => s.id));
+    const ties = changed.filter(s => turns.get(s.id)?.some(t =>
+      (t.status === "done" || t.status === "cut") && t.date === s.date && t.hash !== s.hash));
     const read = ties.length === 0 ? [] : ((await this.d.reads()?.messagesById(chat, ties.map((s) => s.id))) ?? []);
     const swipes = new Map(read.map((m) => [m.id, m.saves.map((save) => ({ hash: textHash(save.text), date: save.date }))]));
     const report = await this.d.writes.run(async (db) => {

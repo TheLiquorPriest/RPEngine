@@ -62,9 +62,10 @@ const result = shape.carried<PaneResult>("PaneResult", "../panes", "An artifact 
 type Item = Awaited<ReturnType<SessionClient["listArtifacts"]>>["items"][number];
 const schema: PaneDefinition = { version: 1, storage: "document", fields: { text: "text" } };
 export function artifactRoutes(turns: Turns) {
-  function reader(call: { auth: CallAuth; signal: AbortSignal; query: PaneLocation }) {
+  async function reader(call: { auth: CallAuth; signal: AbortSignal; query: PaneLocation }) {
     const { user } = call.auth, { session, turn } = call.query;
     const ctx = address(turns, call, call.query);
+    await ctx.check();
     const ref = (kind: string, id: string, rev: string) => ({ space: ctx.scope.space, kind, id, rev, digest: digest([session,kind,id,rev]) });
     const revision = ({ id, kind, revision, locked }: Item): PaneRevision => ({
       artifact: id, rev: String(revision), definition: ref("definition",kind,"1"), author: "author", at: 0,
@@ -102,7 +103,7 @@ export function artifactRoutes(turns: Turns) {
     route({
       ...get, path: root, query: { ...where, cursor: opt }, reply: revisions, does: "List visible artifact heads.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const list = await r.list();
         return r.page(list.items.map(r.revision), digest(list), call.query.cursor);
       },
@@ -111,7 +112,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: "/api/v1/artifacts/:id/history", query: { ...where, cursor: opt }, reply: revisions,
       does: "Read a page of immutable revisions of one artifact.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const item = await r.read(call.params.id, undefined, true);
         const rows = (item.history ?? []).map(h => r.revision({ ...item, revision: h.revision, locked: false }));
         if (!rows.some(row => row.rev === String(item.revision))) rows.push(r.revision(item));
@@ -122,7 +123,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: revPath, query: { ...where, part: id, ...span }, reply: rangeReply,
       does: "Read a range from one part at its selected revision.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const { id, rev } = call.params;
         if (call.query.part !== "text") throw new RouteError(404, "missing");
         return r.range(call.query, rev, "text", (await r.read(id, rev)).text);
@@ -131,7 +132,7 @@ export function artifactRoutes(turns: Turns) {
     route({
       ...get, path: `${revPath}/schema`, query: where, reply: definition, does: "Interpret a revision under its stored definition.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         await r.read(call.params.id, call.params.rev);
         return schema;
       },
@@ -140,7 +141,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: `${revPath}/compare`, query: { ...where, compare: id, cursor: opt }, reply: diff,
       does: "Compare changed parts with another selected revision.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const { id, rev } = call.params;
         const a = await r.read(id, rev), b = await r.read(id, call.query.compare);
         return r.page(a.text === b.text ? [] : [{ key: "text", from: r.revision(a).parts[0], to: r.revision(b).parts[0] }], rev);
@@ -150,7 +151,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: `${revPath}/attestations`, query: { ...where, digest: id, cursor: opt }, reply: attestations,
       does: "Read the locks, approvals and declines recorded for this exact content.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const { id, rev } = call.params;
         const row = r.revision(await r.read(id,rev));
         return r.page(row.state === "locked" ? [{ ref: r.ref("lock",id,rev), artifact: r.ref("artifact",id,rev),
@@ -161,7 +162,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: "/api/v1/artifacts/definitions/:id", query: { ...where, kind: id, rev: id, digest: id, part: opt },
       reply: resolved, does: "Resolve the selected effective source and its reusable definitions.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const source = r.ref("definition",call.params.id,"1");
         if (call.query.digest !== source.digest || !(await r.list()).items.some(item => item.kind === source.id))
           return { status: "unresolved" as const };
@@ -172,7 +173,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: workPath, query: { ...workQuery, at: opt, cursor: opt }, reply: bindings,
       does: "Read current or historical requirements for a specific assignment attempt.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const list = await r.list(), rev = digest(list.obligations);
         if (call.query.at && call.query.at !== rev) throw new RouteError(409, "stale");
         const work = { assignment: call.params.assignment, attempt: call.query.attempt };
@@ -190,7 +191,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: `${workPath}/check`, query: { ...workQuery, action: id, bindingRev: id }, reply: checked,
       does: "Inspect a protected action without changing the work.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const list = await r.list(), { action, bindingRev } = call.query;
         const missing = list.obligations.filter(o => o.active && !o.satisfied && (!o.before?.length || o.before.includes(action)))
           .map(o => ({ field: o.id, code: "missing", remedy: o.mustLock ? "lock" : "create" }));
@@ -202,7 +203,7 @@ export function artifactRoutes(turns: Turns) {
       ...post, path: "/api/v1/artifacts/:id/commands", query: where, body: commandBody, reply: result,
       does: "Apply one authorized change to a draft, revision, decision, membership or binding.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         const { user } = call.auth, { id } = call.params, cmd = call.body;
         const key = r.key(cmd.op);
         const prior = await turns.env.store.get({ user },key);
@@ -230,7 +231,7 @@ export function artifactRoutes(turns: Turns) {
       ...post, path: workPath, query: workQuery, body: rebindBody, reply: result,
       does: "Replace the entire reviewed binding selection at the expected revision.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         await r.list();
         throw new RouteError(409,"workflow_owned");
       },
@@ -239,7 +240,7 @@ export function artifactRoutes(turns: Turns) {
       ...get, path: "/api/v1/artifacts/receipts/:op", query: where, reply: observed,
       does: "Read an existing operation state without repeating the change.",
       async handle(call) {
-        const r = reader(call);
+        const r = await reader(call);
         return r.receipt(call.params.op);
       },
     }),

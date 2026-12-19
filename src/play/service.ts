@@ -500,7 +500,7 @@ export class PlayService {
       }
       // A malformed Assistant operation cannot select a chat for settings or a head read.
       const parsed = desk && ask.kind === "ops" ? this.readOps(ask, ask.ops.length) : undefined;
-      desk?.authorize(user, chat);
+      await desk?.authorize(user, chat);
       const settings = await this.deps.settings(user, chat);
       if (parsed && parsed.length > settings.editOps) throw new Refused("bad_request", { line: "edit_ops_count", fields: { most: settings.editOps } });
       const tell = ask.tell ?? null;
@@ -539,8 +539,8 @@ export class PlayService {
     }
   }
 
-  deskMarker(desk: DeskWrite, user: string, chat: string, ask: OwnChange) {
-    desk.authorize(user, chat);
+  async deskMarker(desk: DeskWrite, user: string, chat: string, ask: OwnChange) {
+    await desk.authorize(user, chat);
     const deps = { ...this.deps, desk };
     return new OwnService(deps).change(user, chat, ask);
   }

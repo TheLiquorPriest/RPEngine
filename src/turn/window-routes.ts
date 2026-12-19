@@ -3,6 +3,7 @@ import { type CallAuth, route, RouteError, shape } from "../app";
 import type { SessionClient } from "rp-harness/client";
 import type { Turns } from "./lane";
 import { authenticated, ownerScope } from "./auth-scope";
+import { refuseJoined } from "../store";
 import type { PaneLocation, PaneRange } from "../shared/panes";
 import { isRecord } from "../shared/json";
 import type { PaneSelection, PaneWindow, PaneWindowPage, PaneWindowRow } from "../shared/panes";
@@ -14,7 +15,8 @@ export const location = {
   session: id, generation: id, space: id, branch: id, epoch: id, reality: opt, scene: opt, input: opt, attempt: opt, take: opt, turn: shape.optional(shape.turnId()),
 };
 export const span = { from: shape.whole({ least: 0 }), to: shape.whole({ least: 0 }), cursor: opt };
-export const get = { method: "GET", access: "page", group: "live", joined: true } as const;
+const page = { method: "GET", access: "page", group: "live" } as const;
+export const get = { ...page, joined: true } as const;
 export const rangeReply = shape.carried<PaneRange>("PaneRange", "../panes", "A field of an immutable revision at UTF-16 offsets.",
   "a field range", (v): v is PaneRange => isRecord(v) && isRecord(v.scope) && typeof v.revision === "string"
     && typeof v.from === "number" && typeof v.to === "number" && Array.isArray(v.missing)
@@ -31,12 +33,15 @@ type Request = { auth: CallAuth; signal: AbortSignal };
 export function address(turns: Turns, call: Request, query: PaneLocation) {
   const { user } = call.auth;
   const { session, turn, chat } = query;
-  if (!chat && turn) throw new RouteError(400, "chat_required");
   const at = chat ? { user, session, turn, chat } : { user, session };
   const { generation, path: scope } = ownerScope(at);
   const check = async () => {
     call.signal.throwIfAborted();
     if (!(await authenticated(turns.app, call.auth))) throw new RouteError(403, "forbidden");
+    if (turn) {
+      await refuseJoined(turns.store.db, user, turn, chat);
+      if (!chat) throw new RouteError(400, "chat_required");
+    }
     if (generation !== query.generation || query.space !== scope.space || query.epoch !== scope.epoch ||
       query.branch !== scope.branch || turn && !(await turns.runs.ofTurn(user, turn)).some(r => r.session === session && r.chat === chat))
       throw new RouteError(409, "stale");
@@ -117,7 +122,7 @@ export function windowRoutes(turns: Turns) {
       },
     }),
     route({
-      ...get, path: "/api/v1/chats/:chat/windows", does: "Read the head or one section at an exact window revision.",
+      ...page, path: "/api/v1/chats/:chat/windows", does: "Read the head or one section at an exact window revision.",
       reply: shape.carried<PaneSelection>("PaneSelection", "../panes", "The current visible window revision.", "a window head",
         (v): v is PaneSelection => isRecord(v) && isRecord(v.location) && nonblank(v.name) && nonblank(v.revision)),
 

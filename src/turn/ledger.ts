@@ -475,8 +475,21 @@ export class TurnLedgerStore extends TurnFacts {
     if (promises.length) {
       const begun = await this.begunDeliveriesOfChat(user, chat);
       const failed = await this.deliveryFailuresOfChat(user, chat);
-      for (const promise of promises) if (!promise.delivered) {
+      const waiting = await this.d.db.all<{ args: string }>(
+        `SELECT args FROM approval WHERE "user"=$1 AND chat=$2 AND lane='engine' AND state='waiting' AND job IS NOT NULL AND tool='world_apply'`,
+        [user, chat],
+      );
+      const deliveries = new Set<string>();
+      for (const row of waiting) {
+        const args = parseJson<unknown>(row.args, null);
+        if (isRecord(args) && Array.isArray(args.operations)) for (const op of args.operations) {
+          if (isRecord(op) && op.op === "deliver" && typeof op.name === "string") deliveries.add(op.name);
+        }
+      }
+      for (const promise of promises) {
         const keys = [promise.ref, promise.name, promise.ref.replace(/^(?:place|entity):/, "")];
+        if (keys.some(k => deliveries.has(k))) promise.waitingConfirm = true;
+        if (promise.delivered) continue;
         if (keys.some((k) => begun.has(k))) promise.begun = true;
         promise.error = keys.map((k) => failed.get(k)).find(Boolean);
       }

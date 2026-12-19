@@ -297,7 +297,7 @@ export class BootstrapJobs {
     const view = await turns.harness.jobs.get(user, job);
     if (view === undefined) return refused(404, `There is no job ${job}.`);
     if (view.state !== "asking" || view.asks === undefined) return refused(409, `Bootstrap job ${job} is not waiting for your word: it is ${view.state}.`);
-    const answered: JobView | JobRefusal = await turns.harness.jobs.answer(user, job, word.go === "end" ? { go: "end" } : { go: "on", askAt: view.asks.tokens + (word.more ?? kept.tokenLimit) });
+    const answered: JobView | JobRefusal = await turns.harness.jobs.answer(user, job, word.go === "end" ? { go: "end" } : { go: "on", askAt: view.asks.tokens + (word.more ?? kept.tokenLimit) }, view.asks.target?.question, view.asks.target?.questionRev);
     return "refused" in answered ? refused(409, `Nothing was done: ${refusalWords(answered)}`) : { started: answered };
   }
 

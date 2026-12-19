@@ -16,14 +16,17 @@ afterEach(async () => {
 });
 
 /** An answer that makes one call, after an intent record where one is given. */
-const calling = (name: string, args: JsonObject, text: string): Answer => ({ text, calls: [{ name, args }] });
+const calling = (name: string, args: JsonObject, text: string): Answer => ({ actor: "author", text, calls: [{ name, args }] });
 
-/** A bed whose first turn opens a scene, so that the scene's session opens after it, and whose second turn plays in that session. */
+/** A prior archived story and a live company whose first turn opens a scene. */
 async function sceneBed(): Promise<TurnBed> {
   // Every call of every run takes the next answer, whichever agent makes it: the first turn's calls, and then as many replies as the turns after it ask for.
   const answers = [calling("story_record", { operations: [{ op: "scene", new: true, title: "Night watch", place: "the lamp room", who: [] }] }, "Open the scene."), ...Array.from({ length: 12 }, (_, i) => replying(`The light holds, the ${i + 1}th time.`))];
   const b = await openTurnBed({ global: "", answers });
   beds.push(b);
+  const { catalog } = b.composition.rph()!.daemon;
+  const prior = await catalog.createSession({ kind: "story", scope: { user: USER, chat: CHAT } });
+  await catalog.archiveSession(prior.id, true);
   return b;
 }
 
@@ -86,7 +89,7 @@ test("sessions_list and session_read give what the Sessions page's routes give, 
   await play(b, "The lamp throws its light.");
   const page = await pageSessions(b);
   const scenes = page.items.filter((s) => s.kind === "scene");
-  expect(scenes.map((s) => [s.kind, s.state])).toEqual([["scene", "closed"], ["scene", "open"]]);
+  expect(scenes.map((s) => s.state).sort()).toEqual(["closed", "open"]);
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
   const listed = await offer.call("sessions_list");
@@ -100,13 +103,13 @@ test("sessions_list and session_read give what the Sessions page's routes give, 
   const second = await offer.call("sessions_list", { limit: 1, after: afterFirst.items[0]?.id ?? "" });
   expect(held(second)).toMatchObject({ items: [expect.objectContaining({ id: page.items[1]?.id })], next: page.items.length > 2 ? page.items[1]?.id : null });
 
-  const open = scenes[1];
+  const open = scenes.find(s => s.state === "open");
   for (const carry of ["continuing", "records", "nothing"] as const) {
     const read = await offer.call("session_read", { session: open?.id ?? "", carry });
     expect(read?.error).toBeUndefined();
     const route = await b.page<JsonObject>("GET", `/api/v1/chats/${CHAT}/sessions/${open?.id}?carry=${carry}`);
     expect(held(read)).toEqual({ chat: CHAT, ...route.body });
-    expect(linesOf(read)).toEqual([`Session ${open?.id} (scene, open) has played 1 turn. Its next turn would carry what the data gives for the carry mode ${carry}; it has 0 compactions.`]);
+    expect(linesOf(read)).toEqual([`Session ${open?.id} (scene, open) has played 2 turns. Its next turn would carry what the data gives for the carry mode ${carry}; it has 0 compactions.`]);
   }
   // No mode named: continuing, as the page's.
   expect(held(await offer.call("session_read", { session: open?.id ?? "" })).carry).toBe("continuing");
@@ -124,7 +127,8 @@ test("sessions_list and session_read give what the Sessions page's routes give, 
 test("session_close closes the Author's open scene as the user's own change and session_reopen takes it back with the change the close gave; the page's refusals are RPE's words", async () => {
   const b = await sceneBed();
   await play(b, "I light the lamp.");
-  const [closedBefore, open] = (await pageSessions(b)).items.filter((s) => s.kind === "scene");
+  const scenes = (await pageSessions(b)).items.filter((s) => s.kind === "scene");
+  const open = scenes.find(s => s.state === "open"), closedBefore = scenes.find(s => s.state === "closed");
   expect(open).toMatchObject({ state: "open" });
   expect(typeof open?.scene).toBe("string");
   const offer = await talkOffer(b, TALK_OF_CHAT);
@@ -167,14 +171,14 @@ test("session_compact asks for a compaction as the page does, says when there is
   const b = await sceneBed();
   await play(b, "I light the lamp.");
   await play(b, "The lamp throws its light.");
-  const open = (await pageSessions(b)).items.filter((s) => s.kind === "scene")[1];
+  const open = (await pageSessions(b)).items.find(s => s.kind === "scene" && s.state === "open");
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
-  // RPH keeps the newest 3 turns whole by default: with 1 turn played there is nothing to fold, and nothing is changed.
+  // RPH keeps the newest 6 turns whole by default: with 2 turns played there is nothing to fold, and nothing is changed.
   const nothing = await offer.call("session_compact", { session: open?.id ?? "" });
   expect(nothing?.error).toBeUndefined();
-  expect(linesOf(nothing)).toEqual([`There is nothing to compact in session ${open?.id} yet. It has played 1 turns, and the newest 3 are always kept as they were (the setting \`compaction.keepTurns\`), so a compaction waits until more than 3 of its turns have no summary. Nothing was changed.`]);
-  expect(held(nothing)).toMatchObject({ asked: false, already: false, turns: 1, kept: 3 });
+  expect(linesOf(nothing)).toEqual([`There is nothing to compact in session ${open?.id} yet. It has played 2 turns, and the newest 6 are always kept as they were (the setting \`compaction.keepTurns\`), so a compaction waits until more than 6 of its turns have no summary. Nothing was changed.`]);
+  expect(held(nothing)).toMatchObject({ asked: false, already: false, turns: 2, kept: 6 });
   expect(receiptOf(nothing)).toBeUndefined();
   expect(await pageSession(b, open?.id ?? "")).not.toHaveProperty("compactAsked");
 
@@ -183,7 +187,7 @@ test("session_compact asks for a compaction as the page does, says when there is
   expect(set?.error).toBeUndefined();
   const asked = await offer.call("session_compact", { session: open?.id ?? "" });
   expect(linesOf(asked)).toEqual([`Compaction of session ${open?.id} is asked for: it runs at the session's next turn, the Author first given its chance to save what it wants kept.`]);
-  expect(held(asked)).toMatchObject({ asked: true, already: false, turns: 1, kept: 0 });
+  expect(held(asked)).toMatchObject({ asked: true, already: false, turns: 2, kept: 0 });
   expect(receiptOf(asked)).toEqual({ changed: [`session:${open?.id}`], changes: [] });
   expect(await pageSession(b, open?.id ?? "")).toMatchObject({ compactAsked: true });
   const already = await offer.call("session_compact", { session: open?.id ?? "" });
@@ -192,7 +196,7 @@ test("session_compact asks for a compaction as the page does, says when there is
   expect(receiptOf(already)).toBeUndefined();
 
   // A closed session is not compacted: RPE's words.
-  const closedSession = (await pageSessions(b)).items[0];
+  const closedSession = (await pageSessions(b)).items.find(s => s.state === "closed");
   const refused = await offer.call("session_compact", { session: closedSession?.id ?? "" });
   expect(refused?.error).toBe(true);
   expect(linesOf(refused)).toEqual([`RPE did not do it, and nothing was changed: Session ${closedSession?.id} is closed: only an open session is compacted.`]);
@@ -203,4 +207,6 @@ test("session_compact asks for a compaction as the page does, says when there is
   expect(uncompacted?.error).toBeUndefined();
   expect(held(uncompacted)).toEqual({ chat: CHAT, session: open?.id ?? "", compactions: route.body.compactions as never });
   expect(linesOf(uncompacted)).toEqual([`Undoing the compaction no-such-compaction of session ${open?.id} was asked of RPE; the session's compactions now stand as the data gives them (${route.body.compactions.length}).`]);
+  await play(b, "I turn the lamp down.");
+  expect(await pageSession(b, open?.id ?? "")).not.toHaveProperty("compactAsked");
 });

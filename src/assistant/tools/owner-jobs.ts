@@ -8,6 +8,7 @@ import type { Effort, JsonObject, JsonValue } from "rp-harness/contracts";
 import type { JobLimits } from "../../app/host-contracts";
 import { TEXT, TEXTS, WHOLE, YES_NO, oneOf } from "../../iface/kit";
 import type { BootstrapJobs } from "../../turn/bootstrap";
+import { livePress, ownerScope } from "../../turn/auth-scope";
 import { jobOps } from "../../turn/job-routes";
 import { ownerJobOps } from "../../turn/owner-jobs";
 import { globalConfig, jobsPage } from "../../turn/settings";
@@ -57,6 +58,21 @@ function jobsOf(call: AssistantCall) {
   return { ops: jobOps(deps), recorded: ownerJobOps(deps.turns), shared: deps.shared };
 }
 
+/** Pin the control to the caller's own thread and the job observed for this operation. */
+async function selected(call: AssistantCall, id: string) {
+  const { user, session } = call.scope;
+  const { ops } = jobsOf(call);
+  const job = await ops.jobOf(user, id);
+  const view = call.deps.turns().harness.live.running(user).find(r => r.what === "job" && r.run === id);
+  const mandate = { ...ownerScope(call.scope).grant, part: session };
+  const { path } = ownerScope(job.scope);
+  const point = view ? livePress(view) : job.target && {
+    chat: job.scope.chat ?? null, turn: job.scope.turn, run: job.target.run ?? undefined,
+    generation: job.target.generation, attempt: job.target.generation, rev: job.target.rev, epoch: path.epoch,
+  };
+  return { job, pins: [mandate, point && { op: call.callId, ...point }] as const };
+}
+
 /** The chat a tool `at` a chat works on: the kit never runs one without a chat. */
 function chatOf(call: AssistantCall): string {
   if (call.chat === null) throw new Error(`${call.tool} was run without a chat.`);
@@ -64,7 +80,7 @@ function chatOf(call: AssistantCall): string {
 }
 
 /** A control of one of the user's jobs: the page's own function, and the job as it stands after (a refusal is said in the page's words). */
-function jobControl(name: string, properties: Record<string, JsonObject>, required: string[], example: JsonObject, line: string, control: (ops: ReturnType<typeof jobOps>, user: string, args: JsonObject) => Promise<{ job: { id: string; state: string } }>): AssistantSpec {
+function jobControl(name: string, properties: Record<string, JsonObject>, required: string[], example: JsonObject, line: string, control: (ops: ReturnType<typeof jobOps>, user: string, args: JsonObject, call: AssistantCall) => Promise<{ job: { id: string; state: string } }>): AssistantSpec {
   return {
     name,
     tier: "write",
@@ -75,7 +91,7 @@ function jobControl(name: string, properties: Record<string, JsonObject>, requir
       return await refusing(call, async () => {
         const { ops } = jobsOf(call);
         if (text(args.job) === "") return call.reply().line("job_needed").fail();
-        const { job } = await control(ops, call.scope.user, args);
+        const { job } = await control(ops, call.scope.user, args, call);
         return receipt(call.reply().line(line, { job: job.id, state: job.state }).data({ job: plain(job) }), { changed: [`job:${job.id}`], changes: [] });
       });
     },
@@ -156,7 +172,9 @@ export const family: AssistantFamily = {
       async run(args, call) {
         return await refusing(call, async () => {
           const { ops } = jobsOf(call);
-          const { job } = await ops.cancel(call.scope.user, text(args.job));
+          const { job: current, pins } = await selected(call, text(args.job));
+          const { job } = ["queued", "held", "running", "asking"].includes(current.state)
+            ? await ops.cancel(call.scope.user, current.id, ...pins) : { job: current };
           const reply = call.reply().line("job_cancelled", { job: job.id, state: job.state }).data({ job: plain(job) });
           return receipt(reply, { changed: [`job:${job.id}`], changes: [] });
         });
@@ -173,7 +191,11 @@ export const family: AssistantFamily = {
           const { ops } = jobsOf(call);
           const askAt = whole(args.askAt);
           const go = args.go === "end" ? "end" : "on";
-          const { job } = await ops.answer(call.scope.user, text(args.job), go === "end" ? { go } : { go, ...(askAt === undefined ? {} : { askAt }) });
+          const { job: current, pins } = await selected(call, text(args.job));
+          const target = current.asks?.target;
+          const { job } = target ? await ops.answer(call.scope.user, current.id, go === "end" ? { go } : { go, askAt },
+            ...pins, target.question, target.questionRev)
+            : await ops.control({ refused: "state", id: current.id, state: current.state, applies: ["asking"] });
           const reply = call.reply().line(go === "end" ? "job_ended" : "job_goes_on", { job: job.id, state: job.state }).data({ job: plain(job) });
           return receipt(reply, { changed: [`job:${job.id}`], changes: [] });
         });
@@ -290,10 +312,10 @@ export const family: AssistantFamily = {
         });
       },
     ),
-    jobControl("owner_job_hold", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_held", (ops, user, args) => ops.hold(user, text(args.job))),
-    jobControl("owner_job_release", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_released", (ops, user, args) => ops.release(user, text(args.job))),
-    jobControl("owner_job_pause", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_paused", (ops, user, args) => ops.pause(user, text(args.job))),
-    jobControl("owner_job_word", { job: TEXT, text: TEXT }, ["job", "text"], { job: "a-job-id", text: "A word for the lead of the job." }, "job_word_said", (ops, user, args) => ops.word(user, text(args.job), text(args.text))),
+    jobControl("owner_job_hold", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_held", async (ops, user, args, call) => ops.hold(user, text(args.job), ...(await selected(call, text(args.job))).pins)),
+    jobControl("owner_job_release", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_released", async (ops, user, args, call) => ops.release(user, text(args.job), ...(await selected(call, text(args.job))).pins)),
+    jobControl("owner_job_pause", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_paused", async (ops, user, args, call) => ops.pause(user, text(args.job), ...(await selected(call, text(args.job))).pins)),
+    jobControl("owner_job_word", { job: TEXT, text: TEXT }, ["job", "text"], { job: "a-job-id", text: "A word for the lead of the job." }, "job_word_said", async (ops, user, args, call) => ops.word(user, text(args.job), text(args.text), ...(await selected(call, text(args.job))).pins)),
     {
       name: "owner_jobs_switches",
       tier: "read",

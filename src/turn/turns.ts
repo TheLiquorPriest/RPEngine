@@ -223,6 +223,7 @@ type Landing = { from: "apply" | "finish" } | { from: "end"; told: string[]; tex
 
 export class TurnLane extends Intake {
   async settle(user:string, chat:string):Promise<Settling> {
+    if (this.d.runs.ofChat(user,chat).length) return {refused:await turnErrorWords(this.d.files,{user,chat},"settle_running")};
     const turn = (await this.d.store.user(user).line(chat)).at(-1)?.turn;
     if (!turn) return {refused:await turnErrorWords(this.d.files,{user,chat},"settle_nothing")};
     const begun = await this.#beginWork(user,chat,turn);

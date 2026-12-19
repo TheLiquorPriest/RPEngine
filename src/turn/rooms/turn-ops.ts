@@ -5,7 +5,8 @@ import { sessionDatabases } from "../../tree";
 import { rm } from "node:fs/promises";
 import { RouteError } from "../../app";
 import type { App } from "../../app";
-import { loadGuidance } from "../../app/guidance";
+import { loadGuidance, splitFile } from "../../app/guidance";
+import { templateOf } from "rp-harness/helpers";
 import { BG_CONTEXT } from "../../tree/ranged";
 import type { RunScope, Scope, SessionShown, Usage, RunView, JobRefusal } from "../../shared/api";
 import { formatChordError } from "rp-harness";
@@ -15,7 +16,7 @@ import type { Turns } from "../lane";
 import { modelsApi } from "../rph/models-api";
 import { definitionsApi } from "../rph/definitions-api";
 import type { RphService } from "../rph/service";
-import { companyId } from "./company";
+import { companyId, compactKey } from "./company";
 import { liveRun, pending } from "./session-state";
 import { nativeJobs } from "./jobs";
 import { turnSettings } from "../settings";
@@ -48,13 +49,25 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     try { return await read(session); }
     finally { await session.close(); }
   }
+  async function conversation(scope: Scope) {
+    if (scope.session !== companyId(scope)) return { id: scope.session };
+    const actors = await readPlane.readActors(scope.session);
+    return { id: scope.session, conversationId: actors.find(a => a.id === "author")?.conversationId };
+  }
   async function summary(row: SessionSummary): Promise<SessionShown> {
     const { user, chat } = row.scope;
     const turns = (await app.db.get<{ n: number }>(
       'SELECT count(*)::bigint AS n FROM turn_ledger WHERE "user"=$1 AND chat=$2 AND session=$3',
       [user, chat, row.id],
     ))?.n ?? 0;
-    return { user, chat, id: row.id, state: row.archived ? "closed" : "open", opened: row.createdAt,
+    const current = row.kind === "story" && chat && row.id === companyId({ user, chat });
+    const projections = mounted().store.user(user).projections;
+    const scene = current && !row.archived && await projections.ensureReady(chat)
+      ? (await projections.listStory(chat, { kind: "scene", status: "open", limit: 1 }))[0]?.itemId : undefined;
+    const compactAsked = await env.store.get({ user }, compactKey(row.id));
+    return { user, chat, id: row.id, ...(scene && { scene }),
+      ...(compactAsked === true && { compactAsked: true }),
+      ...(current && row.archived && { closedHow: "user", closedAt: row.updatedAt }), state: row.archived ? "closed" : "open", opened: row.createdAt,
       kind: row.kind === "assistant" ? "talk" : row.kind === "story" || row.kind === "chat" ? "scene" : row.kind,
       key: row.scope.key, agent: row.scope.definition, turns };
   }
@@ -103,8 +116,10 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
   }
   async function again(user: string, id: string): Promise<JobView | JobRefusal> {
     const job = await get(user,id);
-    if (!job || observing.has(id)) return { refused:"no-job",id };
-    return start(job.scope,{agent:job.agent,brief:job.brief,plays:job.plays,for:job.for});
+    if (!job) return { refused:"no-job",id };
+    const applies: JobView["state"][] = ["interrupted", "failed", "cancelled"];
+    if (!applies.includes(job.state) || observing.has(id)) return { refused:"state",id,state:job.state,applies };
+    return start(job.scope,{agent:job.agent,brief:job.brief,plays:job.plays,for:job.for,attach:job.attach,leave:job.leave,limits:job.limits});
   }
   async function usage(user: string, query: string, args: (number | string)[]) {
     return (await app.db.get<Usage>(
@@ -196,7 +211,10 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       const limit = page?.limit ?? app.config.live.boardReadRows;
       const from = page?.after ? await inScope({ user, chat, session: page.after }) : undefined;
       if (!owns(user) || page?.after && !from) return { sessions: [] };
-      const rows = await catalog.listSessions({ scope: { user,chat }, limit: limit + 1, before: from });
+      // Both catalog indexes use the same descending (updatedAt, id) cursor.
+      const pages = await Promise.all([false, true].map(archived =>
+        catalog.listSessions({ scope: { user, chat }, archived, limit: limit + 1, before: from })));
+      const rows = pages.flat().sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
       const items = await Promise.all(rows.slice(0, limit).filter(row => row.scope.user === user && row.scope.chat === chat).map(summary));
       return { sessions: items, next: rows.length > limit ? rows[limit - 1].id : undefined };
     },
@@ -332,17 +350,19 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
     async carried(scope: Scope, mode: string) {
       if (mode === "nothing") return "";
       if (!await inScope(scope)) return "";
-      const read = await readPlane.readConversation({ id: scope.session, limit: app.config.live.boardReadRows }, readCtx);
+      const read = await readPlane.readConversation({ ...await conversation(scope), limit: app.config.live.boardReadRows }, readCtx);
       if (!read) return "";
       return read.entries.flatMap(e =>
         e.model?.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(b => b.type === "text" ? [b.text] : [])) ?? []).join("\n");
     },
     async compactions(scope: Scope): Promise<import("../../shared/api").CompactionShown[]> {
       if (!await inScope(scope)) return [];
+      const at = await conversation(scope);
       const [items, inventory] = await Promise.all([
-        readPlane.listCompactions({ id: scope.session, limit: app.config.live.boardReadRows }),
-        readPlane.readContextInventory({ id: scope.session }, readCtx),
+        readPlane.listCompactions({ ...at, limit: app.config.live.boardReadRows }),
+        readPlane.readContextInventory(at, readCtx),
       ]);
+      if (!items.length) return [];
       const byEntry = new Map((inventory?.items ?? []).map(i => [i.entryId, i]));
       const ledgerRows = await app.db.all<{ turn: string; created: number }>(
         'SELECT turn, created FROM turn_ledger WHERE "user"=$1 AND chat=$2 AND session=$3 ORDER BY created ASC',
@@ -373,15 +393,23 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       });
     },
     async uncompact(scope: Scope, id: string) {
-      if (!await visit(scope, c => c.windowOp({ action: "bring_back", entryIds: [Number(id)] }))) throw new RouteError(409,"missing");
+      const items = await sessions.compactions(scope);
+      if (!items.some(item => item.id === id && item.stands)) return items;
+      const { conversationId } = await conversation(scope);
+      if (!await visit(scope, c => c.windowOp({ action: "bring_back", conversationId, entryIds: [Number(id)] }))) throw new RouteError(409,"missing");
       return sessions.compactions(scope);
     },
     close: (scope: Scope, _opts?: {by: string}) => archive(scope, true),
     reopen: (scope: Scope) => archive(scope, false),
-    async compact(scope: Scope) {
+    async compact(scope: Scope, kept: number) {
       const row = await inScope(scope);
-      if (!row || !await visit(scope, c => c.compact({}))) throw new RouteError(409,"missing");
-      return { ...(await summary(row)), compactAsked: true as const };
+      if (!row || row.archived) throw new RouteError(409,"missing");
+      const view = await summary(row);
+      if (view.compactAsked || view.turns <= kept) return view;
+      const folded = (await sessions.compactions(scope)).reduce((n, c) => n + (c.stands ? c.turns.length : 0), 0);
+      if (view.turns - folded <= kept) return view;
+      await env.store.set(scope, compactKey(row.id), true);
+      return { ...view, compactAsked: true as const };
     },
   };
   return {
@@ -458,13 +486,14 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
         return await visit(scope, async client => {
           const actor = client.getSnapshot().actors.find(a => a.id === target.replace(/^@/, ""));
           if (!actor) return false;
-          if (opts?.wake === false) {
+          const inbox = opts?.wake === false || activeStory(host, scope.session)?.company.stretches.get(actor.id)?.paused;
+          if (inbox) {
             const room = await client.openRoom("play/stage");
             try { await room.addMember({ actorId: "lead" });
               await room.postMessage({ actorId: "lead", text, to: actor.id, wake: false });
             } finally { await room.close(); }
           } else await client.submit({ conversationId: actor.conversationId, text, whenBusy: opts?.whenBusy ?? "steer", requestId: opts?.requestId });
-          return opts?.wake === false ? "inbox" as const : "woken" as const;
+          return inbox ? "inbox" as const : "woken" as const;
         }) ?? false;
       },
     },
@@ -591,11 +620,22 @@ export function turnServices(app: App, env: Turns["env"], host: RphService, moun
       keep: (scope: Scope, kind: string, name: string, fields: JsonValue) => env.store.set(scope, ["fields",scope.chat,kind,name].join("/"), fields),
       async preview(scope: Scope, kind: string, name: string | undefined, text?: string) {
         if (!name) throw new Error("Missing part name");
+        const saved = await env.store.get(scope, ["fields",scope.chat,kind,name].join("/"));
+        const fields = isRecord(saved) ? saved : {};
+        if (text !== undefined) {
+          const path = (kind === "tool" ? ".tools/" : ".prompts/") + name + ".md";
+          try {
+            const { body, header } = splitFile(text, path);
+            const render = templateOf(body, { path });
+            return { ...render({ ...header, ...fields }), fields: render(header).missing };
+          } catch (error) {
+            return { fields: [], missing: [], problems: [{ message: error instanceof Error ? error.message : String(error) }] };
+          }
+        }
         const guide = loadGuidance(mounted().files, scope);
         const part = await (kind === "tool" ? guide.tool(name) : guide.part(name));
         if (part?.format !== "template") return { fields: [], missing: [], problems: [{ message: "No template for this part." }] };
-        const saved = await env.store.get(scope, ["fields",scope.chat,kind,name].join("/"));
-        const rendered = part.render({ ...(isRecord(saved) && saved), ...(text !== undefined && {text}) });
+        const rendered = part.render(fields);
         const problems = (await definitions.problems(scope)).filter(p => p.path.includes(name)).map(p => ({ message:p.reason }));
         return { ...rendered, fields: part.render({}).missing, problems };
       },

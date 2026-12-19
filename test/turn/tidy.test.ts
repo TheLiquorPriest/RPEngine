@@ -36,7 +36,7 @@ async function nextTurn(b: TurnBed): Promise<void> {
 test("switched on, the tidy runs once a turn's reply has landed, by every kind's setting", async () => {
   const { b, old } = await played({ global: "retention:\n  workspaceDays: 5\nstorage:\n  tidy:\n    auto: true\n    everyHours: 0\n" });
   await nextTurn(b);
-  await b.until("the tidy to take the old workspace file", () => !existsSync(old));
+  await b.until("the tidy to finish after taking the old workspace file", () => !existsSync(old) && b.logged.some(l => l.message.startsWith("RPE tidied the files by itself")));
   expect(b.logged.some((l) => l.message.startsWith("RPE tidied the files by itself"))).toBe(true);
 });
 

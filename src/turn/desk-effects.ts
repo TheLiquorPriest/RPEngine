@@ -62,7 +62,7 @@ type Advice = { words: string; reports: string[] };
 export interface DeskWrite {
   describe?(advised: Report[]): Advice;
   answer?: DeskExecution["answer"];
-  authorize(user: string, chat: string): void;
+  authorize(user: string, chat: string): Promise<void>;
   ids: number[];
   replayed: boolean;
   undo: DeskUndo;
@@ -246,7 +246,7 @@ export class DeskEffects {
       return bound ??= this.#bind(request);
     };
     const desk: DeskWrite = {
-      authorize(owner, to) { void authorize(owner, to); },
+      async authorize(owner, to) { await authorize(owner, to); },
       ids: [], replayed: false,
       undo: async (owner, to, group) => {
         requireEvidence(owner === user && to === chat && group === origin.args.edit);

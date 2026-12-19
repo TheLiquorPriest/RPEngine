@@ -25,6 +25,8 @@ export function companyId({ user, chat }: Place, job?: string) {
   return (job ? "job-" : "story-") + createHash("sha256").update(JSON.stringify([user, chat, job])).digest("hex");
 }
 
+export const compactKey = (session: string) => "sessions/compact/" + session;
+
 export async function registerCompany(host: Host, place: Place, job?: Job) {
   const { user, chat } = place;
   if (job && !job.id) throw new Error("missing_job_id");

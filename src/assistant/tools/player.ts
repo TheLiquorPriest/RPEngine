@@ -13,7 +13,7 @@ import { isRecord } from "../../shared/json";
 import { getAt, parsePointer } from "../../shared/json-patch";
 import { atOnceByDefault } from "../../shared/offstage";
 import { JoinedTurnError } from "../../store";
-import { reviewOps } from "../../turn/review";
+import { steerOps } from "../../turn/rooms/controls";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { pointedAnswer, readOf } from "../outline";
 import { plain } from "../plain";
@@ -143,8 +143,14 @@ export const family: AssistantFamily = {
           if (chip.startsWith("approval:")) {
             if (choice !== "go" && choice !== "no") return call.reply().line("chip_choice_unknown", { chip, choice }).fail();
             const reason = text(args.reason);
-            const done = await reviewOps(call.deps.turns()).answer(user, chip.slice("approval:".length), { go: choice === "go", ...(choice === "no" && reason !== "" ? { reason } : {}) });
-            if (!done.answered) return call.reply().line(done.state === "settled" ? "chip_settled" : "chip_unknown", { chip }).data({ chip, answered: false, state: done.state }).fail();
+            const turns = call.deps.turns();
+            const id = chip.slice("approval:".length);
+            const target = await turns.store.db.get<{ state: string }>(
+              'SELECT state FROM approval WHERE "user"=$1 AND chat=$2 AND job IS NULL AND id=$3', [user,chat,id]);
+            const done = target?.state === "waiting" ? await steerOps(turns).tool(user,call.signal,{
+              kind:"approval", id, chat, answer:{ go: choice === "go", ...(choice === "no" && reason !== "" ? { reason } : {}) },
+            }) : { answered:false, settled: !!target };
+            if (!done.answered) return call.reply().line(done.settled ? "chip_settled" : "chip_unknown", { chip }).data({ chip, answered: false, state: done.settled ? "settled" : "unknown" }).fail();
             return receipt(call.reply().line(choice === "go" ? "chip_go" : "chip_no", { chip }).data({ chip, answered: true, choice }), { changed: [`chat:${chat}:chip:${chip}`], changes: [] });
           }
           // Any other chip is a recorded change of the user's own: the id its Undo gave, taken back.

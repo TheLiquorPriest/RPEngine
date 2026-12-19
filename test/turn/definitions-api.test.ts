@@ -196,6 +196,7 @@ describe("definitions-api.ts 6 fixes", () => {
     );
     const h = await reads.definitions.handed({ user: USER, chat: CHAT, session: "none" }, "warden");
     expect(h.kept).toEqual({ opening: 10, tools: 20 });
+    expect(h.opening.parts.some(p => "hash" in p)).toBe(false);
     expect(h.tools.most).toBe(10000);
     // Briefing workflow is listed with situations and NOT counted in opening.tokens
     const wf = h.opening.parts.find(p => p.part === "workflows/skirmish");

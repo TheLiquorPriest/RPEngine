@@ -55,11 +55,12 @@ export function sceneRoutes(binding: SceneReader) {
 async function select(turns: Turns, auth: CallAuth, signal: AbortSignal, chat: string, turn: string) {
   const { user } = auth;
   const { app, store } = turns;
-  ownerPage(app, auth, user, signal);
+  await ownerPage(app, auth, user, signal);
   const owner = store.user(user);
   const row = await owner.turn(turn);
+  if (row?.chat === chat && row.joined) throw new JoinedTurnError(turn, row.joined);
   const node = (await owner.path(chat)).find(p => p.turn === turn)?.node;
-  if (!row || row.chat !== chat || row.joined || row.status === "dropped" || (await owner.chat(chat))?.deleted !== null ||
+  if (!row || row.chat !== chat || row.status === "dropped" || (await owner.chat(chat))?.deleted !== null ||
     (!node && row.status !== "open")) throw new RouteError(404, "missing");
   const session = (await app.db.get<{ session: string }>(
     'SELECT session FROM turn_run WHERE "user"=$1 AND chat=$2 AND turn=$3 ORDER BY received DESC, id DESC LIMIT 1',
@@ -68,7 +69,7 @@ async function select(turns: Turns, auth: CallAuth, signal: AbortSignal, chat: s
   if (!session) throw new RouteError(404, "missing");
   const stamp = await owner.pathStamp(chat);
   const check = async () => {
-    ownerPage(app, auth, user, signal);
+    await ownerPage(app, auth, user, signal);
     if ((await owner.pathStamp(chat)) !== stamp || (await owner.turn(turn))?.status !== row.status) throw new RouteError(409, "stale");
   };
   const scope = ownerScope({ user, chat, turn, session });

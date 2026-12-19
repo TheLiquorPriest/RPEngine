@@ -98,6 +98,7 @@ export async function contextReadTools(deps: ContextToolsDeps, scope: Scope): Pr
       replay: "safe",
       description: meta.description,
       parameters: meta.parameters,
+      dataSchema: { type: "object" },
       run: (raw, ctx) => spec.run(isRecord(raw) ? raw : {}, ctx),
     });
   };

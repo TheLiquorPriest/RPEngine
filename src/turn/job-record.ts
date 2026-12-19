@@ -3,6 +3,7 @@
 import { type CallAuth, type Infer, jobView, problemsOf, RouteError, runScope, shape } from "../app";
 import { SERVER_SETTING_DEFS } from "../app/config";
 import { isRecord } from "../shared/json";
+import { JoinedTurnError, refuseJoined } from "../store";
 import { digest, EvidenceError, requireEvidence, same } from "./evidence/scope";
 import { livePress, ownerPage, ownerScope } from "./auth-scope";
 import type { JobRoutesDeps } from "./job-routes";
@@ -95,6 +96,10 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
     const input = Buffer.byteLength(JSON.stringify([id, query]));
     if (input > bytes) throw new RouteError(413, "oversize");
 
+    if (query.turn) {
+      await ownerPage(turns.app, auth, user, signal);
+      await refuseJoined(store.db, user, query.turn, query.chat);
+    }
     const point = await jobPoint(store, user, id, bytes);
     const { job, size, current } = point;
     const { session, chat, turn } = job.scope;
@@ -112,7 +117,7 @@ export async function readJobRecord({ turns, shared }: JobRoutesDeps, call: { au
     }
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof RouteError) throw error;
+    if (error instanceof RouteError || error instanceof JoinedTurnError) throw error;
     if (error instanceof EvidenceError && error.code === "forbidden") throw new RouteError(403, error.code);
     if (error instanceof EvidenceError && error.code === "stale") throw new RouteError(409, error.code);
     throw new RouteError(503, "unavailable");

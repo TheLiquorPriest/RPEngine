@@ -9,7 +9,9 @@ import type { PromptMapEdit, RawLayout, Scope } from "../app/host-contracts";
 import { type PageSizes, route, RouteError, shape } from "../app";
 import { PLAYER } from "../play/owner-edits";
 import { isRecord } from "../shared/json";
+import { locatePrompt, messageText } from "./prompt";
 import { JoinedTurnError } from "../store";
+import { pgTextArray } from "../store/pg-sql";
 import type { Turns } from "./lane";
 import { turnSettings } from "./settings";
 import { promptEditAsk, promptShownReply, promptTurnShown } from "./shapes";
@@ -50,12 +52,16 @@ export function promptOps(turns: Turns) {
   const scopeOf = async (user: string, chat: string, turn: string | undefined): Promise<Scope & { turn: string }> => {
     const store = turns.store.user(user);
     if (turn === undefined) {
-      const path = (await store.chat(chat)) === null ? [] : await store.path(chat);
-      for (let at = path.length - 1; at >= 0; at--) {
-        const newest = path[at]?.turn ?? null;
-        const run = newest === null || (await store.turn(newest))?.joined !== null || (await turns.prompts.located(user, newest)) === null ? null : await turns.runs.record(user, newest);
-        if (newest !== null && run !== null) return { user, chat, session: run.session, turn: newest };
-      }
+      const latest = await turns.store.db.get<{ turn: string; session: string }>(
+        `SELECT t.id AS turn, r.session FROM chat c
+         CROSS JOIN LATERAL jsonb_array_elements(c.path::jsonb) WITH ORDINALITY AS e(step, pos)
+         JOIN turn t ON t."user" = c."user" AND t.id = e.step->>'turn' AND t.joined IS NULL
+         JOIN prompt_located p ON p."user" = t."user" AND p.turn = t.id
+         JOIN turn_run r ON r."user" = t."user" AND r.turn = t.id
+         WHERE c."user" = $1 AND c.id = $2 ORDER BY e.pos DESC, r.received DESC, r.id DESC LIMIT 1`,
+        [user, chat],
+      );
+      if (latest) return { user, chat, ...latest };
       throw new RouteError(404, `RPE keeps no turn's prompt for chat ${chat}.`);
     }
     const row = await store.turn(turn);
@@ -66,21 +72,22 @@ export function promptOps(turns: Turns) {
   };
 
   const prompt = async (scope:Scope & {turn:string}) => {
-    const carried = await turns.prompts.carried(scope.user, scope.turn);
+    const [carried, located, map] = await Promise.all([
+      turns.prompts.carried(scope.user, scope.turn, scope.chat), turns.prompts.located(scope.user, scope.turn), turns.prompts.map(scope),
+    ]);
     if (!carried) return;
-    const located = await turns.prompts.located(scope.user, scope.turn);
-    const map = await turns.prompts.map(scope);
+    const current = carried.prompt && map ? locatePrompt(carried.layout, carried.prompt, map) : located;
     const part = ({message,start,end}:{message:number;start:number;end:number}) => {
-      const content = carried.prompt?.[message]?.content;
-      const text = typeof content === "string" ? content : content?.flatMap(b => isRecord(b) && typeof b.text === "string" ? [b.text] : []).join("") ?? "";
-      return text.slice(start,end);
+      const msg = carried.prompt?.[message];
+      return msg ? messageText(msg).slice(start,end) : "";
     };
-    const slices = located?.slices.map(slice => {
-      const match = map?.slices.find(m=>m.marker===slice.marker);
-      return {...slice,...match,text:slice.at.map(part).join("")};
+    const slices = current?.slices.map(({marker,kind,at,length}) => {
+      const match = map?.slices.find(m=>m.marker===marker);
+      return {marker,kind,at,length,text:at.map(part).join(""),...(match && {
+        line:match.line,behaviour:match.behaviour,edited:match.edited,found:match.find.block ? "block" as const : match.find.signature ? "signature" as const : "place" as const })};
     }) ?? [];
-    const unclaimed = located?.unclaimed ?? carried.layout.messages.map(({length},message)=>({message,start:0,end:length}));
-    return { turn:scope.turn, preset:carried.layout.preset, mapped:!!map, slices,
+    const unclaimed = current?.unclaimed ?? carried.layout.messages.map(({length},message)=>({message,start:0,end:length}));
+    return { carried, turn:scope.turn, preset:carried.layout.preset, mapped:!!map, slices,
       notices:located?.notices ?? [{kind:"unmapped" as const}], front:located?.front ?? {length:0},
       unclaimed:unclaimed.map(p=>({...p,text:part(p)})) };
   };
@@ -88,7 +95,7 @@ export function promptOps(turns: Turns) {
   const shown = async (scope: Scope & { turn: string }) => {
     const map = await prompt(scope);
     if (map === undefined) throw new RouteError(404, `RPE no longer keeps the prompt of turn ${scope.turn}.`);
-    const carried = await turns.prompts.carried(scope.user, map.turn);
+    const { carried } = map;
     return {
       turn: map.turn,
       preset: map.preset,
@@ -118,7 +125,7 @@ export function promptOps(turns: Turns) {
       const names = body.edit === "merge" ? body.markers : [body.marker];
       const selected = map.slices.filter(s=>names.includes(s.marker));
       const first = selected[0];
-      if (!first || selected.length !== names.length) throw new RouteError(409,"missing_marker");
+      if (!first || selected.length !== names.length) throw new RouteError(400,"missing_marker");
       first.edited = true;
       switch (body.edit) {
         case "line": first.line = body.line; break;
@@ -141,8 +148,14 @@ export function promptOps(turns: Turns) {
     /** Each turn's prompt notices and front, newest first, with its number on the chat's path and Lumiverse's clipping, for the turns whose prompt RPE still keeps; `after` is the `next` of the page before. */
     async history(user: string, chat: string, ask: { limit: number; after?: string | undefined }) {
       const rows = await turns.prompts.locatedPage(user, chat, ask.limit + 1, ask.after);
-      const numbers = new Map((await turns.store.user(user).path(chat)).map((e, i) => [e.turn, i + 1]));
       const page = rows.slice(0, ask.limit);
+      const positions = page.length === 0 ? [] : await turns.store.db.all<{ turn: string; n: number }>(
+        `SELECT step->>'turn' AS turn, pos AS n FROM chat c
+         CROSS JOIN LATERAL jsonb_array_elements(c.path::jsonb) WITH ORDINALITY AS e(step, pos)
+         WHERE c."user" = $1 AND c.id = $2 AND (step->>'turn') = ANY(${pgTextArray("$3")})`,
+        [user, chat, JSON.stringify(page.map(r => r.turn))],
+      );
+      const numbers = new Map(positions.map(p => [p.turn, p.n]));
       const last = page.at(-1);
       return {
         items: page.map((r) => ({ turn: r.turn, n: numbers.get(r.turn) ?? null, at: r.received, notices: r.located.notices, front: r.located.front, clipped: clippedOf(r.cut) })),

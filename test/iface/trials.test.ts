@@ -460,7 +460,7 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     const stateAfterK1 = (await splitRig.s.stateFor(splitRig.turn.id, null)).state.world;
     expect(stateAfterK1.clock).toBeLessThan((await wholeRig.s.stateFor(wholeRig.turn.id, null)).state.world.clock);
     // Trial is still open holding the remainder!
-    expect(splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).not.toBeNull();
+    expect(await splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).not.toBeNull();
 
     // Cut 2: until beat "b2" (resolves to "2027-01-01 00:05", AFTER Dec 31 sales + paid invoice + midnight year close, BEFORE Jan 1 noon sales).
     const k2 = await callTool(splitRig.tools, "trial", { keep: "year-span", until: "b2" }, { turn: splitRig.turn.id, agent: gm });
@@ -468,13 +468,13 @@ describe("Task 4.65: trials, and the clock inside a span", () => {
     wordsFromFiles(k2);
     expect(texts(k2).join("\n")).toContain("kept up to");
     expect(recordedBeats.some((b) => b.beat === "b2")).toBe(true);
-    expect(splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).not.toBeNull();
+    expect(await splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).not.toBeNull();
 
     // Cut 3: keep the rest (until "2027-01-01 15:00").
     const k3 = await callTool(splitRig.tools, "trial", { keep: "year-span", until: "2027-01-01 15:00" }, { turn: splitRig.turn.id, agent: gm });
     expect(k3.error).toBeUndefined();
     wordsFromFiles(k3);
-    expect(splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).toBeNull();
+    expect(await splitRig.s.trials.openByName(splitRig.turn.id, "year-span")).toBeNull();
 
     // Compare final world states, balances, transactions, dates, and draws: MUST match byte-for-byte!
     const splitFinal = (await splitRig.s.stateFor(splitRig.turn.id, null)).state.world;

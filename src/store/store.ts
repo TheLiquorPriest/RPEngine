@@ -412,9 +412,9 @@ function hear(heard: Heard, message: string, hidden: boolean | undefined, edits:
 }
 
 /** Refuses a write or read targeting a joined turn, naming the turn it joined. */
-export async function refuseJoined(db: PgQueryable, user: string, turn: string): Promise<void> {
-  const row = await db.get<{ joined: string | null }>('SELECT joined FROM turn WHERE "user" = ? AND id = ?', [user, turn]);
-  if (row?.joined !== null && row?.joined !== undefined) throw new JoinedTurnError(turn, row.joined);
+export async function refuseJoined(db: PgQueryable, user: string, turn: string, chat?: string): Promise<void> {
+  const row = await db.get<{ joined: string | null; chat: string }>('SELECT joined, chat FROM turn WHERE "user" = $1 AND id = $2', [user, turn]);
+  if (row?.joined != null && (chat === undefined || row.chat === chat)) throw new JoinedTurnError(turn, row.joined);
 }
 
 /** Checks that `held` (open continue turn) can join `into` (done/cut turn of the same chat). */
@@ -1977,7 +1977,7 @@ export class UserStore {
     return out;
   }
 
-  private async tiedTo(
+  async tiedTo(
     chat: string,
     messages: readonly string[],
     stopped?: { chat: string; message: string; hops: number }[],
